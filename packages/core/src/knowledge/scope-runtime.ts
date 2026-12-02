@@ -9,6 +9,7 @@ import { knowledgeAccessGrants, knowledgeReadScopeFor, knowledgeRoleOn } from '.
 import type { KnowledgeAccessGrant } from './access';
 import {
   compileKnowledgeScopes,
+  knowledgeScopeCreatedOnFirstWrite,
   KnowledgeDeclarationError,
   knowledgeRunScopes,
   strongerKnowledgeRole,
@@ -51,6 +52,8 @@ export class KnowledgeScopeRuntime {
   /** The last resolved declarations, keyed by what the store supplied. */
   #resolved: { stored: string; compiled: CompiledKnowledgeScopes; skipped: Map<string, string> };
   #declarationsChecked?: Promise<void>;
+  /** Config declaration keys whose held scopes a write run creates on first write, not at start. */
+  readonly createdOnFirstWrite: ReadonlySet<string>;
   /** The store's declarations as last read, shared by concurrent calls until they expire. */
   #stored?: { readAt: number; declarations: Promise<KnowledgeScopeDeclarations> };
 
@@ -59,6 +62,12 @@ export class KnowledgeScopeRuntime {
     private readonly getStorage: () => Promise<KnowledgeStorage>,
     private readonly warn: (message: string) => void,
   ) {
+    // Read before cloning: the marker is held by declaration identity, which a clone drops.
+    this.createdOnFirstWrite = new Set(
+      Object.entries(declarations)
+        .filter(([, declaration]) => knowledgeScopeCreatedOnFirstWrite(declaration))
+        .map(([key]) => key),
+    );
     this.#config = structuredClone(declarations);
     this.#configCompiled = compileKnowledgeScopes(structuredClone(declarations));
     this.#resolved = { stored: '{}', compiled: this.#configCompiled, skipped: new Map() };

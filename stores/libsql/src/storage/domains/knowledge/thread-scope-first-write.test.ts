@@ -1,0 +1,33 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
+import { afterAll, describe, expect, it } from 'vitest';
+
+import { LibSQLStore } from '../../index';
+
+const dir = mkdtempSync(join(tmpdir(), 'knowledge-thread-first-write-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('Knowledge Memory thread scope on a LibSQL file', () => {
+  it('is created by the first write into it, while every other held scope is created at write start', async () => {
+    const storage = new LibSQLStore({ id: 'thread-first-write', url: `file:${join(dir, 'knowledge.db')}` });
+    const knowledge = new Knowledge({ storage, tools: { write: true }, scopes: knowledgeMemoryScopes() });
+    const store = await knowledge.getStorage();
+    const tools = knowledge.createTools({ principals: ['org:acme', 'resource:u-1', 'thread:t-1'] });
+    const page = (input: Record<string, unknown>) =>
+      tools.knowledge_page!.execute!(input as never, {} as never) as Promise<any>;
+
+    await page({ op: 'write', scope: 'org:acme', name: 'Holidays' });
+    expect(
+      (await store.getScopesByAddress(['org:acme', 'resource:u-1', 'thread:t-1'])).map(s => s.address).sort(),
+    ).toEqual(['org:acme', 'resource:u-1']);
+
+    const { page: plan } = await page({ op: 'write', scope: 'thread:t-1', key: 'plan', name: 'Plan' });
+    const [thread] = await store.getScopesByAddress(['thread:t-1']);
+    const [resource] = await store.getScopesByAddress(['resource:u-1']);
+    expect(thread?.parentId).toBe(resource!.id);
+    expect((await store.getPageByPath({ scopeId: thread!.id, path: ['plan'], read: 'all' }))?.id).toBe(plan.id);
+  });
+});

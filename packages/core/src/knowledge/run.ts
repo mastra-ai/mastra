@@ -80,9 +80,14 @@ export class KnowledgeRun {
       ...(context?.agent?.threadId ? { sourceThreadId: context.agent.threadId } : {}),
     };
     // Held scopes are host-vouched, so a writing run materializes (and late-links) them. Reads create
-    // nothing: a scope with no pages yet reads the same as one that doesn't exist.
+    // nothing: a scope with no pages yet reads the same as one that doesn't exist. Scopes declared
+    // created-on-first-write are left to `targetScope`/`page(ref, createAt)` when a write lands there.
     if (options.write) {
-      await runtime.materializeScopes(principals, principals, provenance);
+      const atStart = principals.filter(principal => {
+        const key = runtime.compiled.match(principal)?.compiled.key;
+        return !key || !runtime.createdOnFirstWrite.has(key);
+      });
+      await runtime.materializeScopes(atStart, principals, provenance);
     }
     const read = (await runtime.readScopeFor(principals)) as Exclude<KnowledgeReadScope, 'all'>;
     return new KnowledgeRun(runtime, storage, principals, read, provenance);

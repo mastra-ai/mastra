@@ -126,6 +126,14 @@ export class KnowledgeDeclarationError extends Error {
   }
 }
 
+// Declarations whose scope is created by the first write into it rather than at every write-run start.
+const createdOnFirstWrite = new WeakSet<KnowledgeScopeDeclaration>();
+
+/** Whether a held scope of this declaration waits for its first write instead of being created at run start. */
+export function knowledgeScopeCreatedOnFirstWrite(declaration: KnowledgeScopeDeclaration): boolean {
+  return createdOnFirstWrite.has(declaration);
+}
+
 /**
  * Declarations for Memory's identity scopes and a tenant scope: `thread:$threadId` (self owner,
  * placed under the resource), `resource:$resourceId` (self owner, placed under the tenant) and the
@@ -138,12 +146,15 @@ export function knowledgeMemoryScopes(
   options: { org?: string | false; orgRole?: 'editor' | 'contributor' } = {},
 ): KnowledgeScopeDeclarations {
   const org = options.org ?? 'org:$orgId';
+  // Most threads never write Knowledge, so the thread scope is created by its first write.
+  const thread: KnowledgeScopeDeclaration = {
+    access: [{ principal: 'self', role: 'owner' }],
+    belongsTo: 'resource:$resourceId',
+    pinnedContextPriority: 2,
+  };
+  createdOnFirstWrite.add(thread);
   const declarations: KnowledgeScopeDeclarations = {
-    'thread:$threadId': {
-      access: [{ principal: 'self', role: 'owner' }],
-      belongsTo: 'resource:$resourceId',
-      pinnedContextPriority: 2,
-    },
+    'thread:$threadId': thread,
     'resource:$resourceId': {
       access: [{ principal: 'self', role: 'owner' }],
       ...(org ? { belongsTo: org } : {}),
