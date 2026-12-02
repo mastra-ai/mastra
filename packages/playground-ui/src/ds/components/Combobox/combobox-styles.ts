@@ -118,9 +118,6 @@ export const comboboxStyles = {
   // `empty:p-0` — Empty renders outside the List, so an empty List must not leave its padding behind.
   list: 'p-1 empty:p-0',
 
-  /** Scroll container around the List. */
-  listScroller: 'max-h-dropdown overflow-y-auto overflow-x-hidden',
-
   /** Option item base — rounded-lg sits concentrically inside rounded-xl + p-1. */
   item: comboboxItemClass({ multiple: false }),
 
