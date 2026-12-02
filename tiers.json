@@ -49243,9 +49243,9 @@
     },
     "packages/mcp-docs-server/src/tools/__tests__/course.test.ts": {
       "tier": "in",
-      "since": "2026-12-01",
-      "last_failure": "2026-12-01",
-      "reason": "pr-catch",
+      "since": "2026-12-02",
+      "last_failure": "2026-12-02",
+      "reason": "versioning-fail",
       "pr_failures": {
         "142557677932": {
           "date": "2026-12-01",
