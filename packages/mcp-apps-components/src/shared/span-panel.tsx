@@ -1,0 +1,33 @@
+import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
+import { SpanDataPanelView } from '@mastra/playground-ui/domains/traces/components/span-data-panel-view';
+import type { App } from '@modelcontextprotocol/ext-apps';
+import { IN_CARD } from './in-card';
+import { SpanPanelState } from './span-panel-state';
+import { useMcpSpan } from './use-mcp-span';
+
+/** The span the user picked, through `get_span`, in the app's card. */
+export function SpanPanel({
+  app,
+  traceId,
+  spanId,
+  onClose,
+}: {
+  app: App;
+  traceId: string;
+  spanId: string;
+  onClose: () => void;
+}) {
+  const { data } = useMcpSpan(app, traceId, spanId);
+  return (
+    <DataPanel variant="inline" title={`Span ${spanId}`} className={IN_CARD}>
+      <SpanDataPanelView
+        traceId={traceId}
+        spanId={spanId}
+        span={data}
+        // Stands in for the tabs until the record lands: it reads the same request and picks its state.
+        fallback={<SpanPanelState app={app} traceId={traceId} spanId={spanId} />}
+        onClose={onClose}
+      />
+    </DataPanel>
+  );
+}

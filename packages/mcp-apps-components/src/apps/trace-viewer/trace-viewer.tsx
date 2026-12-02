@@ -5,9 +5,10 @@ import { useApp } from '@modelcontextprotocol/ext-apps/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { AppFrame, AppHost, AppToolbar, readStudioUrl } from '../../shared/host';
+import { isLightTrace } from '../../shared/light-trace';
+import type { LightTrace } from '../../shared/light-trace';
 import { applyTheme, readResult } from '../../shared/mcp-app';
-import { isLightTrace, OpenedTrace } from '../../shared/trace-view';
-import type { LightTrace } from '../../shared/trace-view';
+import { OpenedTrace } from '../../shared/opened-trace';
 
 /**
  * Draws the trace that the built-in server's `get_trace` tool returned, with Studio's timeline, and
@@ -65,7 +66,7 @@ export function TraceViewer() {
             <div className="flex justify-end px-3 pt-2">
               <AppToolbar />
             </div>
-            <OpenedTrace app={app} trace={trace} />
+            <OpenedTrace key={trace.traceId} app={app} trace={trace} />
           </AppFrame>
         </AppHost>
       </TooltipProvider>

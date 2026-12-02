@@ -110,6 +110,56 @@ it("loads a picked span's details through get_span", async () => {
   expect(mcp.calls.at(-1)).toEqual({ tool: 'get_span', args: { traceId: 'trace-1', spanId: 'tool' } });
 });
 
+it("says so when a picked span's details fail to load", async () => {
+  const mcp = traceServer({ spans: 'failing' });
+  await openTrace(mcp, 'trace-1');
+
+  fireEvent.click(await spanRow("tool: 'get-weather'"));
+
+  expect(await screen.findByText('Failed to load span')).toBeTruthy();
+  expect(screen.queryByRole('status', { name: 'Loading span details' })).toBeNull();
+});
+
+it('says the picked span was not found when get_span returns none', async () => {
+  const mcp = traceServer({ spans: 'missing' });
+  await openTrace(mcp, 'trace-1');
+
+  fireEvent.click(await spanRow("tool: 'get-weather'"));
+
+  expect(await screen.findByText('Span not found.')).toBeTruthy();
+});
+
+it('shows a span picked again at once, from the details it already loaded', async () => {
+  await openTrace(traceServer(), 'trace-1');
+  fireEvent.click(await spanRow("tool: 'get-weather'"));
+  expect(await screen.findByText('Parent span')).toBeTruthy();
+
+  // A second click on the open span closes it; a third opens it again.
+  fireEvent.click(await spanRow("tool: 'get-weather'"));
+  await waitFor(() => expect(screen.queryByText('Parent span')).toBeNull());
+  fireEvent.click(await spanRow("tool: 'get-weather'"));
+
+  expect(screen.getByText('Parent span')).toBeTruthy();
+  expect(screen.queryByRole('status', { name: 'Loading span details' })).toBeNull();
+});
+
+it('keeps the rows the user collapsed when the rest of the trace arrives', async () => {
+  let release!: () => void;
+  const mcp = traceServer({ pageSize: 2, pagesHeld: new Promise<void>(resolve => (release = resolve)) });
+  await openTrace(mcp, 'trace-1');
+  expect(await spanRow("llm: 'gpt-5'")).toBeTruthy();
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Collapse children (1)' }));
+  await waitFor(() => expect(screen.queryByLabelText("View details for span llm: 'gpt-5'")).toBeNull());
+
+  release();
+
+  // The root now counts the late span among its children, and stays collapsed.
+  expect(await screen.findByRole('button', { name: 'Expand children (2)' })).toBeTruthy();
+  expect(screen.queryByLabelText("View details for span llm: 'gpt-5'")).toBeNull();
+  expect(screen.queryByLabelText("View details for span tool: 'get-weather'")).toBeNull();
+});
+
 it('says so when get_trace failed', async () => {
   await openTrace(traceServer(), 'missing');
 
