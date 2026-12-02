@@ -131,9 +131,10 @@ export interface ThreadRecallScopes {
   readonly owners: Map<string, ThreadOwnerToken>;
   /**
    * Startup threads whose scope couldn't be applied because their row couldn't be read. Memory on
-   * the thread runs the retry first.
+   * the thread runs the retry first. A retry resolves with the scope it gave the thread, or
+   * undefined when it gave none.
    */
-  readonly startupRetries: Map<string, () => Promise<void>>;
+  readonly startupRetries: Map<string, () => Promise<RecallScope | undefined>>;
 }
 
 /** A thread's identity within one controller's recall scopes, compared by reference. */
@@ -188,8 +189,10 @@ async function resolveThreadRecallScope(
   readMetadata: ReadThreadMetadata,
 ): Promise<RecallScope | undefined> {
   // A startup thread whose row couldn't be read gets its scope first, also when it's a clone's source.
+  // The scope the retry gave it wins, because the thread can be deleted or replaced right after.
   const startupRetry = recallScopes.startupRetries.get(threadId);
-  if (startupRetry) await startupRetry();
+  const retriedScope = startupRetry ? await startupRetry() : undefined;
+  if (retriedScope) return retriedScope;
   const known = recallScopes.scopes.get(threadId);
   if (known !== undefined) {
     const scope = await Promise.resolve(known).catch(() => undefined);
@@ -212,7 +215,8 @@ async function resolveStoredRecallScope(
   const sourceThreadId = sourceThreadIdOf(metadata);
   if (!sourceThreadId || visited.has(sourceThreadId)) return 'resource';
   const startupRetry = recallScopes.startupRetries.get(sourceThreadId);
-  if (startupRetry) await startupRetry();
+  const retriedScope = startupRetry ? await startupRetry() : undefined;
+  if (retriedScope) return retriedScope;
   const known = recallScopes.scopes.get(sourceThreadId);
   const knownScope = known === undefined ? undefined : await Promise.resolve(known).catch(() => undefined);
   if (knownScope) return knownScope;
@@ -369,25 +373,26 @@ export function withThreadRecallScope<T>(
 /**
  * Fixes a new thread's recall scope and writes it to the thread's metadata: a clone keeps its
  * source's scope, any other new thread takes newThreadRecallScope. The scope is registered before
- * thread.create() or thread.clone() returns, so the thread's first run already uses it.
+ * thread.create() or thread.clone() returns, so the thread's first run already uses it. Resolves
+ * with the scope, or undefined when a clone's source couldn't be read yet.
  */
 async function applyCreatedThreadRecallScope(
   session: Session<Record<string, unknown>>,
   thread: Pick<AgentControllerThread, 'id' | 'metadata'>,
   { recallScopes, newThreadRecallScope }: ThreadStateOptions,
-): Promise<void> {
+): Promise<RecallScope | undefined> {
   const owner = claimThreadId(recallScopes, thread.id);
   const persisted = thread.metadata?.[RECALL_SCOPE_KEY];
   if (isRecallScope(persisted)) {
     recallScopes.scopes.set(thread.id, persisted);
-    return;
+    return persisted;
   }
   const sourceThreadId = sourceThreadIdOf(thread.metadata);
   if (!sourceThreadId) {
     const scope = newThreadRecallScope();
     recallScopes.scopes.set(thread.id, scope);
     await saveRecallScope(session, recallScopes, thread.id, scope);
-    return;
+    return scope;
   }
   const readSessionMetadata: ReadThreadMetadata = async threadId => {
     const stored = await session.thread.getById({ threadId });
@@ -417,12 +422,13 @@ async function applyCreatedThreadRecallScope(
       recallScopes.scopes.set(thread.id, resolved);
       await writeRecallScope(session, recallScopes, thread.id, resolved);
     });
-    return;
+    return undefined;
   }
   // The clone was deleted, or its id reused by a new thread, while its source was read.
-  if (recallScopes.owners.get(thread.id) !== owner) return;
+  if (recallScopes.owners.get(thread.id) !== owner) return scope;
   recallScopes.scopes.set(thread.id, scope);
   await saveRecallScope(session, recallScopes, thread.id, scope);
+  return scope;
 }
 
 /**
@@ -449,13 +455,14 @@ export async function applyRecallScopeToStartupThread(
   );
 }
 
+/** Resolves with the scope given to the startup thread, or undefined when it gave none. */
 async function applyStartupThreadScope(
   session: Session<Record<string, unknown>>,
   threadId: string,
   createdSince: Date,
   options: ThreadStateOptions,
   owner: ThreadOwnerToken,
-): Promise<void> {
+): Promise<RecallScope | undefined> {
   const { recallScopes } = options;
   let thread: AgentControllerThread | null;
   try {
@@ -464,7 +471,7 @@ async function applyStartupThreadScope(
     // Without the row, it's unknown whether the thread is new. Its first memory use retries, for
     // this thread only, with callers sharing one attempt.
     if (recallScopes.owners.get(threadId) === owner) {
-      let attempt: Promise<void> | undefined;
+      let attempt: Promise<RecallScope | undefined> | undefined;
       recallScopes.startupRetries.set(threadId, () => {
         attempt ??= applyStartupThreadScope(session, threadId, createdSince, options, owner).finally(() => {
           attempt = undefined;
@@ -475,10 +482,10 @@ async function applyStartupThreadScope(
     throw error;
   }
   // The thread was deleted, or a new thread took its id, during the read: that row is stale.
-  if (recallScopes.owners.get(threadId) !== owner) return;
+  if (recallScopes.owners.get(threadId) !== owner) return undefined;
   recallScopes.startupRetries.delete(threadId);
-  if (!thread || new Date(thread.createdAt).getTime() < createdSince.getTime()) return;
-  await applyCreatedThreadRecallScope(session, thread, options);
+  if (!thread || new Date(thread.createdAt).getTime() < createdSince.getTime()) return undefined;
+  return applyCreatedThreadRecallScope(session, thread, options);
 }
 
 /**
