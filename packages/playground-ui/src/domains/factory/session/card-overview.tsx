@@ -31,6 +31,8 @@ export interface CardOverviewProps {
   source?: ReactNode;
   /** The card's body, e.g. `CardDescription`. */
   description?: ReactNode;
+  /** What the card's board run says it is doing, right after the card. */
+  automation?: ReactNode;
   /** A section of the host's own between the card and its activity. */
   workspace?: ReactNode;
   /** Change requests, related cards, load errors and the moves graph; the section hides when empty. */
@@ -38,7 +40,7 @@ export interface CardOverviewProps {
 }
 
 /** A card's overview in the session panel: the card, an optional workspace section, then its activity. */
-export function CardOverview({ reference, source, description, workspace, activity }: CardOverviewProps) {
+export function CardOverview({ reference, source, description, automation, workspace, activity }: CardOverviewProps) {
   return (
     <>
       <section aria-label="Card" className={`${overviewSectionClass} empty:hidden`}>
@@ -46,6 +48,7 @@ export function CardOverview({ reference, source, description, workspace, activi
         {source}
         {description}
       </section>
+      {automation}
       {workspace}
       {activity ? (
         <section aria-label="Card activity" className={overviewSectionClass}>

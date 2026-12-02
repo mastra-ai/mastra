@@ -94,21 +94,25 @@ describe.each(engines)('$engine engine: suspended run eviction', ({ createWorkfl
   });
 
   it('keeps a suspended run cached on a runtime without WeakRef or FinalizationRegistry', async () => {
+    // A workflow checks for WeakRef and FinalizationRegistry once, when it is built. Hide them only
+    // while building it: the rest of the worker, undici's fetch included, still needs them.
     const { WeakRef: weakRef, FinalizationRegistry: finalizationRegistry } = globalThis as any;
     delete (globalThis as any).WeakRef;
     delete (globalThis as any).FinalizationRegistry;
+    let workflow: Awaited<ReturnType<typeof setup>>['workflow'];
     try {
-      const { workflow } = await setup();
-      const run = await workflow.createRun();
-      expect((await run.start({ inputData: {} })).status).toBe('suspended');
-      await new Promise(resolve => setTimeout(resolve, 50));
-      expect(workflow.runs.get(run.runId)).toBe(run);
-
-      const resumed = await run.resume({ step: 'approve', resumeData: { by: 'ops' } });
-      expect(resumed.status).toBe('success');
+      ({ workflow } = await setup());
     } finally {
       Object.assign(globalThis, { WeakRef: weakRef, FinalizationRegistry: finalizationRegistry });
     }
+
+    const run = await workflow.createRun();
+    expect((await run.start({ inputData: {} })).status).toBe('suspended');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(workflow.runs.get(run.runId)).toBe(run);
+
+    const resumed = await run.resume({ step: 'approve', resumeData: { by: 'ops' } });
+    expect(resumed.status).toBe('success');
   });
 
   it('evicts a run started in the background once its suspension is persisted', async () => {

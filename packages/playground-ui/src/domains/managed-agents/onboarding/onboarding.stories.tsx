@@ -18,6 +18,8 @@ import type { CatalogTool } from '../tools';
 import { StepDeck } from './step-deck';
 import { ProviderLogo } from '@/domains/connect/provider-logo';
 import type { UserConnectProvider } from '@/domains/connect/types';
+import { ModelPicker } from '@/domains/llm/model-picker';
+import type { ModelPickerProvider, ModelPickerValue } from '@/domains/llm/model-picker-types';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
 import { Button } from '@/ds/components/Button';
 import { Input } from '@/ds/components/Input';
@@ -31,6 +33,7 @@ import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { MainCard } from '@/ds/new/layout/app-shell/main-card';
 import { SettingsContainer } from '@/ds/new/settings/settings-container';
 import { SettingsRow } from '@/ds/new/settings/settings-row';
+import { formatModelName } from '@/utils/model';
 
 const TEMPLATES = {
   basic: `## Role
@@ -175,7 +178,35 @@ function ToolsStep() {
   );
 }
 
+const MODELS: ModelPickerProvider[] = [
+  { id: 'openai', name: 'OpenAI', connected: true, models: [{ id: 'gpt-5-mini' }, { id: 'gpt-5' }] },
+  { id: 'anthropic', name: 'Anthropic', connected: true, models: [{ id: 'claude-sonnet-4-6' }] },
+];
+
+function ModelField({
+  model,
+  onModelChange,
+}: {
+  model: ModelPickerValue;
+  onModelChange: (model: ModelPickerValue) => void;
+}) {
+  return (
+    <ModelPicker
+      appearance="field"
+      aria-label="Model"
+      side="bottom"
+      align="start"
+      triggerClassName="w-72"
+      providers={MODELS}
+      value={model}
+      onValueChange={onModelChange}
+    />
+  );
+}
+
 function Onboarding() {
+  const [model, setModel] = useState<ModelPickerValue>({ provider: 'openai', model: 'gpt-5-mini' });
+  const modelName = formatModelName(model.model);
   const [current, setCurrent] = useState(0);
   const last = current === 3;
   return (
@@ -197,10 +228,15 @@ function Onboarding() {
           asidePlacement="start"
           aside={
             <Steps headingLevel={2}>
-              <Steps.Step title="Basics" description="Kit, GPT-5 mini" done={current > 0} />
-              <Steps.Step title="Instructions" description="Coding agent template" done={current > 1} />
-              <Steps.Step title="Tools" description="Optional" done={current > 2} />
-              <Steps.Step title="Review" description="Check and create" done={current > 3} />
+              <Steps.Step title="Basics" description={`Kit, ${modelName}`} done={current > 0} current={current === 0} />
+              <Steps.Step
+                title="Instructions"
+                description="Coding agent template"
+                done={current > 1}
+                current={current === 1}
+              />
+              <Steps.Step title="Tools" description="Optional" done={current > 2} current={current === 2} />
+              <Steps.Step title="Review" description="Check and create" done={current > 3} current={current === 3} />
             </Steps>
           }
         >
@@ -218,25 +254,37 @@ function Onboarding() {
               </>
             }
           >
-            <StepDeck.Step key="basics" title="Basics">
+            <StepDeck.Step
+              key="basics"
+              title="Basics"
+              description="Who the agent is. You can change all of this later."
+            >
               <SettingsContainer>
                 <SettingsRow label="Name">
                   <Input defaultValue="Kit" />
                 </SettingsRow>
                 <SettingsRow label="Model">
-                  <Input defaultValue="GPT-5 mini" />
+                  <ModelField model={model} onModelChange={setModel} />
                 </SettingsRow>
               </SettingsContainer>
             </StepDeck.Step>
-            <StepDeck.Step key="instructions" title="Instructions">
+            <StepDeck.Step
+              key="instructions"
+              title="Instructions"
+              description="What the agent does, and when it should stop and ask."
+            >
               <InstructionsStep />
             </StepDeck.Step>
-            <StepDeck.Step key="tools" title="Tools">
+            <StepDeck.Step
+              key="tools"
+              title="Tools"
+              description="What the agent can use. You can change this any time."
+            >
               <ToolsStep />
             </StepDeck.Step>
             <StepDeck.Step key="review" title="Review">
               <Txt variant="body-sm" tone="muted">
-                Kit uses GPT-5 mini, the Coding agent instructions, GitHub and web search. You can change any of this
+                Kit uses {modelName}, the Coding agent instructions, GitHub and web search. You can change any of this
                 later from Edit.
               </Txt>
             </StepDeck.Step>

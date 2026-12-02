@@ -82,6 +82,8 @@ type SidebarStoryProps = {
   header?: 'default' | 'command';
   version?: string;
   variant?: 'default' | 'raised';
+  /** Customize sidebar rearranges the whole sidebar rather than only showing and hiding its optional links. */
+  reorderable?: boolean;
 };
 
 function SidebarSearchDialog() {
@@ -107,7 +109,7 @@ function SidebarSearchDialog() {
   );
 }
 
-function SidebarStory({ header = 'default', version, variant = 'default' }: SidebarStoryProps) {
+function SidebarStory({ header = 'default', version, variant = 'default', reorderable }: SidebarStoryProps) {
   const { state, expand } = useSidebar();
   const [view, setView] = useState('root');
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -149,6 +151,7 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
           <Sidebar.NavStack value={view} onValueChange={setView}>
             <Sidebar.NavStack.Root>
               <Sidebar.Sections
+                reorderable={reorderable}
                 sections={[
                   {
                     key: 'overview',
@@ -307,6 +310,18 @@ export const Default: Story = {
       description: {
         story:
           'The standard header keeps contextual controls and collapse together. It does not include global search.',
+      },
+    },
+  },
+};
+
+export const Reorderable: Story = {
+  render: () => <SidebarStory reorderable />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'With `reorderable`, More → Customize sidebar rearranges the whole sidebar: drag links by their grip within or between groups, hide any link, add groups, and reset.',
       },
     },
   },

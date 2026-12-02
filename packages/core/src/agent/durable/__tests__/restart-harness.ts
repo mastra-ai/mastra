@@ -234,6 +234,14 @@ export type ScenarioOptions<K extends RestartKind> = {
   recovery?: 'auto' | 'off';
   /** Called for each chunk of the recovered stream, for a run that asks for approval again. */
   onRecoveredChunk?: (chunk: any, graph: Graph) => void;
+  /** The caller's abort signal `recover()` is given in graph 2, so a test can watch its listeners. */
+  recoverAbortSignal?: AbortSignal;
+  /**
+   * Called once the recovered run's execution has settled but before
+   * `recovered.cleanup()`, so a test can read the caller's signal while the run
+   * is still live.
+   */
+  onRecoveredExecutionSettled?: () => void;
 };
 
 export type Graph = {
@@ -509,7 +517,10 @@ export function createRestartScenario<K extends RestartKind>(options: ScenarioOp
       );
       let onFinishCalls = 0;
       const attempt = (async () => {
-        const recovered = await agent.recover(options.runId, { onFinish: () => void onFinishCalls++ });
+        const recovered = await agent.recover(options.runId, {
+          onFinish: () => void onFinishCalls++,
+          abortSignal: options.recoverAbortSignal,
+        });
         // Read while the run is live: the registry entry is cleared on cleanup.
         const execution = graph.core.globalRunRegistry.get(options.runId)?.workflowExecution;
         const streamErrors: string[] = [];
@@ -534,7 +545,13 @@ export function createRestartScenario<K extends RestartKind>(options: ScenarioOp
                 () => undefined,
                 (error: unknown) => String((error as Error)?.message ?? error),
               );
-        recovered.cleanup?.();
+        try {
+          options.onRecoveredExecutionSettled?.();
+        } finally {
+          // The callback observes the run before cleanup, and its own error still
+          // reaches the test — but the recovered run is always cleaned up.
+          recovered.cleanup?.();
+        }
         return { text, usage, streamErrors, chunkTypes, executionError };
       })();
       const outcome = await withTimeout(attempt, timeoutMs, `recover(${options.runId})`);

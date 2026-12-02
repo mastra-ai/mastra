@@ -54,8 +54,7 @@ export async function ensureRemoteAbortListener(
     // marked as a placeholder (and carries no model) so `resolveRuntimeDependencies`
     // still rebuilds the real runtime state into it rather than trusting it.
     entry = { isPlaceholder: true } as RunRegistryEntry;
-    // Another instance's live run holds this runId; don't wire our abort to it.
-    if (!setRunRegistryEntry(runId, entry, mastra)) return;
+    setRunRegistryEntry(runId, entry, mastra);
   }
 
   // The owner process already has a controller wired to its `abort()`. A worker

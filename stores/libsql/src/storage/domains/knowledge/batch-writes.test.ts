@@ -88,6 +88,37 @@ function batch(n: number, label: string): KnowledgePageWrite[] {
 }
 
 describe('KnowledgeLibSQL batch writes', () => {
+  it('reports page re-key and re-keys a page in a batch move at no extra statement', async () => {
+    expect(store.getCapabilities().supportsPageRekey).toBe(true);
+    const make = async (key: string) => {
+      const id = createKnowledgeUlid();
+      await store.applyPageWrites({
+        writes: [
+          { op: 'create', id, scopeId, parentId: scopeId, key, name: key, position: 'a0', depth: 1, provenance },
+        ],
+      });
+      return id;
+    };
+    const move = (id: string, key?: string): KnowledgePageWrite => ({
+      op: 'move',
+      id,
+      fromScopeId: scopeId,
+      expectedVersion: 1,
+      parentId: scopeId,
+      scopeId,
+      depth: 1,
+      position: 'a1',
+      ...(key === undefined ? {} : { key }),
+      provenance,
+    });
+    const plain = await make(`plain-${createKnowledgeUlid()}`);
+    const renamed = await make(`old-${createKnowledgeUlid()}`);
+    const plainCount = await statementsFor(() => store.applyPageWrites({ writes: [move(plain)] }));
+    const newKey = `new-${createKnowledgeUlid()}`;
+    expect(await statementsFor(() => store.applyPageWrites({ writes: [move(renamed, newKey)] }))).toBe(plainCount);
+    expect(await store.getPage({ id: renamed, read: 'all' })).toMatchObject({ key: newKey, version: 2 });
+  });
+
   it('applies 5 or 20 pages of creates, updates, notes and links in the same few statements', async () => {
     const five = await statementsFor(() => store.applyPageWrites({ writes: batch(5, 'five') }));
     const twenty = await statementsFor(() => store.applyPageWrites({ writes: batch(20, 'twenty') }));

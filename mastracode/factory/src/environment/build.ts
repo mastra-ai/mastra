@@ -145,6 +145,17 @@ function withBuildEnv(
   };
 }
 
+/** The project's environment as saved now and the fingerprint a build of it would record. */
+export async function readEnvironmentBuildInputs(
+  project: FactoryProject,
+  sourceControl: Pick<EnvironmentBuildSourceControl, 'storage'>,
+  sandboxEnvs: Pick<SandboxEnvStore, 'resolve'> | undefined,
+) {
+  const environment = await resolveProjectEnvironment(sourceControl.storage, project);
+  const buildEnv = await environmentBuildEnv(project, sandboxEnvs);
+  return { environment, buildEnv, buildInputs: environmentBuildInputs(environment, buildEnv.buildEnvRevision) };
+}
+
 /**
  * Fingerprint of everything a build bakes into the template besides the
  * repository heads: provider settings, the repositories and their order,
@@ -272,11 +283,7 @@ export async function runEnvironmentBuild(
   const debounces = input.trigger === 'push' || input.trigger === 'session';
   if (debounces && environmentBuildDebounced(initial, now())) return { outcome: 'skipped', reason: 'debounced' };
 
-  const readInputs = async (project: FactoryProject) => {
-    const environment = await resolveProjectEnvironment(sourceControl.storage, project);
-    const buildEnv = await environmentBuildEnv(project, deps.sandboxEnvs);
-    return { environment, buildEnv, buildInputs: environmentBuildInputs(environment, buildEnv.buildEnvRevision) };
-  };
+  const readInputs = (project: FactoryProject) => readEnvironmentBuildInputs(project, sourceControl, deps.sandboxEnvs);
   // A `settings` run builds only for a project with a template whose inputs
   // moved; checked before any head lookup, so a save that changed nothing the
   // template bakes never calls GitHub or the provider.
@@ -294,6 +301,11 @@ export async function runEnvironmentBuild(
     // Also checked before the lease, so a save that changes nothing never
     // holds it against a Build now right behind it.
     const reason = settingsSkip(initial, await readInputs(initial));
+    // An unchanged save names the recorded build, so a replay whose first
+    // check never enqueued still gets that build polled.
+    if (reason === 'unchanged' && initial.lastBuildId && initial.lastBuildHeads) {
+      return { outcome: 'skipped', reason, buildId: initial.lastBuildId, heads: initial.lastBuildHeads };
+    }
     if (reason) return { outcome: 'skipped', reason };
   }
 
@@ -317,6 +329,13 @@ export async function runEnvironmentBuild(
   renewal.unref?.();
 
   const attempted = { lastBuildAttemptedAt: now() };
+  // A build the provider still reports running past the workflow's own wait has no
+  // run polling it any more. Its age comes from the provider when it reports a start,
+  // else from when this factory started (or lost track of) it.
+  const outlivedWait = (build: { startedAt?: string }, fallback: Date | null) => {
+    const startedAt = build.startedAt ? new Date(build.startedAt) : fallback;
+    return startedAt !== null && now().getTime() - startedAt.getTime() >= MAX_BUILD_WAIT_MS;
+  };
   // Set once this run has reconciled an uncertain start, or builds past it.
   let resolved = false;
   const release = (changes: Parameters<EnvironmentBuildDeps['projects']['releaseBuildStart']>[0]['changes'] = {}) =>
@@ -359,7 +378,11 @@ export async function runEnvironmentBuild(
         // mark stays until that build is gone, since its inputs are unknown.
         if (builds.list) {
           const listed = await builds.list(ctx, environment.settings);
-          const running = listed.find(build => build.status === 'pending' || build.status === 'building');
+          const running = listed.find(
+            build =>
+              (build.status === 'pending' || build.status === 'building') &&
+              !outlivedWait(build, project.buildStartUncertainSince),
+          );
           if (running) {
             await release();
             return { outcome: 'skipped', reason: 'in_progress', buildId: running.buildId };
@@ -387,10 +410,21 @@ export async function runEnvironmentBuild(
         const last = await builds.get(ctx, environment.settings, project.lastBuildId);
         // Two runs polling one template fight over it (each poll resubmits its
         // own definition and the provider cancels the other), so a running
-        // build is never joined by a second one, whatever asked.
-        if (last.status === 'pending' || last.status === 'building') {
+        // build is never joined by a second one, whatever asked. One the
+        // provider still reports running past the workflow's own wait has no
+        // run polling it any more and is treated as failed.
+        if (
+          (last.status === 'pending' || last.status === 'building') &&
+          !outlivedWait(last, project.lastBuildAttemptedAt)
+        ) {
           await release();
-          return { outcome: 'skipped', reason: 'in_progress', buildId: project.lastBuildId };
+          return {
+            outcome: 'skipped',
+            reason: 'in_progress',
+            buildId: project.lastBuildId,
+            ...(last.templateId ? { templateId: last.templateId } : {}),
+            ...(project.lastBuildHeads ? { heads: project.lastBuildHeads } : {}),
+          };
         }
         // A ready build whose poll ran out or died with its host was never
         // pinned; pin it now so the skip below compares against what it built.

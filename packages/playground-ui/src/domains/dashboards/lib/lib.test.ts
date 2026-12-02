@@ -20,6 +20,7 @@ import {
   buildTableRows,
   countRows,
   formatChange,
+  formatValue,
   listedRows,
   openingView,
   parseColumns,
@@ -592,6 +593,14 @@ describe('table rows', () => {
     expect(formatChange(valueChange(errors, 0.3, undefined), errors)).toBe('—');
     expect(formatChange(valueChange(errors, 0.3, 0.1), errors)).toBe('+20.0 pt');
     expect(formatChange(valueChange(errors, 0.1, 0.1), errors)).toBe('0 pt');
+  });
+
+  it('shows a score column with two decimals', () => {
+    const count = valueColumn('count');
+    const score: ValueColumn = { ...count, options: { ...count.options, format: 'score' } };
+    expect(parseColumns([score])).toEqual({ columns: [score], issues: [] });
+    expect(formatValue(score, 0.853, undefined)).toBe('0.85');
+    expect(formatValue(score, 1, undefined)).toBe('1.00');
   });
 
   it('drills into a row by its dimensions, an entity as a span filter', () => {
