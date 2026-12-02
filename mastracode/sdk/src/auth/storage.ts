@@ -447,7 +447,7 @@ export class AuthStorage {
   async login(
     providerId: OAuthProviderId,
     callbacks: OAuthLoginCallbacks,
-    opts?: { replaceAccountId?: string; activate?: boolean },
+    opts?: { replaceAccountId?: string; activate?: boolean; renewHeld?: boolean },
   ): Promise<OAuthAccountRecord> {
     const provider = getOAuthProvider(providerId);
     if (!provider) {
