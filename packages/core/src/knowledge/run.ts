@@ -5,7 +5,7 @@ import type {
   KnowledgeReadScope,
   KnowledgeStorage,
 } from '../storage/domains/knowledge';
-import { knowledgeScopeReadable, parseKnowledgePageRef } from '../storage/domains/knowledge';
+import { canonicalKnowledgeName, knowledgeScopeReadable, parseKnowledgePageRef } from '../storage/domains/knowledge';
 import { knowledgeRoleOn } from './access';
 import { mintKnowledgeAgentScopes } from './agent-scopes';
 import {
@@ -135,7 +135,9 @@ export class KnowledgeRun {
    * Resolves a page reference through the run's read view: a page id, a scope address,
    * `<scope>#<key>[/<key>…]` (walked key by key), or an exact name (ambiguous names are refused with candidate ids).
    * A scope that hasn't been created yet is not found, unless `createAt` is given and the run's rules give it at
-   * least that role there: model-supplied references never create scope pages on a read.
+   * least that role there: model-supplied references never create scope pages on a read. In a write run, a held
+   * scope that start left for its first write ({@link KnowledgeScopeRuntime.defersOnWrite}) is created by any
+   * reference to it, even without `createAt`, as start would have created it.
    */
   async page(ref: string, createAt?: KnowledgeRole): Promise<KnowledgePage> {
     const byId = await this.storage.getPage({ id: ref, read: this.read });
@@ -152,15 +154,23 @@ export class KnowledgeRun {
       return page;
     }
 
-    const match = this.runtime.compiled.match(ref);
-    if (match) {
-      // A held `create: 'on-write'` scope may not exist yet where it would have been created at start, so
-      // its address keeps scope precedence: a write run creates it, as a start would have, and a read run
-      // finds nothing; neither falls back to a page with that name.
-      const deferred = match.compiled.declaration.create === 'on-write' && this.principals.includes(ref);
+    if (this.runtime.compiled.match(ref)) {
+      // A held scope start left for its first write keeps scope precedence for its address: a write run
+      // creates it, as start would have, and a read run finds nothing; neither falls back to a page with that name.
+      const deferred = this.principals.includes(ref) && this.runtime.defersOnWrite(ref);
       const scope = await this.#readableScope(ref, createAt ?? (deferred && this.writes ? 'viewer' : undefined));
       if (scope) return scope;
       if (deferred) throw new KnowledgeNotFoundError(ref);
+    }
+    // A name like a held deferred address (`Thread:t-1`) would match its scope page by name had start created
+    // it, so a write run creates it first and the lookup below sees what it would have seen.
+    if (this.writes) {
+      const name = canonicalKnowledgeName(ref);
+      for (const address of this.principals) {
+        if (address !== ref && canonicalKnowledgeName(address) === name && this.runtime.defersOnWrite(address)) {
+          await this.#readableScope(address, 'viewer');
+        }
+      }
     }
 
     const named = await this.storage.findPagesByName({ name: ref, read: this.read, limit: NAME_CANDIDATES });
