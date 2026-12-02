@@ -36,6 +36,7 @@ import { resolveCredentialStore } from '../agents/credential-resolver.js';
 import {
   advanceHostModelRoute,
   requestModelRoute,
+  requestRouteEntry,
   resolveModel,
   resolveRequestThinkingLevel,
 } from '../agents/model.js';
@@ -381,14 +382,17 @@ export function requestHasUntriedAccount(
   // that names a rate limit is an outage to rotation, which switches nothing for it.
   if (classifyRotationError(args.error).kind !== 'rotate') return false;
   const { requestContext } = args;
-  const providerId = providerFromError(args.error) ?? providerFromSession(args);
+  // The entry the request runs on now, as rotation reads it: a host route may have moved past its first.
+  const entry = requestRouteEntry(requestContext, getRoutingController(args));
+  const providerId =
+    providerFromError(args.error) ?? (entry ? providerFromModelId(entry.modelId) : providerFromSession(args));
   if (!providerId || isRequestAccountRoutingExhausted(requestContext, providerId)) return false;
-  const route = resolveAccountRoute(args);
+  const route = resolveAccountRoute(args, entry);
   if (route?.providerId === providerId && getRouteTargetAccountId(route) !== undefined) return false;
   // Read the accounts the way rotation will, after a reload: another process
   // may have removed the one this store still holds.
   store.reload();
-  const current = getRequestAccountSelection(requestContext, providerId) ?? store.getActiveAccount?.(providerId)?.id;
+  const current = getRequestActiveAccount(args, store, providerId)?.id;
   const tried = requestContext ? triedByRequest.get(requestContext) : undefined;
   return (store.listAccounts?.(providerId) ?? []).some(account => account.id !== current && !tried?.has(account.id));
 }

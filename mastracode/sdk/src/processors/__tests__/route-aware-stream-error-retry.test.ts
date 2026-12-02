@@ -1,6 +1,7 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { describe, expect, it } from 'vitest';
-import { AccountRotationProcessor } from '../../auth/account-rotation-processor.js';
+import { advanceHostModelRoute, setHostModelRoute } from '../../agents/model.js';
+import { AccountRotationProcessor, requestHasUntriedAccount } from '../../auth/account-rotation-processor.js';
 import type { CredentialStore, OAuthAccountRecord } from '../../auth/types.js';
 import { MODEL_FALLBACK_STATE_KEY } from '../../model-fallback.js';
 import { RouteAwareStreamErrorRetryProcessor } from '../route-aware-stream-error-retry.js';
@@ -180,5 +181,32 @@ describe('RouteAwareStreamErrorRetryProcessor on a rate limit', () => {
     });
 
     expect(await retrying(subscriptions('work', 'home')).processAPIError(args as never)).toEqual({ retry: true });
+  });
+});
+
+describe('requestHasUntriedAccount', () => {
+  const rateLimit = Object.assign(new Error('Rate limited'), { statusCode: 429 });
+
+  it('counts the active account as in use when the store marks it only in its list', () => {
+    const { requestContext } = rateLimitedRequest('anthropic/claude-fable-5', {});
+    const [work] = subscriptions('work').listAccounts!('anthropic');
+    const store: CredentialStore = { ...subscriptions(), listAccounts: () => [work!], getActiveAccount: undefined };
+
+    expect(requestHasUntriedAccount({ error: rateLimit, requestContext }, store)).toBe(false);
+  });
+
+  it("reads the provider a host route moved on to, not the route's first", () => {
+    const { requestContext } = rateLimitedRequest('anthropic/claude-fable-5', {});
+    setHostModelRoute(requestContext, [{ modelId: 'anthropic/claude-fable-5' }, { modelId: 'openai/gpt-5.6-sol' }]);
+    advanceHostModelRoute(requestContext);
+    const anthropic = subscriptions('work', 'home').listAccounts!('anthropic');
+    const [solo] = subscriptions('solo').listAccounts!('openai');
+    const store: CredentialStore = {
+      ...subscriptions(),
+      listAccounts: providerId => (providerId === 'anthropic' ? anthropic : [solo!]),
+      getActiveAccount: providerId => (providerId === 'anthropic' ? anthropic[0] : solo),
+    };
+
+    expect(requestHasUntriedAccount({ error: rateLimit, requestContext }, store)).toBe(false);
   });
 });
