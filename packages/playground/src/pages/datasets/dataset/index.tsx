@@ -10,11 +10,11 @@ import {
   DatasetSchemaDialog,
   DeleteDatasetDialog,
   DuplicateDatasetDialog,
+  useDatasetItemsCopy,
   useDatasetItemsUrlState,
 } from '@mastra/playground-ui/domains/datasets';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { ExperimentsIcon } from '@mastra/playground-ui/icons/ExperimentsIcon';
-import { useMastraClient } from '@mastra/react';
 import { useDataset, useDatasetItems, useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { useState } from 'react';
 import { Link, useMatch, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -33,13 +33,13 @@ type OpenDialog = 'add-item' | 'duplicate' | 'schema' | 'delete' | 'experiment';
 /** The page once the dataset has loaded: its items, its actions and their dialogs. */
 function LoadedDatasetPage({ dataset }: { dataset: DatasetRecord }) {
   const navigate = useNavigate();
-  const client = useMastraClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const currentItemId = useMatch('/datasets/:datasetId/items/:itemId')?.params.itemId;
   const { activeVersion } = useDatasetItemsUrlState(searchParams, setSearchParams);
   // The version's items in their stored order: the item panel steps through them, and they gate the actions.
   const items = useDatasetItems({ datasetId: dataset.id, version: activeVersion });
-  const { createDataset, addItem, updateDataset, deleteDataset } = useDatasetMutations();
+  const { updateDataset, deleteDataset } = useDatasetMutations();
+  const { duplicate } = useDatasetItemsCopy();
   const [openDialog, setOpenDialog] = useState<OpenDialog>();
   const dialogProps = (dialog: OpenDialog) => ({
     open: openDialog === dialog,
@@ -95,11 +95,7 @@ function LoadedDatasetPage({ dataset }: { dataset: DatasetRecord }) {
       <DuplicateDatasetDialog
         {...dialogProps('duplicate')}
         source={dataset}
-        onListItems={(page, perPage) => client.listDatasetItems(dataset.id, { page, perPage })}
-        onCreateDataset={params =>
-          createDataset.mutateAsync({ ...params, targetType: dataset.targetType ?? undefined })
-        }
-        onAddItem={params => addItem.mutateAsync(params)}
+        onDuplicate={(fields, onProgress) => duplicate(dataset, fields, onProgress)}
         onSuccess={id => void navigate(`/datasets/${id}`)}
       />
       <DatasetSchemaDialog

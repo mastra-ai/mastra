@@ -11,6 +11,10 @@ export type { DatasetItemsOrderBy, DatasetTargetFilter, DatasetsOrderBy } from '
 export * from './hooks/use-target-filter-fields';
 export * from './hooks/target-filter-items';
 export { useAllDatasetVersions } from './hooks/use-all-dataset-versions';
+export { useDatasetItemsCopy } from './hooks/use-dataset-items-copy';
+export type { NewDatasetFields } from './hooks/use-dataset-items-copy';
+export { copyOfItem } from './utils/dataset-item-copy';
+export type { DatasetCopyProgress, DatasetItemCopy, OnDatasetCopyProgress } from './utils/dataset-item-copy';
 export { useTargetAgentTools } from './hooks/use-target-agent-tools';
 export type { DatasetVersion } from '@mastra/react/hooks/datasets';
 export { buildDefaultExperimentName, createNameSuffix } from './utils/default-names';

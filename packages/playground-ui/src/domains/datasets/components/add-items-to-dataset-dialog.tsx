@@ -1,8 +1,10 @@
 'use client';
 
-import type { AddDatasetItemParams, DatasetItem, DatasetRecord } from '@mastra/client-js';
+import type { DatasetRecord } from '@mastra/client-js';
 import { useState } from 'react';
-import { isRecord } from '../utils/item-payload-guards';
+import type { OnDatasetCopyProgress } from '../utils/dataset-item-copy';
+import { DatasetCopyProgress } from './dataset-copy-progress';
+import { useDatasetCopyAction } from './use-dataset-copy-action';
 import {
   Dialog,
   DialogAction,
@@ -22,122 +24,97 @@ import { toast } from '@/utils/toast';
 export interface AddItemsToDatasetDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The items to copy. */
-  items: DatasetItem[];
+  /** How many items are copied. */
+  itemCount: number;
   /** The datasets the items can be copied to, as the host loaded them (leave the current one out). */
   datasets: DatasetRecord[];
-  /** Adds one copied item; the dialog copies them one by one and shows its progress. */
-  onAddItem: (params: AddDatasetItemParams) => Promise<unknown>;
+  /** Copies the items to the picked dataset (e.g. `useDatasetItemsCopy().copyItems`), reporting its progress. */
+  onAdd: (datasetId: string, onProgress: OnDatasetCopyProgress) => Promise<unknown>;
   onSuccess?: (datasetId: string) => void;
 }
 
+const reason = (error: unknown) => (error instanceof Error ? error.message : 'Unknown error');
+const items = (count: number) => `${count} item${count === 1 ? '' : 's'}`;
+
+type CopyAction = ReturnType<typeof useDatasetCopyAction<[string]>>;
+
+function TargetDatasetForm({
+  itemCount,
+  datasets,
+  copy,
+}: Pick<AddItemsToDatasetDialogProps, 'itemCount' | 'datasets'> & { copy: CopyAction }) {
+  const [selectedDatasetId, setSelectedDatasetId] = useState('');
+
+  return (
+    <Form
+      onSubmit={event => {
+        event.preventDefault();
+        if (selectedDatasetId) void copy.run(selectedDatasetId);
+      }}
+    >
+      <DialogBody>
+        <Field>
+          <FieldLabel required>Target Dataset</FieldLabel>
+          <Select value={selectedDatasetId} onValueChange={setSelectedDatasetId} disabled={copy.isRunning}>
+            <SelectTrigger>
+              <SelectValue placeholder="Select a dataset" />
+            </SelectTrigger>
+            <SelectContent>
+              {datasets.length === 0 ? (
+                <Txt as="p" variant="body" tone="muted" className="px-2 py-4 text-center">
+                  No other datasets available
+                </Txt>
+              ) : (
+                datasets.map(dataset => (
+                  <SelectItem key={dataset.id} value={dataset.id}>
+                    {dataset.name}
+                  </SelectItem>
+                ))
+              )}
+            </SelectContent>
+          </Select>
+        </Field>
+        <Txt tone="muted">{items(itemCount)} will be copied to the selected dataset</Txt>
+        {copy.progress && <DatasetCopyProgress progress={copy.progress} />}
+      </DialogBody>
+      <DialogFooter>
+        <DialogCancel>Cancel</DialogCancel>
+        <DialogAction type="submit" disabled={!selectedDatasetId}>
+          Add items
+        </DialogAction>
+      </DialogFooter>
+    </Form>
+  );
+}
+
+/** Copies items to another dataset the host lists, through its `onAdd`. */
 export function AddItemsToDatasetDialog({
   open,
   onOpenChange,
-  items,
+  itemCount,
   datasets,
-  onAddItem,
+  onAdd,
   onSuccess,
 }: AddItemsToDatasetDialogProps) {
-  const [selectedDatasetId, setSelectedDatasetId] = useState<string>('');
-  const [isAdding, setIsAdding] = useState(false);
-  const [progress, setProgress] = useState(0);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (!selectedDatasetId) {
-      toast.error('Please select a dataset');
-      return;
-    }
-
-    setIsAdding(true);
-    setProgress(0);
-
-    try {
-      for (const [i, item] of items.entries()) {
-        await onAddItem({
-          datasetId: selectedDatasetId,
-          input: item.input,
-          groundTruth: item.groundTruth,
-          metadata: isRecord(item.metadata) ? item.metadata : undefined,
-        });
-        setProgress(i + 1);
-      }
-
-      const targetDataset = datasets.find(dataset => dataset.id === selectedDatasetId);
-      toast.success(`Added ${items.length} item${items.length !== 1 ? 's' : ''} to "${targetDataset?.name}"`);
-
-      setSelectedDatasetId('');
-      setIsAdding(false);
-      setProgress(0);
+  const copy = useDatasetCopyAction(
+    async (datasetId: string, onProgress: OnDatasetCopyProgress) => {
+      await onAdd(datasetId, onProgress);
+      const target = datasets.find(dataset => dataset.id === datasetId);
+      toast.success(`Added ${items(itemCount)} to "${target?.name ?? datasetId}"`);
       onOpenChange(false);
-
-      onSuccess?.(selectedDatasetId);
-    } catch (error) {
-      toast.error(`Failed to add items: ${error instanceof Error ? error.message : 'Unknown error'}`);
-      setIsAdding(false);
-      setProgress(0);
-    }
-  };
-
-  const progressPercent = items.length > 0 ? (progress / items.length) * 100 : 0;
+      onSuccess?.(datasetId);
+    },
+    error => toast.error(`Failed to add items: ${reason(error)}`),
+  );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} pending={isAdding}>
+    <Dialog open={open} onOpenChange={onOpenChange} pending={copy.isRunning}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Add Items to Dataset</DialogTitle>
         </DialogHeader>
-        <Form onSubmit={handleSubmit}>
-          <DialogBody>
-            <Field>
-              <FieldLabel required>Target Dataset</FieldLabel>
-              <Select value={selectedDatasetId} onValueChange={setSelectedDatasetId} disabled={isAdding}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select a dataset" />
-                </SelectTrigger>
-                <SelectContent>
-                  {datasets.length === 0 ? (
-                    <Txt as="p" variant="body" tone="muted" className="px-2 py-4 text-center">
-                      No other datasets available
-                    </Txt>
-                  ) : (
-                    datasets.map(dataset => (
-                      <SelectItem key={dataset.id} value={dataset.id}>
-                        {dataset.name}
-                      </SelectItem>
-                    ))
-                  )}
-                </SelectContent>
-              </Select>
-            </Field>
-
-            <Txt tone="muted">
-              {items.length} item{items.length !== 1 ? 's' : ''} will be copied to the selected dataset
-            </Txt>
-
-            {isAdding && (
-              <div className="space-y-2">
-                <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full bg-success-indicator transition-all duration-200"
-                    style={{ width: `${progressPercent}%` }}
-                  />
-                </div>
-                <Txt tone="muted">
-                  Adding items: {progress} / {items.length}
-                </Txt>
-              </div>
-            )}
-          </DialogBody>
-          <DialogFooter>
-            <DialogCancel onClick={() => setSelectedDatasetId('')}>Cancel</DialogCancel>
-            <DialogAction type="submit" disabled={!selectedDatasetId || datasets.length === 0}>
-              Add items
-            </DialogAction>
-          </DialogFooter>
-        </Form>
+        {/* Mounted only while open, so every opening starts without a pick. */}
+        <TargetDatasetForm itemCount={itemCount} datasets={datasets} copy={copy} />
       </DialogContent>
     </Dialog>
   );

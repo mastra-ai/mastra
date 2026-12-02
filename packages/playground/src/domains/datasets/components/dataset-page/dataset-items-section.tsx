@@ -5,6 +5,7 @@ import {
   CSVImportDialog,
   CreateDatasetFromItemsDialog,
   JSONImportDialog,
+  useDatasetItemsCopy,
   useItemSelection,
 } from '@mastra/playground-ui/domains/datasets';
 import { useDatasetMutations, useDatasets } from '@mastra/react/hooks/datasets';
@@ -23,7 +24,7 @@ function CopyItemsDialog({
   onClose: () => void;
 }) {
   const datasets = useDatasets();
-  const { addItem } = useDatasetMutations();
+  const { copyItems } = useDatasetItemsCopy();
   const onOpenChange = (open: boolean) => {
     if (!open) onClose();
   };
@@ -33,9 +34,9 @@ function CopyItemsDialog({
     <AddItemsToDatasetDialog
       open
       onOpenChange={onOpenChange}
-      items={items}
+      itemCount={items.length}
       datasets={datasets.data.datasets.filter(dataset => dataset.id !== datasetId)}
-      onAddItem={params => addItem.mutateAsync(params)}
+      onAdd={(targetId, onProgress) => copyItems(targetId, items, onProgress)}
     />
   );
 }
@@ -54,7 +55,8 @@ export function DatasetItemsSection({ dataset, onAddItem, toolbarActions }: Data
   const [creatingFrom, setCreatingFrom] = useState<DatasetItem[]>();
   const [copying, setCopying] = useState<DatasetItem[]>();
   const selection = useItemSelection();
-  const { batchInsertItems, createDataset, addItem, deleteItems } = useDatasetMutations();
+  const { batchInsertItems, deleteItems } = useDatasetMutations();
+  const { createFromItems } = useDatasetItemsCopy();
 
   const importItems = async (items: Parameters<typeof batchInsertItems.mutateAsync>[0]['items']) => {
     await batchInsertItems.mutateAsync({ datasetId: dataset.id, items });
@@ -103,9 +105,8 @@ export function DatasetItemsSection({ dataset, onAddItem, toolbarActions }: Data
           onOpenChange={open => {
             if (!open) doneWithChecked();
           }}
-          items={creatingFrom}
-          onCreateDataset={params => createDataset.mutateAsync(params)}
-          onAddItem={params => addItem.mutateAsync(params)}
+          itemCount={creatingFrom.length}
+          onCreate={(fields, onProgress) => createFromItems(fields, creatingFrom, onProgress)}
         />
       )}
       {copying && <CopyItemsDialog datasetId={dataset.id} items={copying} onClose={doneWithChecked} />}
