@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -804,6 +805,37 @@ describe('several subscriptions of one provider', () => {
 
       expect(await again.json()).toMatchObject({ status: 'complete', alreadySignedIn: expect.any(Object) });
       expect(fileStorage.listAccounts('anthropic').map(a => a.access)).toEqual(['a-work', 'a-home-2']);
+    });
+
+    it('recognizes a held subscription by its pre-A13 id once its token has rotated', async () => {
+      const legacyId = (refresh: string) =>
+        `anthropic:${createHash('sha256').update(refresh).digest('hex').slice(0, 8)}`;
+      const entry = (refresh: string, label: string, active: boolean) => ({
+        type: 'oauth-account',
+        id: legacyId(refresh),
+        label,
+        addedAt: '2026-01-01T00:00:00.000Z',
+        active,
+        access: `a-${label.toLowerCase()}`,
+        expires: WORK.expires,
+      });
+      await writeFile(
+        join(dir, 'auth.json'),
+        JSON.stringify({
+          anthropic: { type: 'oauth', ...WORK },
+          [`accounts:${legacyId('r-work')}`]: { ...entry('r-work', 'Work', true), refresh: 'r-work' },
+          [`accounts:${legacyId('r-home')}`]: { ...entry('r-home', 'Home', false), refresh: 'r-home-rotated' },
+        }),
+      );
+      fileStorage = new AuthStorage(join(dir, 'auth.json'));
+
+      const again = await signInClaude(localApp(), { ...HOME, access: 'a-home-2' }, { accountId: legacyId('r-work') });
+
+      expect(await again.json()).toEqual({ status: 'complete', ok: true, alreadySignedIn: { label: 'Home' } });
+      expect(fileStorage.listAccounts('anthropic').map(a => [a.label, a.access])).toEqual([
+        ['Work', 'a-work'],
+        ['Home', 'a-home-2'],
+      ]);
     });
 
     it('removes one subscription', async () => {

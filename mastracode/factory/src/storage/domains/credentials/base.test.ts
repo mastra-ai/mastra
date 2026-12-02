@@ -272,6 +272,30 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await store.getCredential(alice, 'anthropic')).toEqual({ type: 'api_key', key: 'sk-alice' });
     });
 
+    it('removing the last account misses an API key saved over it in the same millisecond', async () => {
+      const backend = new LibSQLFactoryStorage({ id: 'credentials-test', url: ':memory:' });
+      const store = backend.registerDomain(new ModelCredentialsStorage());
+      await backend.init();
+      onTestFinished(() => backend.close());
+      await store.addAccount(alice, 'anthropic', oauth('only', fresh()));
+      const [only] = await store.listAccounts(org, 'alice');
+      const [read] = await store.listCredentials(org, 'alice');
+      const deleteMany = backend.ops.deleteMany.bind(backend.ops);
+      vi.spyOn(backend.ops, 'deleteMany').mockImplementationOnce(async (collection, where) => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(read!.updatedAt);
+        try {
+          await store.setCredential(alice, 'anthropic', { type: 'api_key', key: 'sk-alice' });
+        } finally {
+          vi.useRealTimers();
+        }
+        return deleteMany(collection, where);
+      });
+
+      expect(await store.removeAccount(alice, 'anthropic', only!.id)).toBe(false);
+      expect(await store.getCredential(alice, 'anthropic')).toEqual({ type: 'api_key', key: 'sk-alice' });
+    });
+
     it('gives a request pinned to a subscription an API key replaced nothing, not the key', async () => {
       const store = await makeStore();
       await store.addAccount(alice, 'anthropic', oauth('replaced', fresh()));
