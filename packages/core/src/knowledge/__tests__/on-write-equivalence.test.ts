@@ -385,4 +385,43 @@ describe("create: 'on-write' refusals leave no scope behind", () => {
     expect(eager).toEqual({ refused: true, source: true, rows: 1 });
     expect(lazy).toEqual({ refused: true, source: true, rows: 0 });
   });
+
+  // Not deferred: no `create`, and not held. Main's merge-into creates it at editor, then refuses on owner.
+  for (const withDecoy of [false, true]) {
+    it(`merging into a declared, unheld scope${withDecoy ? ' with a page of its name' : ''} is refused as on main`, async () => {
+      const w = await world({
+        ...ownerOrg,
+        'policy:$orgId': { access: [{ principal: 'org:$orgId', role: 'editor' }] },
+      });
+      const orgOnly = ['org:acme'];
+      const decoyId = withDecoy
+        ? (
+            await w.call('knowledge_page', orgOnly, {
+              op: 'write',
+              scope: 'org:acme',
+              name: 'policy:acme',
+              body: 'decoy',
+            })
+          ).page.id
+        : undefined;
+      const { page } = await w.call('knowledge_page', orgOnly, {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Src',
+        body: 'src',
+      });
+      const result = await outcome(
+        w.call('knowledge_page', orgOnly, { op: 'merge', page: page.id, into: 'policy:acme' }),
+      );
+      const source = await w.store.getPage({ id: page.id, read: 'all' });
+      const decoyPage = decoyId ? await w.store.getPage({ id: decoyId, read: 'all' }) : undefined;
+      expect(result).toBe('Merging a page across scopes needs owner on "policy:acme"; this run has editor there.');
+      expect(source?.deletedAt).toBeFalsy();
+      if (decoyId) {
+        expect(decoyPage?.body).toBe('decoy');
+        expect(decoyPage?.deletedAt).toBeFalsy();
+      }
+      expect((await w.store.getScopesByAddress(['policy:acme'])).length).toBe(1);
+    });
+  }
 });

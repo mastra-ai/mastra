@@ -169,7 +169,8 @@ export class KnowledgeRun {
       // none falls back to a page with that name.
       const deferred = this.principals.includes(ref) && this.runtime.defersOnWrite(ref);
       if (options.refusesScope) {
-        const scope = await this.#readableScope(ref, undefined);
+        // Only a deferred scope is left uncreated; any other is resolved exactly as without the intent.
+        const scope = await this.#readableScope(ref, deferred ? undefined : createAt);
         if (scope) return scope;
         if (deferred) throw new KnowledgeScopePageRefusedError(ref);
       } else {
