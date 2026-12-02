@@ -158,7 +158,7 @@ Mastra logs a warning when a setup can't support several processes:
 
 The first two cases share one warning, logged the first time an evented run is created. The others are separate warnings:
 
-- The server cache warning begins with `Evented agents aren't supported on several processes with this setup: the server cache is an InMemoryServerCache`. Each process that can run an evented agent's steps logs it at startup, including dedicated workers. Mastra treats any other cache class as shared.
+- The server cache warning begins with `Evented agents aren't supported on several processes with this setup` and names the in-memory cache: `cache` on `Mastra`, or the cache of a `CachingPubSub` you configured as `pubsub`. Each process that can run an evented agent's steps logs it at startup, including dedicated workers. Mastra treats any other cache class as shared.
 - The signals warning begins with `Signals sent to running evented agents aren't supported on several processes with this setup`, logged the first time such a run starts. It names the cause: the run has no memory, thread, or `resourceId`, the agent's memory storage doesn't keep pending signals, or that storage keeps them in one process.
 
 The default `EventEmitterPubSub` doesn't trigger the warning, because its events never leave the process. `UnixSocketPubSub` triggers it even when one process uses the socket, because Mastra can't tell how many processes share it.

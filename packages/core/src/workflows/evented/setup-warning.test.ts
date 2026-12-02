@@ -21,7 +21,7 @@ import { Mastra } from '../../mastra';
 import { sharedBroker } from '../../mastra/test-utils/shared-broker';
 import { InMemoryStore } from '../../storage/mock';
 
-const CACHE_WARNING = 'the server cache is an InMemoryServerCache';
+const CACHE_WARNING = "Evented agents aren't supported on several processes with this setup";
 
 /** Stands in for a cache every process reaches, such as `RedisServerCache`. */
 class SharedServerCache extends MastraServerCache {
@@ -101,11 +101,23 @@ describe('evented agents on a pubsub shared by several processes', () => {
     expect(worker.cacheWarnings()).toHaveLength(1);
   });
 
-  it('warns when the configured CachingPubSub keeps its run logs in an in-memory cache', () => {
+  // Steps reuse the configured CachingPubSub and its cache, so `cache` on Mastra doesn't help here.
+  it('points at the configured CachingPubSub when it keeps its run logs in an in-memory cache', () => {
     const pubsub = new CachingPubSub(sharedBroker().connect(), new InMemoryServerCache());
     const { cacheWarnings } = startProcess({ pubsub, cache: new SharedServerCache() });
 
-    expect(cacheWarnings()).toHaveLength(1);
+    expect(cacheWarnings()).toEqual([
+      [
+        "Evented agents aren't supported on several processes with this setup: the configured CachingPubSub keeps run logs in an InMemoryServerCache, which only this process reads. Give that CachingPubSub a server cache every process shares, such as RedisServerCache. See https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents",
+      ],
+    ]);
+  });
+
+  it('stays quiet when the configured CachingPubSub has a shared cache', () => {
+    const pubsub = new CachingPubSub(sharedBroker().connect(), new SharedServerCache());
+    const { cacheWarnings } = startProcess({ pubsub });
+
+    expect(cacheWarnings()).toEqual([]);
   });
 
   it('stays quiet with a server cache every process shares', () => {

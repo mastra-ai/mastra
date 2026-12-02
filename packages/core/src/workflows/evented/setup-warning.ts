@@ -101,14 +101,18 @@ export function warnUnsharedAgentSignals(mastra: Mastra, reason: UnsharedAgentSi
 export function warnProcessLocalServerCache(mastra: Mastra): void {
   if (warnedCacheHosts.has(mastra) || process.env.MASTRA_DISABLE_EVENTED_SETUP_WARNING === 'true') return;
   const pubsub = mastra.pubsub;
-  // A configured CachingPubSub keeps the run logs in its own cache.
-  const cache = pubsub instanceof CachingPubSub ? pubsub.getCache() : mastra.serverCache;
+  // A configured CachingPubSub keeps the run logs in its own cache, so `cache` on Mastra doesn't apply.
+  const wrapped = pubsub instanceof CachingPubSub;
+  const cache = wrapped ? pubsub.getCache() : mastra.serverCache;
   if (!keepsRunLogsInProcess(pubsub, cache)) return;
 
+  const problem = wrapped
+    ? `the configured CachingPubSub keeps run logs in an InMemoryServerCache, which only this process reads. Give that CachingPubSub a server cache every process shares`
+    : `the server cache is an InMemoryServerCache, which only this process reads. Set \`cache\` on Mastra to a server cache every process shares`;
   warnedCacheHosts.add(mastra);
   mastra
     .getLogger()
     ?.warn(
-      `Evented agents aren't supported on several processes with this setup: the server cache is an InMemoryServerCache, which only this process reads. Set \`cache\` on Mastra to a server cache every process shares, such as RedisServerCache. See ${DOCS_URL}`,
+      `Evented agents aren't supported on several processes with this setup: ${problem}, such as RedisServerCache. See ${DOCS_URL}`,
     );
 }
