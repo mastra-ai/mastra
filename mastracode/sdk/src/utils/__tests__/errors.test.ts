@@ -68,7 +68,6 @@ describe('parseError', () => {
     const parsed = parseError({
       name: 'AI_APICallError',
       message: 'Service Unavailable',
-      isRetryable: true,
       statusCode: 503,
       modelId: 'claude-opus-4-5',
       codes: ['overloaded_error'],
