@@ -1,5 +1,9 @@
 import { useMemo } from 'react';
-import { BoardSettingsHostContext, isIntakeProvider } from '@mastra/playground-ui/domains/factory';
+import {
+  BoardSettingsHostContext,
+  isIntakeProvider,
+  MODEL_DEFAULTS_ANCHORS,
+} from '@mastra/playground-ui/domains/factory';
 import type { BoardSettingsHost, BoardSettingsLeaveGuard, IntakeProvider } from '@mastra/playground-ui/domains/factory';
 import type { ReactNode } from 'react';
 import { useBeforeUnload, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router';
@@ -99,6 +103,7 @@ export function RouterBoardSettingsHost({
       skillHref: skillName => skillPath(factoryId, skillName),
       skillsHref: () => settingsSectionPath(factoryId, 'skills'),
       newSkillHref: () => newSkillPath(factoryId),
+      modelPacksHref: () => settingsSectionPath(factoryId, 'models', MODEL_DEFAULTS_ANCHORS.factory),
       navigate: (href, options) => void navigate(href, options),
       searchParams,
       tabsLeading: <ChatHeaderSidebarTrigger />,

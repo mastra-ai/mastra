@@ -1,5 +1,315 @@
 # @mastra/factory
 
+## 0.32.0-alpha.21
+
+### Minor Changes
+
+- A board phase can now set what the code agent runs it on, with `runner.model`: one of the project's model packs, or one model at a thinking level, the same choice a person makes in a session. A card switches model when it moves to the next phase. A model picked in the session still wins, and a phase without one runs on the default pack. ([#32184](https://github.com/mastra-ai/mastra/pull/32184))
+
+  ```ts
+  runner: { context: 'work', model: { kind: 'pack', packId: 'cheap' } }
+  ```
+
+  A host that serves boards from Factory storage enables it by passing `projectModelPacks: projectModelPacksOf(projectsStorage)` to `ProjectBoardCache`.
+
+  `resolveModelSelection()` from `@mastra/factory/model-packs` now takes the phase's model and returns the route a run follows instead of a pack. Read its models in order with `modelRouteModels(route)`, which returns `[]` for no route.
+
+  ```ts
+  // Before
+  const models = resolveModelSelection(set, stored, sessionModelId)?.models ?? [];
+  // After
+  const models = modelRouteModels(resolveModelSelection(set, stored, sessionModelId, phaseModel));
+  ```
+
+### Patch Changes
+
+- Fixed GitHub pull requests opened by Factory attaching to their existing cards on stored boards instead of creating duplicate intake cards. ([#32237](https://github.com/mastra-ai/mastra/pull/32237))
+
+- Updated dependencies [[`3f5abf5`](https://github.com/mastra-ai/mastra/commit/3f5abf5a32d7eb95af6fa0dfbd48061c746e572c), [`f01e583`](https://github.com/mastra-ai/mastra/commit/f01e583f76a4e28d6fe617d34c5f044d436b6dd4), [`39f336e`](https://github.com/mastra-ai/mastra/commit/39f336e13077788f919734a9ff5044e1943cdb9a)]:
+  - @mastra/core@1.87.0-alpha.20
+  - @mastra/auth-studio@1.5.0-alpha.2
+  - @mastra/code-sdk@1.22.0-alpha.20
+
+## 0.32.0-alpha.20
+
+### Patch Changes
+
+- Updated dependencies:
+  - @mastra/connect@1.6.0-alpha.5
+
+## 0.32.0-alpha.19
+
+### Minor Changes
+
+- Skill pages in Factory now show the files of every skill, not only skills the project created. Built-in skills and skills from the `factory-skills/` folder or `MastraFactory({ skills })` list their `references/`, `scripts/`, and `assets/` files, with files that can't be edited (binary files, or files outside those folders) shown by name and size. ([#32110](https://github.com/mastra-ai/mastra/pull/32110))
+
+  Admins can edit those files too. Saving a file change gives the project its own copy of the skill's files, and the skill's page says that changes to the original's files won't show up until the skill is reverted. Files that can't be edited keep coming from the original.
+
+- Skills created in the Factory UI can now bundle files next to their `SKILL.md`. Add references, scripts, or templates on the skill's page under `references/`, `scripts/`, or `assets/`, and agents read them with the skill like the files of a skill folder. ([#31920](https://github.com/mastra-ai/mastra/pull/31920))
+
+  `factory.saveSkill(name, content, files)` in `@mastra/client-js` and `useFactorySkillEditMutation` in `@mastra/react` accept the files map, and the shared skill editor in `@mastra/playground-ui` takes host-owned fields as children with `dirty` and `problem` props.
+
+  ```ts
+  await factory.saveSkill('release-notes', skillMarkdown, {
+    'references/style.md': 'Use short sentences.',
+    'scripts/tag.sh': 'git tag "v$1"',
+  });
+  ```
+
+  Leave out `files` to keep the skill's current files, or pass `{}` to remove them.
+
+- Adoption onto the workflow board engine now matches the state cards are really in, across restarts, rolling deploys and switches back to the default engine. Factory checks open cards again every five minutes and takes on any card its run doesn't hold on its board and in its phase. After a stretch on the default engine it takes every open card on afresh, while a deployment already on the workflow engine keeps its cards' records when it upgrades. A card is adopted by its own phase's run, keeps the moves and run ends its run already heard, and one project's unreadable cards no longer stop the others. A walk that adopts nothing costs two queries. ([#32046](https://github.com/mastra-ai/mastra/pull/32046))
+
+  ```ts
+  import { MastraFactory, createWorkflowBoardEngine } from '@mastra/factory';
+
+  // Switching back and forth is safe: each switch to this engine takes open cards on afresh.
+  const factory = new MastraFactory({ storage, boardEngine: createWorkflowBoardEngine });
+  ```
+
+  A custom engine can let the walk skip cards it holds through the new optional `holdsWhereTheyAre()` member, and reads whether a card's session holds a run parked on a person's answer through `context.runs.parked({ ...card, role })`, where `role` is the session context of the card's phase.
+
+- Added an experimental `experimentalWorkflowStorageV2` option to `MastraFactory`. When on, new runs of Factory's board workflow and environment build workflow use workflow storage version 2, which writes only what changed instead of rewriting the whole run each time. Runs already stored keep their version. Needs `@mastra/pg` or `@mastra/libsql` storage. ([#32118](https://github.com/mastra-ai/mastra/pull/32118))
+
+  ```ts
+  const factory = new MastraFactory({
+    storage,
+    experimentalWorkflowStorageV2: true,
+  });
+  ```
+
+### Patch Changes
+
+- Fixed chat threads (such as Slack) not getting a link to pull requests a card opened. The thread's agent was told every pull request link is posted for it, but that only happens for pull requests it opens itself, so it left out links to pull requests a card or side session opened. It now links those, and the build and self-review steps send the pull request's full URL to whoever follows the card when they finish. ([#32160](https://github.com/mastra-ai/mastra/pull/32160))
+
+- Added `sessionModelRoute`, the `PUT /web/config/session-model` handler with the pack set and the write injected. A host that runs sessions per request can store the selection on the thread and apply it on the next run, instead of needing a live session to switch. ([#32214](https://github.com/mastra-ai/mastra/pull/32214))
+
+- Added `scripts` and `assets` to `createSkill()`, so skills defined in code can bundle the same files as a skill folder. File keys can include subdirectories, and assets can be binary. The agent reads them with `skill_read`, which returns supported images and PDFs as media. ([#31917](https://github.com/mastra-ai/mastra/pull/31917))
+
+  ```typescript
+  import { readFileSync } from 'node:fs';
+  import { createSkill } from '@mastra/core/skills';
+
+  const release = createSkill({
+    name: 'release',
+    description: 'Use when publishing a release.',
+    instructions: 'Run the preflight checks, then publish.',
+    references: { 'checks/preflight.md': '# Preflight\n- Changelog updated' },
+    scripts: { 'publish.sh': '#!/bin/sh\npnpm publish -r' },
+    assets: { 'logo.png': readFileSync('./logo.png') },
+  });
+  ```
+
+  `createSkill()` now checks every key in `references`, `scripts`, and `assets`. A key must be a relative path separated by `/`, with no empty, `.`, or `..` segments and no drive letter such as `C:`. A key also can't be the folder of another key. Rename any reference key that breaks these rules, since `createSkill()` now throws for it.
+
+- Updated dependencies [[`dd7747f`](https://github.com/mastra-ai/mastra/commit/dd7747f8dc6ff8d832b09d9d36c8888a9de03b9a), [`aeb2e2e`](https://github.com/mastra-ai/mastra/commit/aeb2e2e0d8f6994857bf1632ce905ad0ed47b418), [`bc0dd40`](https://github.com/mastra-ai/mastra/commit/bc0dd406fa41f26352eb1ffbcfb00af359d4a92d), [`ee2b8af`](https://github.com/mastra-ai/mastra/commit/ee2b8afe4148aef7e3d6ec5fe107d605ea308cc9), [`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`554c0b7`](https://github.com/mastra-ai/mastra/commit/554c0b733ead3b36169a3a26d669821f0b16e9f5), [`b301361`](https://github.com/mastra-ai/mastra/commit/b30136118c99e19364b284ddf428dfde0db44296), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`e14647c`](https://github.com/mastra-ai/mastra/commit/e14647cc665d255da0800d310f2db1f1913b0385), [`06bb991`](https://github.com/mastra-ai/mastra/commit/06bb991846cd9b703ce25713e8f0d4c858b10326), [`a0723ef`](https://github.com/mastra-ai/mastra/commit/a0723efab8c9d3c05b04863fb10e0727a0e9205f), [`a6860f9`](https://github.com/mastra-ai/mastra/commit/a6860f943de6c4d5557b7953a4be8db9785c4b3e), [`4ffffaf`](https://github.com/mastra-ai/mastra/commit/4ffffaf5cac84e06caeb94be4d7f1a545d39bcb2), [`082403c`](https://github.com/mastra-ai/mastra/commit/082403c9f342947e3dedb0e9627730c1e72d4886), [`6208dca`](https://github.com/mastra-ai/mastra/commit/6208dca7b29881679c62c133bc21d9d19e951e43), [`b8ef62f`](https://github.com/mastra-ai/mastra/commit/b8ef62f268642d2a06db335bda92f76ba7d8ce01), [`f5a0e03`](https://github.com/mastra-ai/mastra/commit/f5a0e03b30844c1e84c20007fe8a1df39e477fbb), [`3f626c1`](https://github.com/mastra-ai/mastra/commit/3f626c1a259a229b82231d8319e073c00ca3955b), [`98bc9a1`](https://github.com/mastra-ai/mastra/commit/98bc9a1af6a4975a6d1f4242aa1a692560aa1373), [`3a013e6`](https://github.com/mastra-ai/mastra/commit/3a013e6a0945daf521de15a86f00d6377a8534bf), [`f12a6d1`](https://github.com/mastra-ai/mastra/commit/f12a6d1d53c44662683956a5eaf9af9111ce4c80), [`28d347a`](https://github.com/mastra-ai/mastra/commit/28d347ac3c7d189adfec4cee7c143fdd3ba21994), [`4708010`](https://github.com/mastra-ai/mastra/commit/4708010a263c73d266be55791a7ca3ff691b295b), [`85caa02`](https://github.com/mastra-ai/mastra/commit/85caa02cf85c9af8cfa6e41ae9bf01d99c32f7c4), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`acb4977`](https://github.com/mastra-ai/mastra/commit/acb497763a965d84e2c16304d8a71dd68de1616a), [`9df8504`](https://github.com/mastra-ai/mastra/commit/9df85040c1cd4531ef9917dc27f14ece718b37a7), [`d340a72`](https://github.com/mastra-ai/mastra/commit/d340a724b6cbcdae259ac64227145e5a6184834a), [`a632bca`](https://github.com/mastra-ai/mastra/commit/a632bca5a5203ab0be8eb663f4ab392f24460224), [`b8abc19`](https://github.com/mastra-ai/mastra/commit/b8abc194aa0929373666fe6e40f681149e493a2a), [`6e8c4df`](https://github.com/mastra-ai/mastra/commit/6e8c4dfa295630a7396092467af53d9b4ae4e70d), [`b5a9b64`](https://github.com/mastra-ai/mastra/commit/b5a9b6439ac4fbdd42a9fa1e0689ea10f58ae5db), [`52e24bb`](https://github.com/mastra-ai/mastra/commit/52e24bbdc13b0f3f91161026c5d9aa27cb58ecc6)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/auth-studio@1.5.0-alpha.1
+  - @mastra/code-sdk@1.22.0-alpha.19
+  - @mastra/platform-workspace@1.15.0-alpha.4
+  - @mastra/mcp@2.12.0-alpha.3
+
+## 0.32.0-alpha.18
+
+### Patch Changes
+
+- `BoardRoutes` now accepts a project lookup with only `ensureReady` and `get`, like the other board route classes, so a host can scope it to one project. ([#32077](https://github.com/mastra-ai/mastra/pull/32077))
+
+- Reuse a Platform Connect connection listing for longer when it has no active connection. Previously every listing was reused for the configured `cacheTtlMs` (30 seconds by default), so an integration with no active connection kept re-asking the platform on each poll interval. A listing with no `active` connection is now idle: it is reused for at least five minutes, and a longer configured `cacheTtlMs` extends that reuse. A listing that has an active connection keeps its ordinary reuse (the configured `cacheTtlMs`, 30 seconds by default). `invalidateConnections()` and `fresh` reads still bypass the cache immediately, and a connection made outside the Factory is still discovered without a restart within that idle reuse window. ([#32062](https://github.com/mastra-ai/mastra/pull/32062))
+
+- Updated dependencies [[`5daedd3`](https://github.com/mastra-ai/mastra/commit/5daedd3a49ed075d6341e0f54fa7cabfd549b6e2), [`929e93c`](https://github.com/mastra-ai/mastra/commit/929e93c85e0ef0f2560811f2be3c96e623d8423a)]:
+  - @mastra/core@1.87.0-alpha.18
+  - @mastra/auth-workos@1.7.1-alpha.1
+  - @mastra/code-sdk@1.22.0-alpha.18
+
+## 0.32.0-alpha.17
+
+### Minor Changes
+
+- A board phase can now name the agent that works it, for hosts that serve boards from Factory storage and run the cards themselves. `defineBoard()` and stored boards accept any agent ID in `runner.agentId`. Before, `defineBoard()` threw for every agent but `code-agent`, and a stored board could not name one. ([#32034](https://github.com/mastra-ai/mastra/pull/32034))
+
+  Factory stores the agent on the phase and on the run queued when a card enters it. The board catalog, `GET /web/factory/projects/:id/boards`, now answers `agents`, the agents a phase of the project may name, next to each working phase's `agentId`. A phase on another agent needs no skill. Without one, its run is a plain prompt built from the card and the runner's `instructions`, and it keeps the phase's `goal`.
+
+  A host lists each project's agents with the new `projectAgents` option of `ProjectBoardCache`. A board that names an agent its project does not have is refused with `422 unknown_agent`.
+
+  ```ts
+  import type { BoardAgent } from '@mastra/factory';
+  import { ProjectBoardCache } from '@mastra/factory/boards/project-boards';
+
+  const supportAgents: BoardAgent[] = [{ id: 'support-agent', name: 'Support' }];
+
+  const boards = new ProjectBoardCache({
+    ...options,
+    projectAgents: { list: async ({ orgId, factoryProjectId }) => supportAgents },
+  });
+  ```
+
+  Factory itself still runs only `code-agent`, and has no API yet for a host to take over a run. In a `MastraFactory`:
+
+  - `new MastraFactory()` throws for a code board that names another agent.
+  - Storing one, through the boards API or `upsertBoard()`, is refused with `unknown_agent`.
+  - A queued run for another agent fails with `unsupported_agent` and never starts on `code-agent`.
+
+  Boards that name no agent, or `code-agent`, work as before.
+
+### Patch Changes
+
+- The board catalog now names Factory's own agent: `agents` lists it as `{ id: 'code-agent', name: 'Code agent' }`, so a board editor can show a name instead of the id. A host that lists `code-agent` with a name of its own still renames it. ([#32040](https://github.com/mastra-ai/mastra/pull/32040))
+
+- Updated dependencies [[`08aa711`](https://github.com/mastra-ai/mastra/commit/08aa711441f2bf357760290bef15ba51d59c800e), [`d1344b1`](https://github.com/mastra-ai/mastra/commit/d1344b110806fe450aba5c415dbc9cc7e51b154b)]:
+  - @mastra/core@1.87.0-alpha.17
+  - @mastra/code-sdk@1.22.0-alpha.17
+
+## 0.32.0-alpha.16
+
+### Patch Changes
+
+- Updated dependencies [[`95ac6b8`](https://github.com/mastra-ai/mastra/commit/95ac6b8544b9dc660911f6dae0612c98ffb2d549)]:
+  - @mastra/core@1.87.0-alpha.16
+  - @mastra/code-sdk@1.22.0-alpha.16
+
+## 0.32.0-alpha.15
+
+### Patch Changes
+
+- When a session's sandbox is created from the environment build, the agent sees the commit each repository's setup ran at, and a warning when the session's checkout is at a newer commit, since build output and installed dependencies may then be out of date. ([#32014](https://github.com/mastra-ai/mastra/pull/32014))
+
+- Fixed a GitHub event whose rule returns an idempotency key an earlier event already used stalling that repository's event polling. The decision already queued under that key is kept and the event commits. ([#32016](https://github.com/mastra-ai/mastra/pull/32016))
+
+- A failure caused by a session whose environment has no finished build yet now names `EnvironmentNotBuiltError` in the failure reason shown on the card. ([#32018](https://github.com/mastra-ai/mastra/pull/32018))
+
+- A repository that the environment build can't clone no longer fails the whole build. The other repositories build as usual. The repository that failed shows as failed on the repositories page with git's error, the agent is told why it's missing, and sessions don't try to clone it themselves. ([#31989](https://github.com/mastra-ai/mastra/pull/31989))
+
+- A sandbox template build that the provider still reports as pending or building after the 30-minute build wait no longer blocks later rebuilds. The next scheduled, push or manual trigger treats it as failed and starts a new build. ([#32017](https://github.com/mastra-ai/mastra/pull/32017))
+
+- Fixed Factory brokered GitHub reviews to use the configured reviewer PAT in review sessions, matching the gh CLI identity. ([#32001](https://github.com/mastra-ai/mastra/pull/32001))
+
+  Fixes #31723.
+
+- Updated dependencies [[`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`33c9cbd`](https://github.com/mastra-ai/mastra/commit/33c9cbd8c26335bd7d08a6dd7aaad80ce602ea6c), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0-alpha.15
+  - @mastra/platform-workspace@1.15.0-alpha.3
+  - @mastra/code-sdk@1.22.0-alpha.15
+  - @mastra/mcp@2.12.0-alpha.2
+
+## 0.32.0-alpha.14
+
+### Minor Changes
+
+- Factory environment builds can run from a host's task queue instead of in the request that starts them. ([#31912](https://github.com/mastra-ai/mastra/pull/31912))
+
+  - `QueuedEnvironmentBuilds` enqueues a start task and a status-check task per build; any replica picks them up, and no process keeps a build in memory. Hosts choose which trigger a save or push starts, and can queue a build for any trigger.
+  - Pass `schedules` (a project-scoped `ScheduleService`) to keep the build schedule in host storage; scheduled fires that find the repositories and inputs unchanged record the skip with reason `unchanged`.
+  - `builds.history(projectId)` lists the environment's builds from the sandbox, newest first, with secrets redacted.
+  - `@mastra/platform-workspace`: Platform sandbox builds are read on every call rather than from a per-process cache. Platform keeps no build history of its own, since template builds are shared by the whole environment.
+
+### Patch Changes
+
+- Sessions no longer run repository setup commands when the Factory's environment is built as a template. Setup runs only in the environment build, so a session no longer falls back to running setup itself when the build doesn't cover it. ([#31585](https://github.com/mastra-ai/mastra/pull/31585))
+
+  A session boots only a build of the environment as saved. Before the first build finishes, or after a saved change to the sandbox settings, repositories, setup commands or Build variables, sandbox commands fail fast with a message saying the environment is being built. Factory starts a build if none is running and notifies each waiting session when the build ends. If the build of a saved change fails, sessions boot the previous build and the agent is told the change failed to build. A failed build isn't retried on every command; start another from the environment settings page.
+
+  The repositories page now shows the setup result of the environment build, not failures from a session's own boot.
+
+- Updated dependencies [[`e62cf98`](https://github.com/mastra-ai/mastra/commit/e62cf98bf665d75db5d6473ab6f899bf30de2d55), [`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/platform-workspace@1.15.0-alpha.2
+  - @mastra/core@1.87.0-alpha.14
+  - @mastra/code-sdk@1.22.0-alpha.14
+  - @mastra/mcp@2.12.0-alpha.2
+
+## 0.32.0-alpha.13
+
+### Minor Changes
+
+- A card on a workflow board shows what its board run is doing. The card's details list its state (resting, waiting to start, running, checking in, waiting for approval, needs attention or finished), phase, probes, failed attempts and last outcome, read from the new `GET /web/factory/projects/:id/work-items/:workItemId/run-state` route, which answers what the board engine's `describe` records: ([#31739](https://github.com/mastra-ai/mastra/pull/31739))
+
+  ```ts
+  const { runState } = await fetch(`/web/factory/projects/${projectId}/work-items/${workItemId}/run-state`).then(r =>
+    r.json(),
+  );
+  // { state: 'needs_attention', phase: 'build', probes: 0, attempts: 5, failure: 'run_failed', reason: 'Agent run ended in error' }
+  ```
+
+  A card whose phase run failed says why on the board instead of the generic failure (a failed move or sync keeps its own message), and its activity shows when and why it needed attention, recorded as the new audit action `factory.work_item.needs_attention`. `runStopped` now also takes who stopped the card (`FactoryStoppedBy`: user id, profile and request origin), which goes on the audit trail only. The default board engine records no run state, so its cards look as before.
+
+- Hosts that don't run Factory's full server can serve its settings pages. ([#31913](https://github.com/mastra-ai/mastra/pull/31913))
+
+  ```ts
+  const routes = [
+    ...userPreferencesRoutes({ auth, preferences }),
+    ...new ProviderRoutes({ auth, controller, modelCredentials }).routes(),
+    ...factoryToolsRoutes({ auth, projects }),
+  ];
+  ```
+
+  Preferences are keyed by organization and user only. To keep them apart per project, supply a separate `preferences` store for each project.
+
+  - `userPreferencesRoutes({ auth, preferences })` stores each user's Factory preferences (such as notifications) per organization and user, over the new `UserPreferencesStorage` domain.
+  - `ProviderRoutes` serves the provider list, API keys and the Mastra Gateway connect without the rest of `ConfigRoutes`, which now mounts it. A `ModelCatalog` with `gatewayServedByHost: true` lists no Mastra Gateway provider and doesn't fetch Gateway models, for hosts that show Gateway themselves.
+  - `factoryToolsRoutes({ auth, projects })` reads and saves a Factory project's selected Connect connections (`FactoryProject.connectConnectionIds`); only admins can change them. Applying the selection to session runs is up to the host.
+  - `@mastra/playground-ui`: the host's `tools` settings slice (`FactorySettingsTools`) takes an optional `selection`, and `ToolsSection` then shows a switch per connection and a failed save:
+
+  ```ts
+  const tools: FactorySettingsTools = {
+    title: 'Tools',
+    description: 'Connections Factory sessions can use.',
+    connections,
+    toolList,
+    manageHref: '/connect',
+    selection: {
+      enabledIds: saved.connectConnectionIds,
+      onToggle: (connectionId, enabled) => save(connectionId, enabled),
+      errorMessage: saveError?.message,
+    },
+  };
+  ```
+
+- Cards on a workflow board no longer stay `running` forever when the process that watched their run dies. A `running` card's board run has a 6-hour deadline and a `probing` one 30 minutes (`deadlineAt` in `describe`), and every Factory process sweeps the board runs once a minute: a card past its deadline whose run ended moves by the outcome its agent reported, or is flagged `needs_attention` (also when a board rule refuses that outcome; a move that kept finding the card changed is tried again by a later sweep); a run still going that the dispatcher no longer tracks is stopped and the card flagged `needs_attention` as overdue. ([#31738](https://github.com/mastra-ai/mastra/pull/31738))
+
+  ```ts
+  new MastraFactory({
+    // ...
+    boardEngine: createWorkflowBoardEngine({ deadlines: { runningMs: 2 * 60 * 60_000, probingMs: 15 * 60_000 } }),
+  });
+  ```
+
+  Engines may implement the new optional `sweep(now, engine)` member. The default engine is unchanged.
+
+- An existing Factory can switch to the workflow board engine without losing its open cards. On boot with `createWorkflowBoardEngine`, Factory gives every open card no board run holds a run of its own, at the card's board and phase and in the state it is in: `running` when its phase run is queued, waiting to retry or going, `awaiting_approval` when its plan waits on a person, `awaiting_start` when its run waits for a Start or none is queued, `resting` in a resting phase. Adoption runs in the background, only reads the card's decisions and sessions, and adopts nothing on a second boot. ([#31954](https://github.com/mastra-ai/mastra/pull/31954))
+
+  ```ts
+  import { MastraFactory, createWorkflowBoardEngine } from '@mastra/factory';
+
+  // Cards filed under the default engine carry on under this one.
+  const factory = new MastraFactory({ storage, boardEngine: createWorkflowBoardEngine });
+
+  // GET /web/factory/projects/:id/work-items/:workItemId/run-state, for a card adopted mid-run:
+  // { "runState": { "state": "running", "phase": "execute", "probes": 0, "deadlineAt": 1767225600000 } }
+  ```
+
+  A custom engine can take cards on through the new optional `adopt(card)` member, and read whether a card's session holds a run parked on a person's answer through `context.runs.parked(card)`.
+
+- A card on a workflow board now ends somewhere a person can act on when its automation fails or is stopped. With `createWorkflowBoardEngine`, the card's run counts each failed attempt at its phase's run as `attempts`, and when the dispatcher gives up (attempts spent, a failure it can't retry, or a board rule refusing the run's move) the card is `needs_attention` with the failure's label as its `reason`: ([#31736](https://github.com/mastra-ai/mastra/pull/31736))
+
+  ```ts
+  const doing = await boardEngine.describe?.({ workItemId });
+  // { state: 'needs_attention', phase: 'execute', probes: 0, attempts: 5, failure: 'run_failed', reason: 'Agent run ended in error' }
+  ```
+
+  Stop on a running card leaves it in its phase, `needs_attention` with reason `Stopped by a person.`, until someone starts it again. Cancel (a person's move into a terminal phase) now stops the phase's run before it lands. Custom engines can hear of these through the new optional `runFailed(seat, failure)` and `runStopped(stop)` members. The default engine behaves as before.
+
+### Patch Changes
+
+- Standalone board routes never half-apply a write. Filing or moving a card without a host `boardEngine` answers 503 before writing anything, including when the filing matches an existing source. Approving or dismissing a proposal loads the board registry first, so a failed load leaves the proposal open to retry. An audit failure after a saved edit or deletion is logged, not returned as an error. Assigning a board with the wrong stage count answers `invalid_board_migration_phase` after the existing checks. Decisions name Jira-sourced cards, and the board catalog lists each phase's `agentId`. ([#31885](https://github.com/mastra-ai/mastra/pull/31885))
+
+- Fixed run bindings that outlived the 24-hour stale-binding cleanup forever after their session was deleted. The cleanup now revokes an old binding whose session no longer exists, even when its card is still in the phase it works or the session reported waiting on a person, unless a run is still live on it. Bindings whose session still exists keep their current protection across restarts and while waiting on a person. ([#31947](https://github.com/mastra-ai/mastra/pull/31947))
+
+- Updated dependencies [[`4f95b9c`](https://github.com/mastra-ai/mastra/commit/4f95b9c9ffe229082883410365c3320e74253222), [`9f87d54`](https://github.com/mastra-ai/mastra/commit/9f87d542785da1e7231178b11c7c89365a3ef366), [`4a1c226`](https://github.com/mastra-ai/mastra/commit/4a1c226ac44fc30cba440b4a89d8b53be496723c), [`144991c`](https://github.com/mastra-ai/mastra/commit/144991c6ddf6789723787e638e12151ee26ede60), [`a76d63d`](https://github.com/mastra-ai/mastra/commit/a76d63d540e22376503f4a5339f22d1bef877fa0), [`d2ed103`](https://github.com/mastra-ai/mastra/commit/d2ed10388e77221980b625c18ab6e545f38506a8), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`f7bac35`](https://github.com/mastra-ai/mastra/commit/f7bac35ff57636ded41b43f7c73518f0c2672a82), [`42faaae`](https://github.com/mastra-ai/mastra/commit/42faaaecd840fc713abb3fbce82ec7162d6c11be), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`2c554a7`](https://github.com/mastra-ai/mastra/commit/2c554a705f5f6a08ee53baae6d580b72e130a5ae), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`f41e8cc`](https://github.com/mastra-ai/mastra/commit/f41e8cc42c94c9544b7f89da2d88834a6d91124f), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`da8f44d`](https://github.com/mastra-ai/mastra/commit/da8f44d465d77bab2105843620b5271963b2256d), [`df86ee5`](https://github.com/mastra-ai/mastra/commit/df86ee5ed1c05315b3173b0d78a0ab6792fb1af9), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`a76d63d`](https://github.com/mastra-ai/mastra/commit/a76d63d540e22376503f4a5339f22d1bef877fa0), [`b9ffc8f`](https://github.com/mastra-ai/mastra/commit/b9ffc8fc080a0295efa5c0f0769f7046c61a3a4c), [`74968b7`](https://github.com/mastra-ai/mastra/commit/74968b7bd46eddfc04288f64bb93de4bc57617a6), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`d060e09`](https://github.com/mastra-ai/mastra/commit/d060e09cb1f457f4528dab752d6725adcf1a2c9a)]:
+  - @mastra/code-sdk@1.22.0-alpha.13
+  - @mastra/core@1.87.0-alpha.13
+  - @mastra/mcp@2.12.0-alpha.2
+  - @mastra/connect@1.6.0-alpha.4
+
 ## 0.32.0-alpha.12
 
 ### Minor Changes

@@ -19,7 +19,10 @@ let served = '';
 let other = '';
 
 /** A host that serves only some of the org's projects. */
-function app(projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>) {
+function app(
+  projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>,
+  { engine = true, emit = async () => undefined }: { engine?: boolean; emit?: () => Promise<void> } = {},
+) {
   const hono = new Hono();
   hono.use('*', async (c, next) => {
     c.set('factoryAuthUser' as never, user as never);
@@ -29,17 +32,21 @@ function app(projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>) {
     hono as never,
     new BoardWorkItemRoutes({
       auth: fakeRouteAuth(),
-      audit: { emit: async () => undefined },
+      audit: { emit },
       projects,
       workItems: seed.workItems,
       boards,
       intakeEvaluator: 'route-list',
       // Places and moves cards; no run driver behind it.
-      boardEngine: new DispatcherBoardEngine({
-        workItems: seed.workItems,
-        boards,
-        transitionService: new FactoryTransitionService({ configVersion: 'v1', storage: seed.workItems, boards }),
-      }),
+      ...(engine
+        ? {
+            boardEngine: new DispatcherBoardEngine({
+              workItems: seed.workItems,
+              boards,
+              transitionService: new FactoryTransitionService({ configVersion: 'v1', storage: seed.workItems, boards }),
+            }),
+          }
+        : {}),
     }).routes(),
   );
   return hono;
@@ -92,5 +99,93 @@ describe('BoardWorkItemRoutes on a host serving some projects', () => {
     expect((await request(hono, 'PATCH', `/web/factory/work-items/${id}`, { title: 'Renamed' })).status).toBe(404);
     expect((await request(hono, 'DELETE', `/web/factory/work-items/${id}`)).status).toBe(404);
     expect((await seed.workItems.get({ orgId: 'org1', id }))?.title).toBe('A card');
+  });
+
+  it('answers a wrong stage count on board assignment after the existing checks', async () => {
+    const card = (board?: string) =>
+      seed.workItems.upsert({
+        orgId: 'org1',
+        userId: 'u1',
+        factoryProjectId: served,
+        input: {
+          title: 'A card',
+          stages: ['intake'],
+          sessions: {},
+          metadata: {},
+          ...(board ? { board } : {}),
+          externalSource: null,
+        },
+      });
+    const hono = app(onlyServed());
+    const assign = { board: 'work', stages: ['intake', 'triage'] };
+
+    const { item: assigned } = await card('work');
+    const conflict = await request(hono, 'PATCH', `/web/factory/work-items/${assigned.id}`, assign);
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toEqual({ error: 'board_already_assigned' });
+
+    const { item: loose } = await card();
+    const invalid = await request(hono, 'PATCH', `/web/factory/work-items/${loose.id}`, assign);
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: 'invalid_board_migration_phase' });
+  });
+
+  it('moves a card through the engine the host supplies', async () => {
+    const id = await file(served);
+    const card = await seed.workItems.get({ orgId: 'org1', id });
+    const res = await request(
+      app(onlyServed()),
+      'POST',
+      `/web/factory/projects/${served}/work-items/${id}/transition`,
+      {
+        board: card?.board,
+        stage: 'triage',
+        expectedRevision: card?.revision,
+        requestId: '00000000-0000-4000-8000-000000000001',
+        cause: 'test',
+      },
+    );
+    expect(res.status).toBe(200);
+    expect((await seed.workItems.get({ orgId: 'org1', id }))?.stages).toEqual(['triage']);
+  });
+
+  it('refuses filings and moves without an engine, writing nothing', async () => {
+    const id = await file(served);
+    const hono = app(onlyServed(), { engine: false });
+    const filed = await request(hono, 'POST', `/web/factory/projects/${served}/work-items`, {
+      title: 'Another',
+      stages: ['intake'],
+    });
+    expect(filed.status).toBe(503);
+    const moved = await request(hono, 'POST', `/web/factory/projects/${served}/work-items/${id}/transition`, {
+      board: 'work',
+      stage: 'triage',
+      expectedRevision: 1,
+      requestId: '00000000-0000-4000-8000-000000000002',
+      cause: 'test',
+    });
+    expect(moved.status).toBe(503);
+    const items = await seed.workItems.listShared({ orgId: 'org1', factoryProjectId: served });
+    expect(items.map(item => [item.id, item.stages])).toEqual([[id, ['intake']]]);
+  });
+
+  it('keeps a saved edit and deletion successful when the audit emit fails', async () => {
+    const id = await file(served);
+    const hono = app(onlyServed(), { emit: async () => Promise.reject(new Error('audit down')) });
+    expect((await request(hono, 'PATCH', `/web/factory/work-items/${id}`, { title: 'Renamed' })).status).toBe(200);
+    expect((await seed.workItems.get({ orgId: 'org1', id }))?.title).toBe('Renamed');
+    expect((await request(hono, 'DELETE', `/web/factory/work-items/${id}`)).status).toBe(200);
+    expect(await seed.workItems.get({ orgId: 'org1', id })).toBeNull();
+  });
+
+  it('keeps a saved filing successful when the audit emit fails', async () => {
+    const hono = app(onlyServed(), { emit: async () => Promise.reject(new Error('audit down')) });
+    const filed = await request(hono, 'POST', `/web/factory/projects/${served}/work-items`, {
+      title: 'Filed',
+      stages: ['intake'],
+    });
+    expect(filed.status).toBe(200);
+    const items = await seed.workItems.listShared({ orgId: 'org1', factoryProjectId: served });
+    expect(items.map(item => item.title)).toEqual(['Filed']);
   });
 });

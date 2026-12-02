@@ -178,7 +178,7 @@ const agentStep = createStep(testAgent, {
 
 ## Creating steps from classifiers
 
-Pass a [`Classifier`](/reference/classifier/classifier) with constructor-configured questions to `createStep()`. By default, the classifier evaluates the complete `inputData`. Use `state` to select a JSON value from the step context.
+Pass a [`Classifier`](/reference/classifier/classifier) with constructor-configured questions to `createStep()`. The classifier evaluates the complete `inputData`.
 
 ```typescript title="src/mastra/workflows/ticket-triage.ts"
 import { Classifier } from '@mastra/core/classifier'

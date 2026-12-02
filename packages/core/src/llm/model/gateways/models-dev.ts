@@ -27,6 +27,7 @@ import type {
   TemperatureCapabilities,
 } from './base.js';
 import { EXCLUDED_PROVIDERS, MASTRA_USER_AGENT, PROVIDERS_WITH_INSTALLED_PACKAGES } from './constants.js';
+import { applyOpencodeSessionHeader } from './opencode-session-header.js';
 import { interpolateUrlTemplate } from './url-template.js';
 
 interface ModelsDevModelInfo {
@@ -386,7 +387,11 @@ export class ModelsDevGateway extends MastraModelGateway {
   }): Promise<GatewayLanguageModel> {
     const baseURL = this.buildUrl(`${providerId}/${modelId}`);
 
-    const mastraHeaders = { 'User-Agent': MASTRA_USER_AGENT, ...headers };
+    // OpenCode Go requires an `x-opencode-session` header on inference requests.
+    // Applied here so it covers every SDK this provider can route to (the
+    // OpenAI-compatible default and an `modelOverrides` entry using
+    // `@ai-sdk/anthropic` alike); it is a no-op for every other provider.
+    const mastraHeaders = applyOpencodeSessionHeader(providerId, { 'User-Agent': MASTRA_USER_AGENT, ...headers });
 
     // Per-model override: a model may be served over a different request shape
     // than its provider default (e.g. the OpenAI Responses API while the provider
