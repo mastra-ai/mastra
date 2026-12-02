@@ -361,6 +361,23 @@ describe('streaming reply_in_thread into the thread', () => {
     expect(thread.deleted).toEqual(['On it']);
   });
 
+  it('posts the reply whole on a process whose rebuilt request context carries the stream map as {}', async () => {
+    const thread = streamingThread();
+    const { requestContext } = channelRun({ post: thread.post });
+    // A request context rebuilt from its JSON snapshot turns the stream Map into a plain object.
+    requestContext.set('mastra__channelReplyStreams', {});
+    const processor = new ChannelReplyStreamProcessor(stashed, () => true);
+    const run = (part: unknown) => processor.processOutputStream({ part, state: {}, requestContext } as any);
+    const tool = await replyTool(requestContext);
+
+    await tool.execute({ text: 'Hello' }, { agent: { toolCallId: 'c1' } });
+    await run(chunk('tool-result', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, result: { posted: true } }));
+    await run(chunk('finish', { stepResult: { reason: 'stop' } }));
+
+    expect(thread.whole).toEqual([{ markdown: 'Hello' }]);
+    expect(thread.deleted).toEqual([]);
+  });
+
   it('posts the answer when a streamed call is rejected before showing any text', async () => {
     const thread = streamingThread();
     const { requestContext } = channelRun({ post: thread.post });
