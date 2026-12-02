@@ -235,7 +235,9 @@ export function githubPullRequestWorking(
 }
 
 /** Whether an issue card points at, or works on, the repository's pull request `number`. */
-function worksOnPullRequest(item: Card, repositoryId: number, repositoryName: string, number: number): boolean {
+function worksOnPullRequest(
+  item: Parameters<typeof workingPullRequest>[0],
+  repositoryId: number, repositoryName: string, number: number): boolean {
   if (pointedPullRequest(item) === number) return true;
   const working = workingPullRequest(item);
   return working !== undefined && isRepositoryPullRequest(working, repositoryId, repositoryName, number);
