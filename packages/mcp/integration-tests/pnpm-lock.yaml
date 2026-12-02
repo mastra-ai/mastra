@@ -6,7 +6,7 @@ settings:
 
 overrides:
   minimatch@>=7.0.0 <11.0.9: 11.0.9
-  glob@>=9.0.0 <14.0.2: 14.0.4
+  glob@>=9.0.0 <14.0.2: 14.0.6
   '@mastra/core': link:../../core
   '@mastra/mcp': link:../../mcp
   '@internal/test-utils': link:../../_test-utils
