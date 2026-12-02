@@ -55,14 +55,15 @@ function parseRetryAfterMsHeader(value: string): number | undefined {
 const WEEKDAY = 'Mon|Tue|Wed|Thu|Fri|Sat|Sun';
 const LONG_WEEKDAY = 'Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday';
 const MONTH = 'Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec';
-const TIME_OF_DAY = '\\d{2}:\\d{2}:\\d{2}';
+/** `hh:mm:ss`; the ranges are enforced in `parseHttpDateParts`. */
+const TIME_OF_DAY = '(\\d{2}):(\\d{2}):(\\d{2})';
 
-/** IMF-fixdate, e.g. `Sun, 06 Nov 1994 08:49:37 GMT`; captures the day and month. */
-const IMF_FIXDATE_PATTERN = new RegExp(`^(?:${WEEKDAY}), (\\d{2}) (${MONTH}) \\d{4} ${TIME_OF_DAY} GMT$`);
-/** RFC 850 date, e.g. `Sunday, 06-Nov-94 08:49:37 GMT`; captures the day and month (its year is two digits). */
-const RFC_850_PATTERN = new RegExp(`^(?:${LONG_WEEKDAY}), (\\d{2})-(${MONTH})-\\d{2} ${TIME_OF_DAY} GMT$`);
+/** IMF-fixdate, e.g. `Sun, 06 Nov 1994 08:49:37 GMT`. */
+const IMF_FIXDATE_PATTERN = new RegExp(`^(${WEEKDAY}), (\\d{2}) (${MONTH}) (\\d{4}) ${TIME_OF_DAY} GMT$`);
+/** RFC 850 date, e.g. `Sunday, 06-Nov-94 08:49:37 GMT`; its year has two digits. */
+const RFC_850_PATTERN = new RegExp(`^(${LONG_WEEKDAY}), (\\d{2})-(${MONTH})-(\\d{2}) ${TIME_OF_DAY} GMT$`);
 /** asctime date, e.g. `Sun Nov  6 08:49:37 1994`; the day is space-padded or two digits. */
-const ASCTIME_PATTERN = new RegExp(`^(${WEEKDAY}) (${MONTH}) ( \\d|\\d{2}) (${TIME_OF_DAY}) (\\d{4})$`);
+const ASCTIME_PATTERN = new RegExp(`^(${WEEKDAY}) (${MONTH}) ( \\d|\\d{2}) ${TIME_OF_DAY} (\\d{4})$`);
 
 /** Days in each RFC 9110 month token, February excepted: its length depends on the year. */
 const MONTH_DAYS: Record<string, number> = {
@@ -92,50 +93,91 @@ function daysInMonth(month: string, year: number): number {
   return MONTH_DAYS[month] ?? 0;
 }
 
+/** An HTTP-date split into its components, with `year` already resolved to four digits. */
+interface HttpDateParts {
+  weekday: string;
+  day: string;
+  month: string;
+  year: string;
+  hour: string;
+  minute: string;
+  second: string;
+}
+
 /**
- * Parses a syntactically valid HTTP-date, rejecting a day that does not exist in
- * the month it names: `Date.parse` silently rolls such a day forward (`31 Feb`
- * becomes `3 Mar`) rather than failing. The year is read back from the parse
- * itself, which also covers RFC 850's two-digit year.
+ * Assembles an HTTP-date from its components and parses it, rejecting what
+ * `Date.parse` would otherwise quietly normalize: a day that does not exist in
+ * its month (`31 Feb` becomes `3 Mar`) and a time of day outside RFC 9110's
+ * `00:00:00`-`23:59:60` (`24:00:00` becomes midnight). A leap second is folded
+ * onto `:59` with its extra second added, since `Date.parse` reads `:60` as the
+ * start of the minute.
  */
-function parseCalendarDate(value: string, day: number, month: string): number | undefined {
-  const parsed = parseUtcTimestamp(value);
+function parseHttpDateParts(parts: HttpDateParts): number | undefined {
+  const { weekday, day, month, year, hour, minute, second } = parts;
+  const dayNumber = Number(day);
+  const leapSecond = second === '60';
+
+  if (Number(hour) > 23 || Number(minute) > 59 || Number(second) > 60) return undefined;
+  if (dayNumber < 1 || dayNumber > daysInMonth(month, Number(year))) return undefined;
+
+  const canonical = `${weekday}, ${String(dayNumber).padStart(2, '0')} ${month} ${year} ${hour}:${minute}:${
+    leapSecond ? '59' : second
+  } GMT`;
+  const parsed = parseUtcTimestamp(canonical);
   if (parsed === undefined) return undefined;
 
-  return day >= 1 && day <= daysInMonth(month, new Date(parsed).getUTCFullYear()) ? parsed : undefined;
+  return leapSecond ? parsed + 1_000 : parsed;
+}
+
+/**
+ * Resolves RFC 850's two-digit year. RFC 9110 reads it with RFC 5322's base
+ * mapping first — 00-49 to 20xx, 50-99 to 19xx — and then as the most recent
+ * year with those digits that is not more than 50 years after `now`, so a date
+ * that would land far in the future steps back a century.
+ */
+function rfc850Year(twoDigitYear: string, day: string, month: string, timeOfDay: string, now: number): string {
+  const digits = Number(twoDigitYear);
+  const base = digits < 50 ? 2000 + digits : 1900 + digits;
+  const candidate = Date.parse(`${day} ${month} ${base} ${timeOfDay} GMT`);
+
+  const limit = new Date(now);
+  limit.setUTCFullYear(limit.getUTCFullYear() + 50);
+
+  return String(Number.isFinite(candidate) && candidate > limit.getTime() ? base - 100 : base);
 }
 
 /**
  * Parses the three HTTP-date forms of RFC 9110 §5.6.7 — IMF-fixdate, RFC 850
  * and asctime — and nothing else. Other timestamps JavaScript accepts, such as
- * ISO 8601, and dates whose day does not exist are rejected, so a nonstandard
- * header falls through to a nested one or to the consumer's own backoff.
+ * ISO 8601, and dates whose day or time of day does not exist are rejected, so a
+ * nonstandard header falls through to a nested one or to the consumer's own
+ * backoff.
  */
-function parseHttpDate(value: string): number | undefined {
+function parseHttpDate(value: string, now: number): number | undefined {
   const imfFixdate = IMF_FIXDATE_PATTERN.exec(value);
   if (imfFixdate !== null) {
-    const [, day, month] = imfFixdate;
-    if (!day || !month) return undefined;
-    return parseCalendarDate(value, Number(day), month);
+    const [, weekday, day, month, year, hour, minute, second] = imfFixdate;
+    if (!weekday || !day || !month || !year || !hour || !minute || !second) return undefined;
+    return parseHttpDateParts({ weekday, day, month, year, hour, minute, second });
   }
 
   const rfc850 = RFC_850_PATTERN.exec(value);
   if (rfc850 !== null) {
-    const [, day, month] = rfc850;
-    if (!day || !month) return undefined;
-    return parseCalendarDate(value, Number(day), month);
+    const [, weekday, day, month, twoDigitYear, hour, minute, second] = rfc850;
+    if (!weekday || !day || !month || !twoDigitYear || !hour || !minute || !second) return undefined;
+    const year = rfc850Year(twoDigitYear, day, month, `${hour}:${minute}:${second}`, now);
+    return parseHttpDateParts({ weekday, day, month, year, hour, minute, second });
   }
 
   const asctime = ASCTIME_PATTERN.exec(value);
   if (asctime === null) return undefined;
 
-  const [, weekday, month, day, timeOfDay, year] = asctime;
-  if (!weekday || !month || !day || !timeOfDay || !year) return undefined;
+  const [, weekday, month, day, hour, minute, second, year] = asctime;
+  if (!weekday || !month || !day || !hour || !minute || !second || !year) return undefined;
 
-  // asctime carries no zone; HTTP defines it as UTC, so canonicalize it to
-  // IMF-fixdate, which parses as GMT, rather than let the host time zone decide.
-  const canonical = `${weekday}, ${day.trim().padStart(2, '0')} ${month} ${year} ${timeOfDay} GMT`;
-  return parseCalendarDate(canonical, Number(day), month);
+  // asctime carries no zone; HTTP defines it as UTC, and the canonical
+  // IMF-fixdate assembled from it parses as GMT rather than in the host zone.
+  return parseHttpDateParts({ weekday, day, month, year, hour, minute, second });
 }
 
 /** `Retry-After` is either delay-seconds or an HTTP-date. */
@@ -150,7 +192,7 @@ function parseRetryAfterHeader(value: string, now: number): number | undefined {
     return undefined;
   }
 
-  const retryAt = parseHttpDate(normalizedValue);
+  const retryAt = parseHttpDate(normalizedValue, now);
   return retryAt !== undefined && retryAt > now ? retryAt - now : undefined;
 }
 

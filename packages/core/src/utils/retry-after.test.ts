@@ -21,6 +21,33 @@ const IMPOSSIBLE_CALENDAR_DATES: Array<[string, number]> = [
   ['Tue Feb 29 12:00:05 2026', FEB_29_2026_NOW],
 ];
 
+/** Clocks from the review of the previous head, where `Date.parse` normalizes the times below. */
+const DEC_31_2026_NOW = Date.parse('2026-12-31T23:59:55.000Z');
+const SEP_15_2026_NOW = Date.parse('2026-09-15T11:59:55.000Z');
+const SEP_15_MIDNIGHT_NOW = Date.parse('2026-09-14T23:59:55.000Z');
+const SEP_15_LATE_NOW = Date.parse('2026-09-15T23:59:54.000Z');
+const SEP_15_NOON_NOW = Date.parse('2026-09-15T12:00:00.000Z');
+const AUG_31_2026_NOW = Date.parse('2026-08-31T23:59:55.000Z');
+/** Clocks before 1950, where RFC 850 dates carrying `49` or `00` have to decide on a century. */
+const JAN_1960_NOW = Date.parse('1960-01-01T00:00:00.000Z');
+const FEB_1949_NOW = Date.parse('1949-02-01T00:00:00.000Z');
+
+/** A time of day outside RFC 9110's `00:00:00`-`23:59:60`, in each HTTP-date form, with a clock it normalizes onto. */
+const OUT_OF_RANGE_TIMES_OF_DAY: Array<[string, number]> = [
+  ['Thu, 31 Dec 2026 24:00:00 GMT', DEC_31_2026_NOW],
+  ['Thursday, 31-Dec-26 24:00:00 GMT', DEC_31_2026_NOW],
+  ['Thu Dec 31 24:00:00 2026', DEC_31_2026_NOW],
+  ['Tue, 15 Sep 2026 12:00:61 GMT', SEP_15_2026_NOW],
+  ['Tuesday, 15-Sep-26 12:00:61 GMT', SEP_15_2026_NOW],
+  ['Tue Sep 15 12:00:61 2026', SEP_15_2026_NOW],
+];
+
+/** RFC 850 dates whose two-digit year is more than 50 years ahead of the clock, so HTTP reads the previous century. */
+const RFC_850_YEARS_IN_THE_PAST: Array<[string, number]> = [
+  ['Saturday, 01-Jan-49 00:00:05 GMT', JAN_1960_NOW],
+  ['Tuesday, 29-Feb-00 12:00:05 GMT', FEB_1949_NOW],
+];
+
 function errorWithHeaders(responseHeaders: Record<string, string>, cause?: unknown) {
   return { responseHeaders, cause };
 }
@@ -105,6 +132,76 @@ describe('getRetryAfterMs', () => {
     ['Mon, 31 Aug 2026 12:00:05 GMT', MONTH_END_NOW],
   ])('parses HTTP-date %s whose calendar date exists', (value, now) => {
     expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), now)).toBe(5_000);
+  });
+
+  it.each(OUT_OF_RANGE_TIMES_OF_DAY)('ignores HTTP-date %s whose time of day is out of range', (value, now) => {
+    expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), now)).toBeUndefined();
+  });
+
+  it.each(OUT_OF_RANGE_TIMES_OF_DAY)(
+    'falls through to the cause chain after the out-of-range HTTP-date %s',
+    (value, now) => {
+      const inner = errorWithHeaders({ 'retry-after': '30' });
+      const outer = errorWithHeaders({ 'retry-after': value }, inner);
+
+      expect(getRetryAfterMs(outer, now)).toBe(30_000);
+    },
+  );
+
+  it.each(['Tue, 15 Sep 2026 12:60:00 GMT', 'Tue, 15 Sep 2026 99:00:00 GMT'])(
+    'ignores HTTP-date %s whose minute or hour is beyond the range',
+    value => {
+      expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), SEP_15_2026_NOW)).toBeUndefined();
+    },
+  );
+
+  it.each(RFC_850_YEARS_IN_THE_PAST)(
+    'ignores RFC 850 date %s whose two-digit year resolves more than 50 years ahead',
+    (value, now) => {
+      expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), now)).toBeUndefined();
+    },
+  );
+
+  it.each(RFC_850_YEARS_IN_THE_PAST)('falls through to the cause chain after the RFC 850 date %s', (value, now) => {
+    const inner = errorWithHeaders({ 'retry-after': '30' });
+    const outer = errorWithHeaders({ 'retry-after': value }, inner);
+
+    expect(getRetryAfterMs(outer, now)).toBe(30_000);
+  });
+
+  it('keeps an RFC 850 two-digit year that is under 50 years ahead of the clock', () => {
+    expect(
+      getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Tuesday, 15-Sep-49 12:00:05 GMT' }), SEP_15_NOON_NOW),
+    ).toBe(Date.parse('2049-09-15T12:00:05.000Z') - SEP_15_NOON_NOW);
+  });
+
+  it('reads RFC 850 year 50 as 1950 rather than 2050', () => {
+    expect(
+      getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Friday, 01-Jan-50 00:00:00 GMT' }), SEP_15_NOON_NOW),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ['Tue, 15 Sep 2026 00:00:00 GMT', SEP_15_MIDNIGHT_NOW],
+    ['Tuesday, 15-Sep-26 00:00:00 GMT', SEP_15_MIDNIGHT_NOW],
+    ['Tue Sep 15 00:00:00 2026', SEP_15_MIDNIGHT_NOW],
+    ['Tue, 15 Sep 2026 23:59:59 GMT', SEP_15_LATE_NOW],
+  ])('parses HTTP-date %s at the edge of the time-of-day range', (value, now) => {
+    expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), now)).toBe(5_000);
+  });
+
+  it.each([
+    ['Mon, 31 Aug 2026 23:59:60 GMT', AUG_31_2026_NOW],
+    ['Monday, 31-Aug-26 23:59:60 GMT', AUG_31_2026_NOW],
+    ['Mon Aug 31 23:59:60 2026', AUG_31_2026_NOW],
+  ])('reads the leap second in HTTP-date %s as one second after 23:59:59', (value, now) => {
+    expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), now)).toBe(5_000);
+  });
+
+  it('reads a midday leap second as the start of the next minute', () => {
+    expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Tue, 15 Sep 2026 12:00:60 GMT' }), SEP_15_2026_NOW)).toBe(
+      65_000,
+    );
   });
 
   it('matches header names case-insensitively', () => {
