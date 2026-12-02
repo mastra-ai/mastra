@@ -298,7 +298,7 @@ export function CustomProviderForm({
     <>
       <DialogBody>
         <Field invalid={invalid.has('name')}>
-          <FieldLabel>Name</FieldLabel>
+          <FieldLabel required>Name</FieldLabel>
           <Input
             ref={nameInput}
             placeholder="e.g. my-llm"
@@ -308,7 +308,7 @@ export function CustomProviderForm({
           />
         </Field>
         <Field invalid={invalid.has('url')}>
-          <FieldLabel>Base URL</FieldLabel>
+          <FieldLabel required>Base URL</FieldLabel>
           <Input
             ref={urlInput}
             placeholder="https://api.example.com/v1"
@@ -317,7 +317,7 @@ export function CustomProviderForm({
           />
         </Field>
         <Field invalid={invalid.has('apiKey')}>
-          <FieldLabel>API key {provider ? '(leave blank to keep, unless the host changes)' : '(optional)'}</FieldLabel>
+          <FieldLabel>API key{provider ? ' (leave blank to keep, unless the host changes)' : ''}</FieldLabel>
           <Input
             ref={apiKeyInput}
             type="password"
@@ -356,7 +356,7 @@ export function CustomProviderForm({
           </CollapsibleContent>
         </Collapsible>
         <Field ref={modelsField} invalid={invalid.has('models')}>
-          <FieldLabel>Models</FieldLabel>
+          <FieldLabel required={requireModels}>Models</FieldLabel>
           <Combobox
             multiple
             allowCustomValue
