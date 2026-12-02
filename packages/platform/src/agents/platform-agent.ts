@@ -10,7 +10,7 @@ import type { AIV5ResponseMessage, MessageListInput } from '@mastra/core/agent/m
 import { getErrorFromUnknown } from '@mastra/core/error';
 import type { LanguageModel } from '@mastra/core/llm';
 import type { MastraMemory } from '@mastra/core/memory';
-import { MASTRA_RESOURCE_ID_KEY, RequestContext } from '@mastra/core/request-context';
+import { MASTRA_RESOURCE_ID_KEY, RequestContext, withoutLiveRequestKeys } from '@mastra/core/request-context';
 import { toStandardSchema } from '@mastra/core/schema';
 import { MastraModelOutput } from '@mastra/core/stream';
 import type { ChunkType, FullOutput } from '@mastra/core/stream';
@@ -148,13 +148,14 @@ function wireSchema(serialized: string | undefined) {
 /**
  * Entries of a request context that can travel to the Platform: caller data only, as JSON. Mastra's
  * own `mastra__`/`__mastra_` keys hold local run state, sometimes live objects, and the Platform
- * would refuse them anyway.
+ * would refuse them anyway. The signed-in user, roles and permissions, including the unprefixed
+ * aliases the server auth middleware writes next to them, belong to the local request and stay too.
  */
 function wireRequestContext(context: AgentExecutionOptionsBase<unknown>['requestContext']) {
   if (!context) return undefined;
-  const entries = context instanceof RequestContext ? context.entries() : Object.entries(context);
+  const entries = context instanceof RequestContext ? Object.fromEntries(context.entries()) : context;
   const out: Record<string, unknown> = {};
-  for (const [key, value] of entries) {
+  for (const [key, value] of Object.entries(withoutLiveRequestKeys(entries))) {
     if (key.startsWith('mastra__') || key.startsWith('__mastra_') || key === 'MastraMemory') continue;
     try {
       const json = JSON.stringify(value);
