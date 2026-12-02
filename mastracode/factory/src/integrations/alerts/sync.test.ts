@@ -48,6 +48,7 @@ function setup(
   const ingested: string[] = [];
   const floors: Record<string, string | undefined> = {};
   const creates: Record<string, boolean> = {};
+  const filedOnly: string[] = [];
   const queue = [...results];
   const reads: Array<string | undefined> = [];
   let bindings: AlertBinding[] = bound ?? [
@@ -75,6 +76,7 @@ function setup(
       ingested.push(key);
       floors[key] = input.severityFloor;
       creates[key] = input.createCards !== false;
+      if (input.filedIncidentsOnly) filedOnly.push(key);
       const next = queue.shift() ?? { status: 'replayed', card: { workItemId: 'w1', board: 'work' } };
       if (next instanceof Error) throw next;
       return next;
@@ -90,6 +92,7 @@ function setup(
     ingested,
     floors,
     creates,
+    filedOnly,
     cursor: () => cursor,
     seedCursor: (next: AlertSyncCursor) => void (cursor = next),
     reads,
@@ -231,7 +234,7 @@ describe('createAlertSync', () => {
   });
 
   it("keeps an unbound project's place, so binding it again resumes instead of scanning the log again", async () => {
-    const { sync, append, ingested, cursor, bind, reads } = setup();
+    const { sync, append, ingested, filedOnly, cursor, bind, reads } = setup();
     append('i1');
     await sync();
     bind([]);
@@ -239,8 +242,8 @@ describe('createAlertSync', () => {
     expect(cursor().projects?.['fp-1']?.after).toBe('1-0');
     append('i1', 'alert.resolved');
     append('i2');
-    // An incident that came and went while the project was unbound files no card; one that came
-    // back and is still open does.
+    // An incident that came and went while the project was unbound files no card: its fire only
+    // lands on a card that already holds it. One that came back and is still open files as usual.
     append('i3');
     append('i3', 'alert.resolved');
     append('i4');
@@ -254,15 +257,23 @@ describe('createAlertSync', () => {
       'fp-1:i1:alert.opened',
       'fp-1:i1:alert.resolved',
       'fp-1:i2:alert.opened',
+      'fp-1:i3:alert.opened',
+      'fp-1:i3:alert.resolved',
       'fp-1:i4:alert.opened',
       'fp-1:i4:alert.resolved',
       'fp-1:i4:alert.opened',
     ]);
+    expect(filedOnly).toEqual(['fp-1:i3:alert.opened']);
     expect(cursor().projects?.['fp-1']).toEqual({ after: '8-0', boundAt: '2026-11-05T00:00:00.000Z' });
   });
 
   it('keeps a recovery the project missed when it is rebound again before catching up', async () => {
-    const { sync, append, ingested, bind } = setup([committed, new Error('storage down')]);
+    const { sync, append, ingested, filedOnly, bind } = setup([
+      committed,
+      { status: 'missing' },
+      { status: 'remembered' },
+      new Error('storage down'),
+    ]);
     append('i1');
     await sync();
     append('i2');
@@ -276,14 +287,17 @@ describe('createAlertSync', () => {
     await sync();
     expect(ingested).toEqual([
       'fp-1:i1:alert.opened',
+      'fp-1:i2:alert.opened',
+      'fp-1:i2:alert.resolved',
       'fp-1:i1:alert.resolved',
       'fp-1:i1:alert.resolved',
       'fp-1:i3:alert.opened',
     ]);
+    expect(filedOnly).toEqual(['fp-1:i2:alert.opened']);
   });
 
   it('notices a project unbound and bound again between two syncs', async () => {
-    const { sync, append, ingested, bind } = setup();
+    const { sync, append, ingested, filedOnly, bind } = setup();
     append('i1');
     await sync();
     append('i2');
@@ -291,7 +305,61 @@ describe('createAlertSync', () => {
     append('i3');
     bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
     await sync();
-    expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i3:alert.opened']);
+    expect(ingested).toEqual([
+      'fp-1:i1:alert.opened',
+      'fp-1:i2:alert.opened',
+      'fp-1:i2:alert.resolved',
+      'fp-1:i3:alert.opened',
+    ]);
+    expect(filedOnly).toEqual(['fp-1:i2:alert.opened']);
+  });
+
+  it('retries a failed opening ack and lands the recovery when the incident resolved while unbound', async () => {
+    const acks: string[] = [];
+    let ackDown = true;
+    const { sync, append, ingested, filedOnly, cursor, bind } = setup([committed], {
+      ack: async ack => {
+        if (ackDown) throw new Error('platform down');
+        acks.push(ack.incidentId);
+      },
+    });
+    append('i1');
+    // The card is filed, but its opening ack fails, so the cursor holds before the opening.
+    await sync();
+    expect(cursor().projects?.['fp-1']?.after).toBeNull();
+    bind([]);
+    await sync();
+    append('i1', 'alert.resolved');
+    ackDown = false;
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
+    await sync();
+    // The opening replays onto the card it filed (so the ack lands) and the recovery goes through.
+    expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i1:alert.opened', 'fp-1:i1:alert.resolved']);
+    expect(filedOnly).toEqual(['fp-1:i1:alert.opened']);
+    expect(acks).toEqual(['i1', 'i1']);
+    expect(cursor().projects?.['fp-1']?.after).toBe('2-0');
+  });
+
+  it('files no card for an incident that came and went during a rebind with no poll in between', async () => {
+    const { sync, append, ingested, filedOnly, bind } = setup([
+      committed,
+      { status: 'missing' },
+      { status: 'missing' },
+    ]);
+    append('i1');
+    await sync();
+    append('i2');
+    append('i2', 'alert.severity_raised', { severity: 'critical' });
+    append('i2', 'alert.resolved');
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
+    await sync();
+    expect(ingested).toEqual([
+      'fp-1:i1:alert.opened',
+      'fp-1:i2:alert.opened',
+      'fp-1:i2:alert.severity_raised',
+      'fp-1:i2:alert.resolved',
+    ]);
+    expect(filedOnly).toEqual(['fp-1:i2:alert.opened', 'fp-1:i2:alert.severity_raised']);
   });
 
   it('keeps tailing a project whose binding is unchanged, and records the binding on an older place', async () => {

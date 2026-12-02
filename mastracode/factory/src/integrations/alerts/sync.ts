@@ -28,8 +28,10 @@ export interface AlertProjectCursor {
    */
   backfill?: { until: string; incidents: string[] };
   /**
-   * Set on the first pass after a rebind: events up to `until` are applied except for `closed`, the
-   * incidents that opened and resolved while the project was unbound.
+   * Set on the first pass after a rebind: events up to `until` for `closed`, the incidents that
+   * opened and resolved while the project was unbound, file no card. Their fires still land on a card
+   * that already holds the incident (so a failed ack is retried), and their resolves and thread links
+   * apply as usual.
    */
   gap?: { until: string; closed: string[] };
   /**
@@ -233,12 +235,14 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
         if (backfill && compareStreamIds(event.streamId, backfill.until) <= 0) {
           if (!backfill.incidents.includes(event.incident.id)) return false;
         }
-        const gap = project.gap;
-        if (gap && compareStreamIds(event.streamId, gap.until) <= 0 && gap.closed.includes(event.incident.id)) {
-          return false;
-        }
         if (event.type !== 'alert.opened') return true;
         return takes(event);
+      };
+      // A fire of an incident that came and went while unbound must not file a card.
+      const filesNothing = (event: AlertEventPage['events'][number]): boolean => {
+        if (event.type !== 'alert.opened' && event.type !== 'alert.severity_raised') return false;
+        const gap = project.gap;
+        return !!gap && compareStreamIds(event.streamId, gap.until) <= 0 && gap.closed.includes(event.incident.id);
       };
 
       projectPass: for (;;) {
@@ -262,6 +266,7 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
                 // A raise reaches every bound project so the card's owner sees it, but files a card
                 // only where the binding takes it.
                 ...(event.type === 'alert.severity_raised' && !takes(event) ? { createCards: false } : {}),
+                ...(filesNothing(entry) ? { filedIncidentsOnly: true } : {}),
               });
               const card = cardOf(result);
               if (result.status === 'pending') held = true;
