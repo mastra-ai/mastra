@@ -28,7 +28,7 @@ import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
 import type { CredentialScope, LoginSessionKind } from '@internal/factory-contract';
 
 import { getOAuthProvider } from '@mastra/code-sdk/auth/storage';
-import type { AuthCredential, OAuthCredential } from '@mastra/code-sdk/auth/types';
+import type { AuthCredential, OAuthCredential, OAuthCredentials } from '@mastra/code-sdk/auth/types';
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { CollectionSchema, CollectionWhere, FactoryStorageOps } from '@mastra/core/storage';
 import { createPlaintextFactorySecretEncryption } from '../../../secret-encryption.js';
@@ -263,7 +263,7 @@ function tenantWhere(tenant: CredentialTenant, provider: string): CollectionWher
  * account identity when it exposes one, else identical refresh tokens (all
  * GitHub Copilot gives us).
  */
-function sameSubscription(provider: string, a: OAuthCredential, b: OAuthCredential): boolean {
+export function sameSubscription(provider: string, a: OAuthCredentials, b: OAuthCredentials): boolean {
   const identityOf = getOAuthProvider(provider)?.getAccountIdentity;
   const identities = identityOf ? [identityOf(a), identityOf(b)] : [];
   if (identities[0] !== undefined && identities[1] !== undefined) return identities[0] === identities[1];
@@ -445,8 +445,11 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
     const addToRow = () =>
       this.#db.updateAtomic<CredentialDbRow>('model_provider_credentials', tenantWhere(tenant, provider), async row => {
         alreadyHeld = undefined;
+        // Past the row's own time, never equal to it: removing the last account deletes only
+        // the row version it read, matched on `updated_at`, and must miss one this sign-in wrote.
+        const updated_at = new Date(Math.max(now.getTime(), new Date(row.updated_at).getTime() + 1));
         const first = await this.#decryptCredential(row.data);
-        const fresh = { data: encrypted, updated_at: now, refresh_failed_at: null };
+        const fresh = { data: encrypted, updated_at, refresh_failed_at: null };
         if (first.type !== 'oauth') {
           // A new id: the row id may still name a subscription the API key replaced.
           const account_id = randomUUID();
@@ -460,8 +463,8 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
         // The account that already is this subscription wins over the one aimed at:
         // replacing the aimed one would hold the subscription twice and drop the other.
         const index = same >= 0 ? same : aimed;
-        // A subscription signed in again keeps its name: a person may have chosen it.
-        const heldName = same === 0 ? row.label : same > 0 ? extras[same - 1]!.label : undefined;
+        // An account signed in again keeps its name, whether matched or aimed at: a person may have chosen it.
+        const heldName = index === 0 ? row.label : index > 0 ? extras[index - 1]!.label : undefined;
         const keepsName = Boolean(heldName);
         alreadyHeld =
           same >= 0 && same !== aimed
@@ -479,7 +482,7 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
         } else {
           extras.push({ id: randomUUID(), ...label, credential, addedAt: now.toISOString() });
         }
-        return { extra_accounts: await this.#encryptExtras(extras), updated_at: now };
+        return { extra_accounts: await this.#encryptExtras(extras), updated_at };
       });
 
     for (let attempt = 0; ; attempt++) {
@@ -635,6 +638,8 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
     const tenant = scope === 'org' ? { orgId } : { orgId, userId };
     const row = await this.#db.findOne<CredentialDbRow>('model_provider_credentials', tenantWhere(tenant, provider));
     if (!row) return undefined;
+    // An API key replaced every subscription: a request pinned to one of them gets nothing, not the key.
+    if (accountId !== undefined && row.type !== 'oauth') return undefined;
     if (accountId === undefined || accountId === firstAccountId(row)) {
       return { accountId: firstAccountId(row), provider, scope, credential: await this.#decryptCredential(row.data) };
     }

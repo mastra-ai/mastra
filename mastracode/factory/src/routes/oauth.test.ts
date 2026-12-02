@@ -795,6 +795,17 @@ describe('several subscriptions of one provider', () => {
       expect(fileStorage.listAccounts('anthropic').map(a => a.access)).toEqual(['a-work-2']);
     });
 
+    it('signing in again to one subscription with another held one renews that one and keeps both', async () => {
+      await signInClaude(localApp(), WORK);
+      await signInClaude(localApp(), HOME, { addAccount: true });
+      const [work] = fileStorage.listAccounts('anthropic');
+
+      const again = await signInClaude(localApp(), { ...HOME, access: 'a-home-2' }, { accountId: work!.id });
+
+      expect(await again.json()).toMatchObject({ status: 'complete', alreadySignedIn: expect.any(Object) });
+      expect(fileStorage.listAccounts('anthropic').map(a => a.access)).toEqual(['a-work', 'a-home-2']);
+    });
+
     it('removes one subscription', async () => {
       await signInClaude(localApp(), WORK);
       await signInClaude(localApp(), HOME, { addAccount: true });

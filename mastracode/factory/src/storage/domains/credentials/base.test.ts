@@ -272,6 +272,49 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await store.getCredential(alice, 'anthropic')).toEqual({ type: 'api_key', key: 'sk-alice' });
     });
 
+    it('gives a request pinned to a subscription an API key replaced nothing, not the key', async () => {
+      const store = await makeStore();
+      await store.addAccount(alice, 'anthropic', oauth('replaced', fresh()));
+      const [replaced] = await store.listAccounts(org, 'alice');
+      await store.setCredential(alice, 'anthropic', { type: 'api_key', key: 'sk-alice' });
+
+      expect(await store.resolveCredential(org, 'alice', 'anthropic', 'user', replaced!.id)).toBeUndefined();
+      expect(await store.resolveCredential(org, 'alice', 'anthropic', 'user')).toMatchObject({
+        credential: { type: 'api_key', key: 'sk-alice' },
+      });
+    });
+
+    it('moves the row past the time it read, so removing the last account misses a sign-in made in the same millisecond', async () => {
+      const store = await makeStore();
+      await store.addAccount(alice, 'anthropic', oauth('first', fresh()));
+      const [before] = await store.listCredentials(org, 'alice');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(before!.updatedAt);
+      try {
+        await store.addAccount(alice, 'anthropic', oauth('second', fresh()));
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const [after] = await store.listCredentials(org, 'alice');
+      expect(after!.updatedAt.getTime()).toBeGreaterThan(before!.updatedAt.getTime());
+    });
+
+    it('signing in again to a named account keeps its name when the provider gives no identity', async () => {
+      const store = await makeStore();
+      await store.addAccount(alice, 'anthropic', oauth('first', fresh()));
+      await store.addAccount(alice, 'anthropic', oauth('second', fresh()));
+      const [, second] = await store.listAccounts(org, 'alice');
+      await store.renameAccount(alice, 'anthropic', second!.id, 'Home');
+
+      await store.addAccount(alice, 'anthropic', oauth('second-rotated', fresh()), {
+        label: 'home@example.com',
+        replace: { accountId: second!.id },
+      });
+
+      expect((await store.listAccounts(org, 'alice')).map(a => a.label)).toEqual([undefined, 'Home']);
+    });
+
     it('signing in again to one account replaces only that account', async () => {
       const store = await makeStore();
       await store.addAccount(alice, 'anthropic', oauth('first', fresh()));
