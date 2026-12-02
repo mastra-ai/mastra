@@ -129,8 +129,7 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
         if (event.type === 'alert.opened') {
           open.add(event.incident.id);
           closed.delete(event.incident.id);
-        }
-        else if (event.type === 'alert.resolved' && open.delete(event.incident.id)) closed.add(event.incident.id);
+        } else if (event.type === 'alert.resolved' && open.delete(event.incident.id)) closed.add(event.incident.id);
       }
       through = page.events.at(-1)?.streamId ?? through;
       if (!page.nextCursor || page.events.length === 0) {
@@ -199,19 +198,24 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
       }
       const project = place;
       const takes = (event: PlatformAlertEvent) => bindingTakesIssue(binding, bindings, alertRoutingLabels(event));
+      const inGap = (event: AlertEventPage['events'][number]): boolean =>
+        !!project.gap && compareStreamIds(event.streamId, project.gap.until) <= 0;
       const ingestFor = (event: AlertEventPage['events'][number]): boolean => {
         const backfill = project.backfill;
         if (backfill && compareStreamIds(event.streamId, backfill.until) <= 0) {
           if (!backfill.incidents.includes(event.incident.id)) return false;
         }
         if (event.type !== 'alert.opened') return true;
-        return takes(event);
+        // A rebind may have changed the labels: an opening the old binding filed still replays onto
+        // its card (see `filesNothing`), so a failed ack is retried.
+        return takes(event) || inGap(event);
       };
-      // A fire of an incident that came and went while unbound must not file a card.
+      // During a rebind's catch-up, a fire of an incident that came and went while unbound, or an
+      // opening the new labels don't take, lands only on a card that already holds it.
       const filesNothing = (event: AlertEventPage['events'][number]): boolean => {
         if (event.type !== 'alert.opened' && event.type !== 'alert.severity_raised') return false;
-        const gap = project.gap;
-        return !!gap && compareStreamIds(event.streamId, gap.until) <= 0 && gap.closed.includes(event.incident.id);
+        if (!inGap(event)) return false;
+        return project.gap!.closed.includes(event.incident.id) || (event.type === 'alert.opened' && !takes(event));
       };
 
       projectPass: for (;;) {
