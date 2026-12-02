@@ -163,24 +163,29 @@ export class KnowledgeRun {
       if (deferred) throw new KnowledgeNotFoundError(ref);
     }
     // A name like a held deferred address (`Thread:t-1`) would match its scope page by name had start created
-    // it, so a write run creates it first and the lookup below sees what it would have seen.
-    if (this.writes) {
-      const name = canonicalKnowledgeName(ref);
-      for (const address of this.principals) {
-        if (address !== ref && canonicalKnowledgeName(address) === name && this.runtime.defersOnWrite(address)) {
-          await this.#readableScope(address, 'viewer');
-        }
-      }
+    // it. A write run creates it first, so the lookup below sees what it would have seen; a read run creates
+    // nothing, so the address joins the lookup as a candidate, last: names list newest first and start would have created
+    // the scope before any page took its name.
+    const name = canonicalKnowledgeName(ref);
+    const variants = this.principals.filter(
+      address => address !== ref && canonicalKnowledgeName(address) === name && this.runtime.defersOnWrite(address),
+    );
+    let absent: string[] = [];
+    if (this.writes) for (const address of variants) await this.#readableScope(address, 'viewer');
+    else if (variants.length) {
+      const existing = new Set((await this.storage.getScopesByAddress(variants)).map(scope => scope.address));
+      absent = variants.filter(address => !existing.has(address));
     }
 
     const named = await this.storage.findPagesByName({ name: ref, read: this.read, limit: NAME_CANDIDATES });
-    if (named.length === 1) return named[0]!;
-    if (named.length > 1) {
+    if (named.length === 1 && !absent.length) return named[0]!;
+    if (named.length + absent.length > 1) {
       const { refs } = await knowledgePageRefs(this.storage, this.read, named);
       throw new Error(
-        `Knowledge page name "${ref}" is ambiguous; use one of these refs: ${named
-          .map(page => refs.get(page.id) ?? page.id)
-          .join(', ')}.`,
+        `Knowledge page name "${ref}" is ambiguous; use one of these refs: ${[
+          ...named.map(page => refs.get(page.id) ?? page.id),
+          ...absent,
+        ].join(', ')}.`,
       );
     }
     throw new KnowledgeNotFoundError(ref);

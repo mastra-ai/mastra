@@ -230,4 +230,60 @@ describe("create: 'on-write' is no more destructive than creating at start", () 
     expect(eager.scopes).toBe(0);
     expect(lazy).toEqual(eager);
   });
+
+  // A run holding the scope has already written elsewhere, so main created it; then a page takes its name.
+  const writtenThenDecoy = async (w: World) => {
+    await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    return decoy(w);
+  };
+
+  for (const ref of ['Proj:p1', 'proj:P1']) {
+    it(`a read run reading "${ref}" is ambiguous with the scope, as before`, async () => {
+      const { eager, lazy } = await both({ access: owner }, {}, async w => {
+        await writtenThenDecoy(w);
+        const result = await outcome(w.call('knowledge_read', held, { page: ref }).then(r => ({ body: r.page?.body })));
+        return { result, scopes: (await w.store.getScopesByAddress(['proj:p1'])).length };
+      });
+      expect(eager.result).toMatch(/is ambiguous; use one of these refs: <id>, proj:p1\./);
+      expect(lazy.result).toEqual(eager.result);
+      expect(lazy.scopes).toBe(0);
+    });
+
+    it(`a read run listing from "${ref}" is ambiguous with the scope, as before`, async () => {
+      const { eager, lazy } = await both({ access: owner }, {}, async w => {
+        await writtenThenDecoy(w);
+        return outcome(w.call('knowledge_list', held, { from: ref }));
+      });
+      expect(eager).toMatch(/is ambiguous/);
+      expect(lazy).toEqual(eager);
+    });
+  }
+
+  it('searching a held scope that does not exist yet finds nothing, as an empty scope does', async () => {
+    const { eager, lazy } = await both({ access: owner }, {}, async w => {
+      await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays', body: 'holidays' });
+      const { results } = await w.call('knowledge_search', held, { query: 'holidays', scope: ['proj:p1'] });
+      return { results, scopes: (await w.store.getScopesByAddress(['proj:p1'])).length };
+    });
+    expect(eager.results).toEqual([]);
+    expect(lazy).toEqual({ ...eager, scopes: 0 });
+  });
+
+  it('searching an unheld scope that does not exist is not found, as before', async () => {
+    const { eager, lazy } = await both({ access: owner }, {}, async w =>
+      outcome(w.call('knowledge_search', held, { query: 'x', scope: ['proj:p2'] })),
+    );
+    expect(eager).toMatch(/not found/);
+    expect(lazy).toEqual(eager);
+  });
+
+  it('a read run reading a variant once the scope exists lists it once, as before', async () => {
+    const { eager, lazy } = await both({ access: owner }, {}, async w => {
+      await w.call('knowledge_page', held, { op: 'write', scope: 'proj:p1', name: 'Plan' });
+      await decoy(w);
+      return outcome(w.call('knowledge_read', held, { page: 'Proj:p1' }));
+    });
+    expect(eager).toMatch(/use one of these refs: <id>, proj:p1\./);
+    expect(lazy).toEqual(eager);
+  });
 });
