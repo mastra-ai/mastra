@@ -56,17 +56,6 @@ const SPARSE_POINTS = 1;
 /** A reading the chart can plot: `null`, `undefined`, `NaN` and text are missing values. */
 const isReading = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
-/** A row's value at a data key, following dots into nested objects as Recharts does (`stats.p50`). */
-function valueAt(row: Record<string, unknown>, key: string): unknown {
-  if (key in row) return row[key];
-  let value: unknown = row;
-  for (const part of key.split('.')) {
-    if (typeof value !== 'object' || value === null) return undefined;
-    value = Reflect.get(value, part);
-  }
-  return value;
-}
-
 /** A point's reading as Recharts passes it: a value on a line, a `[base, value]` pair on an area. */
 const readingOf = (value: unknown) => (Array.isArray(value) ? value[1] : value);
 
@@ -185,7 +174,7 @@ function LinePlot({
   const { size, onResize, ref } = useChartSize();
 
   const format = valueFormatter ?? compactNumber.format;
-  const isSparse = (key: string) => data.filter(row => typeof valueAt(row, key) === 'number').length <= SPARSE_POINTS;
+  const isSparse = (key: string) => data.filter(row => typeof row[key] === 'number').length <= SPARSE_POINTS;
   const hideYAxis = useContext(ChartHideYAxis);
   const withYAxis = showYAxis && !hideYAxis;
   const plotWidth = size.width - (withYAxis ? Y_AXIS_WIDTH : 0);
@@ -193,9 +182,10 @@ function LinePlot({
   const restDot = (s: MetricsLineChartSeries) => {
     if (dots !== 'auto') return false;
     const dot = { r: 3, fill: s.color, strokeWidth: 0 };
-    if (showDots || isSparse(s.dataKey)) return dot;
-    if (!showGaps) return false;
-    // Only the points that gaps leave without a line get one.
+    if (showDots) return dot;
+    if (!showGaps) return isSparse(s.dataKey) ? dot : false;
+    // With gaps, every point with no line on either side gets one, a lone point included. Read from
+    // the points Recharts resolved, so any data key it accepts (`a.b`, `a[0].b`) works.
     // Recharts passes each point's centre as `cx`/`cy`; its prop type leaves them out.
     return ({ cx, cy, index, points }: DotItemDotProps & { cx?: number; cy?: number }) =>
       isIsolated(
