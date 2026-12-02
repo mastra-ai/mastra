@@ -75,7 +75,7 @@ async function promptForAccountName(
 async function performLogin(
   ctx: SlashCommandContext,
   providerId: string,
-  opts?: { replaceAccountId?: string; activate?: boolean },
+  opts?: { replaceAccountId?: string; activate?: boolean; renewHeld?: boolean },
 ): Promise<void> {
   const provider = getOAuthProviders().find(p => p.id === providerId);
   const providerName = provider?.name || providerId;
@@ -126,8 +126,8 @@ async function performLogin(
         opts,
       )
       .then(async account => {
-        // Adding a subscription already held renews that account and adds nothing.
-        if (!opts?.replaceAccountId && heldIds.has(account.id)) {
+        // A subscription already held by another account renews that one and adds nothing.
+        if (account.id !== opts?.replaceAccountId && heldIds.has(account.id)) {
           ctx.state.ui.hideOverlay();
           ctx.state.controller.invalidateAvailableModelsCache();
           ctx.showInfo(`${account.label} is already signed in. Its sign-in was renewed, and no account was added.`);
@@ -151,7 +151,9 @@ async function performLogin(
         // neither does re-authenticating an account that stays inactive — the
         // account is registered but not activated in both cases.
         const label = ctx.authStorage?.listAccounts(providerId).find(a => a.id === account.id)?.label ?? account.label;
-        const activated = opts?.activate !== false && account.active !== false;
+        const activated = opts?.replaceAccountId
+          ? account.active === true
+          : opts?.activate !== false && account.active !== false;
         if (!activated) {
           ctx.showInfo(`Added ${label} (not active)`);
         } else {
@@ -209,7 +211,8 @@ async function openAccountManager(
       },
       onReauthenticate: accountId => {
         finish();
-        void performLogin(ctx, providerId, { replaceAccountId: accountId });
+        // Signing in with a subscription another account holds renews that one, leaving this one as it was.
+        void performLogin(ctx, providerId, { replaceAccountId: accountId, renewHeld: true, activate: false });
       },
       onRemove: accountId => {
         const label =
