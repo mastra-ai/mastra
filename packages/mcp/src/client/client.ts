@@ -13,12 +13,16 @@ import type { JSONSchema7, StandardSchemaWithJSON } from '@mastra/schema-compat'
 import {
   Client,
   LOG_LEVEL_META_KEY,
+  SdkError,
+  SdkErrorCode,
   StreamableHTTPClientTransport,
   DEFAULT_REQUEST_TIMEOUT_MSEC,
 } from '@modelcontextprotocol/client';
 import type {
   Transport,
   CallToolResult,
+  CompleteRequestParams,
+  CompleteResult,
   GetPromptResult,
   ListPromptsResult,
   ListResourcesResult,
@@ -1413,6 +1417,25 @@ export class InternalMastraMCPClient extends MastraBase {
   async getPrompt({ name, args }: { name: string; args?: Record<string, any> }): Promise<GetPromptResult> {
     this.log('debug', `Requesting prompt from MCP server: ${name}`);
     return await this.client.getPrompt({ name, arguments: args, _meta: this.requestMeta() }, { timeout: this.timeout });
+  }
+
+  /**
+   * Ask the server for completions of a prompt argument or resource template variable.
+   * Throws an `SdkError` with code `CapabilityNotSupported` when the server doesn't declare `completions`.
+   */
+  async complete(params: Omit<CompleteRequestParams, '_meta'>): Promise<CompleteResult['completion']> {
+    if (!this.client.getServerCapabilities()?.completions) {
+      throw new SdkError(
+        SdkErrorCode.CapabilityNotSupported,
+        `Server ${this.name} does not support completions (required for completion/complete)`,
+      );
+    }
+    this.log('debug', `Requesting completions from MCP server`, { ref: params.ref, argument: params.argument.name });
+    const { completion } = await this.client.complete(
+      { ...params, _meta: this.requestMeta() },
+      { timeout: this.timeout },
+    );
+    return completion;
   }
 
   private hasSubscriptionInterest(): boolean {

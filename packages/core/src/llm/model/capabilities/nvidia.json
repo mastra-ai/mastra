@@ -50,10 +50,10 @@
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
-    "minimaxai/minimax-m3.1-flash": [
+    "z-ai/glm-5.3-flash": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
     "stepfun-ai/step-5-preview": [
@@ -68,12 +68,6 @@
         "values": ["none", "high"]
       }
     ],
-    "moonshotai/kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "nvidia/nemotron-3-ultra-550b-a55b": [
       {
         "type": "effort",
@@ -85,7 +79,7 @@
         "max": 32768
       }
     ],
-    "nvidia/nemotron-3.5-content-safety": [
+    "nvidia/nemotron-3.5-bolt-e4b": [
       {
         "type": "toggle"
       }
@@ -100,7 +94,7 @@
         "max": 32768
       }
     ],
-    "nvidia/nemotron-3.5-bolt-e4b": [
+    "nvidia/nemotron-3.5-content-safety": [
       {
         "type": "toggle"
       }
@@ -115,7 +109,13 @@
         "type": "toggle"
       }
     ],
-    "z-ai/glm-5.3-flash": [
+    "minimaxai/minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "moonshotai/kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

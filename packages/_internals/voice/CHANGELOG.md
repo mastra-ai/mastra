@@ -1,5 +1,12 @@
 # @internal/voice
 
+## 0.0.49
+
+### Patch Changes
+
+- Updated dependencies:
+  - @internal/ai-sdk-v5@0.0.100
+
 ## 0.0.48
 
 ### Patch Changes

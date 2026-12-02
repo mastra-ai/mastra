@@ -957,6 +957,16 @@ export class MastraFactory {
     const publicOrigin = (this.#config.publicUrl ?? 'http://localhost:4111').replace(/\/+$/, '');
     const allowedOrigins = (this.#config.allowedOrigins ?? []).map(o => o.replace(/\/+$/, '')).filter(Boolean);
     const storage = instrumentAsyncMethods(this.#config.storage, 'storage');
+    // Core only refuses storage v2 when a run starts; fail at boot instead of on the first card or build.
+    if (this.#config.experimentalWorkflowStorageV2) {
+      const workflows = await storage.getMastraStorage().getStore('workflows');
+      if (workflows && !workflows.supportsRunJournal()) {
+        throw new Error(
+          "MastraFactory: 'experimentalWorkflowStorageV2' needs a storage adapter that supports workflow storage v2, " +
+            "such as PgFactoryStorage from '@mastra/pg' or LibSQLFactoryStorage from '@mastra/libsql'.",
+        );
+      }
+    }
     const vector = this.#config.vector;
     // Every Memory over these vectors must embed with the same model, or recall would compare
     // vectors from different models.
@@ -1048,6 +1058,10 @@ export class MastraFactory {
       if (!integrations.some(integration => integration.id === 'vanta')) {
         const { PlatformVantaIntegration } = await import('./integrations/platform/vanta/integration.js');
         integrations.push(new PlatformVantaIntegration());
+      }
+      if (!integrations.some(integration => integration.id === 'mastra-alerts')) {
+        const { PlatformAlertsIntegration } = await import('./integrations/platform/alerts/integration.js');
+        integrations.push(new PlatformAlertsIntegration());
       }
     }
     // Never let the key be a silent no-op: it only applies to the integration

@@ -32,6 +32,7 @@ export const mastra = new Mastra({
   mcpServers: { calculator: calculatorMcpServer },
   server: {
     port: process.env.MASTRA_PORT ? parseInt(process.env.MASTRA_PORT) : 3000,
+    drain: process.env.MASTRA_E2E_SERVER_DRAIN === 'step' ? 'step' : undefined,
     apiRoutes: [
       testRoute,
       createRouteRoute,

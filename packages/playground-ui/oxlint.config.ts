@@ -2,6 +2,50 @@ import { copyRuleExclusions, recommended as playgroundUiRules } from '@mastra/pl
 import { defineConfig } from 'oxlint';
 import rootConfig from '../../oxlint.config.ts';
 
+// Domain components never fetch (see AGENTS.md): the host calls the data hooks and hands each part
+// the records it draws. They never take loading or error flags either: the host picks the part to
+// render (`XxxSkeleton` while loading, `XxxError` on failure, the part itself once data arrives).
+const NEVER_FETCH_MESSAGE =
+  'Domain components never fetch. Call the data hook at the call site (the host app) and pass the ' +
+  'records down as props; export the hook from `hooks/` instead.';
+const NO_LOADING_PROPS_MESSAGE =
+  'Domain components never take loading or error flags. The host renders an exported `XxxSkeleton` ' +
+  'while loading and an `XxxError` on failure, and the component only once its data has arrived. ' +
+  'For an action, return a promise from the callback and let the component track it.';
+
+// Value imports of hooks that read from the server. Pure UI hooks (useState, useTracePanel…) pass.
+const FETCHING_HOOK_MODULES = [
+  '^@mastra\\/react(\\/|$)',
+  '^@tanstack\\/react-query$',
+  '^@\\/domains\\/capabilities(\\/|$)',
+  '(^|\\/)use-[a-z-]+-(query|list-source|data)$',
+  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|columns-menu-support|live-tool-calls|download-trace-json|list-head-poll|spans-filter-bar-fields|threads-filter-bar-fields)$',
+];
+const LOADING_PROP_NAMES =
+  '^(is(Loading|Fetching|FetchingNextPage|Pending|Error|Updating|Refetching|Submitting|Deleting|Downloading|Saving|PlaceholderData)|isLoading[A-Z]\\w*|is[A-Z]\\w*Loading|loading)$';
+
+const neverFetchSelectors = [
+  {
+    selector: FETCHING_HOOK_MODULES.map(
+      pattern =>
+        `ImportDeclaration[importKind!="type"][source.value=/${pattern}/] > ImportSpecifier[importKind!="type"][imported.name=/^use[A-Z]/]`,
+    ).join(', '),
+    message: NEVER_FETCH_MESSAGE,
+  },
+  {
+    selector: `TSPropertySignature[key.name=/${LOADING_PROP_NAMES}/]`,
+    message: NO_LOADING_PROPS_MESSAGE,
+  },
+  {
+    // An `XxxError` part takes the error it draws; every other part leaves failures to the host.
+    selector: [
+      'TSInterfaceDeclaration[id.name=/Props$/]:not([id.name=/Error(Content)?Props$/]) TSPropertySignature[key.name=/^(error|isError)$/]',
+      'TSTypeAliasDeclaration[id.name=/Props$/]:not([id.name=/Error(Content)?Props$/]) TSPropertySignature[key.name=/^(error|isError)$/]',
+    ].join(', '),
+    message: NO_LOADING_PROPS_MESSAGE,
+  },
+];
+
 export default defineConfig({
   extends: [rootConfig],
   jsPlugins: ['oxlint-tailwindcss', 'eslint-plugin-storybook', '@mastra/playground-ui/oxlint'],
@@ -47,6 +91,20 @@ export default defineConfig({
     {
       files: ['src/ds/**/*.{ts,tsx}'],
       rules: { 'playground-ui/font-mono': 'off' },
+    },
+    {
+      files: ['src/domains/{traces,spans,threads,observability}/**/*.{ts,tsx}'],
+      rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors] },
+    },
+    {
+      // Hooks are what the host calls to fetch; tests and stories play the host.
+      files: [
+        'src/domains/{traces,spans,threads,observability}/**/hooks/**',
+        'src/domains/{traces,spans,threads,observability}/**/use-*.{ts,tsx}',
+        'src/domains/{traces,spans,threads,observability}/**/__tests__/**',
+        'src/domains/{traces,spans,threads,observability}/**/*.{test,stories}.{ts,tsx}',
+      ],
+      rules: { 'mastra/restricted-syntax': 'off' },
     },
     {
       files: ['src/**/*.test.*', 'src/**/*.stories.*'],

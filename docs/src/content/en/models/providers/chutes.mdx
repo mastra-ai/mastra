@@ -7,7 +7,7 @@ description: "Browse Chutes model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/chutes.svg" alt="Chutes logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Chutes
 
-Access 25 Chutes models through Mastra's model router. Authentication is handled automatically using the `CHUTES_API_KEY` environment variable.
+Access 26 Chutes models through Mastra's model router. Authentication is handled automatically using the `CHUTES_API_KEY` environment variable.
 
 Learn more in the [Chutes documentation](https://llm.chutes.ai).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "chutes/OpenUncensored/Inkling-2-Mini-Uncensored-TEE"
+  model: "chutes/Amazon-FMR/Ergo-TEE"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "chutes/Amazon-FMR/Ergo-TEE",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.95,
+    "outputCost": 2.95
+  },
   {
     "model": "chutes/coder3101/gemma-4-31B-it-heretic-TEE",
     "imageInput": true,
@@ -362,7 +374,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://llm.chutes.ai/v1",
-    id: "chutes/OpenUncensored/Inkling-2-Mini-Uncensored-TEE",
+    id: "chutes/Amazon-FMR/Ergo-TEE",
     apiKey: process.env.CHUTES_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -383,7 +395,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
       ? "chutes/zai-org/GLM-5.3"
-      : "chutes/OpenUncensored/Inkling-2-Mini-Uncensored-TEE";
+      : "chutes/Amazon-FMR/Ergo-TEE";
   }
 });
 ```
