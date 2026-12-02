@@ -453,23 +453,25 @@ export class KnowledgeScopeRuntime {
       known.byId.set(row.id, row);
     }
     const run = { held: this.#held(principals), known };
-    // An absent `create: 'on-write'` scope waits for its first write only when its pattern and any
-    // concrete-address declaration use nothing but fields whose effect doesn't need the scope's row, and
-    // `self` is already owner, so no parent grant could add a role. Any other scope, and an existing one,
-    // goes ahead as usual.
-    const defers = (address: string) => {
-      const match = this.compiled.match(address);
-      const declaration = match?.compiled.declaration;
-      return (
-        declaration?.create === 'on-write' &&
-        [declaration, match!.concrete ?? {}].every(entry => Object.keys(entry).every(key => DEFERRABLE.has(key))) &&
-        !!declaration.access?.some(rule => rule.principal === 'self' && rule.role === 'owner')
-      );
-    };
     const now = options.deferOnWrite
-      ? addresses.filter(address => known.byAddress.has(address) || !defers(address))
+      ? addresses.filter(address => known.byAddress.has(address) || !this.defersOnWrite(address))
       : addresses;
     for (const address of now) await this.#materialize(address, principals, provenance, [], run);
+  }
+
+  /**
+   * Whether a write run leaves this held scope, if absent, for its first write. Only a `create: 'on-write'`
+   * scope whose pattern and any concrete-address declaration use nothing but fields whose effect doesn't
+   * need the scope's row, and whose `self` is already owner (so no parent grant could add a role), waits.
+   */
+  defersOnWrite(address: string): boolean {
+    const match = this.compiled.match(address);
+    const declaration = match?.compiled.declaration;
+    return (
+      declaration?.create === 'on-write' &&
+      [declaration, match!.concrete ?? {}].every(entry => Object.keys(entry).every(key => DEFERRABLE.has(key))) &&
+      !!declaration.access?.some(rule => rule.principal === 'self' && rule.role === 'owner')
+    );
   }
 
   /**

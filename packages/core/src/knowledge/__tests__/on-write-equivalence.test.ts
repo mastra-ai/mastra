@@ -161,3 +161,73 @@ describe("create: 'on-write' until the first write (trade-offs)", () => {
     expect(lazy).toBe('KnowledgeNotFoundError');
   });
 });
+
+describe("create: 'on-write' is no more destructive than creating at start", () => {
+  const outcome = (promise: Promise<Record<string, any>>) =>
+    promise.then(
+      () => 'ok',
+      (error: Error) => error.message.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '<id>'),
+    );
+  /** A page named like the address, written by a run that doesn't hold `proj:p1`. */
+  const decoy = async ({ call }: World) =>
+    (await call('knowledge_page', ['org:acme'], { op: 'write', scope: 'org:acme', name: 'proj:p1', body: 'decoy' }))
+      .page.id as string;
+  const alive = async ({ store }: World, id: string) => {
+    const page = await store.getPage({ id, read: 'all' });
+    return !!page && !page.deletedAt && page.body === 'decoy';
+  };
+
+  it('a read run reads a page named like an on-write address that start would not defer, as before', async () => {
+    const { eager, lazy } = await both({ access: owner, pages: [{ key: 'readme', name: 'Readme' }] }, {}, async w => {
+      await decoy(w);
+      return outcome(w.call('knowledge_read', held, { page: 'proj:p1' }).then(r => ({ body: r.page?.body })));
+    });
+    expect(eager).toBe('ok');
+    expect(lazy).toEqual(eager);
+  });
+
+  for (const ref of ['Proj:p1', 'proj:P1', ' proj:p1']) {
+    for (const op of ['delete', 'move', 'merge'] as const) {
+      it(`${op} of "${ref}" leaves a page named like the address alone`, async () => {
+        const { eager, lazy } = await both({ access: owner }, {}, async w => {
+          const id = await decoy(w);
+          const { page: other } = await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'O' });
+          const input =
+            op === 'delete'
+              ? { op, page: ref }
+              : op === 'move'
+                ? { op, page: ref, scope: 'org:acme', parent: other.id }
+                : { op, page: ref, into: other.id };
+          return { result: await outcome(w.call('knowledge_page', held, input)), alive: await alive(w, id) };
+        });
+        expect(eager.alive).toBe(true);
+        expect(lazy).toEqual(eager);
+      });
+    }
+  }
+
+  it('a variant of the address with no page by that name means the scope, as before', async () => {
+    const { eager, lazy } = await both({ access: owner }, {}, w =>
+      outcome(w.call('knowledge_page', held, { op: 'delete', page: 'Proj:p1' })),
+    );
+    expect(eager).toMatch(/is a scope page/);
+    expect(lazy).toEqual(eager);
+  });
+
+  it('the variants are refused as ambiguous, naming both pages', async () => {
+    const { lazy } = await both({ access: owner }, {}, async w => {
+      await decoy(w);
+      return outcome(w.call('knowledge_page', held, { op: 'delete', page: 'Proj:p1' }));
+    });
+    expect(lazy).toMatch(/is ambiguous; use one of these refs: .*proj:p1/);
+  });
+
+  it('a read run with a variant of the address creates nothing, as before', async () => {
+    const { eager, lazy } = await both({ access: owner }, {}, async w => {
+      const result = await outcome(w.call('knowledge_read', held, { page: 'Proj:p1' }).then(() => ({})));
+      return { result, scopes: (await w.store.getScopesByAddress(['proj:p1'])).length };
+    });
+    expect(eager.scopes).toBe(0);
+    expect(lazy).toEqual(eager);
+  });
+});
