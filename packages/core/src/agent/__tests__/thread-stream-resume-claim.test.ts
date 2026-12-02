@@ -521,6 +521,53 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
+  // A resume that cannot move the lease to its claim is refused before it dispatches. The run stays parked under the
+  // owner it had and renews it again, so a later resume still finishes it.
+  it.each(['refuses', 'fails'] as const)(
+    'a resume whose lease move the backend %s runs nothing and leaves the run parked and renewing',
+    async failure => {
+      const c = await cluster({ approval: true });
+      const api = await c.boot('api', { workers: false });
+      await c.boot('worker', { workers: true });
+      const { runId, parkedOwner } = await parkRun(c, api.agent);
+      const unavailable = new Error('lease backend unavailable');
+      let failed = false;
+      api.connection.onTransfer = async (fromOwner, _toOwner, transfer) => {
+        if (failed || fromOwner !== parkedOwner) return transfer();
+        failed = true;
+        if (failure === 'fails') throw unavailable;
+        return false;
+      };
+
+      const refused = api.agent.approveToolCall({ runId, toolCallId: 'call-step' });
+      if (failure === 'refuses') {
+        await expect(refused).rejects.toMatchObject({ name: 'AgentThreadLeaseConflictError' });
+      } else {
+        await expect(refused).rejects.toThrow(unavailable.message);
+      }
+      expect(failed).toBe(true);
+      expect(await c.runStatus(runId)).toBe('suspended');
+      expect(await c.leaseOwner()).toBe(parkedOwner);
+      // Renewals of the parked owner go on past a whole TTL.
+      const renewed = () =>
+        api.connection.renewAnswers.filter(answer => answer.owner === parkedOwner && answer.renewed);
+      const renewedBefore = renewed().length;
+      await vi.waitFor(() => expect(renewed().length).toBeGreaterThan(renewedBefore + 3), {
+        timeout: 5 * LEASE_TTL_MS,
+      });
+      expect(await c.leaseOwner()).toBe(parkedOwner);
+
+      const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+      await resumed.done;
+      expect(resumed.text()).toEqual([ANSWER]);
+      // `step` ran once, under the second resume, which continued the parked stream.
+      expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+      expect(c.registrations()).toHaveLength(1);
+      await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+    },
+    30_000,
+  );
+
   it('a run recovered in another process carries its new stream on the claim and holds the lease under it', async () => {
     const c = await cluster({ hangIn: ['crashed'] });
     const crashed = await c.boot('crashed', { workers: true });
