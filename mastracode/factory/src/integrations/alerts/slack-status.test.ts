@@ -764,4 +764,17 @@ describe('AlertSlackStatus', () => {
     expect(await status.runStarted(await card(), new Date(T0 + 4 * MIN))).toBe(true);
     expect(await record()).toMatchObject({ stage: 'investigating' });
   });
+
+  it('remembers a run that ended before any status existed, for a start hook that finishes later', async () => {
+    const { linked, card, record, status, setNow, slack } = await setup();
+    // Linked while the app couldn't post there: no status yet.
+    slack.covered = false;
+    await linked();
+    expect(await record()).toBeUndefined();
+    slack.covered = true;
+    setNow(T0 + 3 * MIN);
+    await status.runEnded(await card(), { status: 'done' });
+    expect(await status.runStarted(await card(), new Date(T0 + 2 * MIN))).toBe(false);
+    expect(await record()).toBeUndefined();
+  });
 });

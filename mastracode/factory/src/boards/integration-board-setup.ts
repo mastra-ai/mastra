@@ -46,12 +46,18 @@ export function createIntegrationBoardSetup(deps: {
   /** Its first load stores the project's boards, so Factory's own are there to add to. */
   boards: Pick<ProjectBoardCache, 'describe'>;
   storage: Pick<StoredBoardsStorage, 'get' | 'listIntakeRoutes' | 'createIntakeRouteUnlessNamed'>;
-  audit: (scope: StoredBoardScope, entry: Parameters<BoardWriter['audit']>[0]) => Promise<void>;
+  /** `idempotencyKey` records the event at most once, however many replicas or retries write it. */
+  audit: (
+    scope: StoredBoardScope,
+    entry: Parameters<BoardWriter['audit']>[0] & { idempotencyKey?: string },
+  ) => Promise<void>;
   /** Whether Factory's audit log has `action` for the target id, so a setup retry can fill one in. */
   audited: (scope: StoredBoardScope, action: string, targetId: string) => Promise<boolean>;
 }): IntegrationBoardSetup {
   const auditRouteCreated = (scope: StoredBoardScope, route: StoredIntakeRouteRecord) =>
     deps.audit(scope, {
+      // One event per route, though replicas repairing a missing one at once both write it.
+      idempotencyKey: `${ROUTE_CREATED}:${route.id}`,
       action: ROUTE_CREATED,
       factoryProjectId: scope.factoryProjectId,
       targets: [{ type: 'intake_route', id: route.id, name: route.name }],

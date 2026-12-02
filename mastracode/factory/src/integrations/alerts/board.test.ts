@@ -47,6 +47,8 @@ async function harness() {
   const audits: string[] = [];
   const audited: Array<{ action: string; ids: string[] }> = [];
   const faults = { failAudits: 0 };
+  // Like the audit store: an event with an idempotency key is recorded once.
+  const recordedKeys = new Set<string>();
   const boardSetup = createIntegrationBoardSetup({
     writes: new BoardWrites({ storage: seeded.boards, boards: projectBoards, workItems: seeded.workItems }),
     boards: projectBoards,
@@ -55,6 +57,10 @@ async function harness() {
       if (faults.failAudits > 0) {
         faults.failAudits -= 1;
         throw new Error('audit store down');
+      }
+      if (entry.idempotencyKey) {
+        if (recordedKeys.has(entry.idempotencyKey)) return;
+        recordedKeys.add(entry.idempotencyKey);
       }
       audits.push(entry.action);
       audited.push({ action: entry.action, ids: entry.targets.map(target => target.id) });
@@ -167,6 +173,17 @@ describe('alert triage on the Work board', () => {
     await setUpAlertTriage(setup, scope);
     expect(audits).toEqual(['factory.board.updated', 'factory.intake_route.created']);
     expect((await routes()).filter(name => name === ALERT_TRIAGE_ROUTE.name)).toHaveLength(1);
+  });
+
+  it('records one route audit when replicas repair a missing one at once', async () => {
+    const { setup, scope, audits, faults } = await harness();
+    faults.failAudits = 0;
+    await setup.addPhase(scope, { boardKey: 'work', phase: ALERT_TRIAGE_PHASE, after: 'intake', reachableFrom: ['intake'] });
+    faults.failAudits = 1;
+    await expect(setUpAlertTriage(setup, scope)).rejects.toThrow('audit store down');
+
+    await Promise.all([setUpAlertTriage(setup, scope), setUpAlertTriage(setup, scope)]);
+    expect(audits.filter(action => action === 'factory.intake_route.created')).toHaveLength(1);
   });
 
   it('adds no route to a board that kept Alert triage but lost Intake', async () => {

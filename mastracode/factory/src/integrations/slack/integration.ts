@@ -261,8 +261,14 @@ export class SlackIntegration implements FactoryIntegration {
           setThreadSetting?: (setting: { key: string; value: unknown }) => Promise<void>;
         }
       | undefined;
-    if (requestContext.get(ALERT_THREAD_CONTEXT_KEY) === true) {
-      await controller?.setThreadSetting?.({ key: ALERT_THREAD_SETTING, value: 'true' });
+    const marked = requestContext.get(ALERT_THREAD_CONTEXT_KEY);
+    if (marked === 'unknown') return true;
+    if (marked === true) {
+      // This turn is confined either way. A failed write is retried by the next Slack message,
+      // which marks the thread before it dispatches (see `markAlertThread` in slack.ts).
+      await controller?.setThreadSetting?.({ key: ALERT_THREAD_SETTING, value: 'true' }).catch((error: unknown) => {
+        console.error('[slack] Could not keep this alert thread confined on later turns:', error);
+      });
       return true;
     }
     return (await controller?.getThreadSetting?.(ALERT_THREAD_SETTING)) === 'true';

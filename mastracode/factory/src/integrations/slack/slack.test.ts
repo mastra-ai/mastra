@@ -389,17 +389,35 @@ describe('handler dispatch gating', () => {
       alertThreads,
     });
 
-    const plainCtx = handlerCtx(chatOnlyMastra());
+    const patchThread = vi.fn().mockResolvedValue(undefined);
+    const markingMastra = () => ({
+      getStorage: () => ({
+        getStore: vi.fn().mockResolvedValue({
+          listThreads: vi.fn().mockResolvedValue({ threads: [{ id: 'thread-1', resourceId: 'channel:slack-thread-1' }] }),
+          patchThread,
+        }),
+      }),
+    });
+    const plainCtx = handlerCtx(markingMastra());
     const plain = vi.fn();
     await handlers.onSubscribedMessage!(thread, makeMessage('T-1'), plain, plainCtx);
     expect(plain).toHaveBeenCalledOnce();
     expect(thread.post).not.toHaveBeenCalled();
     expect(alertThreads.recordMention).not.toHaveBeenCalled();
     expect(plainCtx.requestContext.get(ALERT_THREAD_CONTEXT_KEY)).toBe(true);
+    // Marked on the session before it runs, so a later web prompt stays confined.
+    expect(patchThread).toHaveBeenCalledWith({ id: 'thread-1', metadata: { factory_alert_thread: 'true' } });
+
+    // A session that can't be marked doesn't run.
+    patchThread.mockRejectedValueOnce(new Error('db down'));
+    const refused = vi.fn();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await handlers.onSubscribedMessage!(thread, makeMessage('T-1'), refused, handlerCtx(markingMastra()));
+    expect(refused).not.toHaveBeenCalled();
 
     const mention = { ...makeMessage('T-1'), isMention: true };
     const mentioned = vi.fn();
-    await handlers.onSubscribedMessage!(thread, mention, mentioned, handlerCtx(chatOnlyMastra()));
+    await handlers.onSubscribedMessage!(thread, mention, mentioned, handlerCtx(markingMastra()));
     expect(alertThreads.recordMention).toHaveBeenCalledWith(card, expect.objectContaining({ text: 'hello bot' }));
     // The session already holds the alert's context; it is not prepended again.
     expect(mentioned).toHaveBeenCalledWith(thread, expect.objectContaining({ text: 'hello bot' }));
@@ -467,7 +485,7 @@ describe('handler dispatch gating', () => {
     expect(defaultHandler).toHaveBeenCalledWith(thread, expect.objectContaining({ text: 'hello bot' }));
     expect(alertThreads.recordMention).not.toHaveBeenCalled();
     // It might still be an alert's thread, so the run gets no general Slack tools.
-    expect(ctx.requestContext.get(ALERT_THREAD_CONTEXT_KEY)).toBe(true);
+    expect(ctx.requestContext.get(ALERT_THREAD_CONTEXT_KEY)).toBe('unknown');
     warn.mockRestore();
   });
 

@@ -40,7 +40,7 @@ import type { FactoryProjectsStorage } from '../../storage/domains/projects/base
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import { FACTORY_SLACK_SENDER_KEY } from '../../tools/scope.js';
-import { ALERT_THREAD_CONTEXT_KEY } from '../alerts/mention.js';
+import { ALERT_THREAD_CONTEXT_KEY, ALERT_THREAD_SETTING } from '../alerts/mention.js';
 import type { AlertThreadCard, AlertThreads } from '../alerts/mention.js';
 import type { FactoryChannelsConfig } from '../base.js';
 import { prepareSessionRunContext } from '../subscription-session.js';
@@ -1092,7 +1092,8 @@ async function findAlertThreadCard(
     return card;
   } catch (error) {
     console.warn('[slack] Could not look up whether this thread is an alert; routing it as an ordinary thread:', error);
-    ctx?.requestContext.set(ALERT_THREAD_CONTEXT_KEY, true);
+    // Confines this turn only: a lookup failure doesn't make the thread an alert's for good.
+    ctx?.requestContext.set(ALERT_THREAD_CONTEXT_KEY, 'unknown');
     return null;
   }
 }
@@ -1156,6 +1157,9 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
       if (command && internalThread) return setThreadMuted(thread, internalThread, message, ctx, command === 'mute');
       acknowledgeReceipt(thread, deps);
       try {
+        // Kept on the session before it runs, so a later web prompt stays confined; a failed
+        // write refuses this message rather than leave the session unmarked.
+        if (alertCard && internalThread) await markAlertThread(internalThread, ctx);
         if (!(await transcribeBatch(thread, message, deps, ctx, gate))) return;
         // A message that tags the bot is a mention on the alert's timeline, as on the first one.
         if (alertCard && message.isMention) await noteAlertMention(deps, thread, message, alertCard, gate);
@@ -1206,6 +1210,14 @@ function muteCommand(message: HandlerMessage): 'mute' | 'unmute' | undefined {
  * across deploys and replicas. Callers run the sender's link and session
  * access gate first. A reaction confirms it without posting.
  */
+/** Marks a memory thread as an alert's, the setting `SlackIntegration.agentTools` reads on later turns. */
+async function markAlertThread(internal: NonNullable<InternalThread>, ctx: ChannelHandlerContext): Promise<void> {
+  if (internal.metadata?.[ALERT_THREAD_SETTING] === 'true') return;
+  const store = await ctx.mastra?.getStorage()?.getStore('memory');
+  if (!store) throw new Error('Could not mark this alert thread: memory storage is unavailable.');
+  await store.patchThread({ id: internal.id, metadata: { ...internal.metadata, [ALERT_THREAD_SETTING]: 'true' } });
+}
+
 async function setThreadMuted(
   thread: HandlerThread,
   internal: NonNullable<InternalThread>,
