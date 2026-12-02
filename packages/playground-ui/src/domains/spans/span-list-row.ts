@@ -1,9 +1,48 @@
 import type { SpanRow } from '@mastra/react/hooks/traces';
 import type { TracesListViewTrace } from '@/domains/traces/components/traces-list/traces-list-types';
 
+const TOOL_SPAN_TYPES = new Set(['tool_call', 'mcp_tool_call']);
+
+// The first `"key": value` of a JSON object, read off a preview that may be cut mid-way.
+const FIRST_ENTRY = /^\s*\{\s*"(?:[^"\\]|\\.)*"\s*:\s*("(?:[^"\\]|\\.)*"?|[^,}\s][^,}]*)/;
+
+function firstValue(preview: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(preview);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const value = Object.values(parsed)[0];
+      if (value === undefined) return undefined;
+      return typeof value === 'string' ? value : JSON.stringify(value);
+    }
+    return undefined;
+  } catch {
+    // Previews are cut to a length, so most large arguments are not valid JSON.
+    const raw = FIRST_ENTRY.exec(preview)?.[1];
+    if (raw === undefined) return undefined;
+    if (!raw.startsWith('"')) return raw.trim();
+    const closed = raw.length > 1 && raw.endsWith('"') && !raw.endsWith('\\"') ? raw : `${raw}"`;
+    try {
+      return JSON.parse(closed) as string;
+    } catch {
+      return raw.slice(1);
+    }
+  }
+}
+
+/** A tool call's input as `tool: first argument`, in place of its arguments' JSON. */
+export function toolInputSummary(toolName: string, preview: string | null | undefined): string | undefined {
+  if (!preview) return undefined;
+  const value = firstValue(preview);
+  if (value === undefined) return preview;
+  const line = value.replace(/\s+/g, ' ').trim();
+  return line ? `${toolName}: ${line}` : toolName;
+}
+
 // `entityName` is left out: the list's Name column prefers it over `name`, which would label every
 // span of an agent with the agent's name instead of the span's own name.
 export function spanToListRow(span: SpanRow): TracesListViewTrace {
+  const isTool = TOOL_SPAN_TYPES.has(span.spanType);
+  const toolName = span.entityName ?? span.entityId ?? span.name;
   return {
     traceId: span.traceId,
     spanId: span.spanId,
@@ -20,7 +59,7 @@ export function spanToListRow(span: SpanRow): TracesListViewTrace {
     outcome: span.outcome,
     stopReason: span.stopReason,
     stopReasonContext: span.stopReasonContext,
-    inputPreview: span.inputPreview,
+    inputPreview: isTool ? toolInputSummary(toolName, span.inputPreview) : span.inputPreview,
     outputPreview: span.outputPreview ?? undefined,
     errorPreview: span.errorPreview ?? undefined,
     startedAt: span.startedAt,

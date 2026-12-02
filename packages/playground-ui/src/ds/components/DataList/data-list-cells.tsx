@@ -212,6 +212,10 @@ export function DataListSelectCell({ checked, onToggle, disabled, ...rest }: Dat
         disabled ? 'cursor-not-allowed' : 'cursor-pointer',
       )}
       onClick={e => e.stopPropagation()}
+      // A shift-click selects a range of rows, not the text between them.
+      onMouseDown={e => {
+        if (e.shiftKey) e.preventDefault();
+      }}
       data-selected={checked || undefined}
     >
       <Checkbox

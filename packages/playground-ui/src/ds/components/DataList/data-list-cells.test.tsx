@@ -267,6 +267,14 @@ describe('DataListSelectCell', () => {
     expect(onToggle).toHaveBeenCalledWith(true);
   });
 
+  it('keeps a shift-click from selecting the text between rows', () => {
+    render(<DataListSelectCell checked={false} onToggle={vi.fn()} aria-label="Select row" />);
+    const checkbox = screen.getByRole('checkbox', { name: 'Select row' });
+
+    expect(fireEvent.mouseDown(checkbox, { shiftKey: true })).toBe(false);
+    expect(fireEvent.mouseDown(checkbox)).toBe(true);
+  });
+
   it('marks the cell as selected so the host row can highlight itself', () => {
     const { container, rerender } = render(<DataListSelectCell checked={false} onToggle={() => {}} />);
     expect(container.querySelector('label')?.dataset.selected).toBeUndefined();
