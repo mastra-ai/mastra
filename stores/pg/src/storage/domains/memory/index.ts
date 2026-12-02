@@ -21,6 +21,7 @@ import {
   isQueueThreadId,
   OBSERVATIONAL_MEMORY_TABLE_SCHEMA,
   pendingQueueThreadId,
+  queuedQueueThreadId,
   takenQueueThreadId,
   RUN_FENCING_TABLE_SCHEMAS,
   TABLE_MEMORY_RUN_FENCES,
@@ -1219,7 +1220,7 @@ export class MemoryPG extends MemoryStorage {
              SELECT id FROM ${tableName} WHERE thread_id = ANY($1::text[]) ORDER BY ${MESSAGE_LOCK_ORDER} FOR UPDATE
            )
            DELETE FROM ${tableName} m USING locked WHERE m.id = locked.id AND m.thread_id = ANY($1::text[])`,
-          [[threadId, pendingQueueThreadId(threadId), takenQueueThreadId(threadId)]],
+          [[threadId, pendingQueueThreadId(threadId), takenQueueThreadId(threadId), queuedQueueThreadId(threadId)]],
         );
 
         const schemaName = this.#schema || 'public';
@@ -2071,7 +2072,7 @@ export class MemoryPG extends MemoryStorage {
 
           // A queued signal saved under its own thread becomes a message that takes the saved
           // createdAt; any other existing row keeps its createdAt.
-          const ownQueueThread = `m.thread_id IN ('${pendingQueueThreadId('')}' || EXCLUDED.thread_id, '${takenQueueThreadId('')}' || EXCLUDED.thread_id)`;
+          const ownQueueThread = `m.thread_id IN ('${pendingQueueThreadId('')}' || EXCLUDED.thread_id, '${takenQueueThreadId('')}' || EXCLUDED.thread_id, '${queuedQueueThreadId('')}' || EXCLUDED.thread_id)`;
           await t.none(
             `INSERT INTO ${tableName} AS m (id, thread_id, content, "createdAt", "createdAtZ", role, type, "resourceId")
              VALUES ${valuePlaceholders}
@@ -2378,8 +2379,20 @@ export class MemoryPG extends MemoryStorage {
     assertNotQueueThreadId(threadId, 'setSignalRun');
     const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
     try {
+      const messagesTable = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.#schema) });
       await this.#db.client.tx(async t => {
+        // Exclusive like a close, so a queued send sees either the run it replaces or this one.
+        const thread = await t.oneOrNone<{ signalRunId: string | null }>(
+          `SELECT "signalRunId" FROM ${threadsTable} WHERE id = $1 FOR UPDATE`,
+          [threadId],
+        );
+        if (!thread) return;
         await t.none(`UPDATE ${threadsTable} SET "signalRunId" = $2 WHERE id = $1`, [threadId, runId]);
+        // The run the queued rows waited for is gone. With no run recorded, a store that predates
+        // queued rows closed it without releasing them.
+        if (thread.signalRunId !== runId) {
+          await this.#releaseQueuedRows(t, messagesTable, threadId);
+        }
       }, READ_COMMITTED);
     } catch (error) {
       throw this.#signalError('SET_SIGNAL_RUN', error, { threadId, runId });
@@ -2403,9 +2416,11 @@ export class MemoryPG extends MemoryStorage {
   async enqueuePendingSignal({
     message,
     toRunId,
+    queued,
   }: {
     message: MastraDBMessage;
     toRunId?: string;
+    queued?: boolean;
   }): Promise<PendingSignalEnqueueResult> {
     const { threadId, resourceId } = message;
     if (!threadId) throw new Error('Thread ID is required');
@@ -2415,14 +2430,14 @@ export class MemoryPG extends MemoryStorage {
     const messagesTable = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.#schema) });
     const createdAt = toUtcISOString(message.createdAt || new Date());
     // The row has no resource until the save moves it to its thread.
-    const insert = (q: Queryable) =>
+    const insert = (q: Queryable, asQueued = false) =>
       q.none(
         `INSERT INTO ${messagesTable} (id, thread_id, content, "createdAt", "createdAtZ", role, type)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (id) DO NOTHING`,
         [
           message.id,
-          pendingQueueThreadId(threadId),
+          asQueued ? queuedQueueThreadId(threadId) : pendingQueueThreadId(threadId),
           typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
           createdAt,
           createdAt,
@@ -2432,7 +2447,7 @@ export class MemoryPG extends MemoryStorage {
       );
 
     try {
-      if (toRunId === undefined) {
+      if (toRunId === undefined && !queued) {
         await insert(this.#db.client);
         return 'accepted';
       }
@@ -2443,9 +2458,13 @@ export class MemoryPG extends MemoryStorage {
           `SELECT "resourceId", "signalRunId" FROM ${threadsTable} WHERE id = $1 FOR SHARE`,
           [threadId],
         );
-        if (!thread || thread.resourceId !== resourceId) return 'thread-not-found';
-        if (thread.signalRunId !== toRunId) return 'run-closed';
-        await insert(t);
+        if (toRunId !== undefined) {
+          if (!thread || thread.resourceId !== resourceId) return 'thread-not-found';
+          if (thread.signalRunId !== toRunId) return 'run-closed';
+        }
+        // A close or a replacing `setSignalRun` holds the row exclusively, so the run read here is
+        // still the signal run when this commits and its end releases the queued row.
+        await insert(t, !!queued && !!thread?.signalRunId);
         return 'accepted';
       }, READ_COMMITTED);
     } catch (error) {
@@ -2541,6 +2560,7 @@ export class MemoryPG extends MemoryStorage {
           [takenQueueThreadId(threadId), consumedIds, pendingQueueThreadId(threadId), current],
         );
         if (current) {
+          await this.#releaseQueuedRows(t, messagesTable, threadId);
           await t.none(`UPDATE ${threadsTable} SET "signalRunId" = NULL WHERE id = $1 AND "signalRunId" = $2`, [
             threadId,
             runId,
@@ -2578,11 +2598,11 @@ export class MemoryPG extends MemoryStorage {
         return t.manyOrNone<{ id: string }>(
           `WITH locked AS (
              SELECT id FROM ${messagesTable}
-             WHERE thread_id = $1 AND id = ANY($2::text[])
+             WHERE thread_id = ANY($1::text[]) AND id = ANY($2::text[])
              ORDER BY ${MESSAGE_LOCK_ORDER} FOR UPDATE
            )
            DELETE FROM ${messagesTable} m USING locked WHERE m.id = locked.id RETURNING m.id`,
-          [pendingQueueThreadId(threadId), ids],
+          [[pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)], ids],
         );
       }, READ_COMMITTED);
       const deletedIds = new Set(deleted.map(row => row.id));
@@ -2604,13 +2624,25 @@ export class MemoryPG extends MemoryStorage {
         `SELECT m.id, m.content, m.role, m.type, m."createdAt", m."createdAtZ", m.thread_id AS "threadId",
                 t."resourceId" AS "threadResourceId"
          FROM ${messagesTable} m LEFT JOIN ${threadsTable} t ON t.id = $2
-         WHERE m.thread_id = $1`,
-        [pendingQueueThreadId(threadId), threadId],
+         WHERE m.thread_id = ANY($1::text[])`,
+        [[pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)], threadId],
       );
       return this.#toSignalMessages(threadId, rows[0]?.threadResourceId, rows);
     } catch (error) {
       throw this.#signalError('LIST_PENDING_SIGNALS', error, { threadId });
     }
+  }
+
+  /** Moves the thread's queued rows to pending. The caller holds the thread row exclusively. */
+  async #releaseQueuedRows(t: Queryable, messagesTable: string, threadId: string): Promise<void> {
+    await t.none(
+      `WITH locked AS (
+         SELECT id FROM ${messagesTable} WHERE thread_id = $1 ORDER BY ${MESSAGE_LOCK_ORDER} FOR UPDATE
+       )
+       UPDATE ${messagesTable} m SET thread_id = $2
+       FROM locked WHERE m.id = locked.id`,
+      [queuedQueueThreadId(threadId), pendingQueueThreadId(threadId)],
+    );
   }
 
   async getResourceById({ resourceId }: { resourceId: string }): Promise<StorageResourceType | null> {
