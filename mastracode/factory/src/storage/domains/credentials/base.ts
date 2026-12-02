@@ -545,6 +545,8 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
       'model_provider_credentials',
       tenantWhere(tenant, provider),
       async row => {
+        // An API key replaced every subscription, and its row may still carry their id.
+        if (row.type !== 'oauth') return null;
         const extras = await this.#extras(row);
         const index = extras.findIndex(account => account.id === accountId);
         if (index >= 0) {

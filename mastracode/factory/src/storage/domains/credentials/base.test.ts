@@ -262,6 +262,16 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect((await store.listAccounts(org, 'alice')).map(a => a.credential.access)).toEqual(['at-new']);
     });
 
+    it('a page still showing a subscription an API key replaced cannot remove the key', async () => {
+      const store = await makeStore();
+      await store.addAccount(alice, 'anthropic', oauth('replaced', fresh()));
+      const [replaced] = await store.listAccounts(org, 'alice');
+      await store.setCredential(alice, 'anthropic', { type: 'api_key', key: 'sk-alice' });
+
+      expect(await store.removeAccount(alice, 'anthropic', replaced!.id)).toBe(false);
+      expect(await store.getCredential(alice, 'anthropic')).toEqual({ type: 'api_key', key: 'sk-alice' });
+    });
+
     it('signing in again to one account replaces only that account', async () => {
       const store = await makeStore();
       await store.addAccount(alice, 'anthropic', oauth('first', fresh()));
@@ -563,6 +573,29 @@ describe('ModelCredentialsStorage enabling secretEncryption', () => {
     expect(row!.extra_accounts).toMatch(/^mastra:factory-secret:v1:/);
     expect(row!.extra_accounts).not.toContain('at-second');
     await backend.close();
+  });
+
+  it('ignores the subscriptions an earlier release left behind when it saved an API key', async () => {
+    const backend = new LibSQLFactoryStorage({ id: 'credentials-rollout-test', url: ':memory:' });
+    const store = backend.registerDomain(new ModelCredentialsStorage());
+    await backend.init();
+    onTestFinished(() => backend.close());
+    const tenant = { orgId: 'org-1', userId: 'user-1' };
+    await store.addAccount(tenant, 'anthropic', oauth('first', Date.now() + 60_000));
+    await store.addAccount(tenant, 'anthropic', oauth('second', Date.now() + 60_000));
+
+    // An earlier release saves a key by rewriting type and data only.
+    await backend.ops.updateAtomic('model_provider_credentials', { provider: 'anthropic' }, () => ({
+      type: 'api_key',
+      data: { type: 'api_key', key: 'sk-old-server' },
+      updated_at: new Date(),
+    }));
+
+    expect(await store.listAccounts('org-1', 'user-1')).toEqual([]);
+    expect(await store.getCredential(tenant, 'anthropic')).toEqual({ type: 'api_key', key: 'sk-old-server' });
+
+    await store.addAccount(tenant, 'anthropic', oauth('after', Date.now() + 60_000));
+    expect((await store.listAccounts('org-1', 'user-1')).map(a => a.credential.access)).toEqual(['at-after']);
   });
 
   it('refuses to read encrypted credentials on an instance booted without the key', async () => {
