@@ -68,10 +68,11 @@ export { ExperimentHeaderActions } from './components/experiment-header-actions'
 export type { ExperimentHeaderActionsProps } from './components/experiment-header-actions';
 export { RenameExperimentDialog } from './components/rename-experiment-dialog';
 export type { RenameExperimentDialogProps, RenameExperimentPatch } from './components/rename-experiment-dialog';
-export { ExperimentItemPanel } from './components/experiment-item-panel';
-export type { ExperimentItemPanelProps } from './components/experiment-item-panel';
 export { ExperimentResultDetail } from './components/experiment-result-detail';
-export type { ExperimentResultDetailProps } from './components/experiment-result-detail';
+export type {
+  ExperimentResultDetailControls,
+  ExperimentResultDetailProps,
+} from './components/experiment-result-detail';
 export { ExperimentKpis } from './components/experiment-kpis';
 export type { ExperimentKpisRunDurationProps } from './components/experiment-kpis';
 export { ExperimentResultsSection, ExperimentResultsSectionSkeleton } from './components/experiment-results-section';
@@ -90,11 +91,18 @@ export { ExperimentResultsBulkActions } from './components/experiment-results-bu
 export type { ExperimentResultsBulkActionsProps } from './components/experiment-results-bulk-actions';
 export { ExperimentResultsTagPicker } from './components/experiment-results-tag-picker';
 export type { ExperimentResultsTagPickerProps } from './components/experiment-results-tag-picker';
-export { ExperimentResultPanel, ExperimentResultPanelUsageSkeleton } from './components/experiment-result-panel';
+export { ExperimentResultPanel, useExperimentResultPanel } from './components/experiment-result-panel';
 export type {
+  ExperimentResultPanelContextValue,
+  ExperimentResultPanelFeedbackTabsProps,
+  ExperimentResultPanelMarkReviewedProps,
+  ExperimentResultPanelNavProps,
   ExperimentResultPanelProps,
+  ExperimentResultPanelRequestReviewProps,
   ExperimentResultPanelResult,
   ExperimentResultPanelScore,
+  ExperimentResultPanelScoresProps,
+  ExperimentResultPanelTagsProps,
 } from './components/experiment-result-panel';
 export { ExperimentScorePanel } from './components/experiment-score-panel';
 export type { ExperimentScorePanelProps } from './components/experiment-score-panel';

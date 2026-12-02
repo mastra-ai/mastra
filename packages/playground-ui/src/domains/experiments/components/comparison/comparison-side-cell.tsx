@@ -1,5 +1,7 @@
 'use client';
 
+import { formatPayload } from '../../utils/format-payload';
+import { ResultOutputSection, ResultToolCallsSection } from '../result-sections';
 import { sideAverageScore, sideDurationMs } from './build-comparison-rows';
 import type { ComparisonColumn } from './build-comparison-rows';
 import { ComparisonMetricList } from './comparison-metric-list';
@@ -8,13 +10,6 @@ import { ComparisonPayload } from './comparison-payload';
 import { ComparisonSection, sectionStackClass } from './comparison-section';
 import { itemMetrics } from './item-metrics';
 import { useCompareMetricPreferences } from './use-compare-metric-preferences';
-import {
-  getMissingTextNotice,
-  getResultErrorMessage,
-  getResultOutputText,
-  getResultToolCalls,
-} from '@/domains/experiments/utils/result-output';
-import { SpanPayloadToolCalls } from '@/domains/traces/components/span-payload/span-payload-primitives';
 import { Button } from '@/ds/components/Button';
 import { CopyButton } from '@/ds/components/CopyButton';
 import { Spinner } from '@/ds/components/Spinner';
@@ -31,12 +26,6 @@ export interface ComparisonSideCellProps {
   onOutputExpandedChange?: (expanded: boolean) => void;
   /** Opens the trace of this side's run. The button only shows when the run has a trace. */
   onShowTrace?: (traceId: string) => void;
-}
-
-function formatValue(value: unknown): string {
-  if (value === null || value === undefined) return '-';
-  if (typeof value === 'string') return value;
-  return JSON.stringify(value, null, 2);
 }
 
 function sideMetrics(side: ComparisonColumn, showUsage: boolean): ComparisonMetric[] {
@@ -87,11 +76,6 @@ export function ComparisonSideCell({
     );
   }
 
-  const outputStr = formatValue(data.output);
-  const outputText = getResultOutputText(data);
-  const errorMessage = getResultErrorMessage(data);
-  const toolCalls = getResultToolCalls(data);
-  const missingTextNotice = getMissingTextNotice(data);
   const metrics = sideMetrics(data, showUsage).filter(metric => isMetricVisible(metric.id));
   const { traceId } = data;
   const traceAction =
@@ -107,13 +91,6 @@ export function ComparisonSideCell({
       </Button>
     ) : undefined;
   const hasMetrics = metrics.length > 0;
-  // With every metric hidden the Metrics section goes away, so the trace action joins Copy.
-  const resultActions = (content: string) => (
-    <>
-      {!hasMetrics && traceAction}
-      <CopyButton content={content} variant="ghost" />
-    </>
-  );
 
   return (
     <div className={sectionStackClass}>
@@ -123,35 +100,15 @@ export function ComparisonSideCell({
         </ComparisonSection>
       )}
 
-      {errorMessage ? (
-        <ComparisonSection title="Error" tone="negative" framed actions={resultActions(errorMessage)}>
-          <Txt tone="muted" className="p-3 break-words">
-            {errorMessage}
-          </Txt>
-        </ComparisonSection>
-      ) : (
-        <ComparisonSection
-          title="Output"
-          framed
-          actions={resultActions(outputStr)}
-          expanded={outputExpanded}
-          onExpandedChange={onOutputExpandedChange}
-        >
-          {missingTextNotice ? (
-            <Txt tone="muted" className="p-3 break-words">
-              {missingTextNotice}
-            </Txt>
-          ) : (
-            <ComparisonPayload value={outputText ?? data.output} />
-          )}
-        </ComparisonSection>
-      )}
+      {/* With every metric hidden the Metrics section goes away, so the trace action joins Copy. */}
+      <ResultOutputSection
+        result={data}
+        actions={!hasMetrics && traceAction}
+        expanded={outputExpanded}
+        onExpandedChange={onOutputExpandedChange}
+      />
 
-      {toolCalls.length > 0 && (
-        <ComparisonSection title={`Tool calls (${toolCalls.length})`}>
-          <SpanPayloadToolCalls toolCalls={toolCalls} />
-        </ComparisonSection>
-      )}
+      <ResultToolCallsSection result={data} />
 
       {data.comment && (
         <ComparisonSection title="Comment" framed>
@@ -163,7 +120,7 @@ export function ComparisonSideCell({
         <ComparisonSection
           title="Metadata"
           framed
-          actions={<CopyButton content={formatValue(data.metadata)} variant="ghost" />}
+          actions={<CopyButton content={formatPayload(data.metadata)} variant="ghost" />}
         >
           <ComparisonPayload value={data.metadata} />
         </ComparisonSection>

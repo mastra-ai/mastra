@@ -561,7 +561,7 @@ export function DatasetReview({
           ? paths.experimentItemLink(featuredItem.experimentId, featuredItem.itemId)
           : undefined
       }
-      onComplete={showCompleted || !featuredItem ? undefined : () => completeItem(featuredItem.id)}
+      onComplete={showCompleted ? undefined : async resultId => completeItem(resultId)}
       onPrevious={toPreviousItem}
       onNext={toNextItem}
       onClose={() => setFeaturedItemId(null)}

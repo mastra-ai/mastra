@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import type { DatasetExperimentResult } from '@mastra/client-js';
+import type { ExperimentItemUsage } from '@mastra/react/hooks/experiments';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ExperimentResultPanel, ExperimentResultPanelUsageSkeleton } from '../experiment-result-panel';
+import type { ReactNode } from 'react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ExperimentResultPanel } from '../experiment-result-panel';
+import type { ExperimentResultPanelScore } from '../experiment-result-panel';
 import { agentTraceUsage } from './fixtures/experiment-item-usage';
 import {
   agentFailedResult,
@@ -47,21 +50,70 @@ function selectOption(option: HTMLElement) {
   fireEvent.click(option, { detail: 1 });
 }
 
-function renderPanel(
-  result: DatasetExperimentResult,
-  props: Partial<Parameters<typeof ExperimentResultPanel>[0]> = {},
-) {
-  const onTagsChange = vi.fn();
+/** What a host composes into the panel; each option adds the part a host would add for it. */
+interface PanelOptions {
+  variant?: 'drawer' | 'inline';
+  /** Renders the panel with no result, as a host does once it is closed. */
+  closed?: boolean;
+  onTagsChange?: (tags: string[]) => Promise<unknown>;
+  /** Leaves the tags read-only, as a host without a tag action does. */
+  readOnlyTags?: boolean;
+  experimentLink?: string;
+  onComplete?: (resultId: string) => Promise<unknown>;
+  onRequestReview?: (resultId: string) => Promise<unknown>;
+  feedback?: (traceId: string) => ReactNode;
+  feedbackCount?: number;
+  usage?: ExperimentItemUsage;
+  /** The host still loads the usage. */
+  usageLoading?: boolean;
+  scores?: ExperimentResultPanelScore[];
+  onScoreClick?: (scoreId: string) => void;
+  featuredScoreId?: string;
+}
+
+function renderPanel(result: DatasetExperimentResult, options: PanelOptions = {}) {
+  const onTagsChange = options.onTagsChange ?? vi.fn(async (_tags: string[]) => {});
+  const details = (
+    <ExperimentResultPanel.Content>
+      <ExperimentResultPanel.Metrics>
+        {options.usageLoading ? (
+          <ExperimentResultPanel.UsageSkeleton />
+        ) : (
+          <ExperimentResultPanel.Usage usage={options.usage} />
+        )}
+        <ExperimentResultPanel.Details />
+        <ExperimentResultPanel.Tags
+          onTagsChange={options.readOnlyTags ? undefined : onTagsChange}
+          tagVocabulary={['alpha', 'beta']}
+        />
+        <ExperimentResultPanel.Scores
+          scores={options.scores ?? []}
+          onScoreClick={options.onScoreClick}
+          featuredScoreId={options.featuredScoreId}
+        />
+      </ExperimentResultPanel.Metrics>
+      <ExperimentResultPanel.Payloads />
+    </ExperimentResultPanel.Content>
+  );
   const tree = (current: DatasetExperimentResult) => (
     <TestLinkProvider>
-      <ExperimentResultPanel
-        open
-        result={current}
-        onClose={() => {}}
-        onTagsChange={onTagsChange}
-        tagVocabulary={['alpha', 'beta']}
-        {...props}
-      />
+      <ExperimentResultPanel variant={options.variant} result={options.closed ? undefined : current} onClose={() => {}}>
+        <ExperimentResultPanel.Header>
+          {options.onRequestReview && <ExperimentResultPanel.RequestReview onRequestReview={options.onRequestReview} />}
+          {options.onComplete && <ExperimentResultPanel.MarkReviewed onComplete={options.onComplete} />}
+          <ExperimentResultPanel.Actions>
+            {options.experimentLink && <ExperimentResultPanel.ExperimentLink href={options.experimentLink} />}
+            <ExperimentResultPanel.Nav />
+          </ExperimentResultPanel.Actions>
+        </ExperimentResultPanel.Header>
+        {options.feedback ? (
+          <ExperimentResultPanel.FeedbackTabs feedback={options.feedback} feedbackCount={options.feedbackCount}>
+            {details}
+          </ExperimentResultPanel.FeedbackTabs>
+        ) : (
+          details
+        )}
+      </ExperimentResultPanel>
     </TestLinkProvider>
   );
   const { rerender } = render(tree(result));
@@ -174,7 +226,7 @@ describe('ExperimentResultPanel metadata', () => {
 
   describe('given no onTagsChange handler', () => {
     it('renders tags read-only without picker or remove buttons', () => {
-      renderPanel(makeResult({ tags: ['alpha'] }), { onTagsChange: undefined });
+      renderPanel(makeResult({ tags: ['alpha'] }), { readOnlyTags: true });
 
       expect(screen.getByText('alpha')).toBeDefined();
       expect(screen.queryByRole('combobox')).toBeNull();
@@ -182,7 +234,7 @@ describe('ExperimentResultPanel metadata', () => {
     });
 
     it('renders each tag with colors computed from its value', () => {
-      renderPanel(makeResult({ tags: ['alpha'] }), { onTagsChange: undefined });
+      renderPanel(makeResult({ tags: ['alpha'] }), { readOnlyTags: true });
 
       expectComputedTag(screen.getByText('alpha'), 'alpha');
     });
@@ -190,45 +242,45 @@ describe('ExperimentResultPanel metadata', () => {
 });
 
 describe('ExperimentResultPanel review controls', () => {
-  it('renders a "See experiment" link when experimentLink is provided', () => {
+  it('renders a "See experiment" link when the host links the experiment', () => {
     renderPanel(makeResult(), { experimentLink: '/experiments/exp-1' });
 
     expect(screen.getByRole('link', { name: /See experiment/ }).getAttribute('href')).toBe('/experiments/exp-1');
   });
 
-  it('splits into Details and Feedback tabs when feedbackTabSlot is provided and the result has a trace', () => {
-    const feedbackTabSlot = vi.fn(({ traceId }: { traceId: string }) => <div>feedback for {traceId}</div>);
-    renderPanel(makeResult({ traceId: 'trace-1' }), { feedbackTabSlot });
+  it('splits into Details and Feedback tabs when the host renders feedback and the result has a trace', () => {
+    const feedback = (traceId: string) => <div>feedback for {traceId}</div>;
+    renderPanel(makeResult({ traceId: 'trace-1' }), { feedback });
 
     expect(screen.getByText('Item Id')).toBeDefined();
     fireEvent.click(screen.getByRole('tab', { name: 'Feedback' }));
     expect(screen.getByText('feedback for trace-1')).toBeDefined();
   });
 
-  it('renders no tabs without a trace id even when feedbackTabSlot is provided', () => {
-    renderPanel(makeResult({ traceId: null }), { feedbackTabSlot: () => <div>feedback</div> });
+  it('renders no tabs without a trace id even when the host renders feedback', () => {
+    renderPanel(makeResult({ traceId: null }), { feedback: () => <div>feedback</div> });
 
     expect(screen.queryByRole('tab', { name: 'Feedback' })).toBeNull();
     expect(screen.getByText('Item Id')).toBeDefined();
   });
 
-  it('renders the complete action for needs-review results when onComplete is provided', () => {
-    const onComplete = vi.fn();
+  it('completes the review of a needs-review result from its action', () => {
+    const onComplete = vi.fn(async (_resultId: string) => {});
     renderPanel(makeResult({ status: 'needs-review' }), { onComplete });
 
     fireEvent.click(screen.getByRole('button', { name: 'Mark as reviewed' }));
-    expect(onComplete).toHaveBeenCalled();
+    expect(onComplete).toHaveBeenCalledWith('res-1');
   });
 
   it('hides the complete action when the result does not need review', () => {
-    renderPanel(makeResult({ status: null }), { onComplete: vi.fn() });
+    renderPanel(makeResult({ status: null }), { onComplete: vi.fn(async () => {}) });
 
     expect(screen.queryByRole('button', { name: 'Mark as reviewed' })).toBeNull();
   });
 
   it('renders the complete action with a visible label, before the other header actions', () => {
     renderPanel(makeResult({ status: 'needs-review' }), {
-      onComplete: vi.fn(),
+      onComplete: vi.fn(async () => {}),
       experimentLink: '/experiments/exp-1',
     });
 
@@ -241,13 +293,13 @@ describe('ExperimentResultPanel review controls', () => {
   });
 
   it('renders the request review action with a visible label', () => {
-    const onFlagForReview = vi.fn();
-    renderPanel(makeResult({ status: null }), { onFlagForReview });
+    const onRequestReview = vi.fn(async (_resultId: string) => {});
+    renderPanel(makeResult({ status: null }), { onRequestReview });
 
     const button = screen.getByRole('button', { name: 'Request review' });
     expect(button.textContent).toBe('Request review');
     fireEvent.click(button);
-    expect(onFlagForReview).toHaveBeenCalled();
+    expect(onRequestReview).toHaveBeenCalledWith('res-1');
   });
 });
 
@@ -274,7 +326,7 @@ describe('ExperimentResultPanel trace usage', () => {
   describe('when the host still loads the usage of an agent result', () => {
     it('reserves the cost and tokens rows', () => {
       renderPanel(makeResult({ targetType: 'agent', traceId: 'trace-a' }), {
-        usageFallback: <ExperimentResultPanelUsageSkeleton />,
+        usageLoading: true,
       });
 
       expect(termLabels().slice(0, 2)).toEqual(['Cost', 'Tokens']);
@@ -284,7 +336,7 @@ describe('ExperimentResultPanel trace usage', () => {
   describe('when the host still loads the usage of a workflow result', () => {
     it('does not reserve usage rows', () => {
       renderPanel(makeResult({ targetType: 'workflow', traceId: 'trace-a' }), {
-        usageFallback: <ExperimentResultPanelUsageSkeleton />,
+        usageLoading: true,
       });
 
       expect(termLabels()).not.toContain('Cost');
@@ -296,7 +348,7 @@ describe('ExperimentResultPanel feedback tab', () => {
   describe('when the feedback count is known', () => {
     it('shows it on the tab', () => {
       renderPanel(makeResult({ traceId: 'trace-1' }), {
-        feedbackTabSlot: () => <div>feedback</div>,
+        feedback: () => <div>feedback</div>,
         feedbackCount: 3,
       });
 
@@ -444,7 +496,7 @@ describe('ExperimentResultPanel inline variant', () => {
 
   describe('when variant is inline and neither a result nor an item id is given', () => {
     it('renders nothing', () => {
-      renderPanel(agentMarkdownResult, { variant: 'inline', result: undefined });
+      renderPanel(agentMarkdownResult, { variant: 'inline', closed: true });
 
       expect(document.querySelector('[data-slot="data-panel"]')).toBeNull();
     });
