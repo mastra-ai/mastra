@@ -8,10 +8,10 @@
 npm install @mastra/valkey-streams
 ```
 
-The usage example also sets a shared server cache, which needs:
+The usage example also sets a shared server cache, which needs the GLIDE version `@mastra/valkey` uses (another version's client types don't match):
 
 ```bash
-npm install @mastra/valkey @valkey/valkey-glide
+npm install @mastra/valkey @valkey/valkey-glide@2.5.2
 ```
 
 ## Usage
