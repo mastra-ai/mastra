@@ -632,8 +632,8 @@ describe('provider key routes with a tenant', () => {
       await seed.credentials.addAccount(
         { orgId: 'org1' },
         'anthropic',
-        { type: 'oauth', access: 'a-team', refresh: 'r-team', expires },
-        { label: 'team@example.com' },
+        { type: 'oauth', access: 'a-team', refresh: 'r-team', expires, email: 'lead@example.com' },
+        { label: 'Team' },
       );
     });
 
@@ -643,15 +643,15 @@ describe('provider key routes with a tenant', () => {
       expect(accounts).toEqual([
         { id: expect.any(String), scope: 'user', label: 'work@example.com', owner: 'work@example.com' },
         { id: expect.any(String), scope: 'user' },
-        { id: expect.any(String), scope: 'org', label: 'team@example.com' },
+        { id: expect.any(String), scope: 'org', label: 'Team', owner: 'lead@example.com' },
       ]);
       expect(JSON.stringify(accounts)).not.toMatch(/a-work|r-work/);
     });
 
-    it("shows another member only the org's subscription", async () => {
-      expect(await listedAccounts(userB)).toEqual([
-        { id: expect.any(String), scope: 'org', label: 'team@example.com' },
-      ]);
+    it("shows another member only the org's subscription, by the name an admin gave it", async () => {
+      isOrganizationAdmin.mockResolvedValue(false);
+
+      expect(await listedAccounts(userB)).toEqual([{ id: expect.any(String), scope: 'org', label: 'Team' }]);
     });
   });
 

@@ -240,6 +240,7 @@ export async function listProviders({
   authStorage,
   tenantCredentials,
   tenantAccounts,
+  orgAdmin,
   deploymentProviders,
   listCustomProviders,
   connectWithMastraAccount,
@@ -249,6 +250,8 @@ export async function listProviders({
   tenantCredentials?: CredentialRecord[];
   /** Tenant mode: the caller's and the org's OAuth subscriptions. */
   tenantAccounts?: CredentialAccount[];
+  /** Tenant mode: the caller manages the org's subscriptions, so sees whose they are under any name. */
+  orgAdmin?: boolean;
   deploymentProviders?: ReadonlySet<string>;
   listCustomProviders?: () => Promise<ScopedCustomProvider[]>;
   /** The auth provider can act on the Mastra platform as the caller. */
@@ -322,7 +325,8 @@ export async function listProviders({
             id: account.id,
             scope: account.scope,
             ...(account.label ? { label: account.label } : {}),
-            ...ownerOf(account.credential),
+            // An admin can name a shared subscription to keep its owner from members.
+            ...(account.scope === 'user' || orgAdmin ? ownerOf(account.credential) : {}),
             ...(account.refreshFailedAt ? { expired: true as const } : {}),
           }))
       : (authStorage?.listAccounts(authProviderId) ?? []).map(account => ({
@@ -1200,6 +1204,7 @@ export class ProviderRoutes {
                 authStorage: tenantCredentials ? undefined : authStorage,
                 tenantCredentials,
                 tenantAccounts,
+                orgAdmin: orgKeyAdmin,
                 deploymentProviders,
                 listCustomProviders,
                 connectWithMastraAccount,
