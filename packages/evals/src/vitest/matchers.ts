@@ -69,13 +69,16 @@ function flattenScores(scores: Record<string, any>, prefix = ''): Array<[path: s
 // Matches the full path, so scorer ids that contain dots (`judge-gpt-4.1`, `agent.judge-gpt-4.1`) resolve.
 function lookupScore(scores: Record<string, any>, scorerName: string): number {
   const entries = flattenScores(scores);
-  const match = entries.find(([path]) => path === scorerName);
-  if (!match) {
+  const matches = entries.filter(([path]) => path === scorerName);
+  if (matches.length === 0) {
     throw new Error(
       `scorer "${scorerName}" not found in result. Available scorers: ${entries.map(([path]) => path).join(', ') || '(none)'}`,
     );
   }
-  return match[1];
+  if (matches.length > 1) {
+    throw new Error(`scorer path "${scorerName}" matches ${matches.length} scores; rename a step or scorer id`);
+  }
+  return matches[0]![1];
 }
 
 export const evalMatchers = {

@@ -97,6 +97,14 @@ describe('eval matchers', () => {
       ['no gates', () => expect(makeResult()).not.toPassGates(), /no gates were configured/],
       ['no thresholds', () => expect(makeResult()).not.toPassThresholds(), /no scorer thresholds were configured/],
       ['no verdict', () => expect(makeResult()).not.toHaveVerdict('failed'), /no verdict/],
+      [
+        'a path that matches two scores',
+        () =>
+          expect(
+            makeResult({ scores: { steps: { 'parse.v2': { quality: 0.9 }, parse: { 'v2.quality': 0.1 } } } as any }),
+          ).not.toHaveScoreAbove('steps.parse.v2.quality', 0.5),
+        /matches 2 scores/,
+      ],
     ])('%s', (_, assertion, error) => {
       expect(assertion).toThrowError(error);
     });
