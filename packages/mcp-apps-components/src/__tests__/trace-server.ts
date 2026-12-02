@@ -39,6 +39,7 @@ export const traceSpans = [
  * The tools the trace viewer uses, answering as the built-in server does: `get_trace` returns light spans,
  * `pageSize` at a time with a `nextOffset` while more remain, and `get_span` returns one span in full. Pages after
  * the first wait for `pagesHeld`, when given, the page at `failAt` fails, and the page at `emptyAt` comes back empty.
+ * `spans: 'failing'` makes `get_span` fail, and `spans: 'missing'` makes it answer with no span.
  */
 export function traceServer({
   pageSize = traceSpans.length,
@@ -46,12 +47,14 @@ export function traceServer({
   pagesHeld,
   failAt,
   emptyAt,
+  spans = 'found',
 }: {
   pageSize?: number;
   appResources?: AppResources;
   pagesHeld?: Promise<void>;
   failAt?: number;
   emptyAt?: number;
+  spans?: 'found' | 'failing' | 'missing';
 } = {}) {
   const calls: { tool: string; args: Record<string, unknown> }[] = [];
   const server = new MCPServer({
@@ -90,6 +93,8 @@ export function traceServer({
         inputSchema: z.object({ traceId: z.string(), spanId: z.string() }),
         execute: async args => {
           calls.push({ tool: 'get_span', args });
+          if (spans === 'failing') throw new Error('Storage timed out');
+          if (spans === 'missing') return { span: null };
           const span = traceSpans.find(candidate => candidate.spanId === args.spanId);
           if (!span) throw new Error(`Span ${args.spanId} not found`);
           return { span: { ...span, input: { city: 'Lisbon' }, output: { forecast: 'Sunny, 24°C' } } };

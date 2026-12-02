@@ -89,7 +89,7 @@ function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps
                 <TracePanel.ScoreButton />
                 <TracePanel.DatasetButton onSaveAsDatasetItem={() => {}} />
                 <TracePanel.OpenPageButton />
-                <TracePanel.DownloadButton onDownload={() => {}} />
+                <TracePanel.DownloadButton onDownload={async () => {}} />
                 {variant !== 'inline' && <TracePanel.CloseButton />}
               </>
             }
@@ -127,7 +127,11 @@ function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps
             span={<TracePanel.SpanDetail span={undefined} />}
           />
         }
-        dialogs={<TracePanel.ScoreDialog scorers={{}} onTriggerScorer={async () => {}} />}
+        dialogs={
+          <TracePanel.ScoreDialog>
+            <TracePanel.ScorerPicker scorers={{}} onTriggerScorer={async () => {}} />
+          </TracePanel.ScoreDialog>
+        }
       />
     </TracePanel>
   );

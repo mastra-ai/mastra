@@ -66,8 +66,6 @@ type TraceColumnsMenuProps = {
   onAddMetadataColumn: (key: string) => void;
   onRemoveMetadataColumn: (key: string) => void;
   onReset: () => void;
-  /** Keeps the trigger in place but inert, e.g. while capabilities load. */
-  disabled?: boolean;
 };
 
 export function TraceColumnsMenu({
@@ -82,7 +80,6 @@ export function TraceColumnsMenu({
   onAddMetadataColumn,
   onRemoveMetadataColumn,
   onReset,
-  disabled,
 }: TraceColumnsMenuProps) {
   const withMetadata = catalog.metadata && withQueryTrace;
   const [isMetadataDialogOpen, setIsMetadataDialogOpen] = useState(false);
@@ -122,7 +119,7 @@ export function TraceColumnsMenu({
   return (
     <>
       <DropdownMenu>
-        <DropdownMenu.Trigger disabled={disabled} size="icon-sm" tooltip="Columns">
+        <DropdownMenu.Trigger size="icon-sm" tooltip="Columns">
           <IconColumns3 aria-hidden />
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="start" className="min-w-56">
@@ -240,5 +237,16 @@ export function TraceColumnsMenu({
         </Dialog>
       )}
     </>
+  );
+}
+
+/** The "Columns" button in place, inert, while the host loads what the picker offers. */
+export function TraceColumnsMenuSkeleton() {
+  return (
+    <DropdownMenu>
+      <DropdownMenu.Trigger disabled size="icon-sm" tooltip="Columns">
+        <IconColumns3 aria-hidden />
+      </DropdownMenu.Trigger>
+    </DropdownMenu>
   );
 }

@@ -11,9 +11,13 @@ import {
   TracePanelPageHeading,
   TracePanelScoreButton,
   TracePanelScoreDialog,
+  TracePanelScorerPicker,
+  TracePanelScorerPickerError,
+  TracePanelScorerPickerSkeleton,
   TracePanelStats,
   TracePanelStatus,
   TracePanelSummary,
+  TracePanelSummarySkeleton,
   TracePanelTraceId,
 } from './trace-panel-header';
 import {
@@ -21,18 +25,30 @@ import {
   TracePanelRootError,
   TracePanelSearch,
   TracePanelSpans,
+  TracePanelSpansSkeleton,
+  TracePanelSpansError,
   TracePanelSpansToolbar,
   TracePanelSpanViewSwitch,
   TracePanelUnavailableFeaturesNotice,
 } from './trace-panel-main';
 import { TracePanelRoot } from './trace-panel-root';
-import { TracePanelMessages, TracePanelOpenFullThreadButton, TracePanelSide } from './trace-panel-side';
+import {
+  TracePanelMessages,
+  TracePanelMessagesError,
+  TracePanelMessagesSkeleton,
+  TracePanelOpenFullThreadButton,
+  TracePanelSide,
+  TracePanelSideSkeleton,
+} from './trace-panel-side';
 import { TracePanelSpanDetail } from './trace-panel-span-detail';
 
 /**
  * A trace composed from parts. Layout parts place named slots (`Frame`, `Header`, `Summary`, `Body`,
  * `Side`, `Main`, `SpansToolbar`); leaf parts draw the data they are given and report actions through
- * callbacks. Nothing fetches. Leave a slot empty to drop its feature, or put any element of your own in it.
+ * callbacks. Nothing fetches, and no part takes a loading or error flag: while the host loads a part's
+ * records, it renders that part's skeleton in the slot (`TracePanel.SummarySkeleton`, `TracePanel.SideSkeleton`,
+ * `TracePanel.SpansSkeleton`, `TracePanel.MessagesSkeleton`, `TracePanel.ScorerPickerSkeleton`…), and the
+ * matching `…Error` part when they failed. Leave a slot empty to drop its feature, or put any element of your own in it.
  *
  * @example
  * <TracePanel traceId={id} spans={lightSpans} selectedSpanId={spanId} onSpanSelect={setSpanId} onClose={close}>
@@ -70,9 +86,21 @@ import { TracePanelSpanDetail } from './trace-panel-span-detail';
  *         span={<TracePanel.SpanDetail span={selectedSpan} traceSpans={fullSpans} />}
  *       />
  *     }
- *     dialogs={<TracePanel.ScoreDialog scorers={scorers} onTriggerScorer={runScorer} />}
+ *     dialogs={
+ *       <TracePanel.ScoreDialog>
+ *         <ScorerPicker />
+ *       </TracePanel.ScoreDialog>
+ *     }
  *   />
  * </TracePanel>
+ *
+ * // Mounted only while the dialog is open: the component that calls the hook picks the state.
+ * function ScorerPicker() {
+ *   const { data, isLoading, error } = useScorers();
+ *   if (isLoading) return <TracePanel.ScorerPickerSkeleton />;
+ *   if (error) return <TracePanel.ScorerPickerError />;
+ *   return <TracePanel.ScorerPicker scorers={data} onTriggerScorer={runScorer} />;
+ * }
  */
 export const TracePanel = Object.assign(TracePanelRoot, {
   Frame: TracePanelFrame,
@@ -82,23 +110,32 @@ export const TracePanel = Object.assign(TracePanelRoot, {
   PageHeading: TracePanelPageHeading,
   ScoreButton: TracePanelScoreButton,
   ScoreDialog: TracePanelScoreDialog,
+  ScorerPicker: TracePanelScorerPicker,
+  ScorerPickerSkeleton: TracePanelScorerPickerSkeleton,
+  ScorerPickerError: TracePanelScorerPickerError,
   DatasetButton: TracePanelDatasetButton,
   OpenPageButton: TracePanelOpenPageButton,
   DownloadButton: TracePanelDownloadButton,
   CloseButton: TracePanelCloseButton,
   Summary: TracePanelSummary,
+  SummarySkeleton: TracePanelSummarySkeleton,
   Entity: TracePanelEntity,
   Status: TracePanelStatus,
   Stats: TracePanelStats,
   Body: TracePanelBody,
   Side: TracePanelSide,
+  SideSkeleton: TracePanelSideSkeleton,
   Messages: TracePanelMessages,
+  MessagesSkeleton: TracePanelMessagesSkeleton,
+  MessagesError: TracePanelMessagesError,
   OpenFullThreadButton: TracePanelOpenFullThreadButton,
   Main: TracePanelMain,
   SpansToolbar: TracePanelSpansToolbar,
   Search: TracePanelSearch,
   SpanViewSwitch: TracePanelSpanViewSwitch,
   Spans: TracePanelSpans,
+  SpansSkeleton: TracePanelSpansSkeleton,
+  SpansError: TracePanelSpansError,
   RootError: TracePanelRootError,
   UnavailableFeaturesNotice: TracePanelUnavailableFeaturesNotice,
   SpanDetail: TracePanelSpanDetail,
@@ -119,11 +156,18 @@ export type {
   TracePanelPageHeadingProps,
   TracePanelScoreButtonProps,
   TracePanelScoreDialogProps,
+  TracePanelScorerPickerProps,
   TracePanelStatsProps,
   TracePanelSummaryProps,
 } from './trace-panel-header';
-export type { TracePanelMainProps, TracePanelSpansProps, TracePanelSpansToolbarProps } from './trace-panel-main';
 export type {
+  TracePanelMainProps,
+  TracePanelSpansErrorProps,
+  TracePanelSpansProps,
+  TracePanelSpansToolbarProps,
+} from './trace-panel-main';
+export type {
+  TracePanelMessagesErrorProps,
   TracePanelMessagesProps,
   TracePanelOpenFullThreadButtonProps,
   TracePanelSideProps,

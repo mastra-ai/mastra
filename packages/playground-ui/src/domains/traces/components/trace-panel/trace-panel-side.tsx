@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import { TraceMessagesError } from '../trace-messages-error';
+import type { TraceMessagesErrorProps } from '../trace-messages-error';
+import { TraceMessagesSkeleton } from '../trace-messages-skeleton';
 import { TraceThreadItemView } from '../trace-thread-item-view';
 import type { TraceThreadItemViewProps } from '../trace-thread-item-view';
 import { useTracePanel } from './trace-panel-context';
@@ -58,7 +61,7 @@ export function TracePanelSide({
   actions,
   defaultView,
 }: TracePanelSideProps) {
-  const { sideView, setSideView, isLoading } = useTracePanel();
+  const { sideView, setSideView } = useTracePanel();
   // Mirrors the column's `@max-[501px]` container query: the layout collapses in CSS, but tooltips
   // render in a portal outside the container, so they need the width in JS.
   const [element, setElement] = useState<HTMLDivElement | null>(null);
@@ -93,42 +96,46 @@ export function TracePanelSide({
         data-trace-side-column
         className="@container flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
       >
-        {/* Whether a tab exists can depend on the spans, so the tabs wait for them; otherwise the
-            column flickers as the first tab changes. */}
-        {isLoading ? (
-          <DataPanel.Header className="border-b border-surface-rim">
-            <div aria-hidden className="flex h-control-sm items-center gap-2">
-              <Skeleton className="h-5 w-24 rounded-full" />
-              <Skeleton className="h-5 w-20 rounded-full" />
-            </div>
-          </DataPanel.Header>
-        ) : (
-          <Tabs<string> defaultTab={active?.value ?? ''} value={active?.value ?? ''} onValueChange={setSideView}>
-            {/* `flex-nowrap` + a shrinkable tab column: the tab list's scroll wrapper is full-width,
+        <Tabs<string> defaultTab={active?.value ?? ''} value={active?.value ?? ''} onValueChange={setSideView}>
+          {/* `flex-nowrap` + a shrinkable tab column: the tab list's scroll wrapper is full-width,
                 so in a wrapping row it would push the actions onto a second line. */}
-            <DataPanel.Header className="flex-nowrap border-b border-surface-rim">
-              <div className="min-w-0 flex-1">
-                <TabList variant="pill-ghost" size="sm">
-                  {views.map(view => (
-                    <Tab key={view.value} value={view.value} tooltip={compact ? view.label : undefined}>
-                      <Icon size="xs">{view.icon}</Icon>
-                      <span className="@max-[501px]:sr-only">
-                        {view.label}
-                        {view.count != null && <> ({view.count})</>}
-                      </span>
-                    </Tab>
-                  ))}
-                </TabList>
-              </div>
-              {actions && <div className="flex shrink-0 items-center whitespace-nowrap">{actions}</div>}
-            </DataPanel.Header>
-          </Tabs>
-        )}
-        {!isLoading && active && (
-          <DataPanel.Content className={active.flush ? 'p-0' : undefined}>{active.content}</DataPanel.Content>
-        )}
+          <DataPanel.Header className="flex-nowrap border-b border-surface-rim">
+            <div className="min-w-0 flex-1">
+              <TabList variant="pill-ghost" size="sm">
+                {views.map(view => (
+                  <Tab key={view.value} value={view.value} tooltip={compact ? view.label : undefined}>
+                    <Icon size="xs">{view.icon}</Icon>
+                    <span className="@max-[501px]:sr-only">
+                      {view.label}
+                      {view.count != null && <> ({view.count})</>}
+                    </span>
+                  </Tab>
+                ))}
+              </TabList>
+            </div>
+            {actions && <div className="flex shrink-0 items-center whitespace-nowrap">{actions}</div>}
+          </DataPanel.Header>
+        </Tabs>
+        {active && <DataPanel.Content className={active.flush ? 'p-0' : undefined}>{active.content}</DataPanel.Content>}
       </div>
     </TracePanelSideContext.Provider>
+  );
+}
+
+/**
+ * The side column while the host loads the trace: whether a view exists can depend on the spans, so the
+ * host holds the column with this until they arrive, instead of letting the first tab flicker.
+ */
+export function TracePanelSideSkeleton() {
+  return (
+    <div data-trace-side-column className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
+      <DataPanel.Header className="border-b border-surface-rim">
+        <div role="status" aria-label="Loading trace views" className="flex h-control-sm items-center gap-2">
+          <Skeleton className="h-5 w-24 rounded-full" />
+          <Skeleton className="h-5 w-20 rounded-full" />
+        </div>
+      </DataPanel.Header>
+    </div>
   );
 }
 
@@ -139,6 +146,26 @@ export function TracePanelMessages({ className, ...props }: TracePanelMessagesPr
   return (
     <div data-testid="messages-panel" className={cn('flex h-full min-h-0 flex-col', className)}>
       <TraceThreadItemView {...props} />
+    </div>
+  );
+}
+
+/** The Messages view while the host loads the trace's spans: render it in the side column's `messages` slot. */
+export function TracePanelMessagesSkeleton() {
+  return (
+    <div data-testid="messages-panel" className="flex h-full min-h-0 flex-col">
+      <TraceMessagesSkeleton />
+    </div>
+  );
+}
+
+export type TracePanelMessagesErrorProps = TraceMessagesErrorProps;
+
+/** The Messages view when the trace's spans failed to load. */
+export function TracePanelMessagesError(props: TracePanelMessagesErrorProps) {
+  return (
+    <div data-testid="messages-panel" className="flex h-full min-h-0 flex-col">
+      <TraceMessagesError {...props} />
     </div>
   );
 }

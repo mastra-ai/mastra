@@ -1,0 +1,67 @@
+---
+'@mastra/playground-ui': minor
+---
+
+The traces, spans and observability components no longer fetch data, and none of them takes an `isLoading` or `error` prop. Your app loads the records and passes them in. The component that calls the data hook picks what shows: the part's `…Skeleton` while it loads, its `…Error` when it failed, then the part with the records. This lets any app feed these components from its own transport.
+
+The data hooks in each domain's `hooks` folder return `isLoading` and `error` next to `data`. A missing `data` no longer means "still loading": `useTracesHistogramQuery`, `useSpansHistogramQuery`, `useTracesDiscoveryQuery`, `useColumnsMenuSupport` and the new `useTracesCapabilities` return `{ data, isLoading }`, and `useTracesListQuery` adds `isLoading`. `useTracesCapabilities` falls back to `LEGACY_OBSERVABILITY_CAPABILITIES` when the server can't report them, so its traces still list. While a new time window or filter loads, `useTracesHistogramQuery` and `useSpansHistogramQuery` report `isLoading` instead of returning the previous window's counts.
+
+**Lists and explorers**
+
+- `TracesExplorer` takes the capabilities response itself as `capabilities` (render `TracesPageSkeleton` until it arrives), `rows` instead of `traces`, and `metricsSupport={{ supported }}`. `TracesExplorer.Body` takes a `fallback` (such as `TracesExplorer.ListError`) and the list slot as children. `TracesExplorer.List` takes `usage`, a paging `footer` and `errorDetails`. `TracesExplorer.Histogram` takes `data` only. New parts: `Skeleton`, `ListSkeleton`, `ListError`, `LoadMore`, `LoadingMore`, `HistogramSkeleton` and `HistogramError`.
+- `TracesExplorer.Panel` is a compound you build from `PanelFrame`, `PanelNavigation`, `OpenFullThreadButton`, `DatasetButton` and `ScoreDrawer`. `useTracesExplorerPanel()` returns the thread drawer and dataset dialog state for your own parts.
+- `SpansExplorerBody` is replaced by the `SpansExplorer` compound (`Body`, `FilterBar`, `ColumnsMenu`, `Histogram`, `List`, plus their skeleton and error parts). `SpansFilterBar` takes `fields` from `useSpansFilterBarFields`.
+- `ColumnsMenu` takes `support` from `useColumnsMenuSupport`; render `ColumnsMenuSkeleton` until it resolves.
+- `TracesListView` takes `footer` and `errorDetails`, and exports `TracesListViewSkeleton`, `TracesListLoadMore` and `TracesListLoadingMore`. `TraceErrorDetails` takes the loaded `span`. Use `TraceErrorDetailsSkeleton` while that span loads and `TraceErrorDetailsError` when it fails.
+
+```tsx
+// Before
+<TracesExplorer capabilities={{ data, isLoading }} traces={traces} discovery={discovery} {...state}>
+  <TracesExplorer.Body toolbar={toolbar} chart={<TracesExplorer.Histogram data={histogram} />}>
+    <TracesExplorer.List usage={usage} />
+  </TracesExplorer.Body>
+</TracesExplorer>;
+
+// After: the page calls the data hooks and picks each state
+const capabilities = useTracesCapabilities();
+const list = useTracesListQuery({ filters, sort, columns, capabilities: capabilities.data });
+if (capabilities.isLoading) return <TracesPageSkeleton />;
+
+<TracesExplorer capabilities={capabilities.data} rows={list.rows} {...state}>
+  <TracesExplorer.Body
+    toolbar={toolbar}
+    chart={<TracesChart />}
+    fallback={list.error && <TracesExplorer.ListError error={list.error} />}
+  >
+    {list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesExplorer.List footer={footer} />}
+  </TracesExplorer.Body>
+</TracesExplorer>;
+
+// The chart calls its own data hook, so it picks its own state
+function TracesChart() {
+  const { data, isLoading, error } = useTracesHistogramQuery({ filters, capabilities });
+  if (isLoading) return <TracesExplorer.HistogramSkeleton />;
+  if (error) return <TracesExplorer.HistogramError />;
+  if (!data) return null;
+  return <TracesExplorer.Histogram data={data} />;
+}
+```
+
+**Trace, span and thread details**
+
+- `TracePanel` takes no `isLoading`. Render `SummarySkeleton`, `SideSkeleton`, `SpansSkeleton` (or the new `SpansError`) and `MessagesSkeleton` (or `MessagesError`) in its slots instead. `TracePanel.DownloadButton` takes `onDownload`, which returns a promise. `TracePanel.ScoreDialog` frames a `TracePanel.ScorerPicker` (or `ScorerPickerSkeleton`, or `ScorerPickerError`).
+- `SpanDataPanel` and `SpanDataPanelView` take a `fallback` instead of `isLoading`. Use `SpanDataPanelSkeleton`, `SpanDataPanelError` or `SpanDataPanelNotFound`. Render the same part in each state (`<TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />} />` while loading) so the column and its open tab stay mounted.
+- `ThreadTrace.Loading` is now `ThreadTrace.Skeleton`. New parts: `ThreadTrace.SpansSkeleton`, `TurnMessagesSkeleton` and `TurnMessagesError`. `ThreadTrace.SpanDetail` takes a `fallback`.
+- `TraceSpanTree` and `TraceSpanTimeline` take no `isLoading`.
+- `FeedbackThread` takes the loaded `feedbackData`. `onSubmit`, `onDelete` and `onMarkReviewed` return promises, and the thread shows its own pending and failure states. Text typed while a comment sends is kept. Use `FeedbackThreadSkeleton` and `FeedbackThreadError` around it.
+
+**Observability pages**
+
+- `ObservabilityPageLayout` takes `breadcrumbs` as a node and a `viewSwitch` slot: a `TracesSpansSwitch`, a `TracesSpansSwitchSkeleton`, or nothing.
+- `ObservabilityCapabilityGate` takes no `isLoading`. Render `ObservabilityCapabilityGateSkeleton` while the capabilities load, and the new `ObservabilityCapabilityGateError` (with `onRetry`) when the request fails.
+- `ObservabilityHistogram` takes the loaded `buckets`, with `ObservabilityHistogramSkeleton` and `ObservabilityHistogramError`. `ObservabilityListBody` takes a `fallback`.
+- `ObservabilitySavedViews` takes `views` from `useObservabilitySavedViews`. `TraceDatasetItemDialog` takes no `isLoading`: open it once its trace has loaded.
+
+**Removed**
+
+`TraceSpanPanel`, `TraceSpanPanelView`, `TraceAsItemDialog` and `useOpenTraceQuery` are removed (use `useOpenTraceUsage` for the open trace's usage). Studio's own compositions, which loaded data through the Mastra client, now live in Studio: `TraceThreadPanel`, `ThreadViewByTrace`, `TraceFeedbackTab`, `SpanFeedbackTab`, `SpanDetailPanel` and the live tool-call parts. Compose the parts above with your own data instead.

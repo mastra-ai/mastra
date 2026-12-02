@@ -1,0 +1,64 @@
+import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { useObservabilityListFilters } from '@mastra/playground-ui/domains/observability/hooks/use-observability-list-filters';
+import { SPAN_LIST_SORT_FIELDS } from '@mastra/playground-ui/domains/observability/observability-list-url-state';
+import { SpansExplorer } from '@mastra/playground-ui/domains/spans/components/spans-explorer';
+import { useSpansFilterBarFields } from '@mastra/playground-ui/domains/spans/hooks/use-spans-filter-bar-fields';
+import {
+  resolveSpansSupport,
+  useSpansListRequest,
+} from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-request';
+import { useSpansListSource } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-source';
+import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
+import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
+import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
+import { SpansHistogram } from './spans-histogram';
+
+/** The spans explorer, its records loaded through the MCP tools; opening a span draws it in its trace. */
+export function SpansList({
+  capabilities,
+  onOpen,
+}: {
+  capabilities: GetObservabilityCapabilitiesResponse;
+  onOpen: (selection: { traceId: string; spanId: string } | undefined) => void;
+}) {
+  const { withTokenSearch } = resolveSpansSupport(capabilities);
+  const filters = useObservabilityListFilters(undefined, { sortFields: SPAN_LIST_SORT_FIELDS, withTokenSearch });
+  const columns = useTraceColumnPreferences({ scope: 'spans' });
+  const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
+  const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
+  const fields = useSpansFilterBarFields({ timeRange: filters.timeRange, withTokenSearch });
+  const columnsMenu = useColumnsMenuSupport({ scope: 'spans' });
+  // A refresh in flight waits: a next-page request would cancel it. The sentinel mounts again once it lands.
+  const canLoadMore = list.hasNextPage && !list.isFetching;
+  const footer = list.isFetchingNextPage ? (
+    <SpansExplorer.LoadingMore />
+  ) : (
+    canLoadMore && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+  );
+  const listSlot = list.isLoading ? <SpansExplorer.ListSkeleton /> : <SpansExplorer.List footer={footer} />;
+
+  return (
+    <SpansExplorer
+      capabilities={capabilities}
+      filters={filters}
+      columns={columns.preferences}
+      onColumnsChange={columns.setPreferences}
+      selection={undefined}
+      onSelectionChange={onOpen}
+      spans={list.spans}
+    >
+      <SpansExplorer.Body
+        toolbar={
+          <div className="flex items-center justify-between gap-2">
+            <SpansExplorer.FilterBar fields={fields} />
+            {columnsMenu.isLoading ? <ColumnsMenuSkeleton /> : <SpansExplorer.ColumnsMenu support={columnsMenu.data} />}
+          </div>
+        }
+        chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
+        fallback={list.isError && <SpansExplorer.ListError error={list.error} />}
+      >
+        {listSlot}
+      </SpansExplorer.Body>
+    </SpansExplorer>
+  );
+}

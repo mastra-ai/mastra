@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import type { SpanRecord, SpanTab } from '../../types';
 import type { TraceNavigation } from '../trace-navigation';
 import { TraceNavigationScope } from '../trace-navigation-scope';
+import { TracesErrorContent } from '../traces-error-content';
 import { SpanDataPanelContext } from './span-data-panel-context';
 import type { PayloadView } from './span-data-panel-context';
 import { getSpanTitle } from './span-data-panel-title';
@@ -23,9 +24,14 @@ const BODY_CLASS = 'min-h-0 flex-1 overflow-y-auto p-3';
 export interface SpanDataPanelProps {
   traceId: string;
   spanId: string;
-  /** Full span record (`getSpan`); the panel never fetches it. */
-  span: SpanRecord | undefined;
-  isLoading?: boolean;
+  /** Full span record (`getSpan`); the panel never fetches it. Without it, `fallback` stands in for the tabs. */
+  span?: SpanRecord;
+  /**
+   * Stands in for the tabs while the panel has no record: `<SpanDataPanelSkeleton />` while the host loads
+   * it, `<SpanDataPanelError />` when it failed. Defaults to "Span not found.". The header stays, and so do
+   * the open tab and the Preview/JSON choice for when the record arrives.
+   */
+  fallback?: ReactNode;
   /** Controls the open tab; the panel keeps its own when omitted. An asked tab that is not offered opens the first one. */
   activeTab?: SpanTab;
   onTabChange?: (tab: SpanTab) => void;
@@ -69,7 +75,7 @@ export function SpanDataPanelRoot({
   traceId,
   spanId,
   span,
-  isLoading,
+  fallback = <SpanDataPanelNotFound />,
   activeTab,
   onTabChange,
   className,
@@ -121,36 +127,60 @@ export function SpanDataPanelRoot({
           className={cn('flex min-h-0 flex-1 flex-col overflow-hidden', className)}
         >
           {header}
-          {isLoading ? (
-            <DataPanel.LoadingData>Loading span details...</DataPanel.LoadingData>
-          ) : !span ? (
-            <DataPanel.NoData>Span not found.</DataPanel.NoData>
-          ) : (
-            tab && (
-              <>
-                <Tabs<SpanTab> defaultTab={tab.value} value={tab.value} onValueChange={changeTab}>
-                  <DataPanel.Header className="flex-nowrap border-b border-surface-rim">
-                    <div className="min-w-0 flex-1">
-                      <TabList variant="pill-ghost" size="sm">
-                        {tabs.map(item => (
-                          <Tab key={item.value} value={item.value} attention={item.attention}>
-                            <Icon size="xs">{item.icon}</Icon>
-                            <span>{item.name}</span>
-                            {item.count != null && <> ({item.count})</>}
-                          </Tab>
-                        ))}
-                      </TabList>
-                    </div>
-                  </DataPanel.Header>
-                </Tabs>
-                <div role="tabpanel" aria-label={tab.name} className={BODY_CLASS}>
-                  {tab.content}
-                </div>
-              </>
-            )
-          )}
+          {!span
+            ? fallback
+            : tab && (
+                <>
+                  <Tabs<SpanTab> defaultTab={tab.value} value={tab.value} onValueChange={changeTab}>
+                    <DataPanel.Header className="flex-nowrap border-b border-surface-rim">
+                      <div className="min-w-0 flex-1">
+                        <TabList variant="pill-ghost" size="sm">
+                          {tabs.map(item => (
+                            <Tab key={item.value} value={item.value} attention={item.attention}>
+                              <Icon size="xs">{item.icon}</Icon>
+                              <span>{item.name}</span>
+                              {item.count != null && <> ({item.count})</>}
+                            </Tab>
+                          ))}
+                        </TabList>
+                      </div>
+                    </DataPanel.Header>
+                  </Tabs>
+                  <div role="tabpanel" aria-label={tab.name} className={BODY_CLASS}>
+                    {tab.content}
+                  </div>
+                </>
+              )}
         </section>
       </TraceNavigationScope>
     </SpanDataPanelContext.Provider>
+  );
+}
+
+/** The root's default `fallback`: the host has no record of the span. */
+export function SpanDataPanelNotFound() {
+  return <DataPanel.NoData>Span not found.</DataPanel.NoData>;
+}
+
+/** Stands in for the tabs while the host loads the span record: pass it as the root's `fallback`. */
+export function SpanDataPanelSkeleton() {
+  return (
+    <div role="status" aria-label="Loading span details">
+      <DataPanel.LoadingData>Loading span details...</DataPanel.LoadingData>
+    </div>
+  );
+}
+
+export interface SpanDataPanelErrorProps {
+  /** The error the host's span request failed with. */
+  error: unknown;
+}
+
+/** Stands in for the tabs when the span record failed to load: pass it as the root's `fallback`. */
+export function SpanDataPanelError({ error }: SpanDataPanelErrorProps) {
+  return (
+    <div className="flex min-h-32 items-center justify-center p-4">
+      <TracesErrorContent error={error} resource="span" errorTitle="Failed to load span" />
+    </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useRef } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   DEFAULT_TRACE_COLUMN_PREFERENCES,
   TRACE_CUSTOM_COLUMN_LABELS,
@@ -110,12 +111,22 @@ export type TracesListSort = { field: TracesListSortField; direction: DataListSo
 
 const DEFAULT_SORTABLE_FIELDS: readonly TracesListSortField[] = ['startedAt'];
 
+/** A failed row whose full error the host can draw in the row's hover card. */
+export type TracesListErrorRow = { traceId: string; spanId: string; errorPreview: string };
+
 export type TracesListViewProps = {
+  /** The rows the host loaded. While it loads the first page, it renders `TracesListViewSkeleton` instead. */
   traces: TracesListViewTrace[];
-  isLoading?: boolean;
-  isFetchingNextPage?: boolean;
-  hasNextPage?: boolean;
-  setEndOfListElement?: (element: HTMLDivElement | null) => void;
+  /**
+   * Under the rows, inside the scroll area: `TracesListLoadMore` while the host has another page (it asks
+   * for it once scrolled into view), `TracesListLoadingMore` while that page loads.
+   */
+  footer?: ReactNode;
+  /**
+   * The full error of a failed row, in the hover card of its output cell, mounted only while the card is
+   * open (e.g. a host part that loads the span and renders `TraceErrorDetails`). Defaults to the stored preview.
+   */
+  errorDetails?: (row: TracesListErrorRow) => ReactNode;
   filtersApplied?: boolean;
   /** What the rows hold, named in the empty messages. Defaults to `traces`. */
   resource?: 'traces' | 'spans' | 'threads';
@@ -158,10 +169,8 @@ export type TracesListViewProps = {
  */
 export function TracesListView({
   traces,
-  isLoading,
-  isFetchingNextPage,
-  hasNextPage,
-  setEndOfListElement,
+  footer,
+  errorDetails,
   filtersApplied,
   resource = 'traces',
   featuredTraceId,
@@ -181,10 +190,6 @@ export function TracesListView({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const columns = buildTraceListColumns(columnPreferences, { outcomeColumn });
   const columnKeys = buildTraceListColumnKeys(columnPreferences, { outcomeColumn });
-  const isSortable = (field: TracesListSortField) => !!onSortChange && sortableFields.includes(field);
-  const sortFor = (field: TracesListSortField) => (sort?.field === field ? sort.direction : undefined);
-  const handleSortChange = (direction: DataListSort, field: TracesListSortField) =>
-    onSortChange?.({ field, direction });
 
   const virtualizer = useVirtualizer({
     count: traces.length,
@@ -216,135 +221,17 @@ export function TracesListView({
       scrollRef={scrollRef}
       className="min-w-0"
     >
-      <TracesDataList.Top>
-        {isSortable('startedAt') ? (
-          <TracesDataList.SortableTopCell
-            sortKey="startedAt"
-            sort={sortFor('startedAt')}
-            onSortChange={handleSortChange}
-          >
-            Start
-          </TracesDataList.SortableTopCell>
-        ) : (
-          <TracesDataList.TopCell>Start</TracesDataList.TopCell>
-        )}
-        {hasTraceColumn(columnPreferences, 'type') && <TracesDataList.TopCell>Primitive type</TracesDataList.TopCell>}
-        <TracesDataList.TopCell>Primitive name</TracesDataList.TopCell>
-        {hasTraceColumn(columnPreferences, 'input') && <TracesDataList.TopCell>Input</TracesDataList.TopCell>}
-        {hasTraceColumn(columnPreferences, 'output') && <TracesDataList.TopCell>Output</TracesDataList.TopCell>}
-        {outcomeColumn ? (
-          <>
-            <TracesDataList.TopCell>Outcome</TracesDataList.TopCell>
-            <TracesDataList.TopCell>Stop reason</TracesDataList.TopCell>
-          </>
-        ) : (
-          <TracesDataList.TopCell>Status</TracesDataList.TopCell>
-        )}
-        {hasTraceColumn(columnPreferences, 'duration') && (
-          <TracesDataList.TopCell className="justify-end text-right">Duration</TracesDataList.TopCell>
-        )}
-        {hasTraceColumn(columnPreferences, 'traceCount') && (
-          <TracesDataList.TopCellWithTooltip
-            tooltip="Messages sent in this thread, counting the whole thread, not just the selected time range"
-            className="justify-end text-right"
-          >
-            Messages
-          </TracesDataList.TopCellWithTooltip>
-        )}
-        {hasTraceColumn(columnPreferences, 'timeToFirstChunk') &&
-          (isSortable('timeToFirstChunkMs') ? (
-            <TracesDataList.SortableTopCell
-              sortKey="timeToFirstChunkMs"
-              sort={sortFor('timeToFirstChunkMs')}
-              onSortChange={handleSortChange}
-              label="Time to first chunk"
-              align="end"
-            >
-              <AbbreviatedLabel abbreviation="TTFC" title="Time to first chunk" />
-            </TracesDataList.SortableTopCell>
-          ) : (
-            <TracesDataList.TopCellWithTooltip tooltip="Time to first chunk" className="justify-end text-right">
-              TTFC
-            </TracesDataList.TopCellWithTooltip>
-          ))}
-        {hasTraceColumn(columnPreferences, 'timeToFirstToken') &&
-          (isSortable('timeToFirstTokenMs') ? (
-            <TracesDataList.SortableTopCell
-              sortKey="timeToFirstTokenMs"
-              sort={sortFor('timeToFirstTokenMs')}
-              onSortChange={handleSortChange}
-              label="Time to first token"
-              align="end"
-            >
-              <AbbreviatedLabel abbreviation="TTFT" title="Time to first token" />
-            </TracesDataList.SortableTopCell>
-          ) : (
-            <TracesDataList.TopCellWithTooltip tooltip="Time to first token" className="justify-end text-right">
-              TTFT
-            </TracesDataList.TopCellWithTooltip>
-          ))}
-        {hasTraceColumn(columnPreferences, 'endTime') && <TracesDataList.TopCell>End</TracesDataList.TopCell>}
-        {hasTraceColumn(columnPreferences, 'environment') && (
-          <TracesDataList.TopCell>Environment</TracesDataList.TopCell>
-        )}
-        {hasTraceColumn(columnPreferences, 'model') && <TracesDataList.TopCell>Model</TracesDataList.TopCell>}
-        {hasTraceColumn(columnPreferences, 'provider') && <TracesDataList.TopCell>Provider</TracesDataList.TopCell>}
-        {hasTraceColumn(columnPreferences, 'inputTokens') && (
-          <TracesDataList.TopCell className="justify-end text-right">Input tokens</TracesDataList.TopCell>
-        )}
-        {hasTraceColumn(columnPreferences, 'outputTokens') && (
-          <TracesDataList.TopCell className="justify-end text-right">Output tokens</TracesDataList.TopCell>
-        )}
-        {hasTraceColumn(columnPreferences, 'totalTokens') && (
-          <TracesDataList.TopCell className="justify-end text-right">Total tokens</TracesDataList.TopCell>
-        )}
-        {hasTraceColumn(columnPreferences, 'estimatedCost') && (
-          <TracesDataList.TopCell className="justify-end text-right">Est. cost</TracesDataList.TopCell>
-        )}
-        {columnPreferences.customColumns.map(field => {
-          const label = TRACE_CUSTOM_COLUMN_LABELS[field];
-          const filterValues = onFilterByField ? distinctCustomColumnValues(traces, field) : [];
-          if (!onFilterByField || filterValues.length === 0) {
-            return <TracesDataList.TopCell key={field}>{label}</TracesDataList.TopCell>;
-          }
-          return (
-            <TracesDataList.TopCell key={field} className="overflow-visible">
-              <DropdownMenu>
-                <DropdownMenu.Trigger
-                  render={
-                    <button
-                      type="button"
-                      className={cn('flex min-w-0 items-center gap-1 rounded-sm hover:text-foreground', focusRing)}
-                    >
-                      <span className="min-w-0 truncate">{label}</span>
-                      <IconFilter2 aria-hidden className="size-[1.2em] shrink-0" />
-                    </button>
-                  }
-                />
-                <DropdownMenu.Content align="start">
-                  <DropdownMenu.Label>Filter by value</DropdownMenu.Label>
-                  {filterValues.map(value => (
-                    <DropdownMenu.Item key={value} onSelect={() => onFilterByField(field, value)}>
-                      <Txt as="span" variant="body-sm" font="mono" className="min-w-0 truncate">
-                        {value}
-                      </Txt>
-                    </DropdownMenu.Item>
-                  ))}
-                </DropdownMenu.Content>
-              </DropdownMenu>
-            </TracesDataList.TopCell>
-          );
-        })}
-        {columnPreferences.metadataKeys.map(key => (
-          <TracesDataList.TopCellWithTooltip key={key} tooltip={key}>
-            {key}
-          </TracesDataList.TopCellWithTooltip>
-        ))}
-      </TracesDataList.Top>
+      <TracesListHeader
+        traces={traces}
+        columnPreferences={columnPreferences}
+        outcomeColumn={outcomeColumn}
+        sort={sort}
+        sortableFields={sortableFields}
+        onSortChange={onSortChange}
+        onFilterByField={onFilterByField}
+      />
 
-      {isLoading ? (
-        <DataListSkeletonRows columnCount={splitColumns(columns).length} />
-      ) : traces.length === 0 ? (
+      {traces.length === 0 ? (
         <TracesDataList.NoMatch
           message={filtersApplied ? `No ${resource} found for applied filters` : `No ${resource} found yet`}
         />
@@ -384,7 +271,14 @@ export function TracesListView({
                 )}
                 {hasTraceColumn(columnPreferences, 'output') &&
                   (isFailedTrace(trace) ? (
-                    <TraceErrorCell traceId={trace.traceId} spanId={trace.spanId} errorPreview={trace.errorPreview} />
+                    <TraceErrorCell
+                      errorPreview={trace.errorPreview}
+                      details={errorDetails?.({
+                        traceId: trace.traceId,
+                        spanId: trace.spanId,
+                        errorPreview: trace.errorPreview,
+                      })}
+                    />
                   ) : (
                     <TracesDataList.OutputCell
                       output={trace.outputPreview}
@@ -471,13 +365,226 @@ export function TracesListView({
             );
           })}
           <TracesDataList.Spacer height={paddingBottom} />
-          <TracesDataList.NextPageLoading
-            isLoading={isFetchingNextPage}
-            hasMore={hasNextPage}
-            setEndOfListElement={setEndOfListElement}
-          />
+          {footer}
         </>
       )}
     </TracesDataList>
+  );
+}
+
+type TracesListHeaderProps = Pick<TracesListViewProps, 'traces' | 'sort' | 'onSortChange' | 'onFilterByField'> & {
+  columnPreferences: TraceColumnPreferences;
+  outcomeColumn: boolean;
+  sortableFields: readonly TracesListSortField[];
+};
+
+/** The column headers, sortable where the host sorts, with an `is <value>` filter on custom columns. */
+function TracesListHeader({
+  traces,
+  columnPreferences,
+  outcomeColumn,
+  sort,
+  sortableFields,
+  onSortChange,
+  onFilterByField,
+}: TracesListHeaderProps) {
+  const isSortable = (field: TracesListSortField) => !!onSortChange && sortableFields.includes(field);
+  const sortFor = (field: TracesListSortField) => (sort?.field === field ? sort.direction : undefined);
+  const handleSortChange = (direction: DataListSort, field: TracesListSortField) =>
+    onSortChange?.({ field, direction });
+
+  return (
+    <TracesDataList.Top>
+      {isSortable('startedAt') ? (
+        <TracesDataList.SortableTopCell sortKey="startedAt" sort={sortFor('startedAt')} onSortChange={handleSortChange}>
+          Start
+        </TracesDataList.SortableTopCell>
+      ) : (
+        <TracesDataList.TopCell>Start</TracesDataList.TopCell>
+      )}
+      {hasTraceColumn(columnPreferences, 'type') && <TracesDataList.TopCell>Primitive type</TracesDataList.TopCell>}
+      <TracesDataList.TopCell>Primitive name</TracesDataList.TopCell>
+      {hasTraceColumn(columnPreferences, 'input') && <TracesDataList.TopCell>Input</TracesDataList.TopCell>}
+      {hasTraceColumn(columnPreferences, 'output') && <TracesDataList.TopCell>Output</TracesDataList.TopCell>}
+      {outcomeColumn ? (
+        <>
+          <TracesDataList.TopCell>Outcome</TracesDataList.TopCell>
+          <TracesDataList.TopCell>Stop reason</TracesDataList.TopCell>
+        </>
+      ) : (
+        <TracesDataList.TopCell>Status</TracesDataList.TopCell>
+      )}
+      {hasTraceColumn(columnPreferences, 'duration') && (
+        <TracesDataList.TopCell className="justify-end text-right">Duration</TracesDataList.TopCell>
+      )}
+      {hasTraceColumn(columnPreferences, 'traceCount') && (
+        <TracesDataList.TopCellWithTooltip
+          tooltip="Messages sent in this thread, counting the whole thread, not just the selected time range"
+          className="justify-end text-right"
+        >
+          Messages
+        </TracesDataList.TopCellWithTooltip>
+      )}
+      {hasTraceColumn(columnPreferences, 'timeToFirstChunk') &&
+        (isSortable('timeToFirstChunkMs') ? (
+          <TracesDataList.SortableTopCell
+            sortKey="timeToFirstChunkMs"
+            sort={sortFor('timeToFirstChunkMs')}
+            onSortChange={handleSortChange}
+            label="Time to first chunk"
+            align="end"
+          >
+            <AbbreviatedLabel abbreviation="TTFC" title="Time to first chunk" />
+          </TracesDataList.SortableTopCell>
+        ) : (
+          <TracesDataList.TopCellWithTooltip tooltip="Time to first chunk" className="justify-end text-right">
+            TTFC
+          </TracesDataList.TopCellWithTooltip>
+        ))}
+      {hasTraceColumn(columnPreferences, 'timeToFirstToken') &&
+        (isSortable('timeToFirstTokenMs') ? (
+          <TracesDataList.SortableTopCell
+            sortKey="timeToFirstTokenMs"
+            sort={sortFor('timeToFirstTokenMs')}
+            onSortChange={handleSortChange}
+            label="Time to first token"
+            align="end"
+          >
+            <AbbreviatedLabel abbreviation="TTFT" title="Time to first token" />
+          </TracesDataList.SortableTopCell>
+        ) : (
+          <TracesDataList.TopCellWithTooltip tooltip="Time to first token" className="justify-end text-right">
+            TTFT
+          </TracesDataList.TopCellWithTooltip>
+        ))}
+      {hasTraceColumn(columnPreferences, 'endTime') && <TracesDataList.TopCell>End</TracesDataList.TopCell>}
+      {hasTraceColumn(columnPreferences, 'environment') && <TracesDataList.TopCell>Environment</TracesDataList.TopCell>}
+      {hasTraceColumn(columnPreferences, 'model') && <TracesDataList.TopCell>Model</TracesDataList.TopCell>}
+      {hasTraceColumn(columnPreferences, 'provider') && <TracesDataList.TopCell>Provider</TracesDataList.TopCell>}
+      {hasTraceColumn(columnPreferences, 'inputTokens') && (
+        <TracesDataList.TopCell className="justify-end text-right">Input tokens</TracesDataList.TopCell>
+      )}
+      {hasTraceColumn(columnPreferences, 'outputTokens') && (
+        <TracesDataList.TopCell className="justify-end text-right">Output tokens</TracesDataList.TopCell>
+      )}
+      {hasTraceColumn(columnPreferences, 'totalTokens') && (
+        <TracesDataList.TopCell className="justify-end text-right">Total tokens</TracesDataList.TopCell>
+      )}
+      {hasTraceColumn(columnPreferences, 'estimatedCost') && (
+        <TracesDataList.TopCell className="justify-end text-right">Est. cost</TracesDataList.TopCell>
+      )}
+      {columnPreferences.customColumns.map(field => {
+        const label = TRACE_CUSTOM_COLUMN_LABELS[field];
+        const filterValues = onFilterByField ? distinctCustomColumnValues(traces, field) : [];
+        if (!onFilterByField || filterValues.length === 0) {
+          return <TracesDataList.TopCell key={field}>{label}</TracesDataList.TopCell>;
+        }
+        return (
+          <TracesDataList.TopCell key={field} className="overflow-visible">
+            <DropdownMenu>
+              <DropdownMenu.Trigger
+                render={
+                  <button
+                    type="button"
+                    className={cn('flex min-w-0 items-center gap-1 rounded-sm hover:text-foreground', focusRing)}
+                  >
+                    <span className="min-w-0 truncate">{label}</span>
+                    <IconFilter2 aria-hidden className="size-[1.2em] shrink-0" />
+                  </button>
+                }
+              />
+              <DropdownMenu.Content align="start">
+                <DropdownMenu.Label>Filter by value</DropdownMenu.Label>
+                {filterValues.map(value => (
+                  <DropdownMenu.Item key={value} onSelect={() => onFilterByField(field, value)}>
+                    <Txt as="span" variant="body-sm" font="mono" className="min-w-0 truncate">
+                      {value}
+                    </Txt>
+                  </DropdownMenu.Item>
+                ))}
+              </DropdownMenu.Content>
+            </DropdownMenu>
+          </TracesDataList.TopCell>
+        );
+      })}
+      {columnPreferences.metadataKeys.map(key => (
+        <TracesDataList.TopCellWithTooltip key={key} tooltip={key}>
+          {key}
+        </TracesDataList.TopCellWithTooltip>
+      ))}
+    </TracesDataList.Top>
+  );
+}
+
+export type TracesListViewSkeletonProps = Pick<
+  TracesListViewProps,
+  'columnPreferences' | 'outcomeColumn' | 'resource' | 'listId'
+>;
+
+/** The list while the host loads its first page: the same columns and headers, skeleton rows under them. */
+export function TracesListViewSkeleton({
+  columnPreferences = DEFAULT_TRACE_COLUMN_PREFERENCES,
+  outcomeColumn = true,
+  resource = 'traces',
+  listId = 'all-traces',
+}: TracesListViewSkeletonProps) {
+  const columns = buildTraceListColumns(columnPreferences, { outcomeColumn });
+  const columnKeys = buildTraceListColumnKeys(columnPreferences, { outcomeColumn });
+  return (
+    <div role="status" aria-label={`Loading ${resource}`} className="h-full min-h-0">
+      <TracesDataList
+        reorderable
+        id={listId}
+        columns={columns}
+        columnKeys={columnKeys}
+        fit="container"
+        className="min-w-0"
+      >
+        <TracesListHeader
+          traces={[]}
+          columnPreferences={columnPreferences}
+          outcomeColumn={outcomeColumn}
+          sortableFields={DEFAULT_SORTABLE_FIELDS}
+        />
+        <DataListSkeletonRows columnCount={splitColumns(columns).length} />
+      </TracesDataList>
+    </div>
+  );
+}
+
+export interface TracesListLoadMoreProps {
+  /** Loads the next page. Called each time the end of the list scrolls into view while this part is shown. */
+  onLoadMore: () => void;
+}
+
+/**
+ * The end of the list, while the host has another page: it asks for the next page once it scrolls into
+ * view. Render `TracesListLoadingMore` in its place while that page loads.
+ */
+export function TracesListLoadMore({ onLoadMore }: TracesListLoadMoreProps) {
+  const [sentinel, setSentinel] = useState<HTMLDivElement>();
+  const loadMore = useEffectEvent(onLoadMore);
+
+  useEffect(() => {
+    if (!sentinel) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) loadMore();
+    });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [sentinel]);
+
+  // Zero-height so it adds no trailing space below the last row; the observer still fires for it at the edge.
+  return <div ref={node => setSentinel(node ?? undefined)} aria-hidden className="col-span-full -mt-px" />;
+}
+
+/** Under the rows while the host loads the next page. */
+export function TracesListLoadingMore({ resource = 'traces' }: Pick<TracesListViewProps, 'resource'>) {
+  return (
+    <div role="status" aria-label={`Loading more ${resource}`} className="col-span-full flex justify-center py-4">
+      <Txt variant="body" tone="muted">
+        Loading more {resource}…
+      </Txt>
+    </div>
   );
 }

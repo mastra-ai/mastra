@@ -1,9 +1,9 @@
+import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Tabs, TabList, Tab, TabContent } from '@mastra/playground-ui/components/Tabs';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useObservabilityViews } from '@mastra/playground-ui/domains/observability/hooks/use-observability-views';
-import { SpansExplorerBody } from '@mastra/playground-ui/domains/spans/components/spans-explorer-body';
 import { ThreadsExplorerBody } from '@mastra/playground-ui/domains/threads/components/threads-explorer-body';
 import {
   DEFAULT_TRACES_FILTERS,
@@ -11,21 +11,19 @@ import {
   EMPTY_TRACES_SELECTION,
   TRACES_SORT_FIELDS,
   TracesExplorer,
-  useTraceUsageColumns,
 } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import type {
-  TracesExplorerCapabilities,
   TracesExplorerState,
-  TracesExplorerTraces,
   TracesFilters,
   TracesSort,
 } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
+import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
+import { useTracesCapabilities } from '@mastra/playground-ui/domains/traces/hooks/use-traces-capabilities';
 import { useTracesDiscoveryQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-query';
 import { useTracesFilterSuggestionsQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-filter-suggestions-query';
 import { useTracesHistogramQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-histogram-query';
 import { useTracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
-import { useTracesUsageQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-usage-query';
 import { MastraReactProvider } from '@mastra/react';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import type { App } from '@modelcontextprotocol/ext-apps';
@@ -47,6 +45,8 @@ import {
   metricsArgsToFilters,
   whereToTraceFilters,
 } from './opened-filters';
+import { SpansList } from './spans-list';
+import { ThreadDrawer } from './thread-drawer';
 
 type Args = Record<string, unknown>;
 type View = 'traces' | 'spans' | 'threads' | 'logs' | 'metrics';
@@ -92,7 +92,7 @@ function toOpenedLogs(args: Args | undefined, opened: Opened): Opened {
   return opened;
 }
 
-const NO_METRICS = { supported: false, isLoading: false };
+const NO_METRICS = { supported: false };
 const FEATURES = { spanQuery: true, threadQuery: true, feedback: false };
 
 /**
@@ -200,7 +200,8 @@ function TracesTab({
 
 /**
  * The traces explorer, fed through the built-in MCP server's tools: the app's client calls them through
- * `createMcpFetch`, and the explorer's parts draw the records the Studio data hooks load with it.
+ * `createMcpFetch`, the Studio data hooks load the records with it, and the explorer's parts draw them. The
+ * parts never fetch: this app picks each one's skeleton or error until its records arrive.
  */
 function TracesList({
   state,
@@ -213,17 +214,35 @@ function TracesList({
   sort: TracesSort;
   onSortChange: (next: TracesSort) => void;
 }) {
-  const { data, isLoading } = useObservabilityCapabilities();
-  const capabilities = { data, isLoading };
+  // A server that can't report its capabilities lists through the legacy endpoint.
+  const capabilities = useTracesCapabilities();
   const columns = useTraceColumnPreferences();
-  const traces = useTracesListQuery({
+  const list = useTracesListQuery({
     filters: state.filters,
     sort,
     columns: columns.preferences,
-    capabilities,
+    capabilities: capabilities.data,
     features: FEATURES,
   });
-  const discovery = useTracesDiscoveryQuery({ filters: state.filters, capabilities, features: FEATURES });
+  const discovery = useTracesDiscoveryQuery({
+    filters: state.filters,
+    capabilities: capabilities.data,
+    features: FEATURES,
+  });
+  if (capabilities.isLoading) return <TracesPageSkeleton columnPreferences={columns.preferences} />;
+
+  // A failed page waits for the reader's retry, instead of asking again on every scroll.
+  // A refresh in flight waits too: a next-page request would cancel it. The sentinel mounts again once it lands.
+  const canLoadMore = list.hasNextPage && !list.error && !list.isFetching;
+  const footer = list.isFetchingNextPage ? (
+    <TracesExplorer.LoadingMore />
+  ) : (
+    canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+  );
+
+  // No usage columns here: the app's tools serve no metrics.
+  const listSlot = list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesExplorer.List footer={footer} />;
+
   return (
     <TracesExplorer
       metricsSupport={NO_METRICS}
@@ -234,27 +253,33 @@ function TracesList({
       onSortChange={onSortChange}
       columns={columns.preferences}
       onColumnsChange={columns.setPreferences}
-      capabilities={capabilities}
-      traces={traces}
-      discovery={discovery}
+      capabilities={capabilities.data}
+      rows={list.rows}
+      discovery={discovery.data}
       features={FEATURES}
     >
-      <TracesExplorer.Body
-        toolbar={
-          <div className="flex items-center justify-between gap-2">
-            <TracesFilterBar filters={state.filters} capabilities={capabilities} />
-            <TracesExplorer.ColumnsMenu />
-          </div>
-        }
-        chart={<TracesHistogram filters={state.filters} capabilities={capabilities} />}
-      >
-        <TracesRows rows={traces.rows} />
-      </TracesExplorer.Body>
+      {/* The toolbar waits for the filter fields, so the filter bar never shows without the fields it offers. */}
+      {discovery.isLoading ? (
+        <TracesExplorer.Skeleton />
+      ) : (
+        <TracesExplorer.Body
+          toolbar={
+            <div className="flex items-center justify-between gap-2">
+              <TracesFilterBar filters={state.filters} capabilities={capabilities.data} />
+              <TracesExplorer.ColumnsMenu />
+            </div>
+          }
+          chart={<TracesHistogram filters={state.filters} capabilities={capabilities.data} />}
+          fallback={list.error && <TracesExplorer.ListError error={list.error} />}
+        >
+          {listSlot}
+        </TracesExplorer.Body>
+      )}
     </TracesExplorer>
   );
 }
 
-type TracesQueryProps = { filters: TracesFilters; capabilities: TracesExplorerCapabilities };
+type TracesQueryProps = { filters: TracesFilters; capabilities: GetObservabilityCapabilitiesResponse };
 
 function TracesFilterBar({ filters, capabilities }: TracesQueryProps) {
   const suggestions = useTracesFilterSuggestionsQuery({ filters, capabilities, features: FEATURES });
@@ -262,24 +287,26 @@ function TracesFilterBar({ filters, capabilities }: TracesQueryProps) {
 }
 
 function TracesHistogram({ filters, capabilities }: TracesQueryProps) {
-  return <TracesExplorer.Histogram data={useTracesHistogramQuery({ filters, capabilities, features: FEATURES })} />;
-}
-
-function TracesRows({ rows }: { rows: TracesExplorerTraces['rows'] }) {
-  const { usageEnabled } = useTraceUsageColumns();
-  const usage = useTracesUsageQuery({ traceIds: rows.map(row => row.traceId), enabled: usageEnabled });
-  return <TracesExplorer.List usage={usage} />;
+  const { data, isLoading, error } = useTracesHistogramQuery({ filters, capabilities, features: FEATURES });
+  if (isLoading) return <TracesExplorer.HistogramSkeleton />;
+  if (error) return <TracesExplorer.HistogramError />;
+  // The store can't count these filters: no chart.
+  if (!data) return null;
+  return <TracesExplorer.Histogram data={data} />;
 }
 
 function SpansTab({ app }: { app: App }) {
+  const { data: capabilities, isLoading } = useObservabilityCapabilities();
   const [open, setOpen] = useState<{ traceId: string; spanId: string }>();
   if (open)
     return <TraceView app={app} traceId={open.traceId} spanId={open.spanId} onBack={() => setOpen(undefined)} />;
+  if (isLoading) return <TracesPageSkeleton />;
+  // The tab shows only for a store that reports span queries.
+  if (!capabilities) return null;
   return (
-    <SpansExplorerBody
-      selection={undefined}
-      onSelectionChange={selection => selection && setOpen({ traceId: selection.traceId, spanId: selection.spanId })}
-      renderPanel={() => null}
+    <SpansList
+      capabilities={capabilities}
+      onOpen={selection => selection && setOpen({ traceId: selection.traceId, spanId: selection.spanId })}
     />
   );
 }
@@ -287,7 +314,10 @@ function SpansTab({ app }: { app: App }) {
 function ThreadsTab() {
   const [threadId, setThreadId] = useState<string>();
   return (
-    <ThreadsExplorerBody selectedThreadId={threadId} onSelectedThreadChange={setThreadId} onOpenScore={() => {}} />
+    <>
+      <ThreadsExplorerBody selectedThreadId={threadId} onSelectedThreadChange={setThreadId} />
+      <ThreadDrawer threadId={threadId} onClose={() => setThreadId(undefined)} />
+    </>
   );
 }
 
@@ -305,13 +335,15 @@ const VIEW_LABELS: Record<View, string> = {
  */
 function Views({ app, opened, onClearQuery }: { app: App; opened: Opened; onClearQuery: () => void }) {
   const trace = useObservabilityViews({ current: 'traces', features: FEATURES });
-  const { data, isLoading } = useObservabilityCapabilities();
+  // Waits for the first answer only: a failed request asked again (each tab's mount retries it) must not
+  // unmount the tabs, which would ask again on their next mount.
+  const { data, isFetched } = useObservabilityCapabilities();
   const [view, setView] = useState<View>(opened.view);
   // Each drilldown remounts its tab on the new filters.
   const [traces, setTraces] = useState({ key: 0, filters: opened.filters });
   const [logs, setLogs] = useState({ key: 0, params: opened.logParams });
 
-  if (trace.isLoading || isLoading) {
+  if (!isFetched) {
     return (
       <div className="flex min-h-25 items-center justify-center">
         <Spinner size="sm" aria-label="Loading observability" />

@@ -130,7 +130,40 @@ function capabilities(traceQuery: boolean, logs: boolean) {
  * them: `query_traces` with core's request schema, `list_traces` with integer paging. With `logs`, the store
  * also keeps logs and the caller can read them through `list_logs`, filtered by `level`.
  */
-export function observabilityExplorerServer({ traceQuery, logs = false }: { traceQuery: boolean; logs?: boolean }) {
+function capabilitiesTool(traceQuery: boolean, logs: boolean) {
+  return createTool({
+    id: 'get_observability_capabilities',
+    description: 'Store capabilities',
+    inputSchema: z.object({}),
+    execute: async () => ({
+      observabilityStorageType: 'Test',
+      capabilities: capabilities(traceQuery, logs),
+      tools: { logs, metrics: false },
+    }),
+  });
+}
+
+function failingCapabilitiesTool() {
+  return createTool({
+    id: 'get_observability_capabilities',
+    description: 'Store capabilities',
+    inputSchema: z.object({}),
+    execute: async () => {
+      throw new Error('This store does not report its capabilities.');
+    },
+  });
+}
+
+export function observabilityExplorerServer({
+  traceQuery,
+  logs = false,
+  withCapabilities = true,
+}: {
+  traceQuery: boolean;
+  logs?: boolean;
+  /** `false` plays a server that can't report its store's capabilities: the tool fails. */
+  withCapabilities?: boolean;
+}) {
   const calls: { tool: string; args: Record<string, any> }[] = [];
   const record = (tool: string, args: Record<string, any>) => calls.push({ tool, args });
 
@@ -186,16 +219,7 @@ export function observabilityExplorerServer({ traceQuery, logs = false }: { trac
     tools: {
       ...(traceQuery ? queryTools : listTools),
       ...(logs ? logTools : {}),
-      get_observability_capabilities: createTool({
-        id: 'get_observability_capabilities',
-        description: 'Store capabilities',
-        inputSchema: z.object({}),
-        execute: async () => ({
-          observabilityStorageType: 'Test',
-          capabilities: capabilities(traceQuery, logs),
-          tools: { logs, metrics: false },
-        }),
-      }),
+      get_observability_capabilities: withCapabilities ? capabilitiesTool(traceQuery, logs) : failingCapabilitiesTool(),
       get_trace: createTool({
         id: 'get_trace',
         description: 'Reads a trace',

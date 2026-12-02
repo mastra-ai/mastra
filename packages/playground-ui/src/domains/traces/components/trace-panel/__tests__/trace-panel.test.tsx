@@ -446,13 +446,55 @@ describe('TracePanel', () => {
     });
   });
 
+  describe('when the host holds the open span tab', () => {
+    const withSpanTab = (onSpanTabChange = vi.fn()) =>
+      render(
+        <Panel
+          initialSpanId="child1"
+          spanTab="output"
+          onSpanTabChange={onSpanTabChange}
+          body={
+            <TracePanel.Body
+              main={spanTree()}
+              span={
+                <TracePanel.SpanDetail
+                  span={spanDetailById.child1?.span}
+                  input={<p>Host input</p>}
+                  output={<p>Host output</p>}
+                />
+              }
+            />
+          }
+        />,
+      );
+
+    it('opens the span on that tab', async () => {
+      withSpanTab();
+
+      expect(await screen.findByText('Host output')).toBeTruthy();
+    });
+
+    it('reports the tab the reader picks', async () => {
+      const onSpanTabChange = vi.fn();
+      withSpanTab(onSpanTabChange);
+
+      fireEvent.click(await screen.findByRole('tab', { name: /Input/ }));
+
+      expect(onSpanTabChange).toHaveBeenLastCalledWith('input');
+    });
+  });
+
   describe('when the host can start scorers', () => {
     const composeScoring = (side: ReactNode) => {
       const onTriggerScorer = vi.fn(() => Promise.resolve());
       render(
         <Panel
           header={<TracePanel.Header actions={<TracePanel.ScoreButton />} />}
-          dialogs={<TracePanel.ScoreDialog scorers={panelScorers} onTriggerScorer={onTriggerScorer} />}
+          dialogs={
+            <TracePanel.ScoreDialog>
+              <TracePanel.ScorerPicker scorers={panelScorers} onTriggerScorer={onTriggerScorer} />
+            </TracePanel.ScoreDialog>
+          }
           body={<TracePanel.Body side={side} main={spanTree()} />}
         />,
       );
@@ -503,12 +545,155 @@ describe('TracePanel', () => {
 
   describe('when the host can download the trace', () => {
     it('downloads it through onDownload', async () => {
-      const onDownload = vi.fn<(traceId: string) => void>();
+      const onDownload = vi.fn(() => Promise.resolve());
       render(<Panel header={<TracePanel.Header actions={<TracePanel.DownloadButton onDownload={onDownload} />} />} />);
 
       fireEvent.click(await screen.findByRole('button', { name: 'Download trace JSON' }));
 
       expect(onDownload).toHaveBeenCalledWith(TRACE_ID);
+    });
+
+    describe('and a download is in flight', () => {
+      it('waits for it before starting another one', async () => {
+        let finish: () => void = () => {};
+        const onDownload = vi.fn(() => new Promise<void>(resolve => (finish = resolve)));
+        render(
+          <Panel header={<TracePanel.Header actions={<TracePanel.DownloadButton onDownload={onDownload} />} />} />,
+        );
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Download trace JSON' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Download trace JSON', busy: true }));
+        finish();
+        await screen.findByRole('button', { name: 'Download trace JSON', busy: false });
+
+        expect(onDownload).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
+  describe('when the host is still loading the trace', () => {
+    const loading = () =>
+      render(
+        <Panel
+          spans={undefined}
+          summary={<TracePanel.SummarySkeleton />}
+          body={
+            <TracePanel.Body
+              side={<TracePanel.SideSkeleton />}
+              main={<TracePanel.Main spans={<TracePanel.SpansSkeleton />} />}
+            />
+          }
+        />,
+      );
+
+    it('holds the summary row', async () => {
+      loading();
+
+      expect(await screen.findByRole('status', { name: 'Loading trace summary' })).toBeTruthy();
+    });
+
+    it('holds the side column', async () => {
+      loading();
+
+      expect(await screen.findByRole('status', { name: 'Loading trace views' })).toBeTruthy();
+    });
+
+    it('holds the spans', async () => {
+      loading();
+
+      expect(await screen.findByRole('status', { name: 'Loading spans' })).toBeTruthy();
+    });
+  });
+
+  describe('when the host is still loading the messages', () => {
+    it('holds the Messages view', async () => {
+      render(
+        <Panel
+          body={
+            <TracePanel.Body side={<TracePanel.Side messages={<TracePanel.MessagesSkeleton />} />} main={spanTree()} />
+          }
+        />,
+      );
+
+      expect(await screen.findByRole('status', { name: 'Loading messages' })).toBeTruthy();
+    });
+  });
+
+  describe('when the messages failed to load', () => {
+    it('says so in the Messages view', async () => {
+      render(
+        <Panel
+          body={
+            <TracePanel.Body
+              side={<TracePanel.Side messages={<TracePanel.MessagesError error={new Error('store down')} />} />}
+              main={spanTree()}
+            />
+          }
+        />,
+      );
+
+      expect(await screen.findByText('Failed to load partial thread')).toBeTruthy();
+    });
+  });
+
+  describe('when the trace failed to load', () => {
+    it('says so in the span tree', async () => {
+      render(
+        <Panel
+          body={
+            <TracePanel.Body
+              main={
+                <TracePanel.Main
+                  toolbar={<TracePanel.SpansToolbar search={<TracePanel.Search />} />}
+                  spans={<TracePanel.SpansError error={new Error('store down')} />}
+                />
+              }
+            />
+          }
+        />,
+      );
+
+      expect(await screen.findByText('Failed to load trace')).toBeTruthy();
+    });
+  });
+
+  describe('when the host is still loading the scorers', () => {
+    it('holds the scoring dialog', async () => {
+      render(
+        <Panel
+          header={<TracePanel.Header actions={<TracePanel.ScoreButton />} />}
+          dialogs={
+            <TracePanel.ScoreDialog>
+              <TracePanel.ScorerPickerSkeleton />
+            </TracePanel.ScoreDialog>
+          }
+        />,
+      );
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
+
+      const dialog = await screen.findByRole('dialog', { name: 'Score trace' });
+      expect(within(dialog).getByRole('status', { name: 'Loading scorers' })).toBeTruthy();
+    });
+  });
+
+  describe('when the scorers failed to load', () => {
+    it('says so in the scoring dialog', async () => {
+      render(
+        <Panel
+          header={<TracePanel.Header actions={<TracePanel.ScoreButton />} />}
+          dialogs={
+            <TracePanel.ScoreDialog>
+              <TracePanel.ScorerPickerError />
+            </TracePanel.ScoreDialog>
+          }
+        />,
+      );
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
+
+      const dialog = await screen.findByRole('dialog', { name: 'Score trace' });
+      expect(within(dialog).getByText('Failed to load scorers.')).toBeTruthy();
     });
   });
 

@@ -22,6 +22,7 @@ import type { CommentVariant } from '@/ds/components/Comment';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/ds/components/InputGroup';
 import { Notice } from '@/ds/components/Notice';
+import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowUp } from '@/ds/icons/central/IconArrowUp';
 import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
@@ -32,36 +33,28 @@ import { Icon } from '@/ds/icons/Icon';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { formatDate } from '@/utils/date-format';
 
+const SUBMIT_FAILED_MESSAGE = 'Could not save feedback. Please try again.';
+const DELETE_FAILED_MESSAGE = 'Could not delete feedback. Please try again.';
+
 export type FeedbackThreadProps = {
   /**
-   * Rows flagged `isPending` are not stored yet: they show "Sending…" and get no actions.
-   * Rows with `deleteStatus: 'deleting'` show "Deleting…" and get no actions; `failed` rows are
-   * shown again with an error.
+   * The page of feedback to show. Rows flagged `isPending` are not stored yet: they show "Sending…" and
+   * get no actions. Rows with `deleteStatus: 'deleting'` show "Deleting…" and get no actions; `failed`
+   * rows are shown again with an error.
    */
-  feedbackData?: FeedbackListResponse | null;
-  isLoadingFeedbackData?: boolean;
+  feedbackData: FeedbackListResponse;
   onPageChange?: (page: number) => void;
-  /** Rejecting (or throwing) keeps the draft in the composer so it can be retried. */
-  onSubmit: (text: string) => void | Promise<unknown>;
-  isSubmitting?: boolean;
-  submitError?: string;
-  /** When provided, records with a feedbackId get a delete action. */
-  onDelete?: (feedbackId: string) => void | Promise<unknown>;
-  isDeleting?: boolean;
-  /**
-   * Shown in the delete confirmation when the delete request fails. Only shown after a delete is
-   * confirmed in the open dialog, so a stale error does not appear when the dialog is opened again.
-   */
-  deleteError?: string;
+  /** Saves a comment. The composer stays busy until it settles; a rejection keeps the draft and says so. */
+  onSubmit: (text: string) => Promise<unknown>;
+  /** When provided, records with a feedbackId get a delete action, confirmed first. A rejection keeps the confirmation open. */
+  onDelete?: (feedbackId: string) => Promise<unknown>;
+  /** When provided, unreviewed rows get a "Mark reviewed" action, disabled while its update is in flight. */
+  onMarkReviewed?: (feedbackId: string) => Promise<unknown>;
   /**
    * Comment layout variant. Defaults to `thread` (avatar gutter + content column);
    * `embed` renders a compact card suitable for inline use.
    */
   variant?: CommentVariant;
-  /** When provided, unreviewed rows get a "Mark reviewed" action. */
-  onMarkReviewed?: (feedbackId: string) => void;
-  /** feedbackId whose review-status update is in flight (disables its action). */
-  pendingFeedbackId?: string;
 };
 
 // The server defaults `reviewStatus` to `needs-review`, so a missing value means the same.
@@ -99,18 +92,22 @@ function formatBody(fb: FeedbackItem): string {
   return String(fb.value ?? '');
 }
 
-type FeedbackItemsProps = Pick<FeedbackThreadProps, 'onMarkReviewed' | 'pendingFeedbackId'> & {
+type FeedbackItemsProps = {
   variant: CommentVariant;
   items: FeedbackListItem[];
   onRequestDelete?: (feedbackId: string) => void;
-  isDeleting: boolean;
+  /** A deletion is in flight, so no other one can start. */
+  deleteDisabled: boolean;
+  onMarkReviewed?: (feedbackId: string) => void;
+  /** feedbackId whose review-status update is in flight (disables its action). */
+  pendingFeedbackId?: string;
 };
 
 function FeedbackItems({
   variant,
   items,
   onRequestDelete,
-  isDeleting,
+  deleteDisabled,
   onMarkReviewed,
   pendingFeedbackId,
 }: FeedbackItemsProps) {
@@ -152,7 +149,7 @@ function FeedbackItems({
               </DropdownMenu.Item>
             )}
             {canDelete && (
-              <DropdownMenu.Item disabled={isDeleting} onSelect={() => onRequestDelete?.(feedbackId)}>
+              <DropdownMenu.Item disabled={deleteDisabled} onSelect={() => onRequestDelete?.(feedbackId)}>
                 <Icon size="xs">
                   <TrashIcon />
                 </Icon>
@@ -205,98 +202,100 @@ function FeedbackItems({
 }
 
 /**
- * Feedback rendered as a comment thread: a composer above, existing records below.
- * Pagination, submission, deletion, and review status are driven by the caller.
+ * Feedback rendered as a comment thread: a composer above, existing records below. It draws the page of
+ * feedback it is given and reports every action through a callback; the host loads the feedback and
+ * renders `FeedbackThreadSkeleton` until it arrives.
  */
 export function FeedbackThread({
   feedbackData,
-  isLoadingFeedbackData,
   onPageChange,
   onSubmit,
-  isSubmitting = false,
-  submitError,
   onDelete,
-  isDeleting = false,
-  deleteError,
-  variant = 'thread',
   onMarkReviewed,
-  pendingFeedbackId,
+  variant = 'thread',
 }: FeedbackThreadProps) {
   const [text, setText] = useState('');
+  const [isSubmitting, setSubmitting] = useState(false);
+  const [submitFailed, setSubmitFailed] = useState(false);
   const [feedbackIdToDelete, setFeedbackIdToDelete] = useState<string>();
-  const [deleteConfirmed, setDeleteConfirmed] = useState(false);
+  const [isDeleting, setDeleting] = useState(false);
+  const [deleteFailed, setDeleteFailed] = useState(false);
+  const [reviewingFeedbackId, setReviewingFeedbackId] = useState<string>();
   const sendBlocked = text.trim().length === 0 || isSubmitting;
 
-  const feedbackItems = feedbackData?.feedback ?? [];
-  const currentPage = feedbackData?.pagination?.page ?? 0;
-  const hasMore = feedbackData?.pagination?.hasMore ?? false;
-  const deleteFailed = feedbackItems.some(item => item.deleteStatus === 'failed');
+  const feedbackItems = feedbackData.feedback;
+  const currentPage = feedbackData.pagination?.page ?? 0;
+  const hasMore = feedbackData.pagination?.hasMore ?? false;
+  const queuedDeleteFailed = feedbackItems.some(item => item.deleteStatus === 'failed');
 
-  const handleDeleteConfirm = async () => {
-    if (!feedbackIdToDelete || !onDelete) return;
-
-    setDeleteConfirmed(true);
+  const submit = async (draft: string) => {
+    setSubmitFailed(false);
+    setSubmitting(true);
     try {
-      await onDelete(feedbackIdToDelete);
+      await onSubmit(draft);
+      // Text typed while the comment was sending is a new draft: keep it.
+      setText(current => (current === draft ? '' : current));
+    } catch {
+      // Keep the draft so the comment isn't lost.
+      setSubmitFailed(true);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const confirmDelete = async (feedbackId: string, deleteFeedback: (feedbackId: string) => Promise<unknown>) => {
+    setDeleteFailed(false);
+    setDeleting(true);
+    try {
+      await deleteFeedback(feedbackId);
       setFeedbackIdToDelete(undefined);
     } catch {
       // Keep the confirmation open so the deletion can be retried.
+      setDeleteFailed(true);
+    } finally {
+      setDeleting(false);
     }
   };
 
   const requestDelete = (feedbackId: string) => {
-    setDeleteConfirmed(false);
+    setDeleteFailed(false);
     setFeedbackIdToDelete(feedbackId);
+  };
+
+  const markReviewed = async (feedbackId: string, markFeedbackReviewed: (feedbackId: string) => Promise<unknown>) => {
+    setReviewingFeedbackId(feedbackId);
+    try {
+      await markFeedbackReviewed(feedbackId);
+    } catch {
+      // The row keeps its "Needs review" badge, so the action can be tried again.
+    } finally {
+      setReviewingFeedbackId(undefined);
+    }
   };
 
   return (
     <Comment variant={variant} className="min-h-0 gap-3">
-      {/* Same size/variant as the timeline search field so switching tabs doesn't shift the layout. */}
-      <form
-        aria-label="Leave feedback"
-        className="flex w-full items-center gap-2"
-        onSubmit={async event => {
-          event.preventDefault();
-          if (sendBlocked) return;
-          try {
-            await onSubmit(text.trim());
-            setText('');
-          } catch {
-            // Keep the draft so the comment isn't lost; the caller surfaces the failure.
-          }
+      <FeedbackComposer
+        value={text}
+        onChange={setText}
+        sendBlocked={sendBlocked}
+        onSubmit={() => {
+          if (!sendBlocked) void submit(text.trim());
         }}
-      >
-        <InputGroup size="sm">
-          <InputGroupInput
-            aria-label="Leave feedback"
-            placeholder="Leave feedback"
-            value={text}
-            onChange={event => setText(event.target.value)}
-          />
-          <InputGroupAddon align="inline-end">
-            <InputGroupButton type="submit" aria-label="Send feedback" disabled={sendBlocked}>
-              <IconArrowUp />
-            </InputGroupButton>
-          </InputGroupAddon>
-        </InputGroup>
-      </form>
-      {submitError && (
+      />
+      {submitFailed && (
         <Notice variant="destructive" role="alert">
-          <Notice.Message>{submitError}</Notice.Message>
+          <Notice.Message>{SUBMIT_FAILED_MESSAGE}</Notice.Message>
         </Notice>
       )}
-      {deleteFailed && (
+      {queuedDeleteFailed && (
         <Notice variant="destructive" role="alert">
-          <Notice.Message>Could not delete feedback. Please try again.</Notice.Message>
+          <Notice.Message>{DELETE_FAILED_MESSAGE}</Notice.Message>
         </Notice>
       )}
 
       <div className="min-h-0 overflow-y-auto">
-        {isLoadingFeedbackData ? (
-          <Txt variant="body" tone="muted">
-            Loading feedback...
-          </Txt>
-        ) : feedbackItems.length === 0 ? (
+        {feedbackItems.length === 0 ? (
           <Txt variant="body" tone="muted" className="text-center">
             No feedback yet
           </Txt>
@@ -305,9 +304,9 @@ export function FeedbackThread({
             variant={variant}
             items={feedbackItems}
             onRequestDelete={onDelete ? requestDelete : undefined}
-            isDeleting={isDeleting}
-            onMarkReviewed={onMarkReviewed}
-            pendingFeedbackId={pendingFeedbackId}
+            deleteDisabled={isDeleting}
+            onMarkReviewed={onMarkReviewed && (feedbackId => void markReviewed(feedbackId, onMarkReviewed))}
+            pendingFeedbackId={reviewingFeedbackId}
           />
         )}
       </div>
@@ -348,19 +347,94 @@ export function FeedbackThread({
               This permanently deletes this feedback comment. This action cannot be undone.
             </AlertDialog.Description>
           </AlertDialog.Header>
-          {deleteConfirmed && deleteError && (
+          {deleteFailed && (
             <Notice variant="destructive" role="alert">
-              <Notice.Message>{deleteError}</Notice.Message>
+              <Notice.Message>{DELETE_FAILED_MESSAGE}</Notice.Message>
             </Notice>
           )}
           <AlertDialog.Footer>
             <AlertDialog.Cancel disabled={isDeleting}>Cancel</AlertDialog.Cancel>
-            <Button icon={<TrashIcon />} variant="primary" onClick={handleDeleteConfirm} loading={isDeleting}>
+            <Button
+              icon={<TrashIcon />}
+              variant="primary"
+              onClick={() => {
+                if (feedbackIdToDelete && onDelete) void confirmDelete(feedbackIdToDelete, onDelete);
+              }}
+              loading={isDeleting}
+            >
               Delete
             </Button>
           </AlertDialog.Footer>
         </AlertDialog.Content>
       </AlertDialog>
     </Comment>
+  );
+}
+
+type FeedbackComposerProps = {
+  value: string;
+  onChange: (value: string) => void;
+  sendBlocked: boolean;
+  onSubmit: () => void;
+  disabled?: boolean;
+};
+
+/** The "Leave feedback" field. Same size/variant as the timeline search field so switching tabs doesn't shift the layout. */
+function FeedbackComposer({ value, onChange, sendBlocked, onSubmit, disabled = false }: FeedbackComposerProps) {
+  return (
+    <form
+      aria-label="Leave feedback"
+      className="flex w-full items-center gap-2"
+      onSubmit={event => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      <InputGroup size="sm">
+        <InputGroupInput
+          aria-label="Leave feedback"
+          placeholder="Leave feedback"
+          value={value}
+          disabled={disabled}
+          onChange={event => onChange(event.target.value)}
+        />
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton type="submit" aria-label="Send feedback" disabled={sendBlocked || disabled}>
+            <IconArrowUp />
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
+    </form>
+  );
+}
+
+export type FeedbackThreadSkeletonProps = {
+  /** The variant of the thread it stands in for. */
+  variant?: CommentVariant;
+};
+
+/** The thread while its feedback loads: the composer in place (inert) above placeholder comments. */
+export function FeedbackThreadSkeleton({ variant = 'thread' }: FeedbackThreadSkeletonProps) {
+  return (
+    <Comment variant={variant} className="min-h-0 gap-3">
+      <FeedbackComposer value="" onChange={() => {}} sendBlocked onSubmit={() => {}} disabled />
+      <div role="status" aria-label="Loading feedback" className="flex flex-col gap-4">
+        {['70%', '45%'].map(width => (
+          <div key={width} className="flex flex-col gap-2">
+            <Skeleton className="h-3 w-32" />
+            <Skeleton className="h-3.5" style={{ width }} />
+          </div>
+        ))}
+      </div>
+    </Comment>
+  );
+}
+
+/** The thread when its feedback failed to load. */
+export function FeedbackThreadError() {
+  return (
+    <Notice variant="destructive" role="alert">
+      <Notice.Message>Could not load feedback.</Notice.Message>
+    </Notice>
   );
 }

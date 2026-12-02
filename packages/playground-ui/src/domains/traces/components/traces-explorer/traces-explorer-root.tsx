@@ -1,8 +1,10 @@
+import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { TRACE_COLUMN_CATALOGS } from '../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../trace-list-columns';
 import type { FeedbackOptions } from '../feedback-options';
+import type { TracesListViewTrace } from '../traces-list-view';
 import {
   applyDate,
   applyDatePreset,
@@ -30,7 +32,7 @@ import type {
   TracesSelectionContextValue,
 } from './traces-explorer-context';
 import { NO_TRACES_DISCOVERY } from './traces-explorer-data';
-import type { TracesExplorerCapabilities, TracesExplorerDiscovery, TracesExplorerTraces } from './traces-explorer-data';
+import type { TracesExplorerDiscovery } from './traces-explorer-data';
 import { TracesListProvider } from './traces-explorer-list-provider';
 import { resolveTracesSupport, sanitizeTracesFiltersFor, tracesListIdForScope } from './traces-explorer-support';
 import type {
@@ -55,10 +57,17 @@ export type TracesExplorerRootProps = {
   columns: TraceColumnPreferences;
   /** Receives the whole next column selection on every change. */
   onColumnsChange: (next: TraceColumnPreferences) => void;
-  /** What the store supports. The explorer never fetches: the host loads them (Studio: `useObservabilityCapabilities`). */
-  capabilities: TracesExplorerCapabilities;
-  /** The traces list, loaded by the host for these filters and this sort (Studio: `useTracesListQuery`). */
-  traces: TracesExplorerTraces;
+  /**
+   * What the store supports. The explorer never fetches: the host loads them (Studio:
+   * `useObservabilityCapabilities`) and renders `TracesPageSkeleton` until they arrive.
+   */
+  capabilities: GetObservabilityCapabilitiesResponse;
+  /**
+   * The listed traces, loaded by the host for these filters and this sort (Studio: `useTracesListQuery`).
+   * `undefined` until its first page arrives: the host then fills the list's place with
+   * `TracesExplorer.ListSkeleton`, and the body holds back its empty state.
+   */
+  rows?: TracesListViewTrace[];
   /** The metadata fields observed in the window, for the filter bar and the columns menu (Studio: `useTracesDiscoveryQuery`). */
   discovery?: TracesExplorerDiscovery;
   /** Pins the explorer to one entity: its fields stay in the filters but never surface as chips. */
@@ -100,7 +109,7 @@ export function TracesExplorerRoot({
   columns,
   onColumnsChange,
   capabilities,
-  traces,
+  rows,
   discovery = NO_TRACES_DISCOVERY,
   scope,
   metricsSupport,
@@ -124,7 +133,6 @@ export function TracesExplorerRoot({
     withTimeToFirstTokenSort,
     withDiscovery,
     withTraceAggregate,
-    isCapabilitiesLoading,
   } = resolveTracesSupport(capabilities, features);
 
   // Sanitize for display without rewriting host state. A later filter edit replaces the displayed token list.
@@ -231,7 +239,7 @@ export function TracesExplorerRoot({
 
   const listId = tracesListIdForScope(scope);
   // Keyed on its fields, so a host handing a fresh discovery object each render doesn't re-render every part.
-  const { fields: discoveryFields, canonicalFields, isLoading: isDiscoveryLoading } = discovery;
+  const { fields: discoveryFields, canonicalFields } = discovery;
   const hasFeedbackOptions = feedbackOptions !== undefined;
   const { contextMode, feedbackUserId, allowDelete, allowReview } = feedbackOptions ?? {};
   const configValue = useMemo<TracesConfigContextValue>(
@@ -249,14 +257,13 @@ export function TracesExplorerRoot({
       withTimeToFirstTokenSort,
       withDiscovery,
       withTraceAggregate,
-      isCapabilitiesLoading,
       listId,
       rootSource,
       scopedFieldIds,
       hiddenFieldIds,
       feedbackOptions: hasFeedbackOptions ? { contextMode, feedbackUserId, allowDelete, allowReview } : undefined,
       metricsSupport,
-      discovery: { fields: discoveryFields, canonicalFields, isLoading: isDiscoveryLoading },
+      discovery: { fields: discoveryFields, canonicalFields },
     }),
     [
       withQueryTrace,
@@ -272,7 +279,6 @@ export function TracesExplorerRoot({
       withTimeToFirstTokenSort,
       withDiscovery,
       withTraceAggregate,
-      isCapabilitiesLoading,
       listId,
       rootSource,
       scopedFieldIds,
@@ -285,7 +291,6 @@ export function TracesExplorerRoot({
       metricsSupport,
       discoveryFields,
       canonicalFields,
-      isDiscoveryLoading,
     ],
   );
 
@@ -335,7 +340,7 @@ export function TracesExplorerRoot({
             setPreferences={setColumns}
             defaults={TRACE_COLUMN_CATALOGS.traces.defaults}
           >
-            <TracesListProvider traces={traces} sort={sort} onSortChange={onSortChange}>
+            <TracesListProvider rows={rows} sort={sort} onSortChange={onSortChange}>
               {children}
             </TracesListProvider>
           </TracesColumnsProvider>
