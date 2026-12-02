@@ -1,112 +1,104 @@
 ---
 title: "Dashboards | Mastra platform"
-description: "Chart traces, spans, scores, and custom metrics on shared Mastra platform dashboards, compare periods, open the runs behind a number, and turn a card into an alert."
+description: "Build custom dashboards on Mastra platform to chart the traces, spans, scores, and custom metrics that matter to your team."
 ---
 
 # Dashboards
 
-A dashboard is a saved page of cards that chart the data your application sends to [Mastra Platform Observability](/docs/mastra-platform/observability/overview). Each card answers one question, such as how many agent runs failed, which model costs the most, or how long a tool takes. The **Metrics** page is a dashboard too, and you can change it like any other.
+Dashboards show your [Observability](/docs/mastra-platform/observability/overview) data on the **"Metrics"** page. Your organization has a Metrics page, and so does each project, and each of these pages shows a default dashboard with a general overview of your application's health.
 
-Dashboards are shared. Everyone in your organization who can open the page sees the same cards, and a change you make is saved for all of them.
+In addition to the default dashboard, you can create custom dashboards for the views your team needs, such as a debugging dashboard with latency and tool errors or a cost dashboard with model spend and token usage.
 
-This page explains how dashboards decide what each card shows. The card editor previews every change, so it doesn't cover each field.
+Dashboards are shared with your whole organization. Everyone sees the same dashboards, and when you change one, the change is saved for everyone.
 
 ## Before you begin
 
-- Send traces to [Mastra Platform Observability](/docs/mastra-platform/observability/overview). Cards chart only data your application has sent.
-- To create or change dashboards, use an organization member or admin account. Viewers can open dashboards but can't change them.
+- Send traces to [Mastra Platform Observability](/docs/mastra-platform/observability/overview), because dashboards only chart data your application has sent.
+- To create or change dashboards, you must be an organization member or admin. Viewers can look at dashboards but can't change them.
 
 ## Organization and project dashboards
 
-A dashboard belongs to the organization or to one project, and only that page lists it:
+The organization's Metrics page and each project's Metrics page have their own dashboards:
 
-| Created on | Reads data from | Listed on |
-| - | - | - |
-| The organization's **Metrics** page | Every project | The organization's **Metrics** page |
-| A project's **Metrics** page | That project | That project's **Metrics** page |
+- Dashboards on the organization's page show data from all projects.
+- Dashboards on a project's page show data from that project only.
 
-Create a dashboard on the organization's page when you want to compare projects, or watch something across all of them, such as total cost. Create it on a project's page when it's about that project only.
+You can add, change, and remove the widgets on a default dashboard, but you can't rename or delete the dashboard itself. Each page keeps its own default dashboard, which means that changing the organization's default dashboard doesn't change the one in any project.
 
-To look at an organization dashboard for one project, choose the project in the filter bar. The cards then show only that project's data, and the dashboard becomes read-only, because the saved dashboard still covers every project. A project's own dashboards don't appear on the organization's page.
+To see an organization dashboard for a single project, choose the project in the filter bar. The dashboard is read-only in this view because it still belongs to the whole organization, not to the project you picked.
 
-### The Metrics dashboard
+## Build a widget
 
-The organization and each project have their own **Metrics** dashboard, which opens first. Until someone changes it, it shows Mastra's built-in cards. The first change saves a copy for that organization or project, and the copy replaces the built-in cards there. Changing the organization's **Metrics** dashboard doesn't change any project's.
+To add a widget, start with an empty widget or pick a template, and then adjust it to fit your needs. You can show your data as a chart, KPIs, a table, or a scores card, and the editor previews the widget as you change it.
 
-You can't rename or delete a **Metrics** dashboard, and no other dashboard can be named **Metrics**. To start it over, unpin its cards.
+The editor is organized into views at the top, the **Data** and **Card metadata & actions** sections on the left, and the settings of whatever you select on the right.
 
-An environment's **Metrics** page shows a read-only **Metrics** dashboard, filtered to that environment.
+### Views
 
-## How a card works
+A widget can hold several views, which appear as tabs on the dashboard. Select **"Add view"** to add one. Each view has its own data, which lets one widget show related data side by side, for example agent runs, tool calls, and workflow runs on separate tabs.
 
-A card runs one or more queries over the dashboard's time range and draws the result as a chart, a set of KPIs, or a scores card. The editor starts from templates for common questions, such as runs, errors, latency, cost, and tokens. Pick one and change it, or build a card from an empty query.
+### Data
 
-Each query reads one source:
+The **Data** section lists the queries that fetch the widget's data and, under each query, what the widget draws from it, such as a chart series, a KPI, or a table column. Add a query with the **+** next to **Data**, and add something to draw from it with the **+** on the query.
+
+Each query reads from one source. In its settings, you pick what to measure, such as a count or a duration, add conditions to filter the data, and group the results, for example by agent, tool, or model.
 
 | Source | Reads |
 | - | - |
-| Traces | One item per request, described by its root span, such as the agent run or workflow run that handled it |
-| Spans | Every step inside a request, such as agent runs, model calls, tool calls, and workflow steps |
+| Traces | One item per request, such as an agent run or a workflow run |
+| Spans | Every step inside a request, such as model calls, tool calls, and workflow steps |
 | Scores | Results from your scorers |
-| [Custom metrics](/docs/observability/metrics/overview#emit-custom-metrics) | Metrics your application records |
+| [Custom metrics](/docs/observability/metrics/overview#emit-custom-metrics) | Measurements your application records, for example from tools, workflows, or processors |
 
-Traces and spans measure different things, especially for errors. A failed tool call is a failed span, but the agent can recover from it. The request then still succeeds. See [Choose what to watch](/docs/mastra-platform/observability/alerts#choose-what-to-watch) for when to use each.
+Custom metrics and scores queries also have a **Request** setting that decides what the query returns: one total for the whole time range, a value over time, a value per group, or, for custom metrics, percentiles such as P95.
 
-A query returns one of four shapes:
+Traces and spans can disagree on errors. When an agent recovers from a failed tool call, for example, the span for that tool call fails while the trace as a whole succeeds. See [Choose what to watch](/docs/mastra-platform/observability/alerts#choose-what-to-watch) for when to use each.
 
-- **Total**: One value over the whole time range, such as the number of agent runs this week.
-- **Over time**: One value for each period in the range, such as runs per hour. The dashboard picks the period length from the time range.
-- **Per group**: One value for each agent, tool, model, or other group, such as cost per model.
-- **Percentiles**: A value's P50, P95, or other percentile over time, such as tool latency.
+A series, KPI, or column can show a query's value directly, or combine several values in a formula. An error rate, for example, is the ratio of a query that counts failed runs to a query that counts all runs. Formulas refer to queries by their **Id**, and they can add, subtract, and divide values or pick the largest value or the first one that's available.
 
-### Combine queries with formulas
+### Card metadata & actions
 
-Some numbers are the result of two queries. An error rate, for example, is failed runs divided by all runs. Give each query a name, then write a formula that combines them by name. Formulas can add, subtract, divide, and pick the largest or the first available value. A card can show query results and formula results side by side.
+This section holds settings for the widget as a whole. For a chart, **Total** adds a single number for the whole time range next to the chart, such as the sum of every series.
+
+Under **Actions**, you can let a widget open the **Traces**, **Spans**, **Logs**, or **Threads** page, filtered to the data the widget shows. You can add an "Open in…" button to the widget, or open the page when someone selects a bar, point, or row, which also filters it to that group and time. Set this up when you build the widget, because whoever spots a spike later can then go straight to its cause.
 
 ### Compare with the previous period
 
-**"Compare with the previous period"** runs each query a second time over the period of the same length right before the selected range. With the last 7 days selected, a card compares them with the 7 days before. KPI cards show the change next to each value, so a sudden drop or jump stands out.
-
-### Open the runs behind a number
-
-A number on a card shows that a value went up or down, but not which runs caused it. A card can open the **Traces** or **Logs** page filtered to what it shows: from a button on the card, or when you select a bar, point, or row. Selecting one adds its group, such as one agent or one model, and the time range. Set this up when you build the card, so whoever spots a spike can go straight to the runs that caused it.
-
-### Show several views on one card
-
-A card can hold more than one view, each with its own queries, as tabs. Use views for related questions that would otherwise take several cards, such as agent runs, tool calls, and workflow runs on one card.
+For KPIs and tables, the **"Compare with the previous period"** switch above the preview compares the selected time range with the period of the same length right before it. If you select the last 7 days, for example, the widget compares them with the 7 days before that and shows the change next to each value, which helps a sudden drop or jump stand out.
 
 ## Filters and time range
 
-The time range, project, and filters above a dashboard apply to every card on it. They're combined with each card's own filters, so a card that shows only one agent keeps showing only that agent. If the two contradict each other, for example, the card shows agent A and the page filters to agent B, the card shows no data.
+The time range, project, and filters at the top of the page apply to every widget on the dashboard, in addition to each widget's own filters. If a widget only shows agent A and you filter the page to agent B, the widget shows no data because no run matches both filters.
 
-Filters aren't saved with the dashboard. Each person picks their own, and your browser remembers them for your next visit. The filters are also part of the page's URL, so to show a teammate exactly what you're seeing, send them the link.
+Filters aren't saved with the dashboard, which means each person picks their own. Your browser remembers your filters for your next visit, and because they're also part of the page's URL, you can send a teammate the link to show them exactly what you're seeing.
 
-On the organization's page, a card that reads spans across every project can cover at most 14 days. The range picker then hides the longer ranges. Choose a project, or read traces instead of spans, to chart longer ranges. The cost and token templates read traces for this reason.
+On the organization's Metrics page, widgets that read spans can show at most 14 days. To chart a longer range, choose a project or read traces instead of spans. This is also why the cost and token templates read traces.
 
 ## Edit with your team
 
-Mastra saves each change as you make it. There's no draft or edit mode, and changes appear for everyone who opens the dashboard. Keep this in mind when changing the organization's **Metrics** dashboard, because it's the first page everyone in the organization sees.
+Mastra saves each change as you make it. There's no draft, and everyone sees your changes right away. Keep the following in mind when you edit a shared dashboard:
 
-- If two people change the same dashboard at once, the change saved last replaces the other.
-- Unpinning a card removes it and its settings for everyone, and it can't be undone.
-- Deleting a dashboard removes it for everyone in the organization.
+- If two people change the same dashboard at the same moment, the change that's saved last replaces the other one.
+- Removing a widget removes it for everyone, and you can't undo it.
+- Deleting a dashboard deletes it for everyone.
 
-To try a larger change without disturbing others, create a new dashboard for it first.
+If you want to try a larger change without disturbing your team, create a new dashboard for it first.
 
-## Create an alert from a card
+## Create an alert from a widget
 
-A card shows a problem only while someone looks at it. To be notified instead, select **"Create alert"** on the card. Mastra opens the alert form with the card's query and the dashboard's filters filled in. Pick a threshold, then save it. See [Alerts](/docs/mastra-platform/observability/alerts) for how to choose one.
+A dashboard only shows a problem while someone is looking at it. To get notified instead, select **"Create alert"** on a widget. Mastra then opens the alert form with the widget's query and the dashboard's filters already filled in, and you pick a threshold and save the alert. See [Alerts](/docs/mastra-platform/observability/alerts) for how to choose a good threshold.
 
-**"Create alert"** is available to organization admins. An alert watches one value per window, so some cards can't become one. The button explains why, for example, when a card shows every scorer and an alert watches one, or when the card filters by labels or tags.
+Only organization admins can create alerts. Because an alert watches a single value, some widgets can't be turned into one, and in that case the button tells you why. For example, a widget that shows every scorer can't become an alert, and neither can a widget that filters by labels or tags.
 
 ## Limits
 
-- A dashboard holds up to 20 cards.
-- Each view of a card runs up to 8 queries.
-- Dashboard names are unique within the organization or project, ignoring case.
+- A dashboard holds up to 20 widgets.
+- Each view of a widget runs up to 8 queries.
+- Dashboard names must be unique on a page, ignoring case, and the name Metrics is reserved for the default dashboard.
 
 ## Related
 
 - [Alerts](/docs/mastra-platform/observability/alerts)
 - [Observability on Mastra platform](/docs/mastra-platform/observability/overview)
+- [Custom metrics](/docs/observability/metrics/overview#emit-custom-metrics)
 - [Metrics API](/docs/mastra-platform/api#metrics-api)
