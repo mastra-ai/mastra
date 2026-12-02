@@ -1,4 +1,4 @@
-import { useDatasetMutations } from '@mastra/react/hooks/datasets';
+import type { BatchInsertDatasetItemsParams } from '@mastra/client-js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MAX_IMPORT_BYTES, MAX_IMPORT_LABEL, validateImportJSON } from '../../utils/json-validation';
 import type { JSONImportValidation } from '../../utils/json-validation';
@@ -24,8 +24,9 @@ import { cn } from '@/utils/cn';
 import { toast } from '@/utils/toast';
 
 export interface JSONImportDialogProps {
-  datasetId: string;
   datasetName?: string;
+  /** Adds the validated items to the dataset; the dialog shows its progress and toasts a failure. */
+  onImport: (items: BatchInsertDatasetItemsParams['items']) => Promise<void>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess?: () => void;
@@ -39,7 +40,7 @@ const readFileText = (file: File) =>
     reader.readAsText(file);
   });
 
-export function JSONImportDialog({ datasetId, datasetName, open, onOpenChange, onSuccess }: JSONImportDialogProps) {
+export function JSONImportDialog({ datasetName, onImport, open, onOpenChange, onSuccess }: JSONImportDialogProps) {
   const [tab, setTab] = useState<JSONSourceTab>('upload');
   const [file, setFile] = useState<JSONSourceFile | null>(null);
   const [fileText, setFileText] = useState('');
@@ -49,8 +50,6 @@ export function JSONImportDialog({ datasetId, datasetName, open, onOpenChange, o
   const readIdRef = useRef(0);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const mountedRef = useRef(false);
-
-  const { batchInsertItems } = useDatasetMutations();
 
   const sourceText = tab === 'upload' ? fileText : pastedText;
   const validation = useMemo<JSONImportValidation>(() => {
@@ -125,7 +124,7 @@ export function JSONImportDialog({ datasetId, datasetName, open, onOpenChange, o
 
     setIsImporting(true);
     try {
-      await batchInsertItems.mutateAsync({ datasetId, items: validation.items });
+      await onImport(validation.items);
       toast.success(`Imported ${validation.total} item${validation.total !== 1 ? 's' : ''}`);
       onSuccess?.();
       onOpenChange(false);
@@ -135,7 +134,7 @@ export function JSONImportDialog({ datasetId, datasetName, open, onOpenChange, o
     } finally {
       setIsImporting(false);
     }
-  }, [validation, batchInsertItems, datasetId, onSuccess, onOpenChange, scheduleReset]);
+  }, [validation, onImport, onSuccess, onOpenChange, scheduleReset]);
 
   return (
     <Dialog open={open} onOpenChange={handleClose} pending={isImporting}>
@@ -160,7 +159,7 @@ export function JSONImportDialog({ datasetId, datasetName, open, onOpenChange, o
                 pastedText={pastedText}
                 onPastedTextChange={setPastedText}
                 validation={validation}
-                isImporting={isImporting}
+                disabled={isImporting}
               />
             </div>
             <div className="p-4">

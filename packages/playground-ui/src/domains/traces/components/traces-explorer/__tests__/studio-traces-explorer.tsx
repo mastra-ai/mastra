@@ -49,11 +49,12 @@ import type {
   TracesRootSource,
   TracesSelection,
 } from '../index';
-import { TraceDatasetItemDialog } from '@/domains/observability/components/trace-dataset-item-dialog';
+import { StudioAddDatasetItemDialog } from '@/domains/datasets/components/__tests__/studio-add-dataset-item-dialog';
+import { traceAsDatasetItemValues } from '@/domains/observability/components/trace-as-dataset-item';
 import { useTraceAsItemData } from '@/domains/observability/hooks/use-trace-as-item-data';
 import { useObservabilitySavedViews } from '@/domains/observability/saved-views';
 import type { UseObservabilitySavedViewsArgs } from '@/domains/observability/saved-views';
-import { ScoreAsItemDialog } from '@/domains/scores/components/score-as-item-dialog';
+import { StudioScoreAsItemDialog } from '@/domains/scores/components/__tests__/studio-score-as-item-dialog';
 import { TraceScoresList } from '@/domains/scores/components/trace-scores-list';
 import { useLinkComponent } from '@/lib/framework';
 
@@ -504,7 +505,7 @@ function StudioScoreDrawer() {
     <TracesExplorer.ScoreDrawer
       scores={data?.scores}
       onOpenTrace={(id, spanId) => navigate(paths.traceLink(id, spanId))}
-      renderDatasetDialog={dialog => <ScoreAsItemDialog {...dialog} />}
+      renderDatasetDialog={dialog => <StudioScoreAsItemDialog {...dialog} />}
     />
   );
 }
@@ -514,13 +515,19 @@ function StudioDatasetDialog() {
   const { datasetDialog } = useTracesExplorerPanel();
   const { isOpen, traceId, rootSpanId, onClose } = datasetDialog;
   const data = useTraceAsItemData({ traceId, rootSpanId, enabled: isOpen });
+  const { initialValues, source } = traceAsDatasetItemValues({
+    traceId,
+    rootSpan: data.rootSpan,
+    trajectory: data.trajectory,
+  });
   return (
-    <TraceDatasetItemDialog
-      rootSpan={data.rootSpan}
-      trajectory={data.trajectory}
-      traceId={traceId}
-      isOpen={isOpen && !data.isLoading}
-      onClose={onClose}
+    <StudioAddDatasetItemDialog
+      {...initialValues}
+      source={source}
+      open={isOpen && !data.isLoading}
+      onOpenChange={open => {
+        if (!open) onClose();
+      }}
     />
   );
 }

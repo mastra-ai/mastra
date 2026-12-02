@@ -140,5 +140,3 @@ export type {
 } from './components/comparison/comparison-side-header';
 export { CompareMetricsMenu } from './components/comparison/compare-metrics-menu';
 export type { CompareMetricsMenuProps } from './components/comparison/compare-metrics-menu';
-export { ComparisonItemPanel } from './components/comparison/comparison-item-panel';
-export type { ComparisonItemPanelProps } from './components/comparison/comparison-item-panel';

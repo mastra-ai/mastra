@@ -1,0 +1,114 @@
+import type { DatasetItem, DatasetRecord } from '@mastra/client-js';
+import {
+  AddItemsToDatasetDialog,
+  AddItemsToDatasetDialogSkeleton,
+  CSVImportDialog,
+  CreateDatasetFromItemsDialog,
+  JSONImportDialog,
+  useItemSelection,
+} from '@mastra/playground-ui/domains/datasets';
+import { useDatasetMutations, useDatasets } from '@mastra/react/hooks/datasets';
+import { useState } from 'react';
+import type { ReactNode } from 'react';
+import { DatasetItemsBody } from './dataset-items-body';
+
+/** Copies items to another dataset: it lists the datasets the items can go to and adds the copies. */
+function CopyItemsDialog({
+  datasetId,
+  items,
+  onClose,
+}: {
+  datasetId: string;
+  items: DatasetItem[];
+  onClose: () => void;
+}) {
+  const datasets = useDatasets();
+  const { addItem } = useDatasetMutations();
+  const onOpenChange = (open: boolean) => {
+    if (!open) onClose();
+  };
+
+  if (datasets.isLoading || !datasets.data) return <AddItemsToDatasetDialogSkeleton open onOpenChange={onOpenChange} />;
+  return (
+    <AddItemsToDatasetDialog
+      open
+      onOpenChange={onOpenChange}
+      items={items}
+      datasets={datasets.data.datasets.filter(dataset => dataset.id !== datasetId)}
+      onAddItem={params => addItem.mutateAsync(params)}
+    />
+  );
+}
+
+export interface DatasetItemsSectionProps {
+  dataset: DatasetRecord;
+  /** Opens the add-item dialog. */
+  onAddItem: () => void;
+  /** Page-level actions shown in the toolbar (the tags editor). */
+  toolbarActions?: ReactNode;
+}
+
+/** The dataset's items with the dialogs acting on them: imports, and the actions on the checked items. */
+export function DatasetItemsSection({ dataset, onAddItem, toolbarActions }: DatasetItemsSectionProps) {
+  const [importing, setImporting] = useState<'csv' | 'json'>();
+  const [creatingFrom, setCreatingFrom] = useState<DatasetItem[]>();
+  const [copying, setCopying] = useState<DatasetItem[]>();
+  const selection = useItemSelection();
+  const { batchInsertItems, createDataset, addItem, deleteItems } = useDatasetMutations();
+
+  const importItems = async (items: Parameters<typeof batchInsertItems.mutateAsync>[0]['items']) => {
+    await batchInsertItems.mutateAsync({ datasetId: dataset.id, items });
+  };
+  const doneWithChecked = () => {
+    setCreatingFrom(undefined);
+    setCopying(undefined);
+    selection.clearSelection();
+  };
+
+  return (
+    <>
+      <DatasetItemsBody
+        dataset={dataset}
+        selection={selection}
+        addActions={{
+          onAdd: onAddItem,
+          onImportCsv: () => setImporting('csv'),
+          onImportJson: () => setImporting('json'),
+        }}
+        menu={{
+          onCreateDataset: setCreatingFrom,
+          onCopyToDataset: setCopying,
+          onDeleteItems: async itemIds => {
+            await deleteItems.mutateAsync({ datasetId: dataset.id, itemIds });
+          },
+        }}
+        toolbarActions={toolbarActions}
+      />
+
+      <CSVImportDialog
+        dataset={dataset}
+        onImport={importItems}
+        open={importing === 'csv'}
+        onOpenChange={open => setImporting(open ? 'csv' : undefined)}
+      />
+      <JSONImportDialog
+        datasetName={dataset.name}
+        onImport={importItems}
+        open={importing === 'json'}
+        onOpenChange={open => setImporting(open ? 'json' : undefined)}
+      />
+      {creatingFrom && (
+        <CreateDatasetFromItemsDialog
+          open
+          onOpenChange={open => {
+            if (!open) doneWithChecked();
+          }}
+          items={creatingFrom}
+          onCreateDataset={params => createDataset.mutateAsync(params)}
+          onAddItem={params => addItem.mutateAsync(params)}
+        />
+      )}
+      {copying && <CopyItemsDialog datasetId={dataset.id} items={copying} onClose={doneWithChecked} />}
+    </>
+  );
+}

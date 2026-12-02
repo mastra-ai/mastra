@@ -1,5 +1,6 @@
 import type { DatasetItem } from '@mastra/client-js';
 import { Badge } from '@/ds/components/Badge';
+import { Skeleton } from '@/ds/components/Skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { IconCircleBanSign } from '@/ds/icons/central/IconCircleBanSign';
@@ -11,12 +12,22 @@ import { useLinkComponent } from '@/lib/framework';
 import { cn } from '@/utils/cn';
 
 export interface DatasetCompareVersionsListProps {
-  datasetId: string;
   versionA: number;
   versionB: number;
-  allItems: Array<{ id: string; createdAt: Date }>;
-  itemsAMap: Map<string, DatasetItem>;
-  itemsBMap: Map<string, DatasetItem>;
+  /** The dataset's items as of version A, as the host loaded them. */
+  itemsA: DatasetItem[];
+  /** The dataset's items as of version B. */
+  itemsB: DatasetItem[];
+}
+
+/** Every item of either version, newest first, each once. */
+function unionOfItems(itemsA: DatasetItem[], itemsB: DatasetItem[]) {
+  const seen = new Map<string, { id: string; datasetId: string; createdAt: Date }>();
+  for (const item of [...itemsA, ...itemsB]) {
+    if (!seen.has(item.id))
+      seen.set(item.id, { id: item.id, datasetId: item.datasetId, createdAt: new Date(item.createdAt) });
+  }
+  return [...seen.values()].toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 }
 
 const versionInfoConfig = {
@@ -144,20 +155,17 @@ function getVersionInfoVariant({
   return undefined;
 }
 
-export function DatasetCompareVersionsList({
-  datasetId,
-  versionA,
-  versionB,
-  allItems,
-  itemsAMap,
-  itemsBMap,
-}: DatasetCompareVersionsListProps) {
+/** The items of two versions side by side: what was added, changed, removed or kept. */
+export function DatasetCompareVersionsList({ versionA, versionB, itemsA, itemsB }: DatasetCompareVersionsListProps) {
   const { paths } = useLinkComponent();
   const isANewer = versionA > versionB;
+  const allItems = unionOfItems(itemsA, itemsB);
+  const itemsAMap = new Map(itemsA.map(item => [item.id, item]));
+  const itemsBMap = new Map(itemsB.map(item => [item.id, item]));
   return (
     <div className="overflow-y-auto">
       <ul className="grid content-start">
-        {allItems.map(({ id }) => {
+        {allItems.map(({ id, datasetId }) => {
           const itemA = itemsAMap.get(id);
           const itemB = itemsBMap.get(id);
           const status = getStatus(itemA, itemB);
@@ -244,6 +252,17 @@ export function DatasetCompareVersionsList({
           );
         })}
       </ul>
+    </div>
+  );
+}
+
+/** The list's place while the host loads the items of both versions. */
+export function DatasetCompareVersionsListSkeleton() {
+  return (
+    <div role="status" aria-label="Loading items" className="grid content-start gap-3 p-3">
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-full" />
     </div>
   );
 }

@@ -11,6 +11,7 @@ export type { DatasetItemsOrderBy, DatasetTargetFilter, DatasetsOrderBy } from '
 export * from './hooks/use-target-filter-fields';
 export * from './hooks/target-filter-items';
 export { useAllDatasetVersions } from './hooks/use-all-dataset-versions';
+export { useTargetAgentTools } from './hooks/use-target-agent-tools';
 export type { DatasetVersion } from '@mastra/react/hooks/datasets';
 export { buildDefaultExperimentName, createNameSuffix } from './utils/default-names';
 
@@ -28,26 +29,52 @@ export type { SetURLSearchParamsLike, UseDatasetItemsUrlStateResult } from './ho
 // Dataset detail
 export { DatasetItemPanelProvider, useDatasetItemPanel } from './context/dataset-item-panel-context';
 export type { DatasetItemPanelContextValue, DatasetItemPanelProviderProps } from './context/dataset-item-panel-context';
-export { DatasetItemsView } from './components/dataset-detail/dataset-items-view';
-export type { DatasetItemsViewProps } from './components/dataset-detail/dataset-items-view';
-export { DatasetTagsEditor } from './components/dataset-detail/dataset-tags-editor';
-export { DatasetItems } from './components/items/dataset-items';
-export type { DatasetItemsProps } from './components/items/dataset-items';
-export { DatasetItemsList } from './components/items/dataset-items-list';
+export { DatasetTagsEditor, DatasetTagsEditorSkeleton } from './components/dataset-detail/dataset-tags-editor';
+export type { DatasetTagsEditorProps } from './components/dataset-detail/dataset-tags-editor';
+export { DatasetItems, DatasetItemsLayout, useDatasetItemsContext } from './components/items';
+export type {
+  DatasetItemsAddActions,
+  DatasetItemsContextValue,
+  DatasetItemsLayoutProps,
+  DatasetItemsListProps,
+  DatasetItemsNextPageProps,
+  DatasetItemsOldVersionNoticeProps,
+  DatasetItemsProps,
+  DatasetItemsSearchProps,
+  DatasetItemsSelectionMenuProps,
+  DatasetItemsSortKey,
+  DatasetItemsToolbarProps,
+} from './components/items';
 export { DatasetItemPanel } from './components/items/dataset-item-panel';
-export type { DatasetItemPanelProps } from './components/items/dataset-item-panel';
+export type { DatasetItemPanelItemProps, DatasetItemPanelProps } from './components/items/dataset-item-panel';
 export { DatasetItemDetails } from './components/items/dataset-item-details';
 export type { DatasetItemDetailsProps } from './components/items/dataset-item-details';
-export { EditModeContent } from './components/dataset-detail/dataset-item-form';
-export type { EditModeContentProps } from './components/dataset-detail/dataset-item-form';
+export { DatasetItemEditForm } from './components/dataset-detail/dataset-item-form';
+export type { DatasetItemChanges, DatasetItemEditFormProps } from './components/dataset-detail/dataset-item-form';
+export { DatasetPageLayout } from './components/dataset-detail/dataset-page-layout';
+export type { DatasetPageLayoutProps } from './components/dataset-detail/dataset-page-layout';
+export { DatasetPageError } from './components/dataset-detail/dataset-page-error';
+export type { DatasetPageErrorProps } from './components/dataset-detail/dataset-page-error';
+export { DatasetHeaderActions } from './components/dataset-detail/dataset-header-actions';
+export type { DatasetHeaderActionsProps } from './components/dataset-detail/dataset-header-actions';
+export { DatasetBreadcrumbs } from './components/dataset-detail/dataset-breadcrumbs';
+export type {
+  DatasetBreadcrumbsDatasetProps,
+  DatasetBreadcrumbsProps,
+  DatasetBreadcrumbsVersionProps,
+} from './components/dataset-detail/dataset-breadcrumbs';
 export { CreateDatasetFromItemsDialog } from './components/create-dataset-from-items-dialog';
-export { AddItemsToDatasetDialog } from './components/add-items-to-dataset-dialog';
+export type { CreateDatasetFromItemsDialogProps } from './components/create-dataset-from-items-dialog';
+export { AddItemsToDatasetDialog, AddItemsToDatasetDialogSkeleton } from './components/add-items-to-dataset-dialog';
+export type { AddItemsToDatasetDialogProps } from './components/add-items-to-dataset-dialog';
 export { DeleteDatasetDialog } from './components/delete-dataset-dialog';
+export type { DeleteDatasetDialogProps } from './components/delete-dataset-dialog';
 export { CSVImportDialog } from './components/csv-import';
 export { JSONImportDialog } from './components/json-import';
 export { DuplicateDatasetDialog } from './components/duplicate-dataset-dialog';
+export type { DuplicateDatasetDialogProps } from './components/duplicate-dataset-dialog';
 export { DatasetSchemaDialog } from './components/schema-settings';
 export { EditDatasetForm } from './components/edit-dataset-form';
+export type { EditDatasetChanges, EditDatasetFormProps } from './components/edit-dataset-form';
 export { ScorerSelector, ScorerSelectorSkeleton } from './components/experiment-trigger/scorer-selector';
 export type { ScorerSelectorProps } from './components/experiment-trigger/scorer-selector';
-export { DatasetCompareVersionToolbar, DatasetCompareVersionsList } from './components/versions';

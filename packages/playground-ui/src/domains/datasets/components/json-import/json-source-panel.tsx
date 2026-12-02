@@ -27,7 +27,8 @@ export interface JSONSourcePanelProps {
   pastedText: string;
   onPastedTextChange: (text: string) => void;
   validation: JSONImportValidation;
-  isImporting: boolean;
+  /** While the dialog imports, the source can no longer change. */
+  disabled: boolean;
 }
 
 const PREVIEW_ROW_COUNT = 10;
@@ -46,7 +47,7 @@ export function JSONSourcePanel({
   pastedText,
   onPastedTextChange,
   validation,
-  isImporting,
+  disabled,
 }: JSONSourcePanelProps) {
   return (
     <Tabs value={tab} defaultTab="upload" onValueChange={onTabChange} className="flex h-full flex-col gap-3">
@@ -57,9 +58,9 @@ export function JSONSourcePanel({
 
       <TabContent value="upload" className={tabContentClassName}>
         {file ? (
-          <FileCard file={file} validation={validation} onReplace={onReplace} isImporting={isImporting} />
+          <FileCard file={file} validation={validation} onReplace={onReplace} disabled={disabled} />
         ) : (
-          <Dropzone onFileSelect={onFileSelect} disabled={isImporting} />
+          <Dropzone onFileSelect={onFileSelect} disabled={disabled} />
         )}
       </TabContent>
 
@@ -72,7 +73,7 @@ export function JSONSourcePanel({
           placeholder={PASTE_PLACEHOLDER}
           value={pastedText}
           onChange={onPastedTextChange}
-          editable={!isImporting}
+          editable={!disabled}
           className="min-h-50 flex-1"
         />
       </TabContent>
@@ -172,12 +173,13 @@ function FileCard({
   file,
   validation,
   onReplace,
-  isImporting,
+  disabled,
 }: {
   file: JSONSourceFile;
   validation: JSONImportValidation;
   onReplace: () => void;
-  isImporting: boolean;
+  /** While the dialog imports, the source can no longer change. */
+  disabled: boolean;
 }) {
   const rows: JSONPreviewRow[] = 'rows' in validation ? validation.rows : [];
   const total = 'total' in validation ? validation.total : 0;
@@ -193,13 +195,7 @@ function FileCard({
         <Txt as="span" variant="meta" tone="muted" className="shrink-0">
           {formatFileSize(file.size)}
         </Txt>
-        <Button
-          icon={<IconArrowRotateClockwise />}
-          variant="ghost"
-          size="sm"
-          onClick={onReplace}
-          disabled={isImporting}
-        >
+        <Button icon={<IconArrowRotateClockwise />} variant="ghost" size="sm" onClick={onReplace} disabled={disabled}>
           Replace
         </Button>
       </div>

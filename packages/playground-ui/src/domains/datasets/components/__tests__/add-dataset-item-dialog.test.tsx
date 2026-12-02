@@ -10,7 +10,8 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AddDatasetItemDialog } from '../add-dataset-item-dialog';
-import type { AddDatasetItemDialogProps, CreateDatasetDialogRenderProps } from '../add-dataset-item-dialog';
+import type { AddDatasetItemDialogProps } from '../add-dataset-item-dialog';
+import type { CreateDatasetDialogRenderProps } from '../save-as-dataset-item-dialog';
 import {
   addItemAgents,
   createdDatasetItem,
@@ -23,8 +24,11 @@ import {
   weatherAgentDataset,
 } from './fixtures/add-dataset-item';
 import { buildListDatasetsResponse } from './fixtures/datasets';
+import { StudioAddDatasetItemDialog } from './studio-add-dataset-item-dialog';
+import type { StudioAddDatasetItemDialogProps } from './studio-add-dataset-item-dialog';
 import { Toaster, toast } from '@/lib/toast';
 import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
 
 const BASE_URL = 'http://localhost:4111';
 
@@ -87,7 +91,7 @@ function setupHandlers({
   return { posted, postedTo, agentsRequested };
 }
 
-type DialogProps = Partial<Omit<AddDatasetItemDialogProps, 'open' | 'onOpenChange'>>;
+type DialogProps = Partial<Omit<StudioAddDatasetItemDialogProps, 'open' | 'onOpenChange'>>;
 
 function ReopenableDialog(props: DialogProps) {
   const [open, setOpen] = useState(true);
@@ -97,16 +101,18 @@ function ReopenableDialog(props: DialogProps) {
       <button type="button" onClick={() => setOpen(true)}>
         Reopen dialog
       </button>
-      <AddDatasetItemDialog datasetId="dataset-1" {...props} open={open} onOpenChange={setOpen} />
+      <StudioAddDatasetItemDialog datasetId="dataset-1" {...props} open={open} onOpenChange={setOpen} />
     </>
   );
 }
 
 /** The dataset picker stays disabled until the datasets have loaded. */
 async function pickerReady() {
-  const picker = await screen.findByRole('combobox', { name: 'Dataset' });
-  await waitFor(() => expect(picker.getAttribute('data-disabled')).toBeNull());
-  return picker;
+  // The host shows a skeleton picker until they have, then the picker itself.
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'Dataset' }).getAttribute('data-disabled')).toBeNull(),
+  );
+  return screen.getByRole('combobox', { name: 'Dataset' });
 }
 
 function Providers({ children }: { children: ReactNode }) {
@@ -177,6 +183,29 @@ const addItem = async (posted: ReturnType<typeof setupHandlers>['posted']) => {
 };
 
 describe('AddDatasetItemDialog', () => {
+  describe('when the host hands it the target dataset', () => {
+    it('adds the item through the host without a request of its own', async () => {
+      const requests = recordRequests();
+      const onAdd = vi.fn<AddDatasetItemDialogProps['onAdd']>(async () => {});
+      render(
+        <AddDatasetItemDialog
+          open
+          onOpenChange={vi.fn()}
+          target={{ toolNames: [] }}
+          onAdd={onAdd}
+          initialValues={{ initialInput: '{"q":"hi"}' }}
+        />,
+        { wrapper: Providers },
+      );
+
+      goToStep(3);
+      click('Add item');
+
+      await waitFor(() => expect(onAdd).toHaveBeenCalledWith({ input: { q: 'hi' } }));
+      expect(requests).toEqual([]);
+    });
+  });
+
   describe('when opened', () => {
     it('starts on the first of three steps with the input and ground truth editors', () => {
       setupHandlers();

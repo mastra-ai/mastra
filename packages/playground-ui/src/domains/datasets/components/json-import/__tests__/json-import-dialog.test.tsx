@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { RouteResponse } from '@mastra/client-js';
+import { useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -31,18 +32,26 @@ vi.mock('@/ds/components/CodeEditor', () => ({
 const DATASET_ID = 'ds-1';
 const BATCH_URL = `${TEST_BASE_URL}/api/datasets/${DATASET_ID}/items/batch`;
 
-const renderDialog = (props: Partial<React.ComponentProps<typeof JSONImportDialog>> = {}) => {
+type DialogProps = React.ComponentProps<typeof JSONImportDialog>;
+
+/** The dialog as a host renders it: the host inserts the items through its own client. */
+function StudioJSONImportDialog(props: Omit<DialogProps, 'onImport'>) {
+  const { batchInsertItems } = useDatasetMutations();
+  return (
+    <JSONImportDialog
+      {...props}
+      onImport={async items => {
+        await batchInsertItems.mutateAsync({ datasetId: DATASET_ID, items });
+      }}
+    />
+  );
+}
+
+const renderDialog = (props: Partial<Omit<DialogProps, 'onImport'>> = {}) => {
   const onOpenChange = vi.fn();
   const onSuccess = vi.fn();
   const result = renderWithProviders(
-    <JSONImportDialog
-      datasetId={DATASET_ID}
-      datasetName="faz"
-      open
-      onOpenChange={onOpenChange}
-      onSuccess={onSuccess}
-      {...props}
-    />,
+    <StudioJSONImportDialog datasetName="faz" open onOpenChange={onOpenChange} onSuccess={onSuccess} {...props} />,
   );
   return { ...result, onOpenChange, onSuccess };
 };

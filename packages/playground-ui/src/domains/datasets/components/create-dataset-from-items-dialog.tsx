@@ -1,8 +1,8 @@
 'use client';
 
-import type { AddDatasetItemParams, DatasetItem } from '@mastra/client-js';
-import { useDatasetMutations } from '@mastra/react/hooks/datasets';
+import type { AddDatasetItemParams, CreateDatasetParams, DatasetItem } from '@mastra/client-js';
 import { useState } from 'react';
+import { isExpectedTrajectory } from '../utils/item-payload-guards';
 import {
   Dialog,
   DialogAction,
@@ -19,68 +19,15 @@ import { Input } from '@/ds/components/Input';
 import { Txt } from '@/ds/components/Txt';
 import { toast } from '@/utils/toast';
 
-type ExpectedTrajectory = AddDatasetItemParams['expectedTrajectory'];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isExpectedStep(step: unknown): boolean {
-  if (!isRecord(step) || typeof step.name !== 'string') return false;
-
-  return (
-    step.stepType === undefined ||
-    step.stepType === 'tool_call' ||
-    step.stepType === 'mcp_tool_call' ||
-    step.stepType === 'model_generation' ||
-    step.stepType === 'agent_run' ||
-    step.stepType === 'workflow_step' ||
-    step.stepType === 'workflow_run' ||
-    step.stepType === 'workflow_conditional' ||
-    step.stepType === 'workflow_parallel' ||
-    step.stepType === 'workflow_loop' ||
-    step.stepType === 'workflow_sleep' ||
-    step.stepType === 'workflow_wait_event' ||
-    step.stepType === 'processor_run'
-  );
-}
-
-function isExpectedTrajectory(value: unknown): value is ExpectedTrajectory {
-  if (value === undefined || value === null) return true;
-  if (!isRecord(value)) return false;
-  if (value.steps !== undefined && (!Array.isArray(value.steps) || !value.steps.every(isExpectedStep))) return false;
-  if (
-    value.ordering !== undefined &&
-    value.ordering !== 'strict' &&
-    value.ordering !== 'relaxed' &&
-    value.ordering !== 'unordered'
-  ) {
-    return false;
-  }
-  if (value.allowRepeatedSteps !== undefined && typeof value.allowRepeatedSteps !== 'boolean') return false;
-  if (value.noRedundantCalls !== undefined && typeof value.noRedundantCalls !== 'boolean') return false;
-  if (value.maxSteps !== undefined && !Number.isInteger(value.maxSteps)) return false;
-  if (value.maxTotalTokens !== undefined && !Number.isInteger(value.maxTotalTokens)) return false;
-  if (value.maxTotalDurationMs !== undefined && typeof value.maxTotalDurationMs !== 'number') return false;
-  if (value.maxRetriesPerTool !== undefined && !Number.isInteger(value.maxRetriesPerTool)) return false;
-  if (value.blacklistedTools !== undefined && !isStringArray(value.blacklistedTools)) return false;
-  if (
-    value.blacklistedSequences !== undefined &&
-    (!Array.isArray(value.blacklistedSequences) || !value.blacklistedSequences.every(isStringArray))
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every(item => typeof item === 'string');
-}
-
 export interface CreateDatasetFromItemsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The items copied into the new dataset. */
   items: DatasetItem[];
+  /** Creates the new dataset and resolves with it. */
+  onCreateDataset: (params: Pick<CreateDatasetParams, 'name' | 'description'>) => Promise<{ id: string }>;
+  /** Adds one copied item to the new dataset; the dialog copies them one by one and shows its progress. */
+  onAddItem: (params: AddDatasetItemParams) => Promise<unknown>;
   onSuccess?: (datasetId: string) => void;
 }
 
@@ -88,13 +35,14 @@ export function CreateDatasetFromItemsDialog({
   open,
   onOpenChange,
   items,
+  onCreateDataset,
+  onAddItem,
   onSuccess,
 }: CreateDatasetFromItemsDialogProps) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [progress, setProgress] = useState(0);
-  const { createDataset, addItem } = useDatasetMutations();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,13 +56,13 @@ export function CreateDatasetFromItemsDialog({
     setProgress(0);
 
     try {
-      const dataset = await createDataset.mutateAsync({
+      const dataset = await onCreateDataset({
         name: name.trim(),
         description: description.trim() || undefined,
       });
 
       for (const [i, item] of items.entries()) {
-        await addItem.mutateAsync({
+        await onAddItem({
           datasetId: dataset.id,
           input: item.input,
           groundTruth: item.groundTruth,
