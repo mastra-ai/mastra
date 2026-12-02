@@ -858,6 +858,19 @@ describe('ProviderList with several subscriptions of one provider', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
+  it('shows whose subscription a renamed account is, and only once for one that kept its email', async () => {
+    stubProviders([
+      claude([
+        { ...WORK, owner: 'work@example.com' },
+        { ...HOME, label: 'Home', owner: 'home@example.com' },
+      ]),
+    ]);
+    renderWithProviders(<ProviderList credentialScope="user" />);
+
+    expect(within(await accountRow('Home')).getByText('home@example.com')).toBeInTheDocument();
+    expect(within(await accountRow('work@example.com')).getAllByText('work@example.com')).toHaveLength(1);
+  });
+
   it('signs in again to the one account whose sign-in expired', async () => {
     stubProviders([claude([WORK, { ...HOME, expired: true }])]);
     let startBody: unknown;

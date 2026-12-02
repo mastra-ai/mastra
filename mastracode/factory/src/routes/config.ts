@@ -27,7 +27,9 @@ import type {
   CustomProviderModelTestResult,
 } from '@mastra/code-sdk/agents/custom-provider-check';
 import { MASTRACODE_GATEWAY_ID, MastraCodeGateway } from '@mastra/code-sdk/agents/mastracode-gateway';
+import { getOAuthProvider } from '@mastra/code-sdk/auth/storage';
 import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
+import type { OAuthCredentials } from '@mastra/code-sdk/auth/types';
 import { MIN_OBSERVATION_THRESHOLD } from '@mastra/code-sdk/constants';
 import {
   customProviderHeaderProblem,
@@ -308,6 +310,11 @@ export async function listProviders({
       source = 'env';
     }
 
+    const oauthProvider = getOAuthProvider(authProviderId);
+    const ownerOf = (credentials: OAuthCredentials) => {
+      const owner = oauthProvider?.getAccountOwner?.(credentials);
+      return owner ? { owner } : {};
+    };
     const accounts: ProviderAccountInfo[] = tenantCredentials
       ? (tenantAccounts ?? [])
           .filter(account => account.provider === authProviderId)
@@ -315,11 +322,13 @@ export async function listProviders({
             id: account.id,
             scope: account.scope,
             ...(account.label ? { label: account.label } : {}),
+            ...ownerOf(account.credential),
             ...(account.refreshFailedAt ? { expired: true as const } : {}),
           }))
       : (authStorage?.listAccounts(authProviderId) ?? []).map(account => ({
           id: account.id,
           ...(account.label ? { label: account.label } : {}),
+          ...ownerOf(account),
         }));
     // A scope's sign-in reads as expired only once none of its subscriptions can serve a request.
     const signInExpiredAt = (scope: StoredCredentialScope) => {

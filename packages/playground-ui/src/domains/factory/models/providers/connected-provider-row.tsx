@@ -15,6 +15,7 @@ import {
   CREDENTIAL_STATUS,
   SIGN_IN_EXPIRED_STATUS,
   accountLabel,
+  accountOwnerDetail,
   accountsAt,
   signInRequest,
 } from './provider-credential';
@@ -246,6 +247,7 @@ function AccountRow({
       // An empty icon slot lines the label up under the provider's name.
       icon={<span aria-hidden="true" className="size-icon-md shrink-0" />}
       title={label}
+      detail={accountOwnerDetail(account, label)}
       status={removing ? REMOVING_ACCOUNT_STATUS : account.expired ? SIGN_IN_EXPIRED_STATUS : undefined}
     >
       <DropdownMenu>

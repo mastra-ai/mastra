@@ -13,8 +13,18 @@ import { LoginSelectorComponent } from '../components/login-selector.js';
 import { showModalOverlay } from '../overlay.js';
 import type { SlashCommandContext } from './types.js';
 
-function toManagedAccounts(accounts: OAuthAccountRecord[]) {
-  return accounts.map(account => ({ id: account.id, label: account.label, active: account.active }));
+/** Each account with its owner, when the name the user gave it no longer says whose it is. */
+function toManagedAccounts(providerId: string, accounts: OAuthAccountRecord[]) {
+  const provider = getOAuthProviders().find(p => p.id === providerId);
+  return accounts.map(account => {
+    const owner = provider?.getAccountOwner?.(account);
+    return {
+      id: account.id,
+      label: account.label,
+      active: account.active,
+      ...(owner && !account.label.includes(owner) ? { owner } : {}),
+    };
+  });
 }
 
 function removeAccountRoutingPreferences(accountIds: Iterable<string>): void {
@@ -172,7 +182,7 @@ async function openAccountManager(
       resolve();
     };
 
-    const manager = new LoginAccountManagerComponent(providerName, toManagedAccounts(initialAccounts), {
+    const manager = new LoginAccountManagerComponent(providerName, toManagedAccounts(providerId, initialAccounts), {
       onAddAnother: () => {
         finish();
         // Add-another registers the account without activating it, then

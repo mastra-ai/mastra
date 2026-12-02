@@ -98,6 +98,11 @@ export function accountLabel(account: ProviderAccountInfo, index: number): strin
   return account.label ?? `Account ${index + 1}`;
 }
 
+/** Whose subscription it is, when the account's name doesn't already say. */
+export function accountOwnerDetail(account: ProviderAccountInfo, label: string): string | undefined {
+  return account.owner && !label.includes(account.owner) ? account.owner : undefined;
+}
+
 /** Which subscription a sign-in is for: one more beside the held ones, or one of them again. */
 export type SignInTarget = { addAccount: true } | { accountId: string };
 

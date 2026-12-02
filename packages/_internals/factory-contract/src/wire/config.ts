@@ -46,8 +46,10 @@ export const MAX_OAUTH_ACCOUNTS_PER_PROVIDER = 10;
 /** One subscription signed in for a provider. Never carries its tokens. */
 export interface ProviderAccountInfo {
   id: string;
-  /** Who the subscription belongs to, when the provider tells us. */
+  /** The account's name: who it belongs to unless someone renamed it. */
   label?: string;
+  /** Who the subscription belongs to (an email, or a GitHub login), when the provider tells us. */
+  owner?: string;
   /** Tenant mode: whose subscription it is. */
   scope?: StoredCredentialScope;
   /** Tenant mode: its sign-in could not be renewed and must be redone. */

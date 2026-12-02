@@ -620,7 +620,7 @@ describe('provider key routes with a tenant', () => {
       await seed.credentials.addAccount(
         mine,
         'anthropic',
-        { type: 'oauth', access: 'a-work', refresh: 'r-work', expires },
+        { type: 'oauth', access: 'a-work', refresh: 'r-work', expires, email: 'work@example.com' },
         { label: 'work@example.com' },
       );
       await seed.credentials.addAccount(mine, 'anthropic', {
@@ -641,7 +641,7 @@ describe('provider key routes with a tenant', () => {
       const accounts = await listedAccounts(userA);
 
       expect(accounts).toEqual([
-        { id: expect.any(String), scope: 'user', label: 'work@example.com' },
+        { id: expect.any(String), scope: 'user', label: 'work@example.com', owner: 'work@example.com' },
         { id: expect.any(String), scope: 'user' },
         { id: expect.any(String), scope: 'org', label: 'team@example.com' },
       ]);

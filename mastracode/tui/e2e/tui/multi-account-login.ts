@@ -15,7 +15,8 @@ let scenarioAppDataDir = '';
  * and the registry persists on disk with the right active account.
  * Selecting an account opens a submenu (Set as active / Re-authenticate… /
  * Remove…); typed names are postfixed on the provider's full display name
- * ("Anthropic (Claude Pro/Max) <name>").
+ * ("Anthropic (Claude Pro/Max) <name>"). A renamed account still shows
+ * the email its credential belongs to.
  */
 export const multiAccountLoginScenario = {
   name: 'multi-account-login',
@@ -53,7 +54,13 @@ export const multiAccountLoginScenario = {
         return { access: 'mc-multi-a-access', refresh: 'mc-multi-a-refresh', expires: Date.now() + 60 * 60 * 1000 };
       }
       if (loginCalls === 2) {
-        return { access: 'mc-multi-b-access', refresh: 'mc-multi-b-refresh', expires: Date.now() + 60 * 60 * 1000 };
+        // B's credential names its owner, so the manager shows it beside the name typed for it.
+        return {
+          access: 'mc-multi-b-access',
+          refresh: 'mc-multi-b-refresh',
+          expires: Date.now() + 60 * 60 * 1000,
+          email: 'b@example.com',
+        };
       }
       // Third call: re-authentication of account A — providers rotate refresh
       // tokens per authorization, so this returns a fresh token set.
@@ -148,7 +155,7 @@ export const multiAccountLoginScenario = {
     terminal.submit('/login');
     await runtime.waitForScreenText(/\(2 accounts\)/i, terminal, 8_000);
     terminal.write('\r');
-    await runtime.waitForScreenText(/Account B\s*✓ active/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Account B\s*b@example\.com\s*✓ active/i, terminal, 8_000);
     // Rows: [Account A, Account B, Add another account, Back]. Account A is
     // the first row; Enter opens its submenu.
     terminal.write('\r');
@@ -185,7 +192,7 @@ export const multiAccountLoginScenario = {
     terminal.submit('/login');
     await runtime.waitForScreenText(/\(2 accounts\)/i, terminal, 8_000);
     terminal.write('\r');
-    await runtime.waitForScreenText(/Account B\s*✓ active/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Account B\s*b@example\.com\s*✓ active/i, terminal, 8_000);
     terminal.write('\r');
     await runtime.waitForScreenText(/accounts › Anthropic \(Claude Pro\/Max\) Account A/i, terminal, 8_000);
     await runtime.waitForScreenText(/Set as active/i, terminal, 8_000);

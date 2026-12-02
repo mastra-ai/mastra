@@ -85,6 +85,7 @@ describe('completeAnthropicLogin', () => {
     expect(creds).toMatchObject({ accountId: 'acc-uuid', email: 'me@example.com' });
     expect(anthropicOAuthProvider.getAccountIdentity?.(creds)).toBe('acc-uuid');
     await expect(anthropicOAuthProvider.getAccountLabel?.(creds)).resolves.toBe('me@example.com');
+    expect(anthropicOAuthProvider.getAccountOwner?.(creds)).toBe('me@example.com');
   });
 
   it('accepts a full redirect URL paste', async () => {

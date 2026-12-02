@@ -166,6 +166,10 @@ export async function refreshAnthropicToken(refreshToken: string): Promise<OAuth
   };
 }
 
+function anthropicAccountOwner(credentials: OAuthCredentials): string | undefined {
+  return typeof credentials.email === 'string' ? credentials.email : undefined;
+}
+
 export const anthropicOAuthProvider: OAuthProviderInterface = {
   id: 'anthropic',
   name: 'Anthropic (Claude Pro/Max)',
@@ -192,8 +196,10 @@ export const anthropicOAuthProvider: OAuthProviderInterface = {
   },
 
   getAccountLabel(credentials: OAuthCredentials): Promise<string | undefined> {
-    return Promise.resolve(typeof credentials.email === 'string' ? credentials.email : undefined);
+    return Promise.resolve(anthropicAccountOwner(credentials));
   },
+
+  getAccountOwner: anthropicAccountOwner,
 
   /** The Claude account's uuid: stable across refreshes and sign-ins of one account. */
   getAccountIdentity(credentials: OAuthCredentials): string | undefined {
