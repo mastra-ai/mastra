@@ -149,12 +149,15 @@ describe("create: 'on-write' until the first write (trade-offs)", () => {
     expect(lazy).toEqual({ first: false, later: true });
   });
 
-  it("a page named exactly like the scope's address resolves by name until the scope exists", async () => {
+  it("a read of the scope's address is never a page with that name, before or after the scope exists", async () => {
     const { eager, lazy } = await both(proj, {}, async ({ call }) => {
       await call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'proj:p1', body: 'decoy' });
-      return (await call('knowledge_read', held, { page: 'proj:p1' })).page?.body ?? null;
+      return call('knowledge_read', held, { page: 'proj:p1' }).then(
+        result => result.page?.body ?? null,
+        (error: Error) => error.constructor.name,
+      );
     });
     expect(eager).not.toBe('decoy');
-    expect(lazy).toBe('decoy');
+    expect(lazy).toBe('KnowledgeNotFoundError');
   });
 });
