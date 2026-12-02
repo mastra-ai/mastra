@@ -41,7 +41,7 @@ export class RefreshingCache<K, V> {
     this.#options = options;
   }
 
-  /** Bumped each time a download settles, so callers can tell when to rebuild what they derive from the values. */
+  /** Bumped each time a download stores a new value, so callers can tell when to rebuild what they derive from the values. */
   get version(): number {
     return this.#version;
   }
@@ -72,6 +72,7 @@ export class RefreshingCache<K, V> {
         entry.hasValue = true;
         entry.error = undefined;
         entry.nextFetchAt = Date.now() + this.#options.refreshAfterMs;
+        this.#version += 1;
       } catch (error) {
         entry.error = error;
         entry.nextFetchAt =
@@ -79,7 +80,6 @@ export class RefreshingCache<K, V> {
         if (!entry.hasValue) throw error;
       } finally {
         entry.inflight = undefined;
-        this.#version += 1;
       }
     })();
     entry.inflight = inflight;
@@ -97,9 +97,14 @@ export class RefreshingCache<K, V> {
     return entry.value as V;
   }
 
-  /** Download every key again on its next call, serving the current values meanwhile. */
-  invalidate(): void {
-    for (const entry of this.#entries.values()) entry.nextFetchAt = 0;
+  /** Download `key` (or every key) again on its next call, serving the current values meanwhile. */
+  invalidate(key?: K): void {
+    if (key === undefined) {
+      for (const entry of this.#entries.values()) entry.nextFetchAt = 0;
+      return;
+    }
+    const entry = this.#entries.get(key);
+    if (entry) entry.nextFetchAt = 0;
   }
 
   clear(): void {

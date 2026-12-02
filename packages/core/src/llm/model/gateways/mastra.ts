@@ -117,8 +117,12 @@ export class MastraGateway extends MastraModelGateway {
     if (isV2) {
       const apiKey = await this.getApiKey();
       const baseUrl = this.getBaseUrl();
-      const cacheKey = `${baseUrl}\n${createHash('sha256').update(apiKey).digest('hex')}`;
-      models = await gatewayChatModelCatalogs.get(cacheKey, () => this.downloadChatModels(baseUrl, apiKey));
+      // A custom transport (OAuth, proxies) can answer differently for the same URL and key, so it is not shared.
+      models = this.config?.customFetch
+        ? await this.downloadChatModels(baseUrl, apiKey)
+        : await gatewayChatModelCatalogs.get(this.catalogKey(baseUrl, apiKey), () =>
+            this.downloadChatModels(baseUrl, apiKey),
+          );
     }
 
     const providers = {
@@ -135,6 +139,16 @@ export class MastraGateway extends MastraModelGateway {
     };
 
     return providers;
+  }
+
+  /** Download this gateway's model list again on the next call, serving the current one meanwhile. */
+  invalidateModelCatalog(): void {
+    const apiKey = this.config?.apiKey ?? process.env['MASTRA_GATEWAY_API_KEY'];
+    if (apiKey) gatewayChatModelCatalogs.invalidate(this.catalogKey(this.getBaseUrl(), apiKey));
+  }
+
+  private catalogKey(baseUrl: string, apiKey: string): string {
+    return `${baseUrl}\n${createHash('sha256').update(apiKey).digest('hex')}`;
   }
 
   private async downloadChatModels(baseUrl: string, apiKey: string): Promise<string[]> {

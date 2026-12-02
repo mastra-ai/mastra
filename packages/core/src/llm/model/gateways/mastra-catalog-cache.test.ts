@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -17,6 +18,8 @@ describe('MastraGateway model list cache', () => {
   let respond: (key: string) => Promise<{ status: number; models: string[] }>;
 
   const advance = (ms: number) => vi.setSystemTime(new Date(Date.now() + ms));
+  /** The cache key MastraGateway uses for a key on this server. */
+  const catalogKey = (apiKey: string) => `${baseUrl}\n${createHash('sha256').update(apiKey).digest('hex')}`;
   const listModels = async (apiKey: string) =>
     (await new MastraGateway({ apiKey, baseUrl }).fetchProviders()).mastra?.models;
   /** Fails fast instead of hanging when a call waits on a download it should not wait for. */
@@ -108,10 +111,9 @@ describe('MastraGateway model list cache', () => {
 
     advance(6 * 60_000);
     respond = async () => ({ status: 503, models: [] });
-    const version = gatewayChatModelCatalogs.version;
     expect(await listModels('agent-key')).toEqual(['openai/gpt-5']);
     // Wait until the cache has recorded the failure (and its retry time), not just until the server saw the request.
-    await vi.waitFor(() => expect(gatewayChatModelCatalogs.version).toBeGreaterThan(version));
+    await vi.waitFor(() => expect(gatewayChatModelCatalogs.isDue(catalogKey('agent-key'))).toBe(false));
     expect(requests).toHaveLength(2);
 
     advance(30_000);
@@ -123,6 +125,19 @@ describe('MastraGateway model list cache', () => {
     await listModels('agent-key');
     await vi.waitFor(async () => expect(await listModels('agent-key')).toEqual(['openai/gpt-5', 'openai/gpt-5-mini']));
     expect(requests).toHaveLength(3);
+  });
+
+  it('a gateway with its own transport gets its own list, even with the same URL and key', async () => {
+    const proxied = new MastraGateway({
+      apiKey: 'agent-key',
+      baseUrl,
+      customFetch: async () => Response.json({ data: [{ id: 'proxy/model', endpoints: ['chat'] }] }),
+    });
+
+    expect(await listModels('agent-key')).toEqual(['openai/gpt-5']);
+    expect((await proxied.fetchProviders()).mastra?.models).toEqual(['proxy/model']);
+    expect(await listModels('agent-key')).toEqual(['openai/gpt-5']);
+    expect(requests).toEqual(['agent-key']);
   });
 
   it('reports a failure while it has no list yet, and the next call tries again', async () => {

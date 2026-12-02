@@ -1,4 +1,5 @@
 import type { GatewayManager, GatewayModel, MastraModelGatewayInterface, ProviderConfig } from '../llm/model/gateways';
+import { gatewayChatModelCatalogs, MastraGateway } from '../llm/model/gateways/mastra';
 import { CATALOG_REFRESH_MS, CATALOG_RETRY_MS, RefreshingCache } from '../llm/model/gateways/refreshing-cache';
 
 /**
@@ -14,7 +15,10 @@ type Providers = Record<string, ProviderConfig>;
 interface BuiltCatalog {
   models: GatewayModel[];
   builtAt: number;
+  /** {@link RefreshingCache.version} of the remote catalogs the build read. */
   remoteVersion: number;
+  /** {@link RefreshingCache.version} of the Mastra Gateway lists when the build started reading them. */
+  gatewayVersion: number;
 }
 
 /**
@@ -25,6 +29,10 @@ interface BuiltCatalog {
  * the next call refreshes it in the background and keeps serving the last good
  * result, including when the refresh fails. A call waits for a remote gateway
  * only while it has nothing to serve: before its first successful download.
+ *
+ * The Mastra Gateway caches its own list on the same schedule, so it is read
+ * on every build instead of being cached twice; its download settling counts
+ * as a change, like a remote gateway's.
  *
  * Everything else (configured gateways and per-provider auth) is rebuilt at
  * most every {@link MODEL_CATALOG_TTL_MS}, or on the next call after
@@ -49,14 +57,19 @@ export class ModelCatalogCache {
 
   constructor(manager: GatewayManager, isRemote: (gateway: MastraModelGatewayInterface) => boolean) {
     this.#manager = manager;
-    this.#isRemote = isRemote;
+    this.#isRemote = gateway => !(gateway instanceof MastraGateway) && isRemote(gateway);
   }
 
   async list(): Promise<GatewayModel[]> {
     if (this.#mustWaitForRemote()) return this.#rebuild();
     this.#refreshRemote().catch(() => {});
     const built = this.#built;
-    if (built && built.remoteVersion === this.#remote.version && Date.now() - built.builtAt < MODEL_CATALOG_TTL_MS) {
+    if (
+      built &&
+      built.remoteVersion === this.#remote.version &&
+      built.gatewayVersion === gatewayChatModelCatalogs.version &&
+      Date.now() - built.builtAt < MODEL_CATALOG_TTL_MS
+    ) {
       return built.models;
     }
     return this.#rebuild();
@@ -72,6 +85,9 @@ export class ModelCatalogCache {
     this.#built = undefined;
     this.#build = undefined;
     this.#remote.invalidate();
+    for (const gateway of this.#manager.gateways) {
+      if (gateway instanceof MastraGateway) gateway.invalidateModelCatalog();
+    }
   }
 
   #rebuild(): Promise<GatewayModel[]> {
@@ -86,6 +102,8 @@ export class ModelCatalogCache {
   async #buildCatalog(generation: number): Promise<GatewayModel[]> {
     const gateways = this.#manager.gateways;
     const local = gateways.filter(gateway => !this.#isRemote(gateway));
+    // Read before fetching: a Gateway list that lands mid-build makes the next call rebuild.
+    const gatewayVersion = gatewayChatModelCatalogs.version;
 
     const [localProviders] = await Promise.all([
       this.#fetchLocal(local),
@@ -101,7 +119,7 @@ export class ModelCatalogCache {
     );
     const models = await this.#manager.listModelsForProviders(registry);
 
-    if (generation === this.#generation) this.#built = { models, builtAt: Date.now(), remoteVersion };
+    if (generation === this.#generation) this.#built = { models, builtAt: Date.now(), remoteVersion, gatewayVersion };
     return models;
   }
 
