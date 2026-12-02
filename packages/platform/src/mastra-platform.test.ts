@@ -377,6 +377,38 @@ describe('MastraPlatform managed agents', () => {
     expect(Object.keys(platformApi.runs.at(-1)!.requestContext as object)).toEqual(['plan']);
   });
 
+  it("keeps the signed-in user's identity, roles and permissions out of runs and tool calls", async () => {
+    const agent = await platform().createAgent({ name: 'Billing', instructions: 'Answer billing questions.' });
+    const signedIn = () => {
+      const context = new RequestContext<Record<string, unknown>>();
+      context.set(MASTRA_RESOURCE_ID_KEY, 'user-12');
+      context.set('plan', 'enterprise');
+      // What the server auth middleware writes: namespaced keys plus unprefixed aliases.
+      for (const [key, value] of Object.entries({
+        user: { id: 'u_1', email: 'ada@example.com' },
+        userRoles: ['admin'],
+        userPermissions: ['*'],
+      })) {
+        context.set(`mastra__${key}`, value);
+        context.set(key, value);
+      }
+      return context;
+    };
+
+    await agent.generate('Where is my invoice?', { requestContext: signedIn() });
+    expect(platformApi.runs.at(-1)!.requestContext).toEqual({ plan: 'enterprise' });
+
+    const { lookupInvoice } = await agent.listTools();
+    await lookupInvoice!.execute!({ month: 'June' }, { requestContext: signedIn() } as never);
+    expect(platformApi.runs.at(-1)!.requestContext).toEqual({ plan: 'enterprise' });
+
+    // An app's own `user` key, with no auth middleware behind it, is caller data and still travels.
+    const own = new RequestContext<Record<string, unknown>>();
+    own.set('user', { tier: 'gold' });
+    await agent.generate('Where is my invoice?', { resourceId: 'user-12', requestContext: own });
+    expect(platformApi.runs.at(-1)!.requestContext).toEqual({ user: { tier: 'gold' } });
+  });
+
   it('reads, lists, updates, and deletes agents', async () => {
     const client = platform();
     const agent = await client.createAgent({ name: 'Triage', instructions: 'Route incoming tickets.' });
