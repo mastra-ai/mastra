@@ -16213,7 +16213,9 @@ export class Agent<
       // A parked run that lost its thread lease must hold it again before the segment runs. Later
       // registration fails open, so take it here: a successor that now holds the thread refuses this
       // resume instead of running beside it, and the run stays parked.
-      await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub());
+      // The lease also moves to this resume's claim generation here, before the stream continues and the workflow is
+      // dispatched, so the parked renewal is stopped before anything marks the run running again.
+      await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub(), executionFence.generation);
 
       await this.loadRecalledMessages(runId, coldSnapshot, resumeRequestContext);
       // A rejected resume must not replace the context of the active segment.

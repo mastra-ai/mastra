@@ -6411,19 +6411,69 @@ export class AgentThreadStreamRuntime {
    * since its renewals use that owner. It is a no-op when this process has no parked record of the run
    * for the thread, or the parked run still holds (and renews) its lease.
    *
+   * A durable resume passes its claim's `generation`. The lease then moves to that generation's owner, whether the
+   * parked run still renews it or it lapsed, the way a resume registered in another process takes it. Workers that
+   * renew the thread lease do so under the claim's generation, so the lease must be under it before the resume is
+   * dispatched. When the owner does not change (no generation, or a pubsub whose owners carry none), this keeps the
+   * behavior above.
+   *
    * @throws AgentThreadLeaseConflictError when another run now holds the thread, so the resume is
    * refused and the run stays parked.
    */
-  async reacquireParkedRunLease(runId: string, pubsub?: PubSub): Promise<void> {
+  async reacquireParkedRunLease(runId: string, pubsub?: PubSub, generation?: number): Promise<void> {
     const state = this.#getState(pubsub);
     const record = state.threadRunsById.get(runId);
-    if (record?.lifecycle !== 'suspended' || state.leaseRenewalTimers.has(runId)) return;
+    if (record?.lifecycle !== 'suspended') return;
     const key = this.#threadKey(record.resourceId, record.threadId);
     if (state.activeThreadRunIds.get(key) !== runId) return;
     const resolvedPubSub = this.#getPubSub(pubsub);
-    const owner = record.leaseOwner ?? this.#threadLeaseOwner(resolvedPubSub, runId, record.generation);
-    const lease = await this.#acquireThreadLease(resolvedPubSub, key, runId, owner);
-    if (!lease.acquired) throw new AgentThreadLeaseConflictError(runId, lease.owner ?? 'another owner');
+    const renewing = state.leaseRenewalTimers.has(runId);
+    const heldOwner = state.leaseOwners.get(runId) ?? record.leaseOwner;
+    const owner =
+      generation === undefined
+        ? (record.leaseOwner ?? this.#threadLeaseOwner(resolvedPubSub, runId, record.generation))
+        : this.#threadLeaseOwner(resolvedPubSub, runId, generation);
+    if (renewing && (generation === undefined || owner === heldOwner)) return;
+    // Stop the parked renewal before the transfer. Renewals under the old owner fail once the lease is under the new
+    // one, and a failed renewal of a run that is no longer parked aborts it as having lost its lease. The resume
+    // marks the record running right after this returns (continueRun is synchronous), so a tick of the old timer
+    // that lands after the move would abort the resumed run. A renewal already in flight is harmless: it checks that
+    // its timer is still the run's before acting on its answer.
+    const confirmedSentAt = renewing ? state.leaseDeadlines.get(runId)?.confirmedSentAt : undefined;
+    if (renewing) this.#stopLeaseRenewal(resolvedPubSub, runId);
+    // A move that fails leaves the run parked under the owner it had, renewing again from its last confirmed
+    // renewal, or checking the lease at once when none is known, so a failed resume costs the parked run nothing.
+    const restoreParkedRenewal = () => {
+      if (
+        !renewing ||
+        !heldOwner ||
+        state.threadRunsById.get(runId) !== record ||
+        record.lifecycle !== 'suspended' ||
+        state.leaseRenewalTimers.has(runId)
+      ) {
+        return;
+      }
+      this.#startLeaseRenewal(
+        resolvedPubSub,
+        key,
+        runId,
+        heldOwner,
+        false,
+        confirmedSentAt ?? Date.now() - AGENT_THREAD_LEASE_TTL_MS,
+      );
+    };
+    let lease: { acquired: boolean; owner?: string };
+    try {
+      // Same run, newer generation: the lease is transferred from the parked owner without the key going empty.
+      lease = await this.#acquireThreadLease(resolvedPubSub, key, runId, owner);
+    } catch (error) {
+      restoreParkedRenewal();
+      throw error;
+    }
+    if (!lease.acquired) {
+      restoreParkedRenewal();
+      throw new AgentThreadLeaseConflictError(runId, lease.owner ?? 'another owner');
+    }
     // The run may have been aborted (and its record dropped) while the lease was being taken. Give back
     // only this lease; a newer registration of the run owns and renews its own.
     if (
