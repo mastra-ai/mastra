@@ -57,12 +57,28 @@ const LONG_WEEKDAY = 'Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday';
 const MONTH = 'Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec';
 const TIME_OF_DAY = '\\d{2}:\\d{2}:\\d{2}';
 
-/** IMF-fixdate, e.g. `Sun, 06 Nov 1994 08:49:37 GMT`. */
-const IMF_FIXDATE_PATTERN = new RegExp(`^(?:${WEEKDAY}), \\d{2} (?:${MONTH}) \\d{4} ${TIME_OF_DAY} GMT$`);
-/** RFC 850 date, e.g. `Sunday, 06-Nov-94 08:49:37 GMT`. */
-const RFC_850_PATTERN = new RegExp(`^(?:${LONG_WEEKDAY}), \\d{2}-(?:${MONTH})-\\d{2} ${TIME_OF_DAY} GMT$`);
+/** IMF-fixdate, e.g. `Sun, 06 Nov 1994 08:49:37 GMT`; captures the day and month. */
+const IMF_FIXDATE_PATTERN = new RegExp(`^(?:${WEEKDAY}), (\\d{2}) (${MONTH}) \\d{4} ${TIME_OF_DAY} GMT$`);
+/** RFC 850 date, e.g. `Sunday, 06-Nov-94 08:49:37 GMT`; captures the day and month (its year is two digits). */
+const RFC_850_PATTERN = new RegExp(`^(?:${LONG_WEEKDAY}), (\\d{2})-(${MONTH})-\\d{2} ${TIME_OF_DAY} GMT$`);
 /** asctime date, e.g. `Sun Nov  6 08:49:37 1994`; the day is space-padded or two digits. */
 const ASCTIME_PATTERN = new RegExp(`^(${WEEKDAY}) (${MONTH}) ( \\d|\\d{2}) (${TIME_OF_DAY}) (\\d{4})$`);
+
+/** Days in each RFC 9110 month token, February excepted: its length depends on the year. */
+const MONTH_DAYS: Record<string, number> = {
+  Jan: 31,
+  Feb: 28,
+  Mar: 31,
+  Apr: 30,
+  May: 31,
+  Jun: 30,
+  Jul: 31,
+  Aug: 31,
+  Sep: 30,
+  Oct: 31,
+  Nov: 30,
+  Dec: 31,
+};
 
 /** Parses a timestamp whose own string names GMT. */
 function parseUtcTimestamp(value: string): number | undefined {
@@ -70,15 +86,44 @@ function parseUtcTimestamp(value: string): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+/** Days in the month named by an RFC 9110 month token. */
+function daysInMonth(month: string, year: number): number {
+  if (month === 'Feb') return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
+  return MONTH_DAYS[month] ?? 0;
+}
+
+/**
+ * Parses a syntactically valid HTTP-date, rejecting a day that does not exist in
+ * the month it names: `Date.parse` silently rolls such a day forward (`31 Feb`
+ * becomes `3 Mar`) rather than failing. The year is read back from the parse
+ * itself, which also covers RFC 850's two-digit year.
+ */
+function parseCalendarDate(value: string, day: number, month: string): number | undefined {
+  const parsed = parseUtcTimestamp(value);
+  if (parsed === undefined) return undefined;
+
+  return day >= 1 && day <= daysInMonth(month, new Date(parsed).getUTCFullYear()) ? parsed : undefined;
+}
+
 /**
  * Parses the three HTTP-date forms of RFC 9110 §5.6.7 — IMF-fixdate, RFC 850
  * and asctime — and nothing else. Other timestamps JavaScript accepts, such as
- * ISO 8601, are rejected so a nonstandard header falls through to a nested one
- * or to the consumer's own backoff.
+ * ISO 8601, and dates whose day does not exist are rejected, so a nonstandard
+ * header falls through to a nested one or to the consumer's own backoff.
  */
 function parseHttpDate(value: string): number | undefined {
-  if (IMF_FIXDATE_PATTERN.test(value) || RFC_850_PATTERN.test(value)) {
-    return parseUtcTimestamp(value);
+  const imfFixdate = IMF_FIXDATE_PATTERN.exec(value);
+  if (imfFixdate !== null) {
+    const [, day, month] = imfFixdate;
+    if (!day || !month) return undefined;
+    return parseCalendarDate(value, Number(day), month);
+  }
+
+  const rfc850 = RFC_850_PATTERN.exec(value);
+  if (rfc850 !== null) {
+    const [, day, month] = rfc850;
+    if (!day || !month) return undefined;
+    return parseCalendarDate(value, Number(day), month);
   }
 
   const asctime = ASCTIME_PATTERN.exec(value);
@@ -89,7 +134,8 @@ function parseHttpDate(value: string): number | undefined {
 
   // asctime carries no zone; HTTP defines it as UTC, so canonicalize it to
   // IMF-fixdate, which parses as GMT, rather than let the host time zone decide.
-  return parseUtcTimestamp(`${weekday}, ${day.trim().padStart(2, '0')} ${month} ${year} ${timeOfDay} GMT`);
+  const canonical = `${weekday}, ${day.trim().padStart(2, '0')} ${month} ${year} ${timeOfDay} GMT`;
+  return parseCalendarDate(canonical, Number(day), month);
 }
 
 /** `Retry-After` is either delay-seconds or an HTTP-date. */

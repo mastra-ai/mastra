@@ -5,6 +5,21 @@ import { clampDelayMs, getRetryAfterMs } from './retry-after';
 const NOW = Date.parse('2026-09-15T12:00:00.000Z');
 const EARLY_NOW = 1_000_000;
 const ASCTIME_NOW = Date.parse('2026-09-05T12:00:00.000Z');
+/** Clocks that `Date.parse` normalizes the impossible dates below onto. */
+const FEB_31_NOW = Date.parse('2026-03-03T12:00:00.000Z');
+const FEB_29_2026_NOW = Date.parse('2026-03-01T12:00:00.000Z');
+const LEAP_DAY_NOW = Date.parse('2028-02-29T12:00:00.000Z');
+const MONTH_END_NOW = Date.parse('2026-08-31T12:00:00.000Z');
+
+/** A day that does not exist in its month, in each of the three HTTP-date forms, with a clock it normalizes onto. */
+const IMPOSSIBLE_CALENDAR_DATES: Array<[string, number]> = [
+  ['Tue, 31 Feb 2026 12:00:05 GMT', FEB_31_NOW],
+  ['Tuesday, 31-Feb-26 12:00:05 GMT', FEB_31_NOW],
+  ['Tue Feb 31 12:00:05 2026', FEB_31_NOW],
+  ['Tue, 29 Feb 2026 12:00:05 GMT', FEB_29_2026_NOW],
+  ['Tuesday, 29-Feb-26 12:00:05 GMT', FEB_29_2026_NOW],
+  ['Tue Feb 29 12:00:05 2026', FEB_29_2026_NOW],
+];
 
 function errorWithHeaders(responseHeaders: Record<string, string>, cause?: unknown) {
   return { responseHeaders, cause };
@@ -68,6 +83,29 @@ describe('getRetryAfterMs', () => {
       expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), NOW)).toBeUndefined();
     },
   );
+
+  it.each(IMPOSSIBLE_CALENDAR_DATES)('ignores HTTP-date %s that names an impossible calendar date', (value, now) => {
+    expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), now)).toBeUndefined();
+  });
+
+  it.each(IMPOSSIBLE_CALENDAR_DATES)(
+    'falls through to the cause chain after the impossible HTTP-date %s',
+    (value, now) => {
+      const inner = errorWithHeaders({ 'retry-after': '30' });
+      const outer = errorWithHeaders({ 'retry-after': value }, inner);
+
+      expect(getRetryAfterMs(outer, now)).toBe(30_000);
+    },
+  );
+
+  it.each([
+    ['Tue, 29 Feb 2028 12:00:05 GMT', LEAP_DAY_NOW],
+    ['Tuesday, 29-Feb-28 12:00:05 GMT', LEAP_DAY_NOW],
+    ['Tue Feb 29 12:00:05 2028', LEAP_DAY_NOW],
+    ['Mon, 31 Aug 2026 12:00:05 GMT', MONTH_END_NOW],
+  ])('parses HTTP-date %s whose calendar date exists', (value, now) => {
+    expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), now)).toBe(5_000);
+  });
 
   it('matches header names case-insensitively', () => {
     expect(getRetryAfterMs(errorWithHeaders({ 'Retry-After': '5' }), NOW)).toBe(5_000);
