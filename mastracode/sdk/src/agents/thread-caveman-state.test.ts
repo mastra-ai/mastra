@@ -581,6 +581,82 @@ describe('isolated thread scope on a real controller', () => {
     expect(await startRun(recallScopes, cloneId, readMetadata)).toBe('resource');
   }, 30_000);
 
+  /** A promise and the function that settles it, for holding one step of a race. */
+  function hold() {
+    let release: () => void = () => {};
+    const held = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    return { held, release };
+  }
+
+  it("isolates a clone's run that started reading the clone's id before the clone was created", async () => {
+    const { session, recallScopes, readMetadata, memoryStore } = await createStoredController(() => 'resource');
+    // Give the clone a known id so a run can start on it first.
+    const cloneThread = memoryStore.cloneThread.bind(memoryStore);
+    memoryStore.cloneThread = args => cloneThread({ ...args, newThreadId: 'early-clone' });
+    const current = (await memoryStore.getThreadById({ threadId: (await session.thread.create()).id }))!;
+    const source = { ...current, id: 'stored-source', metadata: { ...current.metadata, recallScope: 'thread' } };
+    await memoryStore.saveThread({ thread: source });
+
+    // A run on the id reads storage before the clone exists, then pauses.
+    const runRead = hold();
+    const run = startRun(recallScopes, 'early-clone', async threadId => {
+      const metadata = await readMetadata(threadId);
+      await runRead.held;
+      return metadata;
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    // The clone is created while its source lookup is held.
+    const sourceRead = hold();
+    const getById = session.thread.getById.bind(session.thread);
+    session.thread.getById = async args => {
+      if (args.threadId === source.id) await sourceRead.held;
+      return getById(args);
+    };
+    const cloning = session.thread.clone({ sourceThreadId: source.id });
+    await vi.waitFor(() => expect(recallScopes.scopes.has('early-clone')).toBe(true));
+
+    runRead.release();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    sourceRead.release();
+    expect(await run).toBe('thread');
+    expect((await cloning).id).toBe('early-clone');
+  }, 30_000);
+
+  it("doesn't let a delayed startup read give a replacement thread the deleted thread's scope", async () => {
+    let setting: RecallScope = 'resource';
+    const { controller, session, recallScopes, resourceId } = await createStoredController(() => setting);
+    const other = await controller.createSession({ id: 'recall-scope-other', ownerId: 'owner', resourceId });
+    attachOMThreadStatePersistence(other as never, { recallScopes, newThreadRecallScope: () => setting });
+    await session.thread.create({ id: 'startup' });
+    await vi.waitFor(async () =>
+      expect((await session.thread.getById({ threadId: 'startup' }))?.metadata?.recallScope).toBe('resource'),
+    );
+
+    // The startup read returns the old row after another session replaced the thread.
+    const startupRead = hold();
+    const getById = session.thread.getById.bind(session.thread);
+    session.thread.getById = async args => {
+      const row = await getById(args);
+      if (args.threadId === 'startup') await startupRead.held;
+      return row;
+    };
+    const applying = applyRecallScopeToStartupThread(session as never, new Date(0), {
+      recallScopes,
+      newThreadRecallScope: () => setting,
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await other.thread.delete({ threadId: 'startup' });
+    setting = 'thread';
+    await other.thread.create({ id: 'startup' });
+    startupRead.release();
+    await applying;
+
+    expect(getThreadRecallScope(recallScopes, 'startup')).toBe('thread');
+  }, 30_000);
+
   it('keeps running threads that share memory when their scope save fails', async () => {
     const { session, faults, readMetadata, recallScopes } = await createStoredController(() => 'resource');
     faults.failing = true;

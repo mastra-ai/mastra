@@ -124,14 +124,20 @@ export interface ThreadRecallScopes {
   /** Isolated scopes whose write hasn't been confirmed yet. Memory on these threads waits for it. */
   readonly unsaved: Map<string, UnsavedRecallScope>;
   /**
-   * Bumped when a thread with the id is created or deleted, so work started for an earlier thread
-   * with the same id doesn't update the current one.
+   * An identity for the thread each id currently names. Async work holds the token it started
+   * with and drops its result when the token changed: the thread was deleted, or a new thread took
+   * its id. Deleting a thread removes its token, so the map only holds live ids.
    */
-  readonly generations: Map<string, number>;
+  readonly owners: Map<string, ThreadOwnerToken>;
+}
+
+/** A thread's identity within one controller's recall scopes, compared by reference. */
+export interface ThreadOwnerToken {
+  readonly threadId: string;
 }
 
 export function createThreadRecallScopes(): ThreadRecallScopes {
-  return { scopes: new Map(), unsaved: new Map(), generations: new Map() };
+  return { scopes: new Map(), unsaved: new Map(), owners: new Map() };
 }
 
 export interface ThreadStateOptions {
@@ -189,10 +195,16 @@ async function resolveThreadRecallScope(
     : 'resource';
 }
 
-function nextGeneration(recallScopes: ThreadRecallScopes, threadId: string): number {
-  const generation = (recallScopes.generations.get(threadId) ?? 0) + 1;
-  recallScopes.generations.set(threadId, generation);
-  return generation;
+/** Gives the id a new owner: a thread was created with it. */
+function claimThreadId(recallScopes: ThreadRecallScopes, threadId: string): ThreadOwnerToken {
+  const owner: ThreadOwnerToken = { threadId };
+  recallScopes.owners.set(threadId, owner);
+  return owner;
+}
+
+/** The id's current owner, registering one for a thread first seen in storage. */
+function ownerOf(recallScopes: ThreadRecallScopes, threadId: string): ThreadOwnerToken {
+  return recallScopes.owners.get(threadId) ?? claimThreadId(recallScopes, threadId);
 }
 
 function trackRecallScopeSave(
@@ -285,16 +297,13 @@ export function withThreadRecallScope<T>(
       ctx.requestContext.get('controller') as Pick<AgentControllerRequestContext, 'threadId'> | undefined
     )?.threadId;
     if (threadId) {
-      if (getThreadRecallScope(recallScopes, threadId) === undefined) {
-        const generation = recallScopes.generations.get(threadId);
+      // Read again when the thread was deleted or its id reused while its scope was read, so memory
+      // never resolves without the current thread's scope.
+      while (getThreadRecallScope(recallScopes, threadId) === undefined) {
+        const owner = ownerOf(recallScopes, threadId);
         const scope = await resolveThreadRecallScope(recallScopes, threadId, readMetadata);
-        // Skip the update when the thread was deleted or its id reused while its scope was read.
-        if (
-          recallScopes.generations.get(threadId) === generation &&
-          getThreadRecallScope(recallScopes, threadId) === undefined
-        ) {
-          recallScopes.scopes.set(threadId, scope);
-        }
+        if (recallScopes.owners.get(threadId) !== owner) continue;
+        if (getThreadRecallScope(recallScopes, threadId) === undefined) recallScopes.scopes.set(threadId, scope);
       }
       await ensureRecallScopeSaved(recallScopes, threadId);
     }
@@ -312,7 +321,7 @@ async function applyCreatedThreadRecallScope(
   thread: Pick<AgentControllerThread, 'id' | 'metadata'>,
   { recallScopes, newThreadRecallScope }: ThreadStateOptions,
 ): Promise<void> {
-  const generation = nextGeneration(recallScopes, thread.id);
+  const owner = claimThreadId(recallScopes, thread.id);
   const persisted = thread.metadata?.[RECALL_SCOPE_KEY];
   if (isRecallScope(persisted)) {
     recallScopes.scopes.set(thread.id, persisted);
@@ -338,7 +347,7 @@ async function applyCreatedThreadRecallScope(
     throw error;
   }
   // The clone was deleted, or its id reused by a new thread, while its source was read.
-  if (recallScopes.generations.get(thread.id) !== generation) return;
+  if (recallScopes.owners.get(thread.id) !== owner) return;
   recallScopes.scopes.set(thread.id, scope);
   await saveRecallScope(session, recallScopes, thread.id, scope);
 }
@@ -355,8 +364,11 @@ export async function applyRecallScopeToStartupThread(
 ): Promise<void> {
   const threadId = session.thread.getId();
   if (!threadId) return;
+  const owner = ownerOf(options.recallScopes, threadId);
   const thread = await session.thread.getById({ threadId });
   if (!thread || new Date(thread.createdAt).getTime() < createdSince.getTime()) return;
+  // The thread was deleted, or a new thread took its id, during the read: that row is stale.
+  if (options.recallScopes.owners.get(threadId) !== owner) return;
   await applyCreatedThreadRecallScope(session, thread, options);
 }
 
@@ -381,7 +393,7 @@ export function attachOMThreadStatePersistence(
     if (event.type === 'thread_deleted' && options) {
       // Drop the deleted thread's scope so a pending retry can't write it onto a new thread that
       // reuses the id.
-      nextGeneration(options.recallScopes, event.threadId);
+      options.recallScopes.owners.delete(event.threadId);
       options.recallScopes.scopes.delete(event.threadId);
       options.recallScopes.unsaved.delete(event.threadId);
     }
