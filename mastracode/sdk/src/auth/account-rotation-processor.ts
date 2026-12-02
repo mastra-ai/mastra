@@ -385,6 +385,9 @@ export function requestHasUntriedAccount(
   if (!providerId || isRequestAccountRoutingExhausted(requestContext, providerId)) return false;
   const route = resolveAccountRoute(args);
   if (route?.providerId === providerId && getRouteTargetAccountId(route) !== undefined) return false;
+  // Read the accounts the way rotation will, after a reload: another process
+  // may have removed the one this store still holds.
+  store.reload();
   const current = getRequestAccountSelection(requestContext, providerId) ?? store.getActiveAccount?.(providerId)?.id;
   const tried = requestContext ? triedByRequest.get(requestContext) : undefined;
   return (store.listAccounts?.(providerId) ?? []).some(account => account.id !== current && !tried?.has(account.id));
