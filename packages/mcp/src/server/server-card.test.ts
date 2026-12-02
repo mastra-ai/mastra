@@ -109,6 +109,11 @@ describe('createServerCard', () => {
       'https://example.com/a[b]',
       'https://example.com/mcp?q=a|b',
       'https://user:secret@example.com/mcp',
+      // WHATWG URL keeps these in a host (and decodes `%7B` into one), but RFC 3986 doesn't allow them there.
+      'https://a"b.example/mcp',
+      'https://a`b.example/mcp',
+      'https://a%7Bb.example/mcp',
+      'https://a%7Db.example/mcp',
     ]) {
       expect(isServerCardEndpointUrl(url), url).toBe(false);
       expect(() => validateServerCardOptions({ url }), url).toThrow(/absolute http\(s\) URL/);

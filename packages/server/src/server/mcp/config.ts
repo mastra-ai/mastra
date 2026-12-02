@@ -210,7 +210,10 @@ export function getBuiltinMCPTransportOptions(mastra: Mastra) {
 const CARD_NAME_PATTERN = /^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/;
 const CARD_MAX_TEXT = 100;
 
-const CARD_URI_PATH_QUERY_FRAGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?#]|%[0-9A-Fa-f]{2})*$/;
+// An http(s) URI per RFC 3986, matched by part (userinfo, host, port, path, query, fragment) so `@`, `[` and `]`
+// are only accepted where the grammar allows them. `new URL` then checks the host itself, such as an IPv6 literal.
+const CARD_HTTP_URI =
+  /^https?:\/\/(?:(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})+)(?::\d*)?(?:\/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*(?:\?(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?(?:#(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?$/i;
 
 /**
  * The normalized form of a concrete MCP endpoint URL for a Server Card, or `undefined` when `url` isn't one: absolute
@@ -224,16 +227,12 @@ export function toCardEndpointUrl(url: string): string | undefined {
   } catch {
     return undefined;
   }
-  const { protocol, hostname, username, password, pathname, search, hash } = parsed;
+  const { protocol, hostname, username, password, href } = parsed;
   if ((protocol !== 'https:' && protocol !== 'http:') || !hostname || username || password) return undefined;
-  if (hash.includes('#', 1)) return undefined;
-  return CARD_URI_PATH_QUERY_FRAGMENT.test(pathname + search + hash) ? parsed.href : undefined;
+  // WHATWG URL keeps characters such as `{` or `"` in a host and a raw second `#` in a fragment, so check the
+  // normalized form against RFC 3986 too.
+  return CARD_HTTP_URI.test(href) ? href : undefined;
 }
-
-// An http(s) URI per RFC 3986, matched by part (userinfo, host, port, path, query, fragment) so `@`, `[` and `]`
-// are only accepted where the grammar allows them. `new URL` then checks the host itself, such as an IPv6 literal.
-const CARD_HTTP_URI =
-  /^https?:\/\/(?:(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})+)(?::\d*)?(?:\/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*(?:\?(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?(?:#(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?$/i;
 
 /** Whether `url` is a valid card `websiteUrl`: absolute http(s) with a host, an RFC 3986 URI exactly as written. */
 export function isCardWebsiteUrl(url: string): boolean {

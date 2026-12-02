@@ -259,6 +259,7 @@ export function createBuiltinMCPServerCardTestSuite(config: BuiltinMCPServerCard
         'https://example.com/a|b',
         'https://example.com/%zz',
         'https://example.com/mcp#one#two',
+        'https://a%7Bb.example/mcp',
       ]) {
         await expect(serve({ auth: auth(), mcp: { card: { url: cardUrl } } }), cardUrl).rejects.toThrow(
           /server\.mcp\.card\.url/,

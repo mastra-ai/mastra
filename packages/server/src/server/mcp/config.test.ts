@@ -181,6 +181,8 @@ const INVALID_CARDS: [NonNullable<ServerMCPCardConfig>, string][] = [
   [{ url: 'https://example.com/mcp?q=a|b' }, 'url'],
   [{ url: 'https://user:secret@example.com/mcp' }, 'url'],
   [{ url: 'https://example.com/mcp#one#two' }, 'url'],
+  [{ url: 'https://a"b.example/mcp' }, 'url'],
+  [{ url: 'https://a%7Bb.example/mcp' }, 'url'],
   [{ websiteUrl: 'not a uri' }, 'websiteUrl'],
   [{ websiteUrl: 'example.com' }, 'websiteUrl'],
   [{ websiteUrl: 'https://example.com/a|b' }, 'websiteUrl'],
