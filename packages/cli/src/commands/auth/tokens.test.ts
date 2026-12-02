@@ -12,6 +12,12 @@ let respond: (body: Record<string, unknown>) => Record<string, unknown>;
 let revoked: string[];
 let revokeStatus: number;
 let createStatus: number;
+let verifyStatus: number;
+let verifyBody: unknown;
+let verifyRaw: string | undefined;
+let disconnectVerify: boolean;
+let verifyHeaders: IncomingMessage['headers'][];
+let revokeAuthorization: string | undefined;
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -30,9 +36,21 @@ beforeAll(async () => {
     let raw = '';
     req.on('data', chunk => (raw += chunk));
     req.on('end', () => {
+      if (req.method === 'GET' && req.url === '/v1/auth/verify') {
+        verifyHeaders.push(req.headers);
+        if (disconnectVerify) {
+          req.socket.destroy();
+          return;
+        }
+        res.writeHead(verifyStatus, { 'Content-Type': 'application/json' });
+        res.end(verifyRaw ?? JSON.stringify(verifyBody));
+        return;
+      }
       if (req.method === 'DELETE') {
+        revokeAuthorization = req.headers.authorization;
         revoked.push(decodeURIComponent(req.url!.split('/').pop()!));
-        res.writeHead(revokeStatus).end();
+        res.writeHead(revokeStatus, { 'Content-Type': 'application/json' });
+        res.end(revokeStatus >= 400 ? JSON.stringify({ error: 'Cleanup failed for sk_test_secret' }) : undefined);
         return;
       }
       lastBody = raw ? JSON.parse(raw) : undefined;
@@ -54,6 +72,16 @@ beforeEach(() => {
   revoked = [];
   revokeStatus = 204;
   createStatus = 201;
+  verifyStatus = 200;
+  verifyBody = {
+    authType: 'api-key',
+    organizationId: 'org_1',
+    apiKey: { id: 'api_key_1', scope: { projects: ['project_2', 'project_1'], permissions: ['agents:read'] } },
+  };
+  verifyRaw = undefined;
+  disconnectVerify = false;
+  verifyHeaders = [];
+  revokeAuthorization = undefined;
   vi.stubEnv('MASTRA_API_TOKEN', 'tok');
   vi.stubEnv('MASTRA_ORG_ID', 'org_1');
   vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -112,6 +140,86 @@ describe('createToken', () => {
     await createToken('tok', 'org_1', 'ci', ['databases:write', 'databases:write']);
 
     expect(lastBody).toEqual({ name: 'ci', permissions: ['databases:write'] });
+  });
+});
+
+describe('issued project scope', () => {
+  it.each(['', ' ', ','])('rejects an empty --projects %j before minting', async projects => {
+    await expect(runCreate(['--permissions', 'agents:read', '--projects', projects])).rejects.toThrow(/project IDs/);
+    expect(lastBody).toBeUndefined();
+  });
+  it('returns a secret only after the issued key proves the exact requested project set', async () => {
+    await runCreate(['--permissions', 'agents:read', '--projects', 'project_1,project_2,project_1']);
+    expect(verifyHeaders).toHaveLength(1);
+    expect(verifyHeaders[0]).toMatchObject({ authorization: 'Bearer sk_test_secret', 'x-organization-id': 'org_1' });
+    expect(console.info).toHaveBeenCalledWith('  Secret:  sk_test_secret');
+    expect(revoked).toEqual([]);
+  });
+
+  it.each([
+    { label: 'older verifier', body: { authType: 'api-key', organizationId: 'org_1' } },
+    { label: 'null response', body: null },
+    { label: 'null scope', body: { apiKey: { id: 'api_key_1', scope: null } } },
+    ...['*', ['project_1', 'project_2', 'extra'], ['project_1'], [], [1, 2]].map(projects => ({
+      label: `unproven projects ${JSON.stringify(projects)}`,
+      body: { authType: 'api-key', organizationId: 'org_1', apiKey: { id: 'api_key_1', scope: { projects } } },
+    })),
+    ...[
+      { authType: 'user' },
+      { organizationId: 'other_org' },
+      { apiKey: { id: 'other_key', scope: { projects: ['project_1', 'project_2'] } } },
+    ].map(override => ({
+      label: `wrong identity ${JSON.stringify(override)}`,
+      body: {
+        authType: 'api-key',
+        organizationId: 'org_1',
+        apiKey: { id: 'api_key_1', scope: { projects: ['project_1', 'project_2'] } },
+        ...override,
+      },
+    })),
+  ])('revokes without displaying the secret for $label', async ({ body }) => {
+    verifyBody = body;
+    await expect(runCreate(['--permissions', 'agents:read', '--projects', 'project_1,project_2'])).rejects.toThrow(
+      /project scope.*revoked/s,
+    );
+    expect(revoked).toEqual(['api_key_1']);
+    expect(revokeAuthorization).toBe('Bearer tok');
+    expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('sk_test_secret');
+  });
+
+  it.each(['unauthorized', 'unavailable', 'malformed', 'disconnected'])(
+    'revokes when verification is %s',
+    async failure => {
+      if (failure === 'unauthorized') verifyStatus = 401;
+      if (failure === 'unavailable') verifyStatus = 503;
+      if (failure === 'malformed') verifyRaw = 'not json sk_test_secret';
+      if (failure === 'disconnected') disconnectVerify = true;
+      await expect(runCreate(['--permissions', 'agents:read', '--projects', 'project_1,project_2'])).rejects.toThrow(
+        /project scope.*revoked/s,
+      );
+      expect(verifyHeaders).toHaveLength(1);
+      expect(revoked).toEqual(['api_key_1']);
+      expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('sk_test_secret');
+    },
+  );
+
+  it('gives a safe manual revoke command when cleanup also fails', async () => {
+    verifyRaw = 'sk_test_secret';
+    revokeStatus = 503;
+    const error = await runCreate(['--permissions', 'agents:read', '--projects', 'project_1,project_2']).catch(
+      err => err,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toMatch(/project scope.*mastra auth tokens revoke api_key_1/s);
+    expect(error.message).not.toContain('sk_test_secret');
+    expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('sk_test_secret');
+  });
+
+  it('does not require scope verification when no projects were requested', async () => {
+    verifyStatus = 503;
+    await runCreate(['--permission', 'agents:read']);
+    expect(verifyHeaders).toEqual([]);
+    expect(console.info).toHaveBeenCalledWith('  Secret:  sk_test_secret');
   });
 });
 
