@@ -13,7 +13,7 @@ import PropertiesTable from "@site/src/components/PropertiesTable";
 
 :::warning[Deprecated]
 
-`DefaultExporter` is retained for backward compatibility and will be removed in a future major version. Use [`MastraStorageExporter`](/reference/observability/tracing/exporters/mastra-storage-exporter) for new projects. Both classes share the same constructor, configuration, and runtime behavior. `DefaultExporter` keeps its original `mastra-default-observability-exporter` exporter `name` so monitoring rules built against it keep working.
+`DefaultExporter` is retained for backward compatibility and will be removed in a future major version. Use [`MastraStorageExporter`](/reference/observability/tracing/exporters/mastra-storage-exporter) for new projects. Both classes share the same constructor and runtime behavior, except on Mastra Platform: `DefaultExporter` is always disabled there, while `MastraStorageExporter` can be kept with `retainStorageExporterOnPlatform: true` and a remote observability store. `DefaultExporter` accepts the same configuration except `byteBatching`, which only `MastraStorageExporter` supports. `DefaultExporter` keeps its original `mastra-default-observability-exporter` exporter `name` so monitoring rules built against it keep working.
 
 :::
 
@@ -68,7 +68,7 @@ Extends `BaseExporterConfig`, which includes:
 ## `TracingStorageStrategy`
 
 ```typescript
-type TracingStorageStrategy = 'realtime' | 'batch-with-updates' | 'insert-only'
+type TracingStorageStrategy = 'realtime' | 'batch-with-updates' | 'insert-only' | 'event-sourced'
 ```
 
 ### Strategy behaviors
@@ -88,7 +88,7 @@ readonly name = 'mastra-default-observability-exporter';
 ### init
 
 ```typescript oxfmt:false
-init(options: InitExporterOptions): void
+init(options: InitExporterOptions): Promise<void>
 ```
 
 Initializes the exporter after dependencies are ready. Resolves tracing strategy based on storage capabilities.
@@ -174,7 +174,7 @@ The buffer flushes when any of these conditions are met:
 
 Failed flushes are retried with exponential backoff:
 
-- Retry delay: `retryDelayMs * 2^attempt`
+- Retry delay: `retryDelayMs * 2^(attempt - 1)`. The first retry waits `retryDelayMs`.
 - Maximum attempts: `maxRetries`
 - Batch is dropped after all retries fail
 

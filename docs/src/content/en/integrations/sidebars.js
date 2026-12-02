@@ -387,6 +387,12 @@ const sidebars = {
             iconDark: 'https://cdn.simpleicons.org/vercel/white?viewbox=auto&size=28',
           },
         },
+        {
+          type: 'doc',
+          id: 'sandboxes/wbx',
+          label: 'WBX Sandbox',
+          customProps: { icon: '/img/integrations/wbx.svg', customCSS: 'dark:invert' },
+        },
       ],
     },
     {
@@ -763,9 +769,21 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'tools/exa',
+          label: 'Exa',
+          customProps: { icon: 'https://app.nango.dev/images/template-logos/exa.svg' },
+        },
+        {
+          type: 'doc',
           id: 'tools/firecrawl',
           label: 'Firecrawl',
           customProps: { icon: '/img/integrations/firecrawl.svg' },
+        },
+        {
+          type: 'doc',
+          id: 'browsers/mastra-platform',
+          label: 'Mastra Platform',
+          customProps: { icon: '/img/integrations/mastra.svg', customCSS: 'dark:invert' },
         },
         {
           type: 'doc',
@@ -1325,6 +1343,14 @@ const sidebars = {
           label: 'Digits',
           customProps: {
             icon: 'https://app.nango.dev/images/template-logos/digits.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/figma',
+          label: 'Figma',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/figma?viewbox=auto&size=28',
           },
         },
         {

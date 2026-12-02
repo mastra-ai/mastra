@@ -3,18 +3,19 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { Link, MemoryRouter, Route, Routes, useParams } from 'react-router';
+import { RouterSessionHost } from '../../../context/RouterSessionHost';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../../e2e/ui/render';
 import type { AvailableModelOption } from '../../../../../../hooks/useAvailableModels';
-import { ChatConnectionContext } from '../../../context/ChatConnectionContext';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
 import { ChatPermissionsProvider } from '../../../context/ChatPermissionsProvider';
-import { ChatSessionContext } from '../../../context/ChatSessionContext';
-import type { ChatSessionContextApi } from '../../../context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { ChatSessionBoundary } from '../../../context/ChatSessionProvider';
 import { AGENT_CONTROLLER_ID } from '../../../services/constants';
-import { ModelPicker } from '../ModelPicker';
+import { ModelPicker } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine/ModelPicker';
 
 if (typeof globalThis.Element !== 'undefined' && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
@@ -77,7 +78,14 @@ function renderRoute(initialThreadId: string) {
       }),
     ),
     http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-      HttpResponse.json({ modelId: 'openai/gpt-5', thinkingLevel: null }),
+      HttpResponse.json({
+        modelId: 'openai/gpt-5',
+        thinkingLevel: null,
+        modelPacks: [
+          { id: 'personal', name: 'Personal', models: [{ modelId: 'openai/gpt-5', thinkingLevel: 'medium' }] },
+        ],
+        defaultModelPackId: 'personal',
+      }),
     ),
     // The server resolves the thread's owner and billing scope; a work-item thread is Factory-billed.
     http.get(`${TEST_BASE_URL}/web/config/models`, ({ request }) => {
@@ -87,9 +95,19 @@ function renderRoute(initialThreadId: string) {
       const threadId = params.get('threadId') ?? '';
       requestedThreads.push(threadId);
       const factoryBilled = threadId === WORK_THREAD_ID;
+      const defaultModelId = factoryBilled ? 'openai/gpt-5' : 'anthropic/claude-sonnet-4-6';
       return HttpResponse.json({
         modelScope: factoryBilled ? 'factory' : 'user',
-        defaultModelId: factoryBilled ? 'openai/gpt-5' : 'anthropic/claude-sonnet-4-6',
+        defaultModelId,
+        modelPacks: [
+          {
+            id: 'default',
+            name: factoryBilled ? 'Factory build' : 'My build',
+            models: [{ modelId: defaultModelId, thinkingLevel: 'medium' }],
+          },
+        ],
+        defaultModelPackId: 'default',
+        modelSelection: { kind: 'pack', packId: 'default' },
         models: models.filter(model => model.provider === (factoryBilled ? 'openai' : 'anthropic')),
       });
     }),
@@ -129,9 +147,14 @@ function renderRoute(initialThreadId: string) {
       >
         <ChatPermissionsProvider>
           <MemoryRouter initialEntries={[`/factories/fp-1/workspaces/${SESSION_ID}/threads/${initialThreadId}`]}>
-            <Routes>
-              <Route path="/factories/:factoryId/workspaces/:sessionId/threads/:threadId" element={<RoutedThread />} />
-            </Routes>
+            <RouterSessionHost>
+              <Routes>
+                <Route
+                  path="/factories/:factoryId/workspaces/:sessionId/threads/:threadId"
+                  element={<RoutedThread />}
+                />
+              </Routes>
+            </RouterSessionHost>
           </MemoryRouter>
         </ChatPermissionsProvider>
         <Toaster position="bottom-right" />
@@ -143,8 +166,10 @@ function renderRoute(initialThreadId: string) {
 
 async function expectWorkItemCatalog(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole('button', { name: /^Session model/ }));
-  const option = await screen.findByRole('option', { name: /GPT-5/ });
-  expect(within(option).getByText('Default')).toBeVisible();
+  const pack = await screen.findByRole('button', { name: 'Factory build' });
+  expect(pack).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getAllByRole('list', { name: 'Models in this pack' })[0]).toHaveTextContent(/Primary model: .*GPT-5/);
+  expect(screen.getByRole('option', { name: /GPT-5/ })).toBeInTheDocument();
   expect(screen.queryByRole('option', { name: /Claude Sonnet 4\.6/ })).not.toBeInTheDocument();
   expect(await screen.findByRole('link', { name: 'Add an organization credential' })).toBeInTheDocument();
   await user.keyboard('{Escape}');
@@ -152,8 +177,12 @@ async function expectWorkItemCatalog(user: ReturnType<typeof userEvent.setup>) {
 
 async function expectInteractiveCatalog(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole('button', { name: /^Session model/ }));
-  const option = await screen.findByRole('option', { name: /Claude Sonnet 4\.6/ });
-  expect(within(option).getByText('Default')).toBeVisible();
+  const pack = await screen.findByRole('button', { name: 'My build' });
+  expect(pack).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getAllByRole('list', { name: 'Models in this pack' })[0]).toHaveTextContent(
+    /Primary model: .*Claude Sonnet 4\.6/,
+  );
+  expect(screen.getByRole('option', { name: /Claude Sonnet 4\.6/ })).toBeInTheDocument();
   expect(screen.queryByRole('option', { name: /GPT-5/ })).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Connect a provider' })).toBeInTheDocument();
   await user.keyboard('{Escape}');

@@ -1,7 +1,6 @@
 {
   "attachment": [
     "MiniMaxAI/MiniMax-M3.1-Flash",
-    "Prism-ML/Ternary-Bonsai-27B",
     "Qwen/Qwen3.5-9B",
     "Qwen/Qwen3.8-Flash",
     "Qwen/Qwen4-Max",
@@ -21,7 +20,6 @@
   ],
   "temperature": [
     "MiniMaxAI/MiniMax-M3.1-Flash",
-    "Prism-ML/Ternary-Bonsai-27B",
     "Qwen/Qwen3.5-9B",
     "Qwen/Qwen3.6-Plus",
     "Qwen/Qwen3.7-Max",
@@ -38,6 +36,7 @@
     "nvidia/NVIDIA-Nemotron-3.5-Super-VL",
     "openai/gpt-oss-120b",
     "reflection/Beam-1.0-501B-A23B",
+    "ricursive-ai/Ripple-65B-Preview",
     "tencent/Hy4",
     "thinkingmachines/Inkling",
     "thinkingmachines/Inkling-2-Small",
@@ -47,7 +46,6 @@
   ],
   "structuredOutput": [
     "MiniMaxAI/MiniMax-M3.1-Flash",
-    "Prism-ML/Ternary-Bonsai-27B",
     "Qwen/Qwen3.5-9B",
     "Qwen/Qwen3.6-Plus",
     "Qwen/Qwen3.7-Max",
@@ -66,6 +64,7 @@
     "nvidia/NVIDIA-Nemotron-3.5-Super-VL",
     "openai/gpt-oss-120b",
     "reflection/Beam-1.0-501B-A23B",
+    "ricursive-ai/Ripple-65B-Preview",
     "tencent/Hy4",
     "thinkingmachines/Inkling",
     "thinkingmachines/Inkling-2-Small",
@@ -74,15 +73,31 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
+    "deepseek-ai/DeepSeek-V4-Pro-0813": [
       {
         "type": "toggle"
-      }
-    ],
-    "thinkingmachines/Inkling-2-Small": [
+      },
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "max"]
+        "values": ["high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "thinkingmachines/Inkling": [
@@ -91,16 +106,22 @@
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "meta-models/Muse-Glimmer-30B": [
+    "thinkingmachines/Inkling-2-Small": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
+        "values": ["minimal", "low", "medium", "high", "max"]
       }
     ],
-    "meta-models/Muse-Spark-Open-816B-A42B": [
+    "openai/gpt-oss-120b": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "reflection/Beam-1.0-501B-A23B": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "MiniMaxAI/MiniMax-M3.1-Flash": [
@@ -132,15 +153,6 @@
         "type": "toggle"
       }
     ],
-    "Qwen/Qwen3.8-Flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      }
-    ],
     "Qwen/Qwen3.5-9B": [
       {
         "type": "toggle"
@@ -151,13 +163,45 @@
         "type": "toggle"
       }
     ],
+    "Qwen/Qwen3.8-Flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
+      }
+    ],
     "elorian-labs/glimpse-1.0": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "meta-models/Muse-Glimmer-30B": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
+      }
+    ],
+    "meta-models/Muse-Spark-Open-816B-A42B": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh"]
+      }
+    ],
     "zai-org/GLM-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/GLM-5.3-Flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -170,56 +214,6 @@
       {
         "type": "effort",
         "values": ["high", "max"]
-      }
-    ],
-    "zai-org/GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4.1-Flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4-Pro-0813": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
-    "reflection/Beam-1.0-501B-A23B": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "openai/gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "Prism-ML/Ternary-Bonsai-27B": [
-      {
-        "type": "toggle"
       }
     ]
   }

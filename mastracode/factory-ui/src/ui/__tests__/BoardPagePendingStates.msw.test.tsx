@@ -1,6 +1,6 @@
-import type { FactoryTransitionResultRejected } from '@mastra/factory/rules/types';
+import type { FactoryTransitionResultRejected, FactoryDecisionSummary } from '@internal/factory-contract';
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { createMemoryRouter, matchRoutes, RouterProvider } from 'react-router';
@@ -8,9 +8,9 @@ import { describe, expect, it } from 'vitest';
 
 import { queryKeys } from '../../api/keys';
 import { listedRepository } from '../../../e2e/ui/factory-projects';
+import { pushableFeedStream } from '../../../e2e/ui/feed-stream';
 import { server } from '../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../../e2e/ui/render';
-import type { FactoryDecisionSummary } from '../domains/factory/services/decisions';
 import type { GithubIssue } from '../domains/factory/services/factory';
 import { createAppRoutes } from '../router';
 import { saveKanbanView } from './boardLayoutQueries';
@@ -336,6 +336,65 @@ describe('Board card pending states', () => {
     await waitFor(() => expect(screen.queryByText('Moving to Planning…')).not.toBeInTheDocument());
   });
 
+  describe('when the server takes a move on and answers it later', () => {
+    const INPUT_ID = 'input-1';
+
+    /** A board whose server answers the move `202`, and whose feed stream the test writes. */
+    async function submitMoveToPlanning() {
+      stubBoardEndpoints();
+      const stream = pushableFeedStream(FACTORY_ID);
+      server.use(
+        stream.handler,
+        http.post(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/:itemId/transition`, () =>
+          HttpResponse.json({ inputId: INPUT_ID }, { status: 202 }),
+        ),
+      );
+      const user = userEvent.setup();
+      const rendered = renderWorkBoard();
+      await screen.findByTestId('work-item-card');
+      await waitFor(() => expect(stream.open).toBe(true));
+
+      await user.click(screen.getByRole('button', { name: 'Actions for Fix login bug' }));
+      await user.click(await screen.findByRole('menuitem', { name: 'Move to Planning' }));
+      await screen.findByText('Moving to Planning…');
+      return { stream, ...rendered };
+    }
+
+    it('keeps the card "Moving to …" past the 202, until the feed says the move landed', async () => {
+      const { stream } = await submitMoveToPlanning();
+
+      // The 202 is long answered, and another move's answer is none of this card's business.
+      await act(() => delay(150));
+      stream.move({ inputId: 'another-move', status: 'accepted' });
+      await act(() => delay(150));
+      expect(screen.getByText('Moving to Planning…')).toBeInTheDocument();
+
+      stream.move({ inputId: INPUT_ID, status: 'accepted' });
+      await waitFor(() => expect(screen.queryByText('Moving to Planning…')).not.toBeInTheDocument());
+      expect(screen.queryByText(/busy/)).not.toBeInTheDocument();
+    });
+
+    it('puts the card back and says why, once, when the feed says the move was refused', async () => {
+      const { stream } = await submitMoveToPlanning();
+      const refusal = {
+        inputId: INPUT_ID,
+        status: 'rejected',
+        code: 'card_busy',
+        reason: "Another run can't start while this card is busy.",
+      } as const;
+
+      stream.move(refusal);
+      await waitFor(() => expect(screen.queryByText('Moving to Planning…')).not.toBeInTheDocument());
+      // The board's toast for a refused move, as when the server refuses at once; a repeat of the frame adds none.
+      const toasts = () =>
+        within(screen.getByRole('region', { name: /notifications/i })).queryAllByText(refusal.reason);
+      await waitFor(() => expect(toasts()).toHaveLength(1));
+      stream.move(refusal);
+      await act(() => delay(150));
+      expect(toasts()).toHaveLength(1);
+    });
+  });
+
   it('re-queues a failed rule effect from the card', async () => {
     stubBoardEndpoints();
     const retried: string[] = [];
@@ -376,6 +435,131 @@ describe('Board card pending states', () => {
 
     await waitFor(() => expect(retried).toEqual(['decision-1']));
     await waitForMutationsIdle(client);
+  });
+
+  it("says why a card's board run gave up on it in place of the generic failure, and the generic one where no run records it", async () => {
+    stubBoardEndpoints();
+    const failed = {
+      id: 'decision-1',
+      evaluationId: 'evaluation-1',
+      workItemId: ITEM_ID,
+      type: 'invokeSkill',
+      status: 'failed',
+      attempts: 5,
+      failureOccurrence: 1,
+      source: null,
+      failureCode: 'run_failed',
+      canRetry: true,
+      lastError: 'The model broke.',
+      createdAt: '2026-07-18T00:00:00.000Z',
+      updatedAt: '2026-07-18T00:01:00.000Z',
+      completedAt: null,
+    };
+    let runState: Record<string, unknown> | undefined;
+    let decision: Record<string, unknown> = failed;
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/decisions`, () =>
+        HttpResponse.json({ decisions: [decision] }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
+        HttpResponse.json(runState ? { runState } : {}),
+      ),
+    );
+
+    // The default engine records no run state: the card keeps the generic failure.
+    const first = renderWorkBoard();
+    const card = await screen.findByRole('article', { name: 'Fix login bug' });
+    expect(await within(card).findByText('Automated run could not start')).toBeVisible();
+    first.unmount();
+
+    runState = {
+      state: 'needs_attention',
+      phase: 'execute',
+      probes: 0,
+      attempts: 5,
+      failure: 'run_failed',
+      reason: 'Agent run ended in error',
+    };
+    renderWorkBoard();
+    const flagged = await screen.findByRole('article', { name: 'Fix login bug' });
+    expect(await within(flagged).findByText('Agent run ended in error')).toBeVisible();
+    expect(within(flagged).queryByText('Automated run could not start')).not.toBeInTheDocument();
+    expect(within(flagged).getByRole('button', { name: 'Retry' })).toBeVisible();
+    cleanup();
+
+    // A failed automatic move is not the run's to explain, whatever the run records.
+    decision = { ...failed, id: 'decision-2', type: 'transition', failureCode: 'stale' };
+    renderWorkBoard();
+    const moved = await screen.findByRole('article', { name: 'Fix login bug' });
+    expect(await within(moved).findByText('Automatic move failed')).toBeVisible();
+    expect(within(moved).queryByText('Agent run ended in error')).not.toBeInTheDocument();
+  });
+
+  it("keeps the generic failure until the card's board run records the failure the card shows", async () => {
+    stubBoardEndpoints();
+    const failed = {
+      id: 'decision-3',
+      evaluationId: 'evaluation-1',
+      workItemId: ITEM_ID,
+      type: 'invokeSkill',
+      status: 'failed',
+      attempts: 1,
+      failureOccurrence: 1,
+      source: null,
+      failureCode: 'run_overdue',
+      canRetry: true,
+      lastError: null,
+      createdAt: '2026-07-18T00:00:00.000Z',
+      updatedAt: '2026-07-18T00:01:00.000Z',
+      completedAt: null,
+    };
+    let decision: Record<string, unknown> = failed;
+    // The run still records the failure before this one: its reason is not this failure's.
+    let runState: Record<string, unknown> = {
+      state: 'needs_attention',
+      phase: 'execute',
+      probes: 0,
+      attempts: 5,
+      failure: 'run_failed',
+      reason: 'Agent run ended in error',
+    };
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/decisions`, () =>
+        HttpResponse.json({ decisions: [decision] }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
+        HttpResponse.json({ runState }),
+      ),
+    );
+
+    // Another failure of the same attempt count: still not the one the run records.
+    decision = { ...failed, attempts: 5 };
+    renderWorkBoard();
+    const otherFailure = await screen.findByRole('article', { name: 'Fix login bug' });
+    expect(await within(otherFailure).findByText('Automated run could not start')).toBeVisible();
+    expect(within(otherFailure).queryByText('Agent run ended in error')).not.toBeInTheDocument();
+    cleanup();
+
+    // A board rule's refusal reaches the decision as a failure it can't name: its attempt tells it apart.
+    decision = { ...failed, id: 'decision-4', failureCode: 'unknown' };
+    renderWorkBoard();
+    const refusedBefore = await screen.findByRole('article', { name: 'Fix login bug' });
+    expect(await within(refusedBefore).findByText('Automated run could not start')).toBeVisible();
+    expect(within(refusedBefore).queryByText('Agent run ended in error')).not.toBeInTheDocument();
+    cleanup();
+
+    // Once the run records the refusal, its reason is the card's.
+    runState = {
+      ...runState,
+      attempts: 1,
+      failure: 'forbidden',
+      reason: "A board rule refused the run's move: the board refused the move",
+    };
+    renderWorkBoard();
+    const refused = await screen.findByRole('article', { name: 'Fix login bug' });
+    expect(
+      await within(refused).findByText("A board rule refused the run's move: the board refused the move"),
+    ).toBeVisible();
   });
 
   it('opens the session a card shows from the card itself', async () => {
