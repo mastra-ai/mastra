@@ -73,6 +73,30 @@ for await (const chunk of stream.textStream) {
 }
 ```
 
+## Delegate to workflows
+
+A parent agent can also delegate to workflows. Add them to the [`workflows`](/reference/agents/agent#constructor-parameters) option next to `agents`. Mastra converts each workflow to a `workflow-<key>` tool, the same way it converts each subagent to an `agent-<key>` tool. The model calls the tool with `inputData` that matches the workflow's `inputSchema`, plus `initialState` when the workflow defines a `stateSchema`. The tool starts a new run and returns its `runId` with the workflow `result`. When the run finishes with a failed status, the tool returns the `runId` with an `error` message instead, and the model can read it. When the workflow throws during execution, the tool call fails with an `AGENT_WORKFLOW_TOOL_EXECUTION_FAILED` error. Give each workflow a `description` so the parent agent knows when to use it.
+
+A delegation doesn't always finish in one call. When a workflow step suspends, the tool call suspends too, and the parent agent emits a `tool-call-suspended` chunk with the step's `suspendPayload`. Resuming the tool call resumes the same workflow run, not a new one. See [use `suspend()` in supervisor agents](/docs/agents/human-in-the-loop#use-suspend-in-supervisor-agents).
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { researchWorkflow } from '../workflows/research-workflow'
+
+// researchAgent and writingAgent are defined in this file, as in the Quickstart
+
+const parentAgent = new Agent({
+  id: 'parent-agent',
+  instructions: 'You coordinate research and writing using specialized agents and workflows.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  agents: { researchAgent, writingAgent },
+  // highlight-next-line
+  workflows: { researchWorkflow }, // tool name: "workflow-researchWorkflow"
+})
+```
+
+The delegation hooks below run for subagents only. For more on workflow tools, see [Workflows as tools](/docs/agents/tools#workflows-as-tools).
+
 ## Delegation hooks
 
 Delegation hooks let you intercept, modify, or reject delegations as they happen. Configure them under the `delegation` option, either in the agent's `defaultOptions` or per-call.

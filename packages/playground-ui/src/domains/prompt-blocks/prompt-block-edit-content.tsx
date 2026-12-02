@@ -204,7 +204,7 @@ export function PromptBlockEditContent({
         </Notice>
       )}
       <Form className="h-full">
-        <PromptBlockEditMain form={form} formResetKey={formResetKey} />
+        <PromptBlockEditMain form={form} formResetKey={formResetKey} sourceKey={sourceKey} />
       </Form>
     </AgentEditLayout>
   );

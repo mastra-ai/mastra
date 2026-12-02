@@ -21,6 +21,7 @@ import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components
 import { getShortId } from '@/ds/components/Text';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { useLinkComponent } from '@/lib/framework';
+import { scoreSearch } from '@/lib/search/search-score';
 import type { ListSort } from '@/lib/sort/sort-by';
 
 export interface ExperimentsListProps {
@@ -215,15 +216,9 @@ export function ExperimentsList({
   }, [experiments, sort]);
 
   const filteredData = useMemo(() => {
-    const term = search.toLowerCase();
     return sortedExperiments.filter(exp => {
       const dsName = exp.datasetId ? (datasetMap.get(exp.datasetId) ?? '') : '';
-      const matchesSearch =
-        !term ||
-        exp.id.toLowerCase().includes(term) ||
-        (exp.name ?? '').toLowerCase().includes(term) ||
-        dsName.toLowerCase().includes(term) ||
-        (exp.targetId ?? '').toLowerCase().includes(term);
+      const matchesSearch = scoreSearch(exp.name ?? exp.id, search, [exp.id, dsName, exp.targetId ?? '']) > 0;
       const matchesStatus = statusFilter === 'all' || exp.status === statusFilter;
       const matchesDataset = datasetFilter === 'all' || exp.datasetId === datasetFilter;
       return matchesSearch && matchesStatus && matchesDataset;

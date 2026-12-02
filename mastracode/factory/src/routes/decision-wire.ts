@@ -26,6 +26,7 @@ function summarySource(decision: Record<string, unknown>): WorkItemSource | null
     source === 'gitlab-issue' ||
     source === 'gitlab-pr' ||
     source === 'linear-issue' ||
+    source === 'jira-issue' ||
     source === 'manual'
     ? source
     : null;

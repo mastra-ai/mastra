@@ -57,6 +57,39 @@ With `interval: 'day'` every line shows a date, such as `UTC: Wednesday, Novembe
 
 One provider instance can be listed on several agents and serves every thread.
 
+## Zones from user messages
+
+When your app knows a user's time zone, put it in `attributes.timeZone` on the message. The model sees the attribute on the user's message, and the provider adds a line with the time where that user is:
+
+```typescript title="src/mastra/signals.ts"
+agent.sendMessage(
+  { contents: 'When should we meet?', attributes: { timeZone: 'Asia/Tokyo' } },
+  { resourceId: 'user_123', threadId: 'thread_456' },
+)
+```
+
+```xml
+<current-time>
+UTC: Tuesday, December 1, 2026 at 4:15 PM UTC
+Asia/Tokyo: Wednesday, December 2, 2026 at 1:15 AM GMT+9
+</current-time>
+```
+
+The provider reads `timeZone` from messages users write, in this order. It uses the first one set to a non-empty string:
+
+1. `attributes.timeZone` on a message sent with `sendMessage()` or a `user` signal. The model sees it too.
+1. `metadata.timeZone` on that signal. The model doesn't see it.
+1. `metadata.timeZone` on an AI SDK v4 or v5 UI message passed to `generate()` or `stream()`. UI messages have no attributes, and they keep their `metadata` in memory.
+
+Set the zone in one place. When `attributes` has a value, the provider ignores `metadata` on that message. If that value isn't a time zone, the message adds no zone. The provider ignores assistant messages and other signals. Legacy messages that carry `threadId` or `resourceId` drop their metadata, so their zones aren't read.
+
+- **Which zones show.** At each step the provider looks at the user messages in the context, newest first. It adds up to `messageTimeZones.max` zones (default 10) after the configured zones, sorted by name. A zone equal to a configured one adds no line. Each learned zone shows its canonical name, so `Asia/Kolkata` can show as `Asia/Calcutta`.
+- **Bounded work.** The provider checks at most 16 distinct values a step. A zone behind 16 newer distinct values isn't shown, even below the limit. No more than 16 learned zones can show, whatever `max` is. It returns when fewer values sit in front of it, or when its user writes again.
+- **Values it can't use are skipped.** A value that isn't a string, is longer than 64 characters or isn't a time zone is ignored, and the step goes on.
+- **A new zone starts a fresh snapshot.** When the set of zones changes, the provider adds a full snapshot with the new list. Deltas then cover every zone in it.
+- **Zones leave with their messages.** A zone stays while the context holds a message that carries it. The next step drops the zone when memory stops loading that message or an input processor removes it. A `prepareStep` callback and a `processLLMRequest` rewrite run after the provider. A message removed there still keeps its zone in the tag for that step.
+- **Agents on one thread can disagree.** Agents that load different amounts of history can see different zones. Each then adds its own snapshot when it runs.
+
 ## Requirements and cost
 
 - **Memory is required.** Like every state signal, the time lane is tracked on a memory-backed thread. Listing the provider on an agent without memory makes every run fail with `computeStateSignal requires Mastra memory with an active resourceId and threadId`.
@@ -106,6 +139,14 @@ One provider instance can be listed on several agents and serves every thread.
     isOptional: true,
     description:
       'Overrides the text the model sees. By default the text matches the interval: the date for `day`, the date and hour for whole-hour intervals, and the date and time to the minute otherwise, each with the zone name. Deltas then show only the time of day, or the full date after it rolls over. With an override, every delta repeats the full override text.',
+  },
+  {
+    name: 'messageTimeZones',
+    type: 'boolean | { max?: number }',
+    isOptional: true,
+    defaultValue: 'true',
+    description:
+      'Adds the zones users send as `timeZone` in the attributes or metadata of their messages, after the configured zones. `max` caps how many such zones show; it defaults to 10 and must be a positive integer. Set `false` to show only the configured zones. See [Zones from user messages](#zones-from-user-messages).',
   },
   {
     name: 'align',

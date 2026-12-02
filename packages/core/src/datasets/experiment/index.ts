@@ -626,7 +626,7 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
           let itemScores: Awaited<ReturnType<typeof runScorersForItem>> = [];
           if (!preflightError) {
             const workflowData =
-              execResult.stepResults || execResult.stepExecutionPath
+              execResult.stepResults || execResult.stepExecutionPath || execResult.spanId
                 ? {
                     stepResults: execResult.stepResults,
                     stepExecutionPath: execResult.stepExecutionPath,

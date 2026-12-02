@@ -19,7 +19,7 @@ export function SideDrawer({
       <DrawerPortal>
         <DrawerBackdrop />
         <DrawerViewport>
-          <DrawerPopup className="w-[calc(100vw-2.5rem)] max-w-md">
+          <DrawerPopup>
             <DrawerTitle className="sr-only">{title}</DrawerTitle>
             <div className="flex min-h-0 flex-1 flex-col">{children}</div>
           </DrawerPopup>
