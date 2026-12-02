@@ -1,5 +1,10 @@
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
-import type { KnowledgeNote, KnowledgePage, KnowledgePin } from '../storage/domains/knowledge/pages';
+import type {
+  KnowledgeNote,
+  KnowledgePage,
+  KnowledgePageWrite,
+  KnowledgePin,
+} from '../storage/domains/knowledge/pages';
 
 /**
  * One committed write to a Knowledge store. Events carry ids only: a listener serving people (a UI
@@ -46,7 +51,25 @@ const note = (op: 'add' | 'restamp' | 'remove' | 'restore') => (result: unknown)
   return { kind: 'note', op, pageId, noteId: id } as Change;
 };
 
-type Describe = (result: unknown, input: any, fromScopeId: string | undefined) => Change | null;
+type Describe = (result: unknown, input: any, fromScopeId: string | undefined) => Change | Change[] | null;
+
+/** The event each single write would emit for `write`, so a batch emits what its single writes would. */
+function describePageWrite(write: KnowledgePageWrite): Change | null {
+  switch (write.op) {
+    case 'create':
+    case 'update':
+    case 'delete':
+      return { kind: 'page', op: write.op, pageId: write.id, scopeId: write.scopeId };
+    case 'move':
+      return { kind: 'page', op: 'move', pageId: write.id, scopeId: write.scopeId, fromScopeId: write.fromScopeId };
+    case 'add-note':
+      return { kind: 'note', op: 'add', pageId: write.pageId, noteId: write.id };
+    case 'remove-note':
+      return { kind: 'note', op: 'remove', pageId: write.pageId, noteId: write.id };
+    case 'replace-links':
+      return null;
+  }
+}
 
 /** The page-store writes that emit, and the event each one's result maps to. */
 const WRITES: Record<string, Describe> = {
@@ -65,6 +88,8 @@ const WRITES: Record<string, Describe> = {
     const { id, scopeId } = result as KnowledgePage;
     return { kind: 'page', op: 'merge', pageId: id, scopeId, sourceId: input.sourceId, fromScopeId };
   },
+  applyPageWrites: (_result, input: { writes: KnowledgePageWrite[] }) =>
+    input.writes.map(describePageWrite).filter((change): change is Change => change !== null),
   addNote: note('add'),
   restampNote: note('restamp'),
   removeNote: note('remove'),
@@ -162,11 +187,20 @@ export function emitKnowledgeChanges(
         }
         const result = await value.call(target, input, ...rest);
         if (!listening()) return result;
+        let changes: Change[] = [];
         try {
           const change = describe(result, input, fromScopeId);
-          if (change) report(change);
+          changes = Array.isArray(change) ? change : change ? [change] : [];
         } catch (error) {
           onError(error);
+        }
+        // One listener failing must not cost the rest of a batch its notifications.
+        for (const one of changes) {
+          try {
+            report(one);
+          } catch (error) {
+            onError(error);
+          }
         }
         return result;
       };

@@ -109,7 +109,7 @@ export class TitleExtractor extends BaseExtractor {
     const titlesByDocument: Record<string, string> = {};
 
     for (const [key, nodes] of Object.entries(nodesByDocument)) {
-      const titleCandidates = await this.getTitlesCandidates(nodes);
+      const titleCandidates = await this.getTitlesCandidates(nodes.slice(0, this.nodes));
       const combinedTitles = titleCandidates.join(', ');
 
       let title = '';

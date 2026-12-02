@@ -7,7 +7,7 @@ description: "Browse AbliteratedLLM model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/abliteratedllm.svg" alt="AbliteratedLLM logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />AbliteratedLLM
 
-Access 15 AbliteratedLLM models through Mastra's model router. Authentication is handled automatically using the `ABLITERATEDLLM_API_KEY` environment variable.
+Access 16 AbliteratedLLM models through Mastra's model router. Authentication is handled automatically using the `ABLITERATEDLLM_API_KEY` environment variable.
 
 Learn more in the [AbliteratedLLM documentation](https://abliteratedllm.dev/docs/models).
 
@@ -59,15 +59,15 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "abliteratedllm/deepseek-v4.1-flash-1017-ultrafast",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 1048576,
-    "inputCost": 2.16,
-    "outputCost": 8.64
+    "maxOutput": 131072,
+    "inputCost": 1.08,
+    "outputCost": 4.32
   },
   {
     "model": "abliteratedllm/deepseek-v4.1-flash-original",
@@ -104,6 +104,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 1.26,
     "outputCost": 3.96
+  },
+  {
+    "model": "abliteratedllm/glm-5.3-cyber-abliterated",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.9,
+    "outputCost": 1.8
   },
   {
     "model": "abliteratedllm/glm-5.3-fast",

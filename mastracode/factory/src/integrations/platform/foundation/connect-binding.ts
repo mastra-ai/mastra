@@ -72,12 +72,26 @@ export interface PlatformConnectBindingOptions {
   linkOrgConnectionsAtBoot?: boolean;
   /** Narrows the provider's connections further, e.g. to one configured connection id. */
   filter?: (connection: PlatformConnection) => boolean;
-  /** How long a connection listing is reused. Defaults to 30 seconds. */
+  /**
+   * How long an active connection listing is reused. Defaults to 30 seconds.
+   * A listing with no active connection is reused for at least five minutes;
+   * a value longer than that is honoured for it too.
+   */
   cacheTtlMs?: number;
   now?: () => number;
 }
 
 export const DEFAULT_CONNECTION_CACHE_TTL_MS = 30_000;
+
+/**
+ * The shortest time a listing with no active connection is reused. An idle
+ * binding has nothing to poll for, so its listing is kept for far longer than
+ * an active one. With the default `cacheTtlMs`, five minutes is the
+ * rediscovery window: a connection made entirely outside the Factory starts
+ * being polled at most this late, without a restart, and normal active
+ * listings keep their 30-second reuse.
+ */
+const IDLE_CONNECTION_CACHE_TTL_MS = 5 * 60_000;
 
 /**
  * Thrown by {@link PlatformConnectBinding.proxy} when the platform reports
@@ -126,10 +140,12 @@ export class PlatformConnectBinding {
 
   readonly #filter: ((connection: PlatformConnection) => boolean) | undefined;
   readonly #cacheTtlMs: number;
+  /** Effective TTL for a listing with no active connection; never shorter than {@link #cacheTtlMs}. */
+  readonly #idleTtlMs: number;
   readonly #now: () => number;
   readonly #linkedListeners = new Set<() => void>();
 
-  #cache: { at: number; connections: Promise<PlatformConnection[]> } | undefined;
+  #cache: { at: number; ttlMs: number; connections: Promise<PlatformConnection[]> } | undefined;
   #generation = 0;
   #bootLinking: Promise<void> | undefined;
   #needsLinking = new Map<string, NeedsLinkingEntry>();
@@ -148,34 +164,50 @@ export class PlatformConnectBinding {
     this.linkOrgConnectionsAtBoot = options.linkOrgConnectionsAtBoot ?? false;
     this.#filter = options.filter;
     this.#cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CONNECTION_CACHE_TTL_MS;
+    this.#idleTtlMs = Math.max(this.#cacheTtlMs, IDLE_CONNECTION_CACHE_TTL_MS);
     this.#now = options.now ?? Date.now;
   }
 
   /**
    * The project's `active` and `needs_reauth` connections for the provider
-   * keys, from the project listing. Reused for 30 seconds; `fresh` skips the
-   * cache. Once boot linking has started, reads wait for it to settle, so
-   * they never see the listing from before the org's connections were
-   * linked.
+   * keys, from the project listing. An active listing is reused for 30
+   * seconds by default; a listing with no `active` connection is idle and
+   * reused for at least five minutes (longer if `cacheTtlMs` is longer), so a
+   * binding with nothing to poll for does not re-ask on every interval while
+   * a connection made outside the Factory is still discovered without a
+   * restart. `fresh` skips the cache either way. Once
+   * boot linking has started, reads wait for it to settle, so they never see
+   * the listing from before the org's connections were linked.
    */
   async listConnections(options: { fresh?: boolean } = {}): Promise<PlatformConnection[]> {
     if (this.#bootLinking) await this.#bootLinking;
     const cached = this.#cache;
-    if (!options.fresh && cached && this.#now() - cached.at < this.#cacheTtlMs) return cached.connections;
+    if (!options.fresh && cached && this.#now() - cached.at < cached.ttlMs) return cached.connections;
     const generation = this.#generation;
     const connections = this.#readProjectConnections();
-    this.#cache = { at: this.#now(), connections };
-    connections.catch(() => {
-      // A failed read must not be served from the cache.
-      if (this.#cache?.connections === connections && this.#generation === generation) this.#cache = undefined;
-    });
+    // An in-flight entry starts at the active TTL; a resolved idle listing is
+    // extended to the idle TTL below, so a rejected read never becomes a long
+    // cached failure.
+    const entry = { at: this.#now(), ttlMs: this.#cacheTtlMs, connections };
+    this.#cache = entry;
+    connections.then(
+      resolved => {
+        if (this.#cache === entry && this.#generation === generation && !resolved.some(isActiveConnection)) {
+          entry.ttlMs = this.#idleTtlMs;
+        }
+      },
+      () => {
+        // A failed read must not be served from the cache.
+        if (this.#cache === entry && this.#generation === generation) this.#cache = undefined;
+      },
+    );
     return connections;
   }
 
   /** Active connections, sorted by id so aggregate page cursors stay valid across requests. */
   async activeConnections(): Promise<PlatformConnection[]> {
     return (await this.listConnections())
-      .filter(connection => connection.status === 'active')
+      .filter(isActiveConnection)
       .sort((left, right) => left.id.localeCompare(right.id));
   }
 
@@ -480,6 +512,10 @@ export class PlatformConnectBinding {
       ? new PlatformConnectionNotConnectedError(connectionId, { cause: error })
       : error;
   }
+}
+
+function isActiveConnection(connection: PlatformConnection): boolean {
+  return connection.status === 'active';
 }
 
 function toPlatformConnection(connection: ProjectConnection): PlatformConnection {

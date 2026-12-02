@@ -1,10 +1,11 @@
-import type { ModelPack, ModelSelectionRequest, ResolvedModelSelection } from '@mastra/factory/model-packs';
+import type { ModelPack, ModelSelectionRequest, ResolvedModelSelection } from '@internal/factory-contract';
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
+import { RouterSessionHost } from '../../../context/RouterSessionHost';
 import { describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../../e2e/ui/msw-server';
@@ -12,13 +13,13 @@ import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../
 import type { AvailableModelOption } from '../../../../../../hooks/useAvailableModels';
 import type { SessionModelCatalog } from '../../../../../../hooks/useSessionModelCatalog';
 import type { SessionModelResponse, SessionModelTarget } from '../../../../../../hooks/useSessionModel';
-import { ChatConnectionContext } from '../../../context/ChatConnectionContext';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
 import { ChatModelsProvider } from '../../../context/ChatModelsProvider';
-import { ChatSessionContext } from '../../../context/ChatSessionContext';
-import type { ChatSessionContextApi } from '../../../context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { ChatThinkingProvider } from '../../../context/ChatThinkingProvider';
 import { AGENT_CONTROLLER_ID } from '../../../services/constants';
-import { ModelPicker } from '../ModelPicker';
+import { ModelPicker } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine/ModelPicker';
 
 if (typeof globalThis.Element !== 'undefined' && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
@@ -112,30 +113,32 @@ function renderPicker({ modelId, modelSelection }: { modelId: string; modelSelec
   );
   const rendered = renderWithProviders(
     <MemoryRouter>
-      <ChatSessionContext.Provider value={session}>
-        <ChatConnectionContext.Provider
-          value={{
-            status: 'ready',
-            state: {
-              controllerId: AGENT_CONTROLLER_ID,
-              sessionId: 'session-1',
-              resourceId: 'user-1',
-              modeId: 'build',
-              modelId,
-            },
-          }}
-        >
-          <ChatModelsProvider>
-            <ChatThinkingProvider>
-              <ModelPicker />
-              <Toaster position="bottom-right" />
-            </ChatThinkingProvider>
-          </ChatModelsProvider>
-        </ChatConnectionContext.Provider>
-      </ChatSessionContext.Provider>
+      <RouterSessionHost>
+        <ChatSessionContext.Provider value={session}>
+          <ChatConnectionContext.Provider
+            value={{
+              status: 'ready',
+              state: {
+                controllerId: AGENT_CONTROLLER_ID,
+                sessionId: 'session-1',
+                resourceId: 'user-1',
+                modeId: 'build',
+                modelId,
+              },
+            }}
+          >
+            <ChatModelsProvider>
+              <ChatThinkingProvider>
+                <ModelPicker />
+                <Toaster position="bottom-right" />
+              </ChatThinkingProvider>
+            </ChatModelsProvider>
+          </ChatConnectionContext.Provider>
+        </ChatSessionContext.Provider>
+      </RouterSessionHost>
     </MemoryRouter>,
   );
-  return { ...rendered, requests, catalogReads: () => catalogReads };
+  return { ...rendered, catalog, requests, catalogReads: () => catalogReads };
 }
 
 async function openPacks(user: UserEvent) {
@@ -153,6 +156,28 @@ function checkedModels(): string[] {
 }
 
 describe('ModelPicker packs', () => {
+  it('saves a thinking level on the model of the phase the card is in now, not the one it left', async () => {
+    const user = userEvent.setup();
+    const { client, catalog, requests } = renderPicker({
+      modelId: 'openai/gpt-5',
+      modelSelection: { kind: 'pack', packId: quick.id },
+    });
+
+    await openPacks(user);
+    expect(await screen.findByRole('group', { name: 'Thinking: Low (Quick pack)' })).toBeInTheDocument();
+    // The card moves to a phase on the Build pack; this chat has not read the selection since.
+    catalog.modelSelection = { kind: 'pack', packId: build.id };
+    const ramp = screen.getByRole('slider', { name: 'Thinking' });
+    await waitFor(() => expect(ramp).toBeEnabled());
+    fireEvent.change(ramp, { target: { value: '3' } });
+    fireEvent.keyUp(ramp);
+    await waitForMutationsIdle(client);
+
+    expect(requests.map(request => request.selection)).toEqual([
+      { kind: 'model', modelId: 'anthropic/claude-sonnet-4-6', thinkingLevel: 'high' },
+    ]);
+  });
+
   it('names the default pack and its first model on the trigger and checks only the pack', async () => {
     const user = userEvent.setup();
     renderPicker({ modelId: 'anthropic/claude-sonnet-4-6', modelSelection: { kind: 'pack', packId: build.id } });
@@ -260,6 +285,27 @@ describe('ModelPicker packs', () => {
     await waitForMutationsIdle(client);
 
     expect(requests.map(request => request.selection)).toEqual([{ kind: 'default' }]);
+  });
+
+  it('saves no model when the selection cannot be read again before a thinking change', async () => {
+    const user = userEvent.setup();
+    const { client, requests } = renderPicker({
+      modelId: 'openai/gpt-5',
+      modelSelection: { kind: 'pack', packId: quick.id },
+    });
+
+    await openPacks(user);
+    expect(await screen.findByRole('group', { name: 'Thinking: Low (Quick pack)' })).toBeInTheDocument();
+    // The card moved phase and the next read of the selection fails: the cached one names the phase it left.
+    server.use(http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({}, { status: 500 })));
+    const ramp = screen.getByRole('slider', { name: 'Thinking' });
+    await waitFor(() => expect(ramp).toBeEnabled());
+    fireEvent.change(ramp, { target: { value: '3' } });
+    fireEvent.keyUp(ramp);
+    await waitForMutationsIdle(client);
+
+    expect(await screen.findByText('Request failed (500)')).toBeInTheDocument();
+    expect(requests).toEqual([]);
   });
 
   it("runs the pack's first model exactly when the thinking level changes on a pack", async () => {

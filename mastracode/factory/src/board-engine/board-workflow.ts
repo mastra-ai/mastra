@@ -1,3 +1,4 @@
+import { CARD_RUN_STATES } from '@internal/factory-contract';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 
@@ -10,21 +11,17 @@ export function boardRunId(workItemId: string): string {
   return `${RUN_ID_PREFIX}${workItemId}`;
 }
 
-export const FACTORY_CARD_STEP_STATES = [
-  'resting',
-  'awaiting_start',
-  'running',
-  'probing',
-  'awaiting_approval',
-  'needs_attention',
-  'terminal',
-] as const;
+/** The wire's run states, so what the engine records is what the card detail route answers. */
+export const FACTORY_CARD_STEP_STATES = CARD_RUN_STATES;
 
 /** How many run ends a card's run remembers; a telling that comes later than this many others is rare. */
 export const COUNTED_RUN_ENDS = 8;
 
 /** How many moves a card's run remembers applying, so a move answered again isn't read as a new one. */
 export const APPLIED_MOVES = 8;
+
+/** How many failed attempts a card's run remembers, so an attempt told of again counts once. */
+export const COUNTED_FAILURES = 8;
 
 const runStateSchema = z.object({
   state: z.enum(FACTORY_CARD_STEP_STATES).optional(),
@@ -34,8 +31,22 @@ const runStateSchema = z.object({
   probes: z.number().int().nonnegative().optional(),
   lastOutcome: z.string().optional(),
   reason: z.string().optional(),
+  /** Which attempt at running this phase failed last; a phase starts with none. */
+  attempts: z.number().int().nonnegative().optional(),
+  /** The key of the run decision the card's last move queued in this phase: a Stop of another run isn't its. */
+  runKey: z.string().optional(),
+  /** The failure code that left the card needing attention, never its error text. */
+  failure: z.string().optional(),
+  /** When a `running` or `probing` card is looked at again if nothing else happened (epoch ms). */
+  deadlineAt: z.number().int().nonnegative().optional(),
+  /** A live probe past its deadline was given a running window once; past that one too, it is overdue. */
+  probeExtended: z.boolean().optional(),
+  /** The latest failed attempts heard (decision id and attempt), so telling of one again counts nothing. */
+  countedFailures: z.array(z.string()).max(COUNTED_FAILURES).optional(),
   /** The latest run ends heard, so telling of one again counts nothing. */
   countedRunEnds: z.array(z.string()).max(COUNTED_RUN_ENDS).optional(),
+  /** The board engine era the record was written in: one of an earlier era may miss what happened to the card since. */
+  era: z.string().optional(),
   /** Ids of the latest transitions applied: the transition service answers a repeated request with the first one's result. */
   appliedMoves: z.array(z.string()).max(APPLIED_MOVES).optional(),
 });
@@ -44,7 +55,10 @@ const runStateSchema = z.object({
  * What a card is doing, as its board run last recorded it: phase keys, counts and short reasons,
  * never a request or who made it. Empty until the run applied its first input.
  */
-export type FactoryCardRunState = Omit<FactoryCardRunRecord, 'countedRunEnds' | 'appliedMoves' | 'board'>;
+export type FactoryCardRunState = Omit<
+  FactoryCardRunRecord,
+  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runKey' | 'probeExtended' | 'era'
+>;
 
 /** Everything the run carries from one input to the next. */
 export type FactoryCardRunRecord = z.infer<typeof runStateSchema>;
@@ -56,6 +70,8 @@ export interface FactoryBoardWorkflowDeps {
    * Factory didn't make) applies nothing and answers nothing, which keeps the state as it was.
    */
   apply(inputId: string, workItemId: string, state: FactoryCardRunRecord): Promise<FactoryCardRunRecord | undefined>;
+  /** How the workflow stores new runs (`1` or `2`). Defaults to `1`. @experimental */
+  storageVersion?: 1 | 2;
 }
 
 /**
@@ -85,6 +101,7 @@ export function createFactoryBoardWorkflow(deps: FactoryBoardWorkflowDeps) {
     id: FACTORY_BOARD_WORKFLOW_ID,
     inputSchema: runStateSchema,
     outputSchema: runStateSchema,
+    options: { storageVersion: deps.storageVersion ?? 1 },
   })
     .dountil(phase, async () => false)
     .commit();

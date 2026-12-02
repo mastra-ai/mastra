@@ -1,6 +1,7 @@
 export * from './defaults-card';
 export * from './list-heading';
 export * from './model-pack-list';
+export * from './model-pack-section';
 export * from './model-pack-set';
 export * from './model-packs';
 export * from './model-picker-catalog';
@@ -22,3 +23,4 @@ export * from './model-pack-entry-label';
 export * from './model-pack-header';
 export * from './model-pack-model-picker';
 export * from './model-pack-timeline';
+export * from './providers';

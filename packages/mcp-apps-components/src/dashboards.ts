@@ -113,7 +113,7 @@ export type DashboardTableColumnOptions =
   | {
       type: 'value';
       value: DashboardValueExpr;
-      format: 'count' | 'usd' | 'duration' | 'percent';
+      format: 'count' | 'usd' | 'duration' | 'percent' | 'score';
       emphasis?: boolean;
       missing?: number;
       additive?: boolean;

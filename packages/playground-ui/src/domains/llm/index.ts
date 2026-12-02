@@ -6,9 +6,13 @@ export { ProviderMark } from './provider-mark';
 export type { ProviderMarkProps } from './provider-mark';
 export { ModelPicker } from './model-picker';
 export type { ModelPickerProps } from './model-picker';
+export { catalogModelPickerValue, findCatalogModel, modelPickerProviders } from './model-picker-catalog';
+export type { ModelPickerCatalogModel } from './model-picker-catalog';
+export { MissingProviderKeyNotice, ModelNotice } from './model-notice';
 export type {
   ModelPickerAddProvider,
   ModelPickerModel,
+  ModelPickerNotice,
   ModelPickerProvider,
   ModelPickerValue,
 } from './model-picker-types';
