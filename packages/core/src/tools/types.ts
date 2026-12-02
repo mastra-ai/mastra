@@ -378,6 +378,8 @@ export type MastraToolInvocationOptions = ToolInvocationOptions &
     resumeData?: any;
     /** Framework-resolved delegated run ID recovered from persisted suspension state. */
     suspendedToolRunId?: string;
+    /** The agent run executing this tool call; becomes `context.agent.runId`. */
+    runId?: string;
     /** The payload the tool previously suspended with, when resuming. */
     suspendPayload?: any;
     outputWriter?: OutputWriter;
