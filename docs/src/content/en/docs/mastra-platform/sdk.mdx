@@ -223,7 +223,8 @@ Managed agent requests throw the [`@mastra/client-js`](/reference/client-js/mast
 ## Limitations
 
 - Approving or declining a managed agent's tool calls, and resuming or stopping its runs, require a signed-in user's token. Project access tokens and organization API keys can't do this yet.
-- Request context values that aren't JSON, and keys reserved by Mastra (those starting with `mastra__` or `__mastra_`), aren't sent to a managed agent run.
+- Request context values that aren't JSON, and keys reserved by Mastra (those starting with `mastra__` or `__mastra_`), aren't sent to a managed agent run or tool call.
+- The signed-in user, their roles, and their permissions stay local. The server auth middleware also copies them to `user`, `userRoles`, and `userPermissions`, and those keys are left out when the matching `mastra__` key is present. Values your app sets under those names without the auth middleware are still sent.
 
 ## Related
 

@@ -49,7 +49,7 @@ console.log(response.text)
     name: 'requestContext',
     type: 'RequestContext | Record<string, unknown>',
     description:
-      'Values for the run. Only JSON values are sent, and keys starting with `mastra__` or `__mastra_` are left out.',
+      'Values for the run and its tool calls. Only JSON values are sent. Keys starting with `mastra__` or `__mastra_` are left out, and so are `user`, `userRoles`, and `userPermissions` when the server auth middleware set them (its matching `mastra__` key is present). Your own values under those names are still sent.',
     isOptional: true,
   },
   {
