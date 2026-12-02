@@ -13,7 +13,7 @@ import { LoginSelectorComponent } from '../components/login-selector.js';
 import { showModalOverlay } from '../overlay.js';
 import type { SlashCommandContext } from './types.js';
 
-/** Each account with its owner, when the name the user gave it no longer says whose it is. */
+/** Each account with its owner, unless its name is the owner already. */
 function toManagedAccounts(providerId: string, accounts: OAuthAccountRecord[]) {
   const provider = getOAuthProviders().find(p => p.id === providerId);
   return accounts.map(account => {
@@ -22,7 +22,7 @@ function toManagedAccounts(providerId: string, accounts: OAuthAccountRecord[]) {
       id: account.id,
       label: account.label,
       active: account.active,
-      ...(owner && !account.label.includes(owner) ? { owner } : {}),
+      ...(owner && account.label !== owner ? { owner } : {}),
     };
   });
 }
