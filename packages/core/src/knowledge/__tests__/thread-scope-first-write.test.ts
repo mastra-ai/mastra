@@ -44,6 +44,9 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
 
     expect(await thread()).toBeUndefined();
+    // #31308: a held scope with no page yet lists with its first-write role and `empty`.
+    const before = (await call('knowledge_read', {})).scopes.find((s: any) => s.address === 'thread:t-1');
+    expect(before).toMatchObject({ role: 'owner', can: 'write', empty: true });
     const created = await store.getScopesByAddress(['org:acme', 'resource:u-1', 'team:eng', 'team:eng/internal']);
     expect(created.map(scope => scope.address).sort()).toEqual([
       'org:acme',
@@ -69,6 +72,9 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     const page = await store.getPageByPath({ scopeId: scope!.id, path: ['plan'], read: 'all' });
     expect(page?.id).toBe(result.page.id);
     expect((await call('knowledge_read', { page: 'thread:t-1#plan' })).page.name).toBe('Plan');
+    const after = (await call('knowledge_read', {})).scopes.find((s: any) => s.address === 'thread:t-1');
+    expect(after).toMatchObject({ role: 'owner', can: 'write' });
+    expect(after.empty).toBeUndefined();
   });
 
   it('writing the thread scope page body creates the scope', async () => {
