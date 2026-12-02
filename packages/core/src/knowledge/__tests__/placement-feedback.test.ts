@@ -42,6 +42,21 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     expect(created.warning).toContain('key "x"');
   });
 
+  it('looks up at most 8 sections for a long path name', async () => {
+    const storage = new InMemoryStore();
+    const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+    const { page } = caller(knowledge, ['org:acme']);
+    await page({ name: 'Seed', key: 'seed' });
+    const pages = await storage.getStore('knowledge');
+    const lookups = vi.spyOn(pages!, 'getPageByPath');
+
+    const created = await page({ name: Array.from({ length: 200 }, (_, i) => `s${i}`).join('/') });
+
+    expect(created.page).toBeDefined();
+    expect(created.warning).toContain('name is only a title, not a path');
+    expect(lookups.mock.calls.length).toBeLessThanOrEqual(8);
+  });
+
   it('never names the created page itself as the section to move into', async () => {
     const { page } = setup();
     const created = await page({ name: 'billing/refunds', key: 'billing' });
