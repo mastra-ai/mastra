@@ -951,10 +951,11 @@ export class LibSQLDB {
         `CREATE INDEX IF NOT EXISTS "mastra_ai_spans_roots_started_at_idx" ON "${TABLE_SPANS}" ("startedAt" DESC) WHERE "parentSpanId" IS NULL`,
       );
       await this.client.execute(
-        `CREATE INDEX IF NOT EXISTS "mastra_ai_spans_roots_thread_started_at_idx" ON "${TABLE_SPANS}" ("threadId", "startedAt" DESC) WHERE "parentSpanId" IS NULL`,
-      );
-      await this.client.execute(
         `CREATE INDEX IF NOT EXISTS "mastra_ai_spans_trace_started_at_idx" ON "${TABLE_SPANS}" ("traceId", "startedAt")`,
+      );
+      // Last, so a failed build of this newer index cannot skip the ones above.
+      await this.client.execute(
+        `CREATE INDEX IF NOT EXISTS "mastra_ai_spans_roots_thread_started_at_idx" ON "${TABLE_SPANS}" ("threadId", "startedAt" DESC) WHERE "parentSpanId" IS NULL`,
       );
       this.#logger.debug(`LibSQLDB: Ensured trace read indexes for ${TABLE_SPANS}`);
 
