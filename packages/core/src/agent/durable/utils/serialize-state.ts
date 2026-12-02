@@ -23,37 +23,17 @@ import type {
 } from '../types';
 
 /**
- * Extract serializable metadata from a CoreTool
- * This strips out the execute function and converts the schema to JSON Schema
+ * The metadata of a tool that a durable run carries in its iteration state, and so on every step
+ * event. Steps rebuild the tools themselves from the agent, so this keeps only what the tool-call
+ * concurrency gate reads.
  */
 export function serializeToolMetadata(name: string, tool: CoreTool): SerializableToolMetadata {
-  // Extract JSON Schema from the parameters
-  let inputSchema: JSONSchema7 = { type: 'object' };
-
-  if (tool.parameters) {
-    // If it's already a JSON Schema object
-    if ('type' in tool.parameters && typeof tool.parameters.type === 'string') {
-      inputSchema = tool.parameters as JSONSchema7;
-    }
-    // If it has a jsonSchema property (zod schema converted)
-    else if ('jsonSchema' in tool.parameters) {
-      inputSchema = (tool.parameters as any).jsonSchema as JSONSchema7;
-    }
-    // If it's a Zod schema with _def (try to extract)
-    else if ('_def' in tool.parameters) {
-      // We'll need to use zodToJsonSchema at runtime if available
-      // For now, use a basic object schema
-      inputSchema = { type: 'object' };
-    }
-  }
-
+  const { requireApproval, hasSuspendSchema } = tool as { requireApproval?: boolean; hasSuspendSchema?: boolean };
   return {
     id: 'id' in tool && typeof tool.id === 'string' ? tool.id : name,
     name,
-    description: tool.description,
-    inputSchema,
-    requireApproval: (tool as any).requireApproval,
-    hasSuspendSchema: (tool as any).hasSuspendSchema,
+    ...(requireApproval !== undefined && { requireApproval }),
+    ...(hasSuspendSchema !== undefined && { hasSuspendSchema }),
   };
 }
 
@@ -259,15 +239,22 @@ export function serializeClientTools(
     ) {
       continue;
     }
-    const meta = serializeToolMetadata(name, tool);
     out[name] = {
-      id: meta.id,
-      description: meta.description,
-      inputSchema: meta.inputSchema,
-      requireApproval: meta.requireApproval,
+      id: 'id' in tool && typeof tool.id === 'string' ? tool.id : name,
+      description: tool.description,
+      inputSchema: toolInputSchema(tool),
+      requireApproval: (tool as { requireApproval?: boolean }).requireApproval,
     };
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function toolInputSchema(tool: CoreTool): JSONSchema7 {
+  const parameters = tool.parameters;
+  if (!parameters) return { type: 'object' };
+  if ('type' in parameters && typeof parameters.type === 'string') return parameters as JSONSchema7;
+  if ('jsonSchema' in parameters) return (parameters as { jsonSchema: JSONSchema7 }).jsonSchema;
+  return { type: 'object' };
 }
 
 /**

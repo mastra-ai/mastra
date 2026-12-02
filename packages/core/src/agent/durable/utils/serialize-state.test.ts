@@ -487,26 +487,25 @@ describe('serializeToolMetadata', () => {
     expect(result.id).toBe('myTool');
   });
 
-  it('includes description', () => {
-    const result = serializeToolMetadata('myTool', baseTool);
-    expect(result.description).toBe('A test tool');
+  // Every step event of a durable run carries this metadata, and steps rebuild their tools from
+  // the agent, so it holds only what the tool-call concurrency gate reads.
+  it('keeps only the id, name and capability flags, not the description or input schema', () => {
+    const tool = {
+      ...baseTool,
+      parameters: { type: 'object', properties: { q: { type: 'string' } } },
+      requireApproval: true,
+      hasSuspendSchema: true,
+    };
+    expect(serializeToolMetadata('myTool', tool as any)).toEqual({
+      id: 'myTool',
+      name: 'myTool',
+      requireApproval: true,
+      hasSuspendSchema: true,
+    });
   });
 
-  it('defaults inputSchema to { type: "object" } when no parameters', () => {
-    const result = serializeToolMetadata('myTool', baseTool);
-    expect(result.inputSchema).toEqual({ type: 'object' });
-  });
-
-  it('uses parameters directly when they already look like JSON Schema', () => {
-    const tool = { ...baseTool, parameters: { type: 'object', properties: { q: { type: 'string' } } } };
-    const result = serializeToolMetadata('myTool', tool as any);
-    expect(result.inputSchema).toEqual({ type: 'object', properties: { q: { type: 'string' } } });
-  });
-
-  it('uses jsonSchema property when present (zod-converted schema)', () => {
-    const tool = { ...baseTool, parameters: { jsonSchema: { type: 'object', properties: {} } } };
-    const result = serializeToolMetadata('myTool', tool as any);
-    expect(result.inputSchema).toEqual({ type: 'object', properties: {} });
+  it('leaves the capability flags out when the tool has neither', () => {
+    expect(serializeToolMetadata('myTool', baseTool)).toEqual({ id: 'myTool', name: 'myTool' });
   });
 });
 
