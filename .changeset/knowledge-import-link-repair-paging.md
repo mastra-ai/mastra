@@ -1,0 +1,5 @@
+---
+'@mastra/core': patch
+---
+
+Fixed Knowledge imports falling back to saving item by item when a save changes what more than 100 pages link to. A save now re-resolves up to 1,000 linking pages in batches of 100. The run's later saves re-resolve the rest, so no link stays stale. Before, the save started over item by item, and pages past the first 100 kept stale links until `knowledge.reindexLinks()` ran.

@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { InMemoryStore } from '../../storage';
+import { Knowledge } from '../index';
+import { syncKnowledgePageBodyLinks } from '../links';
+import { KnowledgeImporter } from './define';
+import type { KnowledgeImporterContext } from './define';
+import { knowledgeImporterFlushDigest } from './host';
+import type { KnowledgeImporterOp } from './types';
+
+/**
+ * A flush whose writes change what more pages link to than one batched repair rewrites: it rewrites
+ * them in chunks up to the flush's share, and later flushes' settle slices rewrite the rest.
+ */
+describe('importer link repair past one flush', () => {
+  it('rewrites linkers in chunks, leaves the rest to the next settle slices, and never falls back', async () => {
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'docs:$orgId': {} },
+      importers: [
+        new (class extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+          async import(_: KnowledgeImporterContext<Record<string, never>, never>) {}
+        })({ id: 'b1', target: 'docs:acme#notion' }),
+      ],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('not started');
+    let seq = started.lastSeq;
+    const flush = async (ops: KnowledgeImporterOp[]) =>
+      host.flush({
+        runId: started.runId,
+        generation: started.generation,
+        seq: ++seq,
+        digest: await knowledgeImporterFlushDigest({ ops }),
+        ops,
+      });
+    const home = (title: string): KnowledgeImporterOp => ({
+      op: 'upsert',
+      item: { sourceId: 'home', title, body: 'home' },
+    });
+    await flush([home('Home')]);
+
+    // People's pages that link to the imported "Home" by name: more than one flush rewrites.
+    const storage = await knowledge.getStorage();
+    const [scope] = await storage.getScopesByAddress(['docs:acme']);
+    const imported = await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'home'], read: 'all' });
+    // One flush rewrites 1,000 linking pages; 50 are left.
+    const total = 1_050;
+    const linkers: string[] = [];
+    for (let i = 0; i < total; i++) {
+      const page = await storage.createPage({
+        parentId: scope!.id,
+        key: `h${String(i).padStart(4, '0')}`,
+        name: `Human ${i}`,
+        body: 'See [[Home]].',
+        provenance: { author: 'user:alex' },
+      });
+      await syncKnowledgePageBodyLinks(storage, page);
+      linkers.push(page.id);
+    }
+    const stillHome = async () => {
+      let n = 0;
+      for (let i = 0; i < linkers.length; i += 500) {
+        const links = await storage.listPageLinks({
+          pageIds: linkers.slice(i, i + 500),
+          read: 'all',
+          direction: 'out',
+        });
+        n += links.filter(link => link.toPageId === imported!.id).length;
+      }
+      return n;
+    };
+    expect(await stillHome()).toBe(total);
+
+    // Renamed: every "Home" link stops resolving.
+    const renamed = await flush([home('House')]);
+    expect(renamed).toMatchObject({ updated: 1, refused: [], pending: true });
+    expect(renamed).not.toHaveProperty('fallback');
+    expect(await stillHome()).toBe(50);
+
+    // The next flush's settle slice rewrites the rest.
+    const settled = await flush([]);
+    expect(settled).toMatchObject({ pending: false });
+    expect(settled).not.toHaveProperty('fallback');
+    expect(await stillHome()).toBe(0);
+  });
+});

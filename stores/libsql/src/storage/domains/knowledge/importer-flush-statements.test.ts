@@ -367,4 +367,31 @@ describe('importer flush statements (LibSQL)', () => {
       pathClient.close();
     }
   });
+
+  it('renames a page 150 others link to in chunks, without falling back to saving op by op', async () => {
+    const pathClient = createClient({ url: `file:${join(dir, 'renamed-linked.db')}` });
+    try {
+      const flush = await measuredRun(pathClient, 'renamed-linked-statements');
+      await flush([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+      const site = (from: number, n: number, title = 'Page 0'): KnowledgeImporterOp[] =>
+        Array.from({ length: n }, (_, k) => ({
+          op: 'upsert',
+          item: {
+            sourceId: `p-${from + k}`,
+            title: from + k ? `Page ${from + k}` : title,
+            body: `body ${from + k}`,
+            parent: 'root',
+            links: from + k ? [{ sourceId: 'p-0' }] : [],
+          },
+        }));
+      for (let from = 0; from < 150; from += 50) await flush(site(from, 50));
+      const renamed = await flush(site(0, 1, 'Home'));
+      expect(renamed.receipt).toMatchObject({ updated: 1, refused: [], pending: false });
+      // Before, its 149 linkers passed the batched repair's 100-page cap and the flush fell back.
+      expect(renamed.receipt).not.toHaveProperty('fallback');
+      expect(renamed.save + renamed.settle).toBeLessThanOrEqual(60);
+    } finally {
+      pathClient.close();
+    }
+  });
 });

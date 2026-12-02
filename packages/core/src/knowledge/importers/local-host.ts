@@ -687,6 +687,7 @@ export function createLocalKnowledgeImporterHost(
                         onStart: () => {
                           settling = true;
                         },
+                        state: hostState,
                       },
                     }
                   : {}),

@@ -4,7 +4,6 @@ import { InMemoryDB } from '../storage/domains/inmemory-db';
 import { InMemoryKnowledgeStorage } from '../storage/domains/knowledge/inmemory';
 import { knowledgeLinkRefKey, MAX_KNOWLEDGE_PAGE_BODY_LINKS } from '../storage/domains/knowledge/pages';
 import {
-  KnowledgeLinkRepairUnsupportedError,
   MAX_KNOWLEDGE_LINK_REFRESH_SOURCES,
   refreshKnowledgeLinksTo,
   repairKnowledgeLinks,
@@ -14,7 +13,7 @@ import {
 const provenance = { author: 'user:alex' };
 
 describe('repairKnowledgeLinks', () => {
-  it('counts a synced page that also links to a refreshed one against the refresh lookup cap', async () => {
+  it('splits pages whose lookups pass the lookup cap into chunks instead of refusing the batch', async () => {
     const storage = new InMemoryKnowledgeStorage({ db: new InMemoryDB() });
     const { scope } = await storage.materializeScope({
       address: 'org:acme',
@@ -24,22 +23,99 @@ describe('repairKnowledgeLinks', () => {
       provenance,
     });
     const target = await storage.createPage({ parentId: scope.id, key: 't', name: 'T', provenance });
-    // One by one, refreshing T reads A's body and spends the whole lookup budget on it.
-    const refs = Array.from({ length: MAX_KNOWLEDGE_PAGE_BODY_LINKS }, (_, i) => `[[r${i}]]`);
-    const source = await storage.createPage({
-      parentId: scope.id,
-      key: 'a',
-      name: 'A',
-      body: [...refs, '[[T]]'].join('\n'),
+    // A and B each look up 600 refs: together past the cap one chunk resolves.
+    const sources = [];
+    for (const name of ['A', 'B']) {
+      const refs = Array.from({ length: 599 }, (_, i) => `[[${name}${i}]]`);
+      sources.push(
+        await storage.createPage({
+          parentId: scope.id,
+          key: name.toLowerCase(),
+          name,
+          body: ['[[T]]', ...refs].join('\n'),
+          provenance,
+        }),
+      );
+    }
+    expect(2 * 600).toBeGreaterThan(MAX_KNOWLEDGE_PAGE_BODY_LINKS);
+    const chunks: number[] = [];
+    const apply = storage.applyPageWrites!.bind(storage);
+    vi.spyOn(storage, 'applyPageWrites').mockImplementation(async input => {
+      chunks.push(input.writes.length);
+      return apply(input);
+    });
+    const repaired = await repairKnowledgeLinks(storage, {
+      synced: sources,
+      refreshed: [{ page: target, withDescendants: false }],
+    });
+    expect(repaired.deferred).toEqual([]);
+    expect(chunks).toEqual([1, 1]);
+    const out = await storage.listPageLinks({ pageIds: sources.map(page => page.id), read: 'all', direction: 'out' });
+    expect(out.map(link => link.toPageId)).toEqual([target.id, target.id]);
+    expect(await storage.listPageBodyLinkSources({ refs: [knowledgeLinkRefKey('B598')] })).toEqual([sources[1]!.id]);
+  });
+});
+
+describe('a renamed page with more linkers than one refresh takes', () => {
+  // 250 pages link to "Home" by name; renaming it leaves their links unresolved.
+  async function setup() {
+    const storage = new InMemoryKnowledgeStorage({ db: new InMemoryDB() });
+    const { scope } = await storage.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      parentId: null,
       provenance,
     });
-    await storage.replacePageBodyLinks({
-      pageId: source.id,
-      links: [{ ref: knowledgeLinkRefKey('T'), toPageId: target.id, count: 1 }],
+    const home = await storage.createPage({ parentId: scope.id, key: 'home', name: 'Home', provenance });
+    const linkers = [];
+    for (let i = 0; i < 250; i++) {
+      const page = await storage.createPage({
+        parentId: scope.id,
+        key: `p${String(i).padStart(3, '0')}`,
+        name: `Page ${i}`,
+        body: 'See [[Home]].',
+        provenance,
+      });
+      await syncKnowledgePageBodyLinks(storage, page);
+      linkers.push(page);
+    }
+    const renamed = await storage.updatePage({ id: home.id, expectedVersion: home.version, name: 'House', provenance });
+    const chunks: number[] = [];
+    const apply = storage.applyPageWrites!.bind(storage);
+    vi.spyOn(storage, 'applyPageWrites').mockImplementation(async input => {
+      chunks.push(input.writes.filter(write => write.op === 'replace-links').length);
+      return apply(input);
     });
-    await expect(
-      repairKnowledgeLinks(storage, { synced: [source], refreshed: [{ page: target, withDescendants: false }] }),
-    ).rejects.toBeInstanceOf(KnowledgeLinkRepairUnsupportedError);
+    // Where a linker's "Home" link points: null once it is unresolved.
+    const target = async (page: { id: string }) =>
+      (await storage.listPageLinks({ pageIds: [page.id], read: 'all', direction: 'out' }))[0]?.toPageId ?? null;
+    const ids = linkers.map(page => page.id).sort();
+    return { storage, home, renamed, ids, chunks, target };
+  }
+
+  it('re-resolves every linker in chunks of 100 instead of refusing the batch', async () => {
+    const { storage, renamed, ids, chunks, target } = await setup();
+    const repaired = await repairKnowledgeLinks(storage, {
+      synced: [renamed],
+      refreshed: [{ page: renamed, withDescendants: false }],
+    });
+    expect(repaired.deferred).toEqual([]);
+    for (const id of ids) expect(await target({ id })).toBeNull();
+    expect(Math.max(...chunks)).toBeLessThanOrEqual(MAX_KNOWLEDGE_LINK_REFRESH_SOURCES + 1);
+    expect(chunks.reduce((a, b) => a + b, 0)).toBe(ids.length + 1);
+  });
+
+  it('re-resolves up to the limit given and hands back the rest, in page id order', async () => {
+    const { storage, home, renamed, ids, target } = await setup();
+    const repaired = await repairKnowledgeLinks(
+      storage,
+      { synced: [renamed], refreshed: [{ page: renamed, withDescendants: false }] },
+      { limit: 100 },
+    );
+    expect(repaired.deferred).toEqual(ids.slice(100));
+    expect(await target({ id: ids[99]! })).toBeNull();
+    expect(await target({ id: ids[100]! })).toBe(home.id);
   });
 });
 
