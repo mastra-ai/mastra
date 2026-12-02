@@ -275,16 +275,25 @@ async function startRun(agent: any, threadId: string) {
 }
 
 /**
- * Start a run of the agent with the tools open and wait until it is parked on the `step` approval. Returns the run and
- * the owner its parked thread lease is held under.
+ * Start a run of the agent with the tools open and wait until it is parked on the `step` approval and the starting
+ * process renews the parked lease. Returns the run and the owner its parked thread lease is held under.
  */
-async function parkRun(c: Awaited<ReturnType<typeof cluster>>, agent: any) {
+async function parkRun(c: Awaited<ReturnType<typeof cluster>>, process: { agent: any; connection: ProcessConnection }) {
   c.openTools();
-  const { runId, reader } = await startRun(agent, c.threadId);
+  const { runId, reader } = await startRun(process.agent, c.threadId);
   await vi.waitFor(() => expect(reader.parts.map(part => part.type)).toContain('tool-call-approval'), {
     timeout: 10_000,
   });
-  return { runId, reader, parkedOwner: (await c.leaseOwner())! };
+  const parkedOwner = (await c.leaseOwner())!;
+  // The starting process starts renewing the parked lease once it publishes the run's suspension, which can come after
+  // the approval prompt. A case that interferes with the parked renewal must start after that.
+  await vi.waitFor(
+    () => expect(process.connection.renewAnswers).toContainEqual({ owner: parkedOwner, renewed: true }),
+    {
+      timeout: 5_000,
+    },
+  );
+  return { runId, reader, parkedOwner };
 }
 
 describe('thread identity on durable execution claims', () => {
@@ -367,7 +376,7 @@ describe('thread identity on durable execution claims', () => {
     const c = await cluster({ approval: true });
     const api = await c.boot('api', { workers: false });
     await c.boot('worker', { workers: true });
-    const { runId, parkedOwner } = await parkRun(c, api.agent);
+    const { runId, parkedOwner } = await parkRun(c, api);
     // Hold every renewal of the parked owner until the lease has moved away from it.
     const moved = Promise.withResolvers<void>();
     const heldRenewal = Promise.withResolvers<void>();
@@ -405,7 +414,7 @@ describe('thread identity on durable execution claims', () => {
     const c = await cluster({ approval: true });
     const api = await c.boot('api', { workers: false });
     await c.boot('worker', { workers: true });
-    const { runId, parkedOwner } = await parkRun(c, api.agent);
+    const { runId, parkedOwner } = await parkRun(c, api);
     const renewIntervalMs = LEASE_TTL_MS / 3;
     let sentDuringMove: string[] | undefined;
     api.connection.onTransfer = async (fromOwner, _toOwner, transfer) => {
@@ -502,7 +511,7 @@ describe('thread identity on durable execution claims', () => {
     const c = await cluster({ approval: true });
     const api = await c.boot('api', { workers: false });
     await c.boot('worker', { workers: true });
-    const { runId } = await parkRun(c, api.agent);
+    const { runId } = await parkRun(c, api);
 
     const resumer = await c.boot('resumer', { workers: false });
     const refused = new Error('the broker refused the registration');
@@ -529,7 +538,7 @@ describe('thread identity on durable execution claims', () => {
       const c = await cluster({ approval: true });
       const api = await c.boot('api', { workers: false });
       await c.boot('worker', { workers: true });
-      const { runId, parkedOwner } = await parkRun(c, api.agent);
+      const { runId, parkedOwner } = await parkRun(c, api);
       const unavailable = new Error('lease backend unavailable');
       let failed = false;
       api.connection.onTransfer = async (fromOwner, _toOwner, transfer) => {
@@ -575,7 +584,7 @@ describe('thread identity on durable execution claims', () => {
     const c = await cluster({ approval: true });
     const api = await c.boot('api', { workers: false });
     await c.boot('worker', { workers: true });
-    const { runId, parkedOwner } = await parkRun(c, api.agent);
+    const { runId, parkedOwner } = await parkRun(c, api);
     // The process stalls: its renewals of the parked owner get no answer, and the backend loses the lease meanwhile.
     const stalled = Promise.withResolvers<void>();
     api.connection.holdRenewal = owner => (owner === parkedOwner ? stalled.promise : undefined);
@@ -606,6 +615,46 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
+  // A parked run that lost its lease stops renewing it. Its resume takes the lease again, under its own claim's
+  // generation rather than the owner the parked run held it with.
+  it('a resume of a parked run that lost its lease takes it under its own claim', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const { runId, parkedOwner } = await parkRun(c, api);
+    // Another holder takes the thread for a while: the parked run's next renewal is refused and its renewal stops.
+    const otherHolder = 'another-holder';
+    await c.leases.releaseLease(c.threadKey, parkedOwner);
+    expect((await c.leases.acquireLease(c.threadKey, otherHolder, LEASE_TTL_MS)).acquired).toBe(true);
+    await vi.waitFor(() => expect(api.connection.renewAnswers).toContainEqual({ owner: parkedOwner, renewed: false }));
+    // The refusal's handler stops the renewal once the answer is in; let it run.
+    await new Promise(resolve => setImmediate(resolve));
+    const renewalsAfterLoss = api.connection.renewals.length;
+    await c.leases.releaseLease(c.threadKey, otherHolder);
+
+    c.closeTools();
+    const acquiredBefore = api.connection.acquireAnswers.length;
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await vi.waitFor(() => expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']), {
+      timeout: 10_000,
+    });
+    const generation = c.executions[1]!.claim!.generation;
+    expect(api.connection.renewals.slice(renewalsAfterLoss)).not.toContain(parkedOwner);
+    // The resume takes the lease under its claim's generation before anything else asks for it. The stream the parked
+    // run lost with its lease is registered again after that, under the same owner.
+    expect(api.connection.acquireAnswers[acquiredBefore]).toEqual({
+      owner: expect.stringContaining(`"generation",${generation}]`),
+      acquired: true,
+    });
+    expect(c.registrations()).toHaveLength(2);
+    expect(ownerGeneration(await c.leaseOwner())).toBe(generation);
+
+    c.openTools();
+    await resumed.done;
+    expect(resumed.text()).toEqual([ANSWER]);
+    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
+
   // Two approvals of one parked run race. One resume runs the step and the other is refused. The lease ends up under
   // the winner's claim and is released when the run ends.
   it.each(['the starting process', 'two processes'] as const)(
@@ -614,7 +663,7 @@ describe('thread identity on durable execution claims', () => {
       const c = await cluster({ approval: true });
       const api = await c.boot('api', { workers: false });
       await c.boot('worker', { workers: true });
-      const { runId } = await parkRun(c, api.agent);
+      const { runId } = await parkRun(c, api);
       const other = where === 'two processes' ? await c.boot('resumer', { workers: false }) : api;
 
       c.closeTools();
