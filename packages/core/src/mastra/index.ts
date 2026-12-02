@@ -1253,6 +1253,8 @@ export class Mastra<
    * subscribe this process again while it drains.
    */
   #workflowIntakeStopped = false;
+  /** `startWorkers()` calls in flight. `shutdown({ drain: 'step' })` waits for them, to stop a worker still starting. */
+  #workerStarts = new Set<Promise<void>>();
   // Lazily-constructed processor used by handleWorkflowEvent(). Shared between
   // pull-mode workers (OrchestrationWorker) and push-mode entry points
   // (in-process EventEmitter listener, the /api/workers/events HTTP route).
@@ -4391,6 +4393,9 @@ export class Mastra<
    */
   __hasLocalWorkflowExecution(): boolean {
     if (this.#pushSubscription) return true;
+    // A worker stopping for shutdown({ drain: 'step' }) still reports running while its deliveries drain, but it
+    // has already unsubscribed: an event kept local now would reach nobody.
+    if (this.#workflowIntakeStopped) return false;
     const orchestration = this.#workers.find(w => w.name === 'orchestration');
     return !!orchestration?.isRunning;
   }
@@ -8147,6 +8152,16 @@ export class Mastra<
    * without run fencing.
    */
   public async startWorkers(name?: string): Promise<void> {
+    const start = this.#startWorkers(name);
+    this.#workerStarts.add(start);
+    try {
+      await start;
+    } finally {
+      this.#workerStarts.delete(start);
+    }
+  }
+
+  async #startWorkers(name?: string): Promise<void> {
     // Initialize storage before any read so adapters that open/create their
     // stores in init() are ready. The scheduler warm-up tick also persists a
     // workflow snapshot on start(), which can race a lazy init() that creates
@@ -8573,9 +8588,16 @@ export class Mastra<
       return;
     }
     this.#workflowIntakeStopped = true;
-    // A lazy start still in flight would subscribe the worker after it was stopped.
+    // A start still in flight would subscribe the worker after it was stopped.
     while (this.#executionWorkersStartPromise) {
       await this.#executionWorkersStartPromise.catch(() => {});
+    }
+    if (this.#workerStarts.size > 0) {
+      await this.#awaitBounded(
+        Promise.allSettled([...this.#workerStarts]),
+        Math.max(0, deadline - Date.now()),
+        'workers that are still starting',
+      );
     }
     // Together: a custom `workers` list can hold more than one, and one left running while another drains keeps
     // taking events.
