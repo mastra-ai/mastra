@@ -1,5 +1,7 @@
+import type { PhaseModel } from '@internal/factory-contract';
 import type { LucideIcon } from 'lucide-react';
 import type { BoardPhaseKind } from '../../board/board-icons';
+import type { ModelPackModel } from '../../models/model-packs';
 
 /** A condition group a phase or rule holds; the panels only count its conditions. */
 export interface PanelRuleGroup {
@@ -16,6 +18,8 @@ export interface PanelPhaseGoal {
 export interface PanelPhaseRunner {
   /** Unset on the default agent. */
   agentId?: string;
+  /** The pack or model Factory's code agent runs the phase on; unset on the default pack. */
+  model?: PhaseModel;
   skill?: string;
   context?: string;
   instructions?: string;
@@ -60,6 +64,20 @@ export interface PanelAgent {
   /** What the panel calls the agent; without one it shows the id. */
   name?: string;
 }
+
+/** A model pack a phase can name, with its models in fallback order, as the phase panel reads it. */
+export interface PanelModelPack {
+  id: string;
+  name: string;
+  models: ModelPackModel[];
+}
+
+/** The model packs a phase can name, as far as the panel knows them. */
+export type PanelModelPacks =
+  | { status: 'loading' }
+  | { status: 'error'; onRetry: () => void }
+  /** `packs` is empty when the project's work-item runs share none. */
+  | { status: 'ready'; packs: readonly PanelModelPack[]; defaultPackId: string | undefined };
 
 /** A phase a rule can send to, its name resolved. */
 export interface RuleTargetPhase {

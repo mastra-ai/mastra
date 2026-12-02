@@ -27,9 +27,18 @@
 // out, and the script exits 1 at the end with a summary. Re-running publishes
 // what is left.
 //
+// --move-latest (for a stable published under a tag other than latest, e.g.
+// pre-latest) points `latest` at every package's version once all of them are
+// on npm, so nobody installs a half-published release from latest. npm has no
+// all-or-nothing tag move, so it runs one `npm dist-tag add` per package and
+// skips packages already there: a re-run finishes a partial move. It
+// authenticates like the publishes, through OIDC trusted publishing: that
+// needs npm 11.21.0+ and "Allow npm dist-tag" on each package's trusted
+// publisher.
+//
 // Usage:
 //   node publish-packages.mjs [--tag <dist-tag>] [--concurrency <n>] [--registry <url>]
-//                             [--pnpm-filter-prod <filter>]... [--dry-run]
+//                             [--pnpm-filter-prod <filter>]... [--move-latest] [--dry-run]
 //
 // --pnpm-filter-prod limits the release to the packages pnpm selects with
 // `--filter-prod` (for example '@mastra/playground-ui...' for a package and
@@ -39,9 +48,10 @@
 // Lifecycle scripts (prepack etc.) and env such as NPM_CONFIG_PROVENANCE
 // apply exactly as they do for `pnpm publish -r`.
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
 const DEFAULT_CONCURRENCY = 8;
@@ -64,6 +74,7 @@ function parseArgs(argv) {
     concurrency: DEFAULT_CONCURRENCY,
     registry: undefined,
     pnpmFilters: [],
+    moveLatest: false,
     dryRun: false,
   };
   const value = i => {
@@ -79,6 +90,7 @@ function parseArgs(argv) {
     else if (arg === '--concurrency') options.concurrency = Number(value(++i));
     else if (arg === '--registry') options.registry = value(++i).replace(/\/+$/, '');
     else if (arg === '--pnpm-filter-prod') options.pnpmFilters.push('--filter-prod', value(++i));
+    else if (arg === '--move-latest') options.moveLatest = true;
     else if (arg === '--dry-run') options.dryRun = true;
     else {
       console.error(`Unknown argument: ${arg}`);
@@ -113,23 +125,72 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const isSigningFailure = output => /TLOG_|tlog entry|transparency log|sigstore|fulcio|rekor|provenance/i.test(output);
 const isTransient = status => status === 408 || status === 429 || status >= 500;
 
-async function isPublished(registry, { name, version }) {
-  const url = `${registry}/${name.replaceAll('/', '%2f')}/${encodeURIComponent(version)}`;
+// The response for a 200, undefined for a 404. Retries transient failures.
+async function registryGet(url, what) {
   for (let attempt = 1; ; attempt++) {
     let status;
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-      await response.body?.cancel();
       status = response.status;
-      if (status === 200) return true;
-      if (status === 404) return false;
+      if (status === 200) return response;
+      await response.body?.cancel();
+      if (status === 404) return undefined;
     } catch (error) {
       status = error.message;
     }
     if ((typeof status === 'number' && !isTransient(status)) || attempt === FETCH_ATTEMPTS) {
-      throw new Error(`Could not check ${name}@${version} on ${registry}: ${status}`);
+      throw new Error(`Could not check ${what}: ${status}`);
     }
     await sleep(1000 * attempt);
+  }
+}
+
+const encodeName = name => name.replaceAll('/', '%2f');
+
+async function isPublished(registry, { name, version }) {
+  const url = `${registry}/${encodeName(name)}/${encodeURIComponent(version)}`;
+  const response = await registryGet(url, `${name}@${version} on ${registry}`);
+  await response?.body?.cancel();
+  return response !== undefined;
+}
+
+async function latestVersion(registry, name) {
+  const response = await registryGet(`${registry}/-/package/${encodeName(name)}/dist-tags`, `dist-tags of ${name}`);
+  return response ? (await response.json()).latest : undefined;
+}
+
+async function moveLatest(packages, options, registry) {
+  const results = await mapConcurrent([...packages.values()], options.concurrency, async pkg => {
+    const latest = await latestVersion(registry, pkg.name);
+    if (latest === pkg.version) return 'already';
+    const change = `${pkg.name} ${latest ?? '(none)'} -> ${pkg.version}`;
+    if (options.dryRun) {
+      console.log(`Would move latest: ${change}`);
+      return 'moved';
+    }
+    try {
+      await promisify(execFile)('npm', [
+        'dist-tag',
+        'add',
+        `${pkg.name}@${pkg.version}`,
+        'latest',
+        '--registry',
+        registry,
+      ]);
+      console.log(`latest: ${change}`);
+      return 'moved';
+    } catch (error) {
+      console.log(
+        `::error::npm dist-tag add ${pkg.name}@${pkg.version} latest failed\n${error.stderr || error.message}`,
+      );
+      return 'failed';
+    }
+  });
+  const count = result => results.filter(r => r === result).length;
+  console.log(`Moved latest for ${count('moved')} package(s); ${count('already')} were already there.`);
+  if (count('failed') > 0) {
+    console.log(`latest did not move for ${count('failed')} package(s). Re-run to finish the move.`);
+    process.exit(1);
   }
 }
 
@@ -267,6 +328,7 @@ async function main() {
   const pending = new Map([...packages.values()].filter((_, i) => !published[i]).map(pkg => [pkg.name, pkg]));
   if (pending.size === 0) {
     console.log('Every publishable package is already on the registry; nothing to publish.');
+    if (options.moveLatest) await moveLatest(packages, options, registry);
     return;
   }
 
@@ -296,6 +358,7 @@ async function main() {
   const seconds = ((Date.now() - started) / 1000).toFixed(0);
   if (failed.length === 0) {
     console.log(`${options.dryRun ? 'Dry run of' : 'Published'} ${pending.size} package(s) in ${seconds}s`);
+    if (options.moveLatest) await moveLatest(packages, options, registry);
     return;
   }
   const publishedCount = pending.size - failed.length - blockedBy.size;

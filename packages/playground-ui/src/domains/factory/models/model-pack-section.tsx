@@ -1,31 +1,32 @@
-import type { ModelPack } from '@mastra/client-js';
 import type { ReactNode } from 'react';
-import { ModelPackTimeline } from '@/domains/factory';
+import { ModelPackTimeline } from './model-pack-timeline';
+import type { ModelPack } from './model-packs';
 import { Badge } from '@/ds/components/Badge';
 import { Txt } from '@/ds/components/Txt';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 
 import { cn } from '@/utils/cn';
 
-interface ModelPackSectionProps {
-  packs: readonly ModelPack[];
+interface ModelPackSectionProps<Pack extends ModelPack> {
+  packs: readonly Pack[];
   selectedPackId: string | undefined;
   defaultPackId: string | undefined;
   disabled: boolean;
-  onPick: (pack: ModelPack) => void;
+  onPick: (pack: Pack) => void;
   renderProviderIcon: (provider: string) => ReactNode;
 }
 
 const DEFAULT_BADGE = 'Default';
 
-export function ModelPackSection({
+/** The packs atop a model picker, each with its models in fallback order; picking one routes on it. */
+export function ModelPackSection<Pack extends ModelPack>({
   packs,
   selectedPackId,
   defaultPackId,
   disabled,
   onPick,
   renderProviderIcon,
-}: ModelPackSectionProps) {
+}: ModelPackSectionProps<Pack>) {
   if (!packs.length) return null;
   return (
     <section aria-label="Packs" className="flex flex-col gap-1 p-1.5">

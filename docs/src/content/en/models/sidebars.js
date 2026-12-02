@@ -1172,7 +1172,7 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/privatemode-ai',
-          label: 'Privatemode AI',
+          label: 'Privatemode',
         },
         {
           type: 'doc',
