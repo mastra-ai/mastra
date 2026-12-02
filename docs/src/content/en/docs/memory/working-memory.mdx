@@ -283,7 +283,8 @@ When a schema is provided, the agent receives the working memory as a JSON objec
 Schema-based working memory uses **merge semantics**, meaning the agent only needs to include fields it wants to add or update. Existing fields are preserved automatically.
 
 - **Object fields are deep merged:** Only provided fields are updated; others remain unchanged
-- **Set a field to `null` to delete it:** This explicitly removes the field from memory
+- **`null` in agent updates:** Optional schema fields set to `null` keep their existing value. A `null` only removes a key the schema doesn't declare as an optional property, such as a key in a record-style object
+- **`null` in direct merges:** `memory.mergeWorkingMemory()` deletes a field when its value is `null`, including optional fields. Omit the field to keep its value
 - **Arrays are replaced entirely:** When an array field is provided, it replaces the existing array (arrays aren't merged element-by-element)
 
 ### Concurrent updates

@@ -1,4 +1,4 @@
-import { PubSub } from '@mastra/core/events';
+import { PubSub, streamTopicIdleTtlMs } from '@mastra/core/events';
 import type { Event, EventCallback, LeaseProvider, PubSubDeliveryMode, SubscribeOptions } from '@mastra/core/events';
 import { createClient } from './client.js';
 import type { ValkeyClientOptions, ValkeyClientType } from './client.js';
@@ -125,6 +125,14 @@ export interface ValkeyStreamsPubSubConfig {
    * — e.g. a run that crashed before cleanup — so they don't linger forever.
    *
    * Defaults to 7 days (604_800_000). Set to 0 to disable expiry.
+   *
+   * Applies to every topic except those carrying a single agent run's or
+   * thread's events (`agent.stream.*`, `agent.control.*`,
+   * `agent.thread-stream.*`), which take the shorter retention their cached
+   * replay log uses — a day for run topics, matching the lifetime of the
+   * record that authorizes reading them, and an hour for thread streams.
+   * This value still caps those, so lowering it lowers them too, and `0`
+   * disables expiry for every topic.
    */
   streamIdleTtlMs?: number;
   /**
@@ -136,7 +144,10 @@ export interface ValkeyStreamsPubSubConfig {
   /**
    * Minimum idle time (in ms) before a pending message is eligible for
    * reclaim. Should be much larger than typical in-flight processing time to
-   * avoid double-delivery. Defaults to 60_000 ms.
+   * avoid double-delivery. The orchestration worker's heartbeat resets an
+   * event's idle time every `leaseRenewIntervalMs` (10 seconds by default);
+   * keep this above that interval, or an evented workflow step that's still
+   * running can be delivered again. Defaults to 60_000 ms.
    */
   reclaimIdleMs?: number;
   /**
@@ -186,8 +197,6 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   /**
    * True while the reclaim loop runs (`reclaimIntervalMs > 0`): a message a dead
    * consumer held goes to a sibling once it has been idle for `reclaimIdleMs`.
-   * Keep `reclaimIdleMs` at 30 s or more, the evented step fence a dead worker
-   * leaves behind; a message reclaimed sooner is dropped as a duplicate.
    */
   override get redeliversUnacked(): boolean {
     return this.#reclaimIntervalMs > 0;
@@ -214,6 +223,10 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   // Fan-out subscribers to one topic share a reader, so several keys can point
   // at the same Subscription record.
   #subscriptions: Map<string, Subscription> = new Map();
+  // Per topic, the teardowns this instance has started. `clearTopic` waits on
+  // these before deleting the stream so a reader still draining does not watch
+  // its group vanish (NOGROUP) and its own XGROUP DESTROY does not race the DEL.
+  #teardowns: Map<string, Set<Promise<void>>> = new Map();
   // The shared fan-out reader per topic, and readers still being opened (so
   // concurrent first subscribers to a topic open only one).
   #fanoutReaders: Map<string, Subscription> = new Map();
@@ -343,6 +356,24 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     return `${this.#keyPrefix}:${topic}`;
   }
 
+  /**
+   * The idle TTL to stamp on `topic`'s stream, in milliseconds (`0` = none).
+   *
+   * `streamIdleTtlMs` is sized for the topics that need it: work queues whose
+   * grouped consumers must still find their backlog after an outage. A topic
+   * belonging to one agent run or thread has no such consumer, so it takes the
+   * shorter retention its cached replay log already uses — otherwise a
+   * finished run's stream sits in Valkey for the full backstop.
+   *
+   * A configured `streamIdleTtlMs` still caps every topic, so lowering it
+   * lowers these too, and `0` disables expiry everywhere as documented.
+   */
+  #idleTtlFor(topic: string): number {
+    if (this.#streamIdleTtlMs === 0) return 0;
+    const scoped = streamTopicIdleTtlMs(topic);
+    return scoped === undefined ? this.#streamIdleTtlMs : Math.min(scoped, this.#streamIdleTtlMs);
+  }
+
   async publish(
     topic: string,
     event: Omit<Event, 'id' | 'createdAt'>,
@@ -389,17 +420,18 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     };
     const xaddOptions = this.#xaddTrimOptions();
     const streamKey = this.#streamKey(topic);
+    const idleTtlMs = this.#idleTtlFor(topic);
     // When a TTL is configured the write and its PEXPIRE run in one MULTI
     // transaction. A detached PEXPIRE could fail or be skipped (process exit)
     // after a successful XADD — and on the *last* write before a topic is
     // abandoned there is no "next write" to self-heal, leaving an immortal
     // stream despite the TTL. Atomicity closes that window.
     const promise =
-      this.#streamIdleTtlMs > 0
+      idleTtlMs > 0
         ? this.#writeClient
             .multi()
             .xAdd(streamKey, '*', { event: JSON.stringify(payload) }, xaddOptions)
-            .pExpire(streamKey, this.#streamIdleTtlMs)
+            .pExpire(streamKey, idleTtlMs)
             .exec()
             .then(replies => {
               // XADD in the same transaction guarantees the key exists, so
@@ -558,8 +590,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // '$' with startFrom: 'latest' when they only want future events. Existing
     // groups (BUSYGROUP path) always keep their checkpoint. Stream growth is
     // bounded by the MAXLEN ~ trim applied on every publish.
+    const idleTtlMs = this.#idleTtlFor(topic);
     try {
-      if (this.#streamIdleTtlMs > 0) {
+      if (idleTtlMs > 0) {
         // MKSTREAM may create an empty stream key, so the TTL must be stamped
         // in the same MULTI — otherwise a topic that is subscribed to but
         // never published to (e.g. a per-run control topic) has no expiry and
@@ -571,7 +604,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         await this.#writeClient
           .multi()
           .xGroupCreate(streamKey, group, groupAnchor, { MKSTREAM: true })
-          .pExpire(streamKey, this.#streamIdleTtlMs)
+          .pExpire(streamKey, idleTtlMs)
           .exec();
       } else {
         await this.#writeClient.xGroupCreate(streamKey, group, groupAnchor, { MKSTREAM: true });
@@ -588,6 +621,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     const readClient = createClient(this.#connectOptions) as ValkeyClientType;
     this.#attachErrorLogger(readClient, 'read', { topic });
     await readClient.connect();
+    const readerClientId = await this.#readerClientId(readClient);
 
     return {
       members: new Map([[cb, {}]]),
@@ -600,11 +634,29 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       groupAnchor,
       lastId: undefined,
       readClient,
+      readerClientId,
       stopped: false,
       loop: undefined,
       reclaimTimer: undefined,
       inFlight: new Map(),
     };
+  }
+
+  /**
+   * Best-effort server-side connection id for a dedicated reader, used to
+   * interrupt its blocking XREADGROUP on teardown (CLIENT UNBLOCK). An older
+   * server or a restricted ACL can deny the command; that must not prevent
+   * subscribing, so a failure leaves the id undefined and `#stopSubscription`
+   * falls back to closing the reader.
+   */
+  async #readerClientId(readClient: ValkeyClientType): Promise<number | undefined> {
+    try {
+      const id = Number(await readClient.command(['CLIENT', 'ID']));
+      return Number.isInteger(id) ? id : undefined;
+    } catch (err) {
+      this.#logger?.debug?.('valkey-streams: CLIENT ID failed', { err: errorText(err) });
+      return undefined;
+    }
   }
 
   /**
@@ -755,34 +807,47 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       sub.reclaimTimer = undefined;
     }
     sub.teardown = this.#stopSubscription(sub);
+    this.#trackTeardown(topic, sub.teardown);
     return sub.teardown;
   }
 
   async #stopSubscription(sub: Subscription): Promise<void> {
-    // Cancel the in-flight blocking XREADGROUP by closing the reader.
-    try {
-      await sub.readClient.quit();
-    } catch (err) {
-      this.#logger?.debug?.('valkey-streams: reader quit failed', {
-        topic: sub.topic,
-        err: err instanceof Error ? err.message : err,
-      });
+    // Interrupt the in-flight blocking XREADGROUP on the server side, then let
+    // the loop settle before closing its connection. Closing first (the
+    // previous order) returns before the server releases the blocked read, which
+    // can then observe the group vanish below and log NOGROUP
+    // (mastra-ai/mastra#31465). Never issue commands on the blocked reader itself.
+    const unblocked = await this.#unblockReader(sub);
+
+    // No-hang fallback: an unbounded read (blockMs: 0) never returns on its own,
+    // and a missing/denied CLIENT ID or an UNBLOCK that reported "not blocked"
+    // (0) leaves nothing to interrupt it, so close the reader to break the block.
+    // With a finite blockMs the read returns on its own, so it is left to settle
+    // in the await below rather than risk closing it out from under delivery.
+    let readerClosed = false;
+    if (!unblocked && this.#blockMs === 0) {
+      await this.#quitReader(sub);
+      readerClosed = true;
     }
 
     if (sub.loop) {
       try {
         await sub.loop;
       } catch (err) {
-        // loop exits naturally when readClient closes; surface only at debug.
+        // loop exits naturally when the read is interrupted; surface only at debug.
         this.#logger?.debug?.('valkey-streams: read loop exited with error', {
           topic: sub.topic,
-          err: err instanceof Error ? err.message : err,
+          err: errorText(err),
         });
       }
     }
 
     // Clearing the timer prevents future claims, but an issued claim still owns work.
     await sub.reclaimLoop;
+
+    // Close the reader (the fallback above may already have) before destroying
+    // its private group, so no read is pending against a group we are deleting.
+    if (!readerClosed) await this.#quitReader(sub);
 
     // For fan-out, drop the private group entirely so the stream can be reclaimed.
     if (!sub.isGrouped) {
@@ -792,9 +857,72 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         this.#logger?.debug?.('valkey-streams: xGroupDestroy failed', {
           topic: sub.topic,
           group: sub.group,
-          err: err instanceof Error ? err.message : err,
+          err: errorText(err),
         });
       }
+    }
+  }
+
+  /**
+   * Interrupt the reader's blocking XREADGROUP without touching its connection,
+   * so its read loop settles before the socket closes or its group is dropped.
+   * Best-effort: a missing id (CLIENT ID denied/unsupported) or a denied
+   * UNBLOCK returns false and the caller falls back to closing the reader.
+   */
+  async #unblockReader(sub: Subscription): Promise<boolean> {
+    if (sub.readerClientId === undefined) return false;
+    try {
+      await this.#ensureWriterConnected();
+      const result = await this.#writeClient.command(['CLIENT', 'UNBLOCK', String(sub.readerClientId)]);
+      // 1 = a blocked command was aborted, 0 = the connection was not blocked.
+      return Number(result) > 0;
+    } catch (err) {
+      this.#logger?.debug?.('valkey-streams: CLIENT UNBLOCK failed', { topic: sub.topic, err: errorText(err) });
+      return false;
+    }
+  }
+
+  async #quitReader(sub: Subscription): Promise<void> {
+    try {
+      await sub.readClient.quit();
+    } catch (err) {
+      this.#logger?.debug?.('valkey-streams: reader quit failed', {
+        topic: sub.topic,
+        err: errorText(err),
+      });
+    }
+  }
+
+  /**
+   * Track a subscription teardown so a concurrent `clearTopic(topic)` can wait
+   * for it before deleting the stream. Local to this instance (cross-process
+   * lifecycle ownership stays with the caller). Entries remove themselves when
+   * the teardown settles; `#stopSubscription` swallows its own errors, so a
+   * rejection is not expected but is handled the same as settlement.
+   */
+  #trackTeardown(topic: string, teardown: Promise<void>): void {
+    const existing = this.#teardowns.get(topic);
+    const set = existing ?? new Set<Promise<void>>();
+    if (!existing) this.#teardowns.set(topic, set);
+    set.add(teardown);
+    const forget = () => {
+      set.delete(teardown);
+      if (set.size === 0 && this.#teardowns.get(topic) === set) this.#teardowns.delete(topic);
+    };
+    void teardown.then(forget, forget);
+  }
+
+  /**
+   * Await this instance's in-flight teardowns for `topic`. Snapshot then await,
+   * looping in case another unsubscribe for the topic starts while waiting, so
+   * `clearTopic`'s DEL never races a reader that is still draining its group.
+   * Error-tolerant: a failed teardown must not block the delete.
+   */
+  async #awaitTopicTeardowns(topic: string): Promise<void> {
+    for (;;) {
+      const pending = [...(this.#teardowns.get(topic) ?? [])];
+      if (pending.length === 0) return;
+      await Promise.allSettled(pending);
     }
   }
 
@@ -826,6 +954,10 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     if (this.#closed) return;
     try {
       await this.#ensureWriterConnected();
+      // Let this instance's own in-flight teardowns for the topic finish first.
+      // A reader still draining would otherwise observe NOGROUP once DEL
+      // removes its group, and its own XGROUP DESTROY would race the DEL.
+      await this.#awaitTopicTeardowns(topic);
       await this.#writeClient.del(this.#streamKey(topic));
       // Valkey stream IDs can restart below the last delivered ID after DEL.
       // Attached subscribers therefore recover this known-new stream from its
@@ -950,8 +1082,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
    * from other processes.
    */
   async releaseLease(key: string, owner: string): Promise<void> {
-    // Not `#closed`: a nack during close() still republishes through the
-    // writer, and the redelivery must not find the lease still held.
+    // Not `#closed`: a run that releases its agent thread lease and nacks during
+    // close() still republishes through the writer, so the release has to reach
+    // Valkey too, or the process that gets the redelivery finds the lease held.
     if (this.#writerReleased) return;
     await this.#ensureWriterConnected();
     const script = `
@@ -1068,8 +1201,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
           // published during recovery remain visible. Before the first delivery,
           // preserve the subscription's original earliest/latest anchor.
           const recoveryAnchor = sub.lastId ?? sub.groupAnchor;
+          const recoveryTtlMs = this.#idleTtlFor(sub.topic);
           try {
-            if (this.#streamIdleTtlMs > 0) {
+            if (recoveryTtlMs > 0) {
               // MKSTREAM recreates an (empty) stream key, so the TTL must be
               // stamped in the same MULTI — a detached PEXPIRE that fails or is
               // skipped would leave an abandoned-but-recreated topic lingering
@@ -1082,7 +1216,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
               await this.#writeClient
                 .multi()
                 .xGroupCreate(sub.streamKey, sub.group, recoveryAnchor, { MKSTREAM: true })
-                .pExpire(sub.streamKey, this.#streamIdleTtlMs)
+                .pExpire(sub.streamKey, recoveryTtlMs)
                 .exec();
             } else {
               await this.#writeClient.xGroupCreate(sub.streamKey, sub.group, recoveryAnchor, { MKSTREAM: true });
@@ -1200,8 +1334,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         ...event,
         deliveryAttempt: attempt + 1,
       };
+      const republishTtlMs = this.#idleTtlFor(sub.topic);
       try {
-        if (this.#streamIdleTtlMs > 0) {
+        if (republishTtlMs > 0) {
           // A nack republish is a write that keeps this stream in use, so it
           // must refresh the TTL too — otherwise a retry near the end of the
           // original window inherits the old expiry and the stream can be
@@ -1211,7 +1346,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
           await this.#writeClient
             .multi()
             .xAdd(sub.streamKey, '*', { event: JSON.stringify(next) }, this.#xaddTrimOptions())
-            .pExpire(sub.streamKey, this.#streamIdleTtlMs)
+            .pExpire(sub.streamKey, republishTtlMs)
             .exec();
         } else {
           await this.#writeClient.xAdd(sub.streamKey, '*', { event: JSON.stringify(next) }, this.#xaddTrimOptions());
@@ -1267,7 +1402,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
             sub.consumer,
             streamId,
             payload,
-            String(this.#streamIdleTtlMs),
+            String(this.#idleTtlFor(sub.topic)),
             String(this.#maxStreamLength > 0 ? this.#maxStreamLength : 0),
           ],
         });
@@ -1435,12 +1570,13 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         return;
       }
       const payload = { event: JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event) };
+      const replayTtlMs = this.#idleTtlFor(sub.topic);
       try {
-        if (this.#streamIdleTtlMs > 0) {
+        if (replayTtlMs > 0) {
           await this.#writeClient
             .multi()
             .xAdd(sub.streamKey, '*', payload, this.#xaddTrimOptions())
-            .pExpire(sub.streamKey, this.#streamIdleTtlMs)
+            .pExpire(sub.streamKey, replayTtlMs)
             .exec();
         } else {
           await this.#writeClient.xAdd(sub.streamKey, '*', payload, this.#xaddTrimOptions());
@@ -1526,6 +1662,9 @@ interface Subscription {
   groupAnchor: '0' | '$';
   lastId: string | undefined;
   readClient: ValkeyClientType;
+  // Server-side connection id of `readClient` (CLIENT ID), when the server
+  // reports one. Used to CLIENT UNBLOCK its blocking XREADGROUP on teardown.
+  readerClientId?: number;
   stopped: boolean;
   loop: Promise<void> | undefined;
   reclaimTimer: ReturnType<typeof setTimeout> | undefined;

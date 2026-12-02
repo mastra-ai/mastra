@@ -63,6 +63,11 @@
     padding-block-end: var(--composer-inset);
   }
 
+  /* Only for the open composer, e.g. a notice about the picked model: the line has no row for it. */
+  & [data-composer-open-only] {
+    display: none;
+  }
+
   & [data-slot='composer-actions-detail'] > * {
     position: absolute;
     visibility: hidden;

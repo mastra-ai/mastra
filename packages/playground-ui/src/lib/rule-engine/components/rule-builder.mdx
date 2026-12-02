@@ -1,0 +1,72 @@
+import { Canvas, Meta } from '@storybook/addon-docs/blocks';
+import * as RuleBuilderStories from './rule-builder.stories';
+
+<Meta of={RuleBuilderStories} />
+
+# RuleBuilder
+
+`RuleBuilder` edits a rule: conditions on a JSON Schema’s fields, joined by “and” or “or”, with groups nested up to three levels. Studio uses it for an instruction block’s display conditions.
+
+```tsx
+import { RuleBuilder } from '@mastra/playground-ui/components/RuleBuilder';
+import type { RuleGroup } from '@mastra/playground-ui/utils/rule-engine';
+```
+
+<Canvas of={RuleBuilderStories.NestedGroups} />
+
+```tsx
+const [rules, setRules] = useState<RuleGroup | undefined>(block.rules);
+
+<DialogBody>
+  <RuleBuilder schema={variablesSchema} ruleGroup={rules} onChange={setRules} />
+</DialogBody>;
+```
+
+It is controlled: you keep the rule and pass it back in as `ruleGroup`. `onChange` gets the whole new rule after every edit. Each condition’s fields, operators, and value inputs come from `schema`: a number field gets a number input, a boolean field a true or false picker, and an object field one picker per level of its path.
+
+## Props
+
+- **`schema`** (`JsonSchema`): the fields people can write conditions on. Their `title`s are the labels.
+- **`ruleGroup`** (`RuleGroup | undefined`): the rule. `undefined`, or a group with no conditions, shows the empty state.
+- **`onChange`** (`(ruleGroup: RuleGroup | undefined) => void`): called with the new rule after every edit, including undo and redo.
+- **`maxDepth`** (`number`): how deep groups nest, the root counting as one. Defaults to 3, the most a `RuleGroup` holds.
+- **`className`** (`string`): placement only, per the restyling rules.
+
+## Where it sits
+
+The builder draws its own surface, a `SettingsContainer`, so put it straight into the body of whatever holds it.
+
+- **In a dialog** (the In Dialog story) it becomes an inset, with no shadow and the nested fill, as every settings card in a dialog does.
+- **In a card on a page**, mark the card `data-surface="card"` to get the same inset. Without it you get a card inside a card.
+- **On a page** it is a raised settings card, like the settings above and below it.
+
+<Canvas of={RuleBuilderStories.InCard} />
+
+## Editing
+
+- **Every row starts with a grip.** Drag it to move the rule or group, within its group or into another one. The rows hold still while a copy follows the pointer, and a blue line marks the gap it will land in, as in the dashboard editor. Only gaps it can land in light up: never inside itself, and never deeper than `maxDepth`. Escape cancels the move.
+- **Click the grip** for the same moves without dragging: add a rule above or below, duplicate, move up or down, move into the group above or out of its group, and remove. This menu is how keyboard and touch users reorder.
+- **Hover the line between two rows** to add a rule there. It only appears with a mouse; the grip’s menu has the same action.
+- **The connector switches the whole group.** The first row reads “Where”. Each row after it starts with “and” or “or”, and changing any of them changes how every condition in that group joins.
+- **Undo and Redo** step through changes, from the buttons or with Cmd or Ctrl+Z and Shift+Cmd or Ctrl+Z. Typing in one value is a single step. In a text field, Cmd+Z still undoes the typing itself. The history lasts as long as the builder is mounted.
+- **Removing is immediate.** Removing a group removes its rules too, and Undo brings them back, so there is no confirmation. A group left with no conditions is removed with its last rule.
+
+## Keyboard and focus
+
+Every control has a name a screen reader announces: Field, Operator, Value, Match all or any, Rule actions, Group actions, Remove rule, Undo, and Redo. Focus follows each edit, so it never drops to the page:
+
+- A new or duplicated rule focuses its Field picker.
+- A moved row keeps focus on its grip, so you can keep moving it.
+- A removed row hands focus to the row that took its place, or to Add rule when none is left.
+
+## States
+
+<Canvas of={RuleBuilderStories.Default} />
+
+With no conditions, the builder is one row with an Add rule action. After an edit it also shows Undo and Redo, so removing the last rule can be taken back.
+
+<Canvas of={RuleBuilderStories.DeeplyNested} />
+
+<Canvas of={RuleBuilderStories.LongLabels} />
+
+Long field names truncate in their picker, and a row wraps its controls onto a second line before anything overflows. Below 640px each row stacks: the connector above, then the field, operator, and value.

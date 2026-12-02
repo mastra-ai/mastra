@@ -393,8 +393,10 @@ Drag an element to a target location.
 
 | Parameter | Type | Description |
 | - | - | - |
-| `sourceRef` | `string` | Element to drag (required) |
-| `targetRef` | `string` | Drop target element (required) |
+| `sourceRef` | `string` | Ref of the element to drag. Provide this or `sourceSelector` |
+| `targetRef` | `string` | Ref of the drop target element. Provide this or `targetSelector` |
+| `sourceSelector` | `string` | CSS selector for the element to drag, if no ref is available (optional) |
+| `targetSelector` | `string` | CSS selector for the drop target, if no ref is available (optional) |
 
 ### `browser_evaluate`
 
@@ -403,15 +405,14 @@ Execute JavaScript in the page context. Use as an escape hatch when other tools 
 ```text
 // Tool input
 {
-  "script": "document.title",
-  "returnValue": true
+  "script": "document.title"
 }
 ```
 
 | Parameter | Type | Description |
 | - | - | - |
-| `script` | `string` | JavaScript to execute (required) |
-| `returnValue` | `boolean` | Whether to return the result (optional) |
+| `script` | `string` | JavaScript expression to evaluate. The result is returned (required) |
+| `arg` | `unknown` | JSON-serializable argument accepted by the input schema. `AgentBrowser` doesn't currently pass it to the script (optional) |
 
 ### `browser_screenshot`
 

@@ -36,6 +36,7 @@ Returns one of the following:
 
 - `Promise<string>`: A promise that resolves to the transcribed text
 - `Promise<NodeJS.ReadableStream>`: A promise that resolves to a stream of transcribed text (for streaming transcription)
+- `Promise<object>`: For providers that return structured results, such as Deepgram, which resolves to `{ transcript, words, raw }` plus `speakerSegments` when diarization is enabled
 - `Promise<void>`: For real-time providers that emit 'writing' events instead of returning text directly
 
 ## Provider-specific options
@@ -97,7 +98,8 @@ Each voice provider may support additional options specific to their implementat
           {
             name: 'stream',
             type: 'boolean',
-            description: 'Whether to use streaming recognition',
+            description:
+              'Accepted for compatibility. `GoogleVoice` always buffers the full audio before calling the recognition API.',
             isOptional: true,
             defaultValue: 'false',
           },
