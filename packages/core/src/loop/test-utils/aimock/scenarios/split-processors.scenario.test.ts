@@ -83,7 +83,8 @@ describe('AIMock split pins: processors', () => {
         stopWhen: stepCountIs(3),
         fixtures: echoThenAnswer,
       });
-      expect(requests.length).toBeGreaterThan(1);
+      // Prerequisite, not the pinned loss: the run must reach a second model request.
+      if (requests.length < 2) throw new Error(`expected a second model request, got ${requests.length}`);
       expect(JSON.stringify(requests.slice(1))).toContain(REMINDER);
     },
   );

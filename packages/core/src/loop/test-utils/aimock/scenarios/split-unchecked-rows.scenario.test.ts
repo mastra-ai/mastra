@@ -112,9 +112,10 @@ describe('AIMock split pins: rows found by the mode table', () => {
           },
         });
         // The deadline ends the run; without it the hanging tool keeps the run open.
-        expect(await settlesWithin(run, 6_000)).toBe('ended');
+        const settled = await settlesWithin(run, 6_000);
         // Prerequisite, not the pinned loss: the run must have reached the hanging tool.
-        if (!hangEntered) throw new Error('the run ended before the hanging tool started');
+        if (!hangEntered) throw new Error('the run stopped before the hanging tool started');
+        expect(settled).toBe('ended');
         await vi.waitFor(
           async () => {
             const saved = JSON.stringify((await memory.recall({ threadId, resourceId })).messages);
@@ -282,4 +283,60 @@ describe('AIMock split pins: rows found by the mode table', () => {
     if ((await settlesWithin(output.consumeStream(), 10_000)) !== 'ended') throw new Error('the run did not finish');
     expect(seen.length).toBeGreaterThan(0);
   });
+
+  /** Error processors passed to stream() also contribute `processLLMRequest` hooks for each model request. */
+  pinLostState(
+    'llmRequestInputProcessors',
+    'an error processor passed to stream() sees the model request',
+    async engine => {
+      const llm = getMock();
+      llm.onMessage(/.*/, { content: 'Done.' });
+      const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
+      const storage = new InMemoryStore();
+      const pubsub = new EventEmitterPubSub();
+      const instance = async (workers: boolean) => {
+        const agent = new Agent({
+          id: 'request-hook-agent',
+          name: 'Request Hook Agent',
+          instructions: 'Answer.',
+          model: openai(SCENARIO_MODEL_ID),
+          durable: { executionEngine: 'evented' },
+        });
+        const mastra = new Mastra({
+          agents: { agent },
+          storage,
+          pubsub,
+          logger: false,
+          ...(workers ? {} : { workers: false as const }),
+        });
+        cleanup.push(() => mastra.shutdown());
+        if (workers) await mastra.startWorkers();
+        return agent;
+      };
+      const starter = await instance(engine === 'evented');
+      if (engine !== 'evented') await instance(true);
+
+      let requestHookCalls = 0;
+      const observer = {
+        id: 'call-time-request-observer',
+        processLLMRequest: async () => {
+          requestHookCalls++;
+          return undefined;
+        },
+      } as unknown as ErrorProcessor;
+      const output = await starter.stream('Say done.', {
+        stopWhen: stepCountIs(1),
+        errorProcessors: [
+          observer,
+          new ProviderHistoryCompat(),
+          new StreamErrorRetryProcessor({ maxRetries: 0 }),
+          new PrefillErrorHandler(),
+        ],
+      });
+      // Prerequisite, not the pinned loss: the run must finish after calling the model.
+      if ((await settlesWithin(output.consumeStream(), 10_000)) !== 'ended') throw new Error('the run did not finish');
+      if (llm.getRequests().length === 0) throw new Error('the model was never called');
+      expect(requestHookCalls).toBeGreaterThan(0);
+    },
+  );
 });
