@@ -95851,9 +95851,9 @@
     },
     "mastracode/factory/src/storage/domains/open-runs/base.test.ts": {
       "tier": "in",
-      "since": "2026-11-25",
+      "since": "2026-12-02",
       "last_failure": "2026-12-02",
-      "reason": "pr-catch",
+      "reason": "versioning-fail",
       "pr_failures": {
         "139383347132": {
           "date": "2026-11-25",
