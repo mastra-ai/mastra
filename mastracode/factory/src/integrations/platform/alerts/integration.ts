@@ -255,6 +255,22 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
         handler: async c => {
           const who = await tenantOrConnection(c);
           if ('error' in who) return c.json(who.error, who.status ?? 400);
+          // Connecting is org-wide, so it is an admin action, and every check runs before Platform is written to.
+          if (!(await ctx.auth.isOrganizationAdmin(loose(c), who.orgId))) {
+            return c.json(
+              {
+                error: 'organization_admin_required',
+                message: 'Organization administrator access is required to connect Mastra Alerts.',
+              },
+              403,
+            );
+          }
+          const existing = await this.connection();
+          const ownerOrgId = existing?.organizationId ?? process.env.MASTRA_ORGANIZATION_ID?.trim();
+          if (ownerOrgId && ownerOrgId !== who.orgId) {
+            return c.json({ error: 'This Factory reports alerts for another organization' }, 403);
+          }
+          // The PUT can only connect the org that owns this Factory's credential, which the check below confirms.
           const connection = await this.connect();
           if (connection.organizationId !== who.orgId) {
             return c.json({ error: 'This Factory reports alerts for another organization' }, 403);
