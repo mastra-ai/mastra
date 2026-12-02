@@ -143,6 +143,23 @@ interface ProcessPartialChunkResult {
   newPreviousResult?: unknown;
 }
 
+/**
+ * The final text parsed into the value the schema validates, before validation. For arrays this is
+ * the unwrapped `elements`, for enums the unwrapped `result`.
+ */
+type ParseFinalResult =
+  | {
+      success: true;
+      /** The parsed value, before schema validation. */
+      value: unknown;
+      /** What a validation error reports as the failing value. */
+      diagnosticValue: unknown;
+    }
+  | {
+      success: false;
+      error: Error;
+    };
+
 type ValidateAndTransformFinalResult<OUTPUT = undefined> =
   | {
       /** Whether validation succeeded */
@@ -298,11 +315,31 @@ abstract class BaseFormatHandler<OUTPUT = undefined> {
   abstract processPartialChunk(params: ProcessPartialChunkParams): Promise<ProcessPartialChunkResult>;
 
   /**
+   * Parses the final text into the value the schema validates, without validating it.
+   * @param finalRawValue - The text the model produced for the step
+   */
+  abstract parseFinal(finalRawValue: string): Promise<ParseFinalResult>;
+
+  /**
+   * Validates a value `parseFinal` produced, possibly in another process, against the schema.
+   * Runs the schema's transforms, so call it once per value.
+   * @param value - The parsed value
+   * @param diagnosticValue - What a validation error reports as the failing value
+   */
+  validateParsed(value: unknown, diagnosticValue: unknown = value): Promise<ValidationResult<OUTPUT>> {
+    return this.validateValue(value, diagnosticValue);
+  }
+
+  /**
    * Validates and transforms the final parsed value when streaming completes.
-   * @param finalValue - The final parsed value to validate
+   * @param finalRawValue - The text the model produced for the step
    * @returns Promise resolving to validation result
    */
-  abstract validateAndTransformFinal(finalValue: string): Promise<ValidateAndTransformFinalResult<OUTPUT>>;
+  async validateAndTransformFinal(finalRawValue: string): Promise<ValidateAndTransformFinalResult<OUTPUT>> {
+    const parsed = await this.parseFinal(finalRawValue);
+    if (!parsed.success) return parsed;
+    return this.validateParsed(parsed.value, parsed.diagnosticValue);
+  }
 
   /**
    * Preprocesses accumulated text to handle LLMs that wrap JSON in code blocks
@@ -398,7 +435,7 @@ class ObjectFormatHandler<OUTPUT = undefined> extends BaseFormatHandler<OUTPUT> 
     return { shouldEmit: false };
   }
 
-  async validateAndTransformFinal(finalRawValue: string): Promise<ValidateAndTransformFinalResult<OUTPUT>> {
+  async parseFinal(finalRawValue: string): Promise<ParseFinalResult> {
     if (!finalRawValue) {
       return {
         success: false,
@@ -408,7 +445,7 @@ class ObjectFormatHandler<OUTPUT = undefined> extends BaseFormatHandler<OUTPUT> 
     const rawValue = this.preprocessText(finalRawValue);
     const { value } = await parsePartialJson(rawValue);
 
-    return this.validateValue(value, value === undefined ? rawValue : value);
+    return { success: true, value, diagnosticValue: value === undefined ? rawValue : value };
   }
 }
 
@@ -486,7 +523,7 @@ class ArrayFormatHandler<OUTPUT = undefined> extends BaseFormatHandler<OUTPUT> {
     return { shouldEmit: false };
   }
 
-  async validateAndTransformFinal(finalRawValue: string): Promise<ValidateAndTransformFinalResult<OUTPUT>> {
+  async parseFinal(finalRawValue: string): Promise<ParseFinalResult> {
     if (!finalRawValue) {
       return {
         success: false,
@@ -502,7 +539,7 @@ class ArrayFormatHandler<OUTPUT = undefined> extends BaseFormatHandler<OUTPUT> {
         ? value.elements
         : this.textPreviousFilteredArray;
 
-    return this.validateValue(resultValue);
+    return { success: true, value: resultValue, diagnosticValue: resultValue };
   }
 }
 
@@ -581,7 +618,7 @@ class EnumFormatHandler<OUTPUT = undefined> extends BaseFormatHandler<OUTPUT> {
     return { shouldEmit: false };
   }
 
-  async validateAndTransformFinal(rawFinalValue: string): Promise<ValidateAndTransformFinalResult<OUTPUT>> {
+  async parseFinal(rawFinalValue: string): Promise<ParseFinalResult> {
     const processedValue = this.preprocessText(rawFinalValue);
     const { value } = await parsePartialJson(processedValue);
     if (!(typeof value === 'object' && value !== null && 'result' in value)) {
@@ -601,7 +638,7 @@ class EnumFormatHandler<OUTPUT = undefined> extends BaseFormatHandler<OUTPUT> {
     }
 
     // Validate the unwrapped enum value
-    return this.validateValue(finalValue.result);
+    return { success: true, value: finalValue.result, diagnosticValue: finalValue.result };
   }
 }
 
@@ -657,62 +694,21 @@ export function createObjectStreamTransformer<OUTPUT = undefined>({
   structuredOutput?: StreamTransformerStructuredOutput<OUTPUT>;
   logger?: IMastraLogger;
 }) {
-  const handler = createOutputHandler<OUTPUT>({ schema: structuredOutput?.schema });
-
-  let accumulatedText = '';
-  let previousObject: unknown = undefined;
-  let currentRunId: string | undefined;
-  let finalResult: ValidateAndTransformFinalResult<OUTPUT> | undefined;
-  let finishReason: MastraFinishReason | undefined;
-  let hasPendingToolCalls = false;
+  const accumulator = new StructuredOutputAccumulator<OUTPUT>({ structuredOutput, logger });
 
   return new TransformStream<ChunkType<OUTPUT>, ChunkType<OUTPUT>>({
     async transform(chunk, controller) {
-      if (chunk.runId) {
-        // save runId to use in error chunks
-        currentRunId = chunk.runId;
-      }
+      accumulator.observe(chunk);
 
-      // A single transformer can span several model steps (durable agents pipe the whole run through
-      // one stream). Only the terminal step's text is the structured answer, so start each step fresh.
-      if (chunk.type === 'step-start') {
-        accumulatedText = '';
-        previousObject = undefined;
-        finalResult = undefined;
-        finishReason = undefined;
-        hasPendingToolCalls = false;
-      }
-
-      if (chunk.type === 'tool-call' && !chunk.payload?.providerExecuted) {
-        hasPendingToolCalls = true;
-      }
-
-      if (chunk.type === 'text-delta' && typeof chunk.payload?.text === 'string') {
-        accumulatedText += chunk.payload.text;
-
-        const result = await handler.processPartialChunk({
-          accumulatedText,
-          previousObject,
-        });
-
-        if (result.shouldEmit) {
-          previousObject = result.newPreviousResult ?? previousObject;
-          const chunkData = {
-            from: chunk.from,
-            runId: chunk.runId,
-            type: 'object',
-            object: result.emitValue as Partial<OUTPUT>, // TODO: handle partial runtime type validation of json chunks
-          };
-
-          controller.enqueue(chunkData as ChunkType<OUTPUT>);
-        }
+      if (chunk.type === 'text-delta') {
+        const objectChunk = await accumulator.appendText(chunk);
+        if (objectChunk) controller.enqueue(objectChunk);
       }
 
       // Resolve structured output before finish: thread subscribers stop reading at that boundary.
       // Providers that omit finish are handled by the flush fallback below.
       if (chunk.type === 'finish') {
-        finishReason = chunk.payload.stepResult.reason;
-        await finalize(controller);
+        for (const finalChunk of (await accumulator.finalize())?.chunks ?? []) controller.enqueue(finalChunk);
       }
 
       // Always pass through the original chunk for downstream processing
@@ -720,77 +716,178 @@ export function createObjectStreamTransformer<OUTPUT = undefined>({
     },
 
     async flush(controller) {
-      await finalize(controller);
+      for (const finalChunk of (await accumulator.finalize())?.chunks ?? []) controller.enqueue(finalChunk);
     },
   });
+}
 
-  async function finalize(controller: TransformStreamDefaultController<ChunkType<OUTPUT>>) {
-    if (!accumulatedText?.trim() || finalResult || finishReason === 'error') {
-      return;
+/** What finalizing one model step's structured output produced. */
+export interface StructuredOutputFinalization<OUTPUT = undefined> {
+  /**
+   * Chunks to emit: an `object-result`, or an `error` under `errorStrategy: 'strict'`. Empty
+   * under `warn`, which only logs.
+   */
+  chunks: ChunkType<OUTPUT>[];
+  /** The parsed value before schema validation, when the text parsed. */
+  raw?: { value: unknown };
+  /** The validation or truncation error, when validation failed under `strict`. */
+  error?: Error;
+}
+
+/**
+ * Builds structured output from a step's text: partial `object` chunks while text streams, then
+ * one `object-result` (or an error, per `errorStrategy`) when the step finishes.
+ *
+ * Shared by `createObjectStreamTransformer` and the durable LLM step, so both build the object
+ * with one parser and one set of rules. One instance spans several model steps; each `step-start`
+ * starts over, because only the terminal step's text is the structured answer.
+ */
+export class StructuredOutputAccumulator<OUTPUT = undefined> {
+  readonly #handler: ReturnType<typeof createOutputHandler<OUTPUT>>;
+  readonly #structuredOutput: StreamTransformerStructuredOutput<OUTPUT> | undefined;
+  readonly #logger: IMastraLogger | undefined;
+  #accumulatedText = '';
+  #previousObject: unknown = undefined;
+  #runId: string | undefined;
+  #finalized = false;
+  #finishReason: MastraFinishReason | undefined;
+  #hasPendingToolCalls = false;
+
+  /**
+   * @param options.structuredOutput - The schema, `errorStrategy` and `fallbackValue` to build with
+   * @param options.logger - Receives the `warn` strategy's message
+   */
+  constructor({
+    structuredOutput,
+    logger,
+  }: {
+    structuredOutput?: StreamTransformerStructuredOutput<OUTPUT>;
+    logger?: IMastraLogger;
+  }) {
+    this.#structuredOutput = structuredOutput;
+    this.#logger = logger;
+    this.#handler = createOutputHandler<OUTPUT>({ schema: structuredOutput?.schema });
+  }
+
+  /**
+   * Tracks what decides whether and how the step's text becomes the answer: the run id for the
+   * chunks it emits, a new step, a pending client tool call and the model's finish reason.
+   */
+  observe(chunk: ChunkType<OUTPUT>): void {
+    if (chunk.runId) this.#runId = chunk.runId;
+
+    if (chunk.type === 'step-start') this.reset();
+
+    if (chunk.type === 'tool-call' && !chunk.payload?.providerExecuted) {
+      this.#hasPendingToolCalls = true;
+    }
+
+    if (chunk.type === 'finish') this.#finishReason = chunk.payload.stepResult.reason;
+  }
+
+  /** Forgets the current step's text and outcome so the next step starts fresh. */
+  reset(): void {
+    this.#accumulatedText = '';
+    this.#previousObject = undefined;
+    this.#finalized = false;
+    this.#finishReason = undefined;
+    this.#hasPendingToolCalls = false;
+  }
+
+  /**
+   * Adds a text delta to the step's text.
+   * @returns The partial `object` chunk to emit when the parsed value changed
+   */
+  async appendText(chunk: Extract<ChunkType<OUTPUT>, { type: 'text-delta' }>): Promise<ChunkType<OUTPUT> | undefined> {
+    if (typeof chunk.payload?.text !== 'string') return undefined;
+    this.#accumulatedText += chunk.payload.text;
+
+    const result = await this.#handler.processPartialChunk({
+      accumulatedText: this.#accumulatedText,
+      previousObject: this.#previousObject,
+    });
+    if (!result.shouldEmit) return undefined;
+
+    this.#previousObject = result.newPreviousResult ?? this.#previousObject;
+    return {
+      from: chunk.from,
+      runId: chunk.runId,
+      type: 'object',
+      object: result.emitValue as Partial<OUTPUT>, // TODO: handle partial runtime type validation of json chunks
+    } as ChunkType<OUTPUT>;
+  }
+
+  /**
+   * Validates the step's text once and applies `errorStrategy`.
+   * @param finishReason - The model's finish reason; defaults to the one `observe` saw
+   * @returns Undefined when the step yields no answer: no text, already finalized, an error
+   * finish, or narration before a client tool call
+   */
+  async finalize(
+    finishReason: MastraFinishReason | undefined = this.#finishReason,
+  ): Promise<StructuredOutputFinalization<OUTPUT> | undefined> {
+    if (!this.#accumulatedText.trim() || this.#finalized || finishReason === 'error') {
+      return undefined;
     }
 
     // Text from a step that calls client-executed tools is narration before the tools run, not the
     // final answer. Truncated steps still fall through so the truncation is reported; an error finish
     // already surfaces its own error, so its narration must not become an object result.
-    if (hasPendingToolCalls && finishReason !== 'length' && finishReason !== 'content-filter') {
-      return;
+    if (this.#hasPendingToolCalls && finishReason !== 'length' && finishReason !== 'content-filter') {
+      return undefined;
     }
+    this.#finalized = true;
 
     if (finishReason === 'length' || finishReason === 'content-filter') {
-      finalResult = {
-        success: false,
-        error: new MastraError({
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.SYSTEM,
-          id: 'STRUCTURED_OUTPUT_TRUNCATED',
-          text: `Structured output was truncated because the model finished with reason "${finishReason}".`,
-          details: {
-            finishReason,
-            value: accumulatedText,
-          },
-        }),
-      };
-    } else {
-      finalResult = await handler.validateAndTransformFinal(accumulatedText);
-    }
-
-    if (finalResult.success) {
-      controller.enqueue({
-        from: ChunkFrom.AGENT,
-        runId: currentRunId ?? '',
-        type: 'object-result',
-        object: finalResult.value,
-      });
-    } else {
-      handleValidationError(finalResult.error, controller);
-    }
-  }
-
-  /**
-   * Handle validation errors based on error strategy
-   */
-  function handleValidationError(error: Error, controller: TransformStreamDefaultController<ChunkType<OUTPUT>>) {
-    if (structuredOutput?.errorStrategy === 'warn') {
-      logger?.warn(error.message);
-    } else if (structuredOutput?.errorStrategy === 'fallback') {
-      controller.enqueue({
-        from: ChunkFrom.AGENT,
-        runId: currentRunId ?? '',
-        type: 'object-result',
-        object: structuredOutput.fallbackValue as OUTPUT,
-        metadata: { fallback: true },
-      });
-    } else {
-      structuredOutputErrors.add(error);
-      controller.enqueue({
-        from: ChunkFrom.AGENT,
-        runId: currentRunId ?? '',
-        type: 'error',
-        payload: {
-          error,
+      const error = new MastraError({
+        domain: ErrorDomain.AGENT,
+        category: ErrorCategory.SYSTEM,
+        id: 'STRUCTURED_OUTPUT_TRUNCATED',
+        text: `Structured output was truncated because the model finished with reason "${finishReason}".`,
+        details: {
+          finishReason,
+          value: this.#accumulatedText,
         },
       });
+      return this.#settle({ success: false, error });
     }
+
+    const parsed = await this.#handler.parseFinal(this.#accumulatedText);
+    if (!parsed.success) return this.#settle(parsed);
+    const raw = { value: parsed.value };
+    return {
+      ...this.#settle(await this.#handler.validateParsed(parsed.value, parsed.diagnosticValue)),
+      raw,
+    };
+  }
+
+  /** Turns a validation result into the chunks `errorStrategy` asks for. */
+  #settle(result: ValidateAndTransformFinalResult<OUTPUT>): StructuredOutputFinalization<OUTPUT> {
+    const runId = this.#runId ?? '';
+    if (result.success) {
+      return { chunks: [{ from: ChunkFrom.AGENT, runId, type: 'object-result', object: result.value }] };
+    }
+
+    const { error } = result;
+    if (this.#structuredOutput?.errorStrategy === 'warn') {
+      this.#logger?.warn(error.message);
+      return { chunks: [] };
+    }
+    if (this.#structuredOutput?.errorStrategy === 'fallback') {
+      return {
+        chunks: [
+          {
+            from: ChunkFrom.AGENT,
+            runId,
+            type: 'object-result',
+            object: this.#structuredOutput.fallbackValue as OUTPUT,
+            metadata: { fallback: true },
+          },
+        ],
+      };
+    }
+    structuredOutputErrors.add(error);
+    return { chunks: [{ from: ChunkFrom.AGENT, runId, type: 'error', payload: { error } }], error };
   }
 }
 
