@@ -51,7 +51,7 @@ function setupHandlers() {
   return { posted };
 }
 
-type TraceData = Pick<TraceDatasetItemDialogProps, 'rootSpan' | 'trajectory' | 'isLoading'>;
+type TraceData = Pick<TraceDatasetItemDialogProps, 'rootSpan' | 'trajectory'> & { isOpen?: boolean };
 
 const traceData = (input: unknown, output: unknown, trajectory: Trajectory): TraceData => ({
   rootSpan: createTraceDetails(input, output),
@@ -64,10 +64,10 @@ function renderDialog(data: TraceData, options?: Partial<Pick<TraceDatasetItemDi
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  const dialog = (props: TraceData) => (
+  const dialog = ({ isOpen = true, ...props }: TraceData) => (
     <MastraReactProvider baseUrl={BASE_URL}>
       <QueryClientProvider client={queryClient}>
-        <TraceDatasetItemDialog {...props} traceId={traceId} isOpen onClose={onClose} />
+        <TraceDatasetItemDialog {...props} traceId={traceId} isOpen={isOpen} onClose={onClose} />
       </QueryClientProvider>
     </MastraReactProvider>
   );
@@ -146,10 +146,10 @@ describe('TraceDatasetItemDialog', () => {
     });
   });
 
-  describe('when the trace data is still loading', () => {
-    it('opens the dialog only once the data has arrived, prefilled from it', async () => {
+  describe('when the host opens it once the trace data has arrived', () => {
+    it('prefills the form from that data', async () => {
       setupHandlers();
-      const { rerender } = renderDialog({ isLoading: true });
+      const { rerender } = renderDialog({ isOpen: false });
 
       await new Promise(resolve => setTimeout(resolve, 50));
       expect(screen.queryByRole('dialog')).toBeNull();

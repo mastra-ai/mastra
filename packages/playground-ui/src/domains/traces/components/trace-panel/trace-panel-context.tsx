@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 
-import type { LightSpanRecord } from '../../types';
+import type { LightSpanRecord, SpanTab } from '../../types';
 
 /** A span of the panel: the light record, plus the signal that started it when one did. */
 export type TracePanelSpan = LightSpanRecord & { signalLabel?: string };
@@ -9,13 +9,12 @@ export type TracePanelSpan = LightSpanRecord & { signalLabel?: string };
 export type TraceSpanView = 'tree' | 'timeline';
 
 /** The standard views of the side column; a host may add its own under any other value. */
-export type TraceSideView = 'messages' | 'feedback' | 'scores';
+export type TraceSideView = 'messages' | 'review' | 'feedback' | 'scores';
 
 export interface TracePanelContextValue {
   traceId: string;
   /** The spans the root was given, in whatever order the host loaded them. */
   spans: TracePanelSpan[] | undefined;
-  isLoading: boolean;
   /** Span treated as the displayed root (a branch anchor), when the host gave one. */
   anchorSpanId?: string;
   /** The displayed root: the anchor, else the span without a parent. */
@@ -31,6 +30,9 @@ export interface TracePanelContextValue {
   setQuery: (query: string) => void;
   spanView: TraceSpanView;
   setSpanView: (view: TraceSpanView) => void;
+  /** The open span's tab, when the host holds it. */
+  spanTab?: SpanTab;
+  onSpanTabChange?: (tab: SpanTab) => void;
   /** The side column view picked by the reader or the host (e.g. Scores once a scorer started). */
   sideView?: string;
   setSideView: (view: string) => void;

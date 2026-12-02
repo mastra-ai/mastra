@@ -25,6 +25,17 @@ export function effectiveModelScope(scope: FactoryModelScope, context: 'run' | '
 }
 
 /**
+ * The pack set a board phase names its model pack in: the Factory's own, where its work-item runs
+ * route on it. Null where those runs route on each person's own packs: a phase names no pack there.
+ */
+export function phaseModelPackSet(
+  project: Pick<FactoryProject, 'modelScope' | 'modelPacks' | 'defaultModelPackId'>,
+): ModelPackSet | null {
+  if (effectiveModelScope(project.modelScope, 'run') !== 'factory') return null;
+  return { modelPacks: project.modelPacks, defaultModelPackId: project.defaultModelPackId };
+}
+
+/**
  * Sentinel `user_id` for a Factory's own settings rows (memory, voice) in the
  * per-`(org, user)` settings tables. Real user ids are WorkOS ids (`user_…`) or
  * the `local` sentinel, so the prefix cannot collide.

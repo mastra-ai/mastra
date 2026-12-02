@@ -74,7 +74,7 @@ constructor({
     isOptional: true,
     defaultValue: 'true',
     description:
-      'Install process exit and signal hooks that disconnect servers and end the process. Set to false when your application handles shutdown, and call disconnect() from that handler. See [Handle shutdown yourself](#handle-shutdown-yourself).',
+      'Install process exit and signal hooks that disconnect servers and end the process. The hooks are shared and removed once the last client that registered them disconnects. Set to false when your application handles shutdown, and call disconnect() from that handler. See [Handle shutdown yourself](#handle-shutdown-yourself).',
   },
   {
     name: 'webhook',
@@ -2075,7 +2075,7 @@ process.once('SIGTERM', async () => {
 })
 ```
 
-Set the option on every `MCPClient` in the process before connecting. Once any client registers the default hooks, the global `SIGINT` and `SIGTERM` listeners remain until the process exits, even after `disconnect()`.
+The default hooks are shared across the process: the first client that registers them installs them, and the last one to disconnect removes them again. A connected client keeps the shutdown behavior above: `SIGINT` and `SIGTERM` disconnect its servers and end the process. After the last client disconnects, the listeners are gone and a later `SIGTERM` runs your own handler to completion. Set `registerProcessHooks: false` on every `MCPClient` in the process before connecting if your application should own shutdown even while clients are connected.
 
 With hooks disabled, your application is responsible for closing MCP connections. In a Mastra server, coordinate `disconnect()` with your server's shutdown lifecycle so in-flight requests can finish using the client.
 

@@ -1,5 +1,6 @@
-import { buildTraceListColumns, DEFAULT_TRACE_COLUMN_PREFERENCES } from '../trace-list-columns';
+import { DEFAULT_TRACE_COLUMN_PREFERENCES } from '../trace-list-columns';
 import type { TraceColumnPreferences } from '../trace-list-columns';
+import { traceListColumns } from './traces-list/trace-list-column-sets';
 import { DataListSkeleton } from '@/ds/components/DataList';
 import { Skeleton } from '@/ds/components/Skeleton';
 
@@ -13,7 +14,9 @@ export type TracesPageSkeletonProps = {
  * for the action row, spaced from the list skeleton as the action row is from the list.
  */
 export function TracesPageSkeleton({ columnPreferences = DEFAULT_TRACE_COLUMN_PREFERENCES }: TracesPageSkeletonProps) {
-  const columns = buildTraceListColumns(columnPreferences);
+  const columns = traceListColumns(columnPreferences)
+    .map(column => column.width)
+    .join(' ');
   return (
     <div
       className="flex h-full min-h-0 flex-col gap-4"

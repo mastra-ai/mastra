@@ -6,6 +6,7 @@ import type {
   FactoryDecisionPage,
   InstalledBoardInfo,
   IntakeRouteListResponse,
+  ReplaceBoardBody,
   RunQueueResponse,
   SessionActivityResponse,
   StoredBoardResponse,
@@ -15,7 +16,7 @@ import type {
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { BoardNavigation } from '../board/board-navigation';
 import { BoardNavigationProvider } from '../board/board-navigation-provider';
@@ -212,6 +213,26 @@ describe('BoardContent', () => {
 
       expect(card.getByText('factory-build')).toBeTruthy();
       expect(card.queryByText('code-agent')).toBeNull();
+    });
+
+    it('offers to start a phase automatically, and saves the switch turned on as starting on its own', async () => {
+      let saved: ReplaceBoardBody | undefined;
+      server.use(
+        http.patch(`${API}/boards/work`, async ({ request }) => {
+          saved = (await request.json()) as ReplaceBoardBody;
+          return HttpResponse.json({ error: 'not under test' }, { status: 500 });
+        }),
+      );
+      const card = await phaseCard('Triage', 'Triage runs on Support. Started by hand.');
+
+      const toggle = await card.findByRole('switch', { name: 'Triage: start automatically' });
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      expect(card.getByText('Start automatically')).toBeTruthy();
+      expect(card.queryByText('Started by hand')).toBeNull();
+
+      await userEvent.setup().click(toggle);
+
+      await vi.waitFor(() => expect(saved?.phases.find(phase => phase.key === 'triage')?.autoStart).toBe(true));
     });
   });
 });

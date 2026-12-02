@@ -113,21 +113,34 @@
     "qwen4-max"
   ],
   "reasoning": {
-    "deepseek-v4-flash-0731": [
+    "qwen3.8-flash": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "xhigh"]
+      },
+      {
+        "type": "budget_tokens",
+        "max": 262144
       }
     ],
-    "qwen3.6-flash": [
+    "qwen3.6-27b": [
       {
         "type": "toggle"
       },
       {
         "type": "budget_tokens"
+      }
+    ],
+    "qwen3.7-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "max": 262144
       }
     ],
     "qwen3.5-27b": [
@@ -138,34 +151,13 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen3-vl-30b-a3b": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen3.8-max": [
+    "glm-5.2": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      },
-      {
-        "type": "budget_tokens",
-        "min": 0,
-        "max": 262144
-      }
-    ],
-    "qwen-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
+        "values": ["high", "max"]
       }
     ],
     "qwen3.5-397b-a17b": [
@@ -176,7 +168,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen3.5-35b-a3b": [
+    "qwen3.6-plus": [
       {
         "type": "toggle"
       },
@@ -184,7 +176,57 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen3.6-27b": [
+    "qwen3-vl-plus": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen3.5-plus": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "kimi-k3": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4-flash-0731": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen3.7-plus": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen3.5-122b-a10b": [
       {
         "type": "toggle"
       },
@@ -201,22 +243,7 @@
         "max": 81920
       }
     ],
-    "qwen3.8-omni-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "kimi-k3": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen3.8-flash": [
+    "qwen3.8-max": [
       {
         "type": "toggle"
       },
@@ -226,44 +253,22 @@
       },
       {
         "type": "budget_tokens",
+        "min": 0,
         "max": 262144
       }
     ],
-    "glm-5.2": [
-      {
-        "type": "toggle"
-      },
+    "qwen4-max": [
       {
         "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
-    "qwen3.7-flash": [
-      {
-        "type": "toggle"
+        "values": ["none", "low", "high", "xhigh"]
       },
       {
         "type": "budget_tokens",
+        "min": 1,
         "max": 262144
       }
     ],
-    "qwen3.6-plus": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen3.7-max": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen3-vl-plus": [
+    "qwen3.6-flash": [
       {
         "type": "toggle"
       },
@@ -279,15 +284,12 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen4-max": [
+    "qwen3.5-35b-a3b": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
+        "type": "toggle"
       },
       {
-        "type": "budget_tokens",
-        "min": 1,
-        "max": 262144
+        "type": "budget_tokens"
       }
     ],
     "kimi-k3.1-pro": [
@@ -299,35 +301,15 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "kimi-k3.1-pro-prime": [
-      {
-        "type": "toggle"
-      },
+    "qwen3.8-omni-flash": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "max"]
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "glm-5.3-prime": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen3.5-plus": [
+    "qwen3-omni-flash": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen3.7-plus": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
       }
     ],
     "qwen3.6-35b-a3b": [
@@ -338,7 +320,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen3.5-122b-a10b": [
+    "qwen3.7-max": [
       {
         "type": "toggle"
       },
@@ -346,9 +328,33 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen3-omni-flash": [
+    "qwen3-vl-30b-a3b": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "glm-5.3-prime": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "kimi-k3.1-pro-prime": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
+      }
+    ],
+    "ZHIPU/GLM-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "ZHIPU/GLM-5.2": [
@@ -358,18 +364,6 @@
       {
         "type": "effort",
         "values": ["high", "max"]
-      }
-    ],
-    "ZHIPU/GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "mindlab/macaron-v1.1-venti-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "mindlab/macaron-v1.1-venti": [
@@ -385,6 +379,12 @@
       }
     ],
     "mindlab/macaron-v1-tall": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "mindlab/macaron-v1.1-venti-pro": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]

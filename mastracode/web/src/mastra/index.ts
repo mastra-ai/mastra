@@ -4,7 +4,9 @@
  * This module is the ONE place deployment env is read. It maps today's env
  * vars onto explicit `MastraFactory` config — instances for behaviors (pubsub,
  * storage, vector), plain values for config (publicUrl, origins) — so anyone
- * reading the entry sees exactly which env var feeds which slot.
+ * reading the entry sees exactly which env var feeds which slot. The one
+ * exception is the server cache, which the factory does not take: it goes
+ * straight into the `new Mastra(...)` literal below.
  * Everything else (feature readiness, route/middleware assembly, controller
  * construction) lives in `MastraFactory` (`@mastra/factory`).
  *
@@ -25,7 +27,9 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgVector, PgFactoryStorage } from '@mastra/pg';
 import { PlatformFactorySandbox } from '@mastra/platform-workspace';
 import { E2BFactorySandbox } from '@mastra/e2b';
+import { RedisServerCache } from '@mastra/redis';
 import { RedisStreamsPubSub } from '@mastra/redis-streams';
+import { Redis } from 'ioredis';
 import { getDatabasePath } from '@mastra/code-sdk/utils/project';
 import { DEFAULT_RETENTION } from '@mastra/code-sdk/utils/storage-maintenance';
 import { MastraAuthWorkos } from '@mastra/auth-workos';
@@ -141,6 +145,32 @@ if (redisUrl) {
     // Unparseable URL — RedisStreamsPubSub will surface the real error; keep the log generic.
   }
   console.log(`[PubSub] REDIS_URL set — event bus on Redis Streams (${redisTarget}), cross-process leases enabled.`);
+}
+
+// Server cache: each agent run keeps its numbered stream-event log and its
+// ownership record here. With the Redis event bus, every process must share
+// one cache, or replay from an offset, reconnects, and the observe and abort
+// routes only work on the process that started the run. It gets its own
+// connection because RedisStreamsPubSub must not share its client. The error
+// listener keeps a Redis outage from crashing the process; ioredis reconnects
+// on its own and emits an error on every failed attempt, so only the first one
+// of each outage is logged. Without `REDIS_URL` Mastra keeps its in-memory default.
+let cache: RedisServerCache | undefined;
+if (redisUrl) {
+  const cacheClient = new Redis(redisUrl);
+  let cacheClientFailing = false;
+  cacheClient.on('error', (error: NodeJS.ErrnoException) => {
+    if (cacheClientFailing) return;
+    cacheClientFailing = true;
+    // Connection refusals arrive as an AggregateError with an empty message.
+    console.error(`[Cache] Redis server cache connection lost: ${error.message || error.code || error.name}`);
+  });
+  cacheClient.on('ready', () => {
+    if (!cacheClientFailing) return;
+    cacheClientFailing = false;
+    console.log('[Cache] Redis server cache connection restored.');
+  });
+  cache = new RedisServerCache({ client: cacheClient });
 }
 
 // Auth selection, ordered by how explicit the operator's intent is:
@@ -500,12 +530,15 @@ const preparedArgs = await factory.prepare();
 // carrying the controller (via `agentControllers`), storage, and the assembled
 // `server` config (middleware + apiRoutes + cors). Keep the worker-relevant
 // properties explicit so deploy builds can statically detect the worker topology.
+// `cache` comes from this file, not from `prepare()`; the deployer does not read
+// it, and `undefined` keeps Mastra's in-memory default.
 export const mastra = new Mastra({
   ...preparedArgs,
   storage: preparedArgs.storage,
   pubsub: preparedArgs.pubsub,
   workers: preparedArgs.workers,
   workflows: preparedArgs.workflows,
+  cache,
 });
 
 // Post-construct boot: initialize the controller (which now inherits this
