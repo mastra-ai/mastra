@@ -377,20 +377,35 @@ describe.each(Object.entries(SCOPES))('cards and their widgets at %s scope', (_n
       expect(within(widget.root).getByText('693')).toBeDefined();
     });
 
-    it('shows tokens that only the previous range had the same way, with no change', async () => {
-      const TOKENS = ['mastra_model_total_input_tokens', 'mastra_model_total_output_tokens'];
+    // A token total compares only when every series with tokens now had a figure before, too.
+    it.each([
+      [
+        'tokens only the previous range had',
+        {
+          mastra_model_total_input_tokens: { value: null, previousValue: 400 },
+          mastra_model_total_output_tokens: { value: null, previousValue: null },
+        },
+      ],
+      [
+        'a token series the previous range lacked',
+        {
+          mastra_model_total_input_tokens: { value: null, previousValue: 400 },
+          mastra_model_total_output_tokens: { value: 800, previousValue: null },
+        },
+      ],
+    ])('shows %s the same way, with no change', async (_case, tokens: Record<string, object>) => {
       server.use(
         http.post(`${API}/metrics/aggregate`, async ({ request }) => {
           const body = (await request.clone().json()) as { name?: unknown };
           const [name] = Array.isArray(body.name) ? body.name : [];
-          if (!TOKENS.includes(String(name))) return undefined;
-          return HttpResponse.json({ value: null, previousValue: 400, changePercent: null });
+          const answer = tokens[String(name)];
+          return answer ? HttpResponse.json({ changePercent: null, ...answer }) : undefined;
         }),
       );
       const card = await renderCard(<MetricsKpis />, scope);
       const widget = await renderWidget(kpisWidget, scope);
-      const tokens = (root: HTMLElement) => within(root).getByText('Tokens').closest('.rounded-xl') as HTMLElement;
-      expect(within(tokens(card.root)).queryAllByText(/%/)).toHaveLength(0);
+      const tokensCard = (root: HTMLElement) => within(root).getByText('Tokens').closest('.rounded-xl') as HTMLElement;
+      expect(within(tokensCard(card.root)).queryAllByText(/%/)).toHaveLength(0);
       expectSameMarkup(card.root, widget.root);
     });
   });

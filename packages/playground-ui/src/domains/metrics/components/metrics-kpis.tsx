@@ -95,8 +95,7 @@ function TokensKpi() {
       label="Tokens"
       icon={IconHashtag}
       value={count(data?.value)}
-      // With no tokens in this range there's nothing to compare, as on the dashboard's KPI widget.
-      change={data?.value == null ? undefined : change(data.changePercent)}
+      change={change(data?.changePercent)}
       detail="input and output"
       previous={previousCount(data?.previousValue)}
       comparison={comparisonLabel}
