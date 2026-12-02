@@ -49,8 +49,10 @@ export interface KnowledgeScopeDeclaration {
   mint?: 'run-identity';
   /**
    * When a held scope of this type gets its scope page. By default a write run creates every scope it
-   * holds when it starts; `'on-write'` waits for the first write into the scope instead. Reads never
-   * create scopes either way.
+   * holds when it starts. `'on-write'` waits for the first write into a scope that doesn't exist yet, but
+   * only when this declaration and any concrete-address declaration of the scope set nothing besides
+   * `access`, `belongsTo`, `create` and `pinnedContextPriority`, and `access` grants `self` the `owner`
+   * role; otherwise the scope is still created at start. Reads never create scopes either way.
    */
   create?: 'on-write';
   /** Tree placement only; grants nothing. A scope pattern, e.g. `org:$orgId`. */

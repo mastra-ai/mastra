@@ -50,6 +50,9 @@ type MaterializeRun = {
 export const KNOWLEDGE_STORE_DECLARATIONS_TTL_MS = 30_000;
 
 /** Declaration-backed access and lazy scope creation shared by the Knowledge lifecycle and tools. @internal */
+/** Declaration fields that read and authorize the same whether or not the scope exists yet. */
+const DEFERRABLE = new Set(['access', 'belongsTo', 'create', 'pinnedContextPriority']);
+
 export class KnowledgeScopeRuntime {
   readonly #config: KnowledgeScopeDeclarations;
   readonly #configCompiled: CompiledKnowledgeScopes;
@@ -450,15 +453,16 @@ export class KnowledgeScopeRuntime {
       known.byId.set(row.id, row);
     }
     const run = { held: this.#held(principals), known };
-    // An absent `create: 'on-write'` scope waits for its first write when that reads and authorizes the
-    // same as creating it now: no template pages or children for name lookup to miss, and `self` already
-    // owner, so no parent grant could add a role. Any other scope, and an existing one, goes ahead as usual.
+    // An absent `create: 'on-write'` scope waits for its first write only when its pattern and any
+    // concrete-address declaration use nothing but fields whose effect doesn't need the scope's row, and
+    // `self` is already owner, so no parent grant could add a role. Any other scope, and an existing one,
+    // goes ahead as usual.
     const defers = (address: string) => {
-      const declaration = this.compiled.match(address)?.compiled.declaration;
+      const match = this.compiled.match(address);
+      const declaration = match?.compiled.declaration;
       return (
         declaration?.create === 'on-write' &&
-        !declaration.pages?.length &&
-        !declaration.children?.length &&
+        [declaration, match!.concrete ?? {}].every(entry => Object.keys(entry).every(key => DEFERRABLE.has(key))) &&
         !!declaration.access?.some(rule => rule.principal === 'self' && rule.role === 'owner')
       );
     };
