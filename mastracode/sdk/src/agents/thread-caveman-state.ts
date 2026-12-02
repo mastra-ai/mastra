@@ -286,8 +286,9 @@ function trackRecallScopeSave(
  * - A clone learns its source's scope after core has copied the source, by source id. When the
  *   source is deleted or its id reused before that scope is in hand (before the clone's
  *   thread_created, or while a failed startup read is retried), the clone reads a missing row and
- *   shares memory, or reads the replacement's scope. Inheriting the scope the source had at copy
- *   time needs core's clone to carry it, for example by copying the source's metadata.
+ *   shares memory, or reads the replacement's scope. Copying the source's stored metadata isn't
+ *   enough, because a source whose scope write is still pending or retried has none stored yet.
+ *   Exact inheritance needs core to bind the source's effective scope to the row it copies.
  */
 function saveRecallScope(
   session: Session<Record<string, unknown>>,
