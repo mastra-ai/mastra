@@ -1215,7 +1215,7 @@ export class MastraAuthStudio
     if (cached !== undefined) return cached;
     const startedAt = Date.now();
     const reject = () => {
-      if (isApiKey) this.cacheVerification(cacheKey, null, startedAt + KEY_FAILURE_CACHE_TTL_MS);
+      if (isApiKey) this.cacheVerification(cacheKey, null, Date.now() + KEY_FAILURE_CACHE_TTL_MS);
       return null;
     };
 
@@ -1257,6 +1257,10 @@ export class MastraAuthStudio
       if (data.permissionsScoped && data.apiKey === undefined) return reject();
       const apiKey = data.apiKey;
       if (apiKey !== undefined) {
+        // A scope must carry its own permission list, and a verifier that says the key is
+        // permission-scoped must send that scope: role grants never stand in for either.
+        if (apiKey.scope !== null && !Array.isArray(apiKey.scope.permissions)) return reject();
+        if (data.permissionsScoped && apiKey.scope === null) return reject();
         const projects = apiKey.scope?.projects;
         if (Array.isArray(projects) && (!this.projectId || !projects.includes(this.projectId))) return reject();
       }

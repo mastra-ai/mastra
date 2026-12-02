@@ -26,7 +26,7 @@ export const mastra = new Mastra({
 });
 ```
 
-## Scoped API keys
+### Scoped API keys
 
 Configure both authentication and `MastraRBACStudio` to enforce API key permissions:
 
@@ -61,7 +61,7 @@ Verification requests declare `x-mastra-auth-capabilities: scoped-api-keys-v1`. 
 
 Successful `sk_` verifications are cached for at most 30 seconds from the start of verification; cache hits do not extend that deadline. Failed key verifications are cached for 5 seconds. Cache entries are bounded and indexed by a hash of the credential and the deployment project, not the raw key. Revoked keys can remain usable until the successful verification expires, with a maximum 30-second lag. Session-cookie caching is unchanged.
 
-### Release dependency
+#### Release dependency
 
 Deployments must install a released version of `@mastra/auth-studio` containing scoped-key support and configure both auth and RBAC before using scoped keys. Deployments that install the latest package still need a package release and a rebuild; merging this source alone does not update running deployments. Server-side automatic auth/RBAC injection and its version gate are separate follow-up work. Do not enable scoped keys on older deployments that discard scope metadata.
 

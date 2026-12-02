@@ -110,8 +110,8 @@ describe.each(['/v1', '/customer-cloud/v1'])('scoped key verifier contract at %s
     expect(await authenticate(provider('project-x', path))).toBeNull();
   });
 
-  it.each([null, { projects: '*', permissions: ['agents:execute'] }, { projects: ['project-x'] }])(
-    'preserves explicit unscoped or optional-dimension semantics: %j',
+  it.each([null, { projects: '*', permissions: ['agents:execute'] }])(
+    'preserves explicit unscoped or all-project semantics: %j',
     async scope => {
       body = { ...identity, apiKey: { id: 'key-1', scope } };
       const user = await authenticate(provider('project-x', path));
@@ -122,6 +122,14 @@ describe.each(['/v1', '/customer-cloud/v1'])('scoped key verifier contract at %s
 
   it('rejects a scope-aware response that omits API key metadata', async () => {
     body = { ...identity, permissionsScoped: true };
+    expect(await authenticate(provider('project-x', path))).toBeNull();
+  });
+
+  it.each([
+    ['a scope without its permission list', { apiKey: { id: 'key-1', scope: { projects: ['project-x'] } } }],
+    ['a permission-scoped verdict with a null scope', { permissionsScoped: true, apiKey: { id: 'key-1', scope: null } }],
+  ])('rejects contradictory verifier metadata: %s', async (_name, extra) => {
+    body = { ...identity, ...extra };
     expect(await authenticate(provider('project-x', path))).toBeNull();
   });
 
@@ -176,4 +184,21 @@ it('resolves the deployment project from option, environment, then project confi
   vi.stubEnv('MASTRA_PROJECT_ID', 'project-y');
   expect(await authenticate(provider())).toBeNull();
   expect(await authenticate(provider('project-x'))).not.toBeNull();
+});
+
+it('starts the five-second retry window when a slow failure returns', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  status = 401;
+  const auth = provider('project-x');
+  const pending = authenticate(auth);
+  clock.mockReturnValue(now + 6_000);
+  expect(await pending).toBeNull();
+  status = 200;
+  clock.mockReturnValue(now + 10_999);
+  expect(await authenticate(auth)).toBeNull();
+  expect(calls).toHaveLength(1);
+  clock.mockReturnValue(now + 11_000);
+  expect(await authenticate(auth)).not.toBeNull();
+  expect(calls).toHaveLength(2);
 });
