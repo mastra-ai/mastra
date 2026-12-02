@@ -1170,6 +1170,7 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                       "metadata": {
                         "modelId": "mock-model-id",
                         "provider": "mock-provider",
+                        "runId": "00000000-0000-4000-8000-000000000001",
                       },
                       "parts": [
                         {
@@ -1224,6 +1225,7 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                       "createdAt": 2024-01-01T00:00:00.001Z,
                       "modelId": "mock-model-id",
                       "provider": "mock-provider",
+                      "runId": "00000000-0000-4000-8000-000000000001",
                     },
                     "parts": [
                       {
@@ -1281,6 +1283,7 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                           "metadata": {
                             "modelId": "mock-model-id",
                             "provider": "mock-provider",
+                            "runId": "00000000-0000-4000-8000-000000000001",
                           },
                           "parts": [
                             {
@@ -1335,6 +1338,7 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                           "createdAt": 2024-01-01T00:00:00.001Z,
                           "modelId": "mock-model-id",
                           "provider": "mock-provider",
+                          "runId": "00000000-0000-4000-8000-000000000001",
                         },
                         "parts": [
                           {
@@ -1513,6 +1517,7 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                       "metadata": {
                         "modelId": "mock-model-id",
                         "provider": "mock-provider",
+                        "runId": "00000000-0000-4000-8000-000000000001",
                       },
                       "parts": [
                         {
@@ -1567,6 +1572,7 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                       "createdAt": 2024-01-01T00:00:00.001Z,
                       "modelId": "mock-model-id",
                       "provider": "mock-provider",
+                      "runId": "00000000-0000-4000-8000-000000000001",
                     },
                     "parts": [
                       {
@@ -1624,6 +1630,7 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                           "metadata": {
                             "modelId": "mock-model-id",
                             "provider": "mock-provider",
+                            "runId": "00000000-0000-4000-8000-000000000001",
                           },
                           "parts": [
                             {
@@ -1678,6 +1685,7 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                           "createdAt": 2024-01-01T00:00:00.001Z,
                           "modelId": "mock-model-id",
                           "provider": "mock-provider",
+                          "runId": "00000000-0000-4000-8000-000000000001",
                         },
                         "parts": [
                           {
