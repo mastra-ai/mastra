@@ -286,4 +286,44 @@ describe("create: 'on-write' is no more destructive than creating at start", () 
     expect(eager).toMatch(/use one of these refs: <id>, proj:p1\./);
     expect(lazy).toEqual(eager);
   });
+
+  it('a page that took the name before any run held the scope gives the same ambiguous refs, maybe reordered', async () => {
+    const refsOf = (message: string) =>
+      message
+        .slice(message.indexOf('refs: ') + 6, -1)
+        .split(', ')
+        .sort();
+    const { eager, lazy } = await both({ access: owner }, {}, async w => {
+      await decoy(w);
+      await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Holidays' });
+      return outcome(w.call('knowledge_read', held, { page: 'Proj:p1' }));
+    });
+    expect(eager).toMatch(/is ambiguous/);
+    expect(lazy).toMatch(/is ambiguous/);
+    expect(refsOf(lazy)).toEqual(refsOf(eager));
+  });
+});
+
+describe("create: 'on-write' search before any write run (trade-offs)", () => {
+  const outcome = (promise: Promise<Record<string, any>>) =>
+    promise.then(
+      result => result.results,
+      (error: Error) => error.message,
+    );
+
+  it('a search scoped to the held scope is empty, where main has no scope yet and is not found', async () => {
+    const { eager, lazy } = await both({ access: owner }, {}, w =>
+      outcome(w.call('knowledge_search', held, { query: 'x', scope: ['proj:p1'] })),
+    );
+    expect(eager).toMatch(/"proj:p1" not found/);
+    expect(lazy).toEqual([]);
+  });
+
+  it('a search mixing it with a missing scope names that one, where main names the held scope', async () => {
+    const { eager, lazy } = await both({ access: owner }, {}, w =>
+      outcome(w.call('knowledge_search', held, { query: 'x', scope: ['proj:p1', 'proj:zz'] })),
+    );
+    expect(eager).toMatch(/"proj:p1" not found/);
+    expect(lazy).toMatch(/"proj:zz" not found/);
+  });
 });

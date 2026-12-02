@@ -163,9 +163,9 @@ export class KnowledgeRun {
       if (deferred) throw new KnowledgeNotFoundError(ref);
     }
     // A name like a held deferred address (`Thread:t-1`) would match its scope page by name had start created
-    // it. A write run creates it first, so the lookup below sees what it would have seen; a read run creates
-    // nothing, so the address joins the lookup as a candidate, last: names list newest first and start would have created
-    // the scope before any page took its name.
+    // it. A write run creates it first; a read run creates nothing, so the address joins the lookup as a
+    // candidate, listed last. Either way an ambiguity names the same refs as main, but not always in its order:
+    // names list newest first, and the scope may now be newer than a page that took its name earlier.
     const name = canonicalKnowledgeName(ref);
     const variants = this.principals.filter(
       address => address !== ref && canonicalKnowledgeName(address) === name && this.runtime.defersOnWrite(address),
