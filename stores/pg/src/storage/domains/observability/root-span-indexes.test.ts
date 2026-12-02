@@ -102,7 +102,9 @@ describe('root span indexes on an upgraded database', () => {
 
   it('finishes an interrupted legacy index drop on the next init', async () => {
     const legacy = `${schema}_mastra_ai_spans_root_spans_idx`;
-    await pool.query(`CREATE INDEX "${legacy}" ON ${spans} ("startedAt" DESC) WHERE "parentSpanId" IS NULL`);
+    await pool.query(
+      `CREATE INDEX IF NOT EXISTS "${legacy}" ON ${spans} ("startedAt" DESC) WHERE "parentSpanId" IS NULL`,
+    );
     // An open reader makes the concurrent drop wait; the timeout cancels it after it marked the index invalid.
     const reader = await pool.connect();
     const dropper = await pool.connect();
