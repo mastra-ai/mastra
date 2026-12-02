@@ -363,15 +363,10 @@ async function bestEffort<T>(
 /** Lowercase key-shaped segments joined by "/", like "platform/areas/x"; titles such as "CI/CD" don't match. */
 const PATH_LIKE_NAME = /^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+$/;
 
-// Bounds the section lookups one create can trigger. A name with more leading segments than this gets only
-// the generic warning, so the warning never calls a section it didn't check missing.
-const ROOT_PATH_WARNING_MAX_DEPTH = 8;
-
 /**
- * A warning for `created`, a page at the scope root whose name contains "/": names the deepest page the run
- * can read at the name's leading segments (never `created` itself), else warns only for key-shaped names,
- * which are almost always a path given as the title. The recovery is always a move plus a rename, which keeps
- * the page's id.
+ * A warning for `created`, a page at the scope root whose name contains "/". One lookup: if the run can read
+ * the section the name's leading segments point to (and it isn't `created` itself), the warning names it;
+ * otherwise it warns only for key-shaped names, which are almost always a path given as the title.
  */
 async function rootPathNameWarning(
   run: KnowledgeRun,
@@ -381,35 +376,18 @@ async function rootPathNameWarning(
   const name = created.name;
   const segments = name.split('/').map(segment => segment.trim());
   if (segments.length < 2 || segments.some(segment => !segment) || !scope.address) return undefined;
-  if (segments.length - 1 <= ROOT_PATH_WARNING_MAX_DEPTH) {
-    for (let depth = segments.length - 1; depth > 0; depth--) {
-      const section = `${scope.address}#${segments.slice(0, depth).join('/')}`;
-      let found: KnowledgePage;
-      try {
-        found = await run.page(section);
-      } catch (error) {
-        if (!(error instanceof KnowledgeNotFoundError)) throw error;
-        continue;
-      }
-      if (found.id === created.id) continue;
-      const missing = segments.slice(depth, -1);
-      const intro = `"${name}" was created at the root of ${scope.address} with that literal title${created.key ? ` and key "${created.key}"` : ' and no key'}. Section "${section}" exists;`;
-      const keeps = `A move keeps the page's id and its ${created.key ? 'key' : 'lack of a key'}; links that use its old title or path may need updating.`;
-      // Missing sections are created with a key, and keys can't contain "#" or "%": say so, rather than
-      // silently sending the page to a shallower section.
-      const invalid = missing.filter(key => /[#%]/.test(key));
-      if (invalid.length) {
-        return `${intro} ${invalid.map(key => `"${key}"`).join(', ')} under it can't be a key (keys can't contain "#" or "%"), so pick a valid section under it, then move this page there with op "move", scope "${scope.address}" and that section as parent, and edit its name to a plain title. ${keeps}`;
-      }
-      const target = missing.length ? `${section}/${missing.join('/')}` : section;
-      const prepare = missing.length
-        ? ` but ${missing.map(key => `"${key}"`).join(', then ')} under it ${missing.length === 1 ? 'does' : 'do'} not; create ${missing.length === 1 ? 'that page' : 'those pages'} first with parent and a one-segment key each, then`
-        : '';
-      return `${intro}${prepare} move this page with op "move", scope "${scope.address}", parent "${target}", then edit its name to a plain title. ${keeps}`;
-    }
+  const section = `${scope.address}#${segments.slice(0, -1).join('/')}`;
+  let found: KnowledgePage | undefined;
+  try {
+    found = await run.page(section);
+  } catch (error) {
+    if (!(error instanceof KnowledgeNotFoundError)) throw error;
+  }
+  if (found && found.id !== created.id) {
+    return `"${name}" was created at the root of ${scope.address}. Section "${section}" exists: move this page there with op "move", scope "${scope.address}", parent "${section}", then edit its name to a plain title. Links that use its old name may need updating.`;
   }
   if (!PATH_LIKE_NAME.test(name)) return undefined;
-  return `"${name}" was created at the root of ${scope.address} with that literal title; name is only a title, not a path. To nest, pass parent (the section's ref from a Knowledge result or pinned page) and a one-segment key.`;
+  return `"${name}" was created at the root of ${scope.address}; name is only a title, not a path. To nest a page, pass parent (a section's ref from a Knowledge result or pinned page) and a one-segment key.`;
 }
 
 async function visibleNote(run: KnowledgeRun, id: string): Promise<{ note: KnowledgeNote; page: KnowledgePage }> {
