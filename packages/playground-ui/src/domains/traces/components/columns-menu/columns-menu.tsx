@@ -1,12 +1,5 @@
-import { memo, useMemo } from 'react';
-import {
-  TRACE_COLUMN_CATALOGS,
-  addTraceCustomColumn,
-  addTraceMetadataColumn,
-  removeTraceCustomColumn,
-  removeTraceMetadataColumn,
-  toggleTraceColumn,
-} from '../../trace-list-columns';
+import { memo } from 'react';
+import { TRACE_COLUMN_CATALOGS } from '../../trace-list-columns';
 import type { TraceColumnPreferences, TraceColumnScope } from '../../trace-list-columns';
 import { TraceColumnsMenu, TraceColumnsMenuSkeleton } from '../trace-columns-menu';
 
@@ -41,30 +34,26 @@ export type ColumnsMenuProps = {
 export const ColumnsMenu = memo(function ColumnsMenu({ scope, value, onChange, support }: ColumnsMenuProps) {
   const catalog = TRACE_COLUMN_CATALOGS[scope];
   const { withQuery, withTimeToFirstChunk, withTimeToFirstToken, metadataKeys, usageDisabledReason } = support;
-  const offeredCatalog = useMemo(() => {
-    if (withTimeToFirstChunk && withTimeToFirstToken) return catalog;
-    const standardColumns = catalog.standardColumns.filter(
-      column =>
-        (withTimeToFirstChunk || column !== 'timeToFirstChunk') &&
-        (withTimeToFirstToken || column !== 'timeToFirstToken'),
-    );
-    return { ...catalog, standardColumns };
-  }, [catalog, withTimeToFirstChunk, withTimeToFirstToken]);
+  // The streaming columns show only when the store records them.
+  const standardColumns = catalog.standardColumns.filter(
+    column =>
+      (withTimeToFirstChunk || column !== 'timeToFirstChunk') &&
+      (withTimeToFirstToken || column !== 'timeToFirstToken'),
+  );
+  const withMetadata = catalog.metadata && withQuery;
 
   return (
     <TraceColumnsMenu
-      preferences={value}
-      catalog={offeredCatalog}
-      availableMetadataKeys={metadataKeys}
-      usageDisabledReason={usageDisabledReason}
-      withQueryTrace={withQuery}
-      onToggleColumn={column => onChange(toggleTraceColumn(value, column))}
-      onAddCustomColumn={column => onChange(addTraceCustomColumn(value, column))}
-      onRemoveCustomColumn={column => onChange(removeTraceCustomColumn(value, column))}
-      onAddMetadataColumn={key => onChange(addTraceMetadataColumn(value, key))}
-      onRemoveMetadataColumn={key => onChange(removeTraceMetadataColumn(value, key))}
-      onReset={() => onChange(catalog.defaults)}
-    />
+      value={value}
+      onChange={onChange}
+      dialog={withMetadata && <TraceColumnsMenu.MetadataDialog keys={metadataKeys} />}
+    >
+      <TraceColumnsMenu.Standard columns={standardColumns} />
+      {catalog.usage && <TraceColumnsMenu.Usage disabledReason={usageDisabledReason} />}
+      <TraceColumnsMenu.Custom />
+      {catalog.metadata && <TraceColumnsMenu.Metadata canAdd={withQuery} />}
+      <TraceColumnsMenu.Reset defaults={catalog.defaults} />
+    </TraceColumnsMenu>
   );
 });
 

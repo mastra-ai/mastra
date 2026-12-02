@@ -1,30 +1,11 @@
 import { useMemo } from 'react';
-import {
-  TRACE_COLUMN_CATALOGS,
-  addTraceCustomColumn,
-  addTraceMetadataColumn,
-  removeTraceCustomColumn,
-  removeTraceMetadataColumn,
-  toggleTraceColumn,
-} from '../../trace-list-columns';
-import type { TraceColumnCatalog } from '../../trace-list-columns';
+import { TRACE_COLUMN_CATALOGS } from '../../trace-list-columns';
 import { TraceColumnsMenu } from '../trace-columns-menu';
 import { useTraceUsageColumns, useTracesColumns, useTracesConfig } from './traces-explorer-context';
 import type { TracesExplorerDiscovery } from './traces-explorer-data';
 
 const CATALOG = TRACE_COLUMN_CATALOGS.traces;
 const NO_KEYS: readonly string[] = [];
-
-/** The catalog without the streaming columns the store doesn't record. */
-const offeredCatalog = (withTimeToFirstChunk: boolean, withTimeToFirstToken: boolean): TraceColumnCatalog => {
-  if (withTimeToFirstChunk && withTimeToFirstToken) return CATALOG;
-  const standardColumns = CATALOG.standardColumns.filter(
-    column =>
-      (withTimeToFirstChunk || column !== 'timeToFirstChunk') &&
-      (withTimeToFirstToken || column !== 'timeToFirstToken'),
-  );
-  return { ...CATALOG, standardColumns };
-};
 
 /** Metadata columns read top-level keys only, so nested paths collapse to their first segment. */
 const metadataKeysOf = (fields: TracesExplorerDiscovery['fields']) => {
@@ -38,7 +19,7 @@ const metadataKeysOf = (fields: TracesExplorerDiscovery['fields']) => {
 
 /** The "Columns" picker of the traces list, offering the metadata keys discovered in the explorer's window. */
 export function TracesExplorerColumnsMenu() {
-  const { preferences, setPreferences, resetColumns } = useTracesColumns();
+  const { preferences, setPreferences } = useTracesColumns();
   const { usageDisabledReason } = useTraceUsageColumns();
   const { withQueryTrace, withDiscovery, withTimeToFirstChunk, withTimeToFirstToken, discovery } = useTracesConfig();
 
@@ -48,19 +29,24 @@ export function TracesExplorerColumnsMenu() {
     [withDiscovery, discovery.fields],
   );
 
+  // The streaming columns show only when the store records them.
+  const standardColumns = CATALOG.standardColumns.filter(
+    column =>
+      (withTimeToFirstChunk || column !== 'timeToFirstChunk') &&
+      (withTimeToFirstToken || column !== 'timeToFirstToken'),
+  );
+
   return (
     <TraceColumnsMenu
-      preferences={preferences}
-      catalog={offeredCatalog(withTimeToFirstChunk, withTimeToFirstToken)}
-      availableMetadataKeys={availableMetadataKeys}
-      usageDisabledReason={usageDisabledReason}
-      withQueryTrace={withQueryTrace}
-      onToggleColumn={column => setPreferences(toggleTraceColumn(preferences, column))}
-      onAddCustomColumn={column => setPreferences(addTraceCustomColumn(preferences, column))}
-      onRemoveCustomColumn={column => setPreferences(removeTraceCustomColumn(preferences, column))}
-      onAddMetadataColumn={key => setPreferences(addTraceMetadataColumn(preferences, key))}
-      onRemoveMetadataColumn={key => setPreferences(removeTraceMetadataColumn(preferences, key))}
-      onReset={resetColumns}
-    />
+      value={preferences}
+      onChange={setPreferences}
+      dialog={withQueryTrace && <TraceColumnsMenu.MetadataDialog keys={availableMetadataKeys} />}
+    >
+      <TraceColumnsMenu.Standard columns={standardColumns} />
+      <TraceColumnsMenu.Usage disabledReason={usageDisabledReason} />
+      <TraceColumnsMenu.Custom />
+      <TraceColumnsMenu.Metadata canAdd={withQueryTrace} />
+      <TraceColumnsMenu.Reset defaults={CATALOG.defaults} />
+    </TraceColumnsMenu>
   );
 }
