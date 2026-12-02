@@ -55,7 +55,7 @@ The deployment project is resolved from the `projectId` option, then `MASTRA_PRO
 
 For a key with `apiKey.scope.projects: ['project-x']`, only a deployment configured for `project-x` authenticates the key. A different or unknown deployment project is denied. `projects: '*'` or an omitted project restriction allows any deployment project, subject to organization membership and permissions.
 
-When `apiKey.scope.permissions` is present, it replaces role-based grants. For example, `['agents:execute']` permits agent execution but not memory writes or workflow execution, even if the verifier reports an admin role. An empty array grants no permissions. An omitted permission restriction or explicit `apiKey.scope: null` uses the configured role mapping. Legacy verifier responses without API key metadata and user sessions remain supported; present but malformed key metadata is rejected.
+A non-null `apiKey.scope` must include a `permissions` array, which replaces role-based grants. For example, `['agents:execute']` permits agent execution but not memory writes or workflow execution, even if the verifier reports an admin role. An empty array grants no permissions. A scope without a `permissions` array is rejected. Only an explicit `apiKey.scope: null` (an unscoped key) uses the configured role mapping. Legacy verifier responses without API key metadata and user sessions remain supported; present but malformed key metadata is rejected.
 
 Verification requests declare `x-mastra-auth-capabilities: scoped-api-keys-v1`. Both SaaS and customer-cloud verifiers must return `apiKey.scope` for scoped keys; the capability header does not grant authorization or choose a project.
 

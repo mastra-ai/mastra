@@ -20,7 +20,7 @@ export interface StudioApiKey {
   id: string;
   scope: {
     projects?: '*' | string[];
-    permissions?: string[];
+    permissions: string[];
   } | null;
 }
 
@@ -206,8 +206,9 @@ function isStudioApiKey(value: unknown): value is StudioApiKey {
   )
     return false;
   if (
-    'permissions' in scope &&
-    (!Array.isArray(scope.permissions) || !scope.permissions.every(permission => typeof permission === 'string'))
+    !('permissions' in scope) ||
+    !Array.isArray(scope.permissions) ||
+    !scope.permissions.every(permission => typeof permission === 'string')
   )
     return false;
   return true;
@@ -1257,9 +1258,8 @@ export class MastraAuthStudio
       if (data.permissionsScoped && data.apiKey === undefined) return reject();
       const apiKey = data.apiKey;
       if (apiKey !== undefined) {
-        // A scope must carry its own permission list, and a verifier that says the key is
-        // permission-scoped must send that scope: role grants never stand in for either.
-        if (apiKey.scope !== null && !Array.isArray(apiKey.scope.permissions)) return reject();
+        // A verifier that says the key is permission-scoped must send that scope:
+        // role grants never stand in for it.
         if (data.permissionsScoped && apiKey.scope === null) return reject();
         const projects = apiKey.scope?.projects;
         if (Array.isArray(projects) && (!this.projectId || !projects.includes(this.projectId))) return reject();

@@ -20,6 +20,7 @@ let baseUrl: string;
 let body: object;
 let status: number;
 let calls: Array<{ path: string; capability: string | string[] | undefined; project: string | string[] | undefined }>;
+let onRequest: () => void;
 let originalCwd: string;
 let scratch: string;
 
@@ -33,6 +34,7 @@ beforeAll(async () => {
       capability: req.headers['x-mastra-auth-capabilities'],
       project: req.headers['x-project-id'],
     });
+    onRequest();
     res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -45,6 +47,7 @@ afterAll(async () => {
 });
 beforeEach(() => {
   calls = [];
+  onRequest = () => {};
   status = 200;
   body = { ...identity, apiKey: { id: 'key-1', scope: { projects: ['project-x'], permissions: ['agents:execute'] } } };
   vi.stubEnv('MASTRA_PROJECT_ID', '');
@@ -194,9 +197,10 @@ it('starts the five-second retry window when a slow failure returns', async () =
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
   status = 401;
   const auth = provider('project-x');
-  const pending = authenticate(auth);
-  clock.mockReturnValue(now + 6_000);
-  expect(await pending).toBeNull();
+  // The verifier answers 6s after the request started.
+  onRequest = () => clock.mockReturnValue(now + 6_000);
+  expect(await authenticate(auth)).toBeNull();
+  onRequest = () => {};
   status = 200;
   clock.mockReturnValue(now + 10_999);
   expect(await authenticate(auth)).toBeNull();
