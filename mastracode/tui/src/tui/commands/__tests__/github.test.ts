@@ -1,7 +1,7 @@
 import { GITHUB_SIGNALS_METADATA_KEY } from '@mastra/github-signals';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { handleGithubCommand } from '../github.js';
+import { formatPollInterval, handleGithubCommand } from '../github.js';
 import type { SlashCommandContext } from '../types.js';
 
 const mocks = vi.hoisted(() => ({
@@ -591,7 +591,27 @@ describe('handleGithubCommand', () => {
     expect(mocks.askModalQuestion).toHaveBeenNthCalledWith(
       2,
       ctx.state.ui,
-      expect.objectContaining({ selectedOptionLabel: 'Custom' }),
+      expect.objectContaining({
+        question: 'GitHub polling interval (current: 1m 0.9s)',
+        selectedOptionLabel: 'Custom',
+      }),
+    );
+  });
+
+  it('confirms a long custom interval with every unit it saved', async () => {
+    const { ctx } = createContext();
+    const settings = { signals: { experimentalGithubSignals: true, githubPollIntervalMs: 45_000 } };
+    mocks.loadSettings.mockReturnValue(settings);
+    mocks.askModalQuestion
+      .mockResolvedValueOnce('Poll interval')
+      .mockResolvedValueOnce('Custom')
+      .mockResolvedValueOnce('3630');
+
+    await handleGithubCommand(ctx, []);
+
+    expect(settings.signals.githubPollIntervalMs).toBe(3_630_000);
+    expect(ctx.showInfo).toHaveBeenCalledWith(
+      'GitHub polling interval set to 1h 30s. Restart MastraCode for this to take effect.',
     );
   });
 
@@ -780,5 +800,19 @@ describe('handleGithubCommand', () => {
     expect(ctx.showError).toHaveBeenCalledWith(
       'Usage: /github subscribe <PR> [--mode review|working], /github <PR> [--mode review|working], /github unsubscribe <PR>, /github sync, or /github debug. <PR> can be 123, owner/repo#123, or a GitHub pull request URL.',
     );
+  });
+});
+
+describe('formatPollInterval', () => {
+  it.each([
+    [30_000, '30s'],
+    [90_000, '1m 30s'],
+    [300_000, '5m'],
+    [60_900, '1m 0.9s'],
+    [3_630_000, '1h 30s'],
+    [90_061_000, '1d 1h 1m 1s'],
+    [0, '0s'],
+  ])('shows %i ms as %s', (ms, label) => {
+    expect(formatPollInterval(ms)).toBe(label);
   });
 });

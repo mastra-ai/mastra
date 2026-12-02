@@ -3,7 +3,6 @@ import { GITHUB_SIGNALS_METADATA_KEY } from '@mastra/github-signals';
 import type { GithubPRSignalInput, GithubSubscriptionMode } from '@mastra/github-signals';
 import { GithubPRPickerDialog, githubPRId } from '../components/github-pr-picker.js';
 import type { GithubPRPickerItem } from '../components/github-pr-picker.js';
-import { formatDuration } from '../format-duration.js';
 import { askModalQuestion } from '../modal-question.js';
 import { showModalOverlay } from '../overlay.js';
 import type { SlashCommandContext } from './types.js';
@@ -155,7 +154,7 @@ async function describeGithubSubscriptions(ctx: SlashCommandContext): Promise<st
     ? (githubSignalsProcessor?.isPollingThread({ threadId, resourceId: thread.resourceId }) ?? false)
     : false;
   const pollIntervalMs = githubSignalsProcessor?.getPollIntervalMs?.();
-  const header = `GitHub Signals debug for ${threadId}: ${subscriptions.length} subscription${subscriptions.length === 1 ? '' : 's'}, polling=${pollingActive ? 'active' : 'inactive'}${pollIntervalMs ? `, interval=${formatDuration(pollIntervalMs)}` : ''}`;
+  const header = `GitHub Signals debug for ${threadId}: ${subscriptions.length} subscription${subscriptions.length === 1 ? '' : 's'}, polling=${pollingActive ? 'active' : 'inactive'}${pollIntervalMs ? `, interval=${formatPollInterval(pollIntervalMs)}` : ''}`;
 
   const lines = subscriptions.map(subscription => {
     if (!isPlainObject(subscription)) return '- invalid subscription metadata';
@@ -519,9 +518,29 @@ async function unsubscribeAll(ctx: SlashCommandContext): Promise<void> {
   await runGithubPROperations(ctx, 'unsubscribe', items);
 }
 
+/**
+ * Same style as `formatDuration`, but with every unit: its two-unit cut would hide part of a saved interval ("1h" for
+ * 3630s, "1m" for a legacy 60.9s setting), so the label wouldn't match what's saved and used.
+ */
+export function formatPollInterval(ms: number): string {
+  let rest = Math.max(0, ms);
+  const parts: string[] = [];
+  for (const [unit, unitMs] of [
+    ['d', 86_400_000],
+    ['h', 3_600_000],
+    ['m', 60_000],
+  ] as const) {
+    const value = Math.floor(rest / unitMs);
+    if (value > 0) parts.push(`${value}${unit}`);
+    rest -= value * unitMs;
+  }
+  if (rest > 0 || parts.length === 0) parts.push(`${Number((rest / 1000).toFixed(3))}s`);
+  return parts.join(' ');
+}
+
 async function manageGithubPollInterval(ctx: SlashCommandContext): Promise<void> {
   const currentInterval = loadSettings().signals.githubPollIntervalMs ?? 300_000;
-  const currentLabel = formatDuration(currentInterval);
+  const currentLabel = formatPollInterval(currentInterval);
   const intervalMap: Record<string, number> = { '30s': 30_000, '1m': 60_000, '2m': 120_000, '5m': 300_000 };
   const currentPreset = Object.keys(intervalMap).find(label => intervalMap[label] === currentInterval);
   const markCurrent = (label: string, description: string) =>
@@ -563,7 +582,7 @@ async function manageGithubPollInterval(ctx: SlashCommandContext): Promise<void>
   settings.signals.githubPollIntervalMs = interval;
   saveSettings(settings);
   ctx.showInfo(
-    `GitHub polling interval set to ${formatDuration(interval)}. Restart MastraCode for this to take effect.`,
+    `GitHub polling interval set to ${formatPollInterval(interval)}. Restart MastraCode for this to take effect.`,
   );
 }
 
