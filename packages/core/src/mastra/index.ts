@@ -1258,6 +1258,11 @@ export class Mastra<
    * calls also set without starting the workflow consumer.
    */
   #executionWorkersStarted = false;
+  /**
+   * Set once `shutdown({ drain: 'step' })` stopped the orchestration workers:
+   * this process no longer takes workflow events, although it is still alive.
+   */
+  #workflowIntakeStopped = false;
   // Lazily-constructed processor used by handleWorkflowEvent(). Shared between
   // pull-mode workers (OrchestrationWorker) and push-mode entry points
   // (in-process EventEmitter listener, the /api/workers/events HTTP route).
@@ -4394,6 +4399,9 @@ export class Mastra<
    */
   __hasLocalWorkflowExecution(): boolean {
     if (this.#pushSubscription) return true;
+    // A worker stopping for shutdown({ drain: 'step' }) still reports running while its deliveries drain, but it
+    // has already unsubscribed: an event kept local now would reach nobody.
+    if (this.#workflowIntakeStopped) return false;
     const orchestration = this.#workers.find(w => w.name === 'orchestration');
     return !!orchestration?.isRunning;
   }
@@ -8191,6 +8199,9 @@ export class Mastra<
    * without run fencing.
    */
   public async startWorkers(name?: string): Promise<void> {
+    // shutdown() is final: an instance being torn down starts nothing.
+    if (this.#shuttingDown) return;
+
     // Initialize storage before any read so adapters that open/create their
     // stores in init() are ready. The scheduler warm-up tick also persists a
     // workflow snapshot on start(), which can race a lazy init() that creates
@@ -8305,6 +8316,8 @@ export class Mastra<
       // would stop the replacement and orphan the original tick loop (#31010).
       // Guard before `init()`, matching the lazy startup path.
       if (worker.isRunning) continue;
+      // shutdown() began while this start was still loading.
+      if (this.#shuttingDown) return;
       await worker.init(deps);
       await worker.start();
     }
@@ -8479,6 +8492,7 @@ export class Mastra<
   async __ensureExecutionWorkersStarted(): Promise<void> {
     if (this.#executionWorkersStarted) return;
     if (this.#workersDisabled) return;
+    if (this.#shuttingDown) return;
     // Memoize the in-flight startup so concurrent first dispatches on a cold
     // instance share one start instead of racing worker.init()/start().
     // Cleared on settle so a dispatch after stopWorkers() can start again.
@@ -8510,6 +8524,7 @@ export class Mastra<
       if (worker.name !== 'orchestration' && worker.name !== 'backgroundTasks') continue;
       if (this.#workerFilter && !this.#workerFilter.has(worker.name)) continue;
       if (worker.isRunning) continue;
+      if (this.#shuttingDown) return;
       await worker.init(deps);
       await worker.start();
     }
@@ -8598,6 +8613,36 @@ export class Mastra<
     this.#executionWorkersStarted = false;
     // Workers are gone again, so a stranded workflow event should warn again.
     this.#warnedStrandedLocalWorkflowIds.clear();
+  }
+
+  /**
+   * Stop the orchestration worker ahead of the rest of shutdown, for `shutdown({ drain: 'step' })`: it stops reading
+   * workflow events and waits, until `deadline`, for the ones it is handling. Another process on the same pubsub
+   * takes the events published from then on.
+   */
+  async #stopWorkflowIntake(deadline: number): Promise<void> {
+    // Without redelivery no other process is known to pick the events up, so stopping would only stall the runs.
+    if (!this.#pubsub.__rawBus().redeliversUnacked) {
+      this.#logger?.warn(
+        "shutdown({ drain: 'step' }) needs a pubsub that redelivers unacknowledged events (for example Redis Streams); draining runs instead",
+      );
+      return;
+    }
+    this.#workflowIntakeStopped = true;
+    // Together: a custom `workers` list can hold more than one, and one left running while another drains keeps
+    // taking events.
+    const drainTimeout = Math.max(0, deadline - Date.now());
+    await Promise.all(
+      this.#workers
+        .filter(worker => worker.name === 'orchestration' && worker.isRunning)
+        .map(async worker => {
+          try {
+            await worker.stop({ drainTimeout });
+          } catch (error) {
+            this.#logger?.error('Failed to stop taking workflow events during shutdown', { error });
+          }
+        }),
+    );
   }
 
   /**
@@ -8977,8 +9022,18 @@ export class Mastra<
    * call that ignores the abort), or the lease backend doesn't answer or
    * fails the release, the lease is kept until it expires. Handing runs back can take up to about 1.5 seconds past
    * `drainTimeout`.
+   *
+   * With `drain: 'step'` the instance first stops taking workflow events, so
+   * another process on the same pubsub continues its evented runs. The steps
+   * it is executing still get `drainTimeout` to finish, and the runs it
+   * started are still awaited within the same window while they finish on the
+   * other process. Use it when another process is running during the
+   * shutdown, as in a rolling deploy: with no other process, runs wait for the
+   * next one to start. It is supported on Redis Streams and Valkey Streams,
+   * and ignored on a pubsub that does not redeliver unacknowledged events.
+   * Defaults to `'run'`.
    */
-  async shutdown(options?: { drainTimeout?: number }): Promise<void> {
+  async shutdown(options?: { drainTimeout?: number; drain?: 'run' | 'step' }): Promise<void> {
     const drainTimeout = assertDrainTimeout(
       options?.drainTimeout ?? waitMs(DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS, 50),
       'shutdown',
@@ -9005,6 +9060,10 @@ export class Mastra<
     // awaited teardown so even a later cleanup failure cannot retain this
     // Mastra instance and its full component graph.
     this.__unregisterHooks();
+
+    if (options?.drain === 'step') {
+      await this.#stopWorkflowIntake(deadline);
+    }
 
     // Evented workflow runs (plain and durable-agent) only progress while the
     // `workflows` subscriptions below are alive, so let them settle first.
