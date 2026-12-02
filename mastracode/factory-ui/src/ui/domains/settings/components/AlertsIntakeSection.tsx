@@ -7,6 +7,7 @@ import { useFactoriesQuery } from '../../../../hooks/useFactories';
 import { MASTRA_ALERTS_STATUS_KEY } from '../../../../hooks/useMastraAlertsStatus';
 import type { MastraAlertsStatus } from '../../../../hooks/useMastraAlertsStatus';
 import { useIntakeSelection } from '../hooks/useIntakeSelection';
+import { AlertsApprovalNotice } from './AlertsApprovalNotice';
 import { IntakeProviderCard, toggleSource } from './IntakeProviderCard';
 import type { IntakeSectionProps } from './IntakeProviderCard';
 import { SettingsIntegrationIcon } from './brand-icons/SettingsIntegrationIcon';
@@ -78,6 +79,7 @@ export function AlertsIntakeSection({
         )
       }
     >
+      <AlertsApprovalNotice integrationId={MASTRA_ALERTS_INTEGRATION_ID} />
       {(connected || Boolean(alerts.sourceIds?.length)) && (
         <LabelRoutedSourcePicker
           terms={ROUTING_TERMS}

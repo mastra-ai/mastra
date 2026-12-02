@@ -102,6 +102,53 @@ describe('IntakeSection Mastra Alerts', () => {
       labels,
     });
 
+    it('holds a binding no admin approved until an admin approves it', async () => {
+      seedFactories();
+      useIntakeHandlers({ config: { ...baseConfig(), 'mastra-alerts': { enabled: true, sourceIds: ['alerts'] } } });
+      useAlertsStatus(true);
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+          HttpResponse.json({ providers: [], orgKeyAdmin: true }),
+        ),
+      );
+      const saved = useAlertBindings([{ ...binding(FACTORY_A, ['severity:warning']), approvedAt: null }]);
+
+      renderIntakeSection();
+      await openSource('Mastra Alerts');
+
+      const section = await screen.findByRole('region', { name: 'Mastra Alerts' });
+      expect(await within(section).findByText('Waiting for an organization admin')).toBeInTheDocument();
+      expect(within(section).getByText(/Acme Web doesn't receive alerts yet/)).toBeInTheDocument();
+      await userEvent.click(await within(section).findByRole('button', { name: 'Approve' }));
+
+      await waitFor(() => expect(saved).toHaveLength(1));
+      expect(saved[0]).toEqual({
+        integrationId: 'mastra-alerts',
+        sourceId: 'alerts',
+        factoryProjectId: FACTORY_A,
+        labels: ['severity:warning'],
+      });
+    });
+
+    it("shows a member the wait without an Approve they can't use", async () => {
+      seedFactories();
+      useIntakeHandlers({ config: { ...baseConfig(), 'mastra-alerts': { enabled: true, sourceIds: ['alerts'] } } });
+      useAlertsStatus(true);
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+          HttpResponse.json({ providers: [], orgKeyAdmin: false }),
+        ),
+      );
+      useAlertBindings([{ ...binding(FACTORY_A, null), approvedAt: null }]);
+
+      renderIntakeSection();
+      await openSource('Mastra Alerts');
+
+      const section = await screen.findByRole('region', { name: 'Mastra Alerts' });
+      expect(await within(section).findByText('Waiting for an organization admin')).toBeInTheDocument();
+      expect(within(section).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    });
+
     it('routes all organization alerts to a Factory', async () => {
       seedFactories();
       useIntakeHandlers({ config: { ...baseConfig(), 'mastra-alerts': { enabled: true, sourceIds: ['alerts'] } } });
