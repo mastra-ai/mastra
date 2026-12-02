@@ -251,8 +251,8 @@ function tenantWhere(tenant: CredentialTenant, provider: string): CollectionWher
 
 /**
  * Whether two sign-ins are the same subscription: the provider's stable
- * account identity when it exposes one, else identical refresh tokens (all an
- * identity-less provider such as Anthropic gives us).
+ * account identity when it exposes one, else identical refresh tokens (all
+ * GitHub Copilot gives us).
  */
 function sameSubscription(provider: string, a: OAuthCredential, b: OAuthCredential): boolean {
   const identityOf = getOAuthProvider(provider)?.getAccountIdentity;
@@ -414,8 +414,7 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
    * the account `replace` names, or is added after the others. The first
    * replaces any API key.
    *
-   * A provider that reports no account identity (Anthropic, GitHub Copilot)
-   * cannot tell that a new sign-in is a subscription it already holds, so
+   * A provider that reports no account identity (GitHub Copilot) cannot tell that a new sign-in is a subscription it already holds, so
    * there the same subscription signed in twice is held as two accounts.
    *
    * @throws OAuthAccountLimitError when the sign-in would be one account too many.
