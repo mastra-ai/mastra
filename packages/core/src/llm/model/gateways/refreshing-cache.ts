@@ -80,6 +80,7 @@ export class RefreshingCache<K, V> {
         if (!entry.hasValue) throw error;
       } finally {
         entry.inflight = undefined;
+        this.#trim(key);
       }
     })();
     entry.inflight = inflight;
@@ -120,15 +121,21 @@ export class RefreshingCache<K, V> {
       entry = { value: undefined, hasValue: false, nextFetchAt: 0, inflight: undefined, error: undefined };
     }
     this.#entries.set(key, entry);
-    const max = this.#options.maxEntries;
-    if (max !== undefined && this.#entries.size > max) {
-      // Skip keys still downloading, so later calls for them keep sharing that download.
-      for (const [candidate, { inflight }] of this.#entries) {
-        if (inflight) continue;
-        this.#entries.delete(candidate);
-        break;
-      }
-    }
+    this.#trim(key);
     return entry;
+  }
+
+  /**
+   * Drops least recently used keys past `maxEntries`. Skips `keep` (the key being requested) and keys
+   * still downloading, so later calls for them keep sharing that download; those are trimmed once it settles.
+   */
+  #trim(keep?: K): void {
+    const max = this.#options.maxEntries;
+    if (max === undefined) return;
+    for (const [candidate, { inflight }] of this.#entries) {
+      if (this.#entries.size <= max) return;
+      if (candidate === keep || inflight) continue;
+      this.#entries.delete(candidate);
+    }
   }
 }

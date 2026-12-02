@@ -25,4 +25,17 @@ describe('RefreshingCache eviction', () => {
     expect(cache.peek('a')).toBeUndefined();
     expect(cache.peek('b')).toBe('b');
   });
+
+  it('returns the requested key when every other key is still downloading', async () => {
+    const cache = new RefreshingCache<string, string>({ refreshAfterMs: 60_000, retryAfterMs: 1_000, maxEntries: 1 });
+    let finish!: (value: string) => void;
+    const slow = cache.get('slow', () => new Promise<string>(resolve => (finish = resolve)));
+
+    expect(await cache.get('b', async () => 'b')).toBe('b');
+
+    finish('slow-value');
+    expect(await slow).toBe('slow-value');
+    // Once the download settles, the cap applies again.
+    expect([cache.peek('slow'), cache.peek('b')].filter(v => v !== undefined)).toHaveLength(1);
+  });
 });
