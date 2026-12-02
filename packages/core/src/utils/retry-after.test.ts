@@ -4,9 +4,22 @@ import { clampDelayMs, getRetryAfterMs } from './retry-after';
 
 const NOW = Date.parse('2026-09-15T12:00:00.000Z');
 const EARLY_NOW = 1_000_000;
+const ASCTIME_NOW = Date.parse('2026-09-05T12:00:00.000Z');
 
 function errorWithHeaders(responseHeaders: Record<string, string>, cause?: unknown) {
   return { responseHeaders, cause };
+}
+
+/** Runs `run` with the host time zone set to `zone`, restoring the previous value afterwards. */
+function withProcessZone<T>(zone: string, run: () => T): T {
+  const previous = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    return run();
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
 }
 
 describe('getRetryAfterMs', () => {
@@ -25,6 +38,36 @@ describe('getRetryAfterMs', () => {
   it('ignores an expired HTTP-date', () => {
     expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Tue, 15 Sep 2026 11:59:55 GMT' }), NOW)).toBeUndefined();
   });
+
+  it('reads a legacy asctime HTTP-date as UTC', () => {
+    withProcessZone('America/New_York', () => {
+      expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Tue Sep 15 12:00:05 2026' }), NOW)).toBe(5_000);
+    });
+  });
+
+  it('reads an asctime HTTP-date with a space-padded day as UTC', () => {
+    withProcessZone('America/New_York', () => {
+      expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Sat Sep  5 12:00:05 2026' }), ASCTIME_NOW)).toBe(5_000);
+    });
+  });
+
+  it('parses an RFC 850 HTTP-date', () => {
+    expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Tuesday, 15-Sep-26 12:00:05 GMT' }), NOW)).toBe(5_000);
+  });
+
+  it('ignores an ISO timestamp and falls through to the cause chain', () => {
+    const inner = errorWithHeaders({ 'retry-after': '5' });
+    const outer = errorWithHeaders({ 'retry-after': '2026-09-16T12:00:05Z' }, inner);
+
+    expect(getRetryAfterMs(outer, NOW)).toBe(5_000);
+  });
+
+  it.each(['2026-09-16T12:00:05Z', 'Tue, 15 Sep 2026 12:00:05 +0000'])(
+    'ignores non-HTTP date Retry-After value %s',
+    value => {
+      expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), NOW)).toBeUndefined();
+    },
+  );
 
   it('matches header names case-insensitively', () => {
     expect(getRetryAfterMs(errorWithHeaders({ 'Retry-After': '5' }), NOW)).toBe(5_000);

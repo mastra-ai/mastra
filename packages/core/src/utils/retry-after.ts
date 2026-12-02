@@ -51,6 +51,47 @@ function parseRetryAfterMsHeader(value: string): number | undefined {
   return Number.isFinite(milliseconds) ? milliseconds : undefined;
 }
 
+/** RFC 9110 weekday, month and time-of-day vocabularies. */
+const WEEKDAY = 'Mon|Tue|Wed|Thu|Fri|Sat|Sun';
+const LONG_WEEKDAY = 'Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday';
+const MONTH = 'Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec';
+const TIME_OF_DAY = '\\d{2}:\\d{2}:\\d{2}';
+
+/** IMF-fixdate, e.g. `Sun, 06 Nov 1994 08:49:37 GMT`. */
+const IMF_FIXDATE_PATTERN = new RegExp(`^(?:${WEEKDAY}), \\d{2} (?:${MONTH}) \\d{4} ${TIME_OF_DAY} GMT$`);
+/** RFC 850 date, e.g. `Sunday, 06-Nov-94 08:49:37 GMT`. */
+const RFC_850_PATTERN = new RegExp(`^(?:${LONG_WEEKDAY}), \\d{2}-(?:${MONTH})-\\d{2} ${TIME_OF_DAY} GMT$`);
+/** asctime date, e.g. `Sun Nov  6 08:49:37 1994`; the day is space-padded or two digits. */
+const ASCTIME_PATTERN = new RegExp(`^(${WEEKDAY}) (${MONTH}) ( \\d|\\d{2}) (${TIME_OF_DAY}) (\\d{4})$`);
+
+/** Parses a timestamp whose own string names GMT. */
+function parseUtcTimestamp(value: string): number | undefined {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * Parses the three HTTP-date forms of RFC 9110 §5.6.7 — IMF-fixdate, RFC 850
+ * and asctime — and nothing else. Other timestamps JavaScript accepts, such as
+ * ISO 8601, are rejected so a nonstandard header falls through to a nested one
+ * or to the consumer's own backoff.
+ */
+function parseHttpDate(value: string): number | undefined {
+  if (IMF_FIXDATE_PATTERN.test(value) || RFC_850_PATTERN.test(value)) {
+    return parseUtcTimestamp(value);
+  }
+
+  const asctime = ASCTIME_PATTERN.exec(value);
+  if (asctime === null) return undefined;
+
+  const [, weekday, month, day, timeOfDay, year] = asctime;
+  if (!weekday || !month || !day || !timeOfDay || !year) return undefined;
+
+  // asctime carries no zone; HTTP defines it as UTC, so canonicalize it to
+  // IMF-fixdate, which parses as GMT, rather than let the host time zone decide.
+  return parseUtcTimestamp(`${weekday}, ${day.trim().padStart(2, '0')} ${month} ${year} ${timeOfDay} GMT`);
+}
+
 /** `Retry-After` is either delay-seconds or an HTTP-date. */
 function parseRetryAfterHeader(value: string, now: number): number | undefined {
   const normalizedValue = value.trim();
@@ -63,8 +104,8 @@ function parseRetryAfterHeader(value: string, now: number): number | undefined {
     return undefined;
   }
 
-  const retryAt = Date.parse(normalizedValue);
-  return Number.isFinite(retryAt) && retryAt > now ? retryAt - now : undefined;
+  const retryAt = parseHttpDate(normalizedValue);
+  return retryAt !== undefined && retryAt > now ? retryAt - now : undefined;
 }
 
 /**
