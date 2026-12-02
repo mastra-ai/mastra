@@ -135,7 +135,7 @@ export function closeStoredSignalRun({
   state: unknown | (() => unknown);
   /** Set by the close of the run's total deadline. */
   deadline?: boolean;
-}): Promise<void> | undefined {
+}): Promise<boolean> | undefined {
   const resolving = durableRunSignalsStore({ mastra, runId, input, requestContext });
   if (!resolving) return undefined;
   // A step the deadline cut off took signals its saved state doesn't list, and the deadline saves them to memory.
@@ -154,12 +154,14 @@ export function closeStoredSignalRun({
             agentId: input?.agentId,
             threadId: input?.state?.threadId,
           });
-        return;
+        return false;
       }
       const saved = typeof state === 'function' ? await state() : state;
       await queue.store.closeSignalRun({ threadId: queue.threadId, runId, consumedIds: readConsumedSignalIds(saved) });
+      return true;
     } catch (error) {
       mastra?.getLogger?.()?.warn?.('Could not close the stored signals of an ended run', { runId, error });
+      return false;
     }
   })();
 }

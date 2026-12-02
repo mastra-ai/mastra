@@ -93,6 +93,8 @@ export type MarkdownEditorProps = {
   files?: readonly string[];
   /** The `{{name}}` variables the text can use: typing `{{` suggests them, and they're highlighted. */
   variables?: JsonSchema;
+  /** Lines held open while the text is shorter. Defaults to 3, for a document body; a block in a list uses 1. */
+  minLines?: number;
 } & VariantProps<typeof markdownEditorVariants> &
   Omit<HTMLAttributes<HTMLDivElement>, 'onChange'>;
 
@@ -105,6 +107,7 @@ export const MarkdownEditor = forwardRef<ReactCodeMirrorRef, MarkdownEditorProps
     autoFocus,
     files,
     variables,
+    minLines = 3,
     variant,
     className,
     id,
@@ -137,8 +140,9 @@ export const MarkdownEditor = forwardRef<ReactCodeMirrorRef, MarkdownEditorProps
       ...(files?.length ? [fileReferences(files)] : []),
       ...(variables ? variableExtensions(variables) : []),
       ...(editable ? [] : [readOnly]),
+      ...(minLines === 3 ? [] : [Prec.high(EditorView.theme({ '.cm-content': { minHeight: `${minLines}lh` } }))]),
     ],
-    [contentAttributes, toolbar, linkCard, editable, files, variables],
+    [contentAttributes, toolbar, linkCard, editable, files, variables, minLines],
   );
 
   return (

@@ -1,9 +1,12 @@
 import type {
   GetObservabilityCapabilitiesResponse,
+  GetSpanResponse,
   GetTraceQueryFieldsResponse,
   GetTraceQueryValuesResponse,
   TraceQueryKeysetTraceResponse,
 } from '@mastra/client-js';
+import { SpanType } from '@mastra/core/observability';
+import { TraceStatus } from '@mastra/core/storage';
 
 export const emptyTraceQueryFields: GetTraceQueryFieldsResponse = {
   canonicalFields: [],
@@ -85,6 +88,55 @@ export const traceQueryPage: TraceQueryKeysetTraceResponse = {
     },
   ],
   page: { next: null },
+};
+
+export const TRACES_PAGE_TWO_CURSOR = 'traces-page-two';
+
+/** `traceQueryPage` with a second page behind it. */
+export const traceQueryFirstOfTwoPages: TraceQueryKeysetTraceResponse = {
+  ...traceQueryPage,
+  page: { next: TRACES_PAGE_TWO_CURSOR },
+};
+
+export const traceQuerySecondPage: TraceQueryKeysetTraceResponse = {
+  traces: [{ ...traceQueryPage.traces[0], traceId: 'trace-b', rootSpanId: 'span-b', name: 'Second page agent' }],
+  page: { next: null },
+};
+
+export const fullErrorMessage =
+  'This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 21837.';
+
+/** What the trace list stores for a failed row: the start of its error. */
+export const errorPreview = `${fullErrorMessage.slice(0, 60)}…`;
+
+export const failedTraceQueryPage: TraceQueryKeysetTraceResponse = {
+  traces: [
+    {
+      ...traceQueryPage.traces[0],
+      traceId: 'trace-failed',
+      rootSpanId: 'span-failed',
+      status: 'error',
+      errorPreview,
+    },
+  ],
+  page: { next: null },
+};
+
+export const failedSpanDetail: GetSpanResponse = {
+  span: {
+    traceId: 'trace-failed',
+    spanId: 'span-failed',
+    parentSpanId: null,
+    name: 'Studio preview agent',
+    spanType: SpanType.AGENT_RUN,
+    isEvent: false,
+    status: TraceStatus.ERROR,
+    startedAt: new Date('2026-09-15T12:00:00.000Z'),
+    endedAt: new Date('2026-09-15T12:00:01.000Z'),
+    createdAt: new Date('2026-09-15T12:00:00.000Z'),
+    updatedAt: null,
+    error: { name: 'AI_APICallError', message: fullErrorMessage },
+  },
 };
 
 export const traceQueryPageWithThreadAndEnvironment: Awaited<ReturnType<MastraClient['queryTraces']>> = {
