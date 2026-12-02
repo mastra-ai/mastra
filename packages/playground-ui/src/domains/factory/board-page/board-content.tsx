@@ -1,12 +1,13 @@
 import { BUSY_CARD_MOVE_REFUSAL, DEFAULT_BOARD_ID } from '@internal/factory-contract';
 import type { ProviderPerson, WorkItem, InstalledBoardInfo } from '@mastra/client-js';
 import {
-  useRecentAuditEvents,
+  useFactory,
   useRunQueue,
   useBoardPhasesQuery,
   useWorkItemFilterOptionsQuery,
   useCardSessions,
 } from '@mastra/react/hooks/factory';
+import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import {
   BoardPhaseSetup,
@@ -38,6 +39,7 @@ import { shownBoardPhases } from './board-phases';
 import type { ShownPhase } from './board-phases';
 import { boardPhasesRequest, deeperPhaseWindow } from './board-phases-request';
 import { FactoryBoardViewControls } from './board-view-controls';
+import { boardActivityQueryOptions } from './prefetch-board-content';
 import { useAttentionReasons } from './use-attention-reasons';
 import { useBoardComposer } from './use-board-composer';
 import { useBoardDecisions } from './use-board-decisions';
@@ -155,13 +157,8 @@ export function BoardContent({
   }, [runQueue.data]);
   const composer = useBoardComposer(factoryProjectId, definition, currentUserId);
   const filterOptions = useWorkItemFilterOptionsQuery(factoryProjectId).data;
-  const activity = useRecentAuditEvents(
-    factoryProjectId,
-    `board-${kind}-activity`,
-    200,
-    filterOptions?.actorIds ?? NO_ACTORS,
-  );
-  const activityPage = activity.data;
+  const factory = useFactory(factoryProjectId);
+  const activityPage = useQuery(boardActivityQueryOptions(factory, kind, filterOptions?.actorIds ?? NO_ACTORS)).data;
   const participants = boardParticipants({
     people: filterOptions?.people ?? NO_PEOPLE,
     activityPage,
