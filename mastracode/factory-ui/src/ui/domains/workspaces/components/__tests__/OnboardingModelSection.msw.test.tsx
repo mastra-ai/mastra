@@ -40,6 +40,41 @@ function registerPersistenceHandlers(onFactoryModel: (body: unknown) => void, on
 const openaiModels = [{ id: 'openai/gpt-5.6-sol', provider: 'openai', modelName: 'gpt-5.6-sol', hasApiKey: true }];
 
 describe('Model provider onboarding', () => {
+  it.each([
+    ['OpenAI', 'openai', 'openai/gpt-5.6-sol'],
+    ['Anthropic', 'anthropic', 'anthropic/claude-fable-5'],
+    ['Mastra Gateway', 'mastra', 'mastra/anthropic/claude-opus-5.5'],
+    ['xAI', 'xai', 'xai/grok-4.5'],
+    ['OpenAI', 'openai', undefined],
+  ])('submits the available build recommendation for %s (%s, %s)', async (name, provider, buildModelId) => {
+    registerAuthHandler();
+    const providers: ProviderInfo[] = [{ provider, source: 'stored-org', orgCredential: 'api_key', orgKey: true }];
+    const alternative = `${provider}/alternative`;
+    const models = [alternative, ...(buildModelId ? [buildModelId] : [])].map(id => ({
+      id,
+      provider,
+      modelName: id.slice(provider.length + 1),
+      hasApiKey: true,
+    }));
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/providers`, () => HttpResponse.json({ providers })),
+      http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models })),
+    );
+    const user = userEvent.setup();
+    const { onCreate } = renderModelSection();
+
+    await chooseProvider(user, name);
+    const create = screen.getByRole('button', { name: 'Create factory' });
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.click(create);
+
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: { providerId: provider, modelId: buildModelId ?? alternative, method: 'api_key' },
+      }),
+    );
+  });
+
   describe('when the provider catalog cannot be loaded', () => {
     it('shows the request error instead of an empty provider result', async () => {
       registerAuthHandler();

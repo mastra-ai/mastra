@@ -17,12 +17,8 @@ const { refreshToken, getApiKeyFromCreds } = vi.hoisted(() => ({
   refreshToken: vi.fn(),
   getApiKeyFromCreds: vi.fn(),
 }));
-vi.mock('@mastra/code-sdk/auth/storage', () => ({
-  PROVIDER_DEFAULT_MODELS: {
-    anthropic: 'anthropic/claude-fable-5',
-    'openai-codex': 'openai/gpt-5.6-sol',
-    xai: 'xai/grok-4.5',
-  },
+vi.mock('@mastra/code-sdk/auth/storage', async importOriginal => ({
+  ...(await importOriginal<typeof import('@mastra/code-sdk/auth/storage')>()),
   getOAuthProvider: (id: string) =>
     id === 'anthropic' || id === 'xai'
       ? {
@@ -376,6 +372,15 @@ describe('resolveTenantProviderDefaultModel', () => {
       'openai/gpt-5.6-sol',
     );
     await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('openai/gpt-5.6-sol');
+  });
+
+  it('falls back to the Gateway build model for a tenant connected only to the Gateway', async () => {
+    registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, 'mastra-gateway', { type: 'api_key', key: 'user-gateway' });
+
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'openai/gpt-5.4')).resolves.toBe(
+      'mastra/anthropic/claude-opus-5.5',
+    );
   });
 
   it('keeps a current model the tenant can already call', async () => {
