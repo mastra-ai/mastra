@@ -284,6 +284,33 @@ describe('TracesExplorer.Histogram', () => {
     });
   });
 
+  describe('when the user picks a new window', () => {
+    it("holds the chart's place, without counts on the new window's axis, until its counts arrive", async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      setHandlers({
+        aggregate: request => {
+          // Only the new window's request waits, so the week's counts land first.
+          if (onAggregate.mock.calls.length > 1) {
+            return held.then(() => HttpResponse.json(traceCountsAggregate(request.timeRange)));
+          }
+          return traceCountsAggregate(request.timeRange);
+        },
+      });
+      await renderExplorer({ initialFilters: { ...DEFAULT_TRACES_FILTERS, ...ONE_WEEK } });
+      const region = () => screen.getByRole('region', { name: 'Traces over time' });
+      await waitFor(() => expect(within(region()).getByText('8 traces, 2 errors')).toBeTruthy());
+
+      await dragAcross(12, 23);
+
+      await waitFor(() => expect(region().getAttribute('aria-busy')).toBe('true'));
+      expect(within(region()).queryByText(/traces, \d+ errors/)).toBeNull();
+
+      release();
+      await waitFor(() => expect(within(region()).getByText(/traces, \d+ errors/)).toBeTruthy());
+    });
+  });
+
   describe('when the user drags across bars', () => {
     it('narrows the list and the chart to the dragged bars', async () => {
       setHandlers();

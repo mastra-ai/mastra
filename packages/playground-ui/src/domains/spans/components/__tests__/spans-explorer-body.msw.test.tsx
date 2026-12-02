@@ -960,7 +960,7 @@ describe('StudioSpansExplorer histogram', () => {
       expect(timeRange).toEqual(onSpanQuery.mock.lastCall?.[0].timeRange);
     });
 
-    it("keeps the previous range's counts on screen, marked busy, until the new counts arrive", async () => {
+    it("holds the chart's place, without counts on the new range's axis, until the new counts arrive", async () => {
       let release = () => {};
       const held = new Promise<void>(resolve => (release = resolve));
       setHistogramHandlers({
@@ -978,12 +978,12 @@ describe('StudioSpansExplorer histogram', () => {
       fireEvent.click(within(picker).getByRole('button', { name: 'Last 7 days', hidden: true }));
       fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Last 24 hours', hidden: true }));
 
-      await waitFor(() => expect(region().closest('[aria-busy="true"]')).not.toBeNull());
-      expect(within(region()).getByText(/spans, \d+ errors/i)).toBeTruthy();
+      await waitFor(() => expect(region().getAttribute('aria-busy')).toBe('true'));
+      expect(within(region()).queryByText(/spans, \d+ errors/i)).toBeNull();
 
       release();
-      await waitFor(() => expect(region().closest('[aria-busy="true"]')).toBeNull());
-      expect(within(region()).getByText(/21 spans/i)).toBeTruthy();
+      // The chart replaces the skeleton's region, so each try looks it up again.
+      await waitFor(() => expect(within(region()).getByText(/21 spans/i)).toBeTruthy());
     });
   });
 

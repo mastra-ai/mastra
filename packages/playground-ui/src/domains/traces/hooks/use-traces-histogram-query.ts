@@ -1,6 +1,5 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useTraceAggregate } from '@mastra/react/hooks/traces';
-import { keepPreviousData } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { selectsRunningStatus } from '../components/traces-explorer/traces-explorer-actions';
 import type { TracesFilters } from '../components/traces-explorer/traces-explorer-actions';
@@ -14,6 +13,7 @@ import {
 } from '../components/traces-explorer/traces-explorer-support';
 import type { TracesExplorerFeatures, TracesRootSource } from '../components/traces-explorer/traces-explorer-support';
 import { useTracesDateWindow } from '../components/traces-explorer/use-traces-date-window';
+import { previousCountsOverWindow } from '@/domains/observability/lib/previous-counts-over-window';
 
 /** Compares selections, not instants: only filter or date changes move the chart's `now`. */
 const SELECTION_CLOCK = new Date(0);
@@ -34,7 +34,7 @@ export type TracesHistogramQuery = {
   /** The counts; `undefined` when the store can't count these filters (render no chart) or before they load. */
   data?: TracesExplorerHistogram;
   isLoading: boolean;
-  /** `data` holds the previous selection's counts while the new ones load. */
+  /** `data` holds the previous counts over the same window while a new filter's counts load. */
   isUpdating: boolean;
   error?: Error;
 };
@@ -105,11 +105,11 @@ export function useTracesHistogramQuery({
     rootSource,
     timeRange: request.timeRange,
   });
-  // The previous selection's counts stay while the new ones load; the host dims them (`isUpdating`).
+  // Over the same window, the previous counts stay while new ones load; the host dims them (`isUpdating`).
   const { data, isLoading, isPlaceholderData, error } = useTraceAggregate({
     request,
     enabled: shown,
-    queryOptions: { placeholderData: keepPreviousData },
+    queryOptions: { placeholderData: previousCountsOverWindow(request.timeRange) },
   });
 
   return {
