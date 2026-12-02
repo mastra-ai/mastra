@@ -18,7 +18,6 @@ export const SERVER_CARD_PATH_SUFFIX = '/server-card';
 export const SERVER_CARD_CACHE_CONTROL = 'public, max-age=3600';
 
 const NAME_PATTERN = /^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/;
-const REMOTE_URL_PATTERN = /^(https?:\/\/[^\s]+|\{[a-zA-Z_][a-zA-Z0-9_]*\}[^\s]*)$/;
 const MAX_TEXT = 100;
 
 /** Repository metadata for the server's source code. */
@@ -107,7 +106,8 @@ export interface MCPServerCardOptions {
   /** Defaults to the server's `icons`. */
   icons?: ServerCardIcon[];
   /**
-   * Public URL of the Streamable HTTP endpoint, such as `https://mcp.example.com/mcp`. Defaults to the URL the card
+   * Public URL of the Streamable HTTP endpoint, such as `https://mcp.example.com/mcp`: absolute http(s) with a host,
+   * not a template. Defaults to the URL the card
    * was requested under, minus the `/server-card` suffix. Set it when the server runs behind a proxy, so the card
    * names the public endpoint and can be cached by shared caches.
    */
@@ -123,16 +123,38 @@ export interface CreateServerCardInput extends Omit<MCPServerCardOptions, 'url'>
   remotes?: ServerCardRemote[];
 }
 
-/** Shortens free text taken from server metadata to the Server Card's 100-character limit. */
-export function toServerCardText(text: string): string {
-  const trimmed = text.trim().replace(/\s+/g, ' ');
-  return trimmed.length > MAX_TEXT ? `${trimmed.slice(0, MAX_TEXT - 1)}…` : trimmed;
+/**
+ * Card text from server metadata: the first candidate that isn't blank, with whitespace collapsed and shortened to
+ * the Server Card's 100-character limit. `undefined` when every candidate is blank.
+ */
+export function toServerCardText(...candidates: (string | undefined)[]): string | undefined {
+  for (const candidate of candidates) {
+    // Code points, as JSON Schema counts them, so a surrogate pair is never split.
+    const chars = Array.from(candidate?.trim().replace(/\s+/g, ' ') ?? '');
+    if (chars.length > 0) return chars.length > MAX_TEXT ? `${chars.slice(0, MAX_TEXT - 1).join('')}…` : chars.join('');
+  }
+  return undefined;
 }
 
 function assertText(field: string, value: string | undefined): void {
   if (value === undefined) return;
-  if (value.length < 1 || value.length > MAX_TEXT) {
-    throw new Error(`Server Card ${field} must be 1-${MAX_TEXT} characters, got ${value.length}`);
+  const length = Array.from(value).length;
+  if (length < 1 || length > MAX_TEXT) {
+    throw new Error(`Server Card ${field} must be 1-${MAX_TEXT} characters, got ${length}`);
+  }
+}
+
+/**
+ * Whether `url` is a concrete endpoint URL: absolute `http:`/`https:` with a host. URL templates such as
+ * `{baseUrl}/mcp` aren't, since a card built from options has no `variables` to resolve them.
+ */
+export function isServerCardEndpointUrl(url: string): boolean {
+  if (/[{}\s]/.test(url)) return false;
+  try {
+    const { protocol, hostname } = new URL(url);
+    return (protocol === 'https:' || protocol === 'http:') && hostname.length > 0;
+  } catch {
+    return false;
   }
 }
 
@@ -155,8 +177,8 @@ export function validateServerCardOptions(options: MCPServerCardOptions): void {
   if (options.name !== undefined) assertServerCardName(options.name);
   assertText('title', options.title);
   assertText('description', options.description);
-  if (options.url !== undefined && !REMOTE_URL_PATTERN.test(options.url)) {
-    throw new Error(`Server Card url "${options.url}" must be an absolute http(s) URL`);
+  if (options.url !== undefined && !isServerCardEndpointUrl(options.url)) {
+    throw new Error(`Server Card url "${options.url}" must be an absolute http(s) URL with a host, not a template`);
   }
 }
 
@@ -167,11 +189,9 @@ export function validateServerCardOptions(options: MCPServerCardOptions): void {
 export function defaultServerCardName(endpointUrl: string, id: string): string {
   const { hostname } = new URL(endpointUrl);
   const isIP = /^[\d.]+$/.test(hostname) || hostname.startsWith('[');
-  const namespace = isIP
-    ? hostname.startsWith('[')
-      ? 'localhost'
-      : hostname
-    : hostname.split('.').reverse().join('.');
+  const namespace = (
+    isIP ? (hostname.startsWith('[') ? 'localhost' : hostname) : hostname.split('.').reverse().join('.')
+  ).replace(/[^a-zA-Z0-9.-]/g, '-');
   const slug = id.replace(/[^a-zA-Z0-9._-]/g, '-') || 'server';
   return `${namespace || 'localhost'}/${slug}`;
 }
@@ -186,7 +206,7 @@ export function serverCardProtocolVersions(legacy: 'reject' | 'stateless' = 'rej
 
 /**
  * Builds a Server Card. Throws when `name`, `title` or `description` break the schema's limits; shorten text taken
- * from elsewhere with {@link toServerCardText} first.
+ * from server metadata with {@link toServerCardText} first.
  */
 export function createServerCard(input: CreateServerCardInput): ServerCard {
   assertServerCardName(input.name);

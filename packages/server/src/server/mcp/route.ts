@@ -9,6 +9,8 @@ import {
   DEFAULT_BUILTIN_MCP_PATH,
   getBuiltinMCPTransportOptions,
   isBuiltinMCPEnabled,
+  isBuiltinMCPServerCardServed,
+  isCardEndpointUrl,
   resolveBuiltinMCPConfig,
   resolveBuiltinMCPPath,
   validateBuiltinMCPCard,
@@ -276,17 +278,18 @@ export const BUILTIN_MCP_SERVER_CARD_ROUTE: ServerRoute = createRoute({
   requiresAuth: false,
   handler: async ({ mastra, routePrefix, request }) => {
     const mcpConfig = mastra.getServer()?.mcp;
-    if (mcpConfig?.card === false || !isBuiltinMCPEnabled(mastra)) {
-      throw new HTTPException(404, { message: 'Not Found' });
-    }
+    if (!isBuiltinMCPServerCardServed(mastra)) throw new HTTPException(404, { message: 'Not Found' });
     const mcp = await importMCP(mastra);
     // `@mastra/mcp` versions before these Server Card helpers.
     if (typeof mcp.serverCardProtocolVersions !== 'function') throw new HTTPException(404, { message: 'Not Found' });
-    const { url: cardUrl, ...overrides } = mcpConfig?.card ?? {};
+    // Not `false`: the card is served.
+    const { url: cardUrl, ...overrides } = mcpConfig?.card || {};
     const serverInfo = mcpConfig?.serverInfo ?? {};
     const name = serverInfo.name ?? 'Mastra';
     const requestUrl = request?.url ?? `http://localhost${routePrefix ?? ''}${BUILTIN_MCP_SERVER_CARD_ROUTE.path}`;
-    const pinnedUrl = cardUrl ?? mcpConfig?.oauth?.resource;
+    // An invalid `oauth.resource` is only logged at startup, so it can't be trusted as the card's endpoint.
+    const resource = mcpConfig?.oauth?.resource;
+    const pinnedUrl = cardUrl ?? (resource && isCardEndpointUrl(resource) ? resource : undefined);
     const url = pinnedUrl ?? `${new URL(requestUrl).origin}${routePrefix ?? ''}${getBuiltinMCPMountedPath(mastra)}`;
     const card = mcp.createServerCard({
       ...overrides,
@@ -294,7 +297,7 @@ export const BUILTIN_MCP_SERVER_CARD_ROUTE: ServerRoute = createRoute({
         overrides.name ?? (mcp.isServerCardName(name) ? name : mcp.defaultServerCardName(url, BUILTIN_MCP_SERVER_ID)),
       version: serverInfo.version ?? '1.0.0',
       description: overrides.description ?? BUILTIN_MCP_CARD_DESCRIPTION,
-      title: overrides.title ?? mcp.toServerCardText(serverInfo.title || name),
+      title: overrides.title ?? mcp.toServerCardText(serverInfo.title, name),
       // The built-in MCP route runs its MCPServer with `legacy: 'stateless'`.
       remotes: [
         { type: 'streamable-http', url, supportedProtocolVersions: mcp.serverCardProtocolVersions('stateless') },

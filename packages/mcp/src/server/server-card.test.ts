@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { serveHTTP } from './__tests__/harness.mock';
 import type { ServedHTTP } from './__tests__/harness.mock';
 import { MCPServer } from './server';
@@ -11,7 +11,10 @@ import {
   SERVER_CARD_SCHEMA_URL,
   createServerCard,
   defaultServerCardName,
+  isServerCardEndpointUrl,
   serverCardResponse,
+  toServerCardText,
+  validateServerCardOptions,
 } from './server-card';
 
 const FIXTURES = join(import.meta.dirname, '__fixtures__/server-card');
@@ -62,6 +65,39 @@ describe('createServerCard', () => {
     expect(() => createServerCard({ ...base, name: 'a/b/c' })).toThrow(/reverse-DNS/);
     expect(() => createServerCard({ ...base, description: '' })).toThrow(/description/);
     expect(() => createServerCard({ ...base, title: 'x'.repeat(101) })).toThrow(/title/);
+    // Limits count Unicode code points, as JSON Schema does, not UTF-16 code units.
+    const emojiTitle = `${'a'.repeat(99)}😀`;
+    expect(emojiTitle).toHaveLength(101);
+    expectValidCard(createServerCard({ ...base, title: emojiTitle }));
+    expect(() => createServerCard({ ...base, title: `${emojiTitle}😀` })).toThrow(/title/);
+    expect(() => validateServerCardOptions({ title: emojiTitle })).not.toThrow();
+  });
+
+  it('shortens metadata text by code points and skips blank candidates', () => {
+    expect(toServerCardText('x'.repeat(300))).toBe(`${'x'.repeat(99)}…`);
+    const split = toServerCardText(`${'a'.repeat(98)}😀xx`)!;
+    expect(split).toBe(`${'a'.repeat(98)}😀…`);
+    expect(Array.from(split)).toHaveLength(100);
+    expect(split.isWellFormed()).toBe(true);
+    expect(toServerCardText('   ', '\n\t', ' Weather  Server ')).toBe('Weather Server');
+    expect(toServerCardText('   ', undefined)).toBeUndefined();
+  });
+
+  it('accepts only concrete http(s) endpoint URLs as the pinned url', () => {
+    for (const url of ['https://mcp.example.com/mcp', 'http://localhost:4111/api/mcp']) {
+      expect(isServerCardEndpointUrl(url), url).toBe(true);
+    }
+    for (const url of [
+      '{baseUrl}/mcp',
+      'https://{tenant}.example.com/mcp',
+      'https://?',
+      'https://',
+      '/mcp',
+      'ftp://x.example/mcp',
+    ]) {
+      expect(isServerCardEndpointUrl(url), url).toBe(false);
+      expect(() => validateServerCardOptions({ url }), url).toThrow(/absolute http\(s\) URL/);
+    }
   });
 
   it('derives a reverse-DNS name from the endpoint host', () => {
@@ -69,6 +105,7 @@ describe('createServerCard', () => {
     expect(defaultServerCardName('http://localhost:4111/api/mcp', 'mastra')).toBe('localhost/mastra');
     expect(defaultServerCardName('http://127.0.0.1:4111/mcp', 'my server')).toBe('127.0.0.1/my-server');
     expect(defaultServerCardName('http://[::1]:4111/mcp', 'x')).toBe('localhost/x');
+    expect(defaultServerCardName('http://my_host:4111/mcp', 'x')).toBe('my-host/x');
   });
 });
 
@@ -155,15 +192,17 @@ describe('MCPServer serverCard', () => {
     expectValidCard(card);
     expect(card).toEqual({
       $schema: SERVER_CARD_SCHEMA_URL,
-      name: 'localhost/weather',
+      name: '127.0.0.1/weather',
       version: '2.3.0',
       description: 'Forecasts and alerts for any city',
       title: 'Weather',
       websiteUrl: 'https://weather.example.com',
       repository: { url: 'https://github.com/example/weather', source: 'github' },
       icons: [{ src: 'https://weather.example.com/icon.png', mimeType: 'image/png', sizes: ['48x48'] }],
-      remotes: [{ type: 'streamable-http', url: 'http://localhost/mcp', supportedProtocolVersions: ['2026-07-28'] }],
+      remotes: [{ type: 'streamable-http', url: served.url.href, supportedProtocolVersions: ['2026-07-28'] }],
     });
+    // The advertised endpoint is the one actually serving this card.
+    expect(card.remotes[0].url).toBe(served.url.href);
 
     const revalidated = await fetch(cardUrl(served.url), {
       headers: { 'if-none-match': response.headers.get('etag')! },
@@ -198,6 +237,65 @@ describe('MCPServer serverCard', () => {
     ]);
     expect(Object.keys(card)).not.toContain('tools');
     expect(server.getServerCard({ url: 'https://ignored.example.com/mcp' })).toEqual(card);
+  });
+
+  it('derives the name from a pinned url without a name override, and rejects a templated url', async () => {
+    served = await serveHTTP(
+      new MCPServer({
+        id: 'weather',
+        name: 'Weather',
+        version: '1.0.0',
+        tools: {},
+        serverCard: { url: 'https://mcp.example.com/mcp' },
+      }),
+    );
+    const card = await (await fetch(cardUrl(served.url))).json();
+    expectValidCard(card);
+    expect(card.name).toBe('com.example.mcp/weather');
+    expect(card.remotes[0].url).toBe('https://mcp.example.com/mcp');
+    for (const url of ['{baseUrl}/mcp', 'https://{tenant}.example.com/mcp', 'https://?']) {
+      expect(
+        () => new MCPServer({ id: 'weather', name: 'Weather', version: '1.0.0', tools: {}, serverCard: { url } }),
+        url,
+      ).toThrow(/absolute http\(s\) URL/);
+    }
+  });
+
+  it('falls back from whitespace-only inherited metadata instead of failing the card', async () => {
+    served = await serveHTTP(
+      new MCPServer({
+        id: 'weather',
+        name: 'Weather',
+        title: '   ',
+        description: ' \n\t ',
+        version: '1.0.0',
+        tools: {},
+        serverCard: true,
+      }),
+    );
+    const response = await fetch(cardUrl(served.url));
+    expect(response.status).toBe(200);
+    const card = await response.json();
+    expectValidCard(card);
+    expect(card.title).toBe('Weather');
+    expect(card.description).toBe('Weather MCP server');
+
+    // A blank name leaves nothing to inherit a title from, so the optional title is omitted.
+    const blank = new MCPServer({ id: 'weather', name: '  ', version: '1.0.0', tools: {}, serverCard: true });
+    const blankCard = blank.getServerCard({ url: 'https://mcp.example.com/mcp' });
+    expectValidCard(blankCard);
+    expect(blankCard).not.toHaveProperty('title');
+    expect(blankCard.description).toBe('MCP server');
+  });
+
+  it('answers a card request that fails with a 500 instead of rejecting', async () => {
+    const server = new MCPServer({ name: 'Weather', version: '1.0.0', tools: {}, serverCard: true });
+    vi.spyOn(server, 'getServerCard').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    served = await serveHTTP(server);
+    const response = await fetch(cardUrl(served.url));
+    expect(response.status).toBe(500);
   });
 
   it('rejects invalid overrides at construction', () => {

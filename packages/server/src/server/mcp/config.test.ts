@@ -172,6 +172,10 @@ const INVALID_CARDS: [NonNullable<ServerMCPCardConfig>, string][] = [
   [{ description: 'x'.repeat(101) }, 'description'],
   [{ url: '/api/mcp' }, 'url'],
   [{ url: 'ftp://example.com/mcp' }, 'url'],
+  [{ url: '{baseUrl}/mcp' }, 'url'],
+  [{ url: 'https://{tenant}.example.com/mcp' }, 'url'],
+  [{ url: 'https://?' }, 'url'],
+  [{ title: `${'a'.repeat(100)}😀` }, 'title'],
 ];
 
 describe('server.mcp.card validation', () => {
@@ -196,7 +200,13 @@ describe('server.mcp.card validation', () => {
 
   it('applies the same rules as @mastra/mcp', async () => {
     const { validateServerCardOptions } = await import('@mastra/mcp');
-    const valid = [{ name: 'com.example/a' }, { title: 'x'.repeat(100) }, { url: 'https://example.com/mcp' }];
+    const valid = [
+      { name: 'com.example/a' },
+      { title: 'x'.repeat(100) },
+      // 100 code points, 101 UTF-16 code units.
+      { title: `${'a'.repeat(99)}😀` },
+      { url: 'https://example.com/mcp' },
+    ];
     for (const card of [...valid, ...INVALID_CARDS.map(([c]) => c)]) {
       const mcpRejects = (() => {
         try {

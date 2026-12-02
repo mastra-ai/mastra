@@ -232,6 +232,35 @@ export function createBuiltinMCPServerCardTestSuite(config: BuiltinMCPServerCard
       }
     });
 
+    it('derives the name from a pinned card.url without a name override', async () => {
+      const url = await serve({ auth: auth(), mcp: { card: { url: 'https://mcp.example.com/api/mcp' } } });
+      const response = await fetch(`${url}/api/mcp/server-card`);
+      expect(response.status).toBe(200);
+      const card = await response.json();
+      expect(validateCard(card), JSON.stringify(validateCard.errors)).toBe(true);
+      expect(card).toMatchObject({
+        name: 'com.example.mcp/mastra',
+        remotes: [{ type: 'streamable-http', url: 'https://mcp.example.com/api/mcp' }],
+      });
+    });
+
+    it('fails to start with a templated or hostless card.url', async () => {
+      for (const cardUrl of ['{baseUrl}/mcp', 'https://{tenant}.example.com/mcp', 'https://?']) {
+        await expect(serve({ auth: auth(), mcp: { card: { url: cardUrl } } }), cardUrl).rejects.toThrow(
+          /server\.mcp\.card\.url/,
+        );
+      }
+    });
+
+    it('falls back from a whitespace-only serverInfo.title instead of failing the card', async () => {
+      const url = await serve({ auth: auth(), mcp: { serverInfo: { name: 'Assistant', title: '   ' } } });
+      const response = await fetch(`${url}/api/mcp/server-card`);
+      expect(response.status).toBe(200);
+      const card = (await response.json()) as { title?: string };
+      expect(validateCard(card), JSON.stringify(validateCard.errors)).toBe(true);
+      expect(card.title).toBe('Assistant');
+    });
+
     it('fails to start with an invalid card override', async () => {
       await expect(serve({ auth: auth(), mcp: { card: { name: 'Acme' } } })).rejects.toThrow(
         /server\.mcp\.card\.name "Acme"/,

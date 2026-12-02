@@ -2558,7 +2558,11 @@ export class MCPServer extends MCPServerBase {
    */
   async startHTTP({ url, httpPath, req, res, options }: MCPServerHTTPOptions): Promise<void> {
     if (this.serverCardOptions && url.pathname === `${httpPath}${SERVER_CARD_PATH_SUFFIX}`) {
-      await this.writeServerCard(`${url.origin}${httpPath}`, req, res);
+      try {
+        await this.writeServerCard(`${url.origin}${httpPath}`, req, res);
+      } catch (error) {
+        this.respondHTTPError(error, res);
+      }
       return;
     }
     if (url.pathname !== httpPath) {
@@ -2581,22 +2585,24 @@ export class MCPServer extends MCPServerBase {
       const parsedBody = (req as http.IncomingMessage & { body?: unknown }).body;
       await this.getNodeHandler()(req, res, parsedBody);
     } catch (error) {
-      const mastraError = new MastraError(
-        {
-          id: 'MCP_SERVER_HTTP_CONNECTION_FAILED',
-          domain: ErrorDomain.MCP,
-          category: ErrorCategory.USER,
-          text: 'Failed to handle MCP request',
-        },
-        error,
-      );
-      this.logger.trackException(mastraError);
-      if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null }),
-        );
-      }
+      this.respondHTTPError(error, res);
+    }
+  }
+
+  private respondHTTPError(error: unknown, res: http.ServerResponse<http.IncomingMessage>): void {
+    const mastraError = new MastraError(
+      {
+        id: 'MCP_SERVER_HTTP_CONNECTION_FAILED',
+        domain: ErrorDomain.MCP,
+        category: ErrorCategory.USER,
+        text: 'Failed to handle MCP request',
+      },
+      error,
+    );
+    this.logger.trackException(mastraError);
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null }));
     }
   }
 
@@ -2616,8 +2622,9 @@ export class MCPServer extends MCPServerBase {
     return createServerCard({
       name: overrides.name ?? (isServerCardName(this.name) ? this.name : defaultServerCardName(endpoint, this.id)),
       version: this.version,
-      description: overrides.description ?? toServerCardText(this.description || `${this.name} MCP server`),
-      title: overrides.title ?? toServerCardText(this.title || this.name),
+      description:
+        overrides.description ?? toServerCardText(this.description, `${this.name} MCP server`) ?? 'MCP server',
+      title: overrides.title ?? toServerCardText(this.title, this.name),
       websiteUrl: overrides.websiteUrl ?? this.websiteUrl,
       repository,
       icons: overrides.icons ?? this.icons,

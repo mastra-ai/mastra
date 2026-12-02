@@ -208,8 +208,23 @@ export function getBuiltinMCPTransportOptions(mastra: Mastra) {
 // The Server Card rules of `@mastra/mcp` (`validateServerCardOptions`), repeated here so a bad `server.mcp.card`
 // fails while routes are registered without loading `@mastra/mcp`, an optional peer. config.test.ts checks both agree.
 const CARD_NAME_PATTERN = /^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/;
-const CARD_URL_PATTERN = /^(https?:\/\/[^\s]+|\{[a-zA-Z_][a-zA-Z0-9_]*\}[^\s]*)$/;
 const CARD_MAX_TEXT = 100;
+
+/** Whether `url` is a concrete MCP endpoint URL for a Server Card: absolute http(s), with a host, not a template. */
+export function isCardEndpointUrl(url: string): boolean {
+  if (/[{}\s]/.test(url)) return false;
+  try {
+    const { protocol, hostname } = new URL(url);
+    return (protocol === 'https:' || protocol === 'http:') && hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the built-in MCP Server Card is served: the MCP endpoint is enabled and `server.mcp.card` isn't `false`. */
+export function isBuiltinMCPServerCardServed(mastra: Mastra): boolean {
+  return getMCPConfig(mastra).card !== false && isBuiltinMCPEnabled(mastra);
+}
 
 /**
  * Throws when `server.mcp.card` holds a value the MCP Server Card schema rejects, so the server fails to start
@@ -217,7 +232,7 @@ const CARD_MAX_TEXT = 100;
  */
 export function validateBuiltinMCPCard(mastra: Mastra): void {
   const { card } = getMCPConfig(mastra);
-  if (!card || !isBuiltinMCPEnabled(mastra)) return;
+  if (!card || !isBuiltinMCPServerCardServed(mastra)) return;
   const fail = (field: string, value: string, rule: string) => {
     throw new Error(`server.mcp.card.${field} ${JSON.stringify(value)} is invalid: ${rule}.`);
   };
@@ -229,11 +244,13 @@ export function validateBuiltinMCPCard(mastra: Mastra): void {
   }
   for (const field of ['title', 'description'] as const) {
     const value = card[field];
-    if (value !== undefined && (value.length < 1 || value.length > CARD_MAX_TEXT)) {
-      fail(field, value, `it must be 1-${CARD_MAX_TEXT} characters, got ${value.length}`);
+    // Code points, as JSON Schema counts them.
+    const length = value === undefined ? 0 : Array.from(value).length;
+    if (value !== undefined && (length < 1 || length > CARD_MAX_TEXT)) {
+      fail(field, value, `it must be 1-${CARD_MAX_TEXT} characters, got ${length}`);
     }
   }
-  if (card.url !== undefined && !CARD_URL_PATTERN.test(card.url)) {
-    fail('url', card.url, 'it must be the absolute http(s) URL of the MCP endpoint');
+  if (card.url !== undefined && !isCardEndpointUrl(card.url)) {
+    fail('url', card.url, 'it must be the absolute http(s) URL of the MCP endpoint, with a host and no template');
   }
 }

@@ -329,7 +329,8 @@ export type ServerMCPCardConfig = {
   /** Icons clients can show for the server. */
   icons?: { src: string; mimeType?: string; sizes?: string[]; theme?: 'light' | 'dark' }[];
   /**
-   * Public URL of the MCP endpoint. Defaults to `oauth.resource`, then to the URL the card was requested under.
+   * Public URL of the MCP endpoint, as an absolute http(s) URL (not a template). Defaults to `oauth.resource`, then
+   * to the URL the card was requested under.
    * Set it behind a proxy so the card names the public URL and shared caches can store it.
    * @example 'https://api.example.com/api/mcp'
    */
