@@ -63,7 +63,8 @@ export function DatasetItemsBody({ dataset, selection, addActions, menu, toolbar
   );
   const newItemMenu = !isOldVersion && <DatasetItems.NewItemMenu {...addActions} />;
 
-  if (items.error) {
+  // Only a failed first page replaces the list: a failed next page keeps the loaded rows (see the footer below).
+  if (items.error && !items.isFetchNextPageError) {
     return (
       <DatasetItemsLayout
         toolbar={<DatasetItems.Toolbar end={toolbarActions} />}
@@ -119,7 +120,11 @@ export function DatasetItemsBody({ dataset, selection, addActions, menu, toolbar
           >
             {items.data.length === 0 && <DatasetItems.NoMatch />}
             {items.isFetchingNextPage && <DatasetItems.LoadingMore />}
-            {items.hasNextPage && !items.isFetchingNextPage && (
+            {items.isFetchNextPageError && !items.isFetchingNextPage && (
+              <DatasetItems.LoadMoreError onRetry={() => void items.fetchNextPage()} />
+            )}
+            {/* The sentinel would ask for the failed page again on its own: "Try again" does it instead. */}
+            {items.hasNextPage && !items.isFetchingNextPage && !items.isFetchNextPageError && (
               <DatasetItems.NextPage setEndOfListElement={items.setEndOfListElement} />
             )}
           </DatasetItems.List>

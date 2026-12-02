@@ -1,3 +1,4 @@
+import { TracesListLoadMoreError } from '@/domains/traces/components/traces-list/traces-list-load-more-error';
 import { TracesListLoadingMore } from '@/domains/traces/components/traces-list/traces-list-loading-more';
 import { DataList } from '@/ds/components/DataList';
 
@@ -19,4 +20,14 @@ export function DatasetItemsNextPage({ setEndOfListElement }: DatasetItemsNextPa
 /** Under the rows while the host loads the next page. */
 export function DatasetItemsLoadingMore() {
   return <TracesListLoadingMore label="Loading more items" />;
+}
+
+export interface DatasetItemsLoadMoreErrorProps {
+  /** Asks for the failed page again (e.g. the list's `fetchNextPage`). */
+  onRetry: () => void;
+}
+
+/** Under the rows when the next page failed: the loaded rows stay, and "Try again" asks for the page again. */
+export function DatasetItemsLoadMoreError({ onRetry }: DatasetItemsLoadMoreErrorProps) {
+  return <TracesListLoadMoreError label="Could not load more items." onRetry={onRetry} />;
 }

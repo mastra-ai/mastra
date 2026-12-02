@@ -22,7 +22,10 @@ export interface DatasetItemsSelectionMenuProps {
   onCreateDataset?: (items: DatasetItem[]) => void;
   /** Opens the host's "copy items to dataset" dialog for the checked items. Hidden without it. */
   onCopyToDataset?: (items: DatasetItem[]) => void;
-  /** Deletes the checked items once confirmed; the menu tracks it and clears the selection after. Hidden without it. */
+  /**
+   * Deletes the checked items once confirmed, including those the search hides; the menu tracks it and clears the
+   * selection after. Hidden without it.
+   */
   onDeleteItems?: (itemIds: string[]) => Promise<void>;
 }
 
@@ -87,7 +90,8 @@ export function DatasetItemsSelectionMenu({
 }: DatasetItemsSelectionMenuProps) {
   const context = useDatasetItemsContext();
   const { selection, datasetName } = context;
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  // The ids to delete, taken when the confirmation opens: every checked item, even those the search hides.
+  const [idsToDelete, setIdsToDelete] = useState<string[]>();
 
   const fileName = (extension: string) => `${datasetName || 'dataset'}-items.${extension}`;
 
@@ -103,9 +107,8 @@ export function DatasetItemsSelectionMenu({
     }
   };
 
-  const deleteChecked = async () => {
+  const deleteItems = async (itemIds: string[]) => {
     if (!onDeleteItems) return;
-    const itemIds = checkedItems(context).map(item => item.id);
     await onDeleteItems(itemIds);
     toast.success(`Deleted ${itemIds.length} items`);
     selection.clearSelection();
@@ -140,7 +143,10 @@ export function DatasetItemsSelectionMenu({
             {onDeleteItems && (
               <>
                 <DropdownMenu.Separator />
-                <DropdownMenu.Item onSelect={() => setConfirmingDelete(true)} variant="destructive">
+                <DropdownMenu.Item
+                  onSelect={() => setIdsToDelete(Array.from(selection.selectedIds))}
+                  variant="destructive"
+                >
                   <TrashIcon /> Delete items
                 </DropdownMenu.Item>
               </>
@@ -148,11 +154,11 @@ export function DatasetItemsSelectionMenu({
           </DropdownMenu.Content>
         </DropdownMenu>
       )}
-      {confirmingDelete && (
+      {idsToDelete && (
         <DeleteItemsDialog
-          count={selection.selectedCount}
-          onDelete={deleteChecked}
-          onClose={() => setConfirmingDelete(false)}
+          count={idsToDelete.length}
+          onDelete={() => deleteItems(idsToDelete)}
+          onClose={() => setIdsToDelete(undefined)}
         />
       )}
     </>

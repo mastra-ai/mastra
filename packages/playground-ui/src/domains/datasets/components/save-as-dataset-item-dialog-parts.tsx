@@ -4,6 +4,7 @@ import type { AddDatasetItemParams, DatasetRecord } from '@mastra/client-js';
 import { createContext, useContext, useState } from 'react';
 import type { ReactNode } from 'react';
 import { isExpectedTrajectory, isToolMocks } from '../utils/item-payload-guards';
+import { DatasetPickerLoadError } from './dataset-picker-load-error';
 import { Button } from '@/ds/components/Button';
 import { CodeEditor } from '@/ds/components/CodeEditor';
 import { DataPanel } from '@/ds/components/DataPanel';
@@ -111,6 +112,12 @@ export function DatasetPicker({ datasets }: { datasets: DatasetRecord[] }) {
       </Select>
     </Field>
   );
+}
+
+/** The dataset field when the host failed to load the datasets: retry, and "Create dataset" when offered. */
+export function DatasetPickerError({ onRetry }: { onRetry: () => void }) {
+  const { onCreateDataset } = usePick();
+  return <DatasetPickerLoadError onRetry={onRetry} onCreateDataset={onCreateDataset} />;
 }
 
 /** The dataset field while the host loads the datasets. */

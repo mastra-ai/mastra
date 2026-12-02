@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ChangeEvent, PropsWithChildren, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -122,6 +122,29 @@ describe('SaveAsDatasetItemDialog', () => {
 
       await waitFor(() => expect(onAdd).toHaveBeenCalledWith('dataset-1', { input: { q: 1 } }));
       expect(requests).toEqual([]);
+    });
+  });
+
+  describe('when the datasets to pick from fail to load', () => {
+    it('says so instead of waiting, and loads them again from "Try again"', async () => {
+      let fail = true;
+      server.use(
+        http.get(`${BASE_URL}/api/datasets`, () =>
+          fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(buildListDatasetsResponse()),
+        ),
+      );
+      renderDialog();
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText('Could not load the datasets.')).toBeTruthy();
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      expect(screen.getByRole('combobox', { name: 'Dataset' })).toBeTruthy();
     });
   });
 

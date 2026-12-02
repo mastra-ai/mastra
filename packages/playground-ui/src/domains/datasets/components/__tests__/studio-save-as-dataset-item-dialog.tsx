@@ -16,12 +16,11 @@ export function StudioSaveAsDatasetItemDialog(props: StudioSaveAsDatasetItemDial
   const { addItem } = useDatasetMutations();
   const { navigate, paths } = useLinkComponent();
 
-  const picker =
-    datasets.isLoading || !datasets.data ? (
-      <SaveAsDatasetItemDialog.DatasetPickerSkeleton />
-    ) : (
-      <SaveAsDatasetItemDialog.DatasetPicker datasets={datasets.data.datasets} />
-    );
+  const picker = (() => {
+    if (datasets.error) return <SaveAsDatasetItemDialog.DatasetPickerError onRetry={() => void datasets.refetch()} />;
+    if (datasets.isLoading || !datasets.data) return <SaveAsDatasetItemDialog.DatasetPickerSkeleton />;
+    return <SaveAsDatasetItemDialog.DatasetPicker datasets={datasets.data.datasets} />;
+  })();
 
   return (
     <SaveAsDatasetItemDialog

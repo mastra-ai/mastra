@@ -37,6 +37,7 @@ export type {
   DatasetItemsContextValue,
   DatasetItemsLayoutProps,
   DatasetItemsListProps,
+  DatasetItemsLoadMoreErrorProps,
   DatasetItemsNextPageProps,
   DatasetItemsOldVersionNoticeProps,
   DatasetItemsProps,

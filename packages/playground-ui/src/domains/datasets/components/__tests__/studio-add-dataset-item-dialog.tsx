@@ -49,6 +49,15 @@ export function StudioAddDatasetItemDialog({
 
   const picker = (() => {
     if (datasetId !== undefined) return undefined;
+    const onCreateDataset = renderCreateDatasetDialog ? () => setIsCreateDatasetOpen(true) : undefined;
+    if (datasets.error) {
+      return (
+        <AddDatasetItemDialog.DatasetPickerError
+          onRetry={() => void datasets.refetch()}
+          onCreateDataset={onCreateDataset}
+        />
+      );
+    }
     // A just-created dataset is picked before the refetch lists it.
     if (datasets.isLoading || !datasets.data || (pickedDatasetId && !pickedDataset)) {
       return <AddDatasetItemDialog.DatasetPickerSkeleton />;
@@ -58,7 +67,7 @@ export function StudioAddDatasetItemDialog({
         datasets={datasets.data.datasets}
         value={pickedDatasetId}
         onValueChange={setPickedDatasetId}
-        onCreateDataset={renderCreateDatasetDialog ? () => setIsCreateDatasetOpen(true) : undefined}
+        onCreateDataset={onCreateDataset}
       />
     );
   })();

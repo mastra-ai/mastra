@@ -211,6 +211,30 @@ describe('DatasetItems', () => {
     });
   });
 
+  describe('when a search hides some of the checked items', () => {
+    it('confirms and deletes every checked item, not only the listed ones', async () => {
+      const onDeleteItems = vi.fn<(itemIds: string[]) => Promise<void>>(async () => {});
+      const { rerender } = renderItems({ onDeleteItems });
+
+      check('item-a');
+      check('item-b');
+      const [alpha] = twoItems;
+      rerender(
+        <TestLinkProvider>
+          <ItemsHost onDeleteItems={onDeleteItems} items={alpha ? [alpha] : []} search="alpha" />
+        </TestLinkProvider>,
+      );
+      openSelectionMenu(2);
+      fireEvent.click(screen.getByText('Delete items'));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(within(dialog).getByText(/delete 2 items\?/)).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+      await waitFor(() => expect(onDeleteItems).toHaveBeenCalledWith(['item-a', 'item-b']));
+      expect(toast.success).toHaveBeenCalledWith('Deleted 2 items');
+    });
+  });
+
   describe('when the deletion fails', () => {
     it('keeps the confirmation open and says why', async () => {
       renderItems({ onDeleteItems: () => Promise.reject(new Error('Storage offline')) });
@@ -287,6 +311,28 @@ describe('DatasetItems', () => {
       renderWithProviders(<Host />);
 
       expect(screen.getByRole('status', { name: 'Loading more items' })).toBeTruthy();
+    });
+  });
+
+  describe('when the next page failed to load', () => {
+    it('keeps the loaded rows and asks for the page again from "Try again"', () => {
+      const onRetry = vi.fn();
+      const Host = () => {
+        const selection = useItemSelection();
+        return (
+          <DatasetItems items={twoItems} selection={selection} datasetName="My dataset">
+            <DatasetItems.List selectable onItemClick={vi.fn()}>
+              <DatasetItems.LoadMoreError onRetry={onRetry} />
+            </DatasetItems.List>
+          </DatasetItems>
+        );
+      };
+      renderWithProviders(<Host />);
+
+      expect(screen.getByText('item-a')).toBeTruthy();
+      expect(within(screen.getByRole('alert')).getByText('Could not load more items.')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(onRetry).toHaveBeenCalledOnce();
     });
   });
 });

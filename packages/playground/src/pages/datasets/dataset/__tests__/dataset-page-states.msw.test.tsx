@@ -1,5 +1,5 @@
 import type { DatasetItem, MastraClient } from '@mastra/client-js';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes, useLocation } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -16,6 +16,7 @@ import {
   noScorers,
   noWorkflows,
 } from '@/domains/experiments/components/__tests__/fixtures/target-registries';
+import { useMockIntersectionObserver } from '@/test/intersection-observer';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -127,6 +128,51 @@ describe('Dataset page', () => {
 
       expect(await screen.findByRole('button', { name: 'Created, sorted descending, sort ascending' })).toBeTruthy();
       expect(sortedRequests()[0]?.searchParams.get('orderBy[direction]')).toBe('DESC');
+    });
+  });
+
+  describe('when the first page of items loads and the next one fails', () => {
+    const { intersect } = useMockIntersectionObserver();
+    const [firstItem, ...laterItems] = items;
+    // A total beyond the first page, so the list asks for a second one once its end scrolls into view.
+    const firstPage = {
+      ...itemsPage(firstItem ? [firstItem] : []),
+      pagination: { total: 40, page: 0, perPage: 10, hasMore: true },
+    };
+    let secondPageFails = true;
+
+    beforeEach(() => {
+      secondPageFails = true;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets/${DATASET_ID}/items`, ({ request }) => {
+          const page = new URL(request.url).searchParams.get('page');
+          if (page !== '1') return HttpResponse.json(firstPage);
+          if (secondPageFails) return HttpResponse.json({ error: 'Storage offline' }, { status: 500 });
+          return HttpResponse.json({
+            ...itemsPage(laterItems),
+            pagination: { total: 40, page: 1, perPage: 10, hasMore: false },
+          });
+        }),
+      );
+    });
+
+    it('keeps the loaded items and the search, and offers to load the page again', async () => {
+      renderPage();
+
+      await screen.findByLabelText('Select item item-a');
+      act(() => intersect(true));
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText('Could not load more items.')).toBeTruthy();
+      expect(screen.getByLabelText('Select item item-a')).toBeTruthy();
+      expect(screen.getByRole('searchbox', { name: 'Search items' })).toBeTruthy();
+      expect(screen.queryByText('Failed to load items')).toBeNull();
+
+      secondPageFails = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByLabelText('Select item item-b')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
     });
   });
 });

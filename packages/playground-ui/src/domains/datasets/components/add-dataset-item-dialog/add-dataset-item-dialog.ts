@@ -1,3 +1,4 @@
+import { DatasetPickerLoadError } from '../dataset-picker-load-error';
 import { AddDatasetItemDialogRoot } from './add-dataset-item-dialog-parts';
 import { DatasetPicker, DatasetPickerSkeleton } from './dataset-picker';
 
@@ -9,6 +10,8 @@ import { DatasetPicker, DatasetPickerSkeleton } from './dataset-picker';
 export const AddDatasetItemDialog = Object.assign(AddDatasetItemDialogRoot, {
   DatasetPicker,
   DatasetPickerSkeleton,
+  /** The picker when the host failed to load the datasets: retry, and "Create dataset" when offered. */
+  DatasetPickerError: DatasetPickerLoadError,
 });
 export type {
   AddDatasetItemInitialValues,

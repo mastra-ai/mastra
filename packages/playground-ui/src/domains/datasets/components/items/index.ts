@@ -1,6 +1,11 @@
 import { DatasetItemsEmpty } from './dataset-items-empty';
 import { DatasetItemsError } from './dataset-items-error';
-import { DatasetItemsLoadingMore, DatasetItemsNextPage, DatasetItemsNoMatch } from './dataset-items-footer';
+import {
+  DatasetItemsLoadingMore,
+  DatasetItemsLoadMoreError,
+  DatasetItemsNextPage,
+  DatasetItemsNoMatch,
+} from './dataset-items-footer';
 import { DatasetItemsList } from './dataset-items-list';
 import { DatasetItemsListSkeleton } from './dataset-items-list-skeleton';
 import { DatasetItemsNewItemMenu } from './dataset-items-new-item-menu';
@@ -16,7 +21,8 @@ import { DatasetItemsToolbar } from './dataset-items-toolbar';
  * places the parts in a `DatasetItemsLayout`, picking each state with early returns.
  *
  * @example
- * if (items.error) return <DatasetItemsLayout list={<DatasetItems.Error error={items.error} />} />;
+ * // A failed next page keeps the rows: render `DatasetItems.LoadMoreError` under them instead.
+ * if (items.error && !items.isFetchNextPageError) return <DatasetItemsLayout list={<DatasetItems.Error error={items.error} />} />;
  * if (items.isLoading) return <DatasetItemsLayout toolbar={toolbar} list={<DatasetItems.ListSkeleton />} />;
  * if (items.data.length === 0 && !search) return <DatasetItemsLayout list={<DatasetItems.Empty {...addActions} />} />;
  *
@@ -40,6 +46,7 @@ export const DatasetItems = Object.assign(DatasetItemsRoot, {
   NoMatch: DatasetItemsNoMatch,
   NextPage: DatasetItemsNextPage,
   LoadingMore: DatasetItemsLoadingMore,
+  LoadMoreError: DatasetItemsLoadMoreError,
 });
 
 export { DatasetItemsLayout } from './dataset-items-layout';
@@ -54,4 +61,4 @@ export type { DatasetItemsAddActions } from './dataset-items-new-item-menu';
 export type { DatasetItemsToolbarProps } from './dataset-items-toolbar';
 export type { DatasetItemsSearchProps } from './dataset-items-search';
 export type { DatasetItemsOldVersionNoticeProps } from './dataset-items-old-version-notice';
-export type { DatasetItemsNextPageProps } from './dataset-items-footer';
+export type { DatasetItemsLoadMoreErrorProps, DatasetItemsNextPageProps } from './dataset-items-footer';

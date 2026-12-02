@@ -779,4 +779,63 @@ describe('AddDatasetItemDialog', () => {
       await waitFor(() => expect(postedTo).toHaveBeenCalledWith(freshDataset.id));
     });
   });
+
+  describe('when the datasets to pick from fail to load', () => {
+    /** Fails the datasets list until the test flips `fail`; then lists them, with the one created meanwhile. */
+    const failDatasets = () => {
+      const state = { fail: true, created: false };
+      server.use(
+        http.get(`${BASE_URL}/api/datasets`, () =>
+          state.fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(
+                buildListDatasetsResponse(state.created ? [freshDataset, ...pickableDatasets] : pickableDatasets),
+              ),
+        ),
+        http.post(`${BASE_URL}/api/datasets`, () => {
+          state.created = true;
+          return HttpResponse.json(freshDataset);
+        }),
+      );
+      return state;
+    };
+
+    it('says so instead of waiting, and loads them again from "Try again"', async () => {
+      setupHandlers();
+      const datasets = failDatasets();
+      renderDialog({ datasetId: undefined });
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText('Could not load the datasets.')).toBeTruthy();
+      expect(screen.queryByText('Loading datasets…')).toBeNull();
+
+      datasets.fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      await pickerReady();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('still offers to create a dataset and picks it once created', async () => {
+      const { postedTo } = setupHandlers();
+      const datasets = failDatasets();
+      renderDialog({
+        datasetId: undefined,
+        renderCreateDatasetDialog: props => <StubCreateDatasetDialog {...props} />,
+      });
+
+      const alert = await screen.findByRole('alert');
+      fireEvent.click(within(alert).getByRole('button', { name: 'Create dataset' }));
+      datasets.fail = false;
+      const [, stubCreate] = await screen.findAllByRole('button', { name: 'Create dataset' });
+      if (!stubCreate) throw new Error('Expected the create-dataset dialog');
+      fireEvent.click(stubCreate);
+
+      await waitFor(() => expect(isDisabled('Next')).toBe(false));
+      goToStep(3);
+      click('Add item');
+
+      await waitFor(() => expect(postedTo).toHaveBeenCalledWith(freshDataset.id));
+    });
+  });
 });
