@@ -186,6 +186,9 @@ export class FactoryWeb extends BaseResource {
   /**
    * Starts a sign-in. `addAccount` signs in one more subscription beside the
    * ones already held; `accountId` signs in again to that subscription.
+   * Completion can land elsewhere: a subscription already held under another
+   * account renews that one and reports `alreadySignedIn`, and one whose
+   * `accountId` was removed meanwhile is added as a new account.
    */
   startProviderOAuth(
     id: string,

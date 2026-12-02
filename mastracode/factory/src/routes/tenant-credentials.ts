@@ -161,10 +161,17 @@ export class TenantCredentialStore implements CredentialStore {
 
   /** Keep the snapshot and the account list in step with what storage just returned. */
   #remember(provider: string, accountId: string, credential: AuthCredential): void {
+    // An API key replaced every subscription, so none of the cached ones may serve a request.
+    if (credential.type === 'api_key') {
+      this.#snapshot.set(provider, credential);
+      this.#accounts.delete(provider);
+      this.#activeAccountIds.delete(provider);
+      return;
+    }
     const accounts = this.#accounts.get(provider) ?? [];
     const index = accounts.findIndex(account => account.id === accountId);
     if (index <= 0) this.#snapshot.set(provider, credential);
-    if (index >= 0 && credential.type === 'oauth') {
+    if (index >= 0) {
       this.#accounts.set(provider, accounts.with(index, { ...accounts[index]!, credential }));
     }
   }

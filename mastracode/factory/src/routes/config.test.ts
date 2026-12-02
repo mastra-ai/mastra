@@ -693,6 +693,12 @@ describe('provider key routes with a tenant', () => {
       expect(await listedAnthropic()).toMatchObject({ userCredential: 'oauth', userCredentialExpired: true });
     });
 
+    it('still shows as expired in the answer to a write in another scope', async () => {
+      const res = await putKey(buildApp(userA), { key: 'sk-shared', scope: 'org' });
+
+      expect((await res.json()).provider).toMatchObject({ userCredentialExpired: true });
+    });
+
     it('marks the subscription that must be signed in again', async () => {
       expect((await listedAnthropic()).accounts).toEqual([{ id: expect.any(String), scope: 'user', expired: true }]);
     });

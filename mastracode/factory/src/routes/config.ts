@@ -1164,8 +1164,15 @@ export class ProviderRoutes {
     const { controller, authStorage, auth, deploymentProviders } = options;
     const onCredentialsChanged = options.onCredentialsChanged ?? (() => {});
     const connectWithMastraAccount = auth.fetchPlatformAsUser !== undefined;
-    const listTenantProviders = (records: CredentialRecord[]) =>
-      listProviders({ controller, tenantCredentials: records, deploymentProviders, connectWithMastraAccount });
+    // The subscriptions ride along, so a write's response reports expiry as the next GET would.
+    const listTenantProviders = async (storage: ModelCredentialsStorage, orgId: string, userId: string) =>
+      listProviders({
+        controller,
+        tenantCredentials: await storage.listCredentials(orgId, userId),
+        tenantAccounts: await storage.listAccounts(orgId, userId),
+        deploymentProviders,
+        connectWithMastraAccount,
+      });
 
     return [
       registerApiRoute('/web/config/providers', {
@@ -1256,8 +1263,7 @@ export class ProviderRoutes {
               // per-request, never written into process.env.
               await ctx.storage.setCredential(tenant, getAuthProviderId(provider), { type: 'api_key', key });
               onCredentialsChanged(tenant);
-              const records = await ctx.storage.listCredentials(ctx.orgId, ctx.userId);
-              const providers = await listTenantProviders(records);
+              const providers = await listTenantProviders(ctx.storage, ctx.orgId, ctx.userId);
               return c.json({ ok: true, provider: providers.find(p => p.provider === provider) });
             }
             if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
@@ -1289,7 +1295,7 @@ export class ProviderRoutes {
               const tenant = scope === 'org' ? { orgId: ctx.orgId } : { orgId: ctx.orgId, userId: ctx.userId };
               await ctx.storage.removeCredential(tenant, getAuthProviderId(provider));
               onCredentialsChanged(tenant);
-              const providers = await listTenantProviders(await ctx.storage.listCredentials(ctx.orgId, ctx.userId));
+              const providers = await listTenantProviders(ctx.storage, ctx.orgId, ctx.userId);
               return c.json({ ok: true, provider: providers.find(p => p.provider === provider) });
             }
             if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
@@ -1330,7 +1336,7 @@ export class ProviderRoutes {
               await ctx.storage.setCredential(tenant, MASTRA_GATEWAY_PROVIDER, { type: 'api_key', key: apiKey });
               onCredentialsChanged(tenant);
             }
-            const providers = await listTenantProviders(await ctx.storage.listCredentials(ctx.orgId, ctx.userId));
+            const providers = await listTenantProviders(ctx.storage, ctx.orgId, ctx.userId);
             return c.json({ ok: true, provider: providers.find(p => p.provider === MASTRA_GATEWAY_CATALOG_PROVIDER) });
           } catch (error) {
             return gatewayFailure(loose(c), error);

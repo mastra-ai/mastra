@@ -324,6 +324,15 @@ describe('TenantCredentialStore with two Claude subscriptions', () => {
   // A server still on the previous release saves an API key by rewriting `type` and
   // `data` only: it predates `extra_accounts`, so during a rolling deploy or after a
   // rollback the second subscription stays in the row.
+  it('drops the cached subscriptions once an implicit read finds an API key saved over them', async () => {
+    const { store } = await signInTwice();
+    await seed.credentials.setCredential(USER_TENANT, 'anthropic', { type: 'api_key', key: 'sk-user' });
+
+    await expect(store.getApiKey('anthropic')).resolves.toBe('sk-user');
+    expect(store.listAccounts('anthropic')).toEqual([]);
+    expect(store.get('anthropic')).toEqual({ type: 'api_key', key: 'sk-user' });
+  });
+
   it('calls the model with the API key a server on the previous release saved, not a leftover subscription', async () => {
     const { secondId } = await signInTwice();
     const apiKey = { type: 'api_key', key: 'sk-user' } as const;

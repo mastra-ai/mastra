@@ -191,14 +191,17 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       org = `org-${randomUUID()}`;
       alice = { orgId: org, userId: 'alice' };
     });
-    const makeStore = async () => {
-      if (backend !== 'postgres') return makeLibsqlStore();
-      const storage = new PgFactoryStorage({ id: 'credentials-test', connectionString: postgresUrl! });
-      const domain = storage.registerDomain(new ModelCredentialsStorage());
+    const makeBackend = async () => {
+      const storage =
+        backend === 'postgres'
+          ? new PgFactoryStorage({ id: 'credentials-test', connectionString: postgresUrl! })
+          : new LibSQLFactoryStorage({ id: 'credentials-test', url: ':memory:' });
+      const store = storage.registerDomain(new ModelCredentialsStorage());
       await storage.init();
       onTestFinished(() => storage.close());
-      return domain;
+      return { store, ops: storage.ops };
     };
+    const makeStore = async () => (await makeBackend()).store;
     const fresh = () => Date.now() + 60_000;
     const codex = (tag: string, accountId: string) => ({ ...oauth(tag, fresh()), accountId });
 
@@ -273,15 +276,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     });
 
     it('removing the last account misses an API key saved over it in the same millisecond', async () => {
-      const backend = new LibSQLFactoryStorage({ id: 'credentials-test', url: ':memory:' });
-      const store = backend.registerDomain(new ModelCredentialsStorage());
-      await backend.init();
-      onTestFinished(() => backend.close());
+      const { store, ops } = await makeBackend();
       await store.addAccount(alice, 'anthropic', oauth('only', fresh()));
       const [only] = await store.listAccounts(org, 'alice');
       const [read] = await store.listCredentials(org, 'alice');
-      const deleteMany = backend.ops.deleteMany.bind(backend.ops);
-      vi.spyOn(backend.ops, 'deleteMany').mockImplementationOnce(async (collection, where) => {
+      const deleteMany = ops.deleteMany.bind(ops);
+      vi.spyOn(ops, 'deleteMany').mockImplementationOnce(async (collection, where) => {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(read!.updatedAt);
         try {
@@ -337,6 +337,43 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       });
 
       expect((await store.listAccounts(org, 'alice')).map(a => a.label)).toEqual([undefined, 'Home']);
+    });
+
+    it("signing a different subscription into an account drops the old owner's email but keeps a chosen name", async () => {
+      const claude = (who: string) => ({ ...oauth(who, fresh()), accountId: who, email: `${who}@example.com` });
+      const store = await makeStore();
+      await store.addAccount(alice, 'anthropic', claude('ann'), { label: 'ann@example.com' });
+      await store.addAccount(alice, 'anthropic', claude('bob'), { label: 'bob@example.com' });
+      const [ann, bob] = await store.listAccounts(org, 'alice');
+      await store.renameAccount(alice, 'anthropic', bob!.id, 'Work');
+
+      await store.addAccount(alice, 'anthropic', claude('cat'), {
+        label: 'cat@example.com',
+        replace: { accountId: ann!.id },
+      });
+      await store.addAccount(alice, 'anthropic', claude('dan'), {
+        label: 'dan@example.com',
+        replace: { accountId: bob!.id },
+      });
+
+      expect((await store.listAccounts(org, 'alice')).map(a => a.label)).toEqual(['cat@example.com', 'Work']);
+    });
+
+    it('moves the row past the time it read on a rename too, so a stale last-account removal misses it', async () => {
+      const store = await makeStore();
+      await store.addAccount(alice, 'anthropic', oauth('first', fresh()));
+      const [only] = await store.listAccounts(org, 'alice');
+      const [before] = await store.listCredentials(org, 'alice');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(before!.updatedAt);
+      try {
+        await store.renameAccount(alice, 'anthropic', only!.id, 'Work');
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const [after] = await store.listCredentials(org, 'alice');
+      expect(after!.updatedAt.getTime()).toBeGreaterThan(before!.updatedAt.getTime());
     });
 
     it('signing in again to one account replaces only that account', async () => {

@@ -282,6 +282,14 @@ interface StoredAccount {
 const firstAccountId = (row: CredentialDbRow) => row.account_id ?? row.id;
 
 /**
+ * The time a write to the row records: past the row's own time, never equal to it. Removing the
+ * last account deletes only the row version it read, matched on `updated_at`, so it must miss any
+ * write made since, even one in the same millisecond.
+ */
+const writtenAfter = (row: CredentialDbRow, now = new Date()) =>
+  new Date(Math.max(now.getTime(), new Date(row.updated_at).getTime() + 1));
+
+/**
  * Model-credentials storage, written once against the generic
  * `FactoryStorageOps` surface. Every change to a provider's accounts, and
  * `claimLoginSession()`, rides `updateAtomic` so concurrent replicas serialize
@@ -445,9 +453,7 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
     const addToRow = () =>
       this.#db.updateAtomic<CredentialDbRow>('model_provider_credentials', tenantWhere(tenant, provider), async row => {
         alreadyHeld = undefined;
-        // Past the row's own time, never equal to it: removing the last account deletes only
-        // the row version it read, matched on `updated_at`, and must miss one this sign-in wrote.
-        const updated_at = new Date(Math.max(now.getTime(), new Date(row.updated_at).getTime() + 1));
+        const updated_at = writtenAfter(row, now);
         const first = await this.#decryptCredential(row.data);
         const fresh = { data: encrypted, updated_at, refresh_failed_at: null };
         if (first.type !== 'oauth') {
@@ -464,8 +470,12 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
         // replacing the aimed one would hold the subscription twice and drop the other.
         const index = same >= 0 ? same : aimed;
         // An account signed in again keeps its name, whether matched or aimed at: a person may have chosen it.
+        // A different subscription landing on the aimed account drops the name only when it was the old
+        // owner's own automatic one, which would now name the wrong person.
         const heldName = index === 0 ? row.label : index > 0 ? extras[index - 1]!.label : undefined;
-        const keepsName = Boolean(heldName);
+        const ownerName =
+          same < 0 && index >= 0 ? getOAuthProvider(provider)?.getAccountOwner?.(held[index]!.credential) : undefined;
+        const keepsName = Boolean(heldName) && heldName !== ownerName;
         alreadyHeld =
           same >= 0 && same !== aimed
             ? { accountId: held[same]!.id, ...(heldName ? { label: heldName } : {}) }
@@ -555,7 +565,7 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
         if (index >= 0) {
           removed = true;
           extras.splice(index, 1);
-          return { extra_accounts: await this.#encryptExtras(extras), updated_at: new Date() };
+          return { extra_accounts: await this.#encryptExtras(extras), updated_at: writtenAfter(row) };
         }
         if (firstAccountId(row) !== accountId) return null;
         removed = true;
@@ -569,7 +579,7 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
           label: next.label ?? null,
           account_id: next.id,
           extra_accounts: await this.#encryptExtras(rest),
-          updated_at: new Date(),
+          updated_at: writtenAfter(row),
           refresh_failed_at: next.refreshFailedAt ? new Date(next.refreshFailedAt) : null,
         };
       },
@@ -588,14 +598,14 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
       async row => {
         if (row.type === 'oauth' && firstAccountId(row) === accountId) {
           found = true;
-          return { label, updated_at: new Date() };
+          return { label, updated_at: writtenAfter(row) };
         }
         const extras = await this.#extras(row);
         const index = extras.findIndex(account => account.id === accountId);
         if (index < 0) return null;
         found = true;
         extras[index] = { ...extras[index]!, label };
-        return { extra_accounts: await this.#encryptExtras(extras), updated_at: new Date() };
+        return { extra_accounts: await this.#encryptExtras(extras), updated_at: writtenAfter(row) };
       },
     );
     return found;
@@ -687,7 +697,11 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
             failure = { error };
             return { refresh_failed_at: new Date() };
           }
-          return { data: await this.encryption.encrypt(result), updated_at: new Date(), refresh_failed_at: null };
+          return {
+            data: await this.encryption.encrypt(result),
+            updated_at: writtenAfter(row),
+            refresh_failed_at: null,
+          };
         }
 
         const extras = await this.#extras(row);
@@ -706,7 +720,7 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
           failure = { error };
           extras[index] = { ...account, refreshFailedAt: new Date().toISOString() };
         }
-        return { extra_accounts: await this.#encryptExtras(extras), updated_at: new Date() };
+        return { extra_accounts: await this.#encryptExtras(extras), updated_at: writtenAfter(row) };
       },
     );
     if (failure) throw failure.error;
