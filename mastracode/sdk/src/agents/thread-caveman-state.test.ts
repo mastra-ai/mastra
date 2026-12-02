@@ -842,6 +842,38 @@ describe('isolated thread scope on a real controller', () => {
     expect(runs).toEqual([undefined, undefined]);
   }, 30_000);
 
+  it('applies the setting as it was at startup when the startup read failed and the setting changed', async () => {
+    let setting: RecallScope = 'thread';
+    const { session, readMetadata, recallScopes } = await createStoredController(() => setting);
+    const startupThreadId = session.thread.getId()!;
+    failNextSessionRead(session, startupThreadId);
+    await expect(
+      applyRecallScopeToStartupThread(session as never, new Date(0), {
+        recallScopes,
+        newThreadRecallScope: () => setting,
+      }),
+    ).rejects.toThrow('storage down');
+    setting = 'resource';
+
+    expect(await startRun(recallScopes, startupThreadId, readMetadata)).toBe('thread');
+    expect((await readMetadata(startupThreadId))?.recallScope).toBe('thread');
+  }, 30_000);
+
+  it("stores the clone's first resolved scope when its write is retried after the source is deleted", async () => {
+    const { session, faults, readMetadata, recallScopes, memoryStore } = await createStoredController(() => 'resource');
+    const current = (await memoryStore.getThreadById({ threadId: (await session.thread.create()).id }))!;
+    const source = { ...current, id: 'retried-source', metadata: { ...current.metadata, recallScope: 'thread' } };
+    await memoryStore.saveThread({ thread: source });
+    failNextSessionRead(session, source.id);
+    faults.failing = true;
+    const clone = await session.thread.clone({ sourceThreadId: source.id });
+
+    await memoryStore.deleteThread({ threadId: source.id });
+    faults.failing = false;
+    expect(await startRun(recallScopes, clone.id, readMetadata)).toBe('thread');
+    expect((await readMetadata(clone.id))?.recallScope).toBe('thread');
+  }, 30_000);
+
   it('keeps running threads that share memory when their scope save fails', async () => {
     const { session, faults, readMetadata, recallScopes } = await createStoredController(() => 'resource');
     faults.failing = true;

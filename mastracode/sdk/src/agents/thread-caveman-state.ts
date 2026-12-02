@@ -400,9 +400,12 @@ async function applyCreatedThreadRecallScope(
     // The clone's next run reads its scope from storage. Retry the lookup and the write too, so
     // the clone doesn't depend on its source still existing later.
     if (recallScopes.scopes.get(thread.id) === pending) recallScopes.scopes.delete(thread.id);
+    // Keep the first scope read from the source, so a write retried after the source is deleted
+    // still stores it.
+    let resolved: RecallScope | undefined;
     await trackRecallScopeSave(recallScopes, thread.id, async () => {
       if (recallScopes.owners.get(thread.id) !== owner) return;
-      const resolved = await readSourceScope();
+      resolved ??= await readSourceScope();
       if (recallScopes.owners.get(thread.id) !== owner) return;
       // The source's scope wins over a default a concurrent load cached after the source was gone.
       recallScopes.scopes.set(thread.id, resolved);
@@ -428,7 +431,16 @@ export async function applyRecallScopeToStartupThread(
 ): Promise<void> {
   const threadId = session.thread.getId();
   if (!threadId) return;
-  await applyStartupThreadScope(session, threadId, createdSince, options, ownerOf(options.recallScopes, threadId));
+  // A retry after a failed read applies the setting as it was at startup.
+  const scope = options.newThreadRecallScope();
+  const startupOptions: ThreadStateOptions = { ...options, newThreadRecallScope: () => scope };
+  await applyStartupThreadScope(
+    session,
+    threadId,
+    createdSince,
+    startupOptions,
+    ownerOf(options.recallScopes, threadId),
+  );
 }
 
 async function applyStartupThreadScope(
