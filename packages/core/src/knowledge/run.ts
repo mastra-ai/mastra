@@ -34,6 +34,14 @@ export class KnowledgeNotFoundError extends Error {
   }
 }
 
+/** A scope page named where only an ordinary page can go: it can't be moved, merged or deleted. */
+export class KnowledgeScopePageRefusedError extends Error {
+  constructor(ref: string) {
+    super(`"${ref}" is a scope page; scope pages can't be moved, merged or deleted.`);
+    this.name = 'KnowledgeScopePageRefusedError';
+  }
+}
+
 /** A run with no scopes and no Memory identity: it has no Knowledge view. @internal */
 export class KnowledgeRunScopesError extends Error {
   constructor() {
@@ -137,9 +145,10 @@ export class KnowledgeRun {
    * A scope that hasn't been created yet is not found, unless `createAt` is given and the run's rules give it at
    * least that role there: model-supplied references never create scope pages on a read. In a write run, a held
    * scope that start left for its first write ({@link KnowledgeScopeRuntime.defersOnWrite}) is created by any
-   * reference to it, even without `createAt`, as start would have created it.
+   * reference to it, even without `createAt`, as start would have created it, unless `refusesScope`: the
+   * caller refuses scope pages, so naming the scope is refused without creating it.
    */
-  async page(ref: string, createAt?: KnowledgeRole): Promise<KnowledgePage> {
+  async page(ref: string, createAt?: KnowledgeRole, options: { refusesScope?: boolean } = {}): Promise<KnowledgePage> {
     const byId = await this.storage.getPage({ id: ref, read: this.read });
     if (byId && !byId.deletedAt) return byId;
 
@@ -156,22 +165,30 @@ export class KnowledgeRun {
 
     if (this.runtime.compiled.match(ref)) {
       // A held scope start left for its first write keeps scope precedence for its address: a write run
-      // creates it, as start would have, and a read run finds nothing; neither falls back to a page with that name.
+      // creates it, as start would have, unless the caller refuses scope pages, and a read run finds nothing;
+      // none falls back to a page with that name.
       const deferred = this.principals.includes(ref) && this.runtime.defersOnWrite(ref);
-      const scope = await this.#readableScope(ref, createAt ?? (deferred && this.writes ? 'viewer' : undefined));
-      if (scope) return scope;
+      if (options.refusesScope) {
+        const scope = await this.#readableScope(ref, undefined);
+        if (scope) return scope;
+        if (deferred) throw new KnowledgeScopePageRefusedError(ref);
+      } else {
+        const scope = await this.#readableScope(ref, createAt ?? (deferred && this.writes ? 'viewer' : undefined));
+        if (scope) return scope;
+      }
       if (deferred) throw new KnowledgeNotFoundError(ref);
     }
     // A name like a held deferred address (`Thread:t-1`) would match its scope page by name had start created
-    // it. A write run creates it first; a read run creates nothing, so the address joins the lookup as a
-    // candidate, listed last. Either way an ambiguity names the same refs as main, but not always in its order:
+    // it. A write run creates it first; a read run, or a caller that refuses scope pages, creates nothing, so
+    // the address joins the lookup as a candidate, listed last. Either way an ambiguity names the same refs as main, but not always in its order:
     // names list newest first, and the scope may now be newer than a page that took its name earlier.
     const name = canonicalKnowledgeName(ref);
     const variants = this.principals.filter(
       address => address !== ref && canonicalKnowledgeName(address) === name && this.runtime.defersOnWrite(address),
     );
     let absent: string[] = [];
-    if (this.writes) for (const address of variants) await this.#readableScope(address, 'viewer');
+    if (this.writes && !options.refusesScope)
+      for (const address of variants) await this.#readableScope(address, 'viewer');
     else if (variants.length) {
       const existing = new Set((await this.storage.getScopesByAddress(variants)).map(scope => scope.address));
       absent = variants.filter(address => !existing.has(address));
@@ -188,6 +205,8 @@ export class KnowledgeRun {
         ].join(', ')}.`,
       );
     }
+    // The name would have found only the scope page, which the caller refuses.
+    if (absent.length && options.refusesScope) throw new KnowledgeScopePageRefusedError(ref);
     throw new KnowledgeNotFoundError(ref);
   }
 
