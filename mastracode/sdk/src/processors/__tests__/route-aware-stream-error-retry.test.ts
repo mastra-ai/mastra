@@ -90,6 +90,16 @@ describe('RouteAwareStreamErrorRetryProcessor on a rate limit', () => {
     expect(await retrying(subscriptions('work', 'home')).processAPIError(args as never)).toBeUndefined();
   });
 
+  it('waits out the limit when another process removed the only other subscription', async () => {
+    const args = rateLimitedRequest('anthropic/claude-fable-5', {});
+    const store = subscriptions('work', 'home');
+    const [work] = store.listAccounts!('anthropic');
+    let held = store.listAccounts!('anthropic');
+    Object.assign(store, { listAccounts: () => held, reload: () => (held = [work!]) });
+
+    expect(await retrying(store).processAPIError(args as never)).toEqual({ retry: true });
+  });
+
   it('retries a server error that names a rate limit, which rotation reads as an outage and switches nothing for', async () => {
     const args = rateLimitedRequest('anthropic/claude-fable-5', {});
     const error = Object.assign(new Error('Service unavailable'), { statusCode: 503, code: 'rate_limit_exceeded' });
