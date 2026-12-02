@@ -2,6 +2,7 @@ import type {
   KnowledgeGraphScopeGrant,
   KnowledgePageGraph,
   KnowledgePageView,
+  KnowledgeResolvedItemSchema,
   KnowledgeTreeChildren,
 } from '@mastra/core/knowledge';
 import type {
@@ -18,10 +19,10 @@ import { BaseResource } from './base';
 export type KnowledgeTreeResponse = Serialized<KnowledgeTreeChildren>;
 export type KnowledgePageResponse = Serialized<KnowledgePageView> & {
   /**
-   * Set when the page is a sequence: how it orders its items and the property schemas it declares.
-   * Read its items with `sequence()`. Absent from older servers.
+   * Set when the page is a sequence: how it orders its items and the named item schema, resolved from Knowledge
+   * config at read time. Read its items with `sequence()`. Absent from older servers.
    */
-  sequence?: Omit<KnowledgeSequenceRecord, 'pageId'>;
+  sequence?: Pick<KnowledgeSequenceRecord, 'orderBy'> & { itemSchema: KnowledgeResolvedItemSchema | null };
 };
 export type KnowledgeGraphResponse = Serialized<KnowledgePageGraph> & {
   /** Declared access grants onto the scopes shown; absent from servers on an older core. */
