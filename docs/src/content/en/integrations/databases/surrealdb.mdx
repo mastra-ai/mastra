@@ -117,7 +117,7 @@ export const mastra = new Mastra({
     name: 'disableInit',
     type: 'boolean',
     description:
-      "When true, Mastra doesn't call `storage.init()` for you. A store created with `url` only connects in `init()`, which also runs the table setup, so call `storage.init()` yourself before the first read or write. To keep table setup out of your app, pass a connected client as `db` instead.",
+      "When true, Mastra doesn't call `storage.init()` before the first read or write. A store created with `url` only connects in `init()`, which also runs the table setup, so call `storage.init()` yourself before using it. Mastra still calls `init()` when it starts its workers.",
     isOptional: true,
   },
 ]}
@@ -125,7 +125,7 @@ export const mastra = new Mastra({
 
 ## Constructor examples
 
-The existing-client example imports `surrealdb` directly, so add it to your project when you use it (`npm install surrealdb`).
+The existing-client example imports `surrealdb` directly, so add it to your project when you use it (`npm install surrealdb`). The access token example reads `SURREALDB_TOKEN`, so set it to a token your SurrealDB instance issued.
 
 ```typescript
 import { Surreal } from 'surrealdb'
@@ -183,16 +183,16 @@ const results = await storage.client.queryAll(
 )
 ```
 
-Here `queryEmbedding` is the embedding of the search text, and `documents` is a table you define with an HNSW index on `embedding`. The query embedding must have the dimension the index declares. The `<|5,40|>` operator returns up to 5 approximate nearest neighbors and explores 40 candidates to find them, and `vector::distance::knn()` returns the distance it computed for each row. Don't swap in `vector::distance::cosine()`. SurrealDB added it in v4, and SurrealDB v3 rejects it with a parse error.
+Here `queryEmbedding` is the embedding of the search text, and `documents` is a table you define with an HNSW index on `embedding`. The query embedding must have the dimension the index declares. The `<|5,40|>` operator returns up to 5 approximate nearest neighbors, using a candidate list of size 40 during the search, and `vector::distance::knn()` returns the distance it computed for each row. Don't swap in `vector::distance::cosine()`. SurrealDB added it in v4, and SurrealDB v3 rejects it with a parse error.
 
 ## Usage example
 
 ### Adding memory to an agent
 
-This example also needs `@mastra/memory`:
+This example also needs `@mastra/memory`. Current releases need a newer `@mastra/core` than the adapter's 1.31.0 minimum, so update both together:
 
 ```bash npm2yarn
-npm install @mastra/memory@latest
+npm install @mastra/core@latest @mastra/memory@latest
 ```
 
 ```typescript title="src/mastra/agents/example-surrealdb-agent.ts"
