@@ -1,5 +1,13 @@
 # @mastra/opencode
 
+## 0.1.46-alpha.21
+
+### Patch Changes
+
+- Updated dependencies [[`aa76e93`](https://github.com/mastra-ai/mastra/commit/aa76e936f8b6597c84d3bb3a8966b8065c46e402)]:
+  - @mastra/libsql@1.33.0-alpha.8
+  - @mastra/core@1.87.0-alpha.21
+
 ## 0.1.46-alpha.20
 
 ### Patch Changes

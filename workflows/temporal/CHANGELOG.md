@@ -1,5 +1,13 @@
 # @mastra/temporal
 
+## 0.6.4-alpha.21
+
+### Patch Changes
+
+- Updated dependencies [[`9e354ea`](https://github.com/mastra-ai/mastra/commit/9e354eafd0a7c744fc10712b7bae192da0ba76d3)]:
+  - @mastra/deployer@1.87.0-alpha.21
+  - @mastra/core@1.87.0-alpha.21
+
 ## 0.6.4-alpha.20
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @mastra/mcp-docs-server
 
+## 1.3.17-alpha.27
+
+### Patch Changes
+
+- Updated dependencies:
+  - @mastra/core@1.87.0-alpha.21
+
 ## 1.3.17-alpha.26
 
 ### Patch Changes

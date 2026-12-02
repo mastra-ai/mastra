@@ -1,5 +1,7 @@
 # @mastra/core
 
+## 1.87.0-alpha.21
+
 ## 1.87.0-alpha.20
 
 ### Patch Changes

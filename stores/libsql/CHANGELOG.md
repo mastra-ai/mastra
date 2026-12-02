@@ -1,5 +1,14 @@
 # @mastra/libsql
 
+## 1.33.0-alpha.8
+
+### Patch Changes
+
+- Improved trace list speed when filtering by thread. Listing one thread's traces now reads only that thread's traces instead of every stored trace, which cuts reads on large Turso databases. The new index is added once on startup for existing databases. ([#32271](https://github.com/mastra-ai/mastra/pull/32271))
+
+- Updated dependencies:
+  - @mastra/core@1.87.0-alpha.21
+
 ## 1.33.0-alpha.7
 
 ### Patch Changes

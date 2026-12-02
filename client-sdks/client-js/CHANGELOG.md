@@ -1,5 +1,12 @@
 # @mastra/client-js
 
+## 1.63.0-alpha.21
+
+### Patch Changes
+
+- Updated dependencies:
+  - @mastra/core@1.87.0-alpha.21
+
 ## 1.63.0-alpha.20
 
 ### Patch Changes

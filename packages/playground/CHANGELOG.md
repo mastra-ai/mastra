@@ -1,5 +1,15 @@
 # @internal/playground
 
+## 1.41.0-alpha.21
+
+### Patch Changes
+
+- Updated dependencies:
+  - @mastra/core@1.87.0-alpha.21
+  - @mastra/client-js@1.63.0-alpha.21
+  - @mastra/react@1.17.0-alpha.21
+  - @mastra/playground-ui@72.0.0-alpha.22
+
 ## 1.41.0-alpha.20
 
 ### Patch Changes

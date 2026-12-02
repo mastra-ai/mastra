@@ -1,5 +1,14 @@
 # @mastra/factory
 
+## 0.32.0-alpha.22
+
+### Patch Changes
+
+- Updated dependencies:
+  - @mastra/code-sdk@1.22.0-alpha.21
+  - @mastra/mcp@2.12.0-alpha.3
+  - @mastra/core@1.87.0-alpha.21
+
 ## 0.32.0-alpha.21
 
 ### Minor Changes

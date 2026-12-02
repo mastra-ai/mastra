@@ -1,5 +1,15 @@
 # mastracode
 
+## 0.51.0-alpha.22
+
+### Patch Changes
+
+- Updated dependencies [[`aa76e93`](https://github.com/mastra-ai/mastra/commit/aa76e936f8b6597c84d3bb3a8966b8065c46e402)]:
+  - @mastra/libsql@1.33.0-alpha.8
+  - @mastra/code-sdk@1.22.0-alpha.21
+  - @mastra/mcp@2.12.0-alpha.3
+  - @mastra/core@1.87.0-alpha.21
+
 ## 0.51.0-alpha.21
 
 ### Patch Changes
