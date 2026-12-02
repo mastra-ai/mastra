@@ -2,17 +2,13 @@ import * as p from '@clack/prompts';
 import { authHeaders, MASTRA_PLATFORM_API_URL, platformFetch } from '../auth/client.js';
 import { getToken } from '../auth/credentials.js';
 import { resolveCurrentOrg } from '../auth/orgs.js';
+import { createToken } from '../auth/tokens.js';
 
 interface ObservabilityProject {
   id: string;
   slug: string;
   name: string;
   organizationId: string;
-}
-
-interface CreateTokenResponse {
-  token: { id: string; name: string };
-  secret: string;
 }
 
 export interface ObservabilityProvisionResult {
@@ -39,7 +35,7 @@ const DEFAULT_PLATFORM_API_URL = 'https://platform.mastra.ai';
 /**
  * Walk the user through enabling Mastra Observability for a freshly-scaffolded
  * project: log in (via the existing browser flow) if needed, pick or create a
- * platform project, mint a fresh org-scoped ingest token, and return what the
+ * platform project, mint a fresh project-scoped ingest token, and return what the
  * caller needs to write to `.env`.
  *
  * Defaults the project name to `defaultProjectName` (typically the package
@@ -118,6 +114,7 @@ export async function provisionObservabilityProject({
     token,
     orgId,
     keyName: `mastra observability – ${project.name}`,
+    projectId: project.id,
   });
 
   const result: ObservabilityProvisionResult = {
@@ -202,21 +199,15 @@ async function mintOrgToken({
   token,
   orgId,
   keyName,
+  projectId,
 }: {
   token: string;
   orgId: string;
   keyName: string;
+  projectId: string;
 }): Promise<string> {
-  const res = await platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens`, {
-    method: 'POST',
-    headers: { ...authHeaders(token, orgId), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: keyName }),
-  });
-  if (!res.ok) {
-    throw new Error(`Failed to create access token (${res.status})`);
-  }
-  const body = (await res.json()) as CreateTokenResponse;
-  return body.secret;
+  const { secret } = await createToken(token, orgId, keyName, ['observability:write'], [projectId]);
+  return secret;
 }
 
 /**
