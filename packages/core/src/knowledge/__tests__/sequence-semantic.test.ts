@@ -140,6 +140,57 @@ describe('Knowledge semantic search over sequence items', () => {
     expect(itemVectors()).toEqual([]);
   });
 
+  it('leaves the newest text indexed when an older edit finishes its vector write last', async () => {
+    const inner = conceptEmbedder(embedder);
+    let pause: (() => Promise<void>) | undefined;
+    knowledge = new Knowledge({
+      storage,
+      scopes: knowledgeMemoryScopes(),
+      tools: true,
+      vector,
+      embedder: {
+        ...inner,
+        doEmbed: async (options: never) => {
+          const hook = pause;
+          pause = undefined;
+          await hook?.();
+          return (inner.doEmbed as (o: never) => Promise<unknown>)(options);
+        },
+      } as never,
+    });
+    (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+    const support = await log('Support log');
+    const a = (await append(acme(), support.ref, 'Customer wants money back')).item;
+    // The concept axis an item's vector leans on: 1 shipping, 2 holiday.
+    const axis = () => {
+      const [row] = [...vector.indexes.values()].flatMap(index =>
+        [...index.rows].filter(([id]) => id.startsWith('item:')).map(([, v]) => v),
+      );
+      return row!.indexOf(Math.max(...row!));
+    };
+
+    // Edit v2 has committed; edit v3 commits and indexes while v2 is still embedding.
+    pause = async () => {
+      await acme()('knowledge_sequence', { op: 'edit', item: a.ref, version: 2, body: 'Planning a holiday' });
+    };
+    await acme()('knowledge_sequence', { op: 'edit', item: a.ref, version: 1, body: 'Lost in shipping' });
+    expect(axis()).toBe(2);
+  });
+
+  it('keeps a committed edit when the read after its vector write fails', async () => {
+    const support = await log('Support log');
+    const a = (await append(acme(), support.ref, 'Customer wants money back')).item;
+    const sequences = store.sequences!;
+    const read = sequences.getItemsByExternalId.bind(sequences);
+    sequences.getItemsByExternalId = async () => {
+      sequences.getItemsByExternalId = read;
+      throw new Error('Connection terminated');
+    };
+    const edited = await acme()('knowledge_sequence', { op: 'edit', item: a.ref, version: 1, body: 'Refund issued' });
+    expect(edited.item).toMatchObject({ body: 'Refund issued', version: 2 });
+    expect(warnings.some(warning => warning.includes('Connection terminated'))).toBe(true);
+  });
+
   it("hides a deleted sequence page's items with no reindex", async () => {
     // The run owns its resource scope, so it may delete the page there.
     const support = await log('Support log', 'resource:u-acme');

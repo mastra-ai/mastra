@@ -2405,15 +2405,23 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const writer = `agent:${agentId}`;
       const activity = { ...run.provenance, author: writer };
 
-      // Embeds an item, then re-reads it: a remove that committed before the vector write has
-      // already dropped its vector, so drop the one this write just put back.
+      // Embeds an item, then re-reads it, best effort like the vector write. A remove that committed
+      // before the write has dropped its vector, so drop the one this write put back; a newer edit may
+      // have indexed before this older one finished, so index what is stored now.
       const embedItem = async (sequenceId: string, item: KnowledgeSequenceItemRecord) => {
         if (!host.semantic) return;
         await embed(host, index => index.indexItems(sequenceId, [item]), itemEmbedFailed(item));
-        const now = (await sequences.getItemsByExternalId({ sequenceId, externalIds: [item.externalId] })).get(
-          item.externalId,
+        await embed(
+          host,
+          async index => {
+            const now = (await sequences.getItemsByExternalId({ sequenceId, externalIds: [item.externalId] })).get(
+              item.externalId,
+            );
+            if (!now || now.deletedAt) await index.removeItems(sequenceId, [item.id]);
+            else if (now.version > item.version) await index.indexItems(sequenceId, [now]);
+          },
+          itemEmbedFailed(item),
         );
-        if (!now || now.deletedAt) await embed(host, index => index.removeItems(sequenceId, [item.id]), UNEMBED_FAILED);
       };
 
       // The sequence page a ref names, refusing one that isn't a sequence.
