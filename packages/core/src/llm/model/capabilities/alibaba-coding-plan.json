@@ -7,7 +7,7 @@
         "type": "toggle"
       }
     ],
-    "glm-5": [
+    "kimi-k2.5": [
       {
         "type": "toggle"
       }
@@ -17,12 +17,12 @@
         "type": "toggle"
       }
     ],
-    "kimi-k2.5": [
+    "qwen3.7-plus": [
       {
         "type": "toggle"
       }
     ],
-    "qwen3.7-plus": [
+    "glm-5": [
       {
         "type": "toggle"
       }

@@ -77,6 +77,14 @@ describe('OrchestrationWorker', () => {
     deps = createMockDeps();
   });
 
+  const mastraStub = () =>
+    ({
+      getWorkflow: vi.fn(),
+      getLogger: vi.fn().mockReturnValue(deps._logger),
+      __registerWorkflowEventConsumer: vi.fn(),
+      __delegateWorkflowEvent: vi.fn(),
+    }) as any;
+
   it('requires Mastra for in-process mode', async () => {
     worker = new OrchestrationWorker();
     await expect(worker.init(deps)).rejects.toThrow('requires Mastra');
@@ -84,7 +92,7 @@ describe('OrchestrationWorker', () => {
 
   it('subscribes to PubSub in pull mode', async () => {
     worker = new OrchestrationWorker();
-    const mastra = { getWorkflow: vi.fn(), getLogger: vi.fn().mockReturnValue(deps._logger) } as any;
+    const mastra = mastraStub();
     deps.mastra = mastra;
     await worker.init(deps);
     await worker.start();
@@ -105,7 +113,7 @@ describe('OrchestrationWorker', () => {
         .mockImplementation(() => new Promise(r => (finish = () => r({ ok: true }))));
 
       worker = new OrchestrationWorker({ leaseRenewIntervalMs: 100 });
-      deps.mastra = { getWorkflow: vi.fn(), getLogger: vi.fn().mockReturnValue(deps._logger) } as any;
+      deps.mastra = mastraStub();
       await worker.init(deps);
       await worker.start();
       const cb = deps._pubsub.subscribe.mock.calls[0]![1];
@@ -131,7 +139,7 @@ describe('OrchestrationWorker', () => {
 
   it('stop unsubscribes and is idempotent', async () => {
     worker = new OrchestrationWorker();
-    const mastra = { getWorkflow: vi.fn(), getLogger: vi.fn().mockReturnValue(deps._logger) } as any;
+    const mastra = mastraStub();
     deps.mastra = mastra;
     await worker.init(deps);
     await worker.start();
@@ -142,7 +150,7 @@ describe('OrchestrationWorker', () => {
 
   it('uses custom group', async () => {
     worker = new OrchestrationWorker({ group: 'my-group' });
-    const mastra = { getWorkflow: vi.fn(), getLogger: vi.fn().mockReturnValue(deps._logger) } as any;
+    const mastra = mastraStub();
     deps.mastra = mastra;
     await worker.init(deps);
     await worker.start();

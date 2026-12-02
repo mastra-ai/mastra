@@ -15,6 +15,7 @@
     "Qwen/Qwen3.8-Flash",
     "Qwen/Qwen3.8-Max",
     "Qwen/Qwen4-Max",
+    "RadixArk/DaisyRose-27B",
     "XiaomiMiMo/MiMo-V2.6-Flash",
     "XiaomiMiMo/MiMo-V2.6-Pro",
     "anthropic/claude-fable-5",
@@ -68,6 +69,7 @@
     "Qwen/Qwen3.8-Flash",
     "Qwen/Qwen3.8-Max",
     "Qwen/Qwen4-Max",
+    "RadixArk/DaisyRose-27B",
     "Sao10K/L3-8B-Lunaris-v1-Turbo",
     "Sao10K/L3.1-70B-Euryale-v2.2",
     "XiaomiMiMo/MiMo-V2.6-Flash",
@@ -113,7 +115,6 @@
     "openai/gpt-oss-20b",
     "tencent/Hy4",
     "tencent/Hy4-flash",
-    "tencent/Hy4-preview",
     "thinkingmachines/Inkling-2-Mini",
     "thinkingmachines/Inkling-2-Small",
     "thinkingmachines/Inkling-Small",
@@ -147,6 +148,7 @@
     "Qwen/Qwen3.8-Flash",
     "Qwen/Qwen3.8-Max",
     "Qwen/Qwen4-Max",
+    "RadixArk/DaisyRose-27B",
     "Sao10K/L3-8B-Lunaris-v1-Turbo",
     "Sao10K/L3.1-70B-Euryale-v2.2",
     "XiaomiMiMo/MiMo-V2.6-Flash",
@@ -190,7 +192,6 @@
     "openai/gpt-oss-20b",
     "tencent/Hy4",
     "tencent/Hy4-flash",
-    "tencent/Hy4-preview",
     "thinkingmachines/Inkling-2-Mini",
     "thinkingmachines/Inkling-2-Small",
     "thinkingmachines/Inkling-Small",
@@ -201,94 +202,22 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "XiaomiMiMo/MiMo-V2.6-Flash": [
+    "google/gemma-4-31B-it": [
       {
         "type": "toggle"
       }
     ],
-    "XiaomiMiMo/MiMo-V2.6-Pro": [
+    "google/gemma-4-31B-it-turbo": [
       {
         "type": "toggle"
       }
     ],
-    "ibm-granite/granite-4.2-8b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
-    "meta-models/Muse-Glimmer-30B": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
-      }
-    ],
-    "zai-org/GLM-4.6": [
+    "google/gemma-4-31B-it-Ultra": [
       {
         "type": "toggle"
       }
     ],
-    "zai-org/GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zai-org/GLM-4.7": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zai-org/GLM-5.2": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
-    "tencent/Hy4-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "tencent/Hy4": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "tencent/Hy4-preview": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "anthropic/claude-fable-5": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "inclusionAI/Ling-3.0-flash-VL": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "inclusionAI/Ling-3.0-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "inclusionAI/LingSante-3.1-air-VL": [
+    "google/gemma-4-26B-A4B-it": [
       {
         "type": "toggle"
       }
@@ -305,28 +234,86 @@
         "values": ["none", "minimal", "low", "medium", "high", "max"]
       }
     ],
-    "openai/gpt-oss-120b": [
+    "moonshotai/Kimi-K3.1-Pro": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "openai/gpt-oss-120b-Ultra": [
+    "moonshotai/Kimi-K2.6": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "moonshotai/Kimi-K3": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "openai/gpt-oss-20b": [
+    "zai-org/GLM-5.3": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["low", "high", "max"]
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
+    "zai-org/GLM-4.7": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zai-org/GLM-4.6": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zai-org/GLM-5.2": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "zai-org/GLM-5.3-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "tencent/Hy4-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "tencent/Hy4": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "ibm-granite/granite-4.2-8b": [
       {
         "type": "effort",
         "values": ["none", "low", "high"]
+      }
+    ],
+    "XiaomiMiMo/MiMo-V2.6-Flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "XiaomiMiMo/MiMo-V2.6-Pro": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "meta-models/Muse-Glimmer-30B": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
       }
     ],
     "nvidia/NVIDIA-Nemotron-3.5-Lightning": [
@@ -346,22 +333,23 @@
         "values": ["none", "medium", "high"]
       }
     ],
-    "google/gemma-4-31B-it-turbo": [
+    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high"]
+      }
+    ],
+    "inclusionAI/LingSante-3.1-air-VL": [
       {
         "type": "toggle"
       }
     ],
-    "google/gemma-4-31B-it-Ultra": [
+    "inclusionAI/Ling-3.0-flash-VL": [
       {
         "type": "toggle"
       }
     ],
-    "google/gemma-4-31B-it": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "google/gemma-4-26B-A4B-it": [
+    "inclusionAI/Ling-3.0-flash": [
       {
         "type": "toggle"
       }
@@ -381,24 +369,27 @@
         "values": ["none", "low", "high", "xhigh"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp": [
+    "openai/gpt-oss-120b": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
-    "deepseek-ai/DeepSeek-V3.2": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4-Pro": [
-      {
-        "type": "toggle"
-      },
+    "openai/gpt-oss-20b": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "openai/gpt-oss-120b-Ultra": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V3.1": [
+      {
+        "type": "toggle"
       }
     ],
     "deepseek-ai/DeepSeek-V4-Flash-0731": [
@@ -410,12 +401,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "deepseek-ai/DeepSeek-V4-Pro-0813": [
       {
         "type": "toggle"
@@ -425,9 +410,25 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V3.1": [
+    "deepseek-ai/DeepSeek-V4-Pro": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "deepseek-ai/DeepSeek-V4.1-Flash": [
@@ -445,21 +446,24 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "moonshotai/Kimi-K3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "moonshotai/Kimi-K2.6": [
+    "deepseek-ai/DeepSeek-V3.2": [
       {
         "type": "toggle"
       }
     ],
-    "moonshotai/Kimi-K3.1-Pro": [
+    "anthropic/claude-fable-5": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "RadixArk/DaisyRose-27B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
       }
     ],
     "ByteDance/Seed-2.0-code": [

@@ -1433,7 +1433,15 @@ export class AgentChannels {
     }
     if (!has('chat-channel-render')) processors.push(new ChatChannelOutputProcessor(this));
     if (this.replyModeEnabled && !has(REPLY_STREAM_PROCESSOR_ID)) {
-      processors.push(new ChannelReplyStreamProcessor(requestContext => this.resolveRunRender(requestContext)));
+      processors.push(
+        new ChannelReplyStreamProcessor(
+          requestContext => this.resolveRunRender(requestContext),
+          requestContext => {
+            const platform = (requestContext.get('channel') as ChannelContext | undefined)?.platform;
+            return !!platform && !!this.adapterConfigs[platform]?.replyMode;
+          },
+        ),
+      );
     }
     return processors;
   }
@@ -2466,6 +2474,9 @@ export class AgentChannels {
     if (typeof externalThreadId !== 'string' || externalThreadId.length === 0) return null;
     if (!this.adapters[platform]) return null;
 
+    // `Mastra` starts initialization without awaiting it, so a run that starts right after the
+    // agent is registered (a signal or schedule wake) can get here first.
+    if (platform === 'slack' && !this.chat && this.initPromise) await this.initPromise.catch(() => {});
     const chat = this.chat;
     if (!chat) return null;
 

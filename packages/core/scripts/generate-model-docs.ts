@@ -374,7 +374,7 @@ Mastra uses the OpenAI-compatible \`/chat/completions\` endpoint. Some provider-
 />
 ${modelsDevAttribution}
 ## Advanced configuration
-
+${getProviderSpecificAdvancedConfiguration(provider.id)}
 ### Custom headers
 
 \`\`\`typescript title="src/mastra/agents/my-agent.ts"
@@ -416,6 +416,25 @@ const agent = new Agent({
 \`\`\`
 
 ${generateProviderOptionsSection(provider.id)}`;
+}
+
+/**
+ * Provider-specific guidance appended under `## Advanced configuration` on a
+ * provider page. Returns an empty string for every provider except the exact
+ * `opencode-go` id, so the default page layout is unchanged elsewhere.
+ */
+function getProviderSpecificAdvancedConfiguration(providerId: string): string {
+  if (providerId !== 'opencode-go') {
+    return '';
+  }
+
+  return `
+### OpenCode Go session header
+
+OpenCode Go requires an \`x-opencode-session\` header on each inference request. Mastra sets it automatically for \`opencode-go\` models: a non-empty \`x-opencode-session\` in your agent configuration or in per-call options is used as-is (the header name is matched case-insensitively, and an empty value is never sent), otherwise the call-time \`x-thread-id\` supplies the session for both generation and streaming, otherwise Mastra reuses the model-resolution \`x-thread-id\` (Mastra Factory and \`@mastra/code-sdk\` set it per conversation), and otherwise Mastra generates a UUID once per resolved model and reuses it from the model cache.
+
+Override the header yourself only when you need a specific session id, and keep it stable for the lifetime of the conversation.
+`;
 }
 
 async function checkAiSdkDocsLink(providerId: string): Promise<string | null> {
@@ -1609,6 +1628,7 @@ export {
   getProviderPageMetadata,
   getGatewayPageMetadata,
   getModelsDevAttribution,
+  getProviderSpecificAdvancedConfiguration,
   generateEnvListPage,
   generateIndexPage,
   generateSidebarsFile,

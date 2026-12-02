@@ -104,7 +104,7 @@ describe('parseKnowledgeImporterFlushBody', () => {
     ['a sparse ops array', { ops: Array(1) }],
     ['a lone surrogate in a body', { ops: [{ op: 'upsert', item: { sourceId: 'a', title: 'A', body: '\ud800' } }] }],
     ['a lone surrogate in a state key', { ops: [], state: { '\udc00': '1' } }],
-    ['an unknown item field', { ops: [{ op: 'upsert', item: { sourceId: 'a', title: 'A', body: 'x', path: 'p' } }] }],
+    ['an unknown item field', { ops: [{ op: 'upsert', item: { sourceId: 'a', title: 'A', body: 'x', pageId: 'p' } }] }],
     ['an unknown op field', { ops: [{ ...upsert, pageId: 'p' }] }],
     ['a body on a declare', { ops: [{ op: 'declare', item: { sourceId: 'a', title: 'A', body: 'x' } }] }],
     ['an upsert without a body', { ops: [{ op: 'upsert', item: { sourceId: 'a', title: 'A' } }] }],
