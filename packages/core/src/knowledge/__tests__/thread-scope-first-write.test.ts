@@ -97,9 +97,10 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     expect(await store.getScopesByAddress(['org:acme', 'team:eng', 'resource:u-1', 'thread:t-1'])).toEqual([]);
   });
 
-  it('a thread declaration copied without the marker is created at write start, as before', async () => {
+  it('a thread declaration without create is created at write start, as before', async () => {
+    const { create: _create, ...eager } = scopes['thread:$threadId']!;
     const runtime = new KnowledgeScopeRuntime(
-      { ...scopes, 'thread:$threadId': { ...scopes['thread:$threadId']! } },
+      { ...scopes, 'thread:$threadId': eager },
       async () => store,
       () => {},
     );
@@ -111,5 +112,46 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
 
     expect(await thread()).toBeDefined();
+  });
+
+  it('carries create through declarations the store serves as JSON (Platform: config scopes are empty)', async () => {
+    const served = JSON.parse(JSON.stringify(scopes)) as KnowledgeScopeDeclarations;
+    store.getScopeDeclarations = async () => served;
+    const runtime = new KnowledgeScopeRuntime(
+      {},
+      async () => store,
+      () => {},
+    );
+    tools = buildKnowledgePageTools(
+      { runtime, getStorage: async () => store },
+      { read: true, write: true, pins: false },
+    );
+
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    expect(await thread()).toBeUndefined();
+    const created = await store.getScopesByAddress(['org:acme', 'resource:u-1', 'team:eng', 'team:eng/internal']);
+    expect(created).toHaveLength(4);
+
+    await call('knowledge_page', { op: 'write', scope: 'thread:t-1', key: 'plan', name: 'Plan' });
+    expect(await thread()).toBeDefined();
+  });
+
+  it('rejects an unknown create value and create on a concrete address', () => {
+    expect(
+      () =>
+        new KnowledgeScopeRuntime(
+          { 'x:$id': { create: 'later' as never } },
+          async () => store,
+          () => {},
+        ),
+    ).toThrow(/unknown create value/);
+    expect(
+      () =>
+        new KnowledgeScopeRuntime(
+          { 'x:$id': {}, 'x:one': { create: 'on-write' } },
+          async () => store,
+          () => {},
+        ),
+    ).toThrow(/declare create on "x:\$id"/);
   });
 });
