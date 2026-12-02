@@ -362,7 +362,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 \`\`\`
