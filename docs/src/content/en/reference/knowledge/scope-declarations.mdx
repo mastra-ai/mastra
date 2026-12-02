@@ -63,7 +63,7 @@ export const knowledge = new Knowledge({
     name: 'create',
     type: "'on-write'",
     description:
-      "When a held scope of this type gets its scope page. By default a write run creates every scope it holds when it starts. `'on-write'` waits for the first write into a scope that doesn't exist yet, but only when the declaration grants `self` the `owner` role and has no `pages` or `children`. Otherwise the scope is still created when the run starts. Reads never create scopes. Patterns only.",
+      "When a held scope of this type gets its scope page. By default a write run creates every scope it holds when it starts. `'on-write'` waits for the first write into a scope that doesn't exist yet, but only when the scope's declaration, and any concrete-address declaration of it, set nothing besides `access`, `belongsTo`, `create` and `pinnedContextPriority`, and `access` grants `self` the `owner` role. Otherwise the scope is still created when the run starts. Until that first write, links to the scope stay unresolved and a page named like its address wins a lookup by that name. Reads never create scopes. Patterns only.",
     isOptional: true,
   },
   {
