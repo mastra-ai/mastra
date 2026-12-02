@@ -364,9 +364,9 @@ async function bestEffort<T>(
 const PATH_LIKE_NAME = /^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+$/;
 
 /**
- * A warning for `created`, a page at the scope root whose name contains "/". One lookup: if the run can read
- * the section the name's leading segments point to (and it isn't `created` itself), the warning names it;
- * otherwise it warns only for key-shaped names, which are almost always a path given as the title.
+ * A warning for `created`, a page at the scope root with a key-shaped name like "platform/areas/x", which is
+ * almost always a path given as the title. One lookup: if the run can read the section the name's leading
+ * segments point to (and it isn't `created` itself), the warning names it; otherwise it is the generic hint.
  */
 async function rootPathNameWarning(
   run: KnowledgeRun,
@@ -374,8 +374,8 @@ async function rootPathNameWarning(
   created: KnowledgePage,
 ): Promise<string | undefined> {
   const name = created.name;
-  const segments = name.split('/').map(segment => segment.trim());
-  if (segments.length < 2 || segments.some(segment => !segment) || !scope.address) return undefined;
+  if (!PATH_LIKE_NAME.test(name)) return undefined;
+  const segments = name.split('/');
   const section = `${scope.address}#${segments.slice(0, -1).join('/')}`;
   let found: KnowledgePage | undefined;
   try {
@@ -386,7 +386,6 @@ async function rootPathNameWarning(
   if (found && found.id !== created.id) {
     return `"${name}" was created at the root of ${scope.address}. Section "${section}" exists: move this page there with op "move", scope "${scope.address}", parent "${section}", then edit its name to a plain title. Links that use its old name may need updating.`;
   }
-  if (!PATH_LIKE_NAME.test(name)) return undefined;
   return `"${name}" was created at the root of ${scope.address}; name is only a title, not a path. To nest a page, pass parent (a section's ref from a Knowledge result or pinned page) and a one-segment key.`;
 }
 
