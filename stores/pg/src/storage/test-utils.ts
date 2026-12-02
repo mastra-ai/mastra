@@ -968,6 +968,9 @@ export function pgTests() {
         expect(schema).toContain('CREATE INDEX IF NOT EXISTS "mastra_ai_spans_name_idx"');
         expect(schema).toContain('CREATE INDEX IF NOT EXISTS "mastra_ai_spans_spantype_startedat_idx"');
         expect(schema).toContain('CREATE INDEX IF NOT EXISTS "mastra_ai_spans_root_spans_idx"');
+        expect(schema).toContain(
+          'CREATE INDEX IF NOT EXISTS "mastra_ai_spans_root_thread_startedatz_idx" ON "public"."mastra_ai_spans" ("threadId", "startedAtZ" DESC) WHERE "parentSpanId" IS NULL',
+        );
         expect(schema).toContain('WHERE "parentSpanId" IS NULL');
         expect(schema).toContain('CREATE INDEX IF NOT EXISTS "mastra_ai_spans_entitytype_entityid_idx"');
         expect(schema).toContain('CREATE INDEX IF NOT EXISTS "mastra_ai_spans_entitytype_entityname_idx"');

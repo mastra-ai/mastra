@@ -140,6 +140,13 @@ export class ObservabilityPG extends ObservabilityStorage {
         columns: ['startedAt DESC'],
         where: '"parentSpanId" IS NULL',
       },
+      // Thread trace list: listTraces({ threadId }) sorts on startedAtZ
+      {
+        name: `${schemaPrefix}mastra_ai_spans_root_thread_startedatz_idx`,
+        table: TABLE_SPANS,
+        columns: ['threadId', 'startedAtZ DESC'],
+        where: '"parentSpanId" IS NULL',
+      },
       // Entity identification indexes - common filtering patterns
       {
         name: `${schemaPrefix}mastra_ai_spans_entitytype_entityid_idx`,
