@@ -218,9 +218,32 @@ describe('the public form of an error, shared by history, subscribers and the wi
   });
 
   // History saves the form from the raw error; a server reduces the broadcast copy again. Clients compare the two
-  // parts by their JSON, so the second pass must write the same fields in the same order.
-  it('reads back as the same JSON, so a failure sent again equals the saved one', () => {
-    const saved = toPersistedErrorIdentity(failedModelCall());
+  // parts by their JSON, so the second pass must write the same fields, in the same order, with the same values.
+  it.each([
+    ['a failed model call', failedModelCall],
+    [
+      'a symbolic status next to a string code',
+      () => Object.assign(new Error('Quota'), { status: 'RESOURCE_EXHAUSTED', code: 'quota_exceeded' }),
+    ],
+    [
+      'an own reason holding a provider envelope',
+      () =>
+        Object.assign(new Error('Request failed'), {
+          reason: '{"message":"inner sentence"}',
+          cause: Object.assign(new Error('Bad Request'), { statusCode: 400 }),
+        }),
+    ],
+    [
+      'an own reason that repeats the message over a provider body',
+      () =>
+        Object.assign(new Error('Quota hit'), {
+          reason: 'Quota hit',
+          statusCode: 429,
+          responseBody: '{"detail":"usage limit"}',
+        }),
+    ],
+  ])('reads %s back as the same JSON, so a failure sent again equals the saved one', (_case, makeError) => {
+    const saved = toPersistedErrorIdentity(makeError());
     const sentAgain = toPersistedErrorIdentity(JSON.parse(JSON.stringify(saved)));
 
     expect(JSON.stringify(sentAgain)).toBe(JSON.stringify(saved));

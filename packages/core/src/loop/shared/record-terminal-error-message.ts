@@ -32,8 +32,8 @@
  */
 
 import type { MastraDBMessage, MastraErrorPart, MessageList } from '../../agent/message-list';
-import { providerErrorFacts } from '../../error/provider-error';
-import { capPersistedText, readProviderErrorDetails } from './provider-error-details';
+import { providerErrorFacts, providerErrorReason } from '../../error/provider-error';
+import { readProviderErrorDetails } from './provider-error-details';
 
 const FALLBACK_ERROR_NAME = 'Error';
 const FALLBACK_ERROR_MESSAGE = 'Unknown error';
@@ -86,10 +86,9 @@ function readSavedFacts(error: object): Partial<MastraErrorPart['error']> {
     const value = readField(error, field);
     if (typeof value === 'string' && value.trim()) saved[field] = value;
   }
-  const reason = readField(error, 'reason');
-  if (typeof reason === 'string' && reason.trim() && reason !== readField(error, 'message')) {
-    saved.reason = capPersistedText(reason);
-  }
+  const raw = readField(error, 'reason');
+  const reason = typeof raw === 'string' ? providerErrorReason(raw) : undefined;
+  if (reason && reason !== readField(error, 'message')) saved.reason = reason;
   return saved;
 }
 

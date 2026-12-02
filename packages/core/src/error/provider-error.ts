@@ -108,11 +108,15 @@ function collect(value: unknown, facts: CollectedFacts, depth: number): void {
   const code = readField(value, 'code');
   if (typeof code === 'number' && Number.isInteger(code) && code >= 400 && code < 600) facts.statusCode ??= code;
   // Google's symbolic `error.status` names the failure; a lifecycle `status: 'failed'` names nothing.
-  const status = readField(value, 'status');
-  if (typeof status === 'string' && SYMBOLIC_STATUS.test(status.trim())) facts.codes.push(status.trim());
   const saved = readField(value, 'codes');
   const savedCodes = Array.isArray(saved) ? saved : [];
-  for (const candidate of [code, readField(value, 'type'), ...savedCodes]) {
+  for (const candidate of savedCodes) {
+    if (typeof candidate === 'string' && candidate.trim() && !ENVELOPE_TYPES.has(candidate))
+      facts.codes.push(candidate);
+  }
+  const status = readField(value, 'status');
+  if (typeof status === 'string' && SYMBOLIC_STATUS.test(status.trim())) facts.codes.push(status.trim());
+  for (const candidate of [code, readField(value, 'type')]) {
     if (typeof candidate === 'string' && candidate.trim() && !ENVELOPE_TYPES.has(candidate))
       facts.codes.push(candidate);
   }
@@ -273,7 +277,7 @@ function innermostReason(error: unknown, depth: number): string | undefined {
   for (const key of ['reason', 'detail']) {
     const own = readField(error, key);
     const ownReason = typeof own === 'string' ? innermostReason(own, depth) : undefined;
-    if (ownReason) return ownReason;
+    if (ownReason && ownReason !== readField(error, 'message')) return ownReason;
   }
   for (const key of ['error', 'response', 'data']) {
     const nested = innermostReason(readField(error, key), depth + 1);
