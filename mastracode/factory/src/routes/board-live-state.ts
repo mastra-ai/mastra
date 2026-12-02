@@ -15,6 +15,7 @@ import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { resolveFactoryProposal, retryFactoryDecision } from '../work-items/decision-actions.js';
+import { emitCommitted } from './board-work-items.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { decisionSummary, encodeDecisionCursor } from './decision-wire.js';
 import type { RouteDependencies } from './route.js';
@@ -72,9 +73,12 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
         });
         if (!parsedPath.success) return c.json({ error: 'invalid_decision_id' }, 422);
         await workItems.ensureReady();
+        // Load the registry first: a failed load must leave the proposal open for a retry, not settled.
+        const registry = await boards.load(resolved);
         const settled = await resolveFactoryProposal({
           workItems,
-          audit: input => audit.emit({ context, input }),
+          // The decision is saved before its audit; a failed audit is logged, not the request's error.
+          audit: input => emitCommitted(audit, { context, input }),
           orgId: resolved.orgId,
           factoryProjectId: resolved.factoryProjectId,
           userId: resolved.userId,
@@ -82,7 +86,7 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
           action: verb,
         });
         if (!settled.ok) return c.json({ error: settled.code }, 409);
-        return c.json({ decision: decisionSummary(await boards.load(resolved), settled.decision) });
+        return c.json({ decision: decisionSummary(registry, settled.decision) });
       },
     });
   }

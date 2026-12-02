@@ -2,6 +2,7 @@ import { Children, isValidElement, useEffect, useLayoutEffect, useRef, useState 
 import type { ReactElement, ReactNode } from 'react';
 import type { StepDeckStepProps } from './step-deck-step';
 import { Txt } from '@/ds/components/Txt';
+import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
 
 export interface StepDeckProps {
@@ -82,7 +83,8 @@ export function StepDeckRoot({ children, current, label = 'Steps', actions }: St
             aria-hidden={!active || undefined}
             data-offset={offset}
             className={cn(
-              'inset-x-0 top-0 origin-bottom overflow-hidden rounded-card bg-card shadow-[inset_0_0_0_1px_var(--surface-rim)]',
+              'inset-x-0 top-0 origin-bottom overflow-hidden rounded-card',
+              raisedSurfaceStyle,
               'transition-[transform,opacity,height,filter] motion-reduce:transition-none',
               leaving ? 'duration-normal ease-out-custom' : 'duration-slow ease-out-custom',
               currentHeight === undefined && active ? 'relative' : 'absolute',
@@ -101,22 +103,29 @@ export function StepDeckRoot({ children, current, label = 'Steps', actions }: St
                 !active && 'opacity-0',
               )}
             >
-              <div className="flex items-baseline justify-between gap-3">
-                <Txt
-                  as="h2"
-                  variant="card-title"
-                  tone="ink"
-                  tabIndex={-1}
-                  ref={(node: HTMLHeadingElement | null) => {
-                    headings.current[index] = node ?? undefined;
-                  }}
-                  className="outline-none"
-                >
-                  {step.props.title}
-                </Txt>
-                <Txt as="span" variant="caption" tone="muted" className="shrink-0 tabular-nums @4xl:hidden">
-                  Step {index + 1} of {steps.length}
-                </Txt>
+              <div className="flex flex-col gap-1">
+                <div className="flex items-baseline justify-between gap-3">
+                  <Txt
+                    as="h2"
+                    variant="heading"
+                    tone="ink"
+                    tabIndex={-1}
+                    ref={(node: HTMLHeadingElement | null) => {
+                      headings.current[index] = node ?? undefined;
+                    }}
+                    className="outline-none"
+                  >
+                    {step.props.title}
+                  </Txt>
+                  <Txt as="span" variant="caption" tone="muted" className="shrink-0 tabular-nums @4xl:hidden">
+                    Step {index + 1} of {steps.length}
+                  </Txt>
+                </div>
+                {step.props.description ? (
+                  <Txt variant="body-sm" tone="muted">
+                    {step.props.description}
+                  </Txt>
+                ) : null}
               </div>
               {step}
               {actions ? <div className="flex items-center justify-end gap-2">{actions}</div> : null}

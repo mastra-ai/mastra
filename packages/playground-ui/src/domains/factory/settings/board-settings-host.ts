@@ -53,6 +53,8 @@ export interface BoardSettingsHost {
   skillHref: (skillName: string) => string;
   skillsHref: () => string;
   newSkillHref: () => string;
+  /** Where the project's model packs are made and its model scope is set; unset on a host that has no such page. */
+  modelPacksHref?: () => string;
   navigate: (href: string, options?: { replace?: boolean }) => void;
   /** The page's search params, where the side panel's rule or test lives. */
   searchParams: URLSearchParams;

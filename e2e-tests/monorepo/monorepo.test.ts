@@ -212,6 +212,7 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
         [
           'calculatorTool',
           'lodashTool',
+          'sharedWorkspaceTool',
           'hello-world',
           'generate-password',
           'compare-password',
@@ -409,7 +410,7 @@ export const environmentRoute = registerApiRoute('/environment', {
               // Ignore punycode warning
               return;
             }
-            if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+            if (errMsg && errMsg.includes('using in-memory storage')) {
               // Ignore in-memory storage fallback warning (no storage configured in fixture)
               return;
             }
@@ -890,7 +891,7 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
             // Ignore punycode warning
             return;
           }
-          if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+          if (errMsg && errMsg.includes('using in-memory storage')) {
             // Ignore in-memory storage fallback warning (no storage configured in fixture)
             return;
           }
@@ -1015,6 +1016,19 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
 
       expect(bundleFiles.length).toBeGreaterThan(0);
       expect(output).not.toMatch(/['"]lodash\/kebabCase(\.js)?['"]/);
+    });
+
+    it('should retain the custom-route request retention through production bundling (#31937)', async () => {
+      const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
+      const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });
+      const output = (await Promise.all(bundleFiles.map(file => readFile(join(outputDir, file), 'utf-8')))).join('\n');
+
+      // `@mastra/server/*` is inlined into the built output (the deployer does not externalize it),
+      // and the production Rollup tree-shaking passes previously dropped the write-only request
+      // retention, so a client disconnect stopped reaching custom-route handlers after a build.
+      // The fix makes the retention observable on the replacement body; if that property is
+      // missing from the built output, the retention was tree-shaken away again (#31937).
+      expect(output).toContain('__mastraRetainedRequest');
     });
 
     it('should keep deprecated externals out of optimized dependency bundles', async () => {
@@ -1214,6 +1228,24 @@ export const mastra = new Mastra({
       const res = await fetch(`http://localhost:${port}/optional-peer`);
       expect(res.status).toBe(200);
       await expect(res.json()).resolves.toEqual({ peer: 'missing' });
+    });
+
+    it('should execute analyzed tool entries that share workspace code', async () => {
+      const calculatorRes = await fetch(`http://localhost:${port}/api/tools/calculator/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { a: 2, b: 3 } }),
+      });
+      expect(calculatorRes.status).toBe(200);
+      await expect(calculatorRes.json()).resolves.toEqual(5);
+
+      const sharedRes = await fetch(`http://localhost:${port}/api/tools/shared-workspace/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { value: 2.6 } }),
+      });
+      expect(sharedRes.status).toBe(200);
+      await expect(sharedRes.json()).resolves.toEqual({ entry: 'shared-workspace-tool', rounded: 3 });
     });
   });
 
@@ -1581,7 +1613,7 @@ export const mastra = new Mastra({
           if (errMsg && errMsg.includes('punycode')) {
             return;
           }
-          if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+          if (errMsg && errMsg.includes('using in-memory storage')) {
             return;
           }
 

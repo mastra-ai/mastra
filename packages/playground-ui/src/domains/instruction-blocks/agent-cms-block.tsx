@@ -138,6 +138,53 @@ const SaveAsPromptBlockDialog = ({
   );
 };
 
+/** The Save as prompt block button and its dialog. Mounted only while saving is allowed, so turning it off drops the dialog. */
+const SaveAsPromptBlockAction = ({
+  block,
+  onConvertToRef,
+}: {
+  block: InlineInstructionBlock;
+  onConvertToRef: (blockId: string) => void;
+}) => {
+  const [open, setOpen] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
+
+  const save = (name: string, description: string) => {
+    setSaveError(null);
+    createStoredPromptBlock.mutate(
+      { name, description: description || undefined, content: block.content, rules: block.rules },
+      {
+        onSuccess: data => {
+          setOpen(false);
+          onConvertToRef(data.id);
+        },
+        onError: (err: Error) => setSaveError(err.message || 'Failed to create prompt block'),
+      },
+    );
+  };
+
+  return (
+    <>
+      {block.content.trim().length > 0 && (
+        <Button variant="ghost" size="icon-sm" onClick={() => setOpen(true)} tooltip="Save as prompt block">
+          <IconBookmarkPlus />
+        </Button>
+      )}
+      <SaveAsPromptBlockDialog
+        open={open}
+        onOpenChange={next => {
+          setOpen(next);
+          if (next) setSaveError(null);
+        }}
+        onSave={save}
+        isPending={createStoredPromptBlock.isPending}
+        error={saveError}
+      />
+    </>
+  );
+};
+
 const InlineBlockContent = ({
   index,
   block,
@@ -151,10 +198,6 @@ const InlineBlockContent = ({
   readOnly = false,
 }: InlineBlockContentProps) => {
   const editorRef = useRef<ReactCodeMirrorRef>(null);
-
-  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
 
   useEffect(() => {
     if (autoFocus) {
@@ -170,35 +213,11 @@ const InlineBlockContent = ({
     onBlockChange({ ...block, rules: ruleGroup });
   };
 
-  const handleSaveAsPromptBlock = useCallback(
-    (name: string, description: string) => {
-      setSaveError(null);
-      createStoredPromptBlock.mutate(
-        {
-          name,
-          description: description || undefined,
-          content: block.content,
-          rules: block.rules,
-        },
-        {
-          onSuccess: data => {
-            setSaveDialogOpen(false);
-            onConvertToRef?.(data.id);
-          },
-          onError: (err: Error) => {
-            setSaveError(err.message || 'Failed to create prompt block');
-          },
-        },
-      );
-    },
-    [block.content, block.rules, createStoredPromptBlock, onConvertToRef],
-  );
-
   return (
     <>
       <div className="group relative rounded-md hover:bg-fill-subtle">
         {!readOnly && (
-          <div className="absolute top-1 -left-8 flex flex-col items-center opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
+          <div className="absolute top-1 -left-6 flex flex-col items-center opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
             <div
               {...dragHandleProps}
               className={cn('cursor-grab active:cursor-grabbing', quietTextHover, controlStateColorTransition)}
@@ -224,16 +243,7 @@ const InlineBlockContent = ({
               onRulesChange={handleRulesChange}
             />
 
-            {onConvertToRef && block.content.trim().length > 0 && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => setSaveDialogOpen(true)}
-                tooltip="Save as prompt block"
-              >
-                <IconBookmarkPlus />
-              </Button>
-            )}
+            {onConvertToRef && <SaveAsPromptBlockAction block={block} onConvertToRef={onConvertToRef} />}
 
             {onDelete && (
               <Button variant="ghost" size="icon-sm" onClick={onDelete} tooltip="Delete block">
@@ -259,17 +269,6 @@ const InlineBlockContent = ({
           editable={!readOnly}
         />
       </div>
-
-      <SaveAsPromptBlockDialog
-        open={saveDialogOpen}
-        onOpenChange={open => {
-          setSaveDialogOpen(open);
-          if (open) setSaveError(null);
-        }}
-        onSave={handleSaveAsPromptBlock}
-        isPending={createStoredPromptBlock.isPending}
-        error={saveError}
-      />
     </>
   );
 };

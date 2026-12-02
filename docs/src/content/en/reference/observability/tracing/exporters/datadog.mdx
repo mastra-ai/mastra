@@ -34,6 +34,7 @@ interface DatadogExporterConfig extends BaseExporterConfig {
   agentless?: boolean
   integrationsEnabled?: boolean
   flushGraceMs?: number
+  requestContextKeys?: string[]
 }
 ```
 
@@ -92,6 +93,13 @@ Extends `BaseExporterConfig`, which includes:
     type: 'number',
     description:
       'How long flush() waits, in milliseconds, after handing data to dd-trace. dd-trace sends LLM Observability data in the background and gives no way to await the request, so the wait keeps a process that exits right after flush() from cutting it off. Only waits when something was sent since the last flush. Set to 0 to disable. Default: 2000.',
+    required: false,
+  },
+  {
+    name: 'requestContextKeys',
+    type: 'string[]',
+    description:
+      'Request context keys (set via `requestContextKeys` in the Mastra Observability config) to promote to flat Datadog LLM Observability tags instead of nesting them in `annotations.metadata`. Flat tags are indexable and filterable, which suits multi-tenant filtering, for example `tenantId` or `agentId`.',
     required: false,
   },
 ]}
@@ -169,13 +177,14 @@ const exporter = new DatadogExporter({
 
 ## Span mapping
 
-Mastra span types are mapped to Datadog LLM Observability span kinds:
+Mastra span types are mapped to Datadog LLM Observability span kinds. When your `@mastra/core` and `@mastra/observability` versions emit `MODEL_INFERENCE` spans (the `model-inference-span` feature), `MODEL_INFERENCE` is the `llm` span and `MODEL_STEP` becomes a `workflow` span that wraps it:
 
 | Mastra SpanType | Datadog Kind |
 | - | - |
 | `AGENT_RUN` | `agent` |
 | `MODEL_GENERATION` | `workflow` |
-| `MODEL_STEP` | `llm` |
+| `MODEL_STEP` | `llm`, or `workflow` when `MODEL_INFERENCE` spans are emitted |
+| `MODEL_INFERENCE` | `llm` |
 | `TOOL_CALL` | `tool` |
 | `MCP_TOOL_CALL` | `tool` |
 | `PROVIDER_TOOL_CALL` | `tool` |

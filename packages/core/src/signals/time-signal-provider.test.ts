@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 import { Agent } from '../agent';
+import type { MastraDBMessage } from '../agent';
 import { mastraDBMessageToSignal } from '../agent/signals';
 import { Mastra } from '../mastra';
 import { MockMemory } from '../memory/mock';
-import type { ComputeStateSignalArgs, ComputeStateSignalResult } from '../processors';
+import type { ComputeStateSignalArgs, ComputeStateSignalResult, Processor } from '../processors';
 import { InMemoryStore } from '../storage/mock';
 import { createTool } from '../tools';
 
@@ -27,11 +28,13 @@ type Emitted = { metadata: { state: { mode: 'snapshot' | 'delta'; cacheKey: stri
 function args(
   history: Emitted[],
   overrides: { hasSnapshot: boolean; cacheKey?: string; updatedAt?: string },
+  messages: MastraDBMessage[] = [],
 ): ComputeStateSignalArgs {
   const snapshotAt = history.findLastIndex(signal => signal.metadata.state.mode === 'snapshot');
   return {
     threadId: 'thread-1',
     resourceId: 'resource-1',
+    messages,
     contextWindow: { hasSnapshot: overrides.hasSnapshot },
     tracking:
       overrides.cacheKey || overrides.updatedAt
@@ -59,15 +62,21 @@ function lane(provider: TimeSignalProvider, processor = processorOf(provider)) {
     return result;
   };
   return {
+    /** The message list the hook sees on the next step. */
+    messages: [] as MastraDBMessage[],
     async step(other?: TimeSignalProvider) {
       const current = other ? processorOf(other) : processor;
       return record(
-        await current.computeStateSignal(args(history, { hasSnapshot: history.length > 0, cacheKey, updatedAt })),
+        await current.computeStateSignal(
+          args(history, { hasSnapshot: history.length > 0, cacheKey, updatedAt }, this.messages),
+        ),
       );
     },
     async dropWindow() {
       // The lane's rows left the context window; tracking and the stored snapshot remain.
-      return record(await processor.computeStateSignal(args(history, { hasSnapshot: false, cacheKey, updatedAt })));
+      return record(
+        await processor.computeStateSignal(args(history, { hasSnapshot: false, cacheKey, updatedAt }, this.messages)),
+      );
     },
   };
 }
@@ -379,6 +388,273 @@ describe('TimeSignalProvider', () => {
   });
 });
 
+let messageSeq = 0;
+
+/** A plain user row; `metadata` lands in `content.metadata`, as stored UI messages keep it. */
+function userRow(metadata?: Record<string, unknown>, role: 'user' | 'assistant' = 'user'): MastraDBMessage {
+  return {
+    id: `m${++messageSeq}`,
+    role,
+    createdAt: new Date(),
+    content: { format: 2, parts: [{ type: 'text', text: 'hi' }], ...(metadata ? { metadata } : {}) },
+  } as MastraDBMessage;
+}
+
+/** A stored signal row of `type`; `metadata` is the signal's own metadata, as sendMessage stores it. */
+function signalRow(
+  metadata: Record<string, unknown> | undefined,
+  type = 'user',
+  extra: { attributes?: Record<string, unknown>; messageMetadata?: Record<string, unknown> } = {},
+): MastraDBMessage {
+  return {
+    id: `m${++messageSeq}`,
+    role: 'signal',
+    createdAt: new Date(),
+    content: {
+      format: 2,
+      parts: [{ type: 'text', text: 'hi' }],
+      metadata: {
+        ...extra.messageMetadata,
+        signal: {
+          id: `s${messageSeq}`,
+          type,
+          tagName: type,
+          createdAt: new Date().toISOString(),
+          ...(extra.attributes ? { attributes: extra.attributes } : {}),
+          ...(metadata ? { metadata } : {}),
+        },
+      },
+    },
+  } as MastraDBMessage;
+}
+
+const zoned = (timeZone: unknown) => userRow({ timeZone });
+/** A user signal whose zone is only in its agent-facing attributes, as `sendMessage({ attributes })` stores it. */
+const attributed = (timeZone: unknown, type = 'user') => signalRow(undefined, type, { attributes: { timeZone } });
+const canonical = (timeZone: string) => new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions().timeZone;
+const zonesOf = (result: ComputeStateSignalResult) => (result?.value as { timeZones: string[] }).timeZones;
+
+describe('TimeSignalProvider zones from user messages', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T16:15:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reads metadata.timeZone from user messages only, ignoring assistant rows and other signals', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [
+      userRow({ timeZone: 'Europe/Paris' }, 'assistant'),
+      signalRow({ timeZone: 'Europe/Berlin' }, 'notification'),
+      signalRow({ timeZone: 'Asia/Tokyo' }),
+      zoned('America/Chicago'),
+    ];
+    const result = await time.step();
+    expect(zonesOf(result)).toEqual(['UTC', 'America/Chicago', 'Asia/Tokyo']);
+    expect(result?.contents).toBe(
+      'UTC: Tuesday, December 1, 2026 at 4:15 PM UTC\n' +
+        'America/Chicago: Tuesday, December 1, 2026 at 10:15 AM CST\n' +
+        'Asia/Tokyo: Wednesday, December 2, 2026 at 1:15 AM GMT+9',
+    );
+  });
+
+  it('reads attributes.timeZone from user signals, and ignores it on other signals', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [
+      attributed('Europe/Berlin', 'notification'),
+      attributed('Asia/Tokyo'),
+      attributed('America/Chicago', 'user-message'),
+    ];
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'America/Chicago', 'Asia/Tokyo']);
+  });
+
+  it('takes attributes over signal metadata over message metadata, one value per message', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [
+      signalRow({ timeZone: 'Europe/Paris' }, 'user', {
+        attributes: { timeZone: 'Asia/Tokyo' },
+        messageMetadata: { timeZone: 'America/Chicago' },
+      }),
+      signalRow({ timeZone: 'Europe/Berlin' }, 'user', { messageMetadata: { timeZone: 'America/Denver' } }),
+      // An unset signal-metadata value (non-string or empty) falls through to message metadata.
+      signalRow({ timeZone: 7 }, 'user', { messageMetadata: { timeZone: 'Africa/Lagos' } }),
+      signalRow({ timeZone: '' }, 'user', { messageMetadata: { timeZone: 'Asia/Dubai' } }),
+    ];
+    // Only the highest-precedence value on each message counts: Tokyo, Berlin, Lagos, Dubai.
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Africa/Lagos', 'Asia/Dubai', 'Asia/Tokyo', 'Europe/Berlin']);
+  });
+
+  it('skips a message whose attribute zone is invalid, without falling back to its metadata', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [
+      signalRow({ timeZone: 'Europe/Paris' }, 'user', { attributes: { timeZone: 'Mars/Base' } }),
+      signalRow({ timeZone: 'Europe/Berlin' }, 'user', { attributes: { timeZone: 42 } }),
+      attributed(''),
+      attributed('Asia/Tokyo'),
+    ];
+    // A non-string or empty attribute counts as unset, so Berlin's metadata is read; Mars/Base is set but invalid.
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Asia/Tokyo', 'Europe/Berlin']);
+  });
+
+  it('dedupes a zone set in attributes on one message and metadata on another', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [
+      attributed('Asia/Tokyo'),
+      zoned('Asia/Tokyo'),
+      signalRow({ timeZone: 'Asia/Tokyo' }),
+      attributed('Etc/UTC'),
+    ];
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Asia/Tokyo']);
+  });
+
+  it('counts attribute zones toward the cap of 10, newest first', async () => {
+    const zones = [
+      'Africa/Lagos',
+      'America/Chicago',
+      'America/Denver',
+      'America/Sao_Paulo',
+      'Asia/Dubai',
+      'Asia/Seoul',
+      'Asia/Tokyo',
+      'Australia/Sydney',
+      'Europe/Berlin',
+      'Europe/Paris',
+      'Pacific/Auckland',
+    ];
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = zones.map((zone, i) => (i % 2 ? attributed(zone) : zoned(zone)));
+    expect(zonesOf(await time.step())).toEqual(['UTC', ...zones.slice(1)]);
+  });
+
+  it('dedupes by canonical name and shows learned aliases by it, so an alias leaving adds no row', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    const older = zoned('Asia/Kolkata');
+    time.messages = [zoned('Etc/UTC'), older, zoned('Asia/Calcutta'), zoned('Asia/Tokyo')];
+    const kolkata = canonical('Asia/Kolkata');
+    expect(zonesOf(await time.step())).toEqual(['UTC', ...[kolkata, 'Asia/Tokyo'].sort()]);
+    // The older alias leaves the window; the canonical set and the line text stay the same.
+    time.messages = time.messages.filter(message => message !== older);
+    expect(await time.step()).toBeUndefined();
+  });
+
+  it('skips values it cannot use without failing the step', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [
+      zoned('Asia/Tokyo'),
+      zoned('Mars/Base'),
+      zoned(42),
+      zoned(''),
+      zoned(`Europe/${'x'.repeat(58)}`),
+      zoned({ name: 'Europe/Paris' }),
+    ];
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Asia/Tokyo']);
+  });
+
+  it('sorts learned zones, and another message in a known zone adds no row', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [zoned('Europe/Paris'), zoned('Asia/Tokyo'), zoned('America/Chicago')];
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'America/Chicago', 'Asia/Tokyo', 'Europe/Paris']);
+    time.messages = [...time.messages, zoned('Asia/Tokyo'), userRow()];
+    expect(await time.step()).toBeUndefined();
+  });
+
+  it('shows up to 10 learned zones by default', async () => {
+    const zones = [
+      'Africa/Lagos',
+      'America/Chicago',
+      'America/Denver',
+      'America/Sao_Paulo',
+      'Asia/Dubai',
+      'Asia/Seoul',
+      'Asia/Tokyo',
+      'Australia/Sydney',
+      'Europe/Berlin',
+      'Europe/Paris',
+      'Pacific/Auckland',
+    ];
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = zones.map(zoned);
+    // The oldest of the 11 falls outside the 10 most recent.
+    expect(zonesOf(await time.step())).toEqual(['UTC', ...zones.slice(1)]);
+  });
+
+  it('keeps the most recent zones up to the cap; an older one returns when its user speaks again', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC', messageTimeZones: { max: 3 } }));
+    time.messages = [zoned('Europe/Paris'), zoned('Asia/Tokyo'), zoned('America/Chicago'), zoned('Africa/Lagos')];
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Africa/Lagos', 'America/Chicago', 'Asia/Tokyo']);
+    time.messages = [...time.messages, zoned('Europe/Paris')];
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Africa/Lagos', 'America/Chicago', 'Europe/Paris']);
+  });
+
+  it('examines at most 16 distinct values a step, the same on a cold and a warm cache', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    const invalid = Array.from({ length: 20 }, (_, i) => zoned(`Nowhere/Place${i}`));
+    // Oldest first: Paris sits behind 20 newer distinct values; Tokyo is the newest.
+    time.messages = [zoned('Europe/Paris'), ...invalid, zoned('Asia/Tokyo')];
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'Asia/Tokyo']);
+    expect(zonesOf(await time.dropWindow())).toEqual(['UTC', 'Asia/Tokyo']);
+  });
+
+  it('emits one fresh snapshot when a zone is learned mid-thread, then deltas for the new list', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [userRow()];
+    expect((await time.step())?.mode).toBe('snapshot');
+    time.messages = [...time.messages, zoned('Asia/Tokyo')];
+    expect(await time.step()).toMatchObject({
+      mode: 'snapshot',
+      contents:
+        'UTC: Tuesday, December 1, 2026 at 4:15 PM UTC\nAsia/Tokyo: Wednesday, December 2, 2026 at 1:15 AM GMT+9',
+    });
+    expect(await time.step()).toBeUndefined();
+    vi.setSystemTime(new Date('2026-12-01T16:31:00Z'));
+    expect(await time.step()).toMatchObject({ mode: 'delta', contents: 'UTC: 4:31 PM UTC\nAsia/Tokyo: 1:31 AM GMT+9' });
+  });
+
+  it('with messageTimeZones: false, reports only the configured zones', async () => {
+    const off = lane(new TimeSignalProvider({ timeZone: 'UTC', messageTimeZones: false }));
+    const on = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    off.messages = on.messages = [zoned('Asia/Tokyo')];
+    expect(zonesOf(await off.step())).toEqual(['UTC']);
+    expect(zonesOf(await on.step())).toEqual(['UTC', 'Asia/Tokyo']);
+  });
+
+  it('with align: false, a zone learned at the same instant starts a fresh snapshot', async () => {
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC', align: false }));
+    time.messages = [userRow()];
+    expect(zonesOf(await time.step())).toEqual(['UTC']);
+    time.messages = [...time.messages, zoned('Asia/Tokyo')];
+    expect(await time.step()).toMatchObject({ mode: 'snapshot', value: { timeZones: ['UTC', 'Asia/Tokyo'] } });
+  });
+
+  it('rolls the date for a learned zone at its own midnight', async () => {
+    vi.setSystemTime(new Date('2026-12-01T14:55:00Z'));
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC' }));
+    time.messages = [zoned('Asia/Tokyo')];
+    expect((await time.step())?.mode).toBe('snapshot');
+    vi.setSystemTime(new Date('2026-12-01T15:00:00Z'));
+    expect(await time.step()).toMatchObject({
+      mode: 'delta',
+      attributes: { changed: 'date' },
+      contents: 'UTC: 3:00 PM UTC\nAsia/Tokyo: Wednesday, December 2, 2026 at 12:00 AM GMT+9',
+      delta: { changed: 'date', rolledOver: ['Asia/Tokyo'] },
+    });
+  });
+
+  it('takes messageTimeZones: { max } and rejects a max it cannot honour', async () => {
+    expect(() => new TimeSignalProvider({ messageTimeZones: { max: 0 } })).toThrow(
+      'TimeSignalProvider: messageTimeZones.max must be a positive integer',
+    );
+    expect(() => new TimeSignalProvider({ messageTimeZones: { max: 1.5 } })).toThrow(
+      'TimeSignalProvider: messageTimeZones.max must be a positive integer',
+    );
+    const time = lane(new TimeSignalProvider({ timeZone: 'UTC', messageTimeZones: { max: 2 } }));
+    time.messages = [zoned('Europe/Paris'), zoned('Asia/Tokyo'), zoned('America/Chicago')];
+    expect(zonesOf(await time.step())).toEqual(['UTC', 'America/Chicago', 'Asia/Tokyo']);
+  });
+});
+
 describe('TimeSignalProvider on an agent', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -613,6 +889,213 @@ describe('TimeSignalProvider on an agent', () => {
           signals: [utc, newYork],
         }),
     ).toThrow('Agent "both" has two TimeSignalProviders; use one with timeZones');
+  });
+
+  describe('zones from user messages', () => {
+    const target = { memory: { resource: 'resource-1', thread: { id: 'thread-1' } }, maxSteps: 1 };
+
+    function zoneAgent(
+      memory: MockMemory,
+      options: { id?: string; inputProcessors?: Processor[]; prompts?: string[] } = {},
+    ) {
+      const model = new MockLanguageModelV2({
+        doGenerate: async ({ prompt }) => {
+          options.prompts?.push(JSON.stringify(prompt));
+          return {
+            content: [{ type: 'text', text: 'done' }],
+            finishReason: 'stop',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            warnings: [],
+          };
+        },
+      });
+      const id = options.id ?? 'zones';
+      const agent = new Agent({
+        id,
+        name: id,
+        instructions: 'You know the time.',
+        model,
+        memory,
+        ...(options.inputProcessors ? { inputProcessors: options.inputProcessors } : {}),
+        signals: [new TimeSignalProvider({ timeZone: 'UTC' })],
+      });
+      return agent;
+    }
+
+    /** Removes the messages carrying `metadata.timeZone: zone` from the list, at its point in the chain. */
+    const dropZoned = (id: string, zone: string): Processor => ({
+      id,
+      processInputStep: ({ messageList }) => {
+        const ids = messageList.get.all
+          .db()
+          .filter(message => (message.content.metadata as { timeZone?: unknown } | undefined)?.timeZone === zone)
+          .map(message => message.id);
+        if (ids.length) messageList.removeByIds(ids);
+      },
+    });
+
+    const utcAndTokyo =
+      'UTC: Tuesday, November 24, 2026 at 8:15 AM UTC\nAsia/Tokyo: Tuesday, November 24, 2026 at 5:15 PM GMT+9';
+
+    it('learns the zone a sendMessage user signal carries', async () => {
+      const memory = new MockMemory();
+      const prompts: string[] = [];
+      const agent = zoneAgent(memory, { prompts });
+      new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
+      const sent = agent.sendMessage(
+        { contents: 'what time is it for me?', metadata: { timeZone: 'Asia/Tokyo' } },
+        {
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          ifActive: { behavior: 'persist' },
+          ifIdle: { behavior: 'persist' },
+        },
+      );
+      await sent.persisted;
+      await agent.generate('and now?', target);
+      expect(await timeRows(memory)).toEqual([utcAndTokyo]);
+      expect(prompts.at(-1)).toContain('Asia/Tokyo: Tuesday, November 24, 2026 at 5:15 PM GMT+9');
+    });
+
+    it('learns the zone a sendMessage user signal sets only in attributes, which the model also sees', async () => {
+      const memory = new MockMemory();
+      const prompts: string[] = [];
+      const agent = zoneAgent(memory, { prompts });
+      new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
+      const sent = agent.sendMessage(
+        { contents: 'what time is it for me?', attributes: { timeZone: 'Asia/Tokyo' } },
+        {
+          resourceId: 'resource-1',
+          threadId: 'thread-1',
+          ifActive: { behavior: 'persist' },
+          ifIdle: { behavior: 'persist' },
+        },
+      );
+      await sent.persisted;
+      await agent.generate('and now?', target);
+      expect(await timeRows(memory)).toEqual([utcAndTokyo]);
+      const prompt = prompts.at(-1)!;
+      expect(prompt).toContain('Asia/Tokyo: Tuesday, November 24, 2026 at 5:15 PM GMT+9');
+      // The attribute itself reaches the model on the user's own turn.
+      expect(prompt).toContain('timeZone=\\"Asia/Tokyo\\">what time is it for me?');
+    });
+
+    it.each([
+      [
+        'AI SDK v5 UI message',
+        { id: 'ui-5', role: 'user', parts: [{ type: 'text', text: 'hi' }], metadata: { timeZone: 'Asia/Tokyo' } },
+      ],
+      [
+        'AI SDK v4 UI message',
+        {
+          id: 'ui-4',
+          role: 'user',
+          content: 'hi',
+          parts: [{ type: 'text', text: 'hi' }],
+          metadata: { timeZone: 'Asia/Tokyo' },
+        },
+      ],
+    ])('learns the zone of a plain %s, and keeps it after storage and reload', async (_shape, message) => {
+      const memory = new MockMemory();
+      const agent = zoneAgent(memory);
+      new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
+      await agent.generate([message] as never, target);
+      const { messages } = await memory.recall({ threadId: 'thread-1', resourceId: 'resource-1' });
+      expect(messages.find(stored => stored.role === 'user')?.content.metadata).toMatchObject({
+        timeZone: 'Asia/Tokyo',
+      });
+      // A later run reloads history: the delta still lists Tokyo, so the zone came back from storage.
+      vi.setSystemTime(new Date('2026-11-24T08:30:00Z'));
+      await agent.generate('later', target);
+      expect(await timeRows(memory)).toEqual([utcAndTokyo, 'UTC: 8:30 AM UTC\nAsia/Tokyo: 5:30 PM GMT+9']);
+    });
+
+    it('drops a zone once history no longer loads its message', async () => {
+      const memory = new MockMemory({ options: { lastMessages: 2 } });
+      const agent = zoneAgent(memory);
+      new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
+      await agent.generate([{ role: 'user', content: 'hi', metadata: { timeZone: 'Asia/Tokyo' } }] as never, target);
+      for (const text of ['two', 'three', 'four']) await agent.generate(text, target);
+      const rows = await timeRows(memory);
+      expect(rows[0]).toBe(utcAndTokyo);
+      expect(rows.at(-1)).toBe('UTC: Tuesday, November 24, 2026 at 8:15 AM UTC');
+    });
+
+    it('drops a zone whose message a memory processor removed before the time step', async () => {
+      class ForgetfulMemory extends MockMemory {
+        override async getInputProcessors(...args: Parameters<MockMemory['getInputProcessors']>) {
+          return [...(await super.getInputProcessors(...args)), dropZoned('forget-tokyo', 'Asia/Tokyo')];
+        }
+      }
+      const memory = new ForgetfulMemory();
+      const agent = zoneAgent(memory);
+      new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
+      await agent.generate(
+        [
+          { role: 'user', content: 'hi', metadata: { timeZone: 'Asia/Tokyo' } },
+          { role: 'user', content: 'from Chicago', metadata: { timeZone: 'America/Chicago' } },
+        ] as never,
+        target,
+      );
+      // Tokyo's message left the list before the time step; Chicago's stayed.
+      expect(await timeRows(memory)).toEqual([
+        'UTC: Tuesday, November 24, 2026 at 8:15 AM UTC\nAmerica/Chicago: Tuesday, November 24, 2026 at 2:15 AM CST',
+      ]);
+    });
+
+    it('drops a zone whose message a configured input processor removed: they all run before the time step', async () => {
+      const memory = new MockMemory();
+      const prompts: string[] = [];
+      const agent = zoneAgent(memory, { prompts, inputProcessors: [dropZoned('trim-tokyo', 'Asia/Tokyo')] });
+      new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
+      await agent.generate(
+        [
+          { role: 'user', content: 'zone message', metadata: { timeZone: 'Asia/Tokyo' } },
+          { role: 'user', content: 'from Chicago', metadata: { timeZone: 'America/Chicago' } },
+        ] as never,
+        target,
+      );
+      expect(prompts[0]).not.toContain('zone message');
+      expect(prompts[0]).not.toContain('Asia/Tokyo');
+      expect(prompts[0]).toContain('America/Chicago: Tuesday, November 24, 2026 at 2:15 AM CST');
+    });
+
+    it('keeps a zone whose message processLLMRequest removed from the prompt only', async () => {
+      const memory = new MockMemory();
+      const prompts: string[] = [];
+      const promptTrim: Processor = {
+        id: 'prompt-trim',
+        processLLMRequest: ({ prompt }) => ({
+          prompt: prompt.filter(message => !JSON.stringify(message.content).includes('zone message')),
+        }),
+      };
+      const agent = zoneAgent(memory, { prompts, inputProcessors: [promptTrim] });
+      new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
+      await agent.generate(
+        [
+          { role: 'user', content: 'zone message', metadata: { timeZone: 'Asia/Tokyo' } },
+          { role: 'user', content: 'plain message' },
+        ] as never,
+        target,
+      );
+      // The documented limit: the zone was learned before the prompt-level rewrite dropped its message.
+      expect(prompts[0]).not.toContain('zone message');
+      expect(prompts[0]).toContain('Asia/Tokyo: Tuesday, November 24, 2026 at 5:15 PM GMT+9');
+    });
+
+    it('re-snapshots each turn when two agents on one thread load different history', async () => {
+      const storage = new InMemoryStore();
+      const wide = new MockMemory({ storage });
+      const narrow = new MockMemory({ storage, options: { lastMessages: 1 } });
+      const sees = zoneAgent(wide, { id: 'sees' });
+      const forgets = zoneAgent(narrow, { id: 'forgets' });
+      new Mastra({ agents: { sees, forgets }, storage: new InMemoryStore(), logger: false });
+      await sees.generate([{ role: 'user', content: 'hi', metadata: { timeZone: 'Asia/Tokyo' } }] as never, target);
+      await forgets.generate('two', target);
+      await sees.generate('three', target);
+      const utc = 'UTC: Tuesday, November 24, 2026 at 8:15 AM UTC';
+      expect(await timeRows(wide)).toEqual([utcAndTokyo, utc, utcAndTokyo]);
+    });
   });
 
   it('needs memory: an agent without it fails like any state lane', async () => {

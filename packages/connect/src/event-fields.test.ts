@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { connectEventFields, matchesConnectEventFields, unknownConnectEventFields } from './event-fields.js';
+import { eventFields, eventTypes, matchesConnectEventFields, unknownConnectEventFields } from './event-fields.js';
 
-describe('connectEventFields', () => {
+describe('eventFields', () => {
   it('lists the fields a GitHub pull request review can be filtered on', () => {
-    const fields = connectEventFields('github', 'pull_request_review.submitted');
+    const fields = eventFields('github', 'pull_request_review.submitted');
     expect(fields).toEqual(
       expect.arrayContaining(['repository.full_name', 'pull_request.number', 'review.state', 'review.user.login']),
     );
@@ -13,27 +13,37 @@ describe('connectEventFields', () => {
   });
 
   it('marks array fields with []', () => {
-    expect(connectEventFields('github', 'issues.labeled')).toContain('issue.labels[].name');
+    expect(eventFields('github', 'issues.labeled')).toContain('issue.labels[].name');
   });
 
   it('reaches into Slack events despite their open shape', () => {
-    expect(connectEventFields('slack', 'message')).toEqual(
-      expect.arrayContaining(['event.channel', 'event.thread_ts']),
-    );
+    expect(eventFields('slack', 'message')).toEqual(expect.arrayContaining(['event.channel', 'event.thread_ts']));
   });
 
   it('knows every typed event type', async () => {
     const { connectEventTypes } = await import('./event-payloads/event-types.generated.js');
     for (const [provider, types] of Object.entries(connectEventTypes)) {
-      for (const type of types)
-        expect(connectEventFields(provider, type)?.length, `${provider} ${type}`).toBeGreaterThan(0);
+      for (const type of types) expect(eventFields(provider, type)?.length, `${provider} ${type}`).toBeGreaterThan(0);
     }
   });
 
   it('has nothing for events without a payload type', () => {
-    expect(connectEventFields('github', 'not_an_event')).toBeUndefined();
-    expect(connectEventFields('acme', 'order.created')).toBeUndefined();
-    expect(connectEventFields('github', 'constructor')).toBeUndefined();
+    expect(eventFields('github', 'not_an_event')).toBeUndefined();
+    expect(eventFields('acme', 'order.created')).toBeUndefined();
+    expect(eventFields('github', 'constructor')).toBeUndefined();
+  });
+});
+
+describe('eventTypes', () => {
+  it('lists the typed event types of a provider', async () => {
+    const { connectEventTypes } = await import('./event-payloads/event-types.generated.js');
+    expect(eventTypes('github')).toEqual([...connectEventTypes.github].sort());
+    expect(eventTypes('github')).toContain('pull_request_review.submitted');
+  });
+
+  it('has nothing for unknown providers', () => {
+    expect(eventTypes('acme')).toEqual([]);
+    expect(eventTypes('constructor')).toEqual([]);
   });
 });
 

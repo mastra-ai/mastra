@@ -7,7 +7,7 @@ description: "Browse Refuseless model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/refuseless.svg" alt="Refuseless logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Refuseless
 
-Access 6 Refuseless models through Mastra's model router. Authentication is handled automatically using the `REFUSELESS_API_KEY` environment variable.
+Access 5 Refuseless models through Mastra's model router. Authentication is handled automatically using the `REFUSELESS_API_KEY` environment variable.
 
 Learn more in the [Refuseless documentation](https://docs.refuseless.com/models).
 
@@ -56,18 +56,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.12,
     "outputCost": 0.45
-  },
-  {
-    "model": "refuseless/deepseek-v4.1-flash-abliterated-free",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 524288,
-    "maxOutput": 131072,
-    "inputCost": 0.14,
-    "outputCost": 0.5
   },
   {
     "model": "refuseless/deepseek-v4.1-flash-fast",
