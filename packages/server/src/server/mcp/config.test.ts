@@ -178,7 +178,7 @@ const INVALID_CARDS: [NonNullable<ServerMCPCardConfig>, string][] = [
   // Parsed by WHATWG URL, but not RFC 3986 URIs as the schema's `uri` format checks them.
   [{ url: 'https://example.com/a|b' }, 'url'],
   [{ url: 'https://example.com/%zz' }, 'url'],
-  [{ url: 'https://example.com/mcp?q=a^b' }, 'url'],
+  [{ url: 'https://example.com/mcp?q=a|b' }, 'url'],
   [{ url: 'https://user:secret@example.com/mcp' }, 'url'],
   [{ title: `${'a'.repeat(100)}😀` }, 'title'],
 ];

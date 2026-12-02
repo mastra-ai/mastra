@@ -104,7 +104,6 @@ describe('createServerCard', () => {
     // WHATWG URL parses all of these; the schema's RFC 3986 `uri` format would reject them once emitted.
     for (const url of [
       'https://example.com/a|b',
-      'https://example.com/a^b',
       'https://example.com/%zz',
       'https://example.com/a[b]',
       'https://example.com/mcp?q=a|b',
@@ -112,6 +111,20 @@ describe('createServerCard', () => {
     ]) {
       expect(isServerCardEndpointUrl(url), url).toBe(false);
       expect(() => validateServerCardOptions({ url }), url).toThrow(/absolute http\(s\) URL/);
+    }
+    // Node versions percent-encode different characters (Node 24 encodes `^` in paths, Node 22 doesn't), so for
+    // these only the invariant is fixed: a url is either rejected, or emitted as a schema-valid uri.
+    for (const url of ['https://example.com/a^b', 'https://example.com/a`b', 'https://example.com/a{b']) {
+      if (!isServerCardEndpointUrl(url)) continue;
+      expectValidCard(
+        new MCPServer({
+          id: 'weather',
+          name: 'Weather',
+          version: '1.0.0',
+          tools: {},
+          serverCard: { url },
+        }).getServerCard({ url: 'http://localhost/mcp' }),
+      );
     }
     // Accepted, and emitted normalized: these raw strings aren't schema-valid URIs, their normalized forms are.
     const normalized: Record<string, string> = {
