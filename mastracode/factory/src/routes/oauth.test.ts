@@ -807,6 +807,17 @@ describe('several subscriptions of one provider', () => {
       expect(fileStorage.listAccounts('anthropic').map(a => a.access)).toEqual(['a-work', 'a-home-2']);
     });
 
+    it('renews a subscription another instance added since this one read the file', async () => {
+      await signInClaude(localApp(), WORK);
+      const [work] = fileStorage.listAccounts('anthropic');
+      await new AuthStorage(join(dir, 'auth.json')).addAccount('anthropic', HOME, { label: 'Home', activate: false });
+
+      const again = await signInClaude(localApp(), { ...HOME, access: 'a-home-2' }, { accountId: work!.id });
+
+      expect(await again.json()).toEqual({ status: 'complete', ok: true, alreadySignedIn: { label: 'Home' } });
+      expect(fileStorage.listAccounts('anthropic').map(a => a.access)).toEqual(['a-work', 'a-home-2']);
+    });
+
     it('recognizes a held subscription by its pre-A13 id once its token has rotated', async () => {
       const legacyId = (refresh: string) =>
         `anthropic:${createHash('sha256').update(refresh).digest('hex').slice(0, 8)}`;
