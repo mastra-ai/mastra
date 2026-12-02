@@ -58,9 +58,30 @@ function readThreadModel(metadata: Record<string, unknown> | undefined): ThreadM
   return { modelId, thinkingLevel: isThinkingLevelSetting(level) ? level : undefined };
 }
 
-/** The model a draft's thread runs on: what the draft picked, else what the thread already holds. */
-function withDraftPicks(saved: ThreadModel, picks: ThreadModel): ThreadModel {
-  return { modelId: picks.modelId ?? saved.modelId, thinkingLevel: picks.thinkingLevel ?? saved.thinkingLevel };
+/** What a draft picked, and which fields it changed: a field reset to the default is changed, not untouched. */
+interface DraftPicks {
+  model: ThreadModel;
+  changedModel: boolean;
+  changedLevel: boolean;
+}
+
+const NO_DRAFT_PICKS: DraftPicks = { model: {}, changedModel: false, changedLevel: false };
+
+function pickOnDraft(draft: DraftPicks, change: (current: ThreadModel) => ThreadModel): DraftPicks {
+  const model = change(draft.model);
+  return {
+    model,
+    changedModel: draft.changedModel || model.modelId !== draft.model.modelId,
+    changedLevel: draft.changedLevel || model.thinkingLevel !== draft.model.thinkingLevel,
+  };
+}
+
+/** The model a draft's thread runs on: what the draft changed, else what the thread already holds. */
+function withDraftPicks(saved: ThreadModel, draft: DraftPicks): ThreadModel {
+  return {
+    modelId: draft.changedModel ? draft.model.modelId : saved.modelId,
+    thinkingLevel: draft.changedLevel ? draft.model.thinkingLevel : saved.thinkingLevel,
+  };
 }
 
 const managedAgentThreadsKey = (agentId: string, resourceId: string | undefined) =>
@@ -167,8 +188,8 @@ export function ManagedAgentSessionProvider({
     queryFn: threadId ? () => loadThread(threadId) : skipToken,
   });
   // A draft has no thread to hold a pick yet: it waits here until the first message creates one.
-  const [draftModel, setDraftModel] = useState<ThreadModel>({});
-  const threadModel = threadId ? readThreadModel(threadQuery.data?.metadata ?? undefined) : draftModel;
+  const [draftPicks, setDraftPicks] = useState(NO_DRAFT_PICKS);
+  const threadModel = threadId ? readThreadModel(threadQuery.data?.metadata ?? undefined) : draftPicks.model;
   const modelId = threadModel.modelId ?? activeModelId;
   /** Applies a change to the model a thread holds, writing only when it differs, and returns the result. */
   const changeThreadModel = useCallback(
@@ -193,7 +214,7 @@ export function ManagedAgentSessionProvider({
     // Callers pass a change, not a whole value: the cached thread may not have loaded yet.
     mutationFn: async (change: (current: ThreadModel) => ThreadModel) => {
       if (!threadId) {
-        setDraftModel(change);
+        setDraftPicks(draft => pickOnDraft(draft, change));
         return;
       }
       await changeThreadModel(threadId, resourceId, change);
@@ -240,7 +261,7 @@ export function ManagedAgentSessionProvider({
     const draft = await openDraftThread();
     // The route opens the new thread next and reads the model from it, so the draft's picks move there,
     // over whatever its host saved on it.
-    const model = await changeThreadModel(draft.id, draft.resourceId, saved => withDraftPicks(saved, draftModel));
+    const model = await changeThreadModel(draft.id, draft.resourceId, saved => withDraftPicks(saved, draftPicks));
     return { threadId: draft.id, resourceId: draft.resourceId, model };
   };
 

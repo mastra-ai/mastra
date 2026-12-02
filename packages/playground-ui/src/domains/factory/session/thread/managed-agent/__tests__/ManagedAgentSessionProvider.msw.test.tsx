@@ -187,7 +187,19 @@ function serveStoredThread(thread: StoredThread, { loaded }: { loaded?: Promise<
   return { patches };
 }
 
-function renderSession(
+interface SessionOptions {
+  onActivityChange?: (threadId: string, status: string | undefined) => void;
+  beforeFirstSend?: () => Promise<void>;
+  sessionHost?: SessionHost;
+  threadSource?: ManagedAgentThreadSource;
+}
+
+function renderSession(children?: ReactNode, options?: SessionOptions) {
+  return renderWithProviders(sessionTree(children, options));
+}
+
+/** The session a route renders; rerender it with other options to move the same provider to another route. */
+function sessionTree(
   children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />,
   {
     onActivityChange,
@@ -196,14 +208,9 @@ function renderSession(
     threadSource = sessionHost.threadId
       ? { threadId: sessionHost.threadId, resourceId: RESOURCE }
       : { resourceId: RESOURCE },
-  }: {
-    onActivityChange?: (threadId: string, status: string | undefined) => void;
-    beforeFirstSend?: () => Promise<void>;
-    sessionHost?: SessionHost;
-    threadSource?: ManagedAgentThreadSource;
-  } = {},
+  }: SessionOptions = {},
 ) {
-  return renderWithProviders(
+  return (
     <SessionHostContext.Provider value={sessionHost}>
       <SidebarProvider>
         <OverlaysProvider>
@@ -218,7 +225,7 @@ function renderSession(
           </ManagedAgentSessionProvider>
         </OverlaysProvider>
       </SidebarProvider>
-    </SessionHostContext.Provider>,
+    </SessionHostContext.Provider>
   );
 }
 
@@ -633,6 +640,35 @@ describe('ManagedAgentSessionProvider', () => {
       });
       expect(patches).toMatchObject([{ metadata: { sessionModel: { thinkingLevel: 'high' } } }]);
     });
+
+    it('runs the first message on the default thinking level once the pick before it is reset, over the level the host saved', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      const { patches } = serveStoredThread({
+        ...hostThread,
+        metadata: {
+          ...hostThread.metadata,
+          sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' },
+        },
+      });
+      renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread: createHostThread() } });
+
+      const composer = await draftComposer();
+      await user.type(composer, '/think low{Enter}');
+      await user.type(composer, '/think default{Enter}');
+      await user.type(composer, 'Start the notes{Enter}');
+
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(1));
+      const sent = JSON.stringify(sentMessages(thread)[0]?.body);
+      expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
+      expect(sent).not.toContain('"providerOptions":{"anthropic"');
+      expect(patches).toEqual([
+        {
+          resourceId: hostThread.resourceId,
+          metadata: { owner: 'user-1', sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
+        },
+      ]);
+    });
   });
 
   it('stops loading and shows the failure when the thread history cannot be read', async () => {
@@ -751,11 +787,11 @@ describe('ManagedAgentSessionProvider', () => {
   describe('the browser time zone', () => {
     const stubBrowserTimeZone = (timeZone: string) => {
       const real = Intl.DateTimeFormat.prototype.resolvedOptions;
-      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(
-        function (this: Intl.DateTimeFormat) {
-          return { ...real.call(this), timeZone };
-        },
-      );
+      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (
+        this: Intl.DateTimeFormat,
+      ) {
+        return { ...real.call(this), timeZone };
+      });
     };
 
     afterEach(() => {
