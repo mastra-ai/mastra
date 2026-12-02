@@ -29,6 +29,21 @@ describe('TimelineChart utilities', () => {
       ]);
     });
 
+    it('keeps further events at a repeated reading time on that reading', () => {
+      const rows = buildTimelineTrackRows(
+        [
+          { x: 10, y: 100 },
+          { x: 10, y: 200 },
+          { x: 30, y: 400 },
+        ],
+        [
+          { x: 10, id: 'a' },
+          { x: 10, id: 'b' },
+        ],
+      );
+      expect(rows.filter(row => row.x === 10).map(row => row.areaY)).toEqual([100, 200, 200]);
+    });
+
     it('sorts readings given out of order', () => {
       const rows = buildTimelineTrackRows(
         [

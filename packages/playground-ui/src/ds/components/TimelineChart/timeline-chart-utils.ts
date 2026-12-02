@@ -36,7 +36,8 @@ export function buildTimelineTrackRows(
       readingRow.event = event;
       return [];
     }
-    const y = valueAt(readings, event.x);
+    // Further events at that time take the same value, so they can't add a step to the curve.
+    const y = readingRow?.y ?? valueAt(readings, event.x);
     const onCurve = first !== undefined && last !== undefined && event.x >= first && event.x <= last;
     return [onCurve ? { x: event.x, y, areaY: y, event } : { x: event.x, y, event }];
   });
