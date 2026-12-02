@@ -421,19 +421,43 @@ export function createLocalKnowledgeImporterHost(
     }
   };
 
-  // One embed call per sequence a flush changed. Items are re-read after commit, so a removed or
-  // since-deleted one drops its vector instead of indexing stale text.
+  // Batch each sequence's items, then recheck after publishing. Repairs stay bounded and best effort.
   const runItemEmbeds = async (storage: KnowledgeStorage, jobs: KnowledgeImportItemEmbedJob[]) => {
     const semantic = writer.semantic;
     const sequences = storage.sequences;
     if (!semantic || !sequences) return;
     for (const job of jobs) {
       try {
-        const items = await sequences.getItemsByExternalId({
+        let items = await sequences.getItemsByExternalId({
           sequenceId: job.sequenceId,
           externalIds: job.externalIds,
         });
-        await semantic.indexItems(job.sequenceId, [...items.values()]);
+        for (let repairs = 0; items.size; repairs++) {
+          await semantic.indexItems(job.sequenceId, [...items.values()]);
+          const latest = await sequences.getItemsByExternalId({
+            sequenceId: job.sequenceId,
+            externalIds: [...items.keys()],
+          });
+          const removed = [...items].filter(([id]) => !latest.get(id) || latest.get(id)?.deletedAt);
+          await semantic.removeItems(
+            job.sequenceId,
+            removed.map(([, item]) => item.id),
+          );
+          const changed = new Map(
+            [...items].flatMap(([id, indexed]) => {
+              const item = latest.get(id);
+              return item && !item.deletedAt && item.version > indexed.version ? [[id, item] as const] : [];
+            }),
+          );
+          if (!changed.size) break;
+          if (repairs === MAX_REINDEX_ROUNDS) {
+            writer.warn(
+              `Knowledge importer: sequence ${job.sequenceId} items ${[...changed.keys()].join(', ')} changed during indexing; stopped after ${MAX_REINDEX_ROUNDS} repairs.`,
+            );
+            break;
+          }
+          items = changed;
+        }
       } catch (error) {
         writer.warn(
           `Knowledge importer: indexing ${job.externalIds.length} items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,

@@ -326,6 +326,73 @@ describe('Knowledge semantic search over sequence items', () => {
       sequenceItem: { externalId, occurredAt: '2026-11-29T10:00:00.000Z', body },
     });
 
+    it.each([
+      ['remove', false],
+      ['edit', false],
+      ['remove', true],
+      ['edit', true],
+      ['exhaust', false],
+    ] as const)('rechecks importer items after concurrent %s (during repair: %s)', async (action, repair) => {
+      knowledge = new Knowledge({
+        storage,
+        scopes: { ...knowledgeMemoryScopes(), 'docs:$orgId': {} },
+        tools: true,
+        vector,
+        embedder: conceptEmbedder(embedder),
+        importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+      });
+      (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+      const host = knowledge.importers!.host;
+      const started = await host.startRun('b1');
+      if (started.status === 'skipped') throw new Error('skipped');
+      const flush = async (seq: number, ops: Parameters<typeof knowledgeImporterFlushDigest>[0]['ops']) =>
+        host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+      await flush(1, [{ op: 'upsert', item: { sourceId: 'general', title: 'General', body: '', sequence: {} } }]);
+      const upsert = vector.upsert.bind(vector);
+      let overlapped = false;
+      let inNestedFlush = false;
+      let writes = 0;
+      vector.upsert = async input => {
+        if (!inNestedFlush && input.ids?.some(id => id.startsWith('item:'))) {
+          writes++;
+          if (writes === 1 || (repair && writes === 2) || action === 'exhaust') {
+            overlapped = true;
+            inNestedFlush = true;
+            await flush(
+              writes + 2,
+              action === 'exhaust'
+                ? [message('m1', `Refund issued ${writes}`)]
+                : repair && writes === 1
+                  ? [message('m1', 'Refund issued')]
+                  : action === 'remove'
+                    ? [{ op: 'removeSequenceItem', sequence: 'general', externalId: 'm1' }]
+                    : [message('m1', 'Holiday rota posted')],
+            );
+            inNestedFlush = false;
+          }
+        }
+        return upsert(input);
+      };
+      await flush(2, [message('m1', 'Courier lost the parcel')]);
+      expect(overlapped).toBe(true);
+      const ids = vector.ids().filter(id => id.startsWith('item:'));
+      if (action === 'remove') expect(ids).toEqual([]);
+      else if (action === 'exhaust') {
+        expect(writes).toBe(4);
+        expect(warnings.some(w => w.includes('m1') && w.includes('stopped after 3 repairs'))).toBe(true);
+      } else {
+        const rows = [...vector.indexes.values()].flatMap(index => [...index.rows.entries()]);
+        const v = rows.find(([id]) => id === ids[0])![1];
+        expect(v.indexOf(Math.max(...v))).toBe(2);
+      }
+    });
+
     it('embeds a flush of items in one batch after commit, and searches them by meaning', async () => {
       const batches: number[] = [];
       const base = conceptEmbedder(embedder);
