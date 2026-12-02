@@ -542,17 +542,23 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           nearest: async requests => {
             const rows = await tx.any(
               `SELECT r.i, x."position", x."externalId"
-               FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS r("position", side, i)
+               FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS r("position", side, exclude, i)
                CROSS JOIN LATERAL (
                  SELECT "position", "externalId" FROM ${this.#t.items}
                   WHERE "sequenceId" = $1
                     AND ((r.side = 'after' AND "position" > r."position") OR (r.side = 'before' AND "position" < r."position"))
+                    AND NOT ("position" = ANY(ARRAY(SELECT jsonb_array_elements_text(r.exclude::jsonb))))
                   ORDER BY CASE WHEN r.side = 'after' THEN "position" END ASC,
                            CASE WHEN r.side = 'before' THEN "position" END DESC
                   LIMIT 2
                ) x
               ORDER BY r.i`,
-              [sequenceId, requests.map(request => request.position), requests.map(request => request.side)],
+              [
+                sequenceId,
+                requests.map(request => request.position),
+                requests.map(request => request.side),
+                requests.map(request => JSON.stringify(request.exclude ?? [])),
+              ],
             );
             const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
             for (const row of rows)

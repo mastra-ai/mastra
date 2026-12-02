@@ -134,6 +134,29 @@ describe('LibSQL bulk sequence item writes on a position sequence', () => {
       ...place(i),
     }));
 
+  it('keeps one anchor bounded after 78 adjacent stored neighbours move', async () => {
+    const bulk = await positioned('moved-neighbours-bulk');
+    const single = await positioned('moved-neighbours-single');
+    const seed = step(80, 'base', i => ({ position: `a${String(i).padStart(4, '0')}1` }));
+    for (const sequenceId of [bulk, single]) await store.sequences!.upsertItems({ sequenceId, items: seed });
+    const moves = step(78, 'base', i => ({
+      externalId: `base-${i + 1}`,
+      position: `b${String(i).padStart(4, '0')}1`,
+    }));
+    const insert = { resolvedSchema: null, externalId: 'new', body: 'new', writtenBy: 'notion', after: 'base-0' };
+    const writes = [...moves, insert];
+    for (const item of writes) await store.sequences!.upsertItem({ sequenceId: single, ...item });
+    const statements = await statementsFor(() => store.sequences!.upsertItems({ sequenceId: bulk, items: writes }));
+    const result = async (sequenceId: string) =>
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 100 })).items.map(item => ({
+        externalId: item.externalId,
+        position: item.position,
+      }));
+    expect(await result(bulk)).toEqual(await result(single));
+    // Chunked item reads/writes, holders, and the grouped neighbour lookup plus one fallback.
+    expect(statements).toBeLessThanOrEqual(formula(writes.length + 1) + 3);
+  });
+
   it('places 200 items at explicit keys in the formula plus one holders read', async () => {
     const sequenceId = await positioned('explicit');
     const key = (i: number) => `a${String(i).padStart(4, '0')}1`;
