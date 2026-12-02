@@ -1164,14 +1164,20 @@ export class ProviderRoutes {
     const { controller, authStorage, auth, deploymentProviders } = options;
     const onCredentialsChanged = options.onCredentialsChanged ?? (() => {});
     const connectWithMastraAccount = auth.fetchPlatformAsUser !== undefined;
-    // The subscriptions ride along, so a write's response reports expiry as the next GET would.
-    const listTenantProviders = async (storage: ModelCredentialsStorage, orgId: string, userId: string) => {
-      // One read of the rows, so the source and the subscriptions can't disagree.
+    // A write's response answers as the next GET would: same single read, same owner visibility.
+    // The admin check runs only when an org subscription is listed, and a failed check hides its
+    // owner rather than failing a personal write.
+    const listTenantProviders = async (c: Context, storage: ModelCredentialsStorage, orgId: string, userId: string) => {
       const records = await storage.listCredentialsWithAccounts(orgId, userId);
+      const tenantAccounts = records.flatMap(record => record.accounts);
+      const orgAdmin =
+        tenantAccounts.some(account => account.scope === 'org') &&
+        (await auth.isOrganizationAdmin(c, orgId).catch(() => false));
       return listProviders({
         controller,
         tenantCredentials: records,
-        tenantAccounts: records.flatMap(record => record.accounts),
+        tenantAccounts,
+        orgAdmin,
         deploymentProviders,
         connectWithMastraAccount,
       });
@@ -1184,21 +1190,19 @@ export class ProviderRoutes {
         handler: async c => {
           try {
             // Tenant mode lists the caller's rows and never exposes the
-            // server-global auth.json; local mode is unchanged.
-            const tenantCredentials = await listTenantCredentialsForRequest({
-              c: loose(c),
-              auth,
-              credentials: options.modelCredentials,
-            });
+            // server-global auth.json; local mode is unchanged. One read, so the
+            // source and the subscriptions can't disagree.
+            await auth.ensureUser(loose(c));
+            const tenant = auth.tenant(loose(c));
+            const storage = tenant ? await getTenantCredentialsStorage(options.modelCredentials) : undefined;
+            const records =
+              tenant && storage
+                ? await storage.listCredentialsWithAccounts(tenantOrgId(tenant), tenant.userId)
+                : undefined;
+            const tenantCredentials = tenant ? (records ?? []) : auth.enabled() ? [] : undefined;
+            const tenantAccounts = records?.flatMap(record => record.accounts);
             // Tenant mode also reports whether the caller may write org-wide
             // keys, so the settings UI can gate the "Everyone in org" option.
-            const tenant = auth.tenant(loose(c));
-            const tenantAccounts =
-              tenantCredentials && tenant
-                ? await (
-                    await getTenantCredentialsStorage(options.modelCredentials)
-                  )?.listAccounts(tenantOrgId(tenant), tenant.userId)
-                : undefined;
             const orgKeyAdmin = tenant ? await auth.isOrganizationAdmin(loose(c), tenantOrgId(tenant)) : undefined;
             const customProviders = options.customProviders;
             const listCustomProviders = customProviders
@@ -1266,7 +1270,7 @@ export class ProviderRoutes {
               // per-request, never written into process.env.
               await ctx.storage.setCredential(tenant, getAuthProviderId(provider), { type: 'api_key', key });
               onCredentialsChanged(tenant);
-              const providers = await listTenantProviders(ctx.storage, ctx.orgId, ctx.userId);
+              const providers = await listTenantProviders(loose(c), ctx.storage, ctx.orgId, ctx.userId);
               return c.json({ ok: true, provider: providers.find(p => p.provider === provider) });
             }
             if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
@@ -1298,7 +1302,7 @@ export class ProviderRoutes {
               const tenant = scope === 'org' ? { orgId: ctx.orgId } : { orgId: ctx.orgId, userId: ctx.userId };
               await ctx.storage.removeCredential(tenant, getAuthProviderId(provider));
               onCredentialsChanged(tenant);
-              const providers = await listTenantProviders(ctx.storage, ctx.orgId, ctx.userId);
+              const providers = await listTenantProviders(loose(c), ctx.storage, ctx.orgId, ctx.userId);
               return c.json({ ok: true, provider: providers.find(p => p.provider === provider) });
             }
             if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
@@ -1339,7 +1343,7 @@ export class ProviderRoutes {
               await ctx.storage.setCredential(tenant, MASTRA_GATEWAY_PROVIDER, { type: 'api_key', key: apiKey });
               onCredentialsChanged(tenant);
             }
-            const providers = await listTenantProviders(ctx.storage, ctx.orgId, ctx.userId);
+            const providers = await listTenantProviders(loose(c), ctx.storage, ctx.orgId, ctx.userId);
             return c.json({ ok: true, provider: providers.find(p => p.provider === MASTRA_GATEWAY_CATALOG_PROVIDER) });
           } catch (error) {
             return gatewayFailure(loose(c), error);
