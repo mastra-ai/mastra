@@ -381,6 +381,8 @@ export function requestHasUntriedAccount(
   // Rotation's own reading of the error, not the provider's wording: a 5xx
   // that names a rate limit is an outage to rotation, which switches nothing for it.
   if (classifyRotationError(args.error).kind !== 'rotate') return false;
+  // Rotation switches through `activateAccount`: a store that only lists accounts can't switch.
+  if (!store.activateAccount) return false;
   const { requestContext } = args;
   // The entry the request runs on now, as rotation reads it: a host route may have moved past its first.
   const entry = requestRouteEntry(requestContext, getRoutingController(args));
