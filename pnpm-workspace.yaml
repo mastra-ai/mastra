@@ -260,8 +260,8 @@ minimumReleaseAgeExclude:
   - '@vitest/spy@5.1.0'
   - '@vitest/utils@5.1.0'
   - deepmerge-ts@8.0.2
-  # Renovate security update: zod@3.25.76
-  - zod@4.6.5 || 3.25.76
+  # Renovate security update: zod@3.25.76 || 4.6.6
+  - zod@4.6.5 || 3.25.76 || 4.6.6
   - zod@4.6.7
   # Renovate security update: brace-expansion@2.1.4 || 5.0.9
   - brace-expansion@2.1.4 || 5.0.9
