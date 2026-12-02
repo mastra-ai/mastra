@@ -4,6 +4,7 @@ import { InMemoryDB } from '../storage/domains/inmemory-db';
 import { InMemoryKnowledgeStorage } from '../storage/domains/knowledge/inmemory';
 import { knowledgeLinkRefKey, MAX_KNOWLEDGE_PAGE_BODY_LINKS } from '../storage/domains/knowledge/pages';
 import {
+  KnowledgeLinkRefreshIncompleteError,
   MAX_KNOWLEDGE_LINK_REFRESH_SOURCES,
   refreshKnowledgeLinksTo,
   repairKnowledgeLinks,
@@ -122,7 +123,7 @@ describe('a renamed page with more linkers than one refresh takes', () => {
 describe('a new page that shares a heavily linked name', () => {
   // 150 pages link to an older "Home" by path, one more by name. A new "Home" elsewhere can only
   // change the name link: the path links name a place, not a name.
-  async function setup() {
+  async function setup(pathLinkers = MAX_KNOWLEDGE_LINK_REFRESH_SOURCES + 50) {
     const storage = new InMemoryKnowledgeStorage({ db: new InMemoryDB() });
     const { scope } = await storage.materializeScope({
       address: 'org:acme',
@@ -134,7 +135,7 @@ describe('a new page that shares a heavily linked name', () => {
     const old = await storage.createPage({ parentId: scope.id, key: 'old', name: 'Old', provenance });
     const home = await storage.createPage({ parentId: old.id, key: 'home', name: 'Home', provenance });
     const linkers = [];
-    for (let i = 0; i < MAX_KNOWLEDGE_LINK_REFRESH_SOURCES + 50; i++) {
+    for (let i = 0; i < pathLinkers; i++) {
       const page = await storage.createPage({
         parentId: old.id,
         key: `p${i}`,
@@ -198,13 +199,35 @@ describe('a new page that shares a heavily linked name', () => {
     expect(await links(linkers.at(-1)!)).toEqual([home.id]);
   });
 
-  it('reads the namesake linkers once to tell them apart on a store without the indexed lookup', async () => {
-    const { storage, home, fresh, byName, linkers, rewritten, links, pathBodiesRead } = await setup();
+  it('reads no more bodies than one refresh takes on a store without the indexed lookup', async () => {
+    const { storage, fresh, linkers, pathBodiesRead } = await setup();
+    Object.defineProperty(storage, 'listPageBodyLinkSourcesByRef', { value: undefined });
+    await expect(refreshKnowledgeLinksTo(storage, [fresh])).rejects.toBeInstanceOf(KnowledgeLinkRefreshIncompleteError);
+    expect(linkers.length).toBeGreaterThan(MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
+    expect(pathBodiesRead()).toBeLessThanOrEqual(MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
+  });
+
+  it('reads the namesake linkers once to tell them apart when they fit, on a store without the indexed lookup', async () => {
+    const { storage, home, fresh, byName, linkers, rewritten, links, pathBodiesRead } = await setup(
+      MAX_KNOWLEDGE_LINK_REFRESH_SOURCES - 10,
+    );
     Object.defineProperty(storage, 'listPageBodyLinkSourcesByRef', { value: undefined });
     await refreshKnowledgeLinksTo(storage, [fresh]);
     expect(rewritten).toEqual([byName.id]);
     expect(pathBodiesRead()).toBe(linkers.length);
     expect(await links(byName)).toEqual([]);
     expect(await links(linkers[0]!)).toEqual([home.id]);
+  });
+
+  it('defers the unread namesake linkers in a batched repair on a store without the indexed lookup', async () => {
+    const { storage, fresh, linkers, pathBodiesRead } = await setup();
+    Object.defineProperty(storage, 'listPageBodyLinkSourcesByRef', { value: undefined });
+    const { deferred } = await repairKnowledgeLinks(
+      storage,
+      { synced: [fresh], refreshed: [{ page: fresh, withDescendants: false }] },
+      { limit: MAX_KNOWLEDGE_LINK_REFRESH_SOURCES },
+    );
+    expect(deferred.length).toBe(linkers.length + 1 - MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
+    expect(pathBodiesRead()).toBeLessThanOrEqual(MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
   });
 });
