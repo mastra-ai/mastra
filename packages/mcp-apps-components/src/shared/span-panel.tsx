@@ -10,14 +10,17 @@ export function SpanPanel({
   app,
   traceId,
   spanId,
+  deliveryId,
   onClose,
 }: {
   app: App;
   traceId: string;
   spanId: string;
+  /** The trace's delivery: the span reloads when it changes. */
+  deliveryId: number;
   onClose: () => void;
 }) {
-  const { data, isError } = useMcpSpan(app, traceId, spanId);
+  const { data, isError } = useMcpSpan(app, traceId, spanId, deliveryId);
   // A failed reload shows its error rather than the record it could not refresh.
   const span = isError ? undefined : data;
   return (
@@ -27,7 +30,7 @@ export function SpanPanel({
         spanId={spanId}
         span={span}
         // Stands in for the tabs until the record lands: it reads the same request and picks its state.
-        fallback={<SpanPanelState app={app} traceId={traceId} spanId={spanId} />}
+        fallback={<SpanPanelState app={app} traceId={traceId} spanId={spanId} deliveryId={deliveryId} />}
         onClose={onClose}
       />
     </DataPanel>

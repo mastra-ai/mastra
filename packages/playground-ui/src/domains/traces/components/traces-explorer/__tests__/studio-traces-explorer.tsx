@@ -383,7 +383,8 @@ function StudioFeedback() {
     feedbackUserId: feedbackOptions?.feedbackUserId,
   });
   return (
-    <FeedbackThread onSubmit={text => create.mutateAsync({ text })}>
+    // Keyed by trace, so a draft typed for one trace never carries into the next.
+    <FeedbackThread key={traceId} onSubmit={text => create.mutateAsync({ text })}>
       <StudioFeedbackList />
     </FeedbackThread>
   );

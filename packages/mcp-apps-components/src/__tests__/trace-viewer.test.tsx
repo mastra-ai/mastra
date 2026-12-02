@@ -237,6 +237,48 @@ it('shows a later delivery of the same trace, and loads its later pages again', 
   expect(await spanRow("tool: 'get-weather'")).toBeTruthy();
 });
 
+it('keeps the loaded rows while a later delivery of the same trace reloads its pages', async () => {
+  let held: Promise<void> | undefined;
+  let release = () => {};
+  const mcp = traceServer({ pageSize: 1, pagesHeld: () => held });
+  const bridge = await openTrace(mcp, 'trace-1');
+  expect(await spanRow("tool: 'get-weather'")).toBeTruthy();
+
+  held = new Promise<void>(resolve => (release = resolve));
+  const renamed = { ...traceSpans[0]!, name: "agent run: 'weather-agent' (retried)" };
+  await bridge.sendToolResult({
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({ traceId: 'trace-1', spanCount: traceSpans.length, spans: [renamed], nextOffset: 1 }),
+      },
+    ],
+  });
+
+  // The new first page shows over the rows already loaded while the later pages are held.
+  expect(await spanRow("agent run: 'weather-agent' (retried)")).toBeTruthy();
+  expect(screen.getByLabelText("View details for span tool: 'get-weather'")).toBeTruthy();
+  release();
+  await waitFor(() => expect(mcp.calls.filter(call => call.args.offset === 2)).toHaveLength(2));
+  expect(await spanRow("tool: 'get-weather'")).toBeTruthy();
+});
+
+it('reloads the open span when the same trace is handed again', async () => {
+  const mcp = traceServer();
+  const bridge = await openTrace(mcp, 'trace-1');
+  fireEvent.click(await spanRow("tool: 'get-weather'"));
+  expect(await screen.findByText('Parent span')).toBeTruthy();
+
+  await bridge.sendToolResult({
+    content: [
+      { type: 'text', text: JSON.stringify({ traceId: 'trace-1', spanCount: traceSpans.length, spans: traceSpans }) },
+    ],
+  });
+
+  await waitFor(() => expect(mcp.calls.filter(call => call.tool === 'get_span')).toHaveLength(2));
+  expect(await screen.findByText('Parent span')).toBeTruthy();
+});
+
 it('tells the model how many spans loaded when a later page of the trace fails', async () => {
   const contexts: string[] = [];
   const bridge = await openTrace(

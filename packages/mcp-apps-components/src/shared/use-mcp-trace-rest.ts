@@ -1,5 +1,5 @@
 import type { App } from '@modelcontextprotocol/ext-apps';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { loadRest } from './light-trace';
 import type { LightTrace } from './light-trace';
 
@@ -11,6 +11,8 @@ export function useMcpTraceRest(app: App, trace: LightTrace, deliveryId: number)
   return useQuery({
     queryKey: ['mcp-trace-rest', trace.traceId, deliveryId],
     queryFn: () => loadRest(app, trace),
+    // While a trace handed again reloads, its previous delivery's spans stand in (see `spansToShow`).
+    placeholderData: keepPreviousData,
     enabled: trace.nextOffset !== undefined,
   });
 }

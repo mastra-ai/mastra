@@ -24,8 +24,11 @@ export async function loadTrace(app: App, traceId: string): Promise<LightTrace> 
   return result;
 }
 
+/** Every span of a trace once its later pages loaded, marked incomplete when some of them failed. */
+export type LoadedTrace = { spans: LightSpanRecord[]; incomplete?: true };
+
 /** Every span of `trace`, page by page, marked incomplete when it ends with fewer than `spanCount`. */
-export async function loadRest(app: App, trace: LightTrace): Promise<{ spans: LightSpanRecord[]; incomplete?: true }> {
+export async function loadRest(app: App, trace: LightTrace): Promise<LoadedTrace> {
   const spans = [...trace.spans];
   let offset = trace.nextOffset;
   while (offset !== undefined) {
@@ -40,4 +43,18 @@ export async function loadRest(app: App, trace: LightTrace): Promise<{ spans: Li
     offset = page.nextOffset;
   }
   return spans.length < trace.spanCount ? { spans, incomplete: true } : { spans };
+}
+
+/**
+ * The spans to draw: the first page alone until the rest loads, then every span. While a trace handed again
+ * reloads its pages (`reloading`), the spans loaded from the previous delivery stay, with the new first page
+ * drawn over them, so no row disappears until the new pages land.
+ */
+export function spansToShow(trace: LightTrace, loaded: LoadedTrace | undefined, reloading: boolean): LightSpanRecord[] {
+  if (!loaded) return trace.spans;
+  if (!reloading) return loaded.spans;
+  const fresh = new Map(trace.spans.map(span => [span.spanId, span]));
+  const kept = loaded.spans.map(span => fresh.get(span.spanId) ?? span);
+  const keptIds = new Set(kept.map(span => span.spanId));
+  return [...kept, ...trace.spans.filter(span => !keptIds.has(span.spanId))];
 }

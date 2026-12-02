@@ -6,10 +6,11 @@ import { FeedbackThreadRoot } from './feedback-thread-root';
 /**
  * Feedback as a comment thread: the composer on top, the page of feedback below it. The host loads the
  * page where it renders the list slot and picks its state there, so the composer and its draft stay
- * mounted while a page loads or fails.
+ * mounted while a page loads or fails. Key it by what the feedback is about (`key={traceId}`), so a draft
+ * never carries over to another trace or span.
  *
  * @example
- * <FeedbackThread onSubmit={text => createFeedback({ text })}>
+ * <FeedbackThread key={traceId} onSubmit={text => createFeedback({ text })}>
  *   <FeedbackList />
  * </FeedbackThread>
  *

@@ -8,6 +8,7 @@ import { useMemo, useState } from 'react';
 import { describeTrace } from './describe-trace';
 import { AppState, AskButton } from './host';
 import { IN_CARD } from './in-card';
+import { spansToShow } from './light-trace';
 import type { LightTrace } from './light-trace';
 import { SpanPanel } from './span-panel';
 import { useExpandedSpanIds } from './use-expanded-span-ids';
@@ -27,8 +28,8 @@ export type OpenedTraceProps = {
  */
 export function OpenedTrace({ app, trace, deliveryId, spanId }: OpenedTraceProps) {
   // The first page draws at once; the rest replaces it once every page has landed.
-  const { data: rest } = useMcpTraceRest(app, trace, deliveryId);
-  const spans = rest?.spans ?? trace.spans;
+  const { data: rest, isPlaceholderData } = useMcpTraceRest(app, trace, deliveryId);
+  const spans = spansToShow(trace, rest, isPlaceholderData);
   const [selectedSpanId, setSelectedSpanId] = useState(spanId);
   const hierarchicalSpans = useMemo(() => formatHierarchicalSpans(spans), [spans]);
   const { expandedSpanIds, setExpandedSpanIds } = useExpandedSpanIds(spans.map(span => span.spanId));
@@ -54,7 +55,7 @@ export function OpenedTrace({ app, trace, deliveryId, spanId }: OpenedTraceProps
             </DataPanel.HeaderContent>
             <AskButton label={selectedSpan ? 'Ask about this span' : 'Ask about this trace'} prompt={prompt} />
           </DataPanel.Header>
-          {rest?.incomplete && (
+          {rest?.incomplete && !isPlaceholderData && (
             <Txt variant="body-sm" tone="muted" className="px-4 py-2" role="alert">
               Showing the first {spans.length} of {trace.spanCount} spans; couldn't load the rest.
             </Txt>
@@ -75,6 +76,7 @@ export function OpenedTrace({ app, trace, deliveryId, spanId }: OpenedTraceProps
               app={app}
               traceId={trace.traceId}
               spanId={selectedSpanId}
+              deliveryId={deliveryId}
               onClose={() => setSelectedSpanId(undefined)}
             />
           </div>

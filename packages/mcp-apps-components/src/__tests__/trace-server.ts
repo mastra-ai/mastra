@@ -51,7 +51,8 @@ export function traceServer({
 }: {
   pageSize?: number;
   appResources?: AppResources;
-  pagesHeld?: Promise<void>;
+  /** Holds the pages after the first: a promise, or a function asked on each page (`undefined`: don't hold). */
+  pagesHeld?: Promise<void> | (() => Promise<void> | undefined);
   failAt?: number;
   emptyAt?: number;
   spans?: 'found' | 'failing' | 'missing';
@@ -70,7 +71,7 @@ export function traceServer({
         mcp: { _meta: { ui: { resourceUri: TRACE_VIEWER_URI } } },
         execute: async args => {
           calls.push({ tool: 'get_trace', args });
-          if (args.offset !== undefined) await pagesHeld;
+          if (args.offset !== undefined) await (typeof pagesHeld === 'function' ? pagesHeld() : pagesHeld);
           if (args.traceId !== 'trace-1') throw new Error(`Trace ${args.traceId} not found`);
           if (args.offset !== undefined && args.offset === failAt) throw new Error('Storage timed out');
           const offset = args.offset ?? 0;
