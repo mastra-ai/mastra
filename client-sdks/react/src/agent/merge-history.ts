@@ -139,6 +139,11 @@ export const mergeReconnectHistory = ({
 }): MastraDBMessage[] => {
   const historyById = new Map(history.map(message => [message.id, message]));
   const failedRunIds = runsSavedAsFailed(history);
+  // Each stored message is placed once. A failed run's streamed copy may carry another id than the saved one, so the
+  // run's saved messages take the place of its first streamed copy, before any reply that came after it.
+  const placed = new Set<MastraDBMessage>();
+  const place = (messages: MastraDBMessage[]) =>
+    messages.filter(message => !placed.has(message) && !!placed.add(message));
   const kept = conversation.flatMap(message => {
     const messageRunId = message.content.metadata?.runId;
     const fromRun =
@@ -147,7 +152,9 @@ export const mergeReconnectHistory = ({
       (messageRunId === runId || failedRunIds.has(messageRunId));
     if (!fromRun) return [message];
     const stored = historyById.get(message.id);
-    return stored ? [stored] : [];
+    if (stored) return place([stored]);
+    if (!failedRunIds.has(messageRunId)) return [];
+    return place(history.filter(saved => saved.content.metadata?.runId === messageRunId));
   });
   const keptIds = new Set(kept.map(message => message.id));
   const keptClientIds = new Set(kept.flatMap(message => liveClientMessageId(message) ?? []));

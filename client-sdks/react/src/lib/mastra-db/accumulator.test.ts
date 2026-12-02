@@ -663,18 +663,30 @@ describe('accumulateChunk - lifecycle', () => {
     expect(out[0].content.parts).toEqual([{ type: 'error', error: { name: 'Error', message: 'boom' } }]);
   });
 
-  // The server sends why a run failed in the one form it also saves; the chat shows it as sent.
-  it('shows a failure as the server sent it', () => {
-    const sent = {
+  // A server that predates the public form sends the raw provider error, private request details included.
+  it('keeps only the public fields of a raw provider failure', () => {
+    const raw = {
       name: 'AI_APICallError',
       message: 'Bad Request',
-      url: 'https://api.openai.com',
+      url: 'https://api.openai.com/v1/responses',
+      requestBodyValues: { input: [{ role: 'system', content: 'SECRET SYSTEM PROMPT' }], tools: [{ name: 'secret' }] },
+      responseHeaders: { authorization: 'Bearer sk-secret', 'x-request-id': 'req_123' },
       statusCode: 400,
       isRetryable: false,
-      cause: { name: 'Error', message: 'Invalid tool schema' },
+      stack: 'AI_APICallError: Bad Request\n    at secret.ts:1:1',
+      cause: { name: 'Error', message: 'socket hang up at secret-host' },
     };
-    const out = reduce([errorChunk(sent)]);
-    expect(out[0].content.parts).toEqual([{ type: 'error', error: sent }]);
+    const out = reduce([errorChunk(raw)]);
+    expect(out[0].content.parts).toEqual([
+      {
+        type: 'error',
+        error: expect.objectContaining({ name: 'AI_APICallError', message: 'Bad Request', statusCode: 400 }),
+      },
+    ]);
+    const transcript = JSON.stringify(out);
+    for (const secret of ['api.openai.com', 'SECRET SYSTEM PROMPT', 'sk-secret', 'secret.ts', 'secret-host']) {
+      expect(transcript).not.toContain(secret);
+    }
   });
 
   it('shows a failure a server already reduced to its saved form as the server saved it', () => {
@@ -683,13 +695,11 @@ describe('accumulateChunk - lifecycle', () => {
       message: 'Bad Request',
       statusCode: 400,
       responseBody: '{"error":{"message":"Invalid tool schema"}}',
-      requestId: 'req_123',
-      modelId: 'gpt-5',
       codes: ['invalid_request_error'],
       reason: 'Invalid tool schema',
     };
     const out = reduce([errorChunk(saved)]);
-    expect(out[0].content.parts).toEqual([{ type: 'error', error: saved }]);
+    expect(JSON.stringify(out[0].content.parts)).toBe(JSON.stringify([{ type: 'error', error: saved }]));
   });
 
   // A server that predates the one form sends a plain Error as its own fields plus the message, with no name.

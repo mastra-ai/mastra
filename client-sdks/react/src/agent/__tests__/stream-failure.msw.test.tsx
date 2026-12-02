@@ -62,15 +62,19 @@ describe('useChat when the reply fails mid-stream', () => {
     expect(JSON.stringify(result.current.messages)).toContain(PARTIAL_TEXT);
   });
 
-  // The server sends why a run failed in the form it saves it: name, message and what the provider said. The chat
-  // showed that object as the reply's text, as JSON.
-  it('shows why the reply failed as an error part, as the server sent it, never as JSON text', async () => {
+  // A server that predates the public form sends the raw provider error: request url, request body with the system
+  // prompt, response headers and cause. The chat keeps only the public fields, as an error part, never as JSON text.
+  it('shows why the reply failed as an error part holding only its public fields', async () => {
     const providerFailure = {
       name: 'AI_APICallError',
       message: FAILURE_MESSAGE,
-      url: 'https://api.anthropic.com',
+      url: 'https://api.anthropic.com/v1/messages',
+      requestBodyValues: { system: 'SECRET SYSTEM PROMPT', messages: [], tools: [{ name: 'secret_tool' }] },
+      responseHeaders: { 'x-api-key': 'sk-secret' },
       statusCode: 529,
       isRetryable: true,
+      stack: 'AI_APICallError: overloaded\n    at secret.ts:1:1',
+      cause: { name: 'Error', message: 'socket closed by secret-host' },
     };
     server.use(
       http.post<never, StreamParams>(`${TEST_BASE_URL}/api/agents/agent-1/stream`, async ({ request }) => {
@@ -93,7 +97,16 @@ describe('useChat when the reply fails mid-stream', () => {
 
     const failures = result.current.messages.filter(message => message.content.metadata?.status === 'error');
     expect(failures).toHaveLength(1);
-    expect(failures[0]!.content.parts).toEqual([{ type: 'error', error: providerFailure }]);
+    expect(failures[0]!.content.parts).toEqual([
+      {
+        type: 'error',
+        error: expect.objectContaining({ name: 'AI_APICallError', message: FAILURE_MESSAGE, statusCode: 529 }),
+      },
+    ]);
+    const transcript = JSON.stringify(result.current.messages);
+    for (const secret of ['api.anthropic.com', 'SECRET SYSTEM PROMPT', 'secret_tool', 'sk-secret', 'secret-host']) {
+      expect(transcript).not.toContain(secret);
+    }
   });
 
   it('rejects sendMessage and stops running when the connection drops without an error chunk', async () => {

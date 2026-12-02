@@ -7,6 +7,7 @@ import type {
   MastraToolInvocation,
   MastraToolInvocationPart,
 } from '@mastra/core/agent/message-list';
+import { toPersistedErrorIdentity } from '@mastra/core/error';
 import type {
   AgentChunkType,
   ChunkType,
@@ -72,19 +73,14 @@ function toolErrorText(error: unknown): string {
   return String(error);
 }
 
-const hasMessage = (error: unknown): error is { message: string; name?: unknown } =>
-  typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string';
-
 /**
- * Why a run failed, as the server sent it: the server sends and saves it in one public form, so it is shown as is.
- * A server that predates that form sends every own field of the error except its stack, and drops the name `Error`.
- * Those fields are kept too: the server decides what leaves it, and filtering here would hide nothing already sent.
+ * Why a run failed, in the public form the server also saves. A current server already sends that form, which passes
+ * through unchanged. A server that predates it sends every own field of the error except its stack, including the
+ * request url, the request body (system prompt, conversation, tool schemas) and the response headers. The transcript
+ * may be kept, resent or shown in full, so those fields are dropped here.
  */
-const failureOf = (error: unknown): MastraErrorPart['error'] => {
-  if (hasMessage(error)) return { ...error, name: typeof error.name === 'string' ? error.name : 'Error' };
-  if (typeof error === 'string') return { name: 'Error', message: error };
-  return { name: 'Error', message: 'Unknown error' };
-};
+const failureOf = (error: unknown): MastraErrorPart['error'] =>
+  typeof error === 'string' ? { name: 'Error', message: error } : toPersistedErrorIdentity(error);
 
 type AgentChildMessage =
   | { type: 'text'; content: string }
