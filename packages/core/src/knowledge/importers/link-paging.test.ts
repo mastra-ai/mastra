@@ -23,17 +23,30 @@ describe('importer link repair past one flush', () => {
       ],
     });
     const host = knowledge.importers!.host;
-    const started = await host.startRun('b1');
-    if (started.status !== 'started') throw new Error('not started');
-    let seq = started.lastSeq;
-    const flush = async (ops: KnowledgeImporterOp[]) =>
-      host.flush({
-        runId: started.runId,
-        generation: started.generation,
-        seq: ++seq,
-        digest: await knowledgeImporterFlushDigest({ ops }),
-        ops,
-      });
+    const start = async () => {
+      const started = await host.startRun('b1');
+      if (started.status !== 'started') throw new Error('not started');
+      let seq = started.lastSeq;
+      const flush = async (ops: KnowledgeImporterOp[]) =>
+        host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+      const finish = () =>
+        host.finishRun({
+          runId: started.runId,
+          generation: started.generation,
+          outcome: 'succeeded',
+          backlog: false,
+          lastSeq: seq,
+        });
+      return { flush, finish };
+    };
+    const first = await start();
+    const flush = first.flush;
     const home = (title: string): KnowledgeImporterOp => ({
       op: 'upsert',
       item: { sourceId: 'home', title, body: 'home' },
@@ -74,14 +87,18 @@ describe('importer link repair past one flush', () => {
 
     // Renamed: every "Home" link stops resolving.
     const renamed = await flush([home('House')]);
-    expect(renamed).toMatchObject({ updated: 1, refused: [], pending: true });
+    expect(renamed).toMatchObject({ updated: 1, refused: [], pending: true, linksPending: 50 });
     expect(renamed).not.toHaveProperty('fallback');
     expect(await stillHome()).toBe(50);
 
-    // The next flush's settle slice rewrites the rest.
-    const settled = await flush([]);
+    // The run ends there, so it chains, and the chained run's settle slice rewrites the rest.
+    expect(await first.finish()).toMatchObject({ chain: true });
+    const second = await start();
+    const settled = await second.flush([]);
     expect(settled).toMatchObject({ pending: false });
     expect(settled).not.toHaveProperty('fallback');
+    expect(settled).not.toHaveProperty('linksPending');
     expect(await stillHome()).toBe(0);
+    expect(await second.finish()).toMatchObject({ chain: false });
   });
 });

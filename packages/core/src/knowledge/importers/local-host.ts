@@ -715,6 +715,7 @@ export function createLocalKnowledgeImporterHost(
                 ...applied.counts,
                 refused: applied.refused,
                 pending: settled?.pending ?? false,
+                ...(settled?.linksPending ? { linksPending: settled.linksPending } : {}),
                 ...(applied.fallback ? { fallback: applied.fallback } : {}),
               };
               await importers.recordFlush({
@@ -905,15 +906,21 @@ export function createLocalKnowledgeImporterHost(
             return runReceipt(canceled);
           }
           // Chain on settle work left only when this run's settling made progress and didn't give up,
-          // so a parent that never arrives can't chain runs forever (O3 §C′).
+          // so a parent that never arrives can't chain runs forever (O3 §C′). Linking pages left to
+          // re-resolve always chain: each run's slice re-resolves up to 1,000 of them, so it ends.
           const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
-          const pending = (last?.receipt as KnowledgeImporterFlushReceipt | undefined)?.pending === true;
+          const lastReceipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
+          const pending = lastReceipt?.pending === true;
+          const linksPending = (lastReceipt?.linksPending ?? 0) > 0;
           const binding = await importers.getBinding(run.bindingId);
           const gaveUp =
             !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
           const chain =
             normalized.backlog ||
-            (normalized.outcome === 'succeeded' && pending && !gaveUp && (run.counts.settled ?? 0) > 0);
+            (normalized.outcome === 'succeeded' &&
+              pending &&
+              !gaveUp &&
+              ((run.counts.settled ?? 0) > 0 || linksPending));
           const finished = await importers.finishRun({
             runId: run.id,
             generation: request.generation,

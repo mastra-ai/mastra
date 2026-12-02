@@ -129,6 +129,8 @@ export interface KnowledgeImportSettleResult {
   settled: number;
   /** The slice ran from the first unsettled node, so it saw every repair queued before it started. */
   fromStart: boolean;
+  /** Linking pages still waiting for their links to be re-resolved, past this flush's link budget. */
+  linksPending?: number;
 }
 
 /**
@@ -145,7 +147,7 @@ export const KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY = 'mastra:settle:seen';
  * link repair left for later: more pages linked to what a flush wrote than one flush rewrites. Each
  * settle slice rewrites some from their bodies as they are then, until none are left.
  */
-const LINKS_PENDING_KEY = 'mastra:links:pending';
+const KNOWLEDGE_IMPORT_LINKS_PENDING_KEY = 'mastra:links:pending';
 
 /** An unresolved link as the node map lists it, with its label. */
 const encodeLink = (link: KnowledgeImporterNodeLink) => JSON.stringify([link.sourceId, link.rel]);
@@ -372,8 +374,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   // Linking pages this flush may still re-resolve (MAX_KNOWLEDGE_LINK_REPAIR_SOURCES): batched link
   // repairs and the settle slice share it, and what's past it waits for the next flush's slice.
   let linkBudget = MAX_KNOWLEDGE_LINK_REPAIR_SOURCES;
-  // Set once this flush left linking pages for later slices.
-  let linksDeferred = false;
+  // How many linking pages wait for later slices, once this flush deferred some; 0 until then.
+  let linksDeferred = 0;
   /**
    * Link-index work for a written page: a sync of its body links, then maybe a refresh of the links to
    * it. Run now, or after the batched write in one repair when deciding over the working copy.
@@ -1297,32 +1299,38 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     result.settle = {
       ...settled,
       // The slice's own batched repairs may defer pages too.
-      pending: settled.pending || links.pending || linksDeferred,
+      pending: settled.pending || links.left > 0,
       settled: settled.settled + links.settled,
+      ...(links.left ? { linksPending: links.left } : {}),
     };
   }
   return result;
 
   /** Adds `pageIds` to the binding's pages waiting for their links to be re-resolved. */
-  async function deferLinkRepairs(store: KnowledgeImportersStorage, pageIds: string[]) {
+  async function deferLinkRepairs(store: KnowledgeImportersStorage, pageIds: string[]): Promise<number> {
     const state = await store.getState(binding.id);
-    const waiting = new Set<string>(state[LINKS_PENDING_KEY] ? JSON.parse(state[LINKS_PENDING_KEY]) : []);
+    const waiting = new Set<string>(
+      state[KNOWLEDGE_IMPORT_LINKS_PENDING_KEY] ? JSON.parse(state[KNOWLEDGE_IMPORT_LINKS_PENDING_KEY]) : [],
+    );
     for (const id of pageIds) waiting.add(id);
-    await store.setState(binding.id, { [LINKS_PENDING_KEY]: JSON.stringify([...waiting].sort()) });
+    await store.setState(binding.id, { [KNOWLEDGE_IMPORT_LINKS_PENDING_KEY]: JSON.stringify([...waiting].sort()) });
+    return waiting.size;
   }
 
   /**
    * Re-resolves, from their bodies as they are now, the waiting pages this flush's link budget still
-   * covers, before the slice's time is up. Pending while any are left.
+   * covers, before the slice's time is up, and counts the ones left.
    */
-  async function settleLinks(budget: KnowledgeImportSettleBudget): Promise<{ pending: boolean; settled: number }> {
-    if (!canRepairKnowledgeLinksInBatch(input.storage)) return { pending: false, settled: 0 };
+  async function settleLinks(budget: KnowledgeImportSettleBudget): Promise<{ left: number; settled: number }> {
+    if (!canRepairKnowledgeLinksInBatch(input.storage)) return { left: 0, settled: 0 };
     // A flush that deferred pages spent its whole budget; the host's read of the state is from before.
-    if (linksDeferred) return { pending: true, settled: 0 };
+    if (linksDeferred) return { left: linksDeferred, settled: 0 };
     const state = budget.state ?? (await input.importers.getState(binding.id));
-    const waiting: string[] = state[LINKS_PENDING_KEY] ? JSON.parse(state[LINKS_PENDING_KEY]) : [];
-    if (!waiting.length) return { pending: false, settled: 0 };
-    if (linkBudget <= 0 || Date.now() >= budget.until) return { pending: true, settled: 0 };
+    const waiting: string[] = state[KNOWLEDGE_IMPORT_LINKS_PENDING_KEY]
+      ? JSON.parse(state[KNOWLEDGE_IMPORT_LINKS_PENDING_KEY])
+      : [];
+    if (!waiting.length) return { left: 0, settled: 0 };
+    if (linkBudget <= 0 || Date.now() >= budget.until) return { left: waiting.length, settled: 0 };
     budget.onStart?.();
     const now = waiting.slice(0, linkBudget);
     const pages: KnowledgePage[] = [];
@@ -1331,11 +1339,14 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         ...(await input.storage.getPages({ ids: now.slice(i, i + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES), read: 'all' })),
       );
     }
-    await repairKnowledgeLinks(input.storage, { synced: pages, refreshed: [] });
+    const repaired = await repairKnowledgeLinks(input.storage, { synced: pages, refreshed: [] }, { limit: linkBudget });
     linkBudget -= now.length;
-    const left = waiting.slice(now.length);
-    await input.importers.setState(binding.id, { [LINKS_PENDING_KEY]: left.length ? JSON.stringify(left) : '' });
-    return { pending: left.length > 0, settled: now.length };
+    // The batch is within the budget, so nothing comes back deferred today; keep any that would.
+    const left = [...repaired.deferred, ...waiting.slice(now.length)];
+    await input.importers.setState(binding.id, {
+      [KNOWLEDGE_IMPORT_LINKS_PENDING_KEY]: left.length ? JSON.stringify(left) : '',
+    });
+    return { left: left.length, settled: now.length };
   }
 
   /**
@@ -1587,8 +1598,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
             );
             linkBudget -= repaired.rewritten;
             if (repaired.deferred.length) {
-              await deferLinkRepairs(real.importers, repaired.deferred);
-              linksDeferred = true;
+              linksDeferred = await deferLinkRepairs(real.importers, repaired.deferred);
             }
           } catch (error) {
             if (error instanceof KnowledgeLinkRepairUnsupportedError) throw new BatchFallback(error.reason);
