@@ -13,7 +13,6 @@ import {
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
   KnowledgeUnsupportedCapabilityError,
-  MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
 } from '../storage/domains/knowledge';
 import type { ToolAction } from '../tools';
@@ -365,33 +364,12 @@ async function bestEffort<T>(
 const PATH_LIKE_NAME = /^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+$/;
 
 /**
- * A warning for `created`, a page at the scope root with a key-shaped name like "platform/areas/x", which is
- * almost always a path given as the title. One lookup: if the run can read the section the name's leading
- * segments point to (and it isn't `created` itself), the warning names it; otherwise it is the generic hint.
+ * A warning for a page created at the scope root with a key-shaped name like "platform/areas/x", which is
+ * almost always a path given as the title. It needs no lookup, so it can't fail after the write commits.
  */
-async function rootPathNameWarning(
-  run: KnowledgeRun,
-  scope: KnowledgePage,
-  created: KnowledgePage,
-): Promise<string | undefined> {
-  const name = created.name;
+function rootPathNameWarning(scope: KnowledgePage, name: string): string | undefined {
   if (!PATH_LIKE_NAME.test(name)) return undefined;
-  const segments = name.split('/');
-  const section = `${scope.address}#${segments.slice(0, -1).join('/')}`;
-  let found: KnowledgePage | undefined;
-  // The section is found by key path, so it sits segments.length - 1 levels deep; a page moved under it
-  // would be one deeper, which create and move refuse past the max. Skip the lookup instead of suggesting that move.
-  if (segments.length <= MAX_KNOWLEDGE_PAGE_DEPTH) {
-    try {
-      found = await run.page(section);
-    } catch (error) {
-      if (!(error instanceof KnowledgeNotFoundError)) throw error;
-    }
-  }
-  if (found && found.id !== created.id) {
-    return `"${name}" was created at the root of ${scope.address}. Section "${section}" exists: move this page there with op "move", scope "${scope.address}", parent "${section}", then edit its name to a plain title. Links that use its old name may need updating.`;
-  }
-  return `"${name}" was created at the root of ${scope.address}; name is only a title, not a path. To nest a page, pass parent (a section's ref from a Knowledge result or pinned page) and a one-segment key.`;
+  return `"${name}" was created at the root of ${scope.address}; name is only a title, not a path. To nest a page, pass parent (a section's ref from a Knowledge result or pinned page) and a one-segment key. To fix this page, move it under the right parent with op "move".`;
 }
 
 async function visibleNote(run: KnowledgeRun, id: string): Promise<{ note: KnowledgeNote; page: KnowledgePage }> {
@@ -1488,10 +1466,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           await refreshKnowledgeLinksTo(storage, [created]);
         });
         return done(created, {
-          warning:
-            parent.id === scope.id
-              ? await bestEffort(host, 'placement', () => rootPathNameWarning(run, scope, created))
-              : undefined,
+          warning: parent.id === scope.id ? rootPathNameWarning(scope, created.name) : undefined,
           links: await bodyLinks(created),
         });
       }

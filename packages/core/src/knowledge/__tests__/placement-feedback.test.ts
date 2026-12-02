@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { setRunAgentScopes } from '../../agent/scopes';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
-import { MAX_KNOWLEDGE_PAGE_DEPTH } from '../../storage/domains/knowledge';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 
@@ -23,79 +22,37 @@ function setup() {
 }
 
 describe('knowledge_page feedback on a path given as a root page name', () => {
-  it('names the full section when it exists, and following the move keeps the page id', async () => {
-    const { page, call } = setup();
-    const platform = await page({ name: 'Platform', key: 'platform' });
-    await page({ name: 'Areas', key: 'areas', parent: platform.page.id });
-
+  it('gives the generic nesting guidance for a key-shaped root name', async () => {
+    const { page } = setup();
     const created = await page({ name: 'platform/areas/x' });
-
     expect(created.page.name).toBe('platform/areas/x');
     expect(created.warning).toBe(
-      '"platform/areas/x" was created at the root of org:acme. Section "org:acme#platform/areas" exists: move this page there with op "move", scope "org:acme", parent "org:acme#platform/areas", then edit its name to a plain title. Links that use its old name may need updating.',
-    );
-    const moved = await call('knowledge_page', {
-      op: 'move',
-      page: created.page.id,
-      scope: 'org:acme',
-      parent: 'org:acme#platform/areas',
-    });
-    expect(moved.page.id).toBe(created.page.id);
-    const section = await call('knowledge_read', { page: 'org:acme#platform/areas' });
-    expect(JSON.stringify(section)).toContain(created.page.id);
-  });
-
-  it('gives the generic warning when only a shallower section exists', async () => {
-    const { page } = setup();
-    await page({ name: 'Platform', key: 'platform' });
-    const created = await page({ name: 'platform/areas/x' });
-    expect(created.warning).toBe(
-      '"platform/areas/x" was created at the root of org:acme; name is only a title, not a path. To nest a page, pass parent (a section\'s ref from a Knowledge result or pinned page) and a one-segment key.',
+      '"platform/areas/x" was created at the root of org:acme; name is only a title, not a path. To nest a page, pass parent (a section\'s ref from a Knowledge result or pinned page) and a one-segment key. To fix this page, move it under the right parent with op "move".',
     );
   });
 
-  it('names no section from a scope the run cannot read', async () => {
-    const { page, other } = setup();
-    const secret = await other.page({ scope: 'org:other', name: 'Platform', key: 'platform' });
-    expect(secret.page.ref).toBe('org:other#platform');
-    const created = await page({ name: 'platform/x' });
-    expect(created.warning).not.toContain('org:other');
-    expect(created.warning).not.toContain('Section');
-    expect(created.warning).toContain('name is only a title, not a path');
-  });
-
-  it('does not warn for titles with "/" even when a section at their first segment exists', async () => {
+  it('does not warn for titles with "/" that are not key-shaped, even when a section at their first segment exists', async () => {
     const { page } = setup();
-    await page({ name: 'CI', key: 'CI' });
-    await page({ name: 'Q3', key: 'Q3' });
-    await page({ name: 'A', key: 'a' });
-    await page({ name: 'Café', key: 'café' });
+    for (const [name, key] of [
+      ['CI', 'CI'],
+      ['Q3', 'Q3'],
+      ['A', 'a'],
+      ['Café', 'café'],
+    ])
+      await page({ name, key });
     for (const name of ['CI/CD', 'Q3/Q4 plan', 'a/b testing', 'café/menu']) {
       expect((await page({ name })).warning, name).toBeUndefined();
     }
   });
 
-  it('suggests the section move for a lowercase title like "n/a" when section "n" exists', async () => {
-    const { page } = setup();
-    await page({ name: 'N', key: 'n' });
-    expect((await page({ name: 'n/a' })).warning).toContain('Section "org:acme#n" exists: move this page there');
-  });
-
-  it('makes no section lookup for a plain title at the root', async () => {
+  it('makes no store lookup for the warning, whatever the name', async () => {
     const storage = new InMemoryStore();
     const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
     const { page } = caller(knowledge, ['org:acme']);
-    await page({ name: 'Seed', key: 'seed' });
+    await page({ name: 'Platform', key: 'platform' });
     const lookups = vi.spyOn((await storage.getStore('knowledge'))!, 'getPageByPath');
-    for (const name of ['Billing', 'a/b testing', 'café/menu']) {
-      expect((await page({ name })).warning, name).toBeUndefined();
-    }
+    for (const name of ['Billing', 'a/b testing', 'café/menu', 'platform/x']) await page({ name });
     expect(lookups).not.toHaveBeenCalled();
-  });
-
-  it('does not warn for a title like "CI/CD"', async () => {
-    const { page } = setup();
-    expect((await page({ name: 'CI/CD' })).warning).toBeUndefined();
   });
 
   it('does not warn for a path-like name nested with parent and key', async () => {
@@ -104,67 +61,6 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     const nested = await page({ name: 'runbooks/deploy', key: 'deploy', parent: runbooks.page.ref });
     expect(nested.page.ref).toBe('org:acme#runbooks/deploy');
     expect(nested.warning).toBeUndefined();
-  });
-
-  it('makes at most one section lookup for a 200-segment name', async () => {
-    const storage = new InMemoryStore();
-    const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
-    const { page } = caller(knowledge, ['org:acme']);
-    await page({ name: 'Seed', key: 'seed' });
-    const pages = await storage.getStore('knowledge');
-    const lookups = vi.spyOn(pages!, 'getPageByPath');
-
-    const created = await page({ name: Array.from({ length: 200 }, (_, i) => `s${i}`).join('/') });
-
-    expect(created.page).toBeDefined();
-    expect(created.warning).toContain('name is only a title, not a path');
-    expect(lookups.mock.calls.length).toBeLessThanOrEqual(1);
-  });
-
-  it('still names a section one level above the maximum depth, and that move is accepted', async () => {
-    const { page, call } = setup();
-    const keys = Array.from({ length: MAX_KNOWLEDGE_PAGE_DEPTH - 1 }, (_, i) => `d${i}`);
-    let parent: string | undefined;
-    for (const key of keys)
-      parent = (await page({ name: key.toUpperCase(), key, ...(parent ? { parent } : {}) })).page.id;
-    const section = `org:acme#${keys.join('/')}`;
-
-    const created = await page({ name: `${keys.join('/')}/leaf` });
-
-    expect(created.warning).toContain(`Section "${section}" exists`);
-    const moved = await call('knowledge_page', {
-      op: 'move',
-      page: created.page.id,
-      scope: 'org:acme',
-      parent: section,
-    });
-    expect(moved.page.id).toBe(created.page.id);
-  });
-
-  it('gives the generic warning when the section is already at the maximum page depth', async () => {
-    const { page, call } = setup();
-    const keys = Array.from({ length: MAX_KNOWLEDGE_PAGE_DEPTH }, (_, i) => `d${i}`);
-    let parent: string | undefined;
-    for (const key of keys)
-      parent = (await page({ name: key.toUpperCase(), key, ...(parent ? { parent } : {}) })).page.id;
-    const section = `org:acme#${keys.join('/')}`;
-    expect((await call('knowledge_read', { page: section })).page.ref).toBe(section);
-
-    const created = await page({ name: `${keys.join('/')}/leaf` });
-
-    await expect(
-      call('knowledge_page', { op: 'move', page: created.page.id, scope: 'org:acme', parent: section }),
-    ).rejects.toThrow(`more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels`);
-    expect(created.warning).not.toContain('Section');
-    expect(created.warning).toContain('name is only a title, not a path');
-  });
-
-  it('gives the generic warning when the section ref is the created page itself', async () => {
-    const { page } = setup();
-    const created = await page({ name: 'billing/refunds', key: 'billing' });
-    expect(created.page.ref).toBe('org:acme#billing');
-    expect(created.warning).not.toContain('Section');
-    expect(created.warning).toContain('name is only a title, not a path');
   });
 });
 
@@ -301,7 +197,7 @@ describe('Knowledge write feedback on unresolved links', () => {
     const created = await page({ name: 'platform/x', body: 'See [[Somewhere]].' });
 
     expect(created.page.name).toBe('platform/x');
-    expect(created.warning).toBeUndefined();
+    expect(created.warning).toContain('name is only a title, not a path');
     expect(created.unresolvedLinks).toBeUndefined();
     expect(warn.mock.calls.flat().join('\n')).toContain('the write itself succeeded: Error: adapter down');
   });
