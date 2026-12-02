@@ -279,6 +279,8 @@ async function persistOAuthCredential({
     await authStorage.addAccount(authProviderId, credentials);
     return {};
   }
+  // Another instance may have written the file since this one read it: decide from what it holds now.
+  authStorage.reload();
   const accounts = authStorage.listAccounts(authProviderId);
   const replaceAccountId = 'accountId' in target ? target.accountId : undefined;
   // As in tenant mode, a subscription already held under another account renews that one:
