@@ -8,7 +8,7 @@ describe('thinkingProviderOptions', () => {
   });
 
   it('sends Anthropic adaptive effort or a token budget by model', () => {
-    expect(thinkingProviderOptions('mastra/anthropic/claude-sonnet-4-6', 'high')).toEqual({
+    expect(thinkingProviderOptions('anthropic/claude-sonnet-4-6', 'high')).toEqual({
       anthropic: { thinking: { type: 'adaptive', display: 'summarized' }, effort: 'high' },
     });
     expect(thinkingProviderOptions('anthropic/claude-sonnet-4-5', 'medium')).toEqual({
@@ -18,8 +18,24 @@ describe('thinkingProviderOptions', () => {
   });
 
   it('sends OpenAI reasoning effort and Google thinking config', () => {
-    expect(thinkingProviderOptions('mastra/openai/gpt-5', 'low')).toEqual({ openai: { reasoningEffort: 'low' } });
+    expect(thinkingProviderOptions('openai/gpt-5', 'low')).toEqual({ openai: { reasoningEffort: 'low' } });
     expect(thinkingProviderOptions('google/gemini-2.5-pro', 'high')?.google).toHaveProperty('thinkingConfig');
+  });
+
+  // The gateway's chat endpoint reads only OpenRouter's `reasoning`; its Anthropic client reads the native key.
+  it('also asks a Gateway-routed OpenAI, Anthropic or Google model in the OpenRouter format', () => {
+    expect(thinkingProviderOptions('mastra/openai/gpt-5', 'low')).toEqual({
+      openai: { reasoningEffort: 'low' },
+      openrouter: { reasoning: { effort: 'low' } },
+    });
+    expect(thinkingProviderOptions('mastra/anthropic/claude-sonnet-4-6', 'high')).toEqual({
+      anthropic: { thinking: { type: 'adaptive', display: 'summarized' }, effort: 'high' },
+      openrouter: { reasoning: { effort: 'high' } },
+    });
+    expect(thinkingProviderOptions('mastra/google/gemini-2.5-pro', 'high')?.openrouter).toEqual({
+      reasoning: { effort: 'high' },
+    });
+    expect(thinkingProviderOptions('mastra/anthropic/claude-3-5-haiku', 'high')).toBeUndefined();
   });
 
   it('uses the OpenRouter format for other Gateway-routed models', () => {

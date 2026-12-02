@@ -22,19 +22,21 @@ const entry = (modelId: string, rest: Partial<StorageModelListEntry> = {}): Stor
 /**
  * A stored agent saved with an ordered model list (Studio, or a managed agent on Platform) must run on that list:
  * the first model that answers wins, and each model gets the thinking level saved on its own entry.
- * The model is aimock at the wire level. aimock's journal drops the Responses `reasoning` field when it normalizes a
- * request, so the reasoning effort is read from the HTTP body itself, through a fetch spy that still calls through.
+ * The model is aimock at the wire level, standing in for OpenAI and for the Mastra gateway. aimock's journal drops
+ * the reasoning fields when it normalizes a request, so they are read from the HTTP body itself, through a fetch spy
+ * that still calls through.
  */
 describe('stored agent with a model list', () => {
   let llm: LLMock;
-  const previousBaseUrl = process.env.OPENAI_BASE_URL;
-  const previousKey = process.env.OPENAI_API_KEY;
 
   beforeAll(async () => {
     llm = new LLMock({ port: 0 });
     await llm.start();
-    process.env.OPENAI_BASE_URL = `${llm.url.replace(/\/+$/, '')}/v1`;
-    process.env.OPENAI_API_KEY = 'aimock-test-key';
+    const mockUrl = llm.url.replace(/\/+$/, '');
+    vi.stubEnv('OPENAI_BASE_URL', `${mockUrl}/v1`);
+    vi.stubEnv('OPENAI_API_KEY', 'aimock-test-key');
+    vi.stubEnv('MASTRA_GATEWAY_URL', mockUrl);
+    vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'msk_aimock-test-key');
   });
 
   afterEach(() => {
@@ -45,11 +47,7 @@ describe('stored agent with a model list', () => {
 
   afterAll(async () => {
     await llm?.stop();
-    // Assigning undefined would store the string "undefined", so remove variables that weren't set before.
-    if (previousBaseUrl === undefined) delete process.env.OPENAI_BASE_URL;
-    else process.env.OPENAI_BASE_URL = previousBaseUrl;
-    if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
-    else process.env.OPENAI_API_KEY = previousKey;
+    vi.unstubAllEnvs();
   });
 
   async function storedAgent(modelList: StorageModelListEntry[]) {
@@ -62,7 +60,7 @@ describe('stored agent with a model list', () => {
         id: 'release-notes',
         name: 'Release notes',
         instructions: 'Be brief.',
-        model: { provider: 'openai', name: modelList[0]!.modelId },
+        model: { provider: modelList[0]!.provider, name: modelList[0]!.modelId },
         modelList,
       },
     });
@@ -76,13 +74,14 @@ describe('stored agent with a model list', () => {
     ...new Set(llm.getRequests().map(request => (request.body as { model?: string } | null)?.model)),
   ];
 
-  /** The JSON bodies sent to the OpenAI Responses endpoint, read before aimock normalizes them. */
-  function recordResponsesBodies() {
+  /** The JSON bodies sent to the model server, read before aimock normalizes them. */
+  function recordRequestBodies() {
     const bodies: Array<{ model?: string; reasoning?: { effort?: string } }> = [];
     const realFetch = globalThis.fetch;
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/v1/responses') && typeof init?.body === 'string') bodies.push(JSON.parse(init.body));
+      if (url.startsWith(llm.url.replace(/\/+$/, '')) && typeof init?.body === 'string')
+        bodies.push(JSON.parse(init.body));
       return realFetch(input, init);
     });
     return (model: string) => bodies.filter(body => body.model === model);
@@ -95,7 +94,7 @@ describe('stored agent with a model list', () => {
       llm.on({ model: PRIMARY }, { error: { message: 'overloaded', type: 'server_error' }, status: 500 });
       llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
       const agent = await storedAgent([entry(PRIMARY), entry(FALLBACK, { thinkingLevel: 'high' })]);
-      const bodiesTo = recordResponsesBodies();
+      const bodiesTo = recordRequestBodies();
 
       const result = await agent.generate('Summarize the release.');
 
@@ -114,5 +113,18 @@ describe('stored agent with a model list', () => {
 
     expect(result.text).toBe(FALLBACK_REPLY);
     expect(modelsTried()).toEqual([FALLBACK]);
+  });
+
+  // Platform saves every managed agent's models as `mastra/<provider>/<model>`, served by the gateway's chat endpoint.
+  it('sends a model routed through the Mastra gateway the thinking level saved on its entry', async () => {
+    const gatewayModel = `openai/${FALLBACK}`;
+    llm.on({ model: gatewayModel }, { content: FALLBACK_REPLY });
+    const agent = await storedAgent([entry(gatewayModel, { provider: 'mastra', thinkingLevel: 'high' })]);
+    const bodiesTo = recordRequestBodies();
+
+    const result = await agent.generate('Summarize the release.');
+
+    expect(result.text).toBe(FALLBACK_REPLY);
+    expect(bodiesTo(gatewayModel)[0]?.reasoning).toMatchObject({ effort: 'high' });
   });
 });
