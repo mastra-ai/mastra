@@ -75,8 +75,6 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
     bindingLabelFilters: true,
     // Binding sets the project's Work board up for alert triage.
     bindingRequiresAdmin: true,
-    // One alert source feeds several Factory projects, each taking the alerts its labels match.
-    bindingLabelFilters: true,
     listSources: () => this.#listSources(),
     listItems: async () => ({ items: [], nextCursor: null }),
     listIssues: async () => ({ issues: [], nextCursor: null }),
