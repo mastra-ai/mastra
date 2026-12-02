@@ -8,6 +8,8 @@ import {
   emptyEntityNames,
   emptyFeedback,
   emptyTraceSpanScores,
+  traceLight,
+  traceLightWithPayload,
   traceSpans,
   traceSpansWithPayload,
   emptyEnvironments,
@@ -121,6 +123,7 @@ const useDrawerHandlers = () => {
       HttpResponse.json(emptyTraceSpanScores),
     ),
     http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)),
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () => HttpResponse.json(traceLight)),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(traceSpans)),
   );
 };
@@ -174,6 +177,9 @@ describe('LogsPage log drawer', () => {
   describe('when the opened trace has a span whose payload holds the searched term', () => {
     it('keeps only the span matching the payload text in the trace drawer search', async () => {
       server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () =>
+          HttpResponse.json(traceLightWithPayload),
+        ),
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(traceSpansWithPayload)),
       );
       renderPage('/logs?logId=log-1');

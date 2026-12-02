@@ -12,6 +12,8 @@ import { queryPageFromList } from './fixtures/thread-traces';
 import { panelScorers } from './fixtures/trace-panel';
 import {
   TRACE_ID,
+  panelTraceLight,
+  panelTraceLightWithRootEntity,
   panelTraceSpans,
   scoreStarted,
   skillSignalRootDetail,
@@ -74,6 +76,8 @@ const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number }
       const detail = spanDetailById[spanId];
       return detail ? HttpResponse.json(detail) : HttpResponse.json({ error: 'not found' }, { status: 404 });
     }),
+    // The span rows come from the light trace; the tabs read the full one.
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () => HttpResponse.json(panelTraceLight)),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(panelTraceSpans)),
     http.get(`${TEST_BASE_URL}/api/observability/feedback`, () =>
       HttpResponse.json({ feedback: [], pagination: { page: 0, perPage: 10, total: 0, hasMore: false } }),
@@ -83,6 +87,14 @@ const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number }
     http.get(`${TEST_BASE_URL}/api/tools`, () => HttpResponse.json({})),
   );
 };
+
+/** Serves the light trace with its root span run by another entity. */
+const serveRootEntity = (entity: Parameters<typeof panelTraceLightWithRootEntity>[0]) =>
+  server.use(
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () =>
+      HttpResponse.json(panelTraceLightWithRootEntity(entity)),
+    ),
+  );
 
 /**
  * Controlled-selection harness: the panel is controlled by its parent in both real
@@ -97,8 +109,6 @@ function Harness({
   return (
     <TraceSpanPanel
       traceId={TRACE_ID}
-      spans={panelTraceSpans.spans}
-      isLoadingSpans={false}
       selectedSpanId={selectedSpanId}
       onSpanSelect={spanId => {
         setSelectedSpanId(spanId ?? null);
@@ -198,7 +208,7 @@ describe('TraceSpanPanel', () => {
     const { queryClient } = renderPanel();
 
     expect(await screen.findByRole('heading', { name: `Trace ${TRACE_ID.slice(0, 6)}` })).not.toBeNull();
-    expect(screen.getByText('Root agent run')).not.toBeNull();
+    expect(await screen.findByText('Root agent run')).not.toBeNull();
     expect(screen.getByText('First tool call')).not.toBeNull();
     expect(screen.getByText('Second tool call')).not.toBeNull();
     // No span selected → no span detail panel.
@@ -242,6 +252,7 @@ describe('TraceSpanPanel', () => {
     );
     const { queryClient } = renderPanel({ initialSpanId: 'root01' });
 
+    await screen.findByText('Root agent run');
     fireEvent.click(await screen.findByRole('tab', { name: /^Input/ }));
     const skill = await screen.findByLabelText('Skill: weather-check');
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -325,31 +336,18 @@ describe('TraceSpanPanel', () => {
 
   it('given a workflow root span, then the entity opens its workflow graph', async () => {
     installHandlers();
+    serveRootEntity({ entityType: 'workflow_run', entityId: 'daily-report', entityName: 'Daily report' });
     const navigate = vi.fn();
-    renderPanel(
-      {
-        spans: panelTraceSpans.spans.map(span =>
-          span.parentSpanId == null
-            ? { ...span, entityType: 'workflow_run', entityId: 'daily-report', entityName: 'Daily report' }
-            : span,
-        ),
-      },
-      undefined,
-      navigate,
-    );
+    renderPanel({}, undefined, navigate);
 
     fireEvent.click(await screen.findByRole('button', { name: /Daily report/ }));
     expect(navigate).toHaveBeenCalledWith('/workflows/daily-report');
   });
 
-  const withRootEntity = (entityType: string, entityId: string, entityName: string) =>
-    panelTraceSpans.spans.map(span =>
-      span.parentSpanId == null ? { ...span, entityType, entityId, entityName } : span,
-    );
-
   it('given the app has no agent route, then the agent entity is shown as text', async () => {
     installHandlers();
-    renderPanel({ spans: withRootEntity('agent_run', 'chef', 'Chef agent') }, { agentLink: () => '' });
+    serveRootEntity({ entityType: 'agent_run', entityId: 'chef', entityName: 'Chef agent' });
+    renderPanel({}, { agentLink: () => '' });
 
     expect(await screen.findByText(/Chef agent/)).not.toBeNull();
     expect(screen.queryByRole('button', { name: /Chef agent/ })).toBeNull();
@@ -357,7 +355,8 @@ describe('TraceSpanPanel', () => {
 
   it('given the app has no workflow route, then the workflow entity is shown as text', async () => {
     installHandlers();
-    renderPanel({ spans: withRootEntity('workflow_run', 'daily-report', 'Daily report') }, { workflowLink: () => '' });
+    serveRootEntity({ entityType: 'workflow_run', entityId: 'daily-report', entityName: 'Daily report' });
+    renderPanel({}, { workflowLink: () => '' });
 
     expect(await screen.findByText(/Daily report/)).not.toBeNull();
     expect(screen.queryByRole('button', { name: /Daily report/ })).toBeNull();
@@ -390,6 +389,8 @@ describe('TraceSpanPanel', () => {
         }),
       );
       const { queryClient } = renderPanel();
+      // The reader scores the trace once it shows.
+      await screen.findByText('Root agent run');
 
       fireEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
       const dialog = await screen.findByRole('dialog', { name: 'Score trace' });

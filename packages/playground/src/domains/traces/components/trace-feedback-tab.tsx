@@ -32,8 +32,9 @@ export function TraceFeedbackTab({ traceId, variant, feedbackOptions }: TraceFee
   const remove = useDeleteFeedback({ traceId });
   const updateReviewStatus = useUpdateFeedbackReviewStatus();
 
+  if (feedback.isLoading) return <FeedbackThreadSkeleton variant={variant} />;
   if (feedback.error) return <FeedbackThreadError />;
-  if (!feedback.data) return <FeedbackThreadSkeleton variant={variant} />;
+  if (!feedback.data) return null;
 
   return (
     <FeedbackThread

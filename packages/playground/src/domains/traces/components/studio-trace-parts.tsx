@@ -1,14 +1,18 @@
 import { TraceScoresList } from '@mastra/playground-ui/domains/scores/components/trace-scores-list';
 import type { FeedbackOptions } from '@mastra/playground-ui/domains/traces/components/feedback-options';
+import {
+  SpanDataPanelError,
+  SpanDataPanelSkeleton,
+} from '@mastra/playground-ui/domains/traces/components/span-data-panel';
 import { TracePanel, useTracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
 import { getTraceThreadId } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
 import { useDownloadTraceJson } from '@mastra/playground-ui/domains/traces/hooks/use-download-trace-json';
+import { is404NotFoundError } from '@mastra/react/hooks/query';
 import { useScorers, useTraceSpanScores, useTriggerScorer } from '@mastra/react/hooks/scores';
 import { useSpanDetail, useSpanFeedback, useTraceFeedback } from '@mastra/react/hooks/traces';
 import type { ReactNode } from 'react';
 import { useFullTrace, useFullTraceSpans } from '../hooks/use-full-trace-spans';
 import { LiveSpanInput, LiveSpanOutput, LiveTraceMessages } from './live-parts';
-import { SpanDetailFallback } from './span-detail-fallback';
 import { SpanFeedbackTab } from './span-feedback-tab';
 import { TraceFeedbackTab } from './trace-feedback-tab';
 
@@ -20,9 +24,10 @@ import { TraceFeedbackTab } from './trace-feedback-tab';
 
 /** The Messages view: the agent turn the trace recorded, with the chat's live tool cards. */
 export function StudioTraceMessages({ onHighlightSpans }: { onHighlightSpans?: (spanIds: string[]) => void }) {
-  const { data, error } = useFullTrace();
+  const { data, isLoading, error } = useFullTrace();
+  if (isLoading) return <TracePanel.MessagesSkeleton />;
   if (error) return <TracePanel.MessagesError error={error} />;
-  if (!data) return <TracePanel.MessagesSkeleton />;
+  if (!data) return null;
   return <LiveTraceMessages spans={data.spans} onHighlightSpans={onHighlightSpans} />;
 }
 
@@ -92,10 +97,16 @@ export function StudioSpanDetail({ withFeedback = false, feedbackOptions }: Stud
     queryOptions: { enabled: withFeedback && isOpen },
   });
 
+  // Same part in every branch, so the column (and its open tab) stays mounted while the record loads.
+  if (detail.isLoading) return <TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />} />;
+  // A span the store doesn't know falls through to the part's "Span not found".
+  if (detail.error && !is404NotFoundError(detail.error)) {
+    return <TracePanel.SpanDetail fallback={<SpanDataPanelError error={detail.error} />} />;
+  }
+
   return (
     <TracePanel.SpanDetail
       span={detail.data?.span}
-      fallback={<SpanDetailFallback error={detail.error} isLoading={detail.isLoading} />}
       traceSpans={traceSpans}
       // Each tab loads what it draws when it opens: the tool registry, the live tool cards.
       input={<LiveSpanInput />}
@@ -125,8 +136,9 @@ export function StudioScoreDialog() {
 function StudioScorerPicker() {
   const scorers = useScorers();
   const triggerScorer = useTriggerScorer();
+  if (scorers.isLoading) return <TracePanel.ScorerPickerSkeleton />;
   if (scorers.error) return <TracePanel.ScorerPickerError />;
-  if (!scorers.data) return <TracePanel.ScorerPickerSkeleton />;
+  if (!scorers.data) return null;
   return <TracePanel.ScorerPicker scorers={scorers.data} onTriggerScorer={triggerScorer.mutateAsync} />;
 }
 

@@ -2,16 +2,14 @@ import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { formatHierarchicalSpans } from '@mastra/playground-ui/domains/traces/components/format-hierarchical-spans';
-import {
-  SpanDataPanelNotFound,
-  SpanDataPanelSkeleton,
-} from '@mastra/playground-ui/domains/traces/components/span-data-panel';
+import { SpanDataPanelSkeleton } from '@mastra/playground-ui/domains/traces/components/span-data-panel';
 import { SpanDataPanelView } from '@mastra/playground-ui/domains/traces/components/span-data-panel-view';
 import { TraceSpanTimeline } from '@mastra/playground-ui/domains/traces/components/trace-span-timeline';
 import { TraceSummaryDescription } from '@mastra/playground-ui/domains/traces/components/trace-summary-description';
 import type { LightSpanRecord, SpanRecord } from '@mastra/playground-ui/domains/traces/types';
 import type { App } from '@modelcontextprotocol/ext-apps';
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { AppState, AskButton } from './host';
 import { callTool } from './mcp-app';
 
@@ -43,6 +41,9 @@ async function loadRest(app: App, trace: LightTrace): Promise<{ spans: LightSpan
 /** The app's card already frames the trace, so its panels drop their own edge and rounding inside it. */
 const IN_CARD = 'shadow-none [--studio-frame-radius:0px]';
 
+/** What a `callTool` read is at: loading, failed with the tool's message, or loaded. */
+type ToolRead<T> = { status: 'loading' } | { status: 'error'; message: string } | { status: 'loaded'; value: T };
+
 function SpanPanel({
   app,
   traceId,
@@ -54,38 +55,49 @@ function SpanPanel({
   spanId: string;
   onClose: () => void;
 }) {
-  const [state, setState] = useState<{ span?: SpanRecord; error?: string; loading: boolean }>({ loading: true });
+  const [read, setRead] = useState<ToolRead<SpanRecord | undefined>>({ status: 'loading' });
   useEffect(() => {
     let current = true;
-    setState({ loading: true });
+    setRead({ status: 'loading' });
     callTool(app, 'get_span', { traceId, spanId }).then(
       result => {
         const span = (result as { span?: SpanRecord })?.span ?? (result as SpanRecord | undefined);
-        if (current) setState({ span, loading: false });
+        if (current) setRead({ status: 'loaded', value: span });
       },
-      (error: Error) => current && setState({ error: error.message, loading: false }),
+      (error: Error) => current && setRead({ status: 'error', message: error.message }),
     );
     return () => {
       current = false;
     };
   }, [app, traceId, spanId]);
 
-  if (state.error) {
+  if (read.status === 'loading') {
+    return (
+      <SpanCard spanId={spanId}>
+        <SpanDataPanelView traceId={traceId} spanId={spanId} fallback={<SpanDataPanelSkeleton />} onClose={onClose} />
+      </SpanCard>
+    );
+  }
+  if (read.status === 'error') {
     return (
       <Txt variant="body-sm" tone="muted" className="p-4">
-        {state.error}
+        {read.message}
       </Txt>
     );
   }
   return (
+    <SpanCard spanId={spanId}>
+      {/* No record: the panel says the span wasn't found. */}
+      <SpanDataPanelView traceId={traceId} spanId={spanId} span={read.value} onClose={onClose} />
+    </SpanCard>
+  );
+}
+
+/** The span panel inside the app's card. */
+function SpanCard({ spanId, children }: { spanId: string; children: ReactNode }) {
+  return (
     <DataPanel variant="inline" title={`Span ${spanId}`} className={IN_CARD}>
-      <SpanDataPanelView
-        traceId={traceId}
-        spanId={spanId}
-        span={state.span}
-        fallback={state.loading ? <SpanDataPanelSkeleton /> : <SpanDataPanelNotFound />}
-        onClose={onClose}
-      />
+      {children}
     </DataPanel>
   );
 }
@@ -204,37 +216,41 @@ export function OpenedTrace({ app, trace, spanId }: { app: App; trace: LightTrac
 
 /** Loads a trace through `get_trace` and draws it, with `spanId` open when given. */
 export function TraceById({ app, traceId, spanId }: { app: App; traceId: string; spanId?: string }) {
-  const [state, setState] = useState<{ trace?: LightTrace; error?: string }>({});
+  const [read, setRead] = useState<ToolRead<LightTrace>>({ status: 'loading' });
   useEffect(() => {
     let current = true;
-    setState({});
+    setRead({ status: 'loading' });
     callTool(app, 'get_trace', { traceId }).then(
       result => {
         if (!current) return;
-        setState(isLightTrace(result) ? { trace: result } : { error: 'The tool returned no trace.' });
+        setRead(
+          isLightTrace(result)
+            ? { status: 'loaded', value: result }
+            : { status: 'error', message: 'The tool returned no trace.' },
+        );
       },
-      (error: Error) => current && setState({ error: error.message }),
+      (error: Error) => current && setRead({ status: 'error', message: error.message }),
     );
     return () => {
       current = false;
     };
   }, [app, traceId]);
 
-  if (state.error) {
-    return (
-      <Txt variant="body-sm" tone="muted" className="p-4">
-        {state.error}
-      </Txt>
-    );
-  }
-  if (!state.trace) {
+  if (read.status === 'loading') {
     return (
       <div className="flex min-h-25 items-center justify-center">
         <Spinner size="sm" aria-label="Loading the trace" />
       </div>
     );
   }
-  return <OpenedTrace app={app} trace={state.trace} spanId={spanId} />;
+  if (read.status === 'error') {
+    return (
+      <Txt variant="body-sm" tone="muted" className="p-4">
+        {read.message}
+      </Txt>
+    );
+  }
+  return <OpenedTrace app={app} trace={read.value} spanId={spanId} />;
 }
 
 /** An opened trace with a way back to the list it was opened from. */

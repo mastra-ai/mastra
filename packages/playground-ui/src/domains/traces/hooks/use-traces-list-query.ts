@@ -30,6 +30,8 @@ export type UseTracesListQueryArgs = {
 export type TracesListQuery = {
   /** Every page loaded so far; `undefined` until the first one arrives. Pass it as `TracesExplorer`'s `rows`. */
   rows?: TracesListViewTrace[];
+  /** The first page is loading: render `TracesExplorer.ListSkeleton` in the list's place. */
+  isLoading: boolean;
   /** The list failed: render `TracesExplorer.ListError` (or a retry of your own) as `TracesExplorer.Body`'s `fallback`. */
   error?: Error;
   hasNextPage: boolean;
@@ -71,6 +73,7 @@ export function useTracesListQuery({
 
   return {
     rows: list.isLoading ? undefined : list.rows,
+    isLoading: list.isLoading,
     error: list.error ?? undefined,
     hasNextPage: list.hasNextPage,
     isFetchingNextPage: list.isFetchingNextPage,

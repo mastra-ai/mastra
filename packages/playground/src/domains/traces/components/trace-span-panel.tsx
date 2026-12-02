@@ -1,7 +1,8 @@
-import { TracePanel, useTracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
-import type { TracePanelFrameProps, TracePanelSpan } from '@mastra/playground-ui/domains/traces/components/trace-panel';
+import { TracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
+import type { TracePanelFrameProps } from '@mastra/playground-ui/domains/traces/components/trace-panel';
 import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/hooks/use-studio-trace-navigation';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
+import { useTraceLightSpans } from '@mastra/react/hooks/traces';
 import { useFullTraceSpans } from '../hooks/use-full-trace-spans';
 import { StudioDownloadButton, StudioScoreDialog, StudioSpanDetail, StudioTraceSide } from './studio-trace-parts';
 import { LiveKitRecordingReview } from '@/domains/voice/components/livekit-recording-review';
@@ -9,10 +10,6 @@ import { LiveKitRecordingReview } from '@/domains/voice/components/livekit-recor
 export interface TraceSpanPanelProps {
   /** Keep the panel mounted and pass `undefined` to close it, so the drawer animates out. */
   traceId?: string;
-  /** The trace's spans, as the caller loaded them (`getTrace`); omitted while they load. */
-  spans?: TracePanelSpan[];
-  /** The caller is still loading the spans: the panel holds the rows that draw them with skeletons. */
-  isLoadingSpans: boolean;
   /** The span a branch view is anchored on; omitted, the panel anchors on the root span. */
   anchorSpanId?: string;
   /** Controlled span selection, `null` for none. */
@@ -30,13 +27,12 @@ export interface TraceSpanPanelProps {
 }
 
 /**
- * Studio's trace → span drilldown drawer: a `TracePanel` composition whose parts each load, through the
- * Mastra client, what they draw. The caller loads the trace's spans.
+ * Studio's trace → span drilldown drawer: a `TracePanel` composition that loads the trace's spans through the
+ * Mastra client and holds the slots that draw them with their skeletons until they land. Its other parts
+ * each load what they draw.
  */
 export function TraceSpanPanel({
   traceId,
-  spans,
-  isLoadingSpans,
   anchorSpanId,
   selectedSpanId,
   onSpanSelect,
@@ -51,6 +47,8 @@ export function TraceSpanPanel({
   // Studio opens the entity, tools and delegated agents through its router; the trace page is the caller's.
   const navigation = { ...useStudioTraceNavigation(), onOpenTrace: traceHref ? () => navigate(traceHref) : undefined };
   const hasSide = withFeedback || !!onScoreSelect;
+  const { data, isLoading } = useTraceLightSpans({ traceId, queryOptions: { enabled: !!traceId } });
+  const spans = data?.spans;
 
   return (
     <TracePanel
@@ -79,13 +77,19 @@ export function TraceSpanPanel({
             }
           />
         }
-        summary={isLoadingSpans ? <TracePanel.SummarySkeleton /> : <TraceSummary />}
+        summary={isLoading ? <TracePanel.SummarySkeleton /> : <TraceSummary />}
         body={
           <TracePanel.Body
             side={
-              hasSide && (
-                <TraceSide isLoading={isLoadingSpans} withFeedback={withFeedback} onScoreSelect={onScoreSelect} />
-              )
+              hasSide &&
+              (isLoading ? (
+                <TracePanel.SideSkeleton />
+              ) : (
+                <StudioTraceSide
+                  withFeedback={withFeedback}
+                  onScoreSelect={onScoreSelect && traceId ? scoreId => onScoreSelect(traceId, scoreId) : undefined}
+                />
+              ))
             }
             main={
               <TracePanel.Main
@@ -93,7 +97,7 @@ export function TraceSpanPanel({
                   <TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />
                 }
                 notices={<TracePanel.RootError />}
-                spans={isLoadingSpans ? <TracePanel.SpansSkeleton /> : <TraceSpans />}
+                spans={isLoading ? <TracePanel.SpansSkeleton /> : <TraceSpans />}
               />
             }
             span={<StudioSpanDetail withFeedback={withFeedback} />}
@@ -113,18 +117,4 @@ function TraceSummary() {
 
 function TraceSpans() {
   return <TracePanel.Spans traceSpans={useFullTraceSpans()} />;
-}
-
-type TraceSideProps = Pick<TraceSpanPanelProps, 'withFeedback' | 'onScoreSelect'> & { isLoading: boolean };
-
-/** Feedback and scores next to the spans; held by its skeleton until the spans land. */
-function TraceSide({ isLoading, withFeedback, onScoreSelect }: TraceSideProps) {
-  const { traceId } = useTracePanel();
-  if (isLoading) return <TracePanel.SideSkeleton />;
-  return (
-    <StudioTraceSide
-      withFeedback={withFeedback}
-      onScoreSelect={onScoreSelect && (scoreId => onScoreSelect(traceId, scoreId))}
-    />
-  );
 }

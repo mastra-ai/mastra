@@ -106,15 +106,15 @@ export function ThreadsExplorerBody({ selectedThreadId, onSelectedThreadChange, 
                 />
               </ActionRow.Start>
               <ActionRow.End>
-                {columnsMenu ? (
+                {columnsMenu.isLoading ? (
+                  <ColumnsMenuSkeleton />
+                ) : (
                   <ColumnsMenu
                     scope="threads"
                     value={columns.preferences}
                     onChange={columns.setPreferences}
-                    support={columnsMenu}
+                    support={columnsMenu.data}
                   />
-                ) : (
-                  <ColumnsMenuSkeleton />
                 )}
               </ActionRow.End>
             </ActionRow>

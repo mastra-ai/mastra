@@ -8,6 +8,7 @@ import { TracePanel, useTracePanelSide } from '../../trace-panel';
 import type { TracePanelSpan, TraceSideView, TraceSpanView } from '../../trace-panel';
 import type { TraceStreamingTimings } from '../../trace-span-timeline';
 import { getTraceRootSpan } from '../../trace-thread-context';
+import { useFixtureTrace } from './use-fixture-trace';
 import type { DataPanelDrawerProps } from '@/ds/components/DataPanel';
 
 /** Where a host shows the trace: as a list's side drawer, or as a trace page. */
@@ -15,9 +16,8 @@ export type FullTracePanelPlacement = 'traces-list' | 'trace-page';
 
 export interface FullTracePanelProps {
   traceId?: string;
+  /** The trace's spans, as the host's data hook (`useFixtureTrace`) hands them over. */
   spans: TracePanelSpan[] | undefined;
-  /** The host is still loading the trace: it fills the slots that draw the spans with their skeletons. */
-  isLoading?: boolean;
   onDownloadTrace?: (traceId: string) => Promise<unknown>;
   searchQuery?: string;
   onSearchQueryChange?: (query: string) => void;
@@ -57,13 +57,13 @@ export interface FullTracePanelProps {
 }
 
 /**
- * A host composing every part of `TracePanel`, driven by props: the specs of the parts run through it,
- * the way a real host fills the slots.
+ * A host composing every part of `TracePanel`: the specs of the parts run through it, the way a real host
+ * fills the slots. Like a real host, it gets the trace from its data hook (`useFixtureTrace`) and picks the
+ * skeletons itself while the trace is in flight.
  */
 export function FullTracePanel({
   traceId,
-  spans,
-  isLoading,
+  spans: givenSpans,
   onDownloadTrace,
   searchQuery,
   onSearchQueryChange,
@@ -100,6 +100,8 @@ export function FullTracePanel({
   onSpanViewChange,
   spanPanelSlot,
 }: FullTracePanelProps) {
+  const trace = useFixtureTrace(givenSpans);
+  const { isLoading, spans } = trace;
   const isOnTracePage = placement === 'trace-page';
   const [ownSideView, setOwnSideView] = useState<string>();
   const rootSpanId = getTraceRootSpan(spans, anchorSpanId)?.spanId;

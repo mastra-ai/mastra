@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { TraceErrorDetails, TraceErrorDetailsError } from '../trace-error-details';
+import { TraceErrorDetails, TraceErrorDetailsError, TraceErrorDetailsSkeleton } from '../trace-error-details';
 import { TracesListLoadMore, TracesListLoadingMore, TracesListView, TracesListViewSkeleton } from '../traces-list-view';
 import type { TracesListViewTrace } from '../traces-list-view';
 import {
@@ -443,6 +443,24 @@ describe('TracesListView — failed row error', () => {
 
       expect(await navigator.clipboard.readText()).toBe(fullErrorMessage);
       expect(onTraceClick).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('while the host loads the full error', () => {
+    it('keeps the preview and says the full error is on its way', async () => {
+      const user = userEvent.setup();
+      render(
+        <TracesListView
+          traces={[failedRow]}
+          onTraceClick={vi.fn()}
+          errorDetails={row => <TraceErrorDetailsSkeleton errorPreview={row.errorPreview} />}
+        />,
+      );
+
+      await user.hover(screen.getByText(errorPreview));
+
+      expect(await screen.findByRole('status', { name: 'Loading the full error' })).toBeTruthy();
+      expect(screen.getAllByText(errorPreview)).toHaveLength(2);
     });
   });
 
@@ -931,7 +949,7 @@ describe('TracesListView — scroll container', () => {
   const gridOf = (container: HTMLElement) => container.querySelector('[style*="grid-template-columns"]');
 
   it('keeps the same scroll container once a query resolves', () => {
-    const { container, rerender } = render(<TracesListView traces={[]} isLoading onTraceClick={vi.fn()} />);
+    const { container, rerender } = render(<TracesListView traces={[]} onTraceClick={vi.fn()} />);
     const gridBefore = gridOf(container);
 
     rerender(<TracesListView traces={[makeTrace({ traceId: 'trace-1' })]} onTraceClick={vi.fn()} />);

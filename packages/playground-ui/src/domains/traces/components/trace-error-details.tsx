@@ -29,3 +29,12 @@ export function TraceErrorDetails({ span, errorPreview }: TraceErrorDetailsProps
 export function TraceErrorDetailsError({ errorPreview }: TraceErrorPreviewProps) {
   return <TraceErrorSummary name="Error" message={errorPreview} notice="Couldn't load the full error." />;
 }
+
+/** The stored preview while the host loads the span record behind it. */
+export function TraceErrorDetailsSkeleton({ errorPreview }: TraceErrorPreviewProps) {
+  return (
+    <div role="status" aria-label="Loading the full error">
+      <TraceErrorSummary name="Error" message={errorPreview} notice="Loading the full error…" />
+    </div>
+  );
+}

@@ -9,7 +9,7 @@ import { SPAN_LIST_SORT_FIELDS } from '@mastra/playground-ui/domains/observabili
 import { SpansExplorer } from '@mastra/playground-ui/domains/spans/components/spans-explorer';
 import { useSpansFilterBarFields } from '@mastra/playground-ui/domains/spans/hooks/use-spans-filter-bar-fields';
 import { useSpansHistogramQuery } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
-import type { SpansHistogramQuery } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
+import type { UseSpansHistogramQueryArgs } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
 import {
   resolveSpansSupport,
   useSpansListRequest,
@@ -23,7 +23,6 @@ import {
   EMPTY_TRACES_SELECTION,
   TRACES_SORT_FIELDS,
   TracesExplorer,
-  useTraceUsageColumns,
 } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import type {
   TracesExplorerState,
@@ -33,12 +32,11 @@ import type {
 import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
 import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
+import { useTracesCapabilities } from '@mastra/playground-ui/domains/traces/hooks/use-traces-capabilities';
 import { useTracesDiscoveryQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-query';
 import { useTracesFilterSuggestionsQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-filter-suggestions-query';
 import { useTracesHistogramQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-histogram-query';
 import { useTracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
-import type { TracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
-import { useTracesUsageQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-usage-query';
 import { MastraReactProvider } from '@mastra/react';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import type { App } from '@modelcontextprotocol/ext-apps';
@@ -228,17 +226,30 @@ function TracesList({
   sort: TracesSort;
   onSortChange: (next: TracesSort) => void;
 }) {
-  const { data: capabilities } = useObservabilityCapabilities();
+  // A server that can't report its capabilities lists through the legacy endpoint.
+  const capabilities = useTracesCapabilities();
   const columns = useTraceColumnPreferences();
   const list = useTracesListQuery({
     filters: state.filters,
     sort,
     columns: columns.preferences,
-    capabilities,
+    capabilities: capabilities.data,
     features: FEATURES,
   });
-  const discovery = useTracesDiscoveryQuery({ filters: state.filters, capabilities, features: FEATURES });
-  if (!capabilities) return <TracesPageSkeleton columnPreferences={columns.preferences} />;
+  const discovery = useTracesDiscoveryQuery({
+    filters: state.filters,
+    capabilities: capabilities.data,
+    features: FEATURES,
+  });
+  if (capabilities.isLoading) return <TracesPageSkeleton columnPreferences={columns.preferences} />;
+
+  // A failed page waits for the reader's retry, instead of asking again on every scroll.
+  const canLoadMore = list.hasNextPage && !list.error;
+  const footer = list.isFetchingNextPage ? (
+    <TracesExplorer.LoadingMore />
+  ) : (
+    canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+  );
 
   return (
     <TracesExplorer
@@ -250,27 +261,28 @@ function TracesList({
       onSortChange={onSortChange}
       columns={columns.preferences}
       onColumnsChange={columns.setPreferences}
-      capabilities={capabilities}
+      capabilities={capabilities.data}
       rows={list.rows}
-      discovery={discovery}
+      discovery={discovery.data}
       features={FEATURES}
     >
       {/* The toolbar waits for the filter fields, so the filter bar never shows without the fields it offers. */}
-      {discovery ? (
+      {discovery.isLoading ? (
+        <TracesExplorer.Skeleton />
+      ) : (
         <TracesExplorer.Body
           toolbar={
             <div className="flex items-center justify-between gap-2">
-              <TracesFilterBar filters={state.filters} capabilities={capabilities} />
+              <TracesFilterBar filters={state.filters} capabilities={capabilities.data} />
               <TracesExplorer.ColumnsMenu />
             </div>
           }
-          chart={<TracesHistogram filters={state.filters} capabilities={capabilities} />}
+          chart={<TracesHistogram filters={state.filters} capabilities={capabilities.data} />}
           fallback={list.error && <TracesExplorer.ListError error={list.error} />}
         >
-          <TracesRows list={list} />
+          {/* No usage columns here: the app's tools serve no metrics. */}
+          {list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesExplorer.List footer={footer} />}
         </TracesExplorer.Body>
-      ) : (
-        <TracesExplorer.Skeleton />
       )}
     </TracesExplorer>
   );
@@ -284,34 +296,22 @@ function TracesFilterBar({ filters, capabilities }: TracesQueryProps) {
 }
 
 function TracesHistogram({ filters, capabilities }: TracesQueryProps) {
-  const histogram = useTracesHistogramQuery({ filters, capabilities, features: FEATURES });
-  if (!histogram) return null;
-  if (histogram.error) return <TracesExplorer.HistogramError />;
-  if (!histogram.data) return <TracesExplorer.HistogramSkeleton />;
-  return <TracesExplorer.Histogram data={histogram.data} />;
-}
-
-function TracesRows({ list }: { list: TracesListQuery }) {
-  const { usageEnabled } = useTraceUsageColumns();
-  const traceIds = (list.rows ?? []).map(row => row.traceId);
-  const usage = useTracesUsageQuery({ traceIds, enabled: usageEnabled && !!list.rows });
-  if (!list.rows) return <TracesExplorer.ListSkeleton />;
-  return <TracesExplorer.List usage={usage} footer={<TracesFooter list={list} />} />;
-}
-
-function TracesFooter({ list }: { list: TracesListQuery }) {
-  if (list.isFetchingNextPage) return <TracesExplorer.LoadingMore />;
-  // A failed page waits for the reader's retry, instead of asking again on every scroll.
-  if (list.hasNextPage && !list.error) return <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />;
-  return null;
+  const { data, isLoading, error } = useTracesHistogramQuery({ filters, capabilities, features: FEATURES });
+  if (isLoading) return <TracesExplorer.HistogramSkeleton />;
+  if (error) return <TracesExplorer.HistogramError />;
+  // The store can't count these filters: no chart.
+  if (!data) return null;
+  return <TracesExplorer.Histogram data={data} />;
 }
 
 function SpansTab({ app }: { app: App }) {
-  const { data: capabilities } = useObservabilityCapabilities();
+  const { data: capabilities, isLoading } = useObservabilityCapabilities();
   const [open, setOpen] = useState<{ traceId: string; spanId: string }>();
   if (open)
     return <TraceView app={app} traceId={open.traceId} spanId={open.spanId} onBack={() => setOpen(undefined)} />;
-  if (!capabilities) return <TracesPageSkeleton />;
+  if (isLoading) return <TracesPageSkeleton />;
+  // The tab shows only for a store that reports span queries.
+  if (!capabilities) return null;
   return (
     <SpansList
       capabilities={capabilities}
@@ -334,7 +334,6 @@ function SpansList({
   const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
   const fields = useSpansFilterBarFields({ timeRange: filters.timeRange, withTokenSearch });
-  const histogram = useSpansHistogramQuery({ timeRange: filters.timeRange, where });
   const columnsMenu = useColumnsMenuSupport({ scope: 'spans' });
 
   return (
@@ -351,13 +350,15 @@ function SpansList({
         toolbar={
           <div className="flex items-center justify-between gap-2">
             <SpansExplorer.FilterBar fields={fields} />
-            {columnsMenu ? <SpansExplorer.ColumnsMenu support={columnsMenu} /> : <ColumnsMenuSkeleton />}
+            {columnsMenu.isLoading ? <ColumnsMenuSkeleton /> : <SpansExplorer.ColumnsMenu support={columnsMenu.data} />}
           </div>
         }
-        chart={histogram && <SpansChart histogram={histogram} />}
+        chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
         fallback={list.isError && <SpansExplorer.ListError error={list.error} />}
       >
-        {list.spans ? (
+        {list.isLoading ? (
+          <SpansExplorer.ListSkeleton />
+        ) : (
           <SpansExplorer.List
             footer={
               list.isFetchingNextPage ? (
@@ -367,18 +368,19 @@ function SpansList({
               )
             }
           />
-        ) : (
-          <SpansExplorer.ListSkeleton />
         )}
       </SpansExplorer.Body>
     </SpansExplorer>
   );
 }
 
-function SpansChart({ histogram }: { histogram: SpansHistogramQuery }) {
-  if (histogram.error) return <SpansExplorer.HistogramError />;
-  if (!histogram.data) return <SpansExplorer.HistogramSkeleton />;
-  return <SpansExplorer.Histogram data={histogram.data} />;
+function SpansHistogram({ timeRange, where }: UseSpansHistogramQueryArgs) {
+  const { data, isLoading, error } = useSpansHistogramQuery({ timeRange, where });
+  if (isLoading) return <SpansExplorer.HistogramSkeleton />;
+  if (error) return <SpansExplorer.HistogramError />;
+  // The store can't count this window: no chart.
+  if (!data) return null;
+  return <SpansExplorer.Histogram data={data} />;
 }
 
 function ThreadsTab() {
@@ -405,13 +407,15 @@ const VIEW_LABELS: Record<View, string> = {
  */
 function Views({ app, opened, onClearQuery }: { app: App; opened: Opened; onClearQuery: () => void }) {
   const trace = useObservabilityViews({ current: 'traces', features: FEATURES });
-  const { data, isLoading } = useObservabilityCapabilities();
+  // Waits for the first answer only: a failed request asked again (each tab's mount retries it) must not
+  // unmount the tabs, which would ask again on their next mount.
+  const { data, isFetched } = useObservabilityCapabilities();
   const [view, setView] = useState<View>(opened.view);
   // Each drilldown remounts its tab on the new filters.
   const [traces, setTraces] = useState({ key: 0, filters: opened.filters });
   const [logs, setLogs] = useState({ key: 0, params: opened.logParams });
 
-  if (trace.isLoading || isLoading) {
+  if (!isFetched) {
     return (
       <div className="flex min-h-25 items-center justify-center">
         <Spinner size="sm" aria-label="Loading observability" />

@@ -1,17 +1,20 @@
 import { TraceScoresTab } from '@mastra/playground-ui/domains/scores/components/trace-scores-tab';
 import type { FeedbackOptions } from '@mastra/playground-ui/domains/traces/components/feedback-options';
-import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import {
+  SpanDataPanelError,
+  SpanDataPanelSkeleton,
+} from '@mastra/playground-ui/domains/traces/components/span-data-panel';
+import { ThreadTrace, useThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { getTraceRootSpan } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
 import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/hooks/use-studio-trace-navigation';
 import { useThreadTraceSpans } from '@mastra/playground-ui/domains/traces/hooks/use-thread-trace-spans';
-import type { ThreadTurnSpans } from '@mastra/playground-ui/domains/traces/hooks/use-thread-trace-spans';
 import { useTracesListSource } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-source';
 import type { UseTracesListSourceArgs } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-source';
+import { is404NotFoundError } from '@mastra/react/hooks/query';
 import { useSpanDetail, useTraceSpans } from '@mastra/react/hooks/traces';
 import { useMemo, useState } from 'react';
 import { LiveSpanInput, LiveSpanOutput, LiveTurnMessages } from './live-parts';
-import { SpanDetailFallback } from './span-detail-fallback';
 import { TraceFeedbackTab } from './trace-feedback-tab';
 
 // `queryTraces` requires a time range; start at the epoch so it covers the whole thread, like the legacy endpoint.
@@ -109,11 +112,6 @@ function LoadedThread({
   const isReady = turns.every(turn => !firstPage.has(turn.traceId) || !turn.isLoading);
 
   const [selectedSpan, setSelectedSpan] = useState<ThreadTraceSelectedSpan | null>(null);
-  const spanDetail = useSpanDetail({
-    traceId: selectedSpan?.traceId,
-    spanId: selectedSpan?.spanId,
-    queryOptions: { enabled: !!selectedSpan },
-  });
   // The rows read their spans passively; this active observer keeps the selected trace fresh on focus/reconnect.
   useTraceSpans({ traceId: selectedSpan?.traceId, queryOptions: { enabled: !!selectedSpan } });
   // Studio opens each turn's trace, tools and delegated agents through its router.
@@ -133,15 +131,7 @@ function LoadedThread({
         onSelectedSpanChange?.(selected);
       }}
       onLoadOlder={onLoadOlder}
-      spanDetail={
-        <ThreadTrace.SpanDetail
-          span={spanDetail.data?.span}
-          fallback={<SpanDetailFallback error={spanDetail.error} isLoading={spanDetail.isLoading} />}
-          // Each tab loads what it draws when it opens: the tool registry, the turn's spans, the live tool cards.
-          input={<LiveSpanInput />}
-          output={<LiveSpanOutput />}
-        />
-      }
+      spanDetail={<ThreadSpanDetail />}
     >
       {turns.map((turn, index) => {
         const rootSpanId = getTraceRootSpan(turn.spans)?.spanId;
@@ -151,7 +141,7 @@ function LoadedThread({
             traceId={turn.traceId}
             label={`Turn ${index + 1}`}
             link={<ThreadTrace.TraceLink />}
-            messages={<TurnMessages turn={turn} />}
+            messages={<TurnMessages traceId={turn.traceId} />}
             feedback={
               withFeedback && (
                 <TraceFeedbackTab
@@ -172,7 +162,7 @@ function LoadedThread({
                 />
               )
             }
-            spans={turn.spans ? <ThreadTrace.Spans spans={turn.spans} /> : <ThreadTrace.SpansSkeleton />}
+            spans={<TurnSpans traceId={turn.traceId} />}
           />
         );
       })}
@@ -180,9 +170,44 @@ function LoadedThread({
   );
 }
 
-/** A turn's messages: its skeleton while its spans load, why they failed, or the turn with live tool cards. */
-function TurnMessages({ turn }: { turn: ThreadTurnSpans }) {
-  if (turn.error) return <ThreadTrace.TurnMessagesError error={turn.error} />;
-  if (!turn.spans) return <ThreadTrace.TurnMessagesSkeleton />;
-  return <LiveTurnMessages spans={turn.spans} />;
+/** A turn's messages with the chat's live tool cards, from the turn's spans the thread already loads. */
+function TurnMessages({ traceId }: { traceId: string }) {
+  const { data, isLoading, error } = useTraceSpans({ traceId, passive: true });
+  if (isLoading) return <ThreadTrace.TurnMessagesSkeleton />;
+  if (error) return <ThreadTrace.TurnMessagesError error={error} />;
+  if (!data) return null;
+  return <LiveTurnMessages spans={data.spans} />;
+}
+
+/** A turn's span tree, from the same spans; the messages next to it say why when they failed. */
+function TurnSpans({ traceId }: { traceId: string }) {
+  const { data, isLoading } = useTraceSpans({ traceId, passive: true });
+  if (isLoading) return <ThreadTrace.SpansSkeleton />;
+  if (!data) return null;
+  return <ThreadTrace.Spans spans={data.spans} />;
+}
+
+/** The span the reader opened: its record, with the tool registry and live tool cards in its tabs. */
+function ThreadSpanDetail() {
+  const { selected } = useThreadTrace();
+  const detail = useSpanDetail({
+    traceId: selected?.traceId,
+    spanId: selected?.spanId,
+    queryOptions: { enabled: !!selected },
+  });
+
+  // Same part in every branch, so the column (and its open tab) stays mounted while the record loads.
+  if (detail.isLoading) return <ThreadTrace.SpanDetail fallback={<SpanDataPanelSkeleton />} />;
+  // A span the store doesn't know falls through to the part's "Span not found".
+  if (detail.error && !is404NotFoundError(detail.error)) {
+    return <ThreadTrace.SpanDetail fallback={<SpanDataPanelError error={detail.error} />} />;
+  }
+  return (
+    <ThreadTrace.SpanDetail
+      span={detail.data?.span}
+      // Each tab loads what it draws when it opens: the tool registry, the turn's spans, the live tool cards.
+      input={<LiveSpanInput />}
+      output={<LiveSpanOutput />}
+    />
+  );
 }

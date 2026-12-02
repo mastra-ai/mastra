@@ -36,8 +36,9 @@ export function SpanFeedbackTab({ traceId, spanId, feedbackOptions }: SpanFeedba
   const remove = useDeleteFeedback({ traceId, spanId });
   const updateReviewStatus = useUpdateFeedbackReviewStatus();
 
+  if (feedback.isLoading) return <FeedbackThreadSkeleton />;
   if (feedback.error) return <FeedbackThreadError />;
-  if (!feedback.data) return <FeedbackThreadSkeleton />;
+  if (!feedback.data) return null;
 
   return (
     <FeedbackThread

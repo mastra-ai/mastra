@@ -130,6 +130,14 @@ it('lists traces from a store without trace queries', async () => {
   expect(typeof list?.args.perPage).toBe('number');
 });
 
+it("lists traces from a server that can't report its store's capabilities", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: false, withCapabilities: false });
+  await openList(mcp, 'list_traces', {});
+
+  expect(await screen.findByText('weather-agent')).toBeTruthy();
+  expect(mcp.calls.some(call => call.tool === 'list_traces')).toBe(true);
+});
+
 it("opens the model's log query on the Logs tab and keeps its level until cleared", async () => {
   const mcp = observabilityExplorerServer({ traceQuery: true, logs: true });
   await openList(mcp, 'list_logs', { level: 'error' });

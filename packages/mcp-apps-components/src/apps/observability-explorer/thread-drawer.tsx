@@ -1,14 +1,12 @@
 import {
-  SpanDataPanelNotFound,
+  SpanDataPanelError,
   SpanDataPanelSkeleton,
 } from '@mastra/playground-ui/domains/traces/components/span-data-panel';
-import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import { ThreadTrace, useThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { TraceThreadPanelView } from '@mastra/playground-ui/domains/traces/components/trace-thread-panel-view';
-import { useThreadTraceSpans } from '@mastra/playground-ui/domains/traces/hooks/use-thread-trace-spans';
-import type { ThreadTurnSpans } from '@mastra/playground-ui/domains/traces/hooks/use-thread-trace-spans';
 import { useTracesListSource } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-source';
-import { useSpanDetail } from '@mastra/react/hooks/traces';
+import { useSpanDetail, useTraceSpans } from '@mastra/react/hooks/traces';
 import { useState } from 'react';
 
 // `query_traces` requires a time range; start at the epoch so it covers the whole thread.
@@ -62,8 +60,8 @@ function ThreadTurns({ threadId, onSelectedSpanChange }: ThreadTurnsProps) {
     }),
   });
 
-  if (error) return <ThreadTrace.Error error={error} />;
   if (isLoading) return <ThreadTrace.Skeleton withFeedback={false} />;
+  if (error) return <ThreadTrace.Error error={error} />;
   if (rows.length === 0) return <ThreadTrace.Empty />;
 
   return (
@@ -83,16 +81,9 @@ type LoadedTurnsProps = Pick<ThreadTurnsProps, 'onSelectedSpanChange'> & {
   onLoadOlder: () => void;
 };
 
-/** Each turn's spans, and the record of the span the reader opens. */
+/** The thread's turns: each turn's slots and the open span's detail load what they draw. */
 function LoadedTurns({ traceIds, onLoadOlder, onSelectedSpanChange }: LoadedTurnsProps) {
-  const turns = useThreadTraceSpans(traceIds);
   const [selectedSpan, setSelectedSpan] = useState<ThreadTraceSelectedSpan | null>(null);
-  const detail = useSpanDetail({
-    traceId: selectedSpan?.traceId,
-    spanId: selectedSpan?.spanId,
-    queryOptions: { enabled: !!selectedSpan },
-  });
-
   return (
     <ThreadTrace
       traceIds={traceIds}
@@ -102,28 +93,47 @@ function LoadedTurns({ traceIds, onLoadOlder, onSelectedSpanChange }: LoadedTurn
         onSelectedSpanChange(selected);
       }}
       onLoadOlder={onLoadOlder}
-      spanDetail={
-        <ThreadTrace.SpanDetail
-          span={detail.data?.span}
-          fallback={detail.isLoading ? <SpanDataPanelSkeleton /> : <SpanDataPanelNotFound />}
-        />
-      }
+      spanDetail={<ThreadSpanDetail />}
     >
-      {turns.map((turn, index) => (
+      {traceIds.map((traceId, index) => (
         <ThreadTrace.Row
-          key={turn.traceId}
-          traceId={turn.traceId}
+          key={traceId}
+          traceId={traceId}
           label={`Turn ${index + 1}`}
-          messages={<TurnMessages turn={turn} />}
-          spans={turn.spans ? <ThreadTrace.Spans spans={turn.spans} /> : <ThreadTrace.SpansSkeleton />}
+          messages={<TurnMessages traceId={traceId} />}
+          spans={<TurnSpans traceId={traceId} />}
         />
       ))}
     </ThreadTrace>
   );
 }
 
-function TurnMessages({ turn }: { turn: ThreadTurnSpans }) {
-  if (turn.error) return <ThreadTrace.TurnMessagesError error={turn.error} />;
-  if (!turn.spans) return <ThreadTrace.TurnMessagesSkeleton />;
-  return <ThreadTrace.TurnMessages spans={turn.spans} />;
+function TurnMessages({ traceId }: { traceId: string }) {
+  const { data, isLoading, error } = useTraceSpans({ traceId, passive: true });
+  if (isLoading) return <ThreadTrace.TurnMessagesSkeleton />;
+  if (error) return <ThreadTrace.TurnMessagesError error={error} />;
+  if (!data) return null;
+  return <ThreadTrace.TurnMessages spans={data.spans} />;
+}
+
+/** A turn's span tree; the messages next to it say why when its spans failed. */
+function TurnSpans({ traceId }: { traceId: string }) {
+  const { data, isLoading } = useTraceSpans({ traceId, passive: true });
+  if (isLoading) return <ThreadTrace.SpansSkeleton />;
+  if (!data) return null;
+  return <ThreadTrace.Spans spans={data.spans} />;
+}
+
+/** The span the reader opened, through `get_span`. */
+function ThreadSpanDetail() {
+  const { selected } = useThreadTrace();
+  const detail = useSpanDetail({
+    traceId: selected?.traceId,
+    spanId: selected?.spanId,
+    queryOptions: { enabled: !!selected },
+  });
+  // Same part in every branch, so the column (and its open tab) stays mounted while the record loads.
+  if (detail.isLoading) return <ThreadTrace.SpanDetail fallback={<SpanDataPanelSkeleton />} />;
+  if (detail.error) return <ThreadTrace.SpanDetail fallback={<SpanDataPanelError error={detail.error} />} />;
+  return <ThreadTrace.SpanDetail span={detail.data?.span} />;
 }

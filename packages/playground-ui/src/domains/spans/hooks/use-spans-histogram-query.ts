@@ -18,23 +18,21 @@ export type UseSpansHistogramQueryArgs = {
   where?: TraceQueryScalarPredicate;
 };
 
-/** The span counts, as the host renders them: the chart, its skeleton or its error. */
+/** The histogram as the host renders it: its skeleton while `isLoading`, its error part on `error`. */
 export type SpansHistogramQuery = {
-  /** The counts over the window; `undefined` until they first arrive. Later windows keep the previous ones until theirs land. */
+  /** The counts; `undefined` when the store can't count this window (render no chart) or before they load. */
   data?: { timeRange: SpanQueryArgs['timeRange']; rows: AggregateSpansResponse['rows'] };
+  isLoading: boolean;
   error?: Error;
 };
 
 /**
- * Span and error counts over the span list's time range and filters, through the Mastra client.
- * `undefined` when the chart can't show: the server can't aggregate spans, or the window is wider than
- * it aggregates. Render `SpansExplorer.HistogramError` on `error`, `SpansExplorer.HistogramSkeleton`
- * until `data`, then `SpansExplorer.Histogram` with it.
+ * Span and error counts over the span list's time range and filters, through the Mastra client. In the
+ * component that calls it: `SpansExplorer.HistogramSkeleton` while `isLoading`, `SpansExplorer.HistogramError`
+ * on `error`, then `SpansExplorer.Histogram` with `data`. No `data` once loaded means the chart can't show
+ * (the server can't aggregate spans, or the window is wider than it aggregates): render no chart.
  */
-export function useSpansHistogramQuery({
-  timeRange,
-  where,
-}: UseSpansHistogramQueryArgs): SpansHistogramQuery | undefined {
+export function useSpansHistogramQuery({ timeRange, where }: UseSpansHistogramQueryArgs): SpansHistogramQuery {
   const aggregateAvailable = useSpanAggregateAvailable();
 
   const request = useMemo<AggregateSpansArgs>(
@@ -50,12 +48,16 @@ export function useSpansHistogramQuery({
   );
 
   const hidden = !aggregateAvailable.enabled || exceedsAggregateWindow(timeRange);
-  const { data, error } = useSpanAggregate({
+  const { data, isLoading, error } = useSpanAggregate({
     request,
     enabled: !hidden,
     queryOptions: { placeholderData: keepPreviousData },
   });
 
-  if (hidden) return undefined;
-  return { data: data && { timeRange, rows: data.rows }, error: error ?? undefined };
+  return {
+    data: !hidden && data ? { timeRange, rows: data.rows } : undefined,
+    // The capability check itself is a request: the chart's place is held until it answers.
+    isLoading: aggregateAvailable.isLoading || (!hidden && isLoading),
+    error: (!hidden && error) || undefined,
+  };
 }

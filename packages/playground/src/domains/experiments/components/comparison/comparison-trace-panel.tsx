@@ -1,5 +1,4 @@
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
-import { useExperimentTrace } from '@mastra/react/hooks/experiments';
 import { useState } from 'react';
 import { TraceSpanPanel } from '@/domains/traces/components/trace-span-panel';
 import { traceScoreLink } from '@/lib/app-routing';
@@ -17,13 +16,6 @@ export function ComparisonTracePanel({ traceId, onClose, withFeedback }: Compari
   const { navigate } = useLinkComponent();
   const [selectedSpanId, setSelectedSpanId] = useState<string | undefined>();
 
-  const { data: traceData, isLoading } = useExperimentTrace({
-    traceId,
-    queryOptions: { enabled: Boolean(traceId) },
-  });
-  const spans = traceData?.spans;
-  const anchorSpan = spans?.find(span => !span.parentSpanId);
-
   const close = () => {
     setSelectedSpanId(undefined);
     onClose();
@@ -33,13 +25,10 @@ export function ComparisonTracePanel({ traceId, onClose, withFeedback }: Compari
     <TraceSpanPanel
       size="wide"
       traceId={traceId}
-      spans={spans}
-      isLoadingSpans={isLoading}
       selectedSpanId={selectedSpanId ?? null}
       onClose={close}
       onSpanSelect={setSelectedSpanId}
       traceHref={traceId ? `/traces?traceId=${encodeURIComponent(traceId)}` : undefined}
-      anchorSpanId={anchorSpan?.spanId}
       withFeedback={withFeedback}
       onScoreSelect={(id, scoreId) => navigate(traceScoreLink(id, scoreId))}
     />

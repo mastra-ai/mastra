@@ -53,15 +53,21 @@ function topLevelKeys(fields: readonly { path: string }[]): string[] {
  * capability, the streaming timings the store records, and (for traces) the metadata keys observed in the
  * window. `undefined` while the capabilities load: render `ColumnsMenuSkeleton` until then.
  */
+/** The columns picker's support as the host renders it: `ColumnsMenuSkeleton` while `isLoading`. */
+export type ColumnsMenuSupportQuery = {
+  data: ColumnsMenuSupport;
+  isLoading: boolean;
+};
+
 export function useColumnsMenuSupport({
   scope,
   discoveryTimeRange,
   metricsSupport = UNSUPPORTED_METRICS,
   queryEnabled = true,
-}: UseColumnsMenuSupportArgs): ColumnsMenuSupport | undefined {
+}: UseColumnsMenuSupportArgs): ColumnsMenuSupportQuery {
   const queryAvailable = useScopeQueryAvailable(scope);
   const discoveryAvailable = useTraceQueryDiscoveryAvailable();
-  const { data: capabilities } = useObservabilityCapabilities();
+  const { data: capabilities, isLoading: isCapabilitiesLoading } = useObservabilityCapabilities();
   const [defaultTimeRange] = useState(() => resolveTraceQueryTimeRange(undefined, undefined, new Date()));
 
   const withQuery = queryAvailable.enabled && queryEnabled;
@@ -72,12 +78,14 @@ export function useColumnsMenuSupport({
   // Memoized for correctness: the keys become the metadata Combobox's items, which loop on a new array every render.
   const metadataKeys = useMemo(() => (fields.length > 0 ? topLevelKeys(fields) : NO_KEYS), [fields]);
 
-  if (queryAvailable.isLoading || !capabilities) return undefined;
   return {
-    withQuery,
-    withTimeToFirstChunk: withQuery && (capabilities.capabilities.traceQueryTimeToFirstChunk ?? false),
-    withTimeToFirstToken: withQuery && (capabilities.capabilities.traceQueryTimeToFirstToken ?? false),
-    metadataKeys,
-    usageDisabledReason: metricsSupport.supported ? undefined : UNSUPPORTED_USAGE_REASON,
+    data: {
+      withQuery,
+      withTimeToFirstChunk: withQuery && (capabilities?.capabilities.traceQueryTimeToFirstChunk ?? false),
+      withTimeToFirstToken: withQuery && (capabilities?.capabilities.traceQueryTimeToFirstToken ?? false),
+      metadataKeys,
+      usageDisabledReason: metricsSupport.supported ? undefined : UNSUPPORTED_USAGE_REASON,
+    },
+    isLoading: queryAvailable.isLoading || isCapabilitiesLoading,
   };
 }

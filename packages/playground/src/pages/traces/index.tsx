@@ -2,17 +2,21 @@ import type { EntityType } from '@mastra/core/observability';
 import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
+import { useTracesCapabilities } from '@mastra/playground-ui/domains/traces/hooks/use-traces-capabilities';
 import { useTracesDiscoveryQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-query';
 import { useTracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
 import { TRACE_PROPERTY_FILTER_PARAM_BY_FIELD } from '@mastra/playground-ui/domains/traces/trace-filters';
-import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { useMemo } from 'react';
 import { useSearchParams } from 'react-router';
 import { STUDIO_TRACES_FEATURES } from './features';
 import { useTraceFilterPersistence } from './hooks/use-trace-filter-persistence';
 import { useTracesRouteState } from './hooks/use-traces-route-state';
 import { useTracesScopeParams } from './hooks/use-traces-scope-params';
-import { TracesPageContent, TracesPageFrame } from './traces-page-content';
+import { TracesChart } from './traces-chart';
+import { TracesList } from './traces-list';
+import { TracesPageFrame } from './traces-page-frame';
+import { TracesPanel } from './traces-panel';
+import { TracesToolbar } from './traces-toolbar';
 import { useObservabilityStorageCapabilities } from '@/domains/configuration/hooks/use-observability-storage-capabilities';
 
 type TracesPageProps = {
@@ -35,7 +39,8 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
   });
   const route = useTracesRouteState(searchParams, setSearchParams, setPersistedSearchParams);
 
-  const { data: capabilities } = useObservabilityCapabilities();
+  // A server that can't report its capabilities lists through the legacy endpoint.
+  const capabilities = useTracesCapabilities();
   // Resolved from the same capabilities, with the hosted platform's override.
   const { supportsMetrics } = useObservabilityStorageCapabilities();
   // Memoized for its identity: the memoized parts below compare it.
@@ -45,18 +50,22 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
     [scopedEntityId, scopedEntityType],
   );
 
-  // The explorer never fetches: the page loads its records through the Mastra client and hands them down.
+  // The explorer never fetches: the page loads its records through the Mastra client and picks each part.
   const columns = useTraceColumnPreferences();
   const list = useTracesListQuery({
     filters: route.filters,
     sort: route.sort,
     columns: columns.preferences,
-    capabilities,
+    capabilities: capabilities.data,
     features: STUDIO_TRACES_FEATURES,
   });
-  const discovery = useTracesDiscoveryQuery({ filters: route.filters, capabilities, features: STUDIO_TRACES_FEATURES });
+  const discovery = useTracesDiscoveryQuery({
+    filters: route.filters,
+    capabilities: capabilities.data,
+    features: STUDIO_TRACES_FEATURES,
+  });
 
-  if (!capabilities) {
+  if (capabilities.isLoading) {
     return (
       <TracesPageFrame isScoped={isScoped}>
         <h1 className="sr-only">Traces</h1>
@@ -64,6 +73,14 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
       </TracesPageFrame>
     );
   }
+
+  // A failed page waits for the reader's retry, instead of asking again on every scroll.
+  const canLoadMore = list.hasNextPage && !list.error;
+  const footer = list.isFetchingNextPage ? (
+    <TracesExplorer.LoadingMore />
+  ) : (
+    canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+  );
 
   return (
     <TracesExplorer
@@ -75,18 +92,25 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
       onSortChange={route.setSort}
       columns={columns.preferences}
       onColumnsChange={columns.setPreferences}
-      capabilities={capabilities}
+      capabilities={capabilities.data}
       rows={list.rows}
-      discovery={discovery}
+      discovery={discovery.data}
       scope={scope}
       features={STUDIO_TRACES_FEATURES}
     >
       <TracesPageFrame isScoped={isScoped}>
         {/* The toolbar waits for the filter fields, so the filter bar never shows without the fields it offers. */}
-        {discovery ? (
-          <TracesPageContent filters={route.filters} capabilities={capabilities} list={list} />
-        ) : (
+        {discovery.isLoading ? (
           <TracesExplorer.Skeleton />
+        ) : (
+          <TracesExplorer.Body
+            toolbar={<TracesToolbar filters={route.filters} capabilities={capabilities.data} />}
+            chart={<TracesChart filters={route.filters} capabilities={capabilities.data} />}
+            fallback={list.error && <TracesExplorer.ListError error={list.error} />}
+          >
+            {list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesList footer={footer} />}
+            <TracesPanel />
+          </TracesExplorer.Body>
         )}
       </TracesPageFrame>
     </TracesExplorer>

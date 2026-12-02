@@ -20,18 +20,26 @@ export type UseTracesDiscoveryQueryArgs = {
  * render `TracesExplorer.Skeleton` until then, so the filter bar never shows half its fields; then pass
  * the result as `TracesExplorer`'s `discovery`.
  */
+/** The filter fields as the host renders them: `TracesExplorer.Skeleton` in the body's place while `isLoading`. */
+export type TracesDiscoveryQuery = {
+  /** The fields to offer; none on a store without trace-query discovery. */
+  data: TracesExplorerDiscovery;
+  isLoading: boolean;
+};
+
 export function useTracesDiscoveryQuery({
   filters,
   capabilities,
   features,
-}: UseTracesDiscoveryQueryArgs): TracesExplorerDiscovery | undefined {
+}: UseTracesDiscoveryQueryArgs): TracesDiscoveryQuery {
   const { withDiscovery } = resolveTracesSupport(capabilities, features);
   const timeRange = useTracesDiscoveryWindow(filters);
   const { fields, canonicalFields, isLoading } = useTraceMetadataFilterFields({
     timeRange,
     queryOptions: { enabled: withDiscovery },
   });
-  if (!capabilities || isLoading) return undefined;
-  if (!withDiscovery) return NO_TRACES_DISCOVERY;
-  return { fields, canonicalFields };
+  return {
+    data: withDiscovery ? { fields, canonicalFields } : NO_TRACES_DISCOVERY,
+    isLoading: withDiscovery && isLoading,
+  };
 }

@@ -1,5 +1,5 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
-import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { is404NotFoundError } from '@mastra/react/hooks/query';
 import { useScorers, useTraceSpanScores, useTriggerScorer } from '@mastra/react/hooks/scores';
 import {
   useCreateFeedback,
@@ -15,15 +15,14 @@ import { useDownloadTraceJson } from '../../../hooks/use-download-trace-json';
 import { useOpenTraceUsage } from '../../../hooks/use-open-trace-usage';
 import { useStudioTraceNavigation } from '../../../hooks/use-studio-trace-navigation';
 import { useTraceColumnPreferences } from '../../../hooks/use-trace-column-preferences';
+import { useTracesCapabilities } from '../../../hooks/use-traces-capabilities';
 import { useTracesDiscoveryQuery } from '../../../hooks/use-traces-discovery-query';
 import { useTracesFilterSuggestionsQuery } from '../../../hooks/use-traces-filter-suggestions-query';
 import { useTracesHistogramQuery } from '../../../hooks/use-traces-histogram-query';
 import { useTracesListQuery } from '../../../hooks/use-traces-list-query';
-import type { TracesListQuery } from '../../../hooks/use-traces-list-query';
 import { useTracesUsageQuery } from '../../../hooks/use-traces-usage-query';
-import type { TraceColumnPreferences } from '../../../trace-list-columns';
 import { FeedbackThread, FeedbackThreadError, FeedbackThreadSkeleton } from '../../feedback-thread';
-import { SpanDataPanelNotFound, SpanDataPanelSkeleton } from '../../span-data-panel';
+import { SpanDataPanelError, SpanDataPanelSkeleton } from '../../span-data-panel';
 import { TracePanel, useTracePanel } from '../../trace-panel';
 import { getTraceThreadId } from '../../trace-thread-context';
 import { TraceThreadPanelView } from '../../trace-thread-panel-view';
@@ -32,14 +31,14 @@ import {
   TracesExplorer,
   resolveTraceUsageColumns,
   resolveTracesSupport,
+  useTraceUsageColumns,
   useTracesColumns,
   useTracesConfig,
   useTracesExplorerPanel,
+  useTracesList,
   useTracesSelection,
 } from '../index';
 import type {
-  TracesExplorerBodyProps,
-  TracesExplorerDiscovery,
   TracesExplorerFeatures,
   TracesExplorerLayoutProps,
   TracesExplorerRootProps,
@@ -59,24 +58,20 @@ import { useLinkComponent } from '@/lib/framework';
 
 /*
  * The traces explorer composed as Studio's traces page composes it: the Studio data hooks (`use-*-query`,
- * through the Mastra client) feed the explorer's parts, which never fetch themselves. The root's records
- * (capabilities, list, discovery) load with the page; each part's records load in the part wrapper, so
- * they wait for the body to show, like the part. Specs that check Studio end to end render it against MSW.
+ * through the Mastra client) feed the explorer's parts, which never fetch themselves. Each component that
+ * calls a data hook picks, right there, the part's skeleton while it loads, its error part when it failed,
+ * or the part with the records: `StudioTracesExplorer` for the capabilities, the list and the filter fields,
+ * each Studio part below for the records it draws. Specs that check Studio end to end render it against MSW.
  */
 
-/** What the part wrappers read their queries from: the page's state and the root's records. */
+/** What the Studio parts build their requests from: the page's state, never a request's state. */
 type StudioInputs = {
   selection: TracesSelection;
   filters: TracesFilters;
   capabilities: GetObservabilityCapabilitiesResponse;
   features?: TracesExplorerFeatures;
   rootSource?: TracesRootSource;
-  columns: TraceColumnPreferences;
-  metricsSupport: TracesMetricsSupport;
   traceHref?: (traceId: string) => string;
-  list: TracesListQuery;
-  /** `undefined` while the filter fields are still being discovered. */
-  discovery?: TracesExplorerDiscovery;
 };
 
 const StudioInputsContext = createContext<StudioInputs | null>(null);
@@ -87,6 +82,9 @@ const useStudioInputs = () => {
   return inputs;
 };
 
+/** What a host's own list error gets: the error, a retry, and whether a request is in flight. */
+export type StudioErrorRenderArgs = { error: Error; refetch: () => void; isFetching: boolean };
+
 export type StudioTracesExplorerProps = Pick<
   TracesExplorerRootProps,
   'selection' | 'filters' | 'onChange' | 'sort' | 'onSortChange' | 'rootSource' | 'feedbackOptions' | 'initialFilters'
@@ -96,10 +94,23 @@ export type StudioTracesExplorerProps = Pick<
   features?: TracesExplorerFeatures;
   /** Builds the href of the dedicated trace page; without it the drawer offers no "Open trace page". */
   traceHref?: (traceId: string) => string;
-  children: ReactNode;
+  /** The page frame (breadcrumbs, tabs, pinned controls); omitted, the bare body, as under a shared layout. */
+  frame?: Omit<TracesExplorerLayoutProps, 'children'>;
+  /** Controls above the list, e.g. `<StudioFilterBar />`. */
+  toolbar?: ReactNode;
+  /** Between the toolbar and the list, e.g. `<StudioHistogram />`. */
+  chart?: ReactNode;
+  /** Renders the list error; defaults to `TracesExplorer.ListError`. */
+  renderError?: (args: StudioErrorRenderArgs) => ReactNode;
+  /** Next to the list, e.g. `<StudioPanel />`. */
+  children?: ReactNode;
 };
 
-/** The explorer's root, mounted once the store's capabilities are known; the page skeleton until then. */
+/**
+ * The explorer with Studio's records. It calls the data hooks of the page (capabilities, list, filter
+ * fields) and picks every state right here: the page skeleton until the capabilities answer, the body's
+ * skeleton until the fields are discovered, the list's skeleton, its error and its paging footer.
+ */
 export function StudioTracesExplorer({
   selection,
   filters,
@@ -113,34 +124,65 @@ export function StudioTracesExplorer({
   feedbackOptions,
   initialFilters,
   traceHref,
+  frame,
+  toolbar,
+  chart,
+  renderError,
   children,
 }: StudioTracesExplorerProps) {
-  const { data: capabilities } = useObservabilityCapabilities();
+  const capabilities = useTracesCapabilities();
   const columns = useTraceColumnPreferences();
   const list = useTracesListQuery({
     filters,
     sort,
     columns: columns.preferences,
-    capabilities,
+    capabilities: capabilities.data,
     features,
     rootSource,
   });
-  const discovery = useTracesDiscoveryQuery({ filters, capabilities, features });
+  const discovery = useTracesDiscoveryQuery({ filters, capabilities: capabilities.data, features });
+  const { usageEnabled } = resolveTraceUsageColumns(
+    columns.preferences,
+    metricsSupport,
+    resolveTracesSupport(capabilities.data, features),
+  );
+  const usage = useTracesUsageQuery({
+    traceIds: (list.rows ?? []).map(row => row.traceId),
+    enabled: usageEnabled && !!list.rows,
+  });
 
-  if (!capabilities) return <TracesPageSkeleton columnPreferences={columns.preferences} />;
+  if (capabilities.isLoading) return <TracesPageSkeleton columnPreferences={columns.preferences} />;
 
   const inputs: StudioInputs = {
     selection,
     filters,
-    capabilities,
+    capabilities: capabilities.data,
     features,
     rootSource,
-    columns: columns.preferences,
-    metricsSupport,
     traceHref,
-    list,
-    discovery,
   };
+  // A failed page waits for the reader's retry, instead of asking again on every scroll.
+  const canLoadMore = list.hasNextPage && !list.error;
+  const footer = list.isFetchingNextPage ? (
+    <TracesExplorer.LoadingMore />
+  ) : (
+    canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+  );
+  const listError =
+    list.error &&
+    (renderError ? (
+      renderError({ error: list.error, refetch: list.refetch, isFetching: list.isFetching })
+    ) : (
+      <TracesExplorer.ListError error={list.error} />
+    ));
+  const body = discovery.isLoading ? (
+    <TracesExplorer.Skeleton />
+  ) : (
+    <TracesExplorer.Body toolbar={toolbar} chart={chart} fallback={listError}>
+      {list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesExplorer.List usage={usage} footer={footer} />}
+      {children}
+    </TracesExplorer.Body>
+  );
 
   return (
     <StudioInputsContext.Provider value={inputs}>
@@ -152,9 +194,9 @@ export function StudioTracesExplorer({
         onSortChange={onSortChange}
         columns={columns.preferences}
         onColumnsChange={columns.setPreferences}
-        capabilities={capabilities}
+        capabilities={capabilities.data}
         rows={list.rows}
-        discovery={discovery}
+        discovery={discovery.data}
         scope={scope}
         metricsSupport={metricsSupport}
         features={features}
@@ -162,51 +204,16 @@ export function StudioTracesExplorer({
         feedbackOptions={feedbackOptions}
         initialFilters={initialFilters}
       >
-        {children}
+        {frame ? (
+          // The pinned controls wait with the body for the filter fields; the tabs do not.
+          <TracesExplorer.Layout {...frame} actionRow={discovery.isLoading ? undefined : frame.actionRow}>
+            {body}
+          </TracesExplorer.Layout>
+        ) : (
+          body
+        )}
       </TracesExplorer>
     </StudioInputsContext.Provider>
-  );
-}
-
-/** What a host's own list error gets: the error, a retry, and whether a request is in flight. */
-export type StudioErrorRenderArgs = { error: Error; refetch: () => void; isFetching: boolean };
-
-export type StudioBodyProps = Omit<TracesExplorerBodyProps, 'fallback'> & {
-  /** Renders the list error; defaults to `TracesExplorer.ListError`. */
-  renderError?: (args: StudioErrorRenderArgs) => ReactNode;
-};
-
-/** `TracesExplorer.Body`, held behind the page skeleton while the filter fields are discovered. */
-export function StudioBody({ toolbar, chart, renderError, children }: StudioBodyProps) {
-  const { discovery, list } = useStudioInputs();
-  if (!discovery) return <TracesExplorer.Skeleton />;
-  return (
-    <TracesExplorer.Body
-      toolbar={toolbar}
-      chart={chart}
-      fallback={list.error && <ListError renderError={renderError} />}
-    >
-      {children}
-    </TracesExplorer.Body>
-  );
-}
-
-function ListError({ renderError }: Pick<StudioBodyProps, 'renderError'>) {
-  const { list } = useStudioInputs();
-  if (!list.error) return null;
-  if (!renderError) return <TracesExplorer.ListError error={list.error} />;
-  return renderError({ error: list.error, refetch: list.refetch, isFetching: list.isFetching });
-}
-
-export type StudioLayoutProps = Omit<TracesExplorerLayoutProps, 'children'> & StudioBodyProps;
-
-/** `TracesExplorer.Layout` around `StudioBody`: the tabs stay up while the fields load, the action row waits. */
-export function StudioLayout({ breadcrumbs, tabs, actionRow, ...body }: StudioLayoutProps) {
-  const { discovery } = useStudioInputs();
-  return (
-    <TracesExplorer.Layout breadcrumbs={breadcrumbs} tabs={tabs} actionRow={discovery ? actionRow : undefined}>
-      <StudioBody {...body} />
-    </TracesExplorer.Layout>
   );
 }
 
@@ -228,33 +235,12 @@ export function StudioFilterBar() {
 /** `TracesExplorer.Histogram` with Studio's counts, or its skeleton or error. */
 export function StudioHistogram() {
   const { filters, capabilities, features, rootSource } = useStudioInputs();
-  const histogram = useTracesHistogramQuery({ filters, capabilities, features, rootSource });
-  if (!histogram) return null;
-  if (histogram.error) return <TracesExplorer.HistogramError />;
-  if (!histogram.data) return <TracesExplorer.HistogramSkeleton />;
-  return <TracesExplorer.Histogram data={histogram.data} />;
-}
-
-/** `TracesExplorer.List` with Studio's usage and paging, or its skeleton until the first page lands. */
-export function StudioList() {
-  const { capabilities, features, columns, metricsSupport, list } = useStudioInputs();
-  const { usageEnabled } = resolveTraceUsageColumns(
-    columns,
-    metricsSupport,
-    resolveTracesSupport(capabilities, features),
-  );
-  const traceIds = (list.rows ?? []).map(row => row.traceId);
-  const usage = useTracesUsageQuery({ traceIds, enabled: usageEnabled && !!list.rows });
-  if (!list.rows) return <TracesExplorer.ListSkeleton />;
-  return <TracesExplorer.List usage={usage} footer={<ListFooter />} />;
-}
-
-function ListFooter() {
-  const { list } = useStudioInputs();
-  if (list.isFetchingNextPage) return <TracesExplorer.LoadingMore />;
-  // A failed page waits for the reader's retry, instead of asking again on every scroll.
-  if (list.hasNextPage && !list.error) return <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />;
-  return null;
+  const { data, isLoading, error } = useTracesHistogramQuery({ filters, capabilities, features, rootSource });
+  if (isLoading) return <TracesExplorer.HistogramSkeleton />;
+  if (error) return <TracesExplorer.HistogramError />;
+  // The store can't count these filters: no chart.
+  if (!data) return null;
+  return <TracesExplorer.Histogram data={data} />;
 }
 
 export type StudioPanelProps = {
@@ -269,14 +255,15 @@ export type StudioPanelProps = {
  * Mastra client and picking its skeleton, error or part.
  */
 export function StudioPanel({ spans: ownSpans, withDatasetDialog = true }: StudioPanelProps) {
-  const { selection, capabilities, features, columns, metricsSupport, traceHref, list } = useStudioInputs();
+  const { selection, capabilities, features, traceHref } = useStudioInputs();
   const support = resolveTracesSupport(capabilities, features);
-  const { usageEnabled } = resolveTraceUsageColumns(columns, metricsSupport, support);
+  const { usageEnabled } = useTraceUsageColumns();
+  const { rows } = useTracesList();
   const trace = useTraceOrBranchSpans({ traceId: selection.traceId ?? null, listMode: 'traces', anchorSpanId: null });
   const usage = useOpenTraceUsage({
     traceId: selection.traceId,
-    listedTraceIds: (list.rows ?? []).map(row => row.traceId),
-    enabled: usageEnabled && !!list.rows,
+    listedTraceIds: (rows ?? []).map(row => row.traceId),
+    enabled: usageEnabled && !!rows,
   });
   const studioNavigation = useStudioTraceNavigation();
   const { navigate } = useLinkComponent();
@@ -351,9 +338,10 @@ function StudioSpans() {
 
 function StudioMessages() {
   const { highlightSpans } = useTracesSelection();
-  const { data, error } = useFullTrace();
+  const { data, isLoading, error } = useFullTrace();
+  if (isLoading) return <TracePanel.MessagesSkeleton />;
   if (error) return <TracePanel.MessagesError error={error} />;
-  if (!data) return <TracePanel.MessagesSkeleton />;
+  if (!data) return null;
   return <TracePanel.Messages spans={data.spans} onHighlightSpans={highlightSpans} />;
 }
 
@@ -383,8 +371,9 @@ function StudioFeedback() {
     contextMode: feedbackOptions?.contextMode,
     feedbackUserId: feedbackOptions?.feedbackUserId,
   });
+  if (feedback.isLoading) return <FeedbackThreadSkeleton />;
   if (feedback.error) return <FeedbackThreadError />;
-  if (!feedback.data) return <FeedbackThreadSkeleton />;
+  if (!feedback.data) return null;
   return <FeedbackThread feedbackData={feedback.data} onSubmit={text => create.mutateAsync({ text })} />;
 }
 
@@ -395,13 +384,14 @@ function StudioSpanDetail() {
     spanId: selectedSpanId,
     queryOptions: { enabled: !!traceId && !!selectedSpanId },
   });
-  return (
-    <TracePanel.SpanDetail
-      span={detail.data?.span}
-      fallback={detail.isLoading ? <SpanDataPanelSkeleton /> : <SpanDataPanelNotFound />}
-      traceSpans={useFullTrace().data?.spans}
-    />
-  );
+  const traceSpans = useFullTrace().data?.spans;
+  // Same part in every branch, so the column (and its open tab) stays mounted while the record loads.
+  if (detail.isLoading) return <TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />} />;
+  // A span the store doesn't know falls through to the part's "Span not found".
+  if (detail.error && !is404NotFoundError(detail.error)) {
+    return <TracePanel.SpanDetail fallback={<SpanDataPanelError error={detail.error} />} />;
+  }
+  return <TracePanel.SpanDetail span={detail.data?.span} traceSpans={traceSpans} />;
 }
 
 function StudioScoreDialog() {
@@ -416,8 +406,9 @@ function StudioScoreDialog() {
 function StudioScorerPicker() {
   const scorers = useScorers();
   const triggerScorer = useTriggerScorer();
+  if (scorers.isLoading) return <TracePanel.ScorerPickerSkeleton />;
   if (scorers.error) return <TracePanel.ScorerPickerError />;
-  if (!scorers.data) return <TracePanel.ScorerPickerSkeleton />;
+  if (!scorers.data) return null;
   return <TracePanel.ScorerPicker scorers={scorers.data} onTriggerScorer={triggerScorer.mutateAsync} />;
 }
 

@@ -7,12 +7,16 @@ import { STUDIO_TRACES_FEATURES } from './features';
 
 type TracesChartProps = { filters: TracesFilters; capabilities: GetObservabilityCapabilitiesResponse };
 
-/** The traces histogram, with Studio's counts; its skeleton while they load, its error when they failed. */
+/** The traces histogram, with Studio's counts: its skeleton while they load, its error when they failed. */
 export const TracesChart = memo(function TracesChart({ filters, capabilities }: TracesChartProps) {
-  const histogram = useTracesHistogramQuery({ filters, capabilities, features: STUDIO_TRACES_FEATURES });
-  // No histogram for these filters (e.g. the store cannot count them).
-  if (!histogram) return null;
-  if (histogram.error) return <TracesExplorer.HistogramError />;
-  if (!histogram.data) return <TracesExplorer.HistogramSkeleton />;
-  return <TracesExplorer.Histogram data={histogram.data} />;
+  const { data, isLoading, error } = useTracesHistogramQuery({
+    filters,
+    capabilities,
+    features: STUDIO_TRACES_FEATURES,
+  });
+  if (isLoading) return <TracesExplorer.HistogramSkeleton />;
+  if (error) return <TracesExplorer.HistogramError />;
+  // The store can't count these filters: no chart.
+  if (!data) return null;
+  return <TracesExplorer.Histogram data={data} />;
 });

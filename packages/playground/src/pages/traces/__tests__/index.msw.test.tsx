@@ -400,6 +400,52 @@ describe('Traces page usage columns', () => {
 });
 
 describe('Traces page list source', () => {
+  describe('when the server cannot report its capabilities', () => {
+    it('lists traces through the light endpoint instead of waiting for them', async () => {
+      const onTraceQuery = vi.fn<() => void>();
+      const onLightList = vi.fn<() => void>();
+      setTracePageHandlers(metricsCapableCapabilities);
+      server.use(
+        // A server older than the capabilities endpoint.
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>
+          HttpResponse.json({ error: 'Not Found' }, { status: 404 }),
+        ),
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () => {
+          onTraceQuery();
+          return HttpResponse.json(traceQueryPage);
+        }),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => {
+          onLightList();
+          return HttpResponse.json(traceList);
+        }),
+      );
+
+      const { queryClient } = renderPage();
+
+      await waitFor(() => expect(onLightList).toHaveBeenCalled());
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+      expect(onTraceQuery).not.toHaveBeenCalled();
+    });
+
+    it('shows why the traces could not be listed when the light endpoint fails too', async () => {
+      setTracePageHandlers(metricsCapableCapabilities);
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>
+          HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        ),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () =>
+          HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        ),
+      );
+
+      renderPage();
+
+      expect(await screen.findByText('Failed to load traces')).toBeTruthy();
+      expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+    });
+  });
+
   describe('when the server does not support trace query', () => {
     it('lists traces through the light endpoint without calling trace query', async () => {
       const onTraceQuery = vi.fn<() => void>();

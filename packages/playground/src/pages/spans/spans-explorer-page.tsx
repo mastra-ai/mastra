@@ -6,7 +6,7 @@ import { SPAN_LIST_SORT_FIELDS } from '@mastra/playground-ui/domains/observabili
 import { SpansExplorer } from '@mastra/playground-ui/domains/spans/components/spans-explorer';
 import { useSpansFilterBarFields } from '@mastra/playground-ui/domains/spans/hooks/use-spans-filter-bar-fields';
 import { useSpansHistogramQuery } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
-import type { SpansHistogramQuery } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
+import type { UseSpansHistogramQueryArgs } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
 import {
   resolveSpansSupport,
   useSpansListRequest,
@@ -46,12 +46,17 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
   const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
   const fields = useSpansFilterBarFields({ timeRange: filters.timeRange, withTokenSearch });
-  const histogram = useSpansHistogramQuery({ timeRange: filters.timeRange, where });
   const columnsMenu = useColumnsMenuSupport({ scope: 'spans' });
   // Stable across unrelated renders, so the side panel can compare it.
   const panelSpans = useMemo(
     () => (list.spans ?? []).map(span => ({ traceId: span.traceId, spanId: span.spanId })),
     [list.spans],
+  );
+
+  const footer = list.isFetchingNextPage ? (
+    <SpansExplorer.LoadingMore />
+  ) : (
+    list.hasNextPage && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
   );
 
   return (
@@ -72,26 +77,21 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
                 <SpansExplorer.FilterBar fields={fields} />
               </ActionRow.Start>
               <ActionRow.End>
-                {columnsMenu ? <SpansExplorer.ColumnsMenu support={columnsMenu} /> : <ColumnsMenuSkeleton />}
+                {columnsMenu.isLoading ? (
+                  <ColumnsMenuSkeleton />
+                ) : (
+                  <SpansExplorer.ColumnsMenu support={columnsMenu.data} />
+                )}
               </ActionRow.End>
             </ActionRow>
           }
-          chart={histogram && <SpansChart histogram={histogram} />}
+          chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
           fallback={list.isError && <SpansExplorer.ListError error={list.error} />}
         >
-          {list.spans ? (
-            <SpansExplorer.List
-              errorDetails={renderErrorDetails}
-              footer={
-                <ListFooter
-                  hasNextPage={list.hasNextPage}
-                  isFetchingNextPage={list.isFetchingNextPage}
-                  onLoadMore={list.fetchNextPage}
-                />
-              }
-            />
-          ) : (
+          {list.isLoading ? (
             <SpansExplorer.ListSkeleton />
+          ) : (
+            <SpansExplorer.List errorDetails={renderErrorDetails} footer={footer} />
           )}
         </SpansExplorer.Body>
       </SpansExplorer>
@@ -106,23 +106,12 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
   );
 }
 
-/** The spans histogram with the store's counts; its skeleton while they load, its error when they failed. */
-function SpansChart({ histogram }: { histogram: SpansHistogramQuery }) {
-  if (histogram.error) return <SpansExplorer.HistogramError />;
-  if (!histogram.data) return <SpansExplorer.HistogramSkeleton />;
-  return <SpansExplorer.Histogram data={histogram.data} />;
-}
-
-function ListFooter({
-  hasNextPage,
-  isFetchingNextPage,
-  onLoadMore,
-}: {
-  hasNextPage: boolean;
-  isFetchingNextPage: boolean;
-  onLoadMore: () => void;
-}) {
-  if (isFetchingNextPage) return <SpansExplorer.LoadingMore />;
-  if (hasNextPage) return <SpansExplorer.LoadMore onLoadMore={onLoadMore} />;
-  return null;
+/** The spans histogram with the store's counts: its skeleton while they load, its error when they failed. */
+function SpansHistogram({ timeRange, where }: UseSpansHistogramQueryArgs) {
+  const { data, isLoading, error } = useSpansHistogramQuery({ timeRange, where });
+  if (isLoading) return <SpansExplorer.HistogramSkeleton />;
+  if (error) return <SpansExplorer.HistogramError />;
+  // The store can't count this window: no chart.
+  if (!data) return null;
+  return <SpansExplorer.Histogram data={data} />;
 }

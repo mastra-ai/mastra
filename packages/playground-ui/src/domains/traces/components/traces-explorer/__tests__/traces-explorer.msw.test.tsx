@@ -56,15 +56,8 @@ import {
   weatherThreadLightTraces,
   weatherThreadTraceSpans,
 } from './fixtures/traces-explorer';
-import {
-  StudioFilterBar,
-  StudioLayout,
-  StudioList,
-  StudioPanel,
-  StudioSavedViews,
-  StudioTracesExplorer,
-} from './studio-traces-explorer';
-import type { StudioLayoutProps, StudioPanelProps, StudioTracesExplorerProps } from './studio-traces-explorer';
+import { StudioFilterBar, StudioPanel, StudioSavedViews, StudioTracesExplorer } from './studio-traces-explorer';
+import type { StudioPanelProps, StudioTracesExplorerProps } from './studio-traces-explorer';
 import {
   OBSERVABILITY_LIST_POLL_INTERVAL_MS,
   OBSERVABILITY_LIST_REFETCH_INTERVAL_MS,
@@ -182,7 +175,7 @@ type HarnessProps = {
   initialSort?: TracesSort;
   onSortChange?: (next: TracesSort) => void;
   traceHref?: StudioTracesExplorerProps['traceHref'];
-  renderError?: StudioLayoutProps['renderError'];
+  renderError?: StudioTracesExplorerProps['renderError'];
   panelProps?: StudioPanelProps;
 };
 
@@ -241,25 +234,23 @@ function Harness({
       feedbackOptions={feedbackOptions}
       initialFilters={baselineFilters}
       traceHref={traceHref}
-    >
-      <StudioLayout
-        renderError={renderError}
-        tabs={
+      renderError={renderError}
+      frame={{
+        tabs: (
           <>
             <ViewLinks />
             {tabs}
           </>
-        }
-        actionRow={
+        ),
+        actionRow: (
           <div>
             {filterBar ?? <StudioFilterBar />}
             <TracesExplorer.ColumnsMenu />
           </div>
-        }
-      >
-        <StudioList />
-        <StudioPanel {...panelProps} />
-      </StudioLayout>
+        ),
+      }}
+    >
+      <StudioPanel {...panelProps} />
     </StudioTracesExplorer>
   );
 }
@@ -383,7 +374,7 @@ describe('TracesExplorer', () => {
       return { release, listRequests: () => calls };
     };
 
-    const hostError: StudioLayoutProps['renderError'] = ({ error, refetch, isFetching }) => (
+    const hostError: StudioTracesExplorerProps['renderError'] = ({ error, refetch, isFetching }) => (
       <div role="alert">
         <p>Host error: {error.message}</p>
         <button type="button" disabled={isFetching} onClick={() => refetch()}>
@@ -1780,19 +1771,13 @@ describe('TracesExplorer.Layout', () => {
           sort={DEFAULT_TRACES_SORT}
           onSortChange={() => {}}
           metricsSupport={METRICS_SUPPORTED}
-        >
-          <StudioLayout
-            breadcrumbs={<span>Traces</span>}
-            tabs={<nav aria-label="Views">Tabs</nav>}
-            toolbar={
-              <div role="toolbar" aria-label="Trace filters">
-                <StudioFilterBar />
-              </div>
-            }
-          >
-            <StudioList />
-          </StudioLayout>
-        </StudioTracesExplorer>
+          frame={{ breadcrumbs: <span>Traces</span>, tabs: <nav aria-label="Views">Tabs</nav> }}
+          toolbar={
+            <div role="toolbar" aria-label="Trace filters">
+              <StudioFilterBar />
+            </div>
+          }
+        />
       </TestLinkProvider>,
     );
 

@@ -1,9 +1,13 @@
 import type { SpanSelection } from '@mastra/playground-ui/domains/spans/span-selection';
+import {
+  SpanDataPanelError,
+  SpanDataPanelSkeleton,
+} from '@mastra/playground-ui/domains/traces/components/span-data-panel';
 import { SpanDataPanelView } from '@mastra/playground-ui/domains/traces/components/span-data-panel-view';
 import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/hooks/use-studio-trace-navigation';
+import { is404NotFoundError } from '@mastra/react/hooks/query';
 import { useSpanDetail } from '@mastra/react/hooks/traces';
 import { LiveSpanInput, LiveSpanOutput } from '@/domains/traces/components/live-parts';
-import { SpanDetailFallback } from '@/domains/traces/components/span-detail-fallback';
 
 export type { SpanSelection };
 
@@ -26,20 +30,29 @@ export function SpanDetailPanel({ selection, spans, onSelect, onClose, onShowTra
   const previous = index > 0 ? spans[index - 1] : undefined;
   const next = index >= 0 && index < spans.length - 1 ? spans[index + 1] : undefined;
 
+  // The panel's header (navigation, close, go to trace) stays the same in every branch, so it stays mounted.
+  const frame = {
+    traceId: selection.traceId,
+    spanId: selection.spanId,
+    navigation,
+    onPrevious: previous ? () => onSelect(previous) : undefined,
+    onNext: next ? () => onSelect(next) : undefined,
+    onClose,
+    onShowTrace,
+  };
+
+  if (isLoading) return <SpanDataPanelView {...frame} fallback={<SpanDataPanelSkeleton />} />;
+  // A span the store doesn't know falls through to the panel's "Span not found".
+  if (error && !is404NotFoundError(error)) {
+    return <SpanDataPanelView {...frame} fallback={<SpanDataPanelError error={error} />} />;
+  }
   return (
     <SpanDataPanelView
-      traceId={selection.traceId}
-      spanId={selection.spanId}
+      {...frame}
       span={data?.span}
-      fallback={<SpanDetailFallback error={error} isLoading={isLoading} />}
       // Each tab loads what it draws when it opens: the tool registry, the trace's spans, the live tool cards.
       input={<LiveSpanInput />}
       output={<LiveSpanOutput />}
-      navigation={navigation}
-      onPrevious={previous ? () => onSelect(previous) : undefined}
-      onNext={next ? () => onSelect(next) : undefined}
-      onClose={onClose}
-      onShowTrace={onShowTrace}
     />
   );
 }

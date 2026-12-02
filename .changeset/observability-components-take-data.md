@@ -2,7 +2,9 @@
 '@mastra/playground-ui': minor
 ---
 
-The traces, spans and observability components no longer fetch data, and none of them takes an `isLoading` or `error` prop. Your app loads the records (Studio uses the hooks in each domain's `hooks` folder) and passes them in. While a part's records load, render its `…Skeleton`. When they fail, render its `…Error`. This lets any app feed these components from its own transport and choose what shows at each step.
+The traces, spans and observability components no longer fetch data, and none of them takes an `isLoading` or `error` prop. Your app loads the records and passes them in. The component that calls the data hook picks what shows: the part's `…Skeleton` while it loads, its `…Error` when it failed, then the part with the records. This lets any app feed these components from its own transport.
+
+The data hooks in each domain's `hooks` folder return `isLoading` and `error` next to `data`. A missing `data` no longer means "still loading": `useTracesHistogramQuery`, `useSpansHistogramQuery`, `useTracesDiscoveryQuery`, `useColumnsMenuSupport` and the new `useTracesCapabilities` return `{ data, isLoading }`, and `useTracesListQuery` adds `isLoading`. `useTracesCapabilities` falls back to `LEGACY_OBSERVABILITY_CAPABILITIES` when the server can't report them, so its traces still list.
 
 **Lists and explorers**
 
@@ -10,7 +12,7 @@ The traces, spans and observability components no longer fetch data, and none of
 - `TracesExplorer.Panel` is a compound you build from `PanelFrame`, `PanelNavigation`, `OpenFullThreadButton`, `DatasetButton` and `ScoreDrawer`. `useTracesExplorerPanel()` returns the thread drawer and dataset dialog state for your own parts.
 - `SpansExplorerBody` is replaced by the `SpansExplorer` compound (`Body`, `FilterBar`, `ColumnsMenu`, `Histogram`, `List`, plus their skeleton and error parts). `SpansFilterBar` takes `fields` from `useSpansFilterBarFields`.
 - `ColumnsMenu` takes `support` from `useColumnsMenuSupport`; render `ColumnsMenuSkeleton` until it resolves.
-- `TracesListView` takes `footer` and `errorDetails`, and exports `TracesListViewSkeleton`, `TracesListLoadMore` and `TracesListLoadingMore`. `TraceErrorDetails` takes the loaded `span`. Use `TraceErrorDetailsError` when that span fails to load.
+- `TracesListView` takes `footer` and `errorDetails`, and exports `TracesListViewSkeleton`, `TracesListLoadMore` and `TracesListLoadingMore`. `TraceErrorDetails` takes the loaded `span`. Use `TraceErrorDetailsSkeleton` while that span loads and `TraceErrorDetailsError` when it fails.
 
 ```tsx
 // Before
@@ -20,24 +22,35 @@ The traces, spans and observability components no longer fetch data, and none of
   </TracesExplorer.Body>
 </TracesExplorer>
 
-// After
-if (!capabilities) return <TracesPageSkeleton />;
+// After: the page calls the data hooks and picks each state
+const capabilities = useTracesCapabilities();
+const list = useTracesListQuery({ filters, sort, columns, capabilities: capabilities.data });
+if (capabilities.isLoading) return <TracesPageSkeleton />;
 
-<TracesExplorer capabilities={capabilities} rows={list.rows} discovery={discovery} {...state}>
+<TracesExplorer capabilities={capabilities.data} rows={list.rows} {...state}>
   <TracesExplorer.Body
     toolbar={toolbar}
-    chart={histogram.data ? <TracesExplorer.Histogram data={histogram.data} /> : <TracesExplorer.HistogramSkeleton />}
+    chart={<TracesChart />}
     fallback={list.error && <TracesExplorer.ListError error={list.error} />}
   >
-    {list.rows ? <TracesExplorer.List usage={usage} footer={footer} /> : <TracesExplorer.ListSkeleton />}
+    {list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesExplorer.List footer={footer} />}
   </TracesExplorer.Body>
-</TracesExplorer>
+</TracesExplorer>;
+
+// The chart calls its own data hook, so it picks its own state
+function TracesChart() {
+  const { data, isLoading, error } = useTracesHistogramQuery({ filters, capabilities });
+  if (isLoading) return <TracesExplorer.HistogramSkeleton />;
+  if (error) return <TracesExplorer.HistogramError />;
+  if (!data) return null;
+  return <TracesExplorer.Histogram data={data} />;
+}
 ```
 
 **Trace, span and thread details**
 
 - `TracePanel` takes no `isLoading`. Render `SummarySkeleton`, `SideSkeleton`, `SpansSkeleton` and `MessagesSkeleton` (or `MessagesError`) in its slots instead. `TracePanel.DownloadButton` takes `onDownload`, which returns a promise. `TracePanel.ScoreDialog` frames a `TracePanel.ScorerPicker` (or `ScorerPickerSkeleton`, or `ScorerPickerError`).
-- `SpanDataPanel` and `SpanDataPanelView` take a `fallback` instead of `isLoading`. Use `SpanDataPanelSkeleton`, `SpanDataPanelError` or `SpanDataPanelNotFound`.
+- `SpanDataPanel` and `SpanDataPanelView` take a `fallback` instead of `isLoading`. Use `SpanDataPanelSkeleton`, `SpanDataPanelError` or `SpanDataPanelNotFound`. Render the same part in each state (`<TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />} />` while loading) so the column and its open tab stay mounted.
 - `ThreadTrace.Loading` is now `ThreadTrace.Skeleton`. New parts: `ThreadTrace.SpansSkeleton`, `TurnMessagesSkeleton` and `TurnMessagesError`. `ThreadTrace.SpanDetail` takes a `fallback`.
 - `TraceSpanTree` and `TraceSpanTimeline` take no `isLoading`.
 - `FeedbackThread` takes the loaded `feedbackData`. `onSubmit`, `onDelete` and `onMarkReviewed` return promises, and the thread shows its own pending and failure states. Use `FeedbackThreadSkeleton` and `FeedbackThreadError` around it.

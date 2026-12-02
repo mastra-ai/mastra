@@ -27,24 +27,26 @@ export type UseTracesHistogramQueryArgs = {
 };
 
 /** The histogram counts, as the host renders them: the chart, its skeleton or its error. */
+/** The histogram as the host renders it: its skeleton while `isLoading`, its error part on `error`. */
 export type TracesHistogramQuery = {
-  /** The counts; `undefined` until they first arrive. Later windows keep the previous counts until theirs land. */
+  /** The counts; `undefined` when the store can't count these filters (render no chart) or before they load. */
   data?: TracesExplorerHistogram;
+  isLoading: boolean;
   error?: Error;
 };
 
 /**
  * Studio's histogram counts, through the Mastra client: `aggregateTraces()` over the list's window with
- * the list's filters. `undefined` when the chart can't show (see `canShowTracesHistogram`), so it never
- * asks. Render `TracesExplorer.HistogramError` on `error`, `TracesExplorer.HistogramSkeleton` until
- * `data`, then `TracesExplorer.Histogram` with it.
+ * the list's filters. In the component that calls it: `TracesExplorer.HistogramSkeleton` while `isLoading`,
+ * `TracesExplorer.HistogramError` on `error`, then `TracesExplorer.Histogram` with `data`. It never asks
+ * when the chart can't show (see `canShowTracesHistogram`): no `data` once loaded means no chart.
  */
 export function useTracesHistogramQuery({
   filters: rawFilters,
   capabilities,
   features,
   rootSource,
-}: UseTracesHistogramQueryArgs): TracesHistogramQuery | undefined {
+}: UseTracesHistogramQueryArgs): TracesHistogramQuery {
   const {
     withQueryTrace,
     withTraceAggregate,
@@ -99,15 +101,15 @@ export function useTracesHistogramQuery({
     rootSource,
     timeRange: request.timeRange,
   });
-  const { data, error } = useTraceAggregate({
+  const { data, isLoading, error } = useTraceAggregate({
     request,
     enabled: shown,
     queryOptions: { placeholderData: keepPreviousData },
   });
 
-  if (!shown) return undefined;
   return {
-    data: data && { timeRange: request.timeRange, rows: data.rows },
-    error: error ?? undefined,
+    data: shown && data ? { timeRange: request.timeRange, rows: data.rows } : undefined,
+    isLoading: shown && isLoading,
+    error: (shown && error) || undefined,
   };
 }

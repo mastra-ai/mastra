@@ -26,7 +26,7 @@ import {
   twoTracesPage,
   weatherTraceUsage,
 } from './fixtures/traces-explorer';
-import { StudioFilterBar, StudioHistogram, StudioList, StudioTracesExplorer } from './studio-traces-explorer';
+import { StudioFilterBar, StudioHistogram, StudioTracesExplorer } from './studio-traces-explorer';
 import { useFixedChartSize } from '@/test/chart-size';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
@@ -122,12 +122,9 @@ function Harness({
         metricsSupport={METRICS_SUPPORTED}
         features={features}
         rootSource={rootSource}
-      >
-        <StudioFilterBar />
-        <TracesExplorer.Body chart={<StudioHistogram />}>
-          <StudioList />
-        </TracesExplorer.Body>
-      </StudioTracesExplorer>
+        toolbar={<StudioFilterBar />}
+        chart={<StudioHistogram />}
+      />
     </>
   );
 }
