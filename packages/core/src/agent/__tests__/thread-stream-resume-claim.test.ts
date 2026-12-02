@@ -568,6 +568,44 @@ describe('thread identity on durable execution claims', () => {
     30_000,
   );
 
+  // A parked run whose lease lapsed takes it back under a temporary token and then hands it to its owner. A resume that
+  // moves the lease meanwhile finds the token holding it, which is no other run, so it waits for the retake to give up
+  // instead of refusing the resume as a conflict.
+  it('a resume during a retake of the parked lease waits for it and takes the lease', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const { runId, parkedOwner } = await parkRun(c, api.agent);
+    // The process stalls: its renewals of the parked owner get no answer, and the backend loses the lease meanwhile.
+    const stalled = Promise.withResolvers<void>();
+    api.connection.holdRenewal = owner => (owner === parkedOwner ? stalled.promise : undefined);
+    const handoffHeld = Promise.withResolvers<void>();
+    const handoffEntered = Promise.withResolvers<void>();
+    api.connection.onTransfer = async (fromOwner, _toOwner, transfer) => {
+      if (!isRetakeOwner(fromOwner)) return transfer();
+      handoffEntered.resolve();
+      await handoffHeld.promise;
+      return transfer();
+    };
+    await c.leases.releaseLease(c.threadKey, parkedOwner);
+    // The run's lease deadline passes; it takes the free lease under a token, and its handoff to the owner is held.
+    await handoffEntered.promise;
+
+    c.closeTools();
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await vi.waitFor(() => expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']), {
+      timeout: 10_000,
+    });
+    expect(ownerGeneration(await c.leaseOwner())).toBe(c.executions[1]!.claim!.generation);
+    handoffHeld.resolve();
+    stalled.resolve();
+
+    c.openTools();
+    await resumed.done;
+    expect(resumed.text()).toEqual([ANSWER]);
+    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
+
   // Two approvals of one parked run race. One resume runs the step and the other is refused. The lease ends up under
   // the winner's claim and is released when the run ends.
   it.each(['the starting process', 'two processes'] as const)(
