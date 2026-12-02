@@ -6970,7 +6970,8 @@ export class AgentThreadStreamRuntime {
     key: string,
     fromRunId?: string,
   ): Promise<boolean> {
-    if (state.activeThreadRunIds.has(key)) {
+    // Queued work waits for a parked run's successor to register or give up its claim, like any other caller.
+    if (state.activeThreadRunIds.has(key) || this.#hasPendingParkedSuccessor(state, key)) {
       return false;
     }
 
@@ -7279,7 +7280,7 @@ export class AgentThreadStreamRuntime {
    * continuation reserved it for the run). Resolves `'suspended'` when the run
    * holding the thread is parked; with a `runId`, the caller is then that parked
    * run's only pending successor until it registers or calls
-   * `releaseThreadRunReservation` / `releaseParkedSuccessorReservation`.
+   * `releaseThreadRunReservation`.
    */
   async waitForCrossAgentThreadRun(
     agent: Agent<any, any, any, any>,
@@ -7404,23 +7405,19 @@ export class AgentThreadStreamRuntime {
     }
   }
 
-  /**
-   * Gives up the parked-run successor claim `waitForCrossAgentThreadRun` took
-   * for `runId`, so the next waiter can take the thread over. No-op when the
-   * run holds no claim.
-   */
-  releaseParkedSuccessorReservation(runId: string, pubsub?: PubSub) {
-    this.#clearParkedSuccessor(this.#getState(pubsub), runId);
-  }
-
+  /** Drops the parked-run successor claims held by `runId` and returns the threads they were on. */
   #clearParkedSuccessor(state: AgentThreadRuntimeState, runId: string) {
+    const keys: string[] = [];
     for (const [key, claimant] of state.parkedSuccessors) {
-      if (claimant === runId) state.parkedSuccessors.delete(key);
+      if (claimant !== runId) continue;
+      state.parkedSuccessors.delete(key);
+      keys.push(key);
     }
+    return keys;
   }
 
-  /** True while another run holds the thread's successor claim and has not registered yet. */
-  #hasPendingParkedSuccessor(state: AgentThreadRuntimeState, key: string, runId: string) {
+  /** True while a run other than `runId` holds the thread's successor claim and has not registered yet. */
+  #hasPendingParkedSuccessor(state: AgentThreadRuntimeState, key: string, runId?: string) {
     const claimant = state.parkedSuccessors.get(key);
     return claimant !== undefined && claimant !== runId && !state.threadRunsById.has(claimant);
   }
@@ -7438,7 +7435,10 @@ export class AgentThreadStreamRuntime {
     expectedAbortSignal?: AbortSignal,
   ) {
     const state = this.#getState(pubsub);
-    this.#clearParkedSuccessor(state, runId);
+    // A successor that gave up its claim before registering lets queued work go, unless the thread is still held.
+    for (const claimedKey of this.#clearParkedSuccessor(state, runId)) {
+      if (!state.activeThreadRunIds.has(claimedKey)) void this.#drainPendingIdleSignals(state, pubsub, claimedKey);
+    }
     // Queued startups have their own catch path, which must restore input before draining anything else.
     if (state.threadRunsById.has(runId) || state.startingQueuedRunIds.has(runId)) return;
     const preparedRun = state.preparedRunsById.get(runId);

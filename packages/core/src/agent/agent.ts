@@ -15177,9 +15177,8 @@ export class Agent<
     } catch (error) {
       // A thread already held under this run id belongs to whoever started the run: a signal wake,
       // a queued message, or an earlier call with the same run id. It stays theirs to release.
-      if (reserved) agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub);
-      // A run that took over a parked run is that run's only successor until it registers; let the next waiter go.
-      else if (waited === 'suspended') agentThreadStreamRuntime.releaseParkedSuccessorReservation(runId, pubsub);
+      // A run that took over a parked run holds that run's successor claim until it registers; release it too.
+      if (reserved || waited === 'suspended') agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub);
       throw error;
     }
   }

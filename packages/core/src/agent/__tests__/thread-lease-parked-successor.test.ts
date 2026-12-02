@@ -4,7 +4,7 @@
  * take the thread lease, so the thread's active run and its lease owner disagree and approving the newest run fails
  * with AgentThreadLeaseConflictError (#31494).
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
@@ -12,6 +12,7 @@ import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
+import { createSignal } from '../signals';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from './mock-model';
 
@@ -51,17 +52,23 @@ function createModel() {
   });
 }
 
-function setup({
-  failPreparationFor,
-  preparationDelays = {},
-}: { failPreparationFor?: string; preparationDelays?: Record<string, number> } = {}) {
-  const agent = new Agent({
-    id: 'parked-successor-agent',
-    name: 'parked-successor-agent',
+type SetupOptions = {
+  durable?: boolean;
+  failPreparationFor?: string;
+  preparationDelays?: Record<string, number>;
+  /** Called when the caller's preparation starts; preparation goes on once the returned promise settles. */
+  preparationGates?: Record<string, () => Promise<void>>;
+};
+
+function createAgent(id: string, { failPreparationFor, preparationDelays = {}, preparationGates = {} }: SetupOptions) {
+  return new Agent({
+    id,
+    name: id,
     // Async instructions make preparation yield, so every released waiter leaves the wait before any registers.
     instructions: async ({ requestContext }) => {
       const caller = requestContext.get('caller') as string;
       await sleep(preparationDelays[caller] ?? 30);
+      await preparationGates[caller]?.();
       if (failPreparationFor && caller === failPreparationFor) {
         throw new Error(`preparation failed for ${failPreparationFor}`);
       }
@@ -79,8 +86,27 @@ function setup({
       }),
     },
   });
-  new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
-  return agent;
+}
+
+/** Builds the agent under test plus a second agent on the same Mastra, so both share one thread runtime. */
+function setupAgents(options: SetupOptions = {}) {
+  const agent = createAgent('parked-successor-agent', options);
+  const other = createAgent('parked-successor-other-agent', {});
+  const mastra = new Mastra({
+    // The native durable engine starts runs through Agent's durable path, which takes the thread in #onReservedThread.
+    ...(options.durable && { durable: { executionEngine: 'default' as const } }),
+    agents: { agent, other },
+    storage: new InMemoryStore(),
+    logger: false,
+  });
+  return {
+    agent: mastra.getAgent('agent') as unknown as Agent<any, any, any, any>,
+    other: mastra.getAgent('other') as unknown as Agent<any, any, any, any>,
+  };
+}
+
+function setup(options: SetupOptions = {}) {
+  return setupAgents(options).agent;
 }
 
 type Started = {
@@ -90,7 +116,13 @@ type Started = {
   parked: Promise<{ toolCallId: string; parkedAt: number }>;
 };
 
-function start(agent: Agent<any, any, any, any>, caller: string, thread: string): Promise<Started> {
+/** `parkOnApproval` settles `parked` at the approval request, for streams that stay open while the run is parked. */
+function start(
+  agent: Agent<any, any, any, any>,
+  caller: string,
+  thread: string,
+  { parkOnApproval = false } = {},
+): Promise<Started> {
   return (async () => {
     const context = new RequestContext();
     context.set('caller', caller);
@@ -99,13 +131,17 @@ function start(agent: Agent<any, any, any, any>, caller: string, thread: string)
       requestContext: context,
     });
     const startedAt = Date.now();
-    const parked = (async () => {
-      let toolCallId = '';
-      for await (const chunk of output.fullStream) {
-        if (chunk.type === 'tool-call-approval') toolCallId = chunk.payload.toolCallId;
-      }
-      return { toolCallId, parkedAt: Date.now() };
-    })();
+    const parked = new Promise<{ toolCallId: string; parkedAt: number }>((resolve, reject) => {
+      void (async () => {
+        let toolCallId = '';
+        for await (const chunk of output.fullStream) {
+          if (chunk.type !== 'tool-call-approval') continue;
+          toolCallId = chunk.payload.toolCallId;
+          if (parkOnApproval) resolve({ toolCallId, parkedAt: Date.now() });
+        }
+        resolve({ toolCallId, parkedAt: Date.now() });
+      })().catch(reject);
+    });
     return { caller, runId: output.runId, startedAt, parked };
   })();
 }
@@ -180,16 +216,22 @@ describe('successor of a parked run (#31494)', () => {
 
   it('keeps a new caller behind the successor when the parked run is aborted while the successor prepares', async () => {
     const thread = 'parked-successor-aborted-thread';
-    const agent = setup({ preparationDelays: { b: 200 } });
+    let preparingB!: () => void;
+    const bPreparing = new Promise<void>(resolve => (preparingB = resolve));
+    let continueB!: () => void;
+    const bContinues = new Promise<void>(resolve => (continueB = resolve));
+    const agent = setup({ preparationGates: { b: () => (preparingB(), bContinues) } });
     const pubsub = agent.getPubSub();
 
     const a = await start(agent, 'a', thread);
     await a.parked;
     const b = start(agent, 'b', thread);
-    // B has claimed the parked run and is still preparing when A is aborted, which leaves the thread idle.
-    await sleep(50);
+    // B is preparing, so it has left the wait holding the parked run's claim, when A is aborted and the thread goes idle.
+    await bPreparing;
     expect(agentThreadStreamRuntime.abortRun(a.runId, pubsub)).toBe(true);
     const c = start(agent, 'c', thread);
+    await sleep(50);
+    continueB();
 
     const startedB = await b;
     const parkedB = await startedB.parked;
@@ -259,9 +301,67 @@ describe('successor of a parked run (#31494)', () => {
     await sleep(50);
     expect(secondResult).toBeUndefined();
 
-    agentThreadStreamRuntime.releaseParkedSuccessorReservation('first', pubsub);
+    agentThreadStreamRuntime.releaseThreadRunReservation('first', pubsub);
     await second;
     expect(secondResult).toBe('reserved');
     agentThreadStreamRuntime.releaseThreadRunReservation('second', pubsub);
   });
+
+  it('lets the next waiter take over when a durable successor fails to start', async () => {
+    const thread = 'parked-successor-durable-thread';
+    const agent = setup({ failPreparationFor: 'b', durable: true });
+    const options = { parkOnApproval: true };
+
+    const a = await start(agent, 'a', thread, options);
+    // A durable run's stream stays open while it is parked, so start both waiters once A has parked:
+    // the same park releases them, and B claims the thread first.
+    await a.parked;
+    const b = start(agent, 'b', thread, options);
+    const c = start(agent, 'c', thread, options);
+
+    await expect(b).rejects.toThrow('preparation failed for b');
+    // B's failed start gave its claim up, so C was not left waiting behind it.
+    const startedC = await c;
+    await startedC.parked;
+    expect(
+      agentThreadStreamRuntime.getActiveThreadRunId({ threadId: thread, resourceId: RESOURCE }, agent.getPubSub()),
+    ).toBe(startedC.runId);
+  }, 20_000);
+
+  it('keeps queued idle work behind a pending successor claim', async () => {
+    const thread = 'parked-successor-queued-thread';
+    const { agent, other } = setupAgents();
+    const pubsub = agent.getPubSub();
+    const target = { threadId: thread, resourceId: RESOURCE };
+
+    const a = await start(agent, 'a', thread);
+    // Another agent's idle work, queued while A runs, starts its own run once the thread is free.
+    const queued = await agentThreadStreamRuntime.sendSignal(
+      other,
+      createSignal({ type: 'user-message', contents: 'queued while a runs' }),
+      {
+        ...target,
+        ifIdle: { streamOptions: { memory: { thread, resource: RESOURCE } } as any },
+      },
+      pubsub,
+    ).accepted;
+    expect(queued).toMatchObject({ action: 'deliver' });
+    expect((queued as { runId: string }).runId).not.toBe(a.runId);
+    await a.parked;
+
+    const memory = { thread, resource: RESOURCE };
+    expect(await agentThreadStreamRuntime.waitForCrossAgentThreadRun(agent, { memory, runId: 'first' }, pubsub)).toBe(
+      'suspended',
+    );
+    // Aborting A frees the thread, but the queued work must not take it while 'first' still holds the claim.
+    expect(agentThreadStreamRuntime.abortRun(a.runId, pubsub)).toBe(true);
+    await sleep(50);
+    expect(agentThreadStreamRuntime.getActiveThreadRunId(target, pubsub)).toBeUndefined();
+
+    // Giving the claim up lets the queued work start.
+    agentThreadStreamRuntime.releaseThreadRunReservation('first', pubsub);
+    await vi.waitFor(() =>
+      expect(agentThreadStreamRuntime.getActiveThreadRunId(target, pubsub)).toBe((queued as { runId: string }).runId),
+    );
+  }, 20_000);
 });
