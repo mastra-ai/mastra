@@ -59,6 +59,7 @@ import type {
   BlobResourceContents,
   CallToolResult,
   ClientCapabilities,
+  CompleteResult,
   HandlerResultTypeMap,
   Implementation,
   InputRequiredResult,
@@ -138,6 +139,7 @@ import type {
   AppResources,
   MCPAuthInfoToUserMapper,
   MCPServerCacheHints,
+  MCPServerCompletion,
   MCPServerHTTPRequestOptions,
   MCPServerPrompts,
   MCPServerRequest,
@@ -145,9 +147,35 @@ import type {
   MCPServerResources,
   MCPServerToolResultOptions,
 } from './types';
-import { matchesUriTemplate } from './uri-template';
+import { matchesUriTemplate, uriTemplateVariables } from './uri-template';
 
 const UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
+
+/** The spec caps a completion response at 100 values. */
+const MAX_COMPLETION_VALUES = 100;
+
+const EMPTY_COMPLETION: CompleteResult = { completion: { values: [], hasMore: false } };
+
+/**
+ * Bounds a callback's completion to the spec: at most 100 string values, with `hasMore` set when
+ * values were dropped or the total reports more matches than were sent.
+ */
+function completionResult(completion: MCPServerCompletion): CompleteResult {
+  const values: unknown = completion?.values;
+  if (!Array.isArray(values) || values.some(value => typeof value !== 'string')) {
+    throw new Error('Completion callback must return { values: string[] }');
+  }
+  const sent = values.slice(0, MAX_COMPLETION_VALUES);
+  const truncated = values.length > sent.length;
+  const total = completion.total ?? (truncated ? values.length : undefined);
+  return {
+    completion: {
+      values: sent,
+      ...(total !== undefined ? { total } : {}),
+      hasMore: truncated || completion.hasMore === true || (total !== undefined && total > sent.length),
+    },
+  };
+}
 
 /**
  * Prefix of the `Mcp-Session-Id` handed to a 2025-era client that declared the UI extension at
@@ -835,6 +863,7 @@ export class MCPServer extends MCPServerBase {
       };
     }
     if (this.promptOptions) capabilities.prompts = { listChanged: true };
+    if (this.promptOptions?.complete || this.resourceOptions?.complete) capabilities.completions = {};
     if (this.appResourceList.length > 0 || this.hasUiMetadata()) {
       capabilities.extensions = { ...capabilities.extensions, [UI_EXTENSION_ID]: {} };
     }
@@ -902,6 +931,7 @@ export class MCPServer extends MCPServerBase {
     this.registerToolHandlers(server);
     this.registerResourceHandlers(server);
     this.registerPromptHandlers(server);
+    this.registerCompletionHandler(server);
     if (this.skillsConfig) {
       registerSkillHandlers(server, {
         config: this.skillsConfig,
@@ -2372,6 +2402,56 @@ export class MCPServer extends MCPServerBase {
       }
       if (messages === undefined) throw new Error(`Prompt "${name}" returned no messages`);
       return { description: prompt.description, messages };
+    });
+  }
+
+  /**
+   * Serves `completion/complete` when `prompts.complete` or `resources.complete` is set. A ref must
+   * name a prompt or template the caller is listed, and the argument one it declares, so callbacks
+   * never see names the caller couldn't have discovered.
+   */
+  private registerCompletionHandler(server: Server): void {
+    const prompts = this.promptOptions;
+    const resources = this.resourceOptions;
+    if (!prompts?.complete && !resources?.complete) return;
+
+    this.setTracedHandler(server, 'completion/complete', async (request, ctx, trace) => {
+      const { ref, argument, context } = request.params;
+      const extra = toToolExecutionContext(ctx, this.name).extra;
+      const requestContext = trace.requestContext;
+      const completionRequest = { argument, context, extra, requestContext };
+
+      if (ref.type === 'ref/prompt') {
+        const listed = prompts ? await prompts.listPrompts({ extra, requestContext }) : [];
+        const prompt = listed.find(p => p.name === ref.name);
+        if (!prompt) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Prompt "${ref.name}" not found`);
+        if (!prompt.arguments?.some(arg => arg.name === argument.name)) {
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidParams,
+            `Prompt "${ref.name}" has no argument "${argument.name}"`,
+          );
+        }
+        if (!prompts!.complete) return EMPTY_COMPLETION;
+        return completionResult(await prompts!.complete({ name: ref.name, ...completionRequest }));
+      }
+
+      const templates = resources?.resourceTemplates
+        ? await resources.resourceTemplates({ extra, requestContext })
+        : [];
+      // The spec allows a template or a concrete URI; callbacks always receive the template.
+      const template =
+        templates.find(t => t.uriTemplate === ref.uri) ??
+        templates.find(t => matchesUriTemplate(t.uriTemplate, ref.uri));
+      if (!template)
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource template not found: ${ref.uri}`);
+      if (!uriTemplateVariables(template.uriTemplate).includes(argument.name)) {
+        throw new ProtocolError(
+          ProtocolErrorCode.InvalidParams,
+          `Resource template ${template.uriTemplate} has no variable "${argument.name}"`,
+        );
+      }
+      if (!resources!.complete) return EMPTY_COMPLETION;
+      return completionResult(await resources!.complete({ uri: template.uriTemplate, ...completionRequest }));
     });
   }
 
