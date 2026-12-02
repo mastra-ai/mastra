@@ -1222,6 +1222,66 @@ describe('queued work another process holds behind a parked run', () => {
     }
   });
 
+  // Technical: the holder kept the notice on the parked run's record, and a resume registers a new record, so when the
+  // resumed run parked again nothing let go of the thread, and a process without a thread view never asks again: its
+  // queued work waited for good. The new record keeps the notice, and the waiting process repeats it to every new
+  // execution of the run. (#30190, #32093)
+  it('lets go of the thread for queued work in the process the run moved away from when a resumed run parks again (#30190, #32093)', async () => {
+    const h = setup();
+    // Process A started the run; process B resumed it and executes it now.
+    const a = agentWith(true);
+    const b = agentWith(true);
+    const runtimeB = new AgentThreadStreamRuntime();
+    const streams = [h.makeStream(), h.makeStream(), h.makeStream()];
+    for (const stream of streams) await stream.ready;
+    try {
+      await h.runtime.registerRun(a.agent, streams[0]!.output, h.options, h.pubsub, {
+        continuation: 'across-suspension',
+      });
+      await h.chunk('tool-call-suspended', { toolCallId: 'call-1', toolName: 'ask', suspendPayload: {} });
+      await vi.waitFor(() => expect(h.suspensions()).toHaveLength(1));
+
+      // B resumes the run, which asks the user again (the harness replays the suspension to the new stream).
+      await runtimeB.registerRun(b.agent, streams[1]!.output, h.options, h.pubsub, {
+        continuation: 'across-suspension',
+      });
+      await vi.waitFor(() => expect(h.suspensions()).toHaveLength(2));
+      // Another resume in B starts setting up, holding the run.
+      const endHold = runtimeB.holdParkedRunForResume(h.runId, h.pubsub);
+
+      // A queues a message behind the run, which B now executes.
+      const queued = h.runtime.queueSignal(
+        a.agent,
+        { type: 'user-message', contents: 'a note for after this run' },
+        target,
+        h.pubsub,
+      );
+      expect((await queued.accepted).action).toBe('deliver');
+      await vi.waitFor(() =>
+        expect(h.publish.mock.calls.filter(([, event]) => event.type === 'queued-input-waiting')).not.toHaveLength(0),
+      );
+      // Long enough for B to handle the notice.
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(releases(h)).toHaveLength(0);
+
+      // B's resume registers the run's next execution, which asks the user again.
+      await runtimeB.registerRun(b.agent, streams[2]!.output, h.options, h.pubsub, {
+        continuation: 'across-suspension',
+      });
+      endHold();
+      await vi.waitFor(() => expect(h.suspensions()).toHaveLength(3));
+
+      // B let go of the thread, and A started its queued work.
+      await vi.waitFor(() => expect(releases(h)).toHaveLength(1));
+      await vi.waitFor(() => expect(a.turns).toHaveLength(1));
+      expect(JSON.stringify(a.turns[0])).toContain('a note for after this run');
+      expect(b.turns).toHaveLength(0);
+    } finally {
+      for (const stream of streams) stream.cleanup();
+      await h.pubsub.close();
+    }
+  });
+
   // Technical: the sender drains its queued work when the run it waits behind is released. A notice about a stream
   // the run has since moved on from (a late delivery, a replay) must not end the run there or take its lease. (#30190)
   it('starts queued work only for a release of the stream it waits behind (#30190, #32093)', async () => {

@@ -2624,6 +2624,10 @@ export class AgentThreadStreamRuntime {
         // (e.g. a replayed backlog); one read after it is a later execution.
         const current = state.threadRunsById.get(data.runId);
         if (current?.registrationSeen) current.registeredElsewhere = data.streamId;
+        // Queued work held here behind the run waits for this execution now. (#30190, #32093)
+        if (state.activeThreadRunIds.get(key) === data.runId) {
+          this.#requestParkedRunReleaseElsewhere(state, resolvedPubSub, key, { executionChanged: true });
+        }
         if (lost?.runId === data.runId && lost.registrationSeen) {
           state.lostRunsByThread.delete(key);
           this.#handOffQueuedSignals(state, resolvedPubSub, key, data.runId, lost.streamId);
@@ -6479,6 +6483,8 @@ export class AgentThreadStreamRuntime {
               didPublishTerminal: broadcast.didPublishTerminal,
             }
           : undefined,
+      // A resume of the run keeps another process's queued work waiting behind it.
+      queuedInputElsewhere: state.threadRunsById.get(output.runId)?.queuedInputElsewhere,
     };
     return { record, streamId, streamSeq, ...broadcast };
   }
@@ -7579,13 +7585,20 @@ export class AgentThreadStreamRuntime {
    * it and announces `parked-run-released`, and this runtime starts its queued work as after the run's end. The work
    * stays queued here meanwhile, with its own agent, options and queue owner, so it can still be cancelled here.
    */
-  #requestParkedRunReleaseElsewhere(state: AgentThreadRuntimeState, pubsub: PubSub | undefined, key: string): void {
+  #requestParkedRunReleaseElsewhere(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    { executionChanged = false }: { executionChanged?: boolean } = {},
+  ): void {
     const runId = state.activeThreadRunIds.get(key);
     if (!runId) return;
     const record = state.threadRunsById.get(runId);
     // A run this runtime executes is checked here; a record a resume elsewhere took over executes there.
     if (record && record.registeredElsewhere === undefined) return;
-    if (!this.#isSuspendedRun(state, runId) && record?.lifecycle !== 'suspended') return;
+    // A new execution of the run doesn't know about this work yet, so it's told even while it runs: its holder keeps
+    // the notice for when the run parks.
+    if (!executionChanged && !this.#isSuspendedRun(state, runId) && record?.lifecycle !== 'suspended') return;
     if (!state.pendingIdleSignalsByThread.get(key)?.some(entry => entry.queued)) return;
     this.#ensureThreadControlSubscription(state, pubsub, key);
     this.#publish(pubsub, key, { type: 'queued-input-waiting', runId, sourceId: this.#getSourceId() });
