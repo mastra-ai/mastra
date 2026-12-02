@@ -517,7 +517,8 @@ jobs:
     env:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
-      TURBO_CACHE: remote:r
+      # Read-only: Build fills the cache. Forks have no Turbo secret, so they read Build's local cache instead.
+      TURBO_CACHE: ${{ secrets.TURBO_TOKEN == '' && 'local:r' || 'remote:r' }}
     permissions:
       contents: read
       pull-requests: read
@@ -527,8 +528,8 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
-        with:
-          ref: ${{ needs.changes.outputs.head_sha }}
+        # No ref: on PRs this validates the merge with the base branch. Build caches the PR head, so only packages
+        # affected by newer base-branch commits rebuild here.
 
       # Read before any step runs: keep the checkout above as the first step, and this step without if:.
       - name: Speed up checkout with the StarSling git mirror
@@ -538,6 +539,15 @@ jobs:
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
+
+      - name: Restore turbo build cache
+        if: ${{ env.TURBO_TOKEN == '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-
 
       - name: Build
         run: pnpm turbo --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*" build
