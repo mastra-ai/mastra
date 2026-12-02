@@ -1890,18 +1890,12 @@ export class PgDB extends MastraBase {
     this.logger.info(`Created index ${indexName} in ${Date.now() - startedAt}ms`);
   }
 
-  /**
-   * Drops an index if it exists.
-   * @param options.concurrent - Drop without an exclusive table lock, so writes to a busy table keep going.
-   * @param options.replacedBy - Skip the drop until this replacement index exists and is valid.
-   */
-  async dropIndex(indexName: string, options: { concurrent?: boolean; replacedBy?: string } = {}): Promise<void> {
+  async dropIndex(indexName: string): Promise<void> {
     try {
       const schemaName = this.schemaName || 'public';
       const snapshot = this.schemaSnapshot;
       if (snapshot) {
-        if (!snapshot.indexes.has(indexName) && !snapshot.invalidIndexes.has(indexName)) return;
-        if (options.replacedBy && !snapshot.indexes.has(options.replacedBy)) return;
+        if (!snapshot.indexes.has(indexName)) return;
       } else {
         const indexExists = await this.client.oneOrNone(
           `SELECT 1 FROM pg_indexes
@@ -1913,24 +1907,12 @@ export class PgDB extends MastraBase {
         if (!indexExists) {
           return;
         }
-        if (options.replacedBy) {
-          const replacementValid = await this.client.oneOrNone(
-            `SELECT 1 FROM pg_index i
-             JOIN pg_class c ON c.oid = i.indexrelid
-             JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE c.relname = $1 AND n.nspname = $2 AND i.indisvalid`,
-            [options.replacedBy, schemaName],
-          );
-          if (!replacementValid) return;
-        }
       }
 
       const quotedIndexName = `"${parseSqlIdentifier(indexName, 'index name')}"`;
-      const concurrentStr = options.concurrent ? 'CONCURRENTLY ' : '';
-      const sql = `DROP INDEX ${concurrentStr}IF EXISTS ${getSchemaName(this.schemaName)}.${quotedIndexName}`;
+      const sql = `DROP INDEX IF EXISTS ${getSchemaName(this.schemaName)}.${quotedIndexName}`;
       await this.client.none(sql);
       snapshot?.indexes.delete(indexName);
-      snapshot?.invalidIndexes.delete(indexName);
     } catch (error) {
       throw new MastraError(
         {

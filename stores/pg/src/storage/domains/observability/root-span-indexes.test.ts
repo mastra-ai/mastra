@@ -41,7 +41,7 @@ describe('root span indexes on an upgraded database', () => {
     await pool.end();
   });
 
-  it('replaces the legacy index on init, keeps results, and serves the list queries from the new indexes', async () => {
+  it('adds the new indexes on init, keeps results, and serves the list queries from them', async () => {
     const list = async (store: PostgresStore) => {
       const obs = (await store.getStore('observability'))!;
       const thread = await obs.listTraces({ filters: { threadId: 'thread-7' }, pagination: { page: 0, perPage: 5 } });
@@ -67,9 +67,17 @@ describe('root span indexes on an upgraded database', () => {
     const before = await list(legacy);
     await legacy.close();
 
+    // An open reader must not hold up the upgrade.
+    const reader = await pool.connect();
     const store = newStore();
-    await store.init();
+    try {
+      await reader.query(`BEGIN; SELECT 1 FROM ${spans} LIMIT 1`);
+      await store.init();
+    } finally {
+      reader.release(true);
+    }
     expect(await rootIndexes()).toEqual([
+      `${schema}_mastra_ai_spans_root_spans_idx`,
       `${schema}_mastra_ai_spans_root_startedatz_idx`,
       `${schema}_mastra_ai_spans_root_thread_startedatz_idx`,
     ]);
@@ -98,34 +106,5 @@ describe('root span indexes on an upgraded database', () => {
     const allPagePlan = await planOf(allPage);
     expect(allPagePlan).toContain(`"Index Name":"${schema}_mastra_ai_spans_root_startedatz_idx"`);
     expect(allPagePlan).not.toContain('"Node Type":"Sort"');
-  });
-
-  it('finishes an interrupted legacy index drop on the next init', async () => {
-    const legacy = `${schema}_mastra_ai_spans_root_spans_idx`;
-    await pool.query(
-      `CREATE INDEX IF NOT EXISTS "${legacy}" ON ${spans} ("startedAt" DESC) WHERE "parentSpanId" IS NULL`,
-    );
-    // An open reader makes the concurrent drop wait; the timeout cancels it after it marked the index invalid.
-    const reader = await pool.connect();
-    const dropper = await pool.connect();
-    try {
-      await reader.query(`BEGIN; SELECT 1 FROM ${spans} LIMIT 1`);
-      await dropper.query(`SET statement_timeout = '500ms'`);
-      await expect(dropper.query(`DROP INDEX CONCURRENTLY "${schema}"."${legacy}"`)).rejects.toThrow(/timeout/);
-      await reader.query('COMMIT');
-    } finally {
-      reader.release();
-      dropper.release(true);
-    }
-    const { rows } = await pool.query(
-      `SELECT i.indisvalid AS valid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1`,
-      [legacy],
-    );
-    expect(rows).toEqual([{ valid: false }]);
-
-    const store = newStore();
-    await store.init();
-    await store.close();
-    expect(await rootIndexes()).not.toContain(legacy);
   });
 });
