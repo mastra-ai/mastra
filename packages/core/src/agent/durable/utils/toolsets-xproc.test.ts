@@ -172,6 +172,7 @@ describe('cross-process toolsets', () => {
   it('still rejects a dotted toolset name the worker never registered (rebuildRunToolsFromMastra)', async () => {
     const promise = rebuild(setup(), dottedToolset);
     await expect(promise).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
+    await expect(promise).rejects.toMatchObject({ field: 'tools', mode: 'R', details: { field: 'tools', mode: 'R' } });
     await expect(promise).rejects.toThrow(/"tickets\.lookup-ticket".*register them on the agent/s);
     expect(globalRunRegistry.has(RUN_ID)).toBe(false);
   });
