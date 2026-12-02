@@ -1248,13 +1248,10 @@ export class Mastra<
    */
   #executionWorkersStarted = false;
   /**
-   * Set once `shutdown({ drain: 'step' })` stopped the orchestration worker to
-   * leave new workflow events to other processes. A lazy worker start must not
-   * subscribe this process again while it drains.
+   * Set once `shutdown({ drain: 'step' })` stopped the orchestration workers:
+   * this process no longer takes workflow events, although it is still alive.
    */
   #workflowIntakeStopped = false;
-  /** `startWorkers()` calls in flight. `shutdown({ drain: 'step' })` waits for them, to stop a worker still starting. */
-  #workerStarts = new Set<Promise<void>>();
   // Lazily-constructed processor used by handleWorkflowEvent(). Shared between
   // pull-mode workers (OrchestrationWorker) and push-mode entry points
   // (in-process EventEmitter listener, the /api/workers/events HTTP route).
@@ -1401,8 +1398,6 @@ export class Mastra<
                   if (
                     topic === 'workflows' &&
                     !self.__hasLocalWorkflowExecution() &&
-                    // After shutdown({ drain: 'step' }) the workers are stopped on purpose.
-                    !self.#workflowIntakeStopped &&
                     !self.#warnedStrandedLocalWorkflowIds.has(wfId ?? '')
                   ) {
                     self.#warnedStrandedLocalWorkflowIds.add(wfId ?? '');
@@ -8152,16 +8147,9 @@ export class Mastra<
    * without run fencing.
    */
   public async startWorkers(name?: string): Promise<void> {
-    const start = this.#startWorkers(name);
-    this.#workerStarts.add(start);
-    try {
-      await start;
-    } finally {
-      this.#workerStarts.delete(start);
-    }
-  }
+    // shutdown() is final: an instance being torn down starts nothing.
+    if (this.#shuttingDown) return;
 
-  async #startWorkers(name?: string): Promise<void> {
     // Initialize storage before any read so adapters that open/create their
     // stores in init() are ready. The scheduler warm-up tick also persists a
     // workflow snapshot on start(), which can race a lazy init() that creates
@@ -8276,8 +8264,8 @@ export class Mastra<
       // would stop the replacement and orphan the original tick loop (#31010).
       // Guard before `init()`, matching the lazy startup path.
       if (worker.isRunning) continue;
-      // A start still loading when shutdown({ drain: 'step' }) stopped intake must not subscribe again.
-      if (this.#workflowIntakeStopped && worker.name === 'orchestration') continue;
+      // shutdown() began while this start was still loading.
+      if (this.#shuttingDown) return;
       await worker.init(deps);
       await worker.start();
     }
@@ -8452,7 +8440,7 @@ export class Mastra<
   async __ensureExecutionWorkersStarted(): Promise<void> {
     if (this.#executionWorkersStarted) return;
     if (this.#workersDisabled) return;
-    if (this.#workflowIntakeStopped) return;
+    if (this.#shuttingDown) return;
     // Memoize the in-flight startup so concurrent first dispatches on a cold
     // instance share one start instead of racing worker.init()/start().
     // Cleared on settle so a dispatch after stopWorkers() can start again.
@@ -8484,6 +8472,7 @@ export class Mastra<
       if (worker.name !== 'orchestration' && worker.name !== 'backgroundTasks') continue;
       if (this.#workerFilter && !this.#workerFilter.has(worker.name)) continue;
       if (worker.isRunning) continue;
+      if (this.#shuttingDown) return;
       await worker.init(deps);
       await worker.start();
     }
@@ -8588,17 +8577,6 @@ export class Mastra<
       return;
     }
     this.#workflowIntakeStopped = true;
-    // A start still in flight would subscribe the worker after it was stopped.
-    while (this.#executionWorkersStartPromise) {
-      await this.#executionWorkersStartPromise.catch(() => {});
-    }
-    if (this.#workerStarts.size > 0) {
-      await this.#awaitBounded(
-        Promise.allSettled([...this.#workerStarts]),
-        Math.max(0, deadline - Date.now()),
-        'workers that are still starting',
-      );
-    }
     // Together: a custom `workers` list can hold more than one, and one left running while another drains keeps
     // taking events.
     const drainTimeout = Math.max(0, deadline - Date.now());

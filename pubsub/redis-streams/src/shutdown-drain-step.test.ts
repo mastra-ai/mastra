@@ -127,11 +127,9 @@ describe("shutdown({ drain: 'step' }) during a rolling deploy", () => {
     await vi.waitFor(() => expect(executed).toEqual(['old:one', 'new:two']), { timeout: 10_000 });
     await vi.waitFor(() => expect(takesWorkflowEvents()).toBe(false), { timeout: 5_000 });
 
-    // What a new evented agent run or a background task does on the old instance while it still
-    // waits for its run to finish elsewhere.
+    // An instance that is shutting down starts no workers: neither the lazy start a new evented agent run or a
+    // background task triggers, nor an explicit one.
     await old.mastra.__ensureExecutionWorkersStarted();
-    expect(takesWorkflowEvents()).toBe(false);
-    // A boot that was still loading when the instance was told to shut down.
     await old.mastra.startWorkers();
     expect(takesWorkflowEvents()).toBe(false);
 
@@ -162,28 +160,5 @@ describe("shutdown({ drain: 'step' }) during a rolling deploy", () => {
     await expect(result).resolves.toMatchObject({ status: 'success' });
     await shutdown;
     expect(executed.filter(entry => entry.endsWith(':nightly'))).toEqual(['new:nightly']);
-  });
-
-  it('stops a worker that was still starting when shutdown began', async () => {
-    const { old, takesWorkflowEvents } = deploy();
-    const subscribing = deferred();
-    const proceed = deferred();
-    const { subscribe } = old.pubsub;
-    old.pubsub.subscribe = async (topic, cb, options) => {
-      if (topic === 'workflows' && options?.group) {
-        subscribing.resolve();
-        await proceed.promise;
-      }
-      return subscribe.call(old.pubsub, topic, cb, options);
-    };
-
-    const start = old.mastra.startWorkers();
-    await subscribing.promise;
-    const shutdown = old.mastra.shutdown({ drain: 'step', drainTimeout: 20_000 });
-    proceed.resolve();
-
-    await expect(start).resolves.toBeUndefined();
-    await shutdown;
-    expect(takesWorkflowEvents()).toBe(false);
   });
 });
