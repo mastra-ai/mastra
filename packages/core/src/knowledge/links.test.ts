@@ -89,25 +89,46 @@ describe('a new page that shares a heavily linked name', () => {
       for (const write of input.writes) if (write.op === 'replace-links') rewritten.push(write.pageId);
       return apply(input);
     });
+    // Bodies read: the path linkers' bodies can't change anything, so they're never fetched.
+    const fetched: string[] = [];
+    const getPages = storage.getPages.bind(storage);
+    vi.spyOn(storage, 'getPages').mockImplementation(async input => {
+      fetched.push(...(input.ids ?? []));
+      return getPages(input);
+    });
+    const linkerIds = new Set(linkers.map(page => page.id));
+    const pathBodiesRead = () => fetched.filter(id => linkerIds.has(id)).length;
     const links = async (page: { id: string }) =>
       (await storage.listPageLinks({ pageIds: [page.id], read: 'all', direction: 'out' })).map(link => link.toPageId);
-    return { storage, home, fresh, byName, linkers, rewritten, links };
+    return { storage, home, fresh, byName, linkers, rewritten, links, pathBodiesRead };
   }
 
   it('re-resolves only the name link when refreshed one by one', async () => {
-    const { storage, home, fresh, byName, linkers, rewritten, links } = await setup();
+    const { storage, home, fresh, byName, linkers, rewritten, links, pathBodiesRead } = await setup();
     await refreshKnowledgeLinksTo(storage, [fresh]);
     expect(rewritten).toEqual([byName.id]);
+    expect(pathBodiesRead()).toBe(0);
     // "Home" is now ambiguous; the path links still reach the old one.
     expect(await links(byName)).toEqual([]);
     expect(await links(linkers[0]!)).toEqual([home.id]);
   });
 
   it('re-resolves only the name link in one batched repair', async () => {
-    const { storage, home, fresh, byName, linkers, rewritten, links } = await setup();
+    const { storage, home, fresh, byName, linkers, rewritten, links, pathBodiesRead } = await setup();
     await repairKnowledgeLinks(storage, { synced: [fresh], refreshed: [{ page: fresh, withDescendants: false }] });
     expect(rewritten.filter(id => id !== fresh.id)).toEqual([byName.id]);
+    expect(pathBodiesRead()).toBe(0);
     expect(await links(byName)).toEqual([]);
     expect(await links(linkers.at(-1)!)).toEqual([home.id]);
+  });
+
+  it('reads the namesake linkers once to tell them apart on a store without the indexed lookup', async () => {
+    const { storage, home, fresh, byName, linkers, rewritten, links, pathBodiesRead } = await setup();
+    Object.defineProperty(storage, 'listPageBodyLinkSourcesByRef', { value: undefined });
+    await refreshKnowledgeLinksTo(storage, [fresh]);
+    expect(rewritten).toEqual([byName.id]);
+    expect(pathBodiesRead()).toBe(linkers.length);
+    expect(await links(byName)).toEqual([]);
+    expect(await links(linkers[0]!)).toEqual([home.id]);
   });
 });

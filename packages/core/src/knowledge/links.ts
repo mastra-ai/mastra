@@ -214,10 +214,11 @@ export class KnowledgeLinkRefreshIncompleteError extends Error {
  * The pages whose body links may resolve differently now that `affected` answer to what they do:
  * an unresolved link by a ref one of them answers to, a link resolved to one of them, and a link
  * resolved to a namesake by one of `names`. A namesake's other linkers name it by id or path, which
- * a name can't change, so they are left out: their bodies are read once to tell, instead of each
- * one being re-resolved (an importer re-creating a site's pages would otherwise re-resolve every
- * page linking to the old copies, on every flush). A linker with no live page stays in: it keeps
- * no links. `read` holds the namesake linkers' pages as read.
+ * a name can't change, so they are left out (an importer re-creating a site's pages would otherwise
+ * re-resolve every page linking to the old copies, on every flush). A store with
+ * `listPageBodyLinkSourcesByRef` tells them apart from its link index; otherwise their bodies are
+ * read once to tell, and a linker with no live page stays in: it keeps no links. `read` holds the
+ * namesake linkers' pages read that way.
  */
 async function linkSources(
   storage: KnowledgeStorage,
@@ -228,9 +229,15 @@ async function linkSources(
   const read = new Map<string, KnowledgePage>();
   const others = [...input.namesakes].filter(id => !own.has(id));
   if (!others.length) return { ids: [...ids], read };
+  const nameKeys = new Set([...input.names].map(name => knowledgeLinkRefKey(name)));
+  if (storage.listPageBodyLinkSourcesByRef) {
+    if (!nameKeys.size) return { ids: [...ids], read };
+    for (const id of await storage.listPageBodyLinkSourcesByRef({ refs: [...nameKeys], toPageIds: others }))
+      ids.add(id);
+    return { ids: [...ids], read };
+  }
   const candidates = (await storage.listPageBodyLinkSources({ toPageIds: others })).filter(id => !ids.has(id));
   if (!candidates.length) return { ids: [...ids], read };
-  const nameKeys = new Set([...input.names].map(name => knowledgeLinkRefKey(name)));
   for (const page of await storage.getPages({ ids: candidates, read: 'all' })) read.set(page.id, page);
   for (const id of candidates) {
     const page = read.get(id);

@@ -1363,6 +1363,17 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return ids.map(String);
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    if (!input.refs.length || !input.toPageIds.length) return [];
+    const ids = await (
+      await this.#c('links')
+    ).distinct('fromPageId', {
+      toPageId: { $in: input.toPageIds },
+      ref: { $in: input.refs },
+    });
+    return ids.map(String);
+  }
+
   /** Resolved links touching `pageIds`, both ends live and readable, notes only through visible notes. */
   async #visibleLinks(
     pageIds: string[],

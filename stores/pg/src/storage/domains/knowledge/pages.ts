@@ -1938,6 +1938,19 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    const refs = [...new Set(input.refs)];
+    const targets = [...new Set(input.toPageIds)];
+    if (!refs.length || !targets.length) return [];
+    const params = new Params();
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT DISTINCT "fromPageId" FROM ${this.#links} WHERE "toPageId" = ANY(${params.add(targets)}::text[]) AND "ref" = ANY(${params.add(refs)}::text[])`,
+      params.values,
+    );
+    return rows.map(row => String(row.fromPageId));
+  }
+
   /**
    * Every resolved link touching `ids` whose both ends are live and readable, one row per
    * (from, to, kind); no self-links. Note links go through the same visible-note rule as listNotes.

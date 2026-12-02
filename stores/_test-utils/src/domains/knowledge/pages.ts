@@ -3102,6 +3102,29 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(await store.listPageBodyLinkSources({ refs: [], toPageIds: [] })).toEqual([]);
       });
 
+      it('finds the source pages of links by a ref that resolved to given pages', async ctx => {
+        if (!store.listPageBodyLinkSourcesByRef) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const home = await page(acme.id, 'home');
+        const other = await page(acme.id, 'other');
+        const byName = await page(acme.id, 'by name');
+        const byPath = await page(acme.id, 'by path');
+        const unresolved = await page(acme.id, 'unresolved');
+        const elsewhere = await page(acme.id, 'elsewhere');
+        await store.replacePageBodyLinks({ pageId: byName.id, links: [body(home.id, 'home')] });
+        await store.replacePageBodyLinks({ pageId: byPath.id, links: [body(home.id, 'org:acme#home')] });
+        await store.replacePageBodyLinks({ pageId: unresolved.id, links: [body(null, 'home')] });
+        await store.replacePageBodyLinks({ pageId: elsewhere.id, links: [body(other.id, 'home')] });
+
+        const byRef = store.listPageBodyLinkSourcesByRef!.bind(store);
+        expect(await byRef({ refs: ['home'], toPageIds: [home.id] })).toEqual([byName.id]);
+        expect(sorted(await byRef({ refs: ['home', 'org:acme#home'], toPageIds: [home.id, other.id] }))).toEqual(
+          sorted([byName.id, byPath.id, elsewhere.id]),
+        );
+        expect(await byRef({ refs: ['home'], toPageIds: [] })).toEqual([]);
+        expect(await byRef({ refs: [], toPageIds: [home.id] })).toEqual([]);
+      });
+
       it('caps listed edges at limit, in from, to, kind order', async () => {
         const acme = await scope('org:acme', ORG);
         const hub = await page(acme.id, 'hub');

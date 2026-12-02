@@ -1778,6 +1778,16 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    if (!input.refs.length || !input.toPageIds.length) return [];
+    const rows = await this.#query(
+      this.#read,
+      `SELECT DISTINCT fromPageId FROM "${T.links}" WHERE toPageId IN (SELECT value FROM json_each(?)) AND ref IN (SELECT value FROM json_each(?)) ORDER BY fromPageId`,
+      [jsonList(input.toPageIds), jsonList(input.refs)],
+    );
+    return rows.map(row => String(row.fromPageId));
+  }
+
   /**
    * Visible links touching `ids` (from them for `out`, to them for `in`): resolved, both ends live
    * and readable, not self-links; a note link also needs a visible live note. One row per
