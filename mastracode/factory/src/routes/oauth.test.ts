@@ -818,6 +818,21 @@ describe('several subscriptions of one provider', () => {
       expect(fileStorage.listAccounts('anthropic').map(a => a.access)).toEqual(['a-work', 'a-home-2']);
     });
 
+    it('keeps the aimed subscription when another instance adds the held one right after the route reads', async () => {
+      await signInClaude(localApp(), WORK);
+      const [work] = fileStorage.listAccounts('anthropic');
+      const listAccounts = fileStorage.listAccounts.bind(fileStorage);
+      vi.spyOn(fileStorage, 'listAccounts').mockImplementationOnce(providerId => {
+        const listed = listAccounts(providerId);
+        new AuthStorage(join(dir, 'auth.json')).addAccount('anthropic', HOME, { label: 'Home', activate: false });
+        return listed;
+      });
+
+      await signInClaude(localApp(), { ...HOME, access: 'a-home-2' }, { accountId: work!.id });
+
+      expect(fileStorage.listAccounts('anthropic').map(a => a.access)).toEqual(['a-work', 'a-home-2']);
+    });
+
     it('recognizes a held subscription by its pre-A13 id once its token has rotated', async () => {
       const legacyId = (refresh: string) =>
         `anthropic:${createHash('sha256').update(refresh).digest('hex').slice(0, 8)}`;

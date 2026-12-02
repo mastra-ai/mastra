@@ -525,16 +525,6 @@ export class AuthStorage {
   }
 
   /**
-   * The id of a stored account, other than `exceptId`, that already holds the
-   * subscription behind `creds`, matched the way `addAccount` matches them.
-   */
-  heldAccountId(providerId: string, creds: OAuthCredentials, exceptId?: string): string | undefined {
-    this.reload();
-    const identity = providerIdentity(getOAuthProvider(providerId), creds);
-    return findSameSubscription(this.accountEntries(providerId), providerId, creds, identity, exceptId)?.id;
-  }
-
-  /**
    * Register OAuth credentials as an account for a provider, making it active
    * unless `activate: false` is passed.
    *
@@ -551,17 +541,32 @@ export class AuthStorage {
    * `activate: false` only applies to the plain add path: the new/updated entry
    * keeps the active state it had, and the previously active account stays
    * active. The first account of a provider is activated regardless.
+   *
+   * `renewHeld` with `replaceAccountId`: when another account already holds
+   * the subscription, or the target is gone, take the plain add path instead,
+   * which renews the account holding it or adds a new one. The store decides
+   * from the same read it writes, so a caller never acts on a stale list.
    */
   async addAccount(
     providerId: string,
     creds: OAuthCredentials,
-    opts?: { label?: string; replaceAccountId?: string; activate?: boolean },
+    opts?: { label?: string; replaceAccountId?: string; activate?: boolean; renewHeld?: boolean },
   ): Promise<OAuthAccountRecord> {
     this.reload();
     const entries = this.accountEntries(providerId);
+    const target = opts?.replaceAccountId ? entries.find(entry => entry.id === opts.replaceAccountId) : undefined;
+    const heldElsewhere =
+      opts?.renewHeld && target
+        ? findSameSubscription(
+            entries,
+            providerId,
+            creds,
+            providerIdentity(getOAuthProvider(providerId), creds),
+            target.id,
+          )
+        : undefined;
 
-    if (opts?.replaceAccountId) {
-      const target = entries.find(entry => entry.id === opts.replaceAccountId);
+    if (opts?.replaceAccountId && !(opts.renewHeld && (!target || heldElsewhere))) {
       if (!target) {
         throw new Error(`No account ${opts.replaceAccountId} for provider ${providerId}`);
       }
