@@ -13,8 +13,18 @@ import { LoginSelectorComponent } from '../components/login-selector.js';
 import { showModalOverlay } from '../overlay.js';
 import type { SlashCommandContext } from './types.js';
 
-function toManagedAccounts(accounts: OAuthAccountRecord[]) {
-  return accounts.map(account => ({ id: account.id, label: account.label, active: account.active }));
+/** Each account with its owner, when the name the user gave it no longer says whose it is. */
+function toManagedAccounts(providerId: string, accounts: OAuthAccountRecord[]) {
+  const provider = getOAuthProviders().find(p => p.id === providerId);
+  return accounts.map(account => {
+    const owner = provider?.getAccountOwner?.(account);
+    return {
+      id: account.id,
+      label: account.label,
+      active: account.active,
+      ...(owner && !account.label.includes(owner) ? { owner } : {}),
+    };
+  });
 }
 
 function removeAccountRoutingPreferences(accountIds: Iterable<string>): void {
@@ -79,6 +89,8 @@ async function performLogin(
     return;
   }
 
+  const heldIds = new Set(ctx.authStorage.listAccounts(providerId).map(account => account.id));
+
   return new Promise(resolve => {
     const dialog = new LoginDialogComponent(ctx.state.ui, providerId, (success, message) => {
       ctx.state.ui.hideOverlay();
@@ -112,6 +124,14 @@ async function performLogin(
         opts,
       )
       .then(async account => {
+        // Adding a subscription already held renews that account and adds nothing.
+        if (!opts?.replaceAccountId && heldIds.has(account.id)) {
+          ctx.state.ui.hideOverlay();
+          ctx.state.controller.invalidateAvailableModelsCache();
+          ctx.showInfo(`${account.label} is already signed in. Its sign-in was renewed, and no account was added.`);
+          resolve();
+          return;
+        }
         if (opts?.replaceAccountId) {
           const settings = loadSettings();
           migrateAccountPreferences(settings, opts.replaceAccountId, account.id);
@@ -172,7 +192,7 @@ async function openAccountManager(
       resolve();
     };
 
-    const manager = new LoginAccountManagerComponent(providerName, toManagedAccounts(initialAccounts), {
+    const manager = new LoginAccountManagerComponent(providerName, toManagedAccounts(providerId, initialAccounts), {
       onAddAnother: () => {
         finish();
         // Add-another registers the account without activating it, then
