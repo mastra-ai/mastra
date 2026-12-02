@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { SESSION_ID, setupSessionModelRoutes, viewerPack } from './__tests__/session-model-test-fixture.js';
+import { defineBoard } from '../boards/define-board.js';
+import { boardRegistryOf } from '../boards/registry.js';
+import { commitDecisions } from '../boards/test-utils.js';
+import {
+  factoryPack,
+  SESSION_ID,
+  setupSessionModelRoutes,
+  viewerPack,
+} from './__tests__/session-model-test-fixture.js';
 import type { SessionModelApp } from './__tests__/session-model-test-fixture.js';
 import type { ModelCatalog } from './config.js';
 
@@ -28,6 +36,36 @@ function liveSession({ threadId = 'chat-thread', failSwitch = false } = {}) {
     sessionId === SESSION_ID ? session : undefined;
   return { settings, switches, getSession };
 }
+
+const reviewPack = {
+  id: 'factory-review',
+  name: 'Review',
+  models: [{ modelId: 'anthropic/claude-opus-4-6', thinkingLevel: 'high' as const }],
+};
+const boards = boardRegistryOf([
+  defineBoard({
+    id: 'work',
+    name: 'Work',
+    initialPhase: 'intake',
+    phases: {
+      intake: { name: 'Intake', kind: 'resting', nextPhases: ['build'] },
+      build: { name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: ['review'] },
+      review: {
+        name: 'Review',
+        kind: 'working',
+        runner: { context: 'work', model: { kind: 'pack', packId: reviewPack.id } },
+        nextPhases: ['polish'],
+      },
+      polish: {
+        name: 'Polish',
+        kind: 'working',
+        runner: { context: 'work', model: { kind: 'model', modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' } },
+        nextPhases: ['done'],
+      },
+      done: { name: 'Done', kind: 'terminal' },
+    },
+  }),
+]);
 
 const putSelection = (app: SessionModelApp, selection: unknown, address: Record<string, string> = {}) =>
   app.request('/web/config/session-model', {
@@ -118,6 +156,45 @@ describe('PUT /web/config/session-model', () => {
     expect(padded.ok).toBe(false);
     expect(live.switches).toEqual([]);
     expect(live.settings.size).toBe(0);
+  });
+
+  it("shows a run's session the pack of the phase its card sits in, and follows it for the default selection", async () => {
+    const live = liveSession({ threadId: 'run-thread' });
+    live.settings.set('factoryModelSelection', { kind: 'default' });
+    const { app, seed, project, bind } = await setupSessionModelRoutes('hybrid', 'org', live.getSession, true, boards);
+    await seed.projects.update({
+      orgId: 'org-1',
+      id: project.id,
+      input: { modelPackSet: { modelPacks: [factoryPack, reviewPack], defaultModelPackId: factoryPack.id } },
+    });
+    const { item } = await bind();
+    const moveTo = (stage: string) =>
+      commitDecisions(seed.workItems, { factoryProjectId: project.id, workItemId: item.id, stage, decisions: [] });
+    const shown = async () =>
+      (await (await app.request(`/web/config/models?resourceId=${SESSION_ID}&threadId=run-thread`)).json())
+        .modelSelection;
+
+    await moveTo('build');
+    expect(await shown()).toEqual({ kind: 'pack', packId: factoryPack.id });
+
+    await moveTo('review');
+    expect(await shown()).toEqual({ kind: 'pack', packId: reviewPack.id });
+    const followed = await putSelection(app, { kind: 'default' }, { threadId: 'run-thread' });
+    expect(await followed.json()).toEqual({ modelSelection: { kind: 'pack', packId: reviewPack.id } });
+    expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'default' });
+    expect(live.switches.at(-1)).toEqual({ modelId: 'anthropic/claude-opus-4-6', thinkingLevel: 'high' });
+
+    await moveTo('polish');
+    const phaseModel = { kind: 'model', modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' };
+    expect(await shown()).toEqual(phaseModel);
+    const onModel = await putSelection(app, { kind: 'default' }, { threadId: 'run-thread' });
+    expect(await onModel.json()).toEqual({ modelSelection: phaseModel });
+    expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'default' });
+    expect(live.switches.at(-1)).toEqual({ modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' });
+
+    const picked = await putSelection(app, { kind: 'pack', packId: factoryPack.id }, { threadId: 'run-thread' });
+    expect(await picked.json()).toEqual({ modelSelection: { kind: 'pack', packId: factoryPack.id } });
+    expect(await shown()).toEqual({ kind: 'pack', packId: factoryPack.id });
   });
 
   it('uses the pack set the run uses when auth is disabled', async () => {

@@ -421,6 +421,7 @@ export async function createHonoServer(
     customApiRoutes: processedRoutes,
     prefix: apiPrefix,
     mcpOptions: server?.mcpOptions,
+    waitUntil: options.waitUntil,
   });
 
   // Register context middleware FIRST - this sets mastra, requestContext, tools, taskStore in context

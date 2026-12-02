@@ -1,5 +1,15 @@
 # @mastra/core
 
+## 1.87.0-alpha.20
+
+### Patch Changes
+
+- Fixed Knowledge imports getting stuck on an item whose description is longer than a page allows (100 tokens). Before, the whole batch failed and every later run stopped at the same item. Now the import cuts that description to fit, ends it with `…`, and saves the item with the rest of the batch. A description within the limit is saved unchanged. ([#32038](https://github.com/mastra-ai/mastra/pull/32038))
+
+- Fixed durable agents never generating a thread title when observational memory is configured on the `Memory` instance and passed in the call's `memory.options`. These threads now get a title, as they do with a regular agent. Fixes #30478. ([#30520](https://github.com/mastra-ai/mastra/pull/30520))
+
+  Durable title saves now only update the title. They no longer overwrite thread metadata written while the title was generating, such as observational memory's progress, and no longer re-create a thread that was deleted during the run.
+
 ## 1.87.0-alpha.19
 
 ### Minor Changes
