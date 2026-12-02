@@ -8128,13 +8128,19 @@ export class Mastra<
         const delivery = localStart.claimant.#consumeDelegatedWorkflowEvent(event);
         if (!delivery) return undefined;
         // Without an attempt number, the next redelivery uses the same key. Share the
-        // in-flight result, but evict a retryable failure before the worker nacks it.
+        // in-flight result, but evict retryable failures and rejections before the worker nacks.
         const result =
           attempt === undefined
-            ? delivery.then(outcome => {
-                if (!outcome.ok && outcome.retry) localStart.deliveries.delete(attempt);
-                return outcome;
-              })
+            ? delivery.then(
+                outcome => {
+                  if (!outcome.ok && outcome.retry) localStart.deliveries.delete(attempt);
+                  return outcome;
+                },
+                error => {
+                  localStart.deliveries.delete(attempt);
+                  throw error;
+                },
+              )
             : delivery;
         localStart.deliveries.set(attempt, result);
         return result;
