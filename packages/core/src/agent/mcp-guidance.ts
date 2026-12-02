@@ -1,4 +1,3 @@
-import type { RequestContext } from '../request-context';
 import type { McpMetadata } from '../tools/types';
 import type { ToolsetsInput, ToolsInput } from './types';
 
@@ -65,24 +64,21 @@ export function buildMcpServerGuidance(tools: Array<{ mcpMetadata?: McpMetadata 
 }
 
 /**
- * Builds the MCP server guidance for a run from the agent's tools plus the
- * call's toolsets and client tools.
+ * Builds the MCP server guidance for a run from the agent's resolved tools plus
+ * the call's toolsets and client tools.
  */
-export async function getMcpServerGuidance({
-  agent,
-  requestContext,
+export function getMcpServerGuidance({
+  agentTools,
   toolsets,
   clientTools,
 }: {
-  agent: { listTools(opts: { requestContext: RequestContext; resolveWebSearch: false }): Promise<ToolsInput> };
-  requestContext: RequestContext;
+  agentTools?: ToolsInput;
   toolsets?: ToolsetsInput;
   clientTools?: ToolsInput;
-}): Promise<string | undefined> {
+}): string | undefined {
   const tools: Array<{ mcpMetadata?: McpMetadata } | undefined> = [];
 
-  const assignedTools = await agent.listTools({ requestContext, resolveWebSearch: false });
-  tools.push(...(Object.values(assignedTools || {}) as { mcpMetadata?: McpMetadata }[]));
+  tools.push(...(Object.values(agentTools || {}) as { mcpMetadata?: McpMetadata }[]));
 
   for (const toolset of Object.values(toolsets || {})) {
     tools.push(...(Object.values(toolset || {}) as { mcpMetadata?: McpMetadata }[]));
