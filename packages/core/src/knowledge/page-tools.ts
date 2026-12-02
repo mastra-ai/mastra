@@ -1653,7 +1653,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           description: `The page to edit, move, merge or delete. ${pageRefDescription}`,
         },
         scope: { type: 'string', minLength: 1, description: 'Create: the home scope. Move: the destination scope.' },
-        parent: { type: 'string', minLength: 1, description: 'Create or move: a parent page in that scope.' },
+        parent: {
+          type: 'string',
+          minLength: 1,
+          description: `Create or move: the parent page in that scope; pass its \`ref\` from a Knowledge result or pinned page. ${pageRefDescription}`,
+        },
         into: { type: 'string', minLength: 1, description: 'Merge: the page that remains.' },
         key: {
           type: 'string',
@@ -1661,7 +1665,12 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           description:
             'Create: one key segment, unique among the page\'s siblings, without "/", "#" or "%". `parent` gives the rest of its path.',
         },
-        name: { type: 'string', minLength: 1 },
+        name: {
+          type: 'string',
+          minLength: 1,
+          description:
+            "The page's title, not a path; no '/'. On create, nest with `parent` and a one-segment `key`; relocate with op \"move\".",
+        },
         description: { type: 'string', description: 'A short synopsis (about 100 tokens). Empty clears it.' },
         body: {
           type: 'string',
@@ -1931,7 +1940,7 @@ function noteTool(host: KnowledgePageToolHost) {
     description:
       'Add a discrete, durable piece of knowledge to a page: something true or useful that someone else should be able to rely on later. Not for scratch work, to-dos, or comments about the page itself. ' +
       'Good, on "Refund Policy": "Refunds over $500 need a manager\'s approval (confirmed with finance, May 2026)." Bad: "Need to look into refunds later." ' +
-      'Link other pages with [[Page Name]]. `scope` lists the stamp scopes that may see the note (any of them); a note on a shared page stamped with a narrower scope stays private to that scope. ' +
+      'Link other pages with [[ref]], using the ref a Knowledge result or pinned page shows (e.g. [[org:acme#policies/refund]]). `scope` lists the stamp scopes that may see the note (any of them); a note on a shared page stamped with a narrower scope stays private to that scope. ' +
       'op "add": adds `text` to `page`, stamped with the page\'s own scope unless `scope` is given. op "restamp": replaces a note\'s stamp scopes. op "remove": removes a note. Removing then re-adding creates a new note id and resets its history.',
     inputSchema: {
       type: 'object',
