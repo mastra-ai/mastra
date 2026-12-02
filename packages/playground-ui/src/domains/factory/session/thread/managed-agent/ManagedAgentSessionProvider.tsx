@@ -147,20 +147,31 @@ export function ManagedAgentSessionProvider({
     queryKey: threadKey,
     queryFn: threadId ? () => loadThread(threadId) : skipToken,
   });
-  const threadModel = readThreadModel(threadQuery.data?.metadata ?? undefined);
+  // A draft has no thread to hold a pick yet: it waits here until the first message creates one.
+  const [draftModel, setDraftModel] = useState<ThreadModel>({});
+  const threadModel = threadId ? readThreadModel(threadQuery.data?.metadata ?? undefined) : draftModel;
   const modelId = threadModel.modelId ?? activeModelId;
-  const saveThreadModel = useMutation({
-    // Callers pass a change, not a whole value: the cached thread may not have loaded yet.
-    mutationFn: async (change: (current: ThreadModel) => ThreadModel) => {
-      if (!threadId) return;
-      const memoryThread = client.getMemoryThread({ threadId, agentId });
+  const writeThreadModel = useCallback(
+    async (id: string, threadResourceId: string | undefined, change: (current: ThreadModel) => ThreadModel) => {
+      const memoryThread = client.getMemoryThread({ threadId: id, agentId });
       // The server replaces metadata whole, so merge into what the thread holds now, not a cached copy.
       const latest = await memoryThread.get();
       const metadata = latest.metadata ?? undefined;
       await memoryThread.update({
-        resourceId,
+        resourceId: threadResourceId,
         metadata: { ...metadata, [THREAD_MODEL_KEY]: change(readThreadModel(metadata)) },
       });
+    },
+    [client, agentId],
+  );
+  const saveThreadModel = useMutation({
+    // Callers pass a change, not a whole value: the cached thread may not have loaded yet.
+    mutationFn: async (change: (current: ThreadModel) => ThreadModel) => {
+      if (!threadId) {
+        setDraftModel(change);
+        return;
+      }
+      await writeThreadModel(threadId, resourceId, change);
     },
     onSuccess: () =>
       Promise.all([
@@ -259,6 +270,10 @@ export function ManagedAgentSessionProvider({
       const thread = createThread
         ? await createThread()
         : { id: (await client.createMemoryThread({ agentId, resourceId })).id, resourceId };
+      // The route opens the new thread next and reads the model from it, so the draft's pick moves there.
+      if (draftModel.modelId || draftModel.thinkingLevel) {
+        await writeThreadModel(thread.id, thread.resourceId, () => draftModel);
+      }
       draftThread.current = thread;
       return { id: thread.id };
     },
@@ -388,14 +403,12 @@ export function ManagedAgentSessionProvider({
       isLoading: Boolean(threadId) && threadQuery.isPending,
       error: undefined,
       // Packs aren't stored for managed agents; a pick is a single model, and default drops it.
-      select: threadId
-        ? selection =>
-            saveModel(current =>
-              selection.kind === 'model'
-                ? { modelId: selection.modelId, thinkingLevel: selection.thinkingLevel ?? current.thinkingLevel }
-                : { thinkingLevel: current.thinkingLevel },
-            )
-        : undefined,
+      select: selection =>
+        saveModel(current =>
+          selection.kind === 'model'
+            ? { modelId: selection.modelId, thinkingLevel: selection.thinkingLevel ?? current.thinkingLevel }
+            : { thinkingLevel: current.thinkingLevel },
+        ),
     }),
     [modelId, pickedModelId, thinkingLevel, saveThreadModel.isPending, threadQuery.isPending, threadId, saveModel],
   );
@@ -411,9 +424,10 @@ export function ManagedAgentSessionProvider({
       override: thinkingLevel,
       setLevel: level => saveModel(current => ({ ...current, thinkingLevel: level })),
       resetLevel: () => saveModel(current => ({ modelId: current.modelId })),
-      sessionLevel: { loaded: threadsLoaded, level: thinkingLevel, load: async () => thinkingLevel },
+      // A draft's level is local, so there is nothing to wait for.
+      sessionLevel: { loaded: !threadId || threadsLoaded, level: thinkingLevel, load: async () => thinkingLevel },
     }),
-    [thinkingLevel, saveModel, threadsLoaded],
+    [thinkingLevel, saveModel, threadsLoaded, threadId],
   );
 
   const threadList = threadsQuery.data?.threads;
@@ -462,7 +476,7 @@ export function ManagedAgentSessionProvider({
             <ChatSessionActionsContext.Provider value={actions}>
               <ChatTranscriptContext.Provider value={transcript}>
                 <ChatModelsContext.Provider value={models}>
-                  <ChatThinkingContext.Provider value={threadId ? thinking : null}>
+                  <ChatThinkingContext.Provider value={thinking}>
                     <ChatCommandsProvider>
                       <ComposerImagesContext.Provider value={{ images, setImages }}>
                         <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>

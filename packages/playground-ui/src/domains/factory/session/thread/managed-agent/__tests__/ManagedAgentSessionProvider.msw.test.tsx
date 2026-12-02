@@ -550,6 +550,45 @@ describe('ManagedAgentSessionProvider', () => {
         threadId: 'factory-thread',
       });
     });
+
+    it('runs the first message on the model and thinking level picked before it, and keeps them on the new thread', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      const patches: Array<{ resourceId?: string; metadata: Record<string, unknown> }> = [];
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/memory/threads/factory-thread`, () =>
+          HttpResponse.json({ id: 'factory-thread', resourceId: 'factory:project-1', metadata: { owner: 'user-1' } }),
+        ),
+        http.patch(`${TEST_BASE_URL}/api/memory/threads/factory-thread`, async ({ request }) => {
+          const body = (await request.json()) as { resourceId?: string; metadata: Record<string, unknown> };
+          patches.push(body);
+          return HttpResponse.json({ id: 'factory-thread', resourceId: 'factory:project-1', metadata: body.metadata });
+        }),
+      );
+      const createThread = vi.fn(() => Promise.resolve({ id: 'factory-thread', resourceId: 'factory:project-1' }));
+      renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread } });
+
+      const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+        'textbox',
+      );
+      await user.type(composer, '/model anthropic/claude-sonnet-4-5{Enter}');
+      await user.type(composer, '/think high{Enter}');
+      await user.type(composer, 'Start the notes{Enter}');
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      const sent = JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body);
+      expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
+      expect(sent).toContain('"providerOptions":{"anthropic"');
+      expect(patches).toEqual([
+        {
+          resourceId: 'factory:project-1',
+          metadata: {
+            owner: 'user-1',
+            sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' },
+          },
+        },
+      ]);
+    });
   });
 
   it('stops loading and shows the failure when the thread history cannot be read', async () => {
