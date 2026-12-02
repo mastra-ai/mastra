@@ -6,6 +6,7 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
+import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
@@ -79,7 +80,13 @@ function model() {
   });
 }
 
-type Shared = { pubsub: EventEmitterPubSub; storage: InMemoryStore; log: string[]; instances: Mastra[] };
+type Shared = {
+  pubsub: EventEmitterPubSub;
+  storage: InMemoryStore;
+  cache: InMemoryServerCache;
+  log: string[];
+  instances: Mastra[];
+};
 
 function instance(label: string, shared: Shared, opts: { workers?: false; channels: boolean; streaming: boolean }) {
   const { adapter, postMessage, editMessage } = mockAdapter(label, shared.log);
@@ -116,6 +123,7 @@ function instance(label: string, shared: Shared, opts: { workers?: false; channe
     agents: { agent: durable },
     storage: shared.storage,
     pubsub: shared.pubsub,
+    cache: shared.cache,
     logger: false,
     ...(opts.workers === false ? { workers: false as const } : {}),
   });
@@ -130,7 +138,24 @@ async function untilChatReady(agent: Agent) {
 }
 
 async function setup() {
-  const shared: Shared = { pubsub: new EventEmitterPubSub(), storage: new InMemoryStore(), log: [], instances: [] };
+  // One cache, like a deployment on a shared Redis: every instance numbers run-log frames from one counter.
+  const shared: Shared = {
+    pubsub: new EventEmitterPubSub(),
+    storage: new InMemoryStore(),
+    cache: new InMemoryServerCache(),
+    log: [],
+    instances: [],
+  };
+  const publish = shared.pubsub.publish.bind(shared.pubsub);
+  shared.pubsub.publish = async (topic: string, event: any) => {
+    if (process.env.PROBE_TOPICS && !topic.startsWith('workflow')) {
+      const d = event?.data;
+      shared.log.push(
+        `pub ${topic.slice(0, 40)} ${event?.type}${d?.type ? `/${d.type}` : ''}${d?.payload?.text ? ` ${JSON.stringify(d.payload.text)}` : ''}${d?.metadata?.outputProcessed ? ' [processed]' : ''} gen=${event?.generation} idx=${event?.index}`,
+      );
+    }
+    return publish(topic, event);
+  };
   onTestFinished(async () => {
     for (const m of shared.instances) await m.shutdown();
   });
@@ -198,5 +223,16 @@ describe.each([false, true])('channels on workers (streaming=%s)', streaming => 
     await w2.mastra.startWorkers();
     await run(api, shared);
     console.log(`\n--- C streaming=${streaming} ---\n${shared.log.join('\n')}`);
+  }, 30_000);
+
+  it('D: two workers without channels split the run', async () => {
+    const shared = await setup();
+    const api = instance('api', shared, { workers: false, channels: false, streaming });
+    const w1 = instance('w1', shared, { channels: false, streaming });
+    const w2 = instance('w2', shared, { channels: false, streaming });
+    await w1.mastra.startWorkers();
+    await w2.mastra.startWorkers();
+    await run(api, shared);
+    console.log(`\n--- D streaming=${streaming} ---\n${shared.log.join('\n')}`);
   }, 30_000);
 });
