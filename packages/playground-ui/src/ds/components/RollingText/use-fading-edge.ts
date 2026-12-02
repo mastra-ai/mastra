@@ -16,7 +16,11 @@ function fadeHiddenWords(element: HTMLElement) {
 export function useFadingEdge(line: RefObject<HTMLElement | null>, words: string, enabled = true) {
   useLayoutEffect(() => {
     const element = line.current;
-    if (!enabled || !element) return;
+    if (!element) return;
+    if (!enabled) {
+      element.style.maskImage = '';
+      return;
+    }
     fadeHiddenWords(element);
     if (!('ResizeObserver' in globalThis)) return;
     const observer = new ResizeObserver(() => fadeHiddenWords(element));
