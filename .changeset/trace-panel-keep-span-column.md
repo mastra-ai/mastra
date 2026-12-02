@@ -2,10 +2,17 @@
 '@mastra/playground-ui': minor
 ---
 
-`TracePanel.Body` takes `keepSpan` to keep its right column open while no span is selected, for a `span` slot that has something of its own to show then (e.g. a Messages tab beside the span's details). `TracesDataList.NameCell` takes `wrap` to put a long name on a second line instead of cutting it off.
+`TracePanel` and `TracesExplorer.Panel` take `keepSpan` to keep `TracePanel.Body`'s right column open while no span is selected, for a `span` slot that has something of its own to show then (e.g. a Messages tab beside the span's details). `TracesExplorer.Panel` then opens the drawer at the width it uses for an open span, so the spans and the right column both fit.
 
 ```tsx
-<TracePanel.Body side={review} main={spans} span={<MessagesOrSpan />} keepSpan />
+<TracesExplorer.Panel spans={spans} keepSpan>
+  <TracesExplorer.PanelFrame body={<TracePanel.Body main={spanTree} span={<MessagesOrSpan />} />} />
+</TracesExplorer.Panel>
+```
+
+`TracesDataList.NameCell` takes `wrap` to put a long name on a second line instead of cutting it off.
+
+```tsx
 <TracesDataList.NameCell name={row.name} parentSpanId={row.parentSpanId} wrap />
 ```
 

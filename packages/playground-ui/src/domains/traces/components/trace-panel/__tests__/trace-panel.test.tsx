@@ -243,7 +243,7 @@ describe('TracePanel', () => {
     });
 
     it('keeps the span column open with no span selected when the host asks', async () => {
-      render(<Panel body={<TracePanel.Body main={spanTree()} span={<p>Host messages</p>} keepSpan />} />);
+      render(<Panel keepSpan body={<TracePanel.Body main={spanTree()} span={<p>Host messages</p>} />} />);
 
       await treeRow('Root agent run');
 

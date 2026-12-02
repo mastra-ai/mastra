@@ -41,13 +41,11 @@ export interface TracePanelBodyProps {
   side?: ReactNode;
   /** The column in the middle, typically a `TracePanel.Main`; it takes the room the others leave. */
   main: ReactNode;
-  /** The resizable column on the right, shown while a span is open; typically a `TracePanel.SpanDetail`. */
-  span?: ReactNode;
   /**
-   * Keep the right column open with no span selected, for a `span` slot that has something of its own to
-   * show then (e.g. the host's Messages tab beside the span's details).
+   * The resizable column on the right, shown while a span is open (or always, when the root has
+   * `keepSpan`); typically a `TracePanel.SpanDetail`.
    */
-  keepSpan?: boolean;
+  span?: ReactNode;
 }
 
 /**
@@ -56,8 +54,8 @@ export interface TracePanelBodyProps {
  * main column takes the rest. Search matches are highlighted across every column while a query is active,
  * and the first match in the span column is brought into view when it opens.
  */
-export function TracePanelBody({ side, main, span, keepSpan = false }: TracePanelBodyProps) {
-  const { query, layoutKey, selectedSpanId } = useTracePanel();
+export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
+  const { query, layoutKey, selectedSpanId, keepSpan } = useTracePanel();
   // A single hook call on the common ancestor covers both the span tree and the span detail, so span
   // names and payload values highlight together.
   const { ref: highlightRef } = useTextHighlight<HTMLDivElement>(query);
