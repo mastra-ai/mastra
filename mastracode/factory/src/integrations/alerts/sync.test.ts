@@ -340,6 +340,39 @@ describe('createAlertSync', () => {
     expect(cursor().projects?.['fp-1']?.after).toBe('2-0');
   });
 
+  it('retries a failed opening ack after a rebind whose labels no longer take the incident', async () => {
+    const acks: string[] = [];
+    let ackDown = true;
+    const { sync, append, ingested, filedOnly, cursor, bind } = setup(
+      [committed, { status: 'replayed', card: { workItemId: 'w1', board: 'work' } }, { status: 'missing' }],
+      {
+        bound: [{ factoryProjectId: 'fp-1', labels: ['platform-project:p1'], createdAt: new Date('2026-11-01') }],
+        ack: async ack => {
+          if (ackDown) throw new Error('platform down');
+          acks.push(ack.incidentId);
+        },
+      },
+    );
+    await sync();
+    append('i1', 'alert.opened', { projectId: 'p1' });
+    // The card is filed, but its opening ack fails, so the cursor holds before the opening.
+    await sync();
+    ackDown = false;
+    append('i2', 'alert.opened', { projectId: 'p1' });
+    bind([{ factoryProjectId: 'fp-1', labels: ['platform-project:p2'], createdAt: new Date('2026-11-05') }]);
+    await sync();
+    // Both openings replay only onto a card that holds them: i1's card is acked, i2 files nothing.
+    expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i1:alert.opened', 'fp-1:i2:alert.opened']);
+    expect(filedOnly).toEqual(['fp-1:i1:alert.opened', 'fp-1:i2:alert.opened']);
+    expect(acks).toEqual(['i1']);
+    expect(cursor().projects?.['fp-1']?.after).toBe('2-0');
+
+    // After the catch-up, an opening the new labels don't take isn't delivered at all.
+    append('i3', 'alert.opened', { projectId: 'p1' });
+    await sync();
+    expect(ingested).toHaveLength(3);
+  });
+
   it('files no card for an incident that came and went during a rebind with no poll in between', async () => {
     const { sync, append, ingested, filedOnly, bind } = setup([
       committed,
@@ -393,7 +426,11 @@ describe('createAlertSync', () => {
     await sync();
     expect(reads).toHaveLength(2);
     expect(ingested).toEqual([]);
-    expect(cursor().projects?.['fp-1']).toEqual({ after: null, boundAt: BOUND_AT, scan: { through: '4-0', open: ['i1', 'i2', 'i3', 'i4'] } });
+    expect(cursor().projects?.['fp-1']).toEqual({
+      after: null,
+      boundAt: BOUND_AT,
+      scan: { through: '4-0', open: ['i1', 'i2', 'i3', 'i4'] },
+    });
     reads.length = 0;
     await sync();
     expect(reads.slice(0, 2)).toEqual(['4-0', '6-0']);
