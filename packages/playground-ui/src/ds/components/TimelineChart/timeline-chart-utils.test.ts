@@ -22,9 +22,22 @@ describe('TimelineChart utilities', () => {
       ]);
     });
 
-    it('places an event at a reading on that reading', () => {
-      const rows = buildTimelineTrackRows(readings, [{ x: 30, id: 'at' }]);
-      expect(rows.find(row => row.event)?.y).toBe(400);
+    it("puts an event at a reading on that reading's row", () => {
+      expect(buildTimelineTrackRows(readings, [{ x: 30, id: 'at' }])).toEqual([
+        { x: 10, y: 100, areaY: 100 },
+        { x: 30, y: 400, areaY: 400, event: { x: 30, id: 'at' } },
+      ]);
+    });
+
+    it('sorts readings given out of order', () => {
+      const rows = buildTimelineTrackRows(
+        [
+          { x: 30, y: 400 },
+          { x: 10, y: 100 },
+        ],
+        [],
+      );
+      expect(rows.map(row => row.x)).toEqual([10, 30]);
     });
 
     it('levels events outside the readings with the nearest one, without stretching the curve', () => {

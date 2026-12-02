@@ -23,11 +23,22 @@ export function buildTimelineTrackRows(
   const readings = points.toSorted((left, right) => left.x - right.x);
   const first = readings[0]?.x;
   const last = readings.at(-1)?.x;
-  const readingRows = readings.map(reading => ({ x: reading.x, y: reading.y, areaY: reading.y }));
-  const eventRows = events.map(event => {
+  const readingRows: Array<TimelineChartTrackRow> = readings.map(reading => ({
+    x: reading.x,
+    y: reading.y,
+    areaY: reading.y,
+  }));
+  const readingRowAt = new Map(readingRows.map(row => [row.x, row]));
+  const eventRows = events.flatMap(event => {
+    // An event at a reading's time shares its row, so hovering there shows both.
+    const readingRow = readingRowAt.get(event.x);
+    if (readingRow && !readingRow.event) {
+      readingRow.event = event;
+      return [];
+    }
     const y = valueAt(readings, event.x);
     const onCurve = first !== undefined && last !== undefined && event.x >= first && event.x <= last;
-    return onCurve ? { x: event.x, y, areaY: y, event } : { x: event.x, y, event };
+    return [onCurve ? { x: event.x, y, areaY: y, event } : { x: event.x, y, event }];
   });
   return [...readingRows, ...eventRows].toSorted((left, right) => left.x - right.x);
 }
