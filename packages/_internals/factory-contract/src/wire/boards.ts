@@ -2,16 +2,27 @@
 import { z } from 'zod';
 
 import { INTAKE_ROUTE_RULE_FIELDS, ROUTE_EVENTS } from '../boards/board-events.js';
+import { MODEL_THINKING_LEVELS } from '../model-packs.js';
 import { cardRuleGroupSchema, ruleGroupSchema } from '../rules/rule-group.js';
 
 /** Factory tools a working phase grants the session that works the card there. */
 export const FACTORY_PHASE_TOOLS = ['factory_record_review_verdict', 'factory_review_source'] as const;
 export type FactoryPhaseTool = (typeof FACTORY_PHASE_TOOLS)[number];
 
+const thinkingLevelSchema = z.enum(MODEL_THINKING_LEVELS);
+
+/** A phase's `runner.model` as the server sends it; `phaseModelSchema` checks it on write. */
+const wirePhaseModelSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('pack'), packId: z.string() }),
+  z.object({ kind: z.literal('model'), modelId: z.string(), thinkingLevel: thinkingLevelSchema }),
+]);
+
 const storedRunnerSchema = z
   .object({
     /** The agent that runs the phase; omitted means Factory's code agent. */
     agentId: z.string().optional(),
+    /** The pack or model the code agent runs the phase on; omitted means the default pack. */
+    model: wirePhaseModelSchema.optional(),
     skill: z.string().optional(),
     context: z.string().optional(),
     instructions: z.string().optional(),
@@ -65,6 +76,14 @@ export const boardAgentSchema = z.object({
 });
 export type BoardAgent = z.infer<typeof boardAgentSchema>;
 
+/** A model pack a board phase can name in `runner.model`, with its models in fallback order. */
+export const boardModelPackSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  models: z.array(z.object({ modelId: z.string(), thinkingLevel: thinkingLevelSchema })),
+});
+export type BoardModelPack = z.infer<typeof boardModelPackSchema>;
+
 /** The boards a project has installed, as `GET /boards` lists them. */
 export const boardCatalogResponseSchema = z.object({
   boards: z.array(
@@ -111,6 +130,8 @@ export const boardCatalogResponseSchema = z.object({
           role: z.string().optional(),
           /** The agent that runs the phase (`runner.agentId`); `code-agent` unless it names one of the project's. */
           agentId: z.string().optional(),
+          /** The pack or model the code agent runs the phase on (`runner.model`); absent on the default pack. */
+          model: wirePhaseModelSchema.optional(),
           /** The skill the phase's runner starts when a card enters it (`runner.skill`). */
           skill: z.string().optional(),
           /** The objective the phase's runs pursue as a goal (`runner.goal`). */
@@ -143,6 +164,14 @@ export const boardCatalogResponseSchema = z.object({
    * boards. Absent from servers older than phase agents.
    */
   agents: z.array(boardAgentSchema).optional(),
+  /**
+   * The model packs a phase of this project may name: the packs its work-item runs route on.
+   * Empty where those runs route on each person's own packs; a phase then names no pack or model.
+   * Absent from a host that serves no phase models and from servers older than them.
+   */
+  modelPacks: z.array(boardModelPackSchema).optional(),
+  /** The pack a phase that names none runs on. Sent with `modelPacks`; null when none is the default. */
+  defaultModelPackId: z.string().nullable().optional(),
 });
 export type BoardCatalogResponse = z.infer<typeof boardCatalogResponseSchema>;
 export type InstalledBoardInfo = BoardCatalogResponse['boards'][number];

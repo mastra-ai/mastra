@@ -7,6 +7,7 @@ import { logsView, spansView, threadsView, tracesView } from '../__tests__/fixtu
 import { createInMemorySavedViewsSource } from './__tests__/fixtures/in-memory-source';
 import { ObservabilitySavedViews } from './observability-saved-views';
 import { SavedViewsProvider } from './saved-views-provider';
+import { useObservabilitySavedViews } from './use-observability-saved-views';
 import { TRACE_COLUMN_CATALOGS } from '@/domains/traces/trace-list-columns';
 import { Txt } from '@/ds/components/Txt';
 
@@ -21,14 +22,16 @@ function PageUrl({ page }: { page: SavedViewPage }) {
     setPreferences,
     resetColumns: () => setPreferences(TRACE_COLUMN_CATALOGS[page === 'logs' ? 'traces' : page].defaults),
   };
+  // The story plays the host: it loads the views from the store above and hands them to the bar.
+  const views = useObservabilitySavedViews({
+    page,
+    searchParams,
+    setSearchParams,
+    columns: page === 'logs' ? undefined : columns,
+  });
   return (
     <div className="flex flex-col gap-4">
-      <ObservabilitySavedViews
-        page={page}
-        searchParams={searchParams}
-        setSearchParams={setSearchParams}
-        columns={page === 'logs' ? undefined : columns}
-      />
+      {views && <ObservabilitySavedViews page={page} views={views} />}
       <Txt variant="caption" tone="muted" className="font-mono break-all">
         ?{searchParams.toString()}
       </Txt>
