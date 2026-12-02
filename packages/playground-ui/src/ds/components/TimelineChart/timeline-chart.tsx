@@ -1,7 +1,12 @@
 import { createContext, useContext } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { Area, ComposedChart, ReferenceLine, Scatter, Tooltip, XAxis, YAxis } from 'recharts';
-import { buildTimelineTrackRows, getTimelineTicks, getTimelineTrackMax } from './timeline-chart-utils';
+import {
+  getTimelineTicks,
+  getTimelineTrackDomain,
+  isInTimelineDomain,
+  placeTimelineEvents,
+} from './timeline-chart-utils';
 import type { TimelineChartEvent, TimelineChartPoint, TimelineChartTrackRow } from './timeline-chart-utils';
 import { ChartTooltip } from '@/ds/components/ChartTooltip';
 import { Txt } from '@/ds/components/Txt';
@@ -125,14 +130,14 @@ export function TimelineChartTrack({
 }: TimelineChartTrackProps) {
   const { domain, formatTime } = useTimelineChart();
   const id = useChartDefsId();
-  const rows = points ? buildTimelineTrackRows(points, events) : events.map(event => ({ x: event.x, y: 1, event }));
-  const yDomain: [number, number] = points ? [0, getTimelineTrackMax(points, threshold)] : [0, 2];
+  const eventRows = points ? placeTimelineEvents(points, events) : events.map(event => ({ x: event.x, y: 1, event }));
+  const yDomain = points ? getTimelineTrackDomain(points, threshold) : TICK_DOMAIN;
   const eventLabel = (event: TimelineChartEvent) => event.label ?? `${label} at ${formatTime(event.x)}`;
 
   return (
     <TimelineChartRow label={label}>
       <ChartPlot height={height} plotRef={null} onResize={ignoreResize}>
-        <ComposedChart data={rows} margin={points ? TRACK_MARGIN : NO_MARGIN}>
+        <ComposedChart margin={points ? TRACK_MARGIN : NO_MARGIN}>
           <defs>
             <linearGradient id={`${id}-area`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={color} stopOpacity={AREA_OPACITY} />
@@ -159,6 +164,7 @@ export function TimelineChartTrack({
           ) : null}
           {points ? (
             <Area
+              data={points}
               type="linear"
               dataKey="y"
               name={valueLabel}
@@ -175,43 +181,39 @@ export function TimelineChartTrack({
                 strokeWidth: 2,
                 pointerEvents: 'none',
               }}
-              dot={(props: { cx?: number; cy?: number; index?: number; payload?: TimelineChartTrackRow }) => {
-                const event = props.payload?.event;
-                if (!event || props.cx === undefined || props.cy === undefined) return <g key={props.index} />;
+            />
+          ) : null}
+          <Scatter
+            data={eventRows}
+            dataKey="y"
+            isAnimationActive={false}
+            shape={(props: { cx?: number; cy?: number; payload?: TimelineChartTrackRow }) => {
+              const event = props.payload?.event;
+              // Events outside a zoomed range aren't drawn, so they aren't in the tab order either.
+              if (!event || props.cx === undefined || !isInTimelineDomain(event.x, domain)) return <g />;
+              const onClick = onEventClick ? () => onEventClick(event) : undefined;
+              if (points && props.cy !== undefined) {
                 return (
-                  <EventMarker
-                    key={props.index}
-                    label={eventLabel(event)}
-                    onClick={onEventClick ? () => onEventClick(event) : undefined}
-                  >
+                  <EventMarker label={eventLabel(event)} onClick={onClick}>
                     <circle cx={props.cx} cy={props.cy} r={EVENT_RADIUS + HIT_SLOP} fill="transparent" />
                     <circle cx={props.cx} cy={props.cy} r={EVENT_RADIUS} fill={color} />
                   </EventMarker>
                 );
-              }}
-            />
-          ) : (
-            <Scatter
-              dataKey="y"
-              isAnimationActive={false}
-              shape={(props: { cx?: number; payload?: TimelineChartTrackRow }) => {
-                const event = props.payload?.event;
-                if (!event || props.cx === undefined) return <g />;
-                return (
-                  <EventMarker label={eventLabel(event)} onClick={onEventClick ? () => onEventClick(event) : undefined}>
-                    <rect
-                      x={props.cx - TICK_WIDTH / 2 - HIT_SLOP}
-                      y={0}
-                      width={TICK_WIDTH + HIT_SLOP * 2}
-                      height={height}
-                      fill="transparent"
-                    />
-                    <rect x={props.cx - TICK_WIDTH / 2} y={0} width={TICK_WIDTH} height={height} rx={1} fill={color} />
-                  </EventMarker>
-                );
-              }}
-            />
-          )}
+              }
+              return (
+                <EventMarker label={eventLabel(event)} onClick={onClick}>
+                  <rect
+                    x={props.cx - TICK_WIDTH / 2 - HIT_SLOP}
+                    y={0}
+                    width={TICK_WIDTH + HIT_SLOP * 2}
+                    height={height}
+                    fill="transparent"
+                  />
+                  <rect x={props.cx - TICK_WIDTH / 2} y={0} width={TICK_WIDTH} height={height} rx={1} fill={color} />
+                </EventMarker>
+              );
+            }}
+          />
         </ComposedChart>
       </ChartPlot>
     </TimelineChartRow>
@@ -219,6 +221,8 @@ export function TimelineChartTrack({
 }
 
 const NO_MARGIN = { top: 0, right: 0, bottom: 0, left: 0 };
+/** Ticks sit at 1 on a 0 to 2 scale: the full track height. */
+const TICK_DOMAIN: [number, number] = [0, 2];
 
 function ignoreResize() {}
 
@@ -257,7 +261,10 @@ function TimelineTrackTooltip({
   formatValue: (value: number) => string;
   valueLabel?: string;
 }) {
-  const row = payload?.[0]?.payload;
+  // The curve's reading and the event at that time, when the pointer is on one.
+  const rows = payload?.flatMap(item => (item.payload ? [item.payload] : [])) ?? [];
+  const row = rows[0];
+  const event = rows.find(candidate => candidate.event)?.event;
   if (!active || !row) return null;
 
   return (
@@ -269,7 +276,7 @@ function TimelineTrackTooltip({
           <span className="tabular-nums">{formatValue(row.y)}</span>
         </span>
       ) : null}
-      {row.event?.label ? <span>{row.event.label}</span> : null}
+      {event?.label ? <span>{event.label}</span> : null}
     </ChartTooltip>
   );
 }

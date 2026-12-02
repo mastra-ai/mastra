@@ -4,36 +4,41 @@ export type TimelineChartPoint = { x: number; y: number };
 /** Something that happened at a time (ms): a message, a run, a reflection. */
 export type TimelineChartEvent = { x: number; id?: string; label?: string };
 
-/** One row a track draws: the value at `x`, and the event there, if any. */
+/** An event placed on a track: on its value curve, or at a fixed height on a track without one. */
 export type TimelineChartTrackRow = { x: number; y: number; event?: TimelineChartEvent };
 
 /**
- * The rows of a track with a value and events. Each event sits on the value at its time: the last
- * reading at or before it (0 before the first), so an event dot lands on the area under it. A
- * reading and events at the same time give one row per event, all at the new reading.
+ * Where each event sits on a track's curve: on the line between the readings around it, or level
+ * with the nearest reading outside them. Events only add dots; the curve stays the readings'.
  */
-export function buildTimelineTrackRows(
+export function placeTimelineEvents(
   points: Array<TimelineChartPoint>,
-  events: Array<TimelineChartEvent> = [],
+  events: Array<TimelineChartEvent>,
 ): Array<TimelineChartTrackRow> {
-  const valueAt = new Map(points.map(point => [point.x, point.y]));
-  const eventsAt = new Map<number, Array<TimelineChartEvent>>();
-  for (const event of events) eventsAt.set(event.x, [...(eventsAt.get(event.x) ?? []), event]);
-  const times = [...new Set([...valueAt.keys(), ...eventsAt.keys()])].toSorted((left, right) => left - right);
-
-  let value = 0;
-  return times.flatMap(x => {
-    value = valueAt.get(x) ?? value;
-    const atTime = eventsAt.get(x);
-    if (!atTime) return [{ x, y: value }];
-    return atTime.map(event => ({ x, y: value, event }));
-  });
+  const readings = points.toSorted((left, right) => left.x - right.x);
+  return events.map(event => ({ x: event.x, y: valueAt(readings, event.x), event }));
 }
 
-/** The top of a track's value scale: its highest reading, or the threshold when that is higher. */
-export function getTimelineTrackMax(points: Array<TimelineChartPoint>, threshold?: number) {
-  const max = Math.max(0, threshold ?? 0, ...points.map(point => point.y));
-  return max > 0 ? max : 1;
+function valueAt(readings: Array<TimelineChartPoint>, x: number) {
+  const nextIndex = readings.findIndex(reading => reading.x >= x);
+  const next = readings[nextIndex];
+  const previous = nextIndex === -1 ? readings.at(-1) : readings[nextIndex - 1];
+  if (!next) return previous?.y ?? 0;
+  if (!previous || next.x === x) return next.y;
+  return previous.y + ((next.y - previous.y) * (x - previous.x)) / (next.x - previous.x);
+}
+
+/** A track's value scale: from 0 (or below, for negative values) to its highest reading or threshold. */
+export function getTimelineTrackDomain(points: Array<TimelineChartPoint>, threshold?: number): [number, number] {
+  const values = [0, ...(threshold === undefined ? [] : [threshold]), ...points.map(point => point.y)];
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  return [min, max > min ? max : min + 1];
+}
+
+/** Whether a time is inside the visible range. */
+export function isInTimelineDomain(x: number, [start, end]: [number, number]) {
+  return x >= start && x <= end;
 }
 
 /** `count` times spread evenly across the range, first and last on its ends. */
