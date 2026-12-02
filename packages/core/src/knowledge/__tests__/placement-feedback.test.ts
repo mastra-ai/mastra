@@ -63,6 +63,25 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     expect(created.warning).toContain('name is only a title, not a path');
   });
 
+  it('does not warn for titles with "/" even when a section at their first segment exists', async () => {
+    const { page } = setup();
+    await page({ name: 'CI', key: 'CI' });
+    await page({ name: 'Q3', key: 'Q3' });
+    expect((await page({ name: 'CI/CD' })).warning).toBeUndefined();
+    expect((await page({ name: 'Q3/Q4 plan' })).warning).toBeUndefined();
+  });
+
+  it('makes no section lookup for a plain title at the root', async () => {
+    const storage = new InMemoryStore();
+    const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+    const { page } = caller(knowledge, ['org:acme']);
+    await page({ name: 'Seed', key: 'seed' });
+    const lookups = vi.spyOn((await storage.getStore('knowledge'))!, 'getPageByPath');
+    const created = await page({ name: 'Billing' });
+    expect(created.warning).toBeUndefined();
+    expect(lookups).not.toHaveBeenCalled();
+  });
+
   it('does not warn for a title like "CI/CD"', async () => {
     const { page } = setup();
     expect((await page({ name: 'CI/CD' })).warning).toBeUndefined();
