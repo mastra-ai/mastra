@@ -38,6 +38,7 @@ import { AgentRunsCard } from '../../metrics/components/agent-runs-card';
 import { BreakdownCard } from '../../metrics/components/breakdown-card';
 import { DistinctIdsCard } from '../../metrics/components/distinct-ids-card';
 import { LatencyCard } from '../../metrics/components/latency-card';
+import { MetricsKpis } from '../../metrics/components/metrics-kpis';
 import { ScoresCard } from '../../metrics/components/scores-card';
 import { TokenUsageCard } from '../../metrics/components/token-usage-card';
 import type { MetricsScope } from '../../metrics/hooks/use-metrics';
@@ -374,6 +375,23 @@ describe.each(Object.entries(SCOPES))('cards and their widgets at %s scope', (_n
     it('shows the run count', async () => {
       const widget = await renderWidget(kpisWidget, scope);
       expect(within(widget.root).getByText('693')).toBeDefined();
+    });
+
+    it('shows tokens that only the previous range had the same way, with no change', async () => {
+      const TOKENS = ['mastra_model_total_input_tokens', 'mastra_model_total_output_tokens'];
+      server.use(
+        http.post(`${API}/metrics/aggregate`, async ({ request }) => {
+          const body = (await request.clone().json()) as { name?: unknown };
+          const [name] = Array.isArray(body.name) ? body.name : [];
+          if (!TOKENS.includes(String(name))) return undefined;
+          return HttpResponse.json({ value: null, previousValue: 400, changePercent: null });
+        }),
+      );
+      const card = await renderCard(<MetricsKpis />, scope);
+      const widget = await renderWidget(kpisWidget, scope);
+      const tokens = (root: HTMLElement) => within(root).getByText('Tokens').closest('.rounded-xl') as HTMLElement;
+      expect(within(tokens(card.root)).queryAllByText(/%/)).toHaveLength(0);
+      expectSameMarkup(card.root, widget.root);
     });
   });
 
