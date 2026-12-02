@@ -14589,6 +14589,9 @@ export class Agent<
       });
       const { output, cleanup: createdStreamCleanup, ready } = stream;
       streamCleanup = createdStreamCleanup;
+      // The recovery's strict registration has resolved, so the claim can name its stream before restartRun
+      // dispatches the workflow.
+      this.#setClaimThreadStream(requestContext, runId, executionFence, threadRegistration?.streamId);
       const recoveryPubsub = this.fenceRunPubSub(executionFence, abortController);
 
       // 5. Re-drive the workflow from the persisted snapshot in the background
