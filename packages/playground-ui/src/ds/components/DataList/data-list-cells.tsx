@@ -224,7 +224,11 @@ export function DataListSelectCell({ checked, onToggle, disabled, ...rest }: Dat
         onCheckedChange={() => {}} // no-op: selection handled by onClick to capture shiftKey
         // The click still has to bubble to the cell above, which is what keeps it
         // off the host row. Base UI withholds this handler while disabled.
-        onClick={e => onToggle(e.shiftKey)}
+        onClick={e => {
+          // The shift-mousedown above is prevented, so focus has to be moved here.
+          e.currentTarget.focus();
+          onToggle(e.shiftKey);
+        }}
         aria-label={rest['aria-label']}
       />
     </DataListCell>

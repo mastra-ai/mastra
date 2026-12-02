@@ -3,8 +3,9 @@ import type { TracesListViewTrace } from '@/domains/traces/components/traces-lis
 
 const TOOL_SPAN_TYPES = new Set(['tool_call', 'mcp_tool_call']);
 
-// The first `"key": value` of a JSON object, read off a preview that may be cut mid-way.
-const FIRST_ENTRY = /^\s*\{\s*"(?:[^"\\]|\\.)*"\s*:\s*("(?:[^"\\]|\\.)*"?|[^,}\s][^,}]*)/;
+// The first `"key": value` of a JSON object, read off a preview that may be cut mid-way. A non-string
+// value only counts once a `,` or `}` ends it, so a number cut short isn't shown as a smaller one.
+const FIRST_ENTRY = /^\s*\{\s*"(?:[^"\\]|\\.)*"\s*:\s*("(?:[^"\\]|\\.)*"?|[^,}\s][^,}]*(?=[,}]))/;
 
 function firstValue(preview: string): string | undefined {
   try {
@@ -21,12 +22,15 @@ function firstValue(preview: string): string | undefined {
     // An array or object can't be read off a cut preview without a parser; keep the preview as it is.
     if (raw === undefined || raw.startsWith('[') || raw.startsWith('{')) return undefined;
     if (!raw.startsWith('"')) return raw.trim();
-    const closed = raw.length > 1 && raw.endsWith('"') && !raw.endsWith('\\"') ? raw : `${raw}"`;
-    try {
-      return JSON.parse(closed) as string;
-    } catch {
-      return raw.slice(1);
+    // A complete string parses as it is; a cut one needs its closing quote.
+    for (const candidate of [raw, `${raw}"`]) {
+      try {
+        return JSON.parse(candidate) as string;
+      } catch {
+        // try the next candidate
+      }
     }
+    return undefined;
   }
 }
 

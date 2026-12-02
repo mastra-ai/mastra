@@ -1,5 +1,5 @@
-import type { SpanRow } from '@mastra/react/hooks/traces';
 import { describe, expect, it } from 'vitest';
+import { makeSpan } from './__tests__/fixtures/spans';
 import { spanToListRow, toolInputSummary } from './span-list-row';
 
 describe('toolInputSummary', () => {
@@ -27,6 +27,18 @@ describe('toolInputSummary', () => {
     expect(toolInputSummary('search', preview)).toBe(preview);
   });
 
+  it('reads a complete path ending in a backslash when a later field is cut', () => {
+    expect(toolInputSummary('write', '{"path":"C:\\\\","content":"export const x = 1;\\nexport…')).toBe('write: C:\\');
+  });
+
+  it('drops a dangling escape at the cut', () => {
+    expect(toolInputSummary('execute_command', '{"command":"echo done\\')).toBe('execute_command: echo done');
+  });
+
+  it('keeps the preview when a number is cut short', () => {
+    expect(toolInputSummary('sleep', '{"ms":25')).toBe('{"ms":25');
+  });
+
   it('still summarizes a complete compound first argument', () => {
     expect(toolInputSummary('write', '{"paths":["a.ts","b.ts"],"mode":"w"}')).toBe('write: ["a.ts","b.ts"]');
   });
@@ -38,7 +50,7 @@ describe('toolInputSummary', () => {
 });
 
 describe('spanToListRow', () => {
-  const span = {
+  const span = makeSpan({
     traceId: 't1',
     spanId: 's1',
     parentSpanId: 'p1',
@@ -50,7 +62,7 @@ describe('spanToListRow', () => {
     inputPreview: '{"path":"src/run.ts"}',
     outputPreview: 'file contents',
     startedAt: '2026-11-20T00:00:00.000Z',
-  } as unknown as SpanRow;
+  });
 
   it('summarizes a tool span instead of showing its JSON', () => {
     const row = spanToListRow(span);
