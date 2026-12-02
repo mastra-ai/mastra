@@ -300,6 +300,41 @@ export type ServerMCPConfig = {
    * `/.well-known/oauth-protected-resource` when `server.auth` is configured.
    */
   oauth?: ServerMCPOAuthConfig;
+  /**
+   * MCP Server Card (SEP-2127) served without auth at `<path>/server-card` while the endpoint is served: public
+   * metadata (name, version, description, endpoint URL, protocol versions) that lets clients and registries discover
+   * the server before connecting. Fields default to `serverInfo` and the endpoint; set them here to override.
+   * `false` stops serving it.
+   * @experimental The Server Card extension is experimental; its shape may change.
+   */
+  card?: ServerMCPCardConfig | false;
+};
+
+/** Overrides for the built-in MCP endpoint's Server Card. */
+export type ServerMCPCardConfig = {
+  /**
+   * Reverse-DNS name with exactly one slash. Defaults to the endpoint host in reverse-DNS order and `mastra`, such as
+   * `com.example.api/mastra` for `https://api.example.com/api/mcp`.
+   * @example 'com.example/assistant'
+   */
+  name?: string;
+  /** Display name, 1-100 characters. Defaults to `serverInfo.title`, then `serverInfo.name`. */
+  title?: string;
+  /** 1-100 characters. */
+  description?: string;
+  /** Homepage or documentation URL. */
+  websiteUrl?: string;
+  /** Where the server's source code lives. */
+  repository?: { url: string; source: string; subfolder?: string; id?: string };
+  /** Icons clients can show for the server. */
+  icons?: { src: string; mimeType?: string; sizes?: string[]; theme?: 'light' | 'dark' }[];
+  /**
+   * Public URL of the MCP endpoint, as an absolute http(s) URL (not a template). Defaults to `oauth.resource`, then
+   * to the URL the card was requested under.
+   * Set it behind a proxy so the card names the public URL and shared caches can store it.
+   * @example 'https://api.example.com/api/mcp'
+   */
+  url?: string;
 };
 
 export type ServerMCPOAuthConfig = {
