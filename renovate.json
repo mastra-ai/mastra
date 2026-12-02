@@ -50,7 +50,7 @@
       "enabled": false
     },
     {
-      "description": "npm aliases that name a version line (ai-v5, zod-v3, @ai-sdk/openai-v6, @ai-sdk/google-ai-v6, typescript-classic, ...) are pinned to that major on purpose, so tests and compatibility code run against it. Never move them to another major. @vitest/coverage-v8 is a real package name, not an alias.",
+      "description": "npm aliases that name a version line (ai-v5, zod-v3, @ai-sdk/openai-v6, typescript-classic, ...) are pinned to that major on purpose, so tests and compatibility code run against it. Never move them to another major. @vitest/coverage-v8 is a real package name, not an alias.",
       "matchDepNames": ["/-v\\d+(_\\d+)?$/", "typescript-classic", "e2b>undici8", "!@vitest/coverage-v8"],
       "matchUpdateTypes": ["major"],
       "enabled": false
