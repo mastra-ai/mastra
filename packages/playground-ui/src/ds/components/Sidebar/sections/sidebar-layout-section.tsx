@@ -30,6 +30,8 @@ export function SidebarLayoutSection({
 }) {
   const { activeCandidates, linkIsActive, inline, more, hasMoreRow } = sidebarGroupLinks({ group, isActive });
   const showSeparator = inline.length > 0 && group.separator;
+  // Without Customize sidebar in it, a More with no folded links would open an empty menu.
+  const showMore = onCustomize ? hasMoreRow || withMoreRow : more.length > 0;
 
   return (
     <SidebarNavSection className={className} aria-labelledby={headerId} aria-label={!headerId ? group.key : undefined}>
@@ -54,7 +56,7 @@ export function SidebarLayoutSection({
             isActive={isActive}
           />
         ))}
-        {hasMoreRow || withMoreRow ? (
+        {showMore ? (
           <SidebarMoreLinks links={more.map(({ link }) => link)} isActive={linkIsActive} onCustomize={onCustomize} />
         ) : null}
       </SidebarNavList>

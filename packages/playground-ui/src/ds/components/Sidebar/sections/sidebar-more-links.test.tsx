@@ -266,6 +266,27 @@ describe('Sidebar.Sections', () => {
     expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
   });
 
+  it('shows no empty More when a non-customizable sidebar shows all its optional links', () => {
+    render(
+      <SectionsFixture
+        customizable={false}
+        items={[
+          {
+            key: 'primitives',
+            links: [{ name: 'Agents', url: '/agents' }],
+            moreLinks: [
+              { name: 'Tools', url: '/tools', defaultVisible: true },
+              { name: 'Workspaces', url: '/workspaces', defaultVisible: true },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(navigation().getByRole('link', { name: 'Tools' })).toBeTruthy();
+    expect(navigation().getByRole('link', { name: 'Workspaces' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+  });
+
   it('keeps a non-customizable sidebar at its defaults, with More holding only folded links', async () => {
     localStorage.setItem(
       storageKey,
