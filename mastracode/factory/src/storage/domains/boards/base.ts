@@ -11,7 +11,14 @@ import {
   reconcileIntakeOrder,
   routeEventsProblem,
 } from '@internal/factory-contract';
-import type { ArrivalKind, RouteArrivals, RouteEvent, RuleGroup, FactoryPhaseTool } from '@internal/factory-contract';
+import type {
+  ArrivalKind,
+  RouteArrivals,
+  RouteEvent,
+  RuleGroup,
+  FactoryPhaseTool,
+  PhaseModel,
+} from '@internal/factory-contract';
 
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { FactoryStorageOps } from '@mastra/core/storage';
@@ -42,6 +49,8 @@ export type StoredPhaseKind = 'resting' | 'working' | 'terminal';
 export interface StoredPhaseRunner {
   /** The agent that runs the phase; omitted means Factory's code agent. */
   agentId?: string;
+  /** The pack or model the code agent runs the phase on; omitted means the default pack. */
+  model?: PhaseModel;
   skill?: string;
   context?: string;
   instructions?: string;

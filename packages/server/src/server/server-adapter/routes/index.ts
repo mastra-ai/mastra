@@ -1,6 +1,7 @@
 import type { Mastra } from '@mastra/core';
 import type { ToolsInput } from '@mastra/core/agent';
 import type { FGARouteConfig, MastraFGAPermissionInput } from '@mastra/core/auth/ee';
+import type { WaitUntilFn } from '@mastra/core/channels';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute, MastraMCPToolset, ValidationErrorHook } from '@mastra/core/server';
 import type * as z from 'zod/v4';
@@ -60,6 +61,11 @@ export type ServerContext = {
   routePrefix?: string;
   /** The web-standard Request object for accessing headers, cookies, etc. */
   request?: Request;
+  /**
+   * The platform's `waitUntil` for this request (Cloudflare and Netlify execution context, Vercel
+   * `@vercel/functions`). Keeps background work such as thread title generation alive after the response.
+   */
+  waitUntil?: WaitUntilFn;
 };
 
 /**
