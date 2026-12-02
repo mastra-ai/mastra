@@ -283,6 +283,11 @@ function trackRecallScopeSave(
  *   every thread setting write, and retries here only add writes while the thread is in use.
  *   Likewise, a thread deleted and recreated with the same id by another process, which sends no
  *   thread_deleted here, can receive a pending retry's scope.
+ * - A clone learns its source's scope after core has copied the source, by source id. When the
+ *   source is deleted or its id reused before that scope is in hand (before the clone's
+ *   thread_created, or while a failed startup read is retried), the clone reads a missing row and
+ *   shares memory, or reads the replacement's scope. Inheriting the scope the source had at copy
+ *   time needs core's clone to carry it, for example by copying the source's metadata.
  */
 function saveRecallScope(
   session: Session<Record<string, unknown>>,
@@ -422,7 +427,8 @@ async function applyCreatedThreadRecallScope(
       recallScopes.scopes.set(thread.id, resolved);
       await writeRecallScope(session, recallScopes, thread.id, resolved);
     });
-    return undefined;
+    // The scope read on the retry, even when its write failed because the thread is gone.
+    return resolved;
   }
   // The clone was deleted, or its id reused by a new thread, while its source was read.
   if (recallScopes.owners.get(thread.id) !== owner) return scope;

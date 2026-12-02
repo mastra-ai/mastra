@@ -892,18 +892,34 @@ describe('isolated thread scope on a real controller', () => {
   }, 30_000);
 
   it.each([
-    ['deletes the source', false],
-    ['replaces the source with a shared thread', true],
+    ['deletes the source', { recreate: false, startupIsClone: false }],
+    ['replaces the source with a shared thread', { recreate: true, startupIsClone: false }],
+    ['deletes a source that was cloned from an isolated thread', { recreate: false, startupIsClone: true }],
+    [
+      'replaces a source that was cloned from an isolated thread with a shared thread',
+      { recreate: true, startupIsClone: true },
+    ],
   ])(
     'keeps a clone of an isolated startup thread isolated when another session %s while the clone reads its scope',
-    async (_, recreate) => {
-      let setting: RecallScope = 'thread';
-      const { controller, session, readMetadata, recallScopes, resourceId } = await createStoredController(
+    async (_, { recreate, startupIsClone }) => {
+      // A startup thread that is itself a clone gets its isolation from its own source, not the setting.
+      let setting: RecallScope = startupIsClone ? 'resource' : 'thread';
+      const { controller, session, readMetadata, recallScopes, resourceId, memoryStore } = await createStoredController(
         () => setting,
       );
       const other = await controller.createSession({ id: 'recall-scope-other', ownerId: 'owner', resourceId });
       attachOMThreadStatePersistence(other as never, { recallScopes, newThreadRecallScope: () => setting });
       const startupThreadId = session.thread.getId()!;
+      const isolatedAncestorId = 'isolated-ancestor';
+      if (startupIsClone) {
+        const row = (await memoryStore.getThreadById({ threadId: startupThreadId }))!;
+        await memoryStore.saveThread({
+          thread: { ...row, id: isolatedAncestorId, metadata: { ...row.metadata, recallScope: 'thread' } },
+        });
+        await memoryStore.saveThread({
+          thread: { ...row, metadata: { clone: { sourceThreadId: isolatedAncestorId } } },
+        });
+      }
       failNextSessionRead(session, startupThreadId);
       await expect(
         applyRecallScopeToStartupThread(session as never, new Date(0), {
@@ -912,6 +928,8 @@ describe('isolated thread scope on a real controller', () => {
         }),
       ).rejects.toThrow('storage down');
       await session.thread.create();
+      // The startup thread's retry first fails to read its own source, then reads it again.
+      if (startupIsClone) failNextSessionRead(session, isolatedAncestorId);
 
       // Cloning runs the startup thread's retry, which stores its isolated scope. Hold the read
       // that checks the write landed, and delete the source from the other session meanwhile.
