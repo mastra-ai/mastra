@@ -33,13 +33,7 @@ const columns = [{ name: 'id', label: 'Item', size: '1fr' }];
 
 const renderList = (results: DatasetExperimentResult[]) =>
   renderWithProviders(
-    <ExperimentResultsList
-      results={results}
-      isLoading={false}
-      featuredResultId={null}
-      onResultClick={() => {}}
-      columns={columns}
-    />,
+    <ExperimentResultsList results={results} featuredResultId={null} onResultClick={() => {}} columns={columns} />,
   );
 
 describe('ExperimentResultsList', () => {
@@ -68,7 +62,6 @@ describe('ExperimentResultsList', () => {
       renderWithProviders(
         <ExperimentResultsList
           results={[{ ...makeResult('r-1'), tags: ['alpha', 'beta'] }]}
-          isLoading={false}
           featuredResultId={null}
           onResultClick={() => {}}
           columns={tagColumns}
@@ -83,7 +76,6 @@ describe('ExperimentResultsList', () => {
       renderWithProviders(
         <ExperimentResultsList
           results={[{ ...makeResult('r-1'), tags: ['alpha', 'beta'] }]}
-          isLoading={false}
           featuredResultId={null}
           onResultClick={() => {}}
           columns={tagColumns}
@@ -98,7 +90,6 @@ describe('ExperimentResultsList', () => {
       renderWithProviders(
         <ExperimentResultsList
           results={[makeResult('r-1')]}
-          isLoading={false}
           featuredResultId={null}
           onResultClick={() => {}}
           columns={tagColumns}
@@ -117,7 +108,6 @@ describe('ExperimentResultsList', () => {
       renderWithProviders(
         <ExperimentResultsList
           results={[agentMarkdownResult]}
-          isLoading={false}
           featuredResultId={null}
           onResultClick={() => {}}
           columns={outputColumns}
@@ -136,7 +126,6 @@ describe('ExperimentResultsList', () => {
       renderWithProviders(
         <ExperimentResultsList
           results={[agentFailedResult]}
-          isLoading={false}
           featuredResultId={null}
           onResultClick={() => {}}
           columns={errorColumns}
@@ -155,7 +144,6 @@ describe('ExperimentResultsList', () => {
         <TestLinkProvider>
           <ExperimentResultsList
             results={[makeResult('r-1')]}
-            isLoading={false}
             featuredResultId={null}
             onResultClick={() => {}}
             columns={[...columns, { name: 'answer-relevancy', label: 'Answer relevancy', size: '1fr' }]}
@@ -176,7 +164,6 @@ describe('ExperimentResultsList', () => {
         <TestLinkProvider>
           <ExperimentResultsList
             results={[makeResult('r-1')]}
-            isLoading={false}
             featuredResultId={null}
             onResultClick={() => {}}
             columns={[...columns, { name: 'answer-relevancy', label: 'Answer relevancy', size: '1fr' }]}
@@ -204,7 +191,6 @@ describe('ExperimentResultsList', () => {
         renderWithProviders(
           <ExperimentResultsList
             results={[makeResult('r-1')]}
-            isLoading={false}
             featuredResultId={null}
             onResultClick={onResultClick}
             columns={[...columns, { name: 'answer-relevancy', label: 'Answer relevancy', size: '1fr' }]}
@@ -233,6 +219,47 @@ describe('ExperimentResultsList', () => {
         expect(screen.getByText('0.500')).toBeDefined();
         expect(screen.queryByTestId('score-reason-answer-relevancy')).toBeNull();
       });
+    });
+  });
+
+  describe('when the host loads the first page', () => {
+    it('announces the results as loading', () => {
+      renderWithProviders(<ExperimentResultsList.Skeleton columnSizes={['7rem', '20rem']} />);
+
+      expect(screen.getByRole('status', { name: 'Loading results' })).toBeTruthy();
+    });
+  });
+
+  describe('when the host loads the next page', () => {
+    it('announces more results as loading under the rows', () => {
+      renderWithProviders(
+        <ExperimentResultsList
+          results={[makeResult('r-1')]}
+          featuredResultId={null}
+          onResultClick={() => {}}
+          columns={columns}
+        >
+          <ExperimentResultsList.LoadingMore />
+        </ExperimentResultsList>,
+      );
+
+      expect(screen.getByRole('status', { name: 'Loading more results' })).toBeTruthy();
+    });
+  });
+
+  describe('when only one of the cost and tokens columns is asked for', () => {
+    it('leaves it out, since they render as a pair', () => {
+      renderWithProviders(
+        <ExperimentResultsList
+          results={[makeResult('r-1')]}
+          featuredResultId={null}
+          onResultClick={() => {}}
+          columns={[...columns, { name: 'cost', label: 'Cost', size: 'auto' }]}
+        />,
+      );
+
+      expect(screen.queryByText('Cost')).toBeNull();
+      expect(screen.queryByTestId('result-cost-r-1')).toBeNull();
     });
   });
 });

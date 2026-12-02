@@ -1,6 +1,6 @@
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -83,10 +83,18 @@ describe('Experiment page — usage and scores', () => {
       expect(screen.getByText('estimated')).toBeDefined();
     });
 
-    it('shows the cost and tokens of each result', async () => {
+    it('marks the cost and tokens of each result as loading while the usage loads', async () => {
+      server.use(http.post(`${TEST_BASE_URL}/api/observability/metrics/breakdown`, () => new Promise<never>(() => {})));
       renderExperimentPage();
 
-      expect((await screen.findByTestId('result-tokens-res-1')).textContent).toBe('1,500');
+      const costCell = await screen.findByTestId('result-cost-res-1');
+      expect(costCell.querySelector('[role="status"][aria-label="Loading usage"]')).not.toBeNull();
+    });
+
+    it('shows the cost and tokens of each result once the usage loads', async () => {
+      renderExperimentPage();
+
+      await waitFor(() => expect(screen.getByTestId('result-tokens-res-1').textContent).toBe('1,500'));
       expect(screen.getByTestId('result-cost-res-1').textContent).toBe('$0.002');
     });
   });

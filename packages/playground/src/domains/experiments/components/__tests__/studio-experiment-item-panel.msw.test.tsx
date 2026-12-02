@@ -63,7 +63,6 @@ function renderItemPage(results: DatasetExperimentResult[]) {
               datasetId="ds-1"
               experimentStatus="completed"
               results={results}
-              isLoadingResults={false}
             >
               <StudioExperimentItemPanel withFeedback />
             </ExperimentRouteItemPanelProvider>

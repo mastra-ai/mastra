@@ -34,7 +34,6 @@ const renderList = (props?: Partial<Parameters<typeof ExperimentResultsList>[0]>
   renderWithProviders(
     <ExperimentResultsList
       results={results}
-      isLoading={false}
       featuredResultId={null}
       onResultClick={() => {}}
       columns={columns}

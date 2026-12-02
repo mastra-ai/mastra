@@ -5,12 +5,11 @@ import { useExperimentItemPanel } from '../context/experiment-item-panel-context
 import { useExperimentResultDetailState } from '../hooks/use-experiment-result-detail-state';
 import { ExperimentResultDetail } from './experiment-result-detail';
 import type { ExperimentResultDetailProps } from './experiment-result-detail';
-import { DataPanel } from '@/ds/components/DataPanel';
 import { toast } from '@/utils/toast';
 
 export type ExperimentItemPanelProps = Pick<
   ExperimentResultDetailProps,
-  'variant' | 'tracePanel' | 'feedbackTabSlot' | 'feedbackCount' | 'usage' | 'isUsageLoading'
+  'variant' | 'tracePanel' | 'feedbackTabSlot' | 'feedbackCount' | 'usage' | 'usageFallback' | 'fallback'
 > & {
   /** Scores of the experiment grouped by item id. */
   scoresByItemId?: Record<string, ClientScoreRowData[]>;
@@ -30,15 +29,7 @@ export function ExperimentItemPanel({
   onComplete,
   ...detailProps
 }: ExperimentItemPanelProps) {
-  const {
-    currentItemId: itemId,
-    results,
-    isLoadingResults,
-    hasNextPage,
-    close,
-    goToPreviousItem,
-    goToNextItem,
-  } = useExperimentItemPanel();
+  const { currentItemId: itemId, results, close, goToPreviousItem, goToNextItem } = useExperimentItemPanel();
 
   const result = itemId ? results.find(r => r.itemId === itemId) : undefined;
   const resultScores = result ? scoresByItemId?.[result.itemId] : undefined;
@@ -68,13 +59,6 @@ export function ExperimentItemPanel({
       {...detailProps}
       result={result}
       itemId={itemId}
-      fallback={
-        isLoadingResults || hasNextPage ? (
-          <DataPanel.LoadingData />
-        ) : (
-          <DataPanel.NoData>No loaded result for item "{itemId}".</DataPanel.NoData>
-        )
-      }
       scores={resultScores}
       state={detailState}
       onPrevious={goToPreviousItem}

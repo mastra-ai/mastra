@@ -2,15 +2,19 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExperimentsList } from '../experiments-list';
-import { experiments } from './fixtures/experiments';
+import { ExperimentsList } from '..';
+import type { ExperimentsListSelection } from '..';
+import { experiments, namelessExperiment } from '../../__tests__/fixtures/experiments';
 import { expectArrowNavigation, expectRovingTabindex, interactiveRows } from '@/test/keyboard';
 import { TestLinkProvider } from '@/test/link-provider';
 
-const renderList = (props?: Partial<Parameters<typeof ExperimentsList>[0]>) =>
+const renderList = ({ selection }: { selection?: ExperimentsListSelection } = {}) =>
   render(
     <TestLinkProvider>
-      <ExperimentsList experiments={experiments} isLoading={false} {...props} />
+      <ExperimentsList experiments={experiments} selection={selection}>
+        <ExperimentsList.Header />
+        <ExperimentsList.Rows />
+      </ExperimentsList>
     </TestLinkProvider>,
   );
 
@@ -52,12 +56,13 @@ describe('ExperimentsList keyboard navigation', () => {
       const onToggleSelection = vi.fn();
       renderList({ selection: selection(onToggleSelection) });
 
-      const rows = interactiveRows();
-      fireEvent.click(rows[1]);
+      const [, secondRow] = interactiveRows();
+      if (!secondRow) throw new Error('Expected a second experiment row');
+      fireEvent.click(secondRow);
       expect(onToggleSelection).not.toHaveBeenCalled();
 
-      fireEvent.click(screen.getByRole('checkbox', { name: `Select experiment ${experiments[2].id}` }));
-      expect(onToggleSelection).toHaveBeenCalledWith(experiments[2].id);
+      fireEvent.click(screen.getByRole('checkbox', { name: `Select experiment ${namelessExperiment.id}` }));
+      expect(onToggleSelection).toHaveBeenCalledWith(namelessExperiment.id);
     });
   });
 });

@@ -1,18 +1,14 @@
 'use client';
 
 import type { ClientScoreRowData, DatasetExperimentResult } from '@mastra/client-js';
-import type { ExperimentItemUsage } from '@mastra/react/hooks/experiments';
 import { useMemo, useCallback } from 'react';
+import type { ReactNode } from 'react';
 import { useExperimentItemPanel } from '../context/experiment-item-panel-context';
 import { getOptionalResultColumns } from '../utils/result-output';
 import { ExperimentResultsList } from './experiment-results-list';
 
 export type ExperimentResultsSectionProps = {
   results: DatasetExperimentResult[];
-  isLoading: boolean;
-  setEndOfListElement?: (element: HTMLDivElement | null) => void;
-  isFetchingNextPage?: boolean;
-  hasNextPage?: boolean;
   selectedIds: Set<string>;
   onToggleSelect: (resultId: string) => void;
   onToggleSelectAll: () => void;
@@ -20,8 +16,13 @@ export type ExperimentResultsSectionProps = {
   supportsMetrics?: boolean;
   /** Scores grouped by item id; adds one column per scorer found. */
   scoresByItemId?: Record<string, Array<Pick<ClientScoreRowData, 'scorerId' | 'score' | 'reason'>>>;
-  /** Usage of each result's trace, keyed by trace id. */
-  usageByTraceId?: Record<string, ExperimentItemUsage>;
+  /**
+   * The Cost and Tokens cells of a row when `supportsMetrics`: `ExperimentResultsList.Usage` once the host has the
+   * results' usage, `ExperimentResultsList.UsageSkeleton` while it loads it.
+   */
+  usage?: (result: DatasetExperimentResult) => ReactNode;
+  /** Under the rows: `ExperimentResultsList.NextPage` while the host has another page, `.LoadingMore` while it loads it. */
+  children?: ReactNode;
 };
 
 /**
@@ -31,33 +32,19 @@ export type ExperimentResultsSectionProps = {
  */
 export function ExperimentResultsSection({
   results,
-  isLoading,
-  setEndOfListElement,
-  isFetchingNextPage,
-  hasNextPage,
   selectedIds,
   onToggleSelect,
   onToggleSelectAll,
   supportsMetrics = false,
   scoresByItemId,
-  usageByTraceId,
+  usage,
+  children,
 }: ExperimentResultsSectionProps) {
   const { currentItemId, openItem, close } = useExperimentItemPanel();
 
   const featuredResultId = useMemo(
     () => (currentItemId ? (results.find(r => r.itemId === currentItemId)?.id ?? null) : null),
     [results, currentItemId],
-  );
-
-  const rows = useMemo(
-    () =>
-      usageByTraceId
-        ? results.map(result => ({
-            ...result,
-            usage: result.traceId ? usageByTraceId[result.traceId] : undefined,
-          }))
-        : results,
-    [results, usageByTraceId],
   );
 
   const scorerIds = useMemo(() => {
@@ -104,19 +91,34 @@ export function ExperimentResultsSection({
   return (
     <div className="h-full min-h-0 min-w-0 overflow-y-auto">
       <ExperimentResultsList
-        results={rows}
-        isLoading={isLoading}
+        results={results}
         featuredResultId={featuredResultId}
         onResultClick={handleResultClick}
         columns={resultsListColumns}
         scoresByItemId={scoresByItemId}
         scorerIds={scorerIds}
-        setEndOfListElement={setEndOfListElement}
-        isFetchingNextPage={isFetchingNextPage}
-        hasNextPage={hasNextPage}
+        usage={usage}
         selectedIds={selectedIds}
         onToggleSelect={onToggleSelect}
         onToggleSelectAll={onToggleSelectAll}
+      >
+        {children}
+      </ExperimentResultsList>
+    </div>
+  );
+}
+
+// Item ID, Input, (Cost, Tokens,) Duration: the columns every run shows.
+const SKELETON_COLUMNS = ['7rem', '20rem', 'auto'];
+const SKELETON_COLUMNS_WITH_USAGE = ['7rem', '20rem', 'auto', 'auto', 'auto'];
+
+/** The results' place while the host loads their first page. */
+export function ExperimentResultsSectionSkeleton({ supportsMetrics = false }: { supportsMetrics?: boolean }) {
+  return (
+    <div className="h-full min-h-0 min-w-0 overflow-y-auto">
+      <ExperimentResultsList.Skeleton
+        selectable
+        columnSizes={supportsMetrics ? SKELETON_COLUMNS_WITH_USAGE : SKELETON_COLUMNS}
       />
     </div>
   );

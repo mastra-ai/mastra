@@ -2,14 +2,17 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExperimentsList } from '../experiments-list';
-import { experiments } from './fixtures/experiments';
+import { ExperimentsList } from '..';
+import { experiments } from '../../__tests__/fixtures/experiments';
 import { TestLinkProvider } from '@/test/link-provider';
 
 const renderList = (onDeleteExperiment?: (experimentId: string) => Promise<void>) =>
   render(
     <TestLinkProvider>
-      <ExperimentsList experiments={experiments} isLoading={false} onDeleteExperiment={onDeleteExperiment} />
+      <ExperimentsList experiments={experiments}>
+        <ExperimentsList.Header />
+        <ExperimentsList.Rows onDeleteExperiment={onDeleteExperiment} />
+      </ExperimentsList>
     </TestLinkProvider>,
   );
 

@@ -1,17 +1,14 @@
 'use client';
 
 import type { ClientScoreRowData, DatasetExperimentResult } from '@mastra/client-js';
+import type { ReactNode } from 'react';
 import { ScoreReasonHoverCard } from './comparison/score-reason-hover-card';
-import {
-  formatCostValue,
-  formatTokenCount,
-  totalTokens,
-} from '@/domains/experiments/components/comparison/comparison-metric-format';
+import { ExperimentResultsListUsage } from './experiment-results-list-usage';
 import { getResultErrorMessage, getResultOutputPreview } from '@/domains/experiments/utils/result-output';
 import { ComputedTag } from '@/domains/observability';
 import { ReviewStatusBadge } from '@/domains/review/components/review-status-badge';
 import { Badge } from '@/ds/components/Badge';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
+import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 import { Txt } from '@/ds/components/Txt';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
 import { Icon } from '@/ds/icons/Icon';
@@ -43,6 +40,8 @@ export type ExperimentResultsListItem = {
   usage?: { inputTokens?: number; outputTokens?: number; estimatedCost?: number; costUnit?: string };
 };
 
+const USAGE_COLUMNS = new Set(['cost', 'tokens']);
+
 const BUILT_IN_COLUMNS = new Set([
   'itemId',
   'id',
@@ -66,21 +65,24 @@ export type ExperimentResultsListColumn = {
 
 export type ExperimentResultsListProps<T extends ExperimentResultsListItem> = {
   results: T[];
-  isLoading: boolean;
   featuredResultId: string | null;
   onResultClick: (resultId: string) => void;
   columns: ExperimentResultsListColumn[];
   /** Structurally narrowed to what the scorer cells read, so `ClientScoreRowData[]` fits. */
   scoresByItemId?: Record<string, Array<Pick<ClientScoreRowData, 'scorerId' | 'score' | 'reason'>>>;
   scorerIds?: string[];
-  setEndOfListElement?: (element: HTMLDivElement | null) => void;
-  isFetchingNextPage?: boolean;
-  hasNextPage?: boolean;
   emptyMessage?: string;
   selectedIds?: Set<string>;
   onToggleSelect?: (resultId: string) => void;
   /** When provided with selection, renders a select-all checkbox in the header. */
   onToggleSelectAll?: () => void;
+  /**
+   * The Cost and Tokens cells of a row: `ExperimentResultsList.Usage` once the host has the usage,
+   * `ExperimentResultsList.UsageSkeleton` while it loads it. Defaults to the usage carried by the result.
+   */
+  usage?: (result: T) => ReactNode;
+  /** Under the rows: `ExperimentResultsList.NextPage` while the host has another page, `.LoadingMore` while it loads it. */
+  children?: ReactNode;
 };
 
 /**
@@ -88,25 +90,27 @@ export type ExperimentResultsListProps<T extends ExperimentResultsListItem> = {
  */
 export function ExperimentResultsList<T extends ExperimentResultsListItem>({
   results,
-  isLoading,
   featuredResultId,
   onResultClick,
   columns: requestedColumns,
   scoresByItemId,
   scorerIds,
-  setEndOfListElement,
-  isFetchingNextPage,
-  hasNextPage,
   emptyMessage = 'No results yet',
   selectedIds,
   onToggleSelect,
   onToggleSelectAll,
+  usage = result => <ExperimentResultsListUsage resultId={result.id} usage={result.usage} />,
+  children,
 }: ExperimentResultsListProps<T>) {
   const { Link: LinkComponent, paths } = useLinkComponent();
   const hasSelection = Boolean(selectedIds && onToggleSelect);
   // Only columns the body knows how to render get a track + header; otherwise
   // an unknown name would shift every following cell away from its header.
-  const columns = requestedColumns.filter(c => BUILT_IN_COLUMNS.has(c.name) || scorerIds?.includes(c.name));
+  // Cost and tokens render as one pair of cells, so one without the other is left out too.
+  const hasUsagePair = requestedColumns.some(c => c.name === 'cost') && requestedColumns.some(c => c.name === 'tokens');
+  const columns = requestedColumns.filter(
+    c => (BUILT_IN_COLUMNS.has(c.name) && (hasUsagePair || !USAGE_COLUMNS.has(c.name))) || scorerIds?.includes(c.name),
+  );
   const gridColumns = [hasSelection ? '2rem' : '', ...columns.map(c => c.size)].filter(Boolean).join(' ');
   const hasColumn = (name: string) => columns.some(col => col.name === name);
   const hasItemIdColumn = hasColumn('itemId') || hasColumn('id');
@@ -116,8 +120,6 @@ export function ExperimentResultsList<T extends ExperimentResultsListItem>({
   const hasErrorColumn = hasColumn('error');
   const hasTagsColumn = hasColumn('tags');
   const hasScoresColumn = hasColumn('scores');
-  const hasCostColumn = hasColumn('cost');
-  const hasTokensColumn = hasColumn('tokens');
   const hasDurationColumn = hasColumn('duration');
   const selectedVisibleCount = selectedIds ? results.filter(r => selectedIds.has(r.id)).length : 0;
   const isAllSelected = results.length > 0 && selectedVisibleCount === results.length;
@@ -141,10 +143,6 @@ export function ExperimentResultsList<T extends ExperimentResultsListItem>({
     ) : (
       <DataList.TopCell key={col.name}>{col.label}</DataList.TopCell>
     );
-
-  if (isLoading) {
-    return <DataListSkeleton columns={gridColumns} />;
-  }
 
   return (
     <DataList columns={gridColumns} className="min-w-0" scrollRef={containerRef}>
@@ -226,23 +224,7 @@ export function ExperimentResultsList<T extends ExperimentResultsListItem>({
                   </DataList.Cell>
                 )}
 
-                {hasCostColumn && (
-                  <DataList.Cell
-                    className="text-muted-foreground tabular-nums"
-                    data-testid={`result-cost-${result.id}`}
-                  >
-                    {formatCostValue(result.usage?.estimatedCost, result.usage?.costUnit)}
-                  </DataList.Cell>
-                )}
-
-                {hasTokensColumn && (
-                  <DataList.Cell
-                    className="text-muted-foreground tabular-nums"
-                    data-testid={`result-tokens-${result.id}`}
-                  >
-                    {formatTokenCount(totalTokens(result.usage))}
-                  </DataList.Cell>
-                )}
+                {hasUsagePair && usage(result)}
 
                 {hasDurationColumn && (
                   <DataList.Cell
@@ -306,11 +288,7 @@ export function ExperimentResultsList<T extends ExperimentResultsListItem>({
             );
           })}
 
-          <DataList.NextPageLoading
-            isLoading={isFetchingNextPage}
-            hasMore={hasNextPage}
-            setEndOfListElement={setEndOfListElement}
-          />
+          {children}
         </>
       )}
     </DataList>

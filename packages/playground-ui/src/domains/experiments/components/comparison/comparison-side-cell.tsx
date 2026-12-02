@@ -24,7 +24,6 @@ import { TraceIcon } from '@/ds/icons/TraceIcon';
 export interface ComparisonSideCellProps {
   /** One experiment's side of the row. Contenders carry their deltas against the baseline. */
   column: ComparisonColumn;
-  isLoading?: boolean;
   /** Shows the cost and tokens lines. False when the observability storage cannot serve metrics. */
   showUsage?: boolean;
   /** Shared by every output of the row, so expanding one expands them all. */
@@ -58,27 +57,27 @@ function sideMetrics(side: ComparisonColumn, showUsage: boolean): ComparisonMetr
   });
 }
 
+/** One experiment's side of an item row while the host loads the experiments' results. */
+export function ComparisonSideCellSkeleton() {
+  return (
+    <div className="flex h-32 items-center justify-center">
+      <Spinner aria-label="Loading result" />
+    </div>
+  );
+}
+
 /**
  * One experiment's side of a single item row. Every column renders the exact same
  * sections in the same order so the row can be read as a visual diff.
  */
 export function ComparisonSideCell({
   column: data,
-  isLoading,
   showUsage = false,
   outputExpanded,
   onOutputExpandedChange,
   onShowTrace,
 }: ComparisonSideCellProps) {
   const { isMetricVisible } = useCompareMetricPreferences();
-
-  if (isLoading) {
-    return (
-      <div className="flex h-32 items-center justify-center">
-        <Spinner />
-      </div>
-    );
-  }
 
   if (!data.present) {
     return (

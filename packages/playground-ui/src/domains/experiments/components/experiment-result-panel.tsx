@@ -36,6 +36,7 @@ import { IconLab } from '@/ds/icons/central/IconLab';
 import { IconTag } from '@/ds/icons/central/IconTag';
 import { CircleDotIcon } from '@/ds/icons/CircleDotIcon';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
+import { usePendingAction } from '@/hooks/use-pending-action';
 import { useLinkComponent } from '@/lib/framework';
 import { cn } from '@/utils/cn';
 import { formatDate } from '@/utils/date-format';
@@ -75,11 +76,10 @@ export type ExperimentResultPanelProps = {
   onScoreClick?: (scoreId: string) => void;
   featuredScoreId?: string | null;
   onFlagForReview?: (resultId: string) => void;
-  /** When provided, tags become editable in the metadata block (add via picker, remove via badge). */
-  onTagsChange?: (tags: string[]) => void;
+  /** When provided, tags become editable in the metadata block (add via picker, remove via badge); held still until it settles. */
+  onTagsChange?: (tags: string[]) => Promise<unknown>;
   /** Known tags offered by the tag picker. */
   tagVocabulary?: string[];
-  isUpdatingTags?: boolean;
   /** Link to the experiment that produced this result; renders a "See experiment" header action. */
   experimentLink?: string;
   /** Renders a "Mark as reviewed" header action for `needs-review` results. */
@@ -93,8 +93,11 @@ export type ExperimentResultPanelProps = {
   feedbackCount?: number;
   /** Token/cost usage of the result's trace; agent runs only. */
   usage?: ExperimentItemUsage;
-  /** While true, agent results reserve the cost and tokens rows so the panel doesn't shift once usage lands. */
-  isUsageLoading?: boolean;
+  /**
+   * Stands in for the cost and tokens values of an agent result until `usage` is given, e.g.
+   * `<ExperimentResultPanelUsageSkeleton />` while the host loads it, so the panel doesn't shift once it lands.
+   */
+  usageFallback?: ReactNode;
   /**
    * `drawer` (default) portals the panel over the app. `inline` renders it in the document flow
    * (e.g. inside the route side panel) and renders nothing while there is no `result`/`itemId`.
@@ -161,13 +164,12 @@ function ExperimentResultPanelBody({
   onFlagForReview,
   onTagsChange,
   tagVocabulary = [],
-  isUpdatingTags = false,
   experimentLink,
   onComplete,
   feedbackTabSlot,
   feedbackCount,
   usage,
-  isUsageLoading = false,
+  usageFallback,
 }: ExperimentResultPanelBodyProps) {
   const inputStr = formatValue(result.input);
   const outputStr = formatValue(result.output);
@@ -180,17 +182,16 @@ function ExperimentResultPanelBody({
   const showTagsRow = Boolean(onTagsChange) || tags.length > 0;
   const { Link } = useLinkComponent();
   const feedbackTraceId = feedbackTabSlot && result.traceId ? result.traceId : undefined;
-  // Only agent runs report usage: reserve its rows while loading so the panel doesn't shift once it lands.
-  const isUsagePending = isUsageLoading && (result.targetType == null || result.targetType === 'agent');
+  // Only agent runs report usage: until it lands, the host's fallback holds its rows so the panel doesn't shift.
+  const usageStandIn =
+    !usage && (result.targetType == null || result.targetType === 'agent') ? usageFallback : undefined;
   const usageMetrics = itemMetrics({
     usage,
-    showUsage: !!usage || isUsagePending,
+    showUsage: Boolean(usage) || Boolean(usageStandIn),
     durationMs: sideDurationMs(result),
     scores: [],
   }).map(metric =>
-    isUsagePending && (metric.id === 'cost' || metric.id === 'tokens')
-      ? { ...metric, value: <Skeleton aria-hidden className="h-4 w-14" /> }
-      : metric,
+    usageStandIn && (metric.id === 'cost' || metric.id === 'tokens') ? { ...metric, value: usageStandIn } : metric,
   );
 
   const errorMessage = typeof result.error === 'string' && result.error ? result.error : getResultErrorMessage(result);
@@ -244,7 +245,6 @@ function ExperimentResultPanelBody({
                 selectedResults={selectedResults}
                 onTagsChange={onTagsChange}
                 tagVocabulary={tagVocabulary}
-                isUpdatingTags={isUpdatingTags}
               />
             ),
             delta: null,
@@ -399,13 +399,16 @@ function ScoreButton({ scorerId, featured, onClick }: { scorerId: string; featur
 type ResultTagsProps = {
   tags: string[];
   selectedResults: ExperimentResultPanelResult[];
-  onTagsChange?: (tags: string[]) => void;
+  onTagsChange?: (tags: string[]) => Promise<unknown>;
   tagVocabulary: string[];
-  isUpdatingTags: boolean;
 };
 
+const noTagsChange = async () => {};
+
 /** Tag badges; editable (remove via badge, add via picker) when `onTagsChange` is provided. */
-function ResultTags({ tags, selectedResults, onTagsChange, tagVocabulary, isUpdatingTags }: ResultTagsProps) {
+function ResultTags({ tags, selectedResults, onTagsChange, tagVocabulary }: ResultTagsProps) {
+  const tagging = usePendingAction(onTagsChange ?? noTagsChange);
+  const isUpdatingTags = tagging.isRunning;
   return (
     <div className="flex flex-wrap items-center justify-end gap-1.5">
       {tags.map(tag => (
@@ -416,7 +419,7 @@ function ResultTags({ tags, selectedResults, onTagsChange, tagVocabulary, isUpda
               type="button"
               aria-label={`Remove tag ${tag}`}
               disabled={isUpdatingTags}
-              onClick={() => onTagsChange(tags.filter(t => t !== tag))}
+              onClick={() => void tagging.run(tags.filter(t => t !== tag))}
               className="cursor-pointer rounded-sm hover:opacity-70 disabled:opacity-50"
             >
               <IconCrossMedium className="size-icon-xs" />
@@ -428,7 +431,7 @@ function ResultTags({ tags, selectedResults, onTagsChange, tagVocabulary, isUpda
         <ExperimentResultsTagPicker
           selectedResults={selectedResults}
           vocabulary={tagVocabulary}
-          onAddTag={tag => onTagsChange([...tags, tag])}
+          onAddTag={tag => void tagging.run([...tags, tag])}
           disabled={isUpdatingTags}
           variant="ghost"
         />
@@ -442,4 +445,9 @@ function formatValue(value: unknown): string {
   if (value === null || value === undefined) return '-';
   if (typeof value === 'string') return value;
   return JSON.stringify(value, null, 2);
+}
+
+/** The cost and tokens values while the host loads the result's usage: pass it as `usageFallback`. */
+export function ExperimentResultPanelUsageSkeleton() {
+  return <Skeleton aria-hidden className="h-4 w-14" />;
 }
