@@ -1208,7 +1208,7 @@ export class SlackProvider implements ChannelProvider {
     const scopes = manifest.oauth_config?.scopes?.bot?.join(',') ?? '';
     const slackBaseUrl =
       appCredentials.oauthAuthorizeUrl ??
-      `${new URL('/oauth/v2/authorize', slackApiUrl('')).toString()}?client_id=${appCredentials.clientId}&scope=${encodeURIComponent(scopes)}`;
+      `${new URL('../oauth/v2/authorize', slackApiUrl('')).toString()}?client_id=${appCredentials.clientId}&scope=${encodeURIComponent(scopes)}`;
 
     // Append our redirect_uri and state to the URL
     const authUrl = new URL(slackBaseUrl);
