@@ -13,6 +13,7 @@ vi.mock('../auth/orgs.js', () => ({
 }));
 
 const { projectRenameAction } = await import('./rename.js');
+const { projectNameMismatchWarning } = await import('./name-mismatch.js');
 
 interface FakeProject {
   id: string;
@@ -172,6 +173,33 @@ describe('mastra project rename', () => {
     await projectRenameAction('renamed');
 
     expect(patches).toEqual([{ id: 'proj-3', body: { name: 'renamed' }, org: 'org-2' }]);
+  });
+
+  it("runs the deploy warning's suggested command for a project linked in another org", async () => {
+    // The current org is org-1; the config links proj-3 in org-2, as a deploy
+    // from this directory would. The warning suggests --project <id> --config.
+    await linkProject(
+      { projectId: 'proj-3', projectName: 'local-name', projectSlug: 'elsewhere', organizationId: 'org-2' },
+      'staging.json',
+    );
+    const hint = projectNameMismatchWarning('local-name', 'elsewhere', {
+      projectId: 'proj-3',
+      configFile: 'staging.json',
+    });
+    expect(hint).toContain('mastra project rename "local-name" --project proj-3 --config staging.json');
+
+    await projectRenameAction('local-name', { project: 'proj-3', config: 'staging.json' });
+
+    expect(patches).toEqual([{ id: 'proj-3', body: { name: 'local-name' }, org: 'org-2' }]);
+    expect((await readConfig('staging.json')).projectName).toBe('local-name');
+  });
+
+  it('uses the current org for a --project the config does not link', async () => {
+    await linkProject({ projectId: 'proj-3', projectName: 'elsewhere', organizationId: 'org-2' });
+
+    await projectRenameAction('renamed', { project: 'proj-2' });
+
+    expect(patches).toEqual([{ id: 'proj-2', body: { name: 'renamed' }, org: 'org-1' }]);
   });
 
   it('prefers MASTRA_ORG_ID over the linked config', async () => {

@@ -37,11 +37,16 @@ export async function projectRenameAction(newName: string, opts: ProjectRenameOp
   // the organization (after MASTRA_ORG_ID), as `mastra deploy` does.
   const fromConfig =
     !opts.project && Boolean(linked?.projectId) && (Boolean(opts.config) || !process.env.MASTRA_PROJECT_ID);
+  // --project naming the linked project (the deploy warning's suggested
+  // command does, by id) also takes the linked organization, so the command
+  // works for a project linked in an org other than the current one.
+  const namesLinkedProject =
+    Boolean(opts.project) && (opts.project === linked?.projectId || opts.project === linked?.projectSlug);
 
   const token = await getToken();
   const orgId =
     process.env.MASTRA_ORG_ID ||
-    (fromConfig ? linked?.organizationId : undefined) ||
+    (fromConfig || namesLinkedProject ? linked?.organizationId : undefined) ||
     (await resolveCurrentOrg(token)).orgId;
   const project = await resolveProject(token, orgId, opts.project ?? (fromConfig ? linked?.projectId : undefined));
 
