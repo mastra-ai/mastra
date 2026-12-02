@@ -108,6 +108,113 @@ describe('PlatformConnectBinding connection listing', () => {
   });
 });
 
+describe('PlatformConnectBinding idle connection listing', () => {
+  it('reuses an idle empty listing well past the active TTL', async () => {
+    const platform = await startFakePlatform();
+    let now = 1_000;
+    const jira = binding(platform, { cacheTtlMs: 30_000, now: () => now });
+
+    await expect(jira.activeConnections()).resolves.toEqual([]);
+    expect(platform.count('GET', LISTING)).toBe(1);
+
+    now += 30_000;
+    await expect(jira.activeConnections()).resolves.toEqual([]);
+    expect(platform.count('GET', LISTING)).toBe(1);
+
+    now = 1_000 + 5 * 60_000 - 1;
+    await expect(jira.activeConnections()).resolves.toEqual([]);
+    expect(platform.count('GET', LISTING)).toBe(1);
+
+    now = 1_000 + 5 * 60_000;
+    await expect(jira.activeConnections()).resolves.toEqual([]);
+    expect(platform.count('GET', LISTING)).toBe(2);
+  });
+
+  it('treats a needs_reauth-only listing as idle without dropping the connection', async () => {
+    const platform = await startFakePlatform();
+    platform.orgConnections = [{ id: 'conn-jira-reauth', integrationId: 'jira', status: 'needs_reauth' }];
+    platform.linked.add('conn-jira-reauth');
+    let now = 1_000;
+    const jira = binding(platform, { cacheTtlMs: 30_000, now: () => now });
+
+    await expect(jira.activeConnections()).resolves.toEqual([]);
+    expect(platform.count('GET', LISTING)).toBe(1);
+
+    now += 30_000;
+    await expect(jira.listConnections()).resolves.toMatchObject([{ id: 'conn-jira-reauth', status: 'needs_reauth' }]);
+    expect(platform.count('GET', LISTING)).toBe(1);
+
+    now = 1_000 + 5 * 60_000;
+    await expect(jira.listConnections()).resolves.toMatchObject([{ id: 'conn-jira-reauth' }]);
+    expect(platform.count('GET', LISTING)).toBe(2);
+  });
+
+  it('rediscovers a connection added without a restart at the idle deadline, then uses the active TTL', async () => {
+    const platform = await startFakePlatform();
+    let now = 1_000;
+    const jira = binding(platform, { cacheTtlMs: 30_000, now: () => now });
+
+    await expect(jira.activeConnections()).resolves.toEqual([]);
+    expect(platform.count('GET', LISTING)).toBe(1);
+
+    platform.orgConnections = [{ id: 'conn-jira', integrationId: 'jira', status: 'active' }];
+    platform.linked.add('conn-jira');
+
+    now = 1_000 + 5 * 60_000 - 1;
+    await expect(jira.activeConnections()).resolves.toEqual([]);
+    expect(platform.count('GET', LISTING)).toBe(1);
+
+    const activeAt = 1_000 + 5 * 60_000;
+    now = activeAt;
+    await expect(jira.activeConnections()).resolves.toMatchObject([{ id: 'conn-jira', status: 'active' }]);
+    expect(platform.count('GET', LISTING)).toBe(2);
+
+    now = activeAt + 30_000 - 1;
+    await expect(jira.activeConnections()).resolves.toMatchObject([{ id: 'conn-jira' }]);
+    expect(platform.count('GET', LISTING)).toBe(2);
+
+    now = activeAt + 30_000;
+    await expect(jira.activeConnections()).resolves.toMatchObject([{ id: 'conn-jira' }]);
+    expect(platform.count('GET', LISTING)).toBe(3);
+  });
+
+  it('returns a newly connected listing immediately on invalidation', async () => {
+    const platform = await startFakePlatform();
+    let now = 1_000;
+    const jira = binding(platform, { cacheTtlMs: 30_000, now: () => now });
+
+    await expect(jira.activeConnections()).resolves.toEqual([]);
+    expect(platform.count('GET', LISTING)).toBe(1);
+
+    platform.orgConnections = [{ id: 'conn-jira', integrationId: 'jira', status: 'active' }];
+    platform.linked.add('conn-jira');
+    now += 1_000;
+
+    jira.invalidateConnections();
+    await expect(jira.activeConnections()).resolves.toMatchObject([{ id: 'conn-jira' }]);
+    expect(platform.count('GET', LISTING)).toBe(2);
+  });
+
+  it('lets a fresh read bypass an idle entry without invalidating', async () => {
+    const platform = await startFakePlatform();
+    let now = 1_000;
+    const jira = binding(platform, { cacheTtlMs: 30_000, now: () => now });
+
+    await expect(jira.listConnections()).resolves.toEqual([]);
+    expect(platform.count('GET', LISTING)).toBe(1);
+
+    platform.orgConnections = [{ id: 'conn-jira', integrationId: 'jira', status: 'active' }];
+    platform.linked.add('conn-jira');
+    now += 1_000;
+
+    await expect(jira.listConnections()).resolves.toEqual([]);
+    expect(platform.count('GET', LISTING)).toBe(1);
+
+    await expect(jira.listConnections({ fresh: true })).resolves.toMatchObject([{ id: 'conn-jira' }]);
+    expect(platform.count('GET', LISTING)).toBe(2);
+  });
+});
+
 describe('PlatformConnectBinding proxy', () => {
   it('reports a connection the platform says needs reauthentication as not connected, and re-reads the listing', async () => {
     const platform = await jiraPlatform();

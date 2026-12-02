@@ -15,7 +15,7 @@ export function DetailsCardChips({ items, max = 4, label = 'more' }: DetailsCard
     <ul className="flex flex-wrap gap-1.5">
       {shown.map(item => (
         <li key={item}>
-          <Badge size="sm">{item}</Badge>
+          <Badge size="md">{item}</Badge>
         </li>
       ))}
       {hidden.length > 0 ? (
@@ -27,7 +27,7 @@ export function DetailsCardChips({ items, max = 4, label = 'more' }: DetailsCard
                 aria-label={`${hidden.length} ${label}: ${hidden.join(', ')}`}
                 className="rounded-full focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-border-focus"
               >
-                <Badge size="sm">+{hidden.length}</Badge>
+                <Badge size="md">+{hidden.length}</Badge>
               </button>
             </TooltipTrigger>
             <TooltipContent>

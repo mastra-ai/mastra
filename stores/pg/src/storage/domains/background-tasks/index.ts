@@ -18,6 +18,7 @@ import { BackgroundTasksStorage, TABLE_BACKGROUND_TASKS, TABLE_SCHEMAS } from '@
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, resolveTargets } from '../../retention';
 
@@ -196,7 +197,7 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
   }
 
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}mastra_bg_tasks_status_created_at_idx`,
         table: TABLE_BACKGROUND_TASKS,
@@ -217,7 +218,7 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
         table: TABLE_BACKGROUND_TASKS,
         columns: ['tool_call_id'],
       },
-    ];
+    ]);
   }
 
   static getExportDDL(schemaName?: string): string[] {

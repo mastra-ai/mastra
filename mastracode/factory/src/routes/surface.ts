@@ -165,7 +165,7 @@ export interface FactoryApiRoutesDeps {
   knowledgeScopes?: string[];
   /** Resolved Factory rule set, threaded from the host (no service locator). */
   configVersion: string;
-  /** Each project's boards; integrations use the code boards (`codeRegistry`). */
+  /** Board source for project routes and integration events. */
   boardRegistry: BoardRegistry | ProjectBoardSource;
   /** Forces an evaluator on every project; without it each project uses its own setting. */
   intakeEvaluator?: IntakeEvaluator;
@@ -850,8 +850,6 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
     const context = buildIntegrationContext(
       {
         ...deps,
-        // Integrations evaluate code behaviors and place new cards with the code boards.
-        boardRegistry: toBoardSource(deps.boardRegistry).codeRegistry,
         ...(deps.storedBoards ? { notRouted: deps.storedBoards.storage } : {}),
         stateSigner: deps.stateSigner,
         emitAudit,
@@ -984,6 +982,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
       modelDefaults: deps.domains.modelDefaults,
       sourceControlSessions,
       workItems: deps.domains.workItems,
+      boards: deps.boardRegistry,
       memorySettings: deps.domains.memorySettings,
       factoryProjects: deps.domains.projects,
       customProviders: deps.domains.customProviders,

@@ -6,11 +6,7 @@ import { DialogBody, DialogFooter } from '@/ds/components/Dialog';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { Txt } from '@/ds/components/Txt';
 import { SettingsContainer } from '@/ds/new/settings/settings-container';
-
-function matches(tool: CatalogTool, query: string) {
-  const needle = query.trim().toLowerCase();
-  return tool.name.toLowerCase().includes(needle) || tool.description.toLowerCase().includes(needle);
-}
+import { rankBySearch } from '@/lib/search/search-score';
 
 export function AddToolsForm({
   catalog,
@@ -24,7 +20,12 @@ export function AddToolsForm({
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const pickedIds = new Set(picked);
-  const shown = catalog.filter(tool => matches(tool, query));
+  const shown = rankBySearch(
+    catalog,
+    query,
+    tool => tool.name,
+    tool => [tool.description],
+  );
   const toggle = (id: string, checked: boolean) =>
     setPicked(checked ? [...picked, id] : picked.filter(pickedId => pickedId !== id));
 

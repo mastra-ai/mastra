@@ -9,7 +9,9 @@ import {
   statusAndRunTokens,
   threadQueryCapabilities,
 } from '../../__tests__/fixtures/threads';
+import { useThreadsFilterBarFields } from '../../hooks/use-threads-filter-bar-fields';
 import { ThreadsFilterBar } from '../threads-filter-bar';
+import type { ThreadsFilterBarProps } from '../threads-filter-bar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
@@ -32,11 +34,17 @@ const getBarItems = () => [
 ];
 const getFilterInput = () => screen.getByRole('combobox', { name: 'Add filter' }) as HTMLInputElement;
 
+/** The bar as a host renders it: the host loads the fields it offers. */
+function HostedBar(props: Omit<ThreadsFilterBarProps, 'fields'>) {
+  const fields = useThreadsFilterBarFields();
+  return <ThreadsFilterBar {...props} fields={fields} />;
+}
+
 const renderBar = async (tokens: TraceFilterToken[]) => {
   setDiscoveryHandlers();
   const onFiltersChange = vi.fn<OnFiltersChange>();
   const { queryClient } = renderWithProviders(
-    <ThreadsFilterBar
+    <HostedBar
       datePreset="last-24h"
       tokens={tokens}
       groups={[]}

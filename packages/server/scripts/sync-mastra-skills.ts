@@ -1,11 +1,12 @@
 /**
  * Vendors the official Mastra skills (github.com/mastra-ai/skills) into
  * src/server/mcp/official-skills.generated.ts, which the built-in MCP server serves over the
- * MCP Skills extension. Run `pnpm --filter ./packages/server sync:mastra-skills [ref]` to update;
+ * MCP Skills extension, and copies the `mastra` skill as plain files into packages/core/skills/mastra so it ships
+ * in the @mastra/core npm package for skills tooling (pnpm, `npx skills`) to discover. Run `pnpm --filter ./packages/server sync:mastra-skills [ref]` to update;
  * .github/workflows/sync-mastra-skills.yml runs it daily.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,11 @@ import { fileURLToPath } from 'node:url';
 const REPO = 'https://github.com/mastra-ai/skills.git';
 const ref = process.argv[2] ?? 'main';
 const output = join(dirname(fileURLToPath(import.meta.url)), '../src/server/mcp/official-skills.generated.ts');
+// Only the general framework skill ships in @mastra/core; mastra-factory stays MCP-only.
+const CORE_SKILL = 'mastra';
+// Upstream tests for skill scripts are not useful to agents, so neither copy ships them.
+const TEST_FILE = /\.(test|spec)\.[^/]+$/;
+const coreSkillDir = join(dirname(fileURLToPath(import.meta.url)), '../../core/skills', CORE_SKILL);
 
 const checkout = mkdtempSync(join(tmpdir(), 'mastra-skills-'));
 try {
@@ -25,7 +31,7 @@ try {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (entry.isFile()) {
+      else if (entry.isFile() && !TEST_FILE.test(entry.name)) {
         const bytes = readFileSync(path);
         const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         files[relative(root, path).split('\\').join('/')] = text;
@@ -51,6 +57,18 @@ try {
     );
     console.log(`Wrote ${Object.keys(files).length} files (${skills.join(', ')}) from ${commit} to ${output}`);
   }
+
+  // Rewritten from scratch each run so files removed upstream disappear; unchanged files leave no git diff.
+  const corePrefix = `${CORE_SKILL}/`;
+  if (!files[`${corePrefix}SKILL.md`]) throw new Error(`No ${CORE_SKILL} skill found in ${REPO}@${ref}`);
+  rmSync(coreSkillDir, { recursive: true, force: true });
+  for (const [path, text] of Object.entries(files)) {
+    if (!path.startsWith(corePrefix)) continue;
+    const target = join(coreSkillDir, path.slice(corePrefix.length));
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, text);
+  }
+  console.log(`Copied the ${CORE_SKILL} skill to ${coreSkillDir}`);
 } finally {
   rmSync(checkout, { recursive: true, force: true });
 }

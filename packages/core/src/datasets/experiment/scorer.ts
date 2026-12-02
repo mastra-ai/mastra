@@ -396,6 +396,7 @@ export async function runScorersForItem(
             source: 'TEST',
             runId,
             traceId,
+            ...(workflowData?.spanId ? { spanId: workflowData.spanId } : {}),
             scorer: {
               id: scorer.id,
               name: scorer.name,

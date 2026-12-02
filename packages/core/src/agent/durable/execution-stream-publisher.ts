@@ -48,7 +48,7 @@ function resolveExecutionPublisher({
   let createdPlaceholder = false;
   if (!entry) {
     entry = { isPlaceholder: true } as RunRegistryEntry;
-    if (!setRunRegistryEntry(runId, entry, mastra)) return;
+    setRunRegistryEntry(runId, entry, mastra);
     createdPlaceholder = true;
   }
 
