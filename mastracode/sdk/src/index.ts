@@ -957,7 +957,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         : 'resource',
   };
   // Read through the controller: mounted on a parent Mastra, threads live in that Mastra's storage.
-  const readThreadMetadata = async (threadId: string) => (await controller.queryThreadById({ threadId }))?.metadata;
+  const readThreadMetadata = async (threadId: string) => {
+    const thread = await controller.queryThreadById({ threadId });
+    return thread ? (thread.metadata ?? {}) : undefined;
+  };
   const dynamicMemory =
     config?.memory === undefined
       ? getDynamicMemory(storage, vector, config?.settingsPath, {

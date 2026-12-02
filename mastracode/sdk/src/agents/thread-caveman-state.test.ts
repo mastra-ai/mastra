@@ -384,8 +384,10 @@ describe('isolated thread scope on a real controller', () => {
       return saveThread(args);
     };
     const recallScopes = createThreadRecallScopes();
-    const readMetadata: ReadThreadMetadata = async threadId =>
-      (await controller.queryThreadById({ threadId }))?.metadata;
+    const readMetadata: ReadThreadMetadata = async threadId => {
+      const thread = await controller.queryThreadById({ threadId });
+      return thread ? (thread.metadata ?? {}) : undefined;
+    };
     const memory = new Memory({ storage });
     const resourceId = `recall-scope-${Date.now()}`;
     const agent = new Agent({
@@ -655,6 +657,52 @@ describe('isolated thread scope on a real controller', () => {
     await applying;
 
     expect(getThreadRecallScope(recallScopes, 'startup')).toBe('thread');
+  }, 30_000);
+
+  it('reads the scope of a thread created elsewhere with an id that had no thread before', async () => {
+    const { session, recallScopes, readMetadata, memoryStore } = await createStoredController(() => 'resource');
+    const row = (await memoryStore.getThreadById({ threadId: (await session.thread.create()).id }))!;
+    // Nothing is stored with the id yet, so memory shares and nothing is kept for it.
+    expect(await startRun(recallScopes, 'created-elsewhere', readMetadata)).toBeUndefined();
+
+    // Another process then creates an isolated thread with that id.
+    await memoryStore.saveThread({
+      thread: { ...row, id: 'created-elsewhere', metadata: { ...row.metadata, recallScope: 'thread' } },
+    });
+    expect(await startRun(recallScopes, 'created-elsewhere', readMetadata)).toBe('thread');
+  }, 30_000);
+
+  it("reads the replacement's scope when the thread is replaced while a run waits for its scope write", async () => {
+    const { controller, session, recallScopes, readMetadata, memoryStore, resourceId } = await createStoredController(
+      () => 'thread',
+    );
+    const other = await controller.createSession({ id: 'recall-scope-other', ownerId: 'owner', resourceId });
+    attachOMThreadStatePersistence(other as never, { recallScopes, newThreadRecallScope: () => 'thread' });
+    // Hold the new thread's scope write.
+    const scopeWrite = hold();
+    const saveThread = memoryStore.saveThread.bind(memoryStore);
+    let holdNextScopeWrite = true;
+    memoryStore.saveThread = async args => {
+      if (holdNextScopeWrite && args.thread.metadata?.recallScope !== undefined) {
+        holdNextScopeWrite = false;
+        await scopeWrite.held;
+      }
+      return saveThread(args);
+    };
+    const creating = session.thread.create({ id: 'replaced-while-saving' });
+    const run = startRun(recallScopes, 'replaced-while-saving', readMetadata);
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    // Another session deletes the thread, and another process recreates it as isolated.
+    await other.thread.delete({ threadId: 'replaced-while-saving' });
+    const row = (await memoryStore.getThreadById({ threadId: (await other.thread.create()).id }))!;
+    await saveThread({
+      thread: { ...row, id: 'replaced-while-saving', metadata: { ...row.metadata, recallScope: 'thread' } },
+    });
+    scopeWrite.release();
+
+    expect(await run).toBe('thread');
+    await creating;
   }, 30_000);
 
   it('keeps running threads that share memory when their scope save fails', async () => {
