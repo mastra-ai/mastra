@@ -10,6 +10,11 @@ on:
       - main
       - 0.x
 
+# Only the newest commit on a branch needs a cloud test run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   trigger:
     # Only run on the main repository, not on forks
