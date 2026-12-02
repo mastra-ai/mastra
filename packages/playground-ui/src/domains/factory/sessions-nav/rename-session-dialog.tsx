@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 
 import {
   Dialog,
@@ -6,6 +7,7 @@ import {
   DialogBody,
   DialogCancel,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -43,6 +45,7 @@ export function RenameSessionDialog({
   name,
   heading = 'Rename session',
   inputLabel = 'Session title',
+  description,
   onRename,
   onClose,
 }: {
@@ -50,6 +53,7 @@ export function RenameSessionDialog({
   name: string;
   heading?: string;
   inputLabel?: string;
+  description?: ReactNode;
   /** Saves the trimmed title; a rejection keeps the dialog open and shows its message. */
   onRename: (title: string) => Promise<unknown>;
   onClose: () => void;
@@ -82,6 +86,7 @@ export function RenameSessionDialog({
       <DialogContent size="sm">
         <DialogHeader>
           <DialogTitle>{heading}</DialogTitle>
+          {description && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
         <DialogBody>
           <Input

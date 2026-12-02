@@ -18,6 +18,7 @@ import type {
   MastraGatewayCredits,
   ModelPackSet,
   ModelSelectionRequest,
+  OAuthCompleteResponse,
   OAuthPollResponse,
   OAuthStartResponse,
   PersonalModelDefaultsResponse,
@@ -62,6 +63,7 @@ export type {
   DirectoryListing,
   LiveSessionResponse,
   MastraGatewayCredits,
+  OAuthCompleteResponse,
   OAuthPollResponse,
   OAuthStartResponse,
   PersonalModelDefaultsResponse,
@@ -193,7 +195,7 @@ export class FactoryWeb extends BaseResource {
   }
 
   completeProviderOAuth(id: string, body: { sessionId: string; code: string }) {
-    return this.request<{ status: 'complete' }>(`${provider(id)}/oauth/complete`, { method: 'POST', body });
+    return this.request<OAuthCompleteResponse>(`${provider(id)}/oauth/complete`, { method: 'POST', body });
   }
 
   pollProviderOAuth(id: string, sessionId: string) {

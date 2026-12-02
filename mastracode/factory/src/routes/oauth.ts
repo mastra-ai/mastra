@@ -42,6 +42,7 @@ import { providerDisplayName } from '../provider-display-name.js';
 import { ModelCredentialsStorage, OAuthAccountLimitError } from '../storage/domains/credentials/base.js';
 import type {
   AddAccountOptions,
+  AlreadyHeldAccount,
   LoginAccountTarget,
   LoginCredentialScope,
   LoginSessionKind,
@@ -249,7 +250,7 @@ async function persistOAuthCredential({
   credentials: OAuthCredentials;
   authStorage: AuthStorage | undefined;
   onCredentialsChanged: (tenant: { orgId: string; userId?: string }) => void;
-}): Promise<'stored' | 'account_limit_reached'> {
+}): Promise<{ alreadySignedIn?: { label?: string } } | 'account_limit_reached'> {
   const authProviderId = getAuthProviderId(provider);
   const target = session.accountTarget;
   if (ctx.mode === 'tenant') {
@@ -258,8 +259,9 @@ async function persistOAuthCredential({
     // A start that names no subscription comes from a client that knows one per provider.
     const replace: AddAccountOptions['replace'] = !target ? 'first' : 'accountId' in target ? target : undefined;
     const label = await accountLabel(authProviderId, credentials);
+    let held: AlreadyHeldAccount | undefined;
     try {
-      await ctx.storage.addAccount(
+      held = await ctx.storage.addAccount(
         tenant,
         authProviderId,
         { type: 'oauth', ...credentials },
@@ -270,18 +272,24 @@ async function persistOAuthCredential({
       throw error;
     }
     onCredentialsChanged(tenant);
-    return 'stored';
+    return held ? { alreadySignedIn: held.label ? { label: held.label } : {} } : {};
   }
   if (!authStorage) throw new Error('Credential storage is not available');
   if (!target) {
     await authStorage.addAccount(authProviderId, credentials);
-    return 'stored';
+    return {};
   }
+  const accounts = authStorage.listAccounts(authProviderId);
   const replaceAccountId = 'accountId' in target ? target.accountId : undefined;
-  const stillHeld = authStorage.listAccounts(authProviderId).some(account => account.id === replaceAccountId);
+  const stillHeld = accounts.some(account => account.id === replaceAccountId);
   // A subscription removed while the flow ran becomes a new one, as in tenant mode.
-  await authStorage.addAccount(authProviderId, credentials, stillHeld ? { replaceAccountId } : { activate: false });
-  return 'stored';
+  const stored = await authStorage.addAccount(
+    authProviderId,
+    credentials,
+    stillHeld ? { replaceAccountId } : { activate: false },
+  );
+  if (stillHeld || !accounts.some(account => account.id === stored.id)) return {};
+  return { alreadySignedIn: stored.label ? { label: stored.label } : {} };
 }
 
 async function readJsonBody(c: Context): Promise<Record<string, unknown>> {
@@ -456,7 +464,7 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
           });
           await (await sessionStore(ctx)).deleteLoginSession(sessionId);
           if (outcome === 'account_limit_reached') return c.json(accountLimitReached(provider), 409);
-          return c.json({ status: 'complete', ok: true });
+          return c.json({ status: 'complete', ok: true, ...outcome });
         },
       }),
 
@@ -529,7 +537,7 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             });
             await (await sessionStore(ctx)).deleteLoginSession(sessionId);
             if (outcome === 'account_limit_reached') return c.json(accountLimitReached(provider), 409);
-            return c.json({ status: 'complete', ok: true });
+            return c.json({ status: 'complete', ok: true, ...outcome });
           }
 
           if (result.status === 'failed') {

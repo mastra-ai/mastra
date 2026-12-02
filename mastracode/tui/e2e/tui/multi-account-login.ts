@@ -62,6 +62,15 @@ export const multiAccountLoginScenario = {
           email: 'b@example.com',
         };
       }
+      if (loginCalls === 4) {
+        // "Add another account" with B's subscription again: same refresh token.
+        return {
+          access: 'mc-multi-b2-access',
+          refresh: 'mc-multi-b-refresh',
+          expires: Date.now() + 60 * 60 * 1000,
+          email: 'b@example.com',
+        };
+      }
       // Third call: re-authentication of account A — providers rotate refresh
       // tokens per authorization, so this returns a fresh token set.
       return { access: 'mc-multi-a2-access', refresh: 'mc-multi-a2-refresh', expires: Date.now() + 60 * 60 * 1000 };
@@ -187,6 +196,29 @@ export const multiAccountLoginScenario = {
     await runtime.waitForScreenText(/REAUTH_ACTIVE_LABEL=Anthropic \(Claude Pro\/Max\) Account B/i, terminal, 8_000);
     await runtime.waitForScreenText(/REAUTH_SLOT_OK=true/i, terminal, 8_000);
 
+    // Adding B's subscription again renews B, says so, and adds no third account.
+    terminal.submit('/login');
+    await runtime.waitForScreenText(/\(2 accounts\)/i, terminal, 8_000);
+    terminal.write('\r');
+    await runtime.waitForScreenText(/Account B\s*b@example\.com\s*✓ active/i, terminal, 8_000);
+    // Rows: [Account A, Account B, Add another account, Back].
+    terminal.write('\x1b[B');
+    terminal.write('\x1b[B');
+    await runtime.waitForScreenText(/→ Add another account/i, terminal, 8_000);
+    terminal.write('\r');
+    await runtime.waitForScreenText(
+      /Anthropic \(Claude Pro\/Max\) Account B is already signed in\. Its sign-in was renewed, and no account was added\./i,
+      terminal,
+      8_000,
+    );
+    await runtime.waitForScreenTextAbsent(/Name this account/i, terminal, 8_000);
+    terminal.write('\x1b');
+    await runtime.waitForScreenTextAbsent(/Add another account/i, terminal, 8_000);
+    terminal.submit(
+      `!node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(process.env.MASTRA_APP_DATA_DIR+"/auth.json","utf8")); const keys=Object.keys(a).filter(k=>k.startsWith("accounts:anthropic:")); console.log("AGAIN_COUNT="+keys.length);'`,
+    );
+    await runtime.waitForScreenText(/AGAIN_COUNT=2/i, terminal, 8_000);
+
     // Remove the re-authenticated account A from its submenu. A is inactive, so
     // its submenu is the full [Set as active, Re-authenticate…, Remove…, Back].
     terminal.submit('/login');
@@ -206,7 +238,7 @@ export const multiAccountLoginScenario = {
 
     // Registry on disk: exactly one anthropic account left, B active, slot holds B's tokens.
     terminal.submit(
-      `!node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(process.env.MASTRA_APP_DATA_DIR+"/auth.json","utf8")); const keys=Object.keys(a).filter(k=>k.startsWith("accounts:anthropic:")); const rec=a[keys[0]]; console.log("MULTI_ACCOUNT_COUNT="+keys.length); console.log("MULTI_ACCOUNT_LABEL="+rec.label); console.log("MULTI_ACCOUNT_ACTIVE="+rec.active); console.log("MULTI_ACCOUNT_REFRESH_OK="+Boolean(rec&&rec.refresh==="mc-multi-b-refresh")); console.log("MULTI_SLOT_OK="+Boolean(a.anthropic&&a.anthropic.access==="mc-multi-b-access"));'`,
+      `!node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(process.env.MASTRA_APP_DATA_DIR+"/auth.json","utf8")); const keys=Object.keys(a).filter(k=>k.startsWith("accounts:anthropic:")); const rec=a[keys[0]]; console.log("MULTI_ACCOUNT_COUNT="+keys.length); console.log("MULTI_ACCOUNT_LABEL="+rec.label); console.log("MULTI_ACCOUNT_ACTIVE="+rec.active); console.log("MULTI_ACCOUNT_REFRESH_OK="+Boolean(rec&&rec.refresh==="mc-multi-b-refresh")); console.log("MULTI_SLOT_OK="+Boolean(a.anthropic&&a.anthropic.access==="mc-multi-b2-access"));'`,
     );
     await runtime.waitForScreenText(/MULTI_ACCOUNT_COUNT=1/i, terminal, 8_000);
     await runtime.waitForScreenText(/MULTI_ACCOUNT_LABEL=Anthropic \(Claude Pro\/Max\) Account B/i, terminal, 8_000);

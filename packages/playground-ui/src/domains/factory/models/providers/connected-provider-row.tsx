@@ -16,6 +16,7 @@ import {
   SIGN_IN_EXPIRED_STATUS,
   accountLabel,
   accountOwnerDetail,
+  soleAccountDetail,
   accountsAt,
   signInRequest,
 } from './provider-credential';
@@ -97,7 +98,7 @@ export function ConnectedProviderRow({
   const startOAuthMutation = useStartProviderOAuth();
   const removeAccountMutation = useRemoveProviderAccount();
   const renameAccountMutation = useRenameProviderAccount();
-  const [renaming, setRenaming] = useState<{ accountId: string; name: string }>();
+  const [renaming, setRenaming] = useState<{ account: ProviderAccountInfo; name: string }>();
   const pending = pendingStatus({
     signingOut: signOutMutation.isPending,
     removing: removeKeyMutation.isPending,
@@ -135,6 +136,8 @@ export function ConnectedProviderRow({
   const onSignInStarted = provider.oauth?.supported === true ? onOAuthStarted : undefined;
   const accounts = credential === 'oauth' ? accountsAt(provider, requestScope ?? 'user') : [];
   const several = accounts.length > 1;
+  const sole = accounts.length === 1 ? accounts[0] : undefined;
+  const soleDetail = sole ? soleAccountDetail(sole) : [];
   // Each account row says whether its own sign-in expired. One expired
   // subscription does not stop the provider: the others still serve requests.
   const accountsStatus = accounts.every(account => account.expired) ? undefined : CREDENTIAL_STATUS.oauth;
@@ -153,6 +156,7 @@ export function ConnectedProviderRow({
       onAddAccount={
         onSignInStarted && canAddAccount ? () => startSignIn(onSignInStarted, { addAccount: true }) : undefined
       }
+      onRename={sole ? () => setRenaming({ account: sole, name: accountLabel(sole, 0) }) : undefined}
       signOutLabel={several ? 'Sign out of all accounts' : 'Sign out'}
       onSignOut={signOut}
       onUpdateKey={provider.connectWithMastraAccount ? undefined : onUpdateKey}
@@ -184,6 +188,15 @@ export function ConnectedProviderRow({
       <ConnectedRow
         icon={<ProviderIcon provider={provider.provider} />}
         title={displayName}
+        detail={
+          soleDetail.length > 0 && (
+            <span className="flex flex-wrap gap-x-2">
+              {soleDetail.map(part => (
+                <span key={part}>{part}</span>
+              ))}
+            </span>
+          )
+        }
         status={pending ?? rowStatus}
       >
         {menu}
@@ -198,7 +211,7 @@ export function ConnectedProviderRow({
             removing={removingAccountId === account.id}
             disabled={locked}
             onSignInAgain={onSignInStarted ? () => startSignIn(onSignInStarted, { accountId: account.id }) : undefined}
-            onRename={() => setRenaming({ accountId: account.id, name: accountLabel(account, index) })}
+            onRename={() => setRenaming({ account, name: accountLabel(account, index) })}
             onRemove={() => removeAccount(account.id)}
           />
         ))}
@@ -207,10 +220,11 @@ export function ConnectedProviderRow({
           name={renaming.name}
           heading="Rename account"
           inputLabel="Account name"
+          description={renaming.account.owner ? `Signed in as ${renaming.account.owner}.` : undefined}
           onRename={label =>
             renameAccountMutation.mutateAsync({
               provider: provider.provider,
-              accountId: renaming.accountId,
+              accountId: renaming.account.id,
               label,
               scope: requestScope,
             })
@@ -286,6 +300,7 @@ function CredentialMenu({
   disabled,
   onSignInAgain,
   onAddAccount,
+  onRename,
   signOutLabel,
   onSignOut,
   onUpdateKey,
@@ -296,6 +311,7 @@ function CredentialMenu({
   disabled: boolean;
   onSignInAgain: (() => void) | undefined;
   onAddAccount: (() => void) | undefined;
+  onRename: (() => void) | undefined;
   signOutLabel: string;
   onSignOut: () => void;
   onUpdateKey: (() => void) | undefined;
@@ -323,7 +339,12 @@ function CredentialMenu({
                 <IconPlusMedium /> Add another account
               </DropdownMenu.Item>
             )}
-            {(onSignInAgain || onAddAccount) && <DropdownMenu.Separator />}
+            {onRename && (
+              <DropdownMenu.Item onClick={onRename}>
+                <IconPencil /> Rename account
+              </DropdownMenu.Item>
+            )}
+            {(onSignInAgain || onAddAccount || onRename) && <DropdownMenu.Separator />}
             <DropdownMenu.Item variant="destructive" onClick={onSignOut}>
               <IconArrowBoxLeft /> {signOutLabel}
             </DropdownMenu.Item>

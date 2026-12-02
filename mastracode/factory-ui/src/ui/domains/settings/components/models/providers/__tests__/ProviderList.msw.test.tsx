@@ -1,4 +1,5 @@
 import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
+import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
@@ -745,7 +746,7 @@ describe('ProviderList with several subscriptions of one provider', () => {
     renderWithProviders(<ProviderList credentialScope="user" />);
 
     await screen.findByText('Anthropic');
-    expect(within(rowFor('anthropic')).queryByText('work@example.com')).not.toBeInTheDocument();
+    expect(screen.queryByText('Account 2')).not.toBeInTheDocument();
     await pickRowAction(user, 'anthropic', 'Add another account');
     await user.type(await screen.findByLabelText('Authorization code'), 'code#state');
     await user.click(screen.getByRole('button', { name: 'Complete sign in' }));
@@ -754,6 +755,51 @@ describe('ProviderList with several subscriptions of one provider', () => {
     expect(await accountRow('Account 2')).toBeInTheDocument();
     expect(within(await accountRow('work@example.com')).queryByText('Signed in')).not.toBeInTheDocument();
     expect(within(rowFor('anthropic')).getByText('Signed in')).toBeInTheDocument();
+  });
+
+  it('says a subscription added again was already signed in, and lists no second account', async () => {
+    stubProviders([claude([WORK])]);
+    server.use(
+      http.post(oauthUrl('anthropic', 'start'), () => HttpResponse.json(pasteCodeSession('session-again'))),
+      http.post(oauthUrl('anthropic', 'complete'), () =>
+        HttpResponse.json({ status: 'complete', ok: true, alreadySignedIn: { label: 'work@example.com' } }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(
+      <>
+        <ProviderList credentialScope="user" />
+        <Toaster />
+      </>,
+    );
+
+    await screen.findByText('Anthropic');
+    await pickRowAction(user, 'anthropic', 'Add another account');
+    await user.type(await screen.findByLabelText('Authorization code'), 'code#state');
+    await user.click(screen.getByRole('button', { name: 'Complete sign in' }));
+
+    expect(
+      await screen.findByText(
+        'work@example.com is already signed in. Its sign-in was renewed, and no account was added.',
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByText('Account 2')).not.toBeInTheDocument();
+  });
+
+  it("shows a sole account's name and whose it is, and renames it from the provider menu", async () => {
+    stubProviders([claude([{ ...WORK, label: 'Work', owner: 'work@example.com' }])]);
+    const user = userEvent.setup();
+    renderWithProviders(<ProviderList credentialScope="user" />);
+
+    const row = await accountRow('Work');
+    expect(within(row).getByText('work@example.com')).toBeInTheDocument();
+    expect(within(row).getByText('Anthropic')).toBeInTheDocument();
+    await pickRowAction(user, 'anthropic', 'Rename account');
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Signed in as work@example.com.')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Account name')).toHaveValue('Work');
   });
 
   it('offers no further account once the provider holds as many as it can', async () => {

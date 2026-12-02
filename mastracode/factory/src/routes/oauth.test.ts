@@ -591,8 +591,14 @@ describe('several subscriptions of one provider', () => {
     await signInClaude(app, HOME, { addAccount: true });
     const [, home] = await claudeAccounts();
 
-    await signInClaude(app, { ...HOME, refresh: 'r-home-2', access: 'a-home-2' }, { accountId: home!.id });
+    const again = await signInClaude(
+      app,
+      { ...HOME, refresh: 'r-home-2', access: 'a-home-2' },
+      { accountId: home!.id },
+    );
 
+    // Signing in again to the account aimed at is no surprise: nothing to report.
+    expect(await again.json()).toEqual({ status: 'complete', ok: true });
     expect((await claudeAccounts()).map(a => a.credential.access)).toEqual(['a-work', 'a-home-2']);
   });
 
@@ -691,11 +697,18 @@ describe('several subscriptions of one provider', () => {
     const app = buildApp(userA);
     const me = { accountId: 'claude-me', email: 'me@example.com' };
     await signInClaude(app, { ...WORK, ...me });
-    await signInClaude(app, { ...HOME, accountId: 'claude-other', email: 'other@example.com' }, { addAccount: true });
+    const added = await signInClaude(
+      app,
+      { ...HOME, accountId: 'claude-other', email: 'other@example.com' },
+      { addAccount: true },
+    );
     const [mine] = await claudeAccounts();
     await rename(app, mine!.id, 'Work');
-    await signInClaude(app, { ...HOME, ...me }, { addAccount: true });
+    const again = await signInClaude(app, { ...HOME, ...me }, { addAccount: true });
 
+    // Adding a subscription already held says so, naming the account that took the sign-in.
+    expect(await added.json()).toEqual({ status: 'complete', ok: true });
+    expect(await again.json()).toEqual({ status: 'complete', ok: true, alreadySignedIn: { label: 'Work' } });
     // Signing in again updates the account and keeps the name a person gave it.
     expect((await claudeAccounts()).map(a => [a.label, a.credential.access])).toEqual([
       ['Work', 'a-home'],
@@ -755,6 +768,18 @@ describe('several subscriptions of one provider', () => {
       const accounts = fileStorage.listAccounts('anthropic');
       expect(accounts.map(a => a.access)).toEqual(['a-work', 'a-home']);
       expect(fileStorage.getActiveAccount('anthropic')?.access).toBe('a-work');
+    });
+
+    it('says a subscription added again was already signed in, and adds nothing', async () => {
+      await signInClaude(localApp(), WORK);
+      const again = await signInClaude(localApp(), { ...WORK, access: 'a-work-2' }, { addAccount: true });
+
+      expect(await again.json()).toEqual({
+        status: 'complete',
+        ok: true,
+        alreadySignedIn: { label: expect.any(String) },
+      });
+      expect(fileStorage.listAccounts('anthropic').map(a => a.access)).toEqual(['a-work-2']);
     });
 
     it('removes one subscription', async () => {

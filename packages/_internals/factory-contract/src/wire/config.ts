@@ -268,9 +268,18 @@ export interface OAuthStartResponse {
   nextPollMs?: number;
 }
 
+/**
+ * A finished sign-in. `alreadySignedIn`: the subscription was already held, so
+ * that account took the fresh sign-in and nothing was added; `label` names it.
+ */
+export interface OAuthCompleteResponse {
+  status: 'complete';
+  alreadySignedIn?: { label?: string };
+}
+
 export type OAuthPollResponse =
   | { status: 'pending'; nextPollMs: number }
-  | { status: 'complete' }
+  | OAuthCompleteResponse
   | { status: 'failed'; error: string };
 
 /** `GET /web/config/models` for a scope or Factory project. */

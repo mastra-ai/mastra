@@ -84,6 +84,15 @@ export interface AddAccountOptions {
   replace?: 'first' | { accountId: string };
 }
 
+/**
+ * A sign-in to a subscription already held under another account than the one
+ * it aimed at: that account took the fresh sign-in, and nothing was added.
+ */
+export interface AlreadyHeldAccount {
+  accountId: string;
+  label?: string;
+}
+
 /** The provider already holds as many subscriptions at that scope as it can. */
 export class OAuthAccountLimitError extends Error {
   constructor(provider: string) {
@@ -414,9 +423,11 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
    * the account `replace` names, or is added after the others. The first
    * replaces any API key.
    *
-   * A provider that reports no account identity (GitHub Copilot) cannot tell that a new sign-in is a subscription it already holds, so
-   * there the same subscription signed in twice is held as two accounts.
+   * A provider that reports no account identity (GitHub Copilot) cannot tell
+   * that a new sign-in is a subscription it already holds, so there the same
+   * subscription signed in twice is held as two accounts.
    *
+   * @returns the held account that took the sign-in, when it is not the one aimed at.
    * @throws OAuthAccountLimitError when the sign-in would be one account too many.
    */
   async addAccount(
@@ -424,14 +435,16 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
     provider: string,
     credential: OAuthCredential,
     options: AddAccountOptions = {},
-  ): Promise<void> {
+  ): Promise<AlreadyHeldAccount | undefined> {
     const encrypted = await this.encryption.encrypt(credential);
     const now = new Date();
     const label = options.label !== undefined ? { label: options.label } : {};
     const { replace } = options;
     let full = false;
+    let alreadyHeld: AlreadyHeldAccount | undefined;
     const addToRow = () =>
       this.#db.updateAtomic<CredentialDbRow>('model_provider_credentials', tenantWhere(tenant, provider), async row => {
+        alreadyHeld = undefined;
         const first = await this.#decryptCredential(row.data);
         const fresh = { data: encrypted, updated_at: now, refresh_failed_at: null };
         if (first.type !== 'oauth') {
@@ -448,7 +461,12 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
         // replacing the aimed one would hold the subscription twice and drop the other.
         const index = same >= 0 ? same : aimed;
         // A subscription signed in again keeps its name: a person may have chosen it.
-        const keepsName = same >= 0 && Boolean(same === 0 ? row.label : extras[same - 1]!.label);
+        const heldName = same === 0 ? row.label : same > 0 ? extras[same - 1]!.label : undefined;
+        const keepsName = Boolean(heldName);
+        alreadyHeld =
+          same >= 0 && same !== aimed
+            ? { accountId: held[same]!.id, ...(heldName ? { label: heldName } : {}) }
+            : undefined;
         const named = keepsName ? {} : label;
         if (index === 0) return { ...fresh, ...named };
 
@@ -467,10 +485,10 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
     for (let attempt = 0; ; attempt++) {
       const added = await addToRow();
       if (full) throw new OAuthAccountLimitError(provider);
-      if (added) return;
+      if (added) return alreadyHeld;
       try {
         await this.#insertRow(tenant, provider, credential.type, encrypted, options.label ?? null);
-        return;
+        return undefined;
       } catch (error) {
         // Another sign-in created the row first: add this one beside it through the
         // locked update, where the duplicate check and the cap run.

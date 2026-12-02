@@ -89,6 +89,8 @@ async function performLogin(
     return;
   }
 
+  const heldIds = new Set(ctx.authStorage.listAccounts(providerId).map(account => account.id));
+
   return new Promise(resolve => {
     const dialog = new LoginDialogComponent(ctx.state.ui, providerId, (success, message) => {
       ctx.state.ui.hideOverlay();
@@ -122,6 +124,14 @@ async function performLogin(
         opts,
       )
       .then(async account => {
+        // Adding a subscription already held renews that account and adds nothing.
+        if (!opts?.replaceAccountId && heldIds.has(account.id)) {
+          ctx.state.ui.hideOverlay();
+          ctx.state.controller.invalidateAvailableModelsCache();
+          ctx.showInfo(`${account.label} is already signed in. Its sign-in was renewed, and no account was added.`);
+          resolve();
+          return;
+        }
         if (opts?.replaceAccountId) {
           const settings = loadSettings();
           migrateAccountPreferences(settings, opts.replaceAccountId, account.id);

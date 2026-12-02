@@ -103,6 +103,13 @@ export function accountOwnerDetail(account: ProviderAccountInfo, label: string):
   return account.owner && !label.includes(account.owner) ? account.owner : undefined;
 }
 
+/** A provider's only account, under the provider's name: its name, and whose it is when the name doesn't say. */
+export function soleAccountDetail(account: ProviderAccountInfo): string[] {
+  if (!account.label) return account.owner ? [account.owner] : [];
+  const owner = accountOwnerDetail(account, account.label);
+  return owner ? [account.label, owner] : [account.label];
+}
+
 /** Which subscription a sign-in is for: one more beside the held ones, or one of them again. */
 export type SignInTarget = { addAccount: true } | { accountId: string };
 

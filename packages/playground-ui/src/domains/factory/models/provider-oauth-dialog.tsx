@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from '@/ds/components/Dialog';
 import { Input } from '@/ds/components/Input';
-
+import { toast } from '@/ds/components/Toaster';
 import { Txt } from '@/ds/components/Txt';
 import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
@@ -31,14 +31,20 @@ export interface OAuthStartResponse {
   nextPollMs?: number;
 }
 
+/** `alreadySignedIn`: the subscription was already held, so its account took the sign-in and nothing was added. */
+export interface OAuthCompleteResponse {
+  status: 'complete';
+  alreadySignedIn?: { label?: string };
+}
+
 export type OAuthPollResponse =
   | { status: 'pending'; nextPollMs: number }
-  | { status: 'complete' }
+  | OAuthCompleteResponse
   | { status: 'failed'; error: string };
 
 /** Completes a sign-in: `complete` sends a pasted code, `poll` checks a device-code sign-in. */
 export interface ProviderOAuthActions {
-  complete: (args: { provider: string; sessionId: string; code: string }) => Promise<unknown>;
+  complete: (args: { provider: string; sessionId: string; code: string }) => Promise<OAuthCompleteResponse>;
   poll: (args: { provider: string; sessionId: string }) => Promise<OAuthPollResponse>;
 }
 
@@ -65,6 +71,13 @@ function openAuthorizationUrl(url: string) {
 
 const focusOnAttach = (node: HTMLElement | null) => node?.focus();
 
+/** A sign-in that added nothing would otherwise look like one that added an account. */
+function reportAlreadySignedIn({ alreadySignedIn }: OAuthCompleteResponse) {
+  if (!alreadySignedIn) return;
+  const account = alreadySignedIn.label ?? 'This account';
+  toast.info(`${account} is already signed in. Its sign-in was renewed, and no account was added.`);
+}
+
 function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scopeNotice }: ProviderOAuthDialogProps) {
   const displayName = providerDisplayName(provider);
   const completeMutation = useMutation({ mutationFn: actions.complete });
@@ -77,7 +90,9 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
     const authorizationCode = code.trim();
     if (!authorizationCode || completeMutation.isPending) return;
     try {
-      await completeMutation.mutateAsync({ provider, sessionId: session.sessionId, code: authorizationCode });
+      reportAlreadySignedIn(
+        await completeMutation.mutateAsync({ provider, sessionId: session.sessionId, code: authorizationCode }),
+      );
       onComplete();
     } catch {}
   };
@@ -151,6 +166,7 @@ function DeviceCodeDialog({ provider, session, actions, onClose, onComplete, sco
           {
             onSuccess: response => {
               if (response.status === 'complete') {
+                reportAlreadySignedIn(response);
                 completeSignIn();
                 return;
               }

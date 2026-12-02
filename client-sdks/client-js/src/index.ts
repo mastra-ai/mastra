@@ -234,6 +234,7 @@ export type {
   ModelSelectionRequest,
   ProviderAccountInfo,
   ProviderInfo,
+  OAuthCompleteResponse,
   OAuthPollResponse,
   OAuthStartResponse,
   PersonalModelDefaultsResponse,
