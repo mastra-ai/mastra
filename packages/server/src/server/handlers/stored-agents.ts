@@ -689,6 +689,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
       let createIntegrationTools = integrationTools;
       let createMcpClients = mcpClients;
       let createToolProviders = toolProviders;
+      let createModelList = modelList;
       let codeAgentForCreate: { __getEditorConfig?: () => unknown; source?: string } | undefined;
       try {
         codeAgentForCreate = mastra.getAgentById?.(id) as typeof codeAgentForCreate;
@@ -701,6 +702,9 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
           assertOwnedInstructionsNotEmpty(createInstructions);
         } else {
           createInstructions = undefined;
+        }
+        if (!ownership.ownsModel) {
+          createModelList = undefined;
         }
         if (!ownership.ownsTools) {
           createTools = ownership.ownsToolDescriptionsOnly ? toolDescriptionsOnly(createTools) : undefined;
@@ -721,7 +725,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         description,
         instructions: createInstructions,
         model,
-        modelList,
+        modelList: createModelList,
         tools: createTools,
         defaultOptions,
         workflows,
@@ -738,7 +742,7 @@ export const CREATE_STORED_AGENT_ROUTE: ServerRoute<
         browser: resolvedBrowser,
         durable,
         requestContextSchema,
-      };
+      } satisfies Record<(typeof AGENT_SNAPSHOT_CONFIG_FIELDS)[number], unknown>;
       const snapshot =
         codeAgentForCreate?.source === 'code'
           ? { name, ...buildExportConfig(snapshotInput, codeAgentForCreate) }
@@ -847,6 +851,7 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
     description,
     instructions,
     model,
+    modelList,
     tools,
     defaultOptions,
     workflows,
@@ -932,6 +937,9 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
           instructions = undefined;
           shouldValidateStoredInstructions = false;
         }
+        if (!ownership.ownsModel) {
+          modelList = undefined;
+        }
         if (!ownership.ownsTools) {
           tools = ownership.ownsToolDescriptionsOnly ? toolDescriptionsOnly(tools) : undefined;
           integrationTools = undefined;
@@ -949,59 +957,41 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
       const mergedMetadata: Record<string, unknown> = { ...(existing.metadata ?? {}), ...(metadata ?? {}) };
       const scopedMetadata = scopeStoredResourceMetadata(mergedMetadata, scope);
 
-      // Update the agent with both metadata-level and config-level fields
-      // The storage layer handles separating these into agent-record updates vs new-version creation
+      // The snapshot fields this PATCH sets. Typing it against the snapshot field list makes a field
+      // missing here a compile error, instead of a value the body accepts and the update drops.
+      const configFields = {
+        name,
+        description,
+        instructions,
+        model,
+        modelList,
+        tools,
+        defaultOptions,
+        workflows,
+        agents,
+        integrationTools,
+        toolProviders,
+        mcpClients,
+        inputProcessors,
+        outputProcessors,
+        memory,
+        scorers,
+        skills,
+        workspace,
+        browser: resolvedBrowser,
+        durable,
+        requestContextSchema,
+      } satisfies Record<(typeof AGENT_SNAPSHOT_CONFIG_FIELDS)[number], unknown>;
+
+      // The storage layer separates metadata-level fields from config-level fields, which go to a new version.
       // Cast needed because Zod's passthrough() output types don't exactly match the handwritten TS interfaces
       const updatedAgent = await agentsStore.update({
         id: storedAgentId,
         authorId,
         metadata: scopedMetadata,
         visibility: resolvedVisibility,
-        name,
-        description,
-        instructions,
-        model,
-        tools,
-        defaultOptions,
-        workflows,
-        agents,
-        integrationTools,
-        toolProviders,
-        mcpClients,
-        inputProcessors,
-        outputProcessors,
-        memory,
-        scorers,
-        skills,
-        workspace,
-        browser: resolvedBrowser,
-        durable,
-        requestContextSchema,
+        ...configFields,
       } as StorageUpdateAgentInput);
-
-      // Build the snapshot config for auto-versioning comparison
-      const configFields = {
-        name,
-        description,
-        instructions,
-        model,
-        tools,
-        defaultOptions,
-        workflows,
-        agents,
-        integrationTools,
-        toolProviders,
-        mcpClients,
-        inputProcessors,
-        outputProcessors,
-        memory,
-        scorers,
-        skills,
-        workspace,
-        browser: resolvedBrowser,
-        durable,
-        requestContextSchema,
-      };
 
       // Filter out undefined values to get only the config fields that were provided
       const providedConfigFields = Object.fromEntries(Object.entries(configFields).filter(([_, v]) => v !== undefined));
