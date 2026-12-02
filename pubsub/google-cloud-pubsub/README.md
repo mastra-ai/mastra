@@ -19,16 +19,15 @@ npm install @mastra/redis ioredis
 Authenticate with Application Default Credentials or set `GOOGLE_APPLICATION_CREDENTIALS` before starting Mastra. Google Cloud Pub/Sub has no matching server cache, so use any cache that every process shares: `RedisServerCache` from `@mastra/redis` as below, `ValkeyServerCache` from `@mastra/valkey`, or `ConvexServerCache` from `@mastra/convex`. Agent runs keep their numbered stream events and ownership record in it, so observing and resuming a run work through any process.
 
 ```typescript
-import { Mastra } from '@mastra/core/mastra';
+import { Mastra } from '@mastra/core';
 import { GoogleCloudPubSub } from '@mastra/google-cloud-pubsub';
 import { RedisServerCache } from '@mastra/redis';
 import Redis from 'ioredis';
 
 export const mastra = new Mastra({
-  pubsub: new GoogleCloudPubSub({
-    projectId: process.env.GCP_PROJECT_ID!,
-  }),
-  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
+  // Without a project ID, the client reads it from Application Default Credentials.
+  pubsub: new GoogleCloudPubSub({ projectId: process.env.GCP_PROJECT_ID }),
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379') }),
 });
 ```
 
