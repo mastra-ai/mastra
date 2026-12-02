@@ -4,8 +4,6 @@ import { Tabs, TabList, Tab, TabContent } from '@mastra/playground-ui/components
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useObservabilityViews } from '@mastra/playground-ui/domains/observability/hooks/use-observability-views';
-import { ThreadsExplorerBody } from '@mastra/playground-ui/domains/threads/components/threads-explorer-body';
-import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import {
   DEFAULT_TRACES_FILTERS,
   DEFAULT_TRACES_SORT,
@@ -47,7 +45,7 @@ import {
   whereToTraceFilters,
 } from './opened-filters';
 import { SpansList } from './spans-list';
-import { ThreadDrawer } from './thread-drawer';
+import { ThreadsTab } from './threads-tab';
 
 type Args = Record<string, unknown>;
 type View = 'traces' | 'spans' | 'threads' | 'logs' | 'metrics';
@@ -317,27 +315,6 @@ function SpansTab({ app }: { app: App }) {
       capabilities={capabilities}
       onOpen={selection => selection && setOpen({ traceId: selection.traceId, spanId: selection.spanId })}
     />
-  );
-}
-
-function ThreadsTab() {
-  const [threadId, setThreadId] = useState<string>();
-  const [selectedSpan, setSelectedSpan] = useState<ThreadTraceSelectedSpan | null>(null);
-  // A span belongs to the thread it was opened in: opening, switching or closing a thread drops it.
-  const showThread = (next: string | undefined) => {
-    setThreadId(next);
-    setSelectedSpan(null);
-  };
-  return (
-    <>
-      <ThreadsExplorerBody selectedThreadId={threadId} onSelectedThreadChange={showThread} />
-      <ThreadDrawer
-        threadId={threadId}
-        selectedSpan={selectedSpan}
-        onSelectedSpanChange={setSelectedSpan}
-        onClose={() => showThread(undefined)}
-      />
-    </>
   );
 }
 

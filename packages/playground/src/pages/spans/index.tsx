@@ -1,4 +1,3 @@
-import { MastraClientError } from '@mastra/client-js';
 import {
   ObservabilityCapabilityGate,
   ObservabilityCapabilityGateError,
@@ -6,11 +5,7 @@ import {
 } from '@mastra/playground-ui/domains/observability/components/observability-capability-gate';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { SpansExplorerPage } from './spans-explorer-page';
-
-/** A server older than the capabilities endpoint answers 404: it predates span queries too. */
-function predatesCapabilities(error: Error) {
-  return error instanceof MastraClientError && error.status === 404;
-}
+import { predatesCapabilities } from '@/domains/observability/predates-capabilities';
 
 export default function SpansPage() {
   const { data: capabilities, isLoading, error, refetch } = useObservabilityCapabilities();
