@@ -35,6 +35,12 @@ export type KnowledgeImporterRunStart =
        * trusts only what the host returns here; the runner picks the importer from it.
        */
       binding?: KnowledgeImporterRunBinding;
+      /**
+       * The largest flush request the host takes, in bytes of the request encoded as JSON. The
+       * runner keeps under the lower of this and its own `maxFlushBytes`. Ignored unless a positive
+       * whole number.
+       */
+      maxFlushBytes?: number;
     }
   /** Another run of the binding is going; the host recorded this one as skipped. */
   | { status: 'skipped'; runId: string };
@@ -126,6 +132,7 @@ export const KNOWLEDGE_IMPORTER_ERROR_CODES = [
   'credential_missing',
   'importer_missing_from_deploy',
   'importer_error',
+  'flush_too_large',
   'stopped',
   'lease_expired',
   'deadline_exceeded',
@@ -241,7 +248,7 @@ function wellFormed(value: string): string {
   return value;
 }
 
-type FieldKind = 'string' | 'nonEmpty' | 'nullableString' | 'links' | 'aliases';
+type FieldKind = 'string' | 'nonEmpty' | 'nullableString' | 'links' | 'aliases' | 'segments';
 
 const DECLARATION_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
   sourceId: { kind: 'nonEmpty', required: true },
@@ -249,6 +256,7 @@ const DECLARATION_FIELDS: Record<string, { kind: FieldKind; required?: boolean }
   title: { kind: 'string', required: true },
   parent: { kind: 'nullableString' },
   fallbackParent: { kind: 'nonEmpty' },
+  path: { kind: 'segments' },
 };
 
 const ITEM_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
@@ -302,6 +310,10 @@ function checkFields<T>(
         break;
       case 'aliases':
         out[key] = checkDenseArray(field, at).map((alias, index) => checkString(alias, `${at}[${index}]`, true));
+        break;
+      case 'segments':
+        // Empty arrays and segments are well-formed here; the sink refuses them per op as `invalid`.
+        out[key] = checkDenseArray(field, at).map((segment, index) => checkString(segment, `${at}[${index}]`));
         break;
       case 'links':
         out[key] = checkDenseArray(field, at).map((link, index) =>

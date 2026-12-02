@@ -7,7 +7,7 @@ description: "Browse QiHang model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/qihang-ai.svg" alt="QiHang logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />QiHang
 
-Access 9 QiHang models through Mastra's model router. Authentication is handled automatically using the `QIHANG_API_KEY` environment variable.
+Access 5 QiHang models through Mastra's model router. Authentication is handled automatically using the `QIHANG_API_KEY` environment variable.
 
 Learn more in the [QiHang documentation](https://www.qhaigc.net/docs).
 
@@ -142,7 +142,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "qihang-ai/gpt-5.2-codex"
+      ? "qihang-ai/gpt-5-mini"
       : "qihang-ai/claude-haiku-4-5-20251001";
   }
 });

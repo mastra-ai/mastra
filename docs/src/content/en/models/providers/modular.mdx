@@ -7,7 +7,7 @@ description: "Browse Modular model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/modular.svg" alt="Modular logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Modular
 
-Access 4 Modular models through Mastra's model router. Authentication is handled automatically using the `MODULAR_API_KEY` environment variable.
+Access 8 Modular models through Mastra's model router. Authentication is handled automatically using the `MODULAR_API_KEY` environment variable.
 
 Learn more in the [Modular documentation](https://docs.modular.com/models).
 
@@ -70,6 +70,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.65
   },
   {
+    "model": "modular/meta-models/Muse-Glimmer-30B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 131072,
+    "maxOutput": 131072,
+    "inputCost": 0.3,
+    "outputCost": 1.2
+  },
+  {
     "model": "modular/minimax/minimax-m3",
     "imageInput": true,
     "audioInput": false,
@@ -88,10 +100,46 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1048576,
+    "contextWindow": 1048553,
     "maxOutput": 512000,
     "inputCost": 0.15,
     "outputCost": 0.6
+  },
+  {
+    "model": "modular/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048552,
+    "maxOutput": 262144,
+    "inputCost": 0.06,
+    "outputCost": 0.16
+  },
+  {
+    "model": "modular/qwen/qwen3.8-27b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262134,
+    "maxOutput": 131072,
+    "inputCost": 0.45,
+    "outputCost": 2.5
+  },
+  {
+    "model": "modular/zai-org/glm-5.3",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048560,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
   }
 ]}
 />
@@ -130,7 +178,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "modular/minimax/minimax-m3"
+      ? "modular/zai-org/glm-5.3"
       : "modular/MiniMaxAI/MiniMax-M3.1-Flash";
   }
 });

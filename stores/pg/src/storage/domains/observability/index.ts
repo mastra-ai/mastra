@@ -37,6 +37,7 @@ import type {
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL, generateTimestampTriggerSQL } from '../../db';
 import type { PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, resolveTargets } from '../../retention';
 import { transformFromSqlRow, getTableName, getSchemaName } from '../utils';
@@ -111,7 +112,7 @@ export class ObservabilityPG extends ObservabilityStorage {
    * @param schemaPrefix - Prefix for index names (e.g. "my_schema_" or "")
    */
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}mastra_ai_spans_traceid_startedat_idx`,
         table: TABLE_SPANS,
@@ -170,7 +171,7 @@ export class ObservabilityPG extends ObservabilityStorage {
         columns: ['tags'],
         method: 'gin',
       },
-    ];
+    ]);
   }
 
   /**

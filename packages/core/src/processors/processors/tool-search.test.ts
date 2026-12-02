@@ -17,7 +17,11 @@ function createMockTool(id: string, description: string): Tool<any, any> {
 }
 
 // Helper to create ProcessInputStepArgs
-function createMockArgs(threadId?: string, tools?: Record<string, Tool<any, any>>): ProcessInputStepArgs {
+function createMockArgs(
+  threadId?: string,
+  tools?: Record<string, Tool<any, any>>,
+  activeTools?: string[],
+): ProcessInputStepArgs {
   const requestContext = new RequestContext();
   if (threadId) {
     requestContext.set(MASTRA_THREAD_ID_KEY, threadId);
@@ -26,7 +30,31 @@ function createMockArgs(threadId?: string, tools?: Record<string, Tool<any, any>
     messageList: new MessageList({}),
     requestContext,
     tools,
+    activeTools,
   };
+}
+
+// Run a step while recording its addSystem events, so tests can inspect every
+// model-facing instruction alongside the tools the step returns.
+async function collectStep(
+  processor: ToolSearchProcessor,
+  args: ProcessInputStepArgs,
+): Promise<{ text: string; result: Awaited<ReturnType<ToolSearchProcessor['processInputStep']>> }> {
+  const messageList = new MessageList({});
+  messageList.startRecording();
+  args.messageList = messageList;
+  const result = await processor.processInputStep(args);
+  const events = messageList.stopRecording();
+  const text = events
+    .filter(e => e.type === 'addSystem')
+    .map(e => (typeof e.message?.content === 'string' ? e.message.content : ''))
+    .join('\n');
+  return { text, result };
+}
+
+async function collectSystemText(processor: ToolSearchProcessor, args: ProcessInputStepArgs): Promise<string> {
+  const { text } = await collectStep(processor, args);
+  return text;
 }
 
 describe('ToolSearchProcessor', () => {
@@ -49,14 +77,6 @@ describe('ToolSearchProcessor', () => {
       const processor = new ToolSearchProcessor({
         tools: {},
         search: { topK: 10, minScore: 0.5 },
-      });
-
-      expect(processor).toBeDefined();
-    });
-
-    it('should use default search configuration when not provided', () => {
-      const processor = new ToolSearchProcessor({
-        tools: {},
       });
 
       expect(processor).toBeDefined();
@@ -1727,19 +1747,163 @@ describe('ToolSearchProcessor', () => {
     });
   });
 
-  describe('injectCatalog', () => {
-    async function collectSystemText(processor: ToolSearchProcessor, args: ProcessInputStepArgs): Promise<string> {
-      const messageList = new MessageList({});
-      messageList.startRecording();
-      args.messageList = messageList;
-      await processor.processInputStep(args);
-      const events = messageList.stopRecording();
-      return events
-        .filter(e => e.type === 'addSystem')
-        .map(e => (typeof e.message?.content === 'string' ? e.message.content : ''))
-        .join('\n');
-    }
+  describe('activeTools gating', () => {
+    const definitions: Record<string, Tool<any, any>> = {
+      weather: createMockTool('weather', 'Get weather'),
+      calendar: createMockTool('calendar', 'Manage calendar'),
+    };
 
+    // Manual mode: the model must only learn about the meta-tools it can call.
+    // `injectCatalog: true` exercises the catalog path, which must also agree
+    // with the meta-tool set (catalog only makes sense when load_tool exists).
+    const manualMatrix: Array<{
+      label: string;
+      activeTools?: string[];
+      expectSearch: boolean;
+      expectLoad: boolean;
+      expectCatalog: boolean;
+    }> = [
+      {
+        label: 'unrestricted (undefined)',
+        activeTools: undefined,
+        expectSearch: true,
+        expectLoad: true,
+        expectCatalog: true,
+      },
+      {
+        label: 'both allowed',
+        activeTools: ['search_tools', 'load_tool'],
+        expectSearch: true,
+        expectLoad: true,
+        expectCatalog: true,
+      },
+      {
+        label: 'search only',
+        activeTools: ['search_tools'],
+        expectSearch: true,
+        expectLoad: false,
+        expectCatalog: false,
+      },
+      { label: 'load only', activeTools: ['load_tool'], expectSearch: false, expectLoad: true, expectCatalog: true },
+      {
+        label: 'neither (other tool allowed)',
+        activeTools: ['weather'],
+        expectSearch: false,
+        expectLoad: false,
+        expectCatalog: false,
+      },
+      {
+        label: 'neither (empty allowlist)',
+        activeTools: [],
+        expectSearch: false,
+        expectLoad: false,
+        expectCatalog: false,
+      },
+    ];
+
+    it.each(manualMatrix)(
+      'manual mode exposes only the allowed meta-tools and text: $label',
+      async ({ activeTools, expectSearch, expectLoad, expectCatalog }) => {
+        const processor = new ToolSearchProcessor({ tools: definitions, injectCatalog: true });
+        const { text, result } = await collectStep(processor, createMockArgs('thread-manual', undefined, activeTools));
+
+        expect(result.tools?.search_tools != null).toBe(expectSearch);
+        expect(result.tools?.load_tool != null).toBe(expectLoad);
+        // Every model-facing instruction must match the exposed meta-tools.
+        expect(text.includes('search_tools')).toBe(expectSearch);
+        expect(text.includes('load_tool')).toBe(expectLoad);
+        expect(text.includes('Available tools:')).toBe(expectCatalog);
+      },
+    );
+
+    // Auto-load mode never exposes load_tool, so the only question is whether
+    // the search contract survives the caller's allowlist.
+    const autoMatrix: Array<{ label: string; activeTools?: string[]; expectSearch: boolean }> = [
+      { label: 'unrestricted (undefined)', activeTools: undefined, expectSearch: true },
+      { label: 'search allowed', activeTools: ['search_tools'], expectSearch: true },
+      { label: 'search excluded', activeTools: ['load_tool'], expectSearch: false },
+      { label: 'empty allowlist', activeTools: [], expectSearch: false },
+    ];
+
+    it.each(autoMatrix)('auto-load keeps a search-only contract: $label', async ({ activeTools, expectSearch }) => {
+      const processor = new ToolSearchProcessor({
+        tools: definitions,
+        search: { autoLoad: true },
+        injectCatalog: true,
+      });
+      const { text, result } = await collectStep(processor, createMockArgs('thread-auto', undefined, activeTools));
+
+      expect(result.tools?.search_tools != null).toBe(expectSearch);
+      expect(result.tools?.load_tool).toBeUndefined();
+      expect(text.includes('search_tools')).toBe(expectSearch);
+      expect(text.includes('Available tools:')).toBe(expectSearch);
+      // Auto-load must never advertise a load step, even when search is excluded.
+      expect(text.includes('load_tool')).toBe(false);
+    });
+
+    it('auto-load still activates matches when search is allowed', async () => {
+      const processor = new ToolSearchProcessor({ tools: definitions, search: { autoLoad: true } });
+
+      const first = await processor.processInputStep(createMockArgs('thread-auto-act', undefined, ['search_tools']));
+      const searchResult = await first.tools?.search_tools!.execute?.({ query: 'weather' }, undefined);
+      expect(searchResult.results.length).toBeGreaterThan(0);
+
+      const next = await processor.processInputStep(createMockArgs('thread-auto-act', undefined, ['search_tools']));
+      expect(next.tools?.weather).toBeDefined();
+    });
+
+    it('search-only mode keeps load_tool out of the search description and result', async () => {
+      const processor = new ToolSearchProcessor({ tools: definitions });
+      const { result } = await collectStep(
+        processor,
+        createMockArgs('thread-search-only', undefined, ['search_tools']),
+      );
+
+      const searchTool = result.tools!.search_tools!;
+      expect(String(searchTool.description)).not.toContain('load_tool');
+
+      const searchResult = await searchTool.execute?.({ query: 'weather' }, undefined);
+      expect(searchResult.results.length).toBeGreaterThan(0);
+      expect(String(searchResult.message)).not.toContain('load_tool');
+    });
+
+    it('load-only mode keeps search_tools out of the load description and not-found fallback', async () => {
+      const processor = new ToolSearchProcessor({ tools: definitions });
+      const { result } = await collectStep(processor, createMockArgs('thread-load-only', undefined, ['load_tool']));
+
+      const loadTool = result.tools!.load_tool!;
+      expect(String(loadTool.description)).not.toContain('search_tools');
+
+      // An empty catalog forces the "no suggestions" fallback branch.
+      const emptyProcessor = new ToolSearchProcessor({ tools: {} });
+      const empty = await collectStep(
+        emptyProcessor,
+        createMockArgs('thread-load-only-empty', undefined, ['load_tool']),
+      );
+      const notFound = await empty.result.tools!.load_tool!.execute?.({ toolName: 'does_not_exist' }, undefined);
+      expect(notFound.success).toBe(false);
+      expect(String(notFound.message)).not.toContain('search_tools');
+    });
+
+    it('keeps loaded tools when a later step excludes both meta-tools', async () => {
+      const processor = new ToolSearchProcessor({ tools: definitions });
+
+      // Step 1: unrestricted, load a tool into the thread's state.
+      const first = await processor.processInputStep(createMockArgs('thread-preserve'));
+      await first.tools?.load_tool!.execute?.({ toolName: 'weather' }, undefined);
+
+      // Step 2: caller allows only the loaded tool; both meta-tools are excluded.
+      const { text, result } = await collectStep(processor, createMockArgs('thread-preserve', undefined, ['weather']));
+
+      expect(result.tools?.search_tools).toBeUndefined();
+      expect(result.tools?.load_tool).toBeUndefined();
+      expect(result.tools?.weather).toBeDefined();
+      expect(text).not.toContain('search_tools');
+      expect(text).not.toContain('load_tool');
+    });
+  });
+
+  describe('injectCatalog', () => {
     it('does not inject the catalog by default', async () => {
       const processor = new ToolSearchProcessor({
         tools: {

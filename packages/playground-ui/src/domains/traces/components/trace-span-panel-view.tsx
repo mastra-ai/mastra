@@ -10,7 +10,6 @@ import type {
   TracePanelMessagesProps,
   TracePanelScoreDialogProps,
   TracePanelSpan,
-  TracePanelSpansProps,
   TraceSpanView,
 } from './trace-panel';
 import { getTraceRootSpan, getTraceThreadId } from './trace-thread-context';
@@ -24,6 +23,8 @@ export interface TraceSpanPanelViewProps {
   /** The trace's spans (`getTrace`, or `getBranch` for a branch). The panel never fetches: the host hands them down. */
   spans: TracePanelSpan[] | undefined;
   isLoadingSpans: boolean;
+  /** The spans in the main column, typically a `TracePanel.Spans`. */
+  spansSlot: ReactNode;
   /** Controlled span selection (URL state on the traces page, local state in the chat aside). */
   selectedSpanId: string | null;
   onSpanSelect: (spanId: string | undefined) => void;
@@ -65,8 +66,6 @@ export interface TraceSpanPanelViewProps {
   feedbackTabSlot?: (args: { traceId: string }) => ReactNode;
   /** Enables the "Messages" column (reconstructed turn) when the displayed root is a complete agent trace with a thread id. */
   showPartialThread?: boolean;
-  /** Span ids featured in the timeline (non-featured spans are faded). */
-  featuredSpanIds?: string[];
   /** Called with the span ids behind a reconstructed message when the user asks to highlight them. */
   onHighlightSpans?: (spanIds: string[]) => void;
   /**
@@ -79,7 +78,6 @@ export interface TraceSpanPanelViewProps {
   /** Renders the root span's scores in the side column's Scores view. */
   scoresTabSlot?: (args: { traceId: string; rootSpanId: string | undefined }) => ReactNode;
   usage?: TraceUsageSummary;
-  rootStreamingTimings?: TracePanelSpansProps['streamingTimings'];
   /** Drawer width; defaults to `wide`. */
   size?: TracePanelFrameProps['size'];
   /** Sibling-drawer elevation (see `DataPanel`). */
@@ -111,6 +109,7 @@ export function TraceSpanPanelView({
   traceId,
   spans,
   isLoadingSpans,
+  spansSlot,
   selectedSpanId,
   onSpanSelect,
   onClose,
@@ -135,13 +134,11 @@ export function TraceSpanPanelView({
   feedbackTabBadge,
   feedbackTabSlot,
   showPartialThread,
-  featuredSpanIds,
   onHighlightSpans,
   onOpenFullThread,
   scoresTabBadge,
   scoresTabSlot,
   usage,
-  rootStreamingTimings,
   size,
   depth,
   headerSlot,
@@ -233,13 +230,7 @@ export function TraceSpanPanelView({
                   <TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />
                 }
                 notices={<TracePanel.RootError />}
-                spans={
-                  <TracePanel.Spans
-                    featuredSpanIds={featuredSpanIds}
-                    streamingTimings={rootStreamingTimings}
-                    traceSpans={fullTrace?.spans}
-                  />
-                }
+                spans={spansSlot}
               />
             }
             span={

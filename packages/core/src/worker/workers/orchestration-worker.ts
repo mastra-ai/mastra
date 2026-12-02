@@ -7,7 +7,7 @@ import type { StepExecutionStrategy } from '../types';
 import { MastraWorker } from '../worker';
 import type { WorkerDeps, WorkerStopOptions } from '../worker';
 
-const DEFAULT_GROUP = 'mastra-orchestration';
+export const ORCHESTRATION_GROUP = 'mastra-orchestration';
 const DEFAULT_LEASE_RENEW_INTERVAL_MS = 10_000;
 
 export interface OrchestrationWorkerConfig {
@@ -37,6 +37,7 @@ export class OrchestrationWorker extends MastraWorker {
   #processor?: WorkflowEventProcessor;
   #strategy?: StepExecutionStrategy;
   #running = false;
+  #releaseConsumer?: () => void;
 
   constructor(config: OrchestrationWorkerConfig = {}) {
     super();
@@ -87,7 +88,7 @@ export class OrchestrationWorker extends MastraWorker {
     if (this.#running) return;
     if (!this.deps) throw new Error('OrchestrationWorker: call init() before start()');
 
-    const group = this.#config.group ?? DEFAULT_GROUP;
+    const group = this.#config.group ?? ORCHESTRATION_GROUP;
     this.#transport = new PullTransport({ pubsub: this.deps.pubsub, group, logger: this.deps.logger });
 
     await this.#transport.start({
@@ -95,11 +96,17 @@ export class OrchestrationWorker extends MastraWorker {
     });
 
     this.#running = true;
+    const processor = this.#processor;
+    if (processor) {
+      this.#releaseConsumer = this.deps.mastra?.__registerWorkflowEventConsumer(event => processor.handle(event));
+    }
   }
 
   async stop(options?: WorkerStopOptions): Promise<void> {
     if (!this.#running) return;
 
+    this.#releaseConsumer?.();
+    this.#releaseConsumer = undefined;
     try {
       if (this.#transport) {
         await this.#transport.stop(options);
@@ -139,7 +146,9 @@ export class OrchestrationWorker extends MastraWorker {
       : undefined;
     let result: Awaited<ReturnType<WorkflowEventProcessor['handle']>>;
     try {
-      result = await this.#processor.handle(event);
+      // A sibling Mastra instance in this process may be executing the run;
+      // it then processes the event while this delivery's lease is renewed.
+      result = await (this.deps?.mastra?.__delegateWorkflowEvent(event) ?? this.#processor.handle(event));
     } finally {
       if (heartbeat) clearInterval(heartbeat);
     }
