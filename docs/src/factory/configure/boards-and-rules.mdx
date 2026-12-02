@@ -51,7 +51,7 @@ On a phase's page, these settings control its runs:
 - **Session**: the session the phase runs in. Phases that name the same session share one session per card, and a different name gets its own session. The default is `work`.
 - **Instructions**: text appended to every run the phase starts.
 - **Goal**: an objective the run pursues instead of stopping after one turn. The agent's goal judge keeps working until the objective is met, so the goal has to say what done looks like. An optional run limit makes the goal pause for a person.
-- **Start on its own**: the run starts without anyone approving it. The setting belongs to the phase, so a board can mix phases that run on their own with phases that wait. **Start only when** limits self-starting runs to cards the condition matches.
+- **Start automatically**: the run starts without anyone approving it. The setting belongs to the phase, so a board can mix phases that run on their own with phases that wait. **Start only when** limits self-starting runs to cards the condition matches.
 - **Exit tool**: the tool whose successful call ends the phase. The agent then moves the card itself, to one of the phase's allowed next phases. **Approve on its own** supplies the approval `submit_plan` waits for, and **Approve only when** limits automatic approval to cards the condition matches.
 
 Working phases also decide where cards can go next. A phase with no next phases keeps every card in place, apart from moves the exit tool and the board's rules make.

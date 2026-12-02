@@ -27,7 +27,8 @@ export type PubSubDeliveryMode = 'pull' | 'push';
  *
  * Evented workflows and evented agents can run on any implementation inside one
  * process. Running them on several processes needs a pubsub that redelivers
- * unacknowledged events and a workflows store with step guards.
+ * unacknowledged events and a workflows store with step guards. Evented agents
+ * also need a server cache that every process shares.
  *
  * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
  */
@@ -152,9 +153,7 @@ export abstract class PubSub {
    *
    * Workflow recovery leaves the evented runs on such a pubsub to the broker:
    * the message of the step a dead worker held is redelivered, so no recovery
-   * pass restarts the run. The broker's abandonment threshold must be at least
-   * 30 s, the evented step fence a dead worker leaves behind; a redelivery that
-   * arrives before the fence expires is dropped as a duplicate.
+   * pass restarts the run.
    *
    * Evented workflows and agents that run on several processes need `true`
    * here. Without it, no other worker picks up the step a stopped worker held.

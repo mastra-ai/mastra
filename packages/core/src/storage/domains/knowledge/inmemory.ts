@@ -54,6 +54,18 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return this.#pageStore.getPagesByPaths(input);
   }
 
+  override getPagesAtPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesAtPaths']>> {
+    return this.#pageStore.getPagesAtPaths(input);
+  }
+
+  override listPinsByTier(
+    input: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPinsByTier']>> {
+    return this.#pageStore.listPinsByTier(input);
+  }
+
   override getLastChildPositions(
     input: Parameters<NonNullable<KnowledgeStorage['getLastChildPositions']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['getLastChildPositions']>> {
@@ -279,6 +291,11 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
+      supportsPageRekey: true,
+      // Transactions run one at a time. A write made on the store outside any transaction runs at
+      // once and is seen by an open one (see `transaction`); `lockPages` doesn't hold it off either,
+      // so reading again under the lock would add no isolation from it.
+      serializedWriteTransactions: true,
     } as const;
   }
 

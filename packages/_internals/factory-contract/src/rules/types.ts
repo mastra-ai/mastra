@@ -774,6 +774,11 @@ export interface FactoryTransitionDecision extends FactoryCommitDecisionBase {
    */
   reenter?: boolean;
   /**
+   * Waits until no run is in flight on the item, then moves it, so a run underway (a review that
+   * has yet to record its verdict, say) is not pulled out of its phase mid-run.
+   */
+  afterRun?: boolean;
+  /**
    * The status event this move answers. The project's intake routes on the card's board then
    * decide where the card goes instead, and this move applies only when no route on the board
    * handles the event; a route that does, even a disabled one, owns it. Factory drops the tag
@@ -870,6 +875,12 @@ export interface FactoryUpsertLinkedWorkItemDecision extends FactoryCommitDecisi
 interface FactoryInvokeSkillDecisionBase extends FactoryCommitDecisionBase {
   type: 'invokeSkill';
   role: string;
+  /**
+   * The agent the run is for, when the phase names another than Factory's code agent
+   * (`runner.agentId`). Factory runs only its own agent: its dispatcher fails a run that names
+   * another. Absent on a run for the code agent.
+   */
+  agentId?: string;
   arguments?: string;
   precedingMessage?: string;
   cancelInFlight?: boolean;

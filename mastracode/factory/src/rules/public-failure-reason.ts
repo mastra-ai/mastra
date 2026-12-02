@@ -59,6 +59,7 @@ const BUILT_IN_ERROR_NAMES = new Set([
 export const FACTORY_ERROR_NAMES: ReadonlySet<string> = new Set([
   'BoardDefinitionError',
   'BoardWriteError',
+  'EnvironmentNotBuiltError',
   'FactoryProjectNotFoundError',
   'FactoryRuleValidationError',
   'FactoryRunBindingSupersededError',

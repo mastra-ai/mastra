@@ -220,6 +220,10 @@ function diffLockfiles(git, { baseSha, headSha, changedFiles }) {
 function main() {
   const { BASE_SHA, HEAD_SHA, FULL_SUITE, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, TIERS_PATH, FULL_TESTS_LABEL } =
     process.env;
+  // A shallow checkout of the PR merge commit diffs against its first parent instead
+  // (prebuild.yml); BASE_SHA and HEAD_SHA still identify the PR in the artifact.
+  const diffBase = process.env.DIFF_BASE || BASE_SHA;
+  const diffHead = process.env.DIFF_HEAD || HEAD_SHA;
   const requestedFullSuite = FULL_SUITE === 'true';
   const git = (...args) => execFileSync('git', args, { encoding: 'utf-8', maxBuffer: 1 << 28 });
   const lines = text => text.split(/\r?\n/).filter(Boolean);
@@ -227,7 +231,7 @@ function main() {
   const outDir = '/tmp/affected-outputs';
 
   // The full suite ignores the diff, and a workflow_call has no PR base to diff against.
-  const range = `${BASE_SHA}...${HEAD_SHA}`;
+  const range = `${diffBase}...${diffHead}`;
   const changedFiles = requestedFullSuite ? [] : lines(git('diff', '--name-only', range));
   const addedOrRemovedFiles = requestedFullSuite
     ? []
@@ -259,7 +263,7 @@ function main() {
     : dependencyAffectedTests({
         changedFiles,
         addedOrRemovedFiles,
-        ...diffLockfiles(git, { baseSha: BASE_SHA, headSha: HEAD_SHA, changedFiles }),
+        ...diffLockfiles(git, { baseSha: diffBase, headSha: diffHead, changedFiles }),
         testFiles,
         readTest: file => fs.readFileSync(file, 'utf-8'),
       });

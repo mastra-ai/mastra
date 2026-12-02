@@ -1,5 +1,5 @@
 import { openai } from '@ai-sdk/openai';
-import { openai as openaiV6 } from '@ai-sdk/openai-v6';
+import { openai as openaiV6 } from '@ai-sdk/openai-v7';
 import { useChat as useChatV5 } from '@ai-sdk/react-v5';
 import { useChat as useChatV6 } from '@ai-sdk/react-v6';
 import { getLLMTestMode } from '@internal/llm-recorder';

@@ -32,6 +32,8 @@ Use the plan approved in Planning: the plan message in this conversation, or `.a
 
 When the card came back from self-review (the signal shows a last self-review verdict of `request changes`), this round fixes the self-review's required changes: read each one from the signal, confirm it against the code on the work branch, fix the confirmed ones with tests, and note any you disagree with and why. Do not implement the follow-ups, and do not redo work the required changes do not touch.
 
+When the card came back from pull request review (the signal shows a last PR review of `request changes`, or a message says changes were requested on the pull request), this round addresses that review: read the review comments on the open change request, confirm each against the code on the work branch, fix the confirmed ones with tests, and reply on the change request to any you are deliberately not changing, explaining why. Then push to the same branch and report the outcome going to its `pull request review` phase, which reviews the new head again.
+
 ## Phase 2: Implement
 
 Work through the plan's phases in order on the work branch. For each phase:
@@ -61,4 +63,4 @@ Pick the path from the outcomes the signal's `Outcomes:` line lists for this pha
 
 **Before reporting the completed phase:** report the outcome going to its `completed` phase (`done` on the default board) only when nothing is left — no change request of yours is still open and no review asked for changes you have not addressed; otherwise the merge finishes it. Before that report, for a GitHub source issue, remove `status: needs triage`, `status: auto-triaged` and `status: needs approval` if present and, while the issue is open, add `status: pending-close` and post `This issue has now been marked as done.` unless it already has that comment. A new repository may not have that label yet, and `gh issue edit --add-label` adds nothing when a label is missing, so create it first, leaving an existing one untouched: `gh label create "status: pending-close" --repo <owner/repository> --color 'FBCA04' --description "Factory finished the work; the issue can close" 2>/dev/null || true`. Pass `--repo <owner/repository>` (the Target repository) to every `gh issue` call, and never close, reopen or assign the issue.
 
-If `factory_report_outcome` refuses the key, report one the `Outcomes:` line lists. Then post a short hand-off — what changed, the gates and their results, the pushed head and any change request — as your final message.
+If `factory_report_outcome` refuses the key, report one the `Outcomes:` line lists. Then post a short hand-off — what changed, the gates and their results, the pushed head and, when there is a change request, the change request's full URL — as your final message, and send the same hand-off to whoever follows the card with `factory_message_origin` (status `done`), so a chat thread waiting on this work gets the change request link.

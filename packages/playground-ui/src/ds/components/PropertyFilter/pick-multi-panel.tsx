@@ -5,6 +5,7 @@ import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { menuEmptyClass, menuItemButtonClass, menuItemCheckClass, menuSearchClasses } from '@/ds/primitives/menu-item';
 import { passwordManagerOptOutProps } from '@/ds/primitives/password-manager-autofill';
+import { rankBySearch } from '@/lib/search/search-score';
 import { cn } from '@/lib/utils';
 
 // Same rendering as Combobox items: no visible control, a trailing check when selected.
@@ -62,11 +63,10 @@ export function PickMultiPanel({ field, tokens, onChange }: PickMultiPanelProps)
   const [query, setQuery] = useState('');
   const listClassName = 'max-h-[80dvh] overflow-auto p-1';
 
-  const filteredOptions = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return field.options;
-    return field.options.filter(o => o.label.toLowerCase().includes(q));
-  }, [field.options, query]);
+  const filteredOptions = useMemo(
+    () => rankBySearch(field.options, query, option => option.label),
+    [field.options, query],
+  );
 
   const token = useMemo(() => tokens.find(t => t.fieldId === field.id), [tokens, field.id]);
   // Fall back to `defaultValue` when no token exists — lets view-toggle fields (e.g. List mode)

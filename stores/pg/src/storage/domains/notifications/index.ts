@@ -27,6 +27,7 @@ import { parseSqlIdentifier } from '@mastra/core/utils';
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, resolveTargets } from '../../retention';
 import { getSchemaName, getTableName, parseJsonResilient } from '../utils';
@@ -259,7 +260,7 @@ export class NotificationsPG extends NotificationsStorage {
   }
 
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}idx_notifications_thread_status_updated`,
         table: TABLE_NOTIFICATIONS,
@@ -275,7 +276,7 @@ export class NotificationsPG extends NotificationsStorage {
         table: TABLE_NOTIFICATIONS,
         columns: ['status', 'deliverAt', 'summaryAt'],
       },
-    ];
+    ]);
   }
 
   static getExportDDL(schemaName?: string): string[] {
