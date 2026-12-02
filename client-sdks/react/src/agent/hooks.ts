@@ -17,7 +17,6 @@ import {
   fromCoreUserMessagesToMastraDBMessage,
 } from '../lib/mastra-db';
 import type { MastraDBMessageMetadata } from '../lib/mastra-db';
-import { toErrorIdentity } from '../lib/mastra-db/accumulator';
 import { useMastraClient } from '../mastra-client-context';
 import {
   extractLatestTasksFromMessages,
@@ -305,22 +304,15 @@ const isAbortError = (error: unknown) => getErrorName(error) === 'AbortError';
 // a connection left on a dead network (a phone that switched networks), and is reopened.
 const THREAD_STREAM_IDLE_TIMEOUT_MS = 60_000;
 
-// Whether the conversation already shows this failure of the run, as an error part: a stream that opens after a run
-// failed replays why. The run's own messages show it under any wording. Stored ones say no run, so one holding the same
-// failure (the error part the server saved for it) shows it too.
-const showsFailure = (conversation: MastraDBMessage[], runId: string, error: unknown) => {
-  const failure = toErrorIdentity(error);
-  return conversation.some(message => {
-    if (message.role !== 'assistant') return false;
-    const messageRunId = message.content.metadata?.runId;
-    return message.content.parts.some(
-      part =>
-        part.type === 'error' &&
-        (messageRunId === runId ||
-          (messageRunId === undefined && part.error.name === failure.name && part.error.message === failure.message)),
-    );
-  });
-};
+// Whether the conversation already shows why the run failed: a stream that opens after a run failed replays why. The
+// failure the server saved and the one built from the stream both name the run.
+const showsFailure = (conversation: MastraDBMessage[], runId: string) =>
+  conversation.some(
+    message =>
+      message.role === 'assistant' &&
+      message.content.metadata?.runId === runId &&
+      message.content.parts.some(part => part.type === 'error'),
+  );
 
 // The conversation showing why an older run failed, under that run's own messages: a newer run's chunks go on into the
 // last message. A conversation holding none of the run's messages can't place it, and stays as it is.
@@ -617,7 +609,7 @@ export const useChat = ({
       // finishing the newer run.
       if (chunk.type === 'error' && runId && liveRunId.current && runId !== liveRunId.current) {
         setMessages(prev =>
-          showsFailure(prev, runId, chunk.payload.error)
+          showsFailure(prev, runId)
             ? prev
             : withFailureOf(
                 prev,
@@ -637,7 +629,7 @@ export const useChat = ({
       if (runId && chunk.type === 'abort') abortedRunIds.current.add(runId);
       setMessages(prev => {
         // A failure already shown is replayed when the stream reopens: once is enough.
-        if (chunk.type === 'error' && runId && showsFailure(prev, runId, chunk.payload.error)) return prev;
+        if (chunk.type === 'error' && runId && showsFailure(prev, runId)) return prev;
         const metadata = { mode: 'stream' as const, runId };
         const next = accumulateChunk({ chunk, conversation: prev, metadata });
         // A resumed response can already exist in history; explicit framing

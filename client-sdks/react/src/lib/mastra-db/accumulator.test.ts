@@ -663,38 +663,18 @@ describe('accumulateChunk - lifecycle', () => {
     expect(out[0].content.parts).toEqual([{ type: 'error', error: { name: 'Error', message: 'boom' } }]);
   });
 
-  // A provider failure reaches the client as the AI SDK's call error: its request is the whole model request, with
-  // the system prompt, the conversation and every tool schema. Only what the server saves for the failure is shown.
-  it('keeps only the name, message and provider details of a provider failure, never the request it sent', () => {
-    const out = reduce([
-      errorChunk({
-        name: 'AI_APICallError',
-        message: 'Bad Request',
-        url: 'https://api.openai.com/v1/responses',
-        requestBodyValues: {
-          model: 'gpt-5',
-          instructions: 'You are a secret support agent',
-          tools: [{ name: 'refund' }],
-        },
-        statusCode: 400,
-        responseHeaders: { 'x-request-id': 'req_123' },
-        responseBody: '{"error":{"message":"Invalid tool schema"}}',
-        isRetryable: false,
-      }),
-    ]);
-    expect(out[0].content.parts).toEqual([
-      {
-        type: 'error',
-        error: {
-          name: 'AI_APICallError',
-          message: 'Bad Request',
-          statusCode: 400,
-          responseBody: '{"error":{"message":"Invalid tool schema"}}',
-        },
-      },
-    ]);
-    expect(JSON.stringify(out)).not.toContain('You are a secret support agent');
-    expect(JSON.stringify(out)).not.toContain('api.openai.com');
+  // The server sends why a run failed in the one form it also saves; the chat shows it as sent.
+  it('shows a failure as the server sent it', () => {
+    const sent = {
+      name: 'AI_APICallError',
+      message: 'Bad Request',
+      url: 'https://api.openai.com',
+      statusCode: 400,
+      isRetryable: false,
+      cause: { name: 'Error', message: 'Invalid tool schema' },
+    };
+    const out = reduce([errorChunk(sent)]);
+    expect(out[0].content.parts).toEqual([{ type: 'error', error: sent }]);
   });
 
   it('shows a failure a server already reduced to its saved form as the server saved it', () => {
@@ -710,6 +690,12 @@ describe('accumulateChunk - lifecycle', () => {
     };
     const out = reduce([errorChunk(saved)]);
     expect(out[0].content.parts).toEqual([{ type: 'error', error: saved }]);
+  });
+
+  // A server that predates the one form sends a plain Error as its own fields plus the message, with no name.
+  it('keeps the message of a failure sent without a name', () => {
+    const out = reduce([errorChunk({ message: 'boom' })]);
+    expect(out[0].content.parts).toEqual([{ type: 'error', error: { name: 'Error', message: 'boom' } }]);
   });
 
   it('names a failure that carries no name or message as an unknown error', () => {

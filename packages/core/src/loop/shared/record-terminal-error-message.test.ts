@@ -175,6 +175,7 @@ describe('recordTerminalErrorMessage', () => {
     messageList.add('what is the weather?', 'input');
 
     const recorded = recordTerminalErrorMessage({
+      runId: 'run-1',
       messageList,
       attemptId: 'attempt-1',
       activeId: 'attempt-1',
@@ -192,7 +193,7 @@ describe('recordTerminalErrorMessage', () => {
 
   it('generates a synchronous UUID when neither response id is available', () => {
     const messageList = makeList();
-    const recorded = recordTerminalErrorMessage({ messageList, error: new Error('model exploded') });
+    const recorded = recordTerminalErrorMessage({ messageList, runId: 'run-1', error: new Error('model exploded') });
 
     expect(recorded?.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
@@ -204,6 +205,7 @@ describe('recordTerminalErrorMessage', () => {
     ] as MastraDBMessage['content']['parts']);
 
     recordTerminalErrorMessage({
+      runId: 'run-1',
       messageList,
       attemptId: 'attempt-1',
       activeId: 'attempt-1',
@@ -218,12 +220,56 @@ describe('recordTerminalErrorMessage', () => {
     ]);
   });
 
+  // A subscriber that reopens a thread gets the failed run's error chunk again (tagged with its runId) next to the
+  // saved failure in history. The run id on the saved message is what tells a client both are the same failure.
+  it('names the failed run on the message it creates for the failure', () => {
+    const messageList = makeList();
+    messageList.add('what is the weather?', 'input');
+
+    const recorded = recordTerminalErrorMessage({
+      runId: 'run-7',
+      messageList,
+      attemptId: 'attempt-1',
+      activeId: 'attempt-1',
+      error: new Error('model exploded'),
+    });
+
+    expect(recorded?.content.metadata).toEqual({ runId: 'run-7' });
+  });
+
+  it('names the failed run on the partial reply it adds the failure to, keeping what that reply already noted', () => {
+    const messageList = makeList();
+    messageList.add('what is the weather?', 'input');
+    messageList.add(
+      {
+        id: 'attempt-1',
+        role: 'assistant',
+        createdAt: new Date(),
+        content: { format: 2, parts: [{ type: 'text', text: 'partial answer' }], metadata: { widget: 'weather' } },
+      },
+      'response',
+    );
+
+    recordTerminalErrorMessage({
+      runId: 'run-7',
+      messageList,
+      attemptId: 'attempt-1',
+      activeId: 'attempt-1',
+      error: new Error('model exploded'),
+    });
+
+    const assistant = messageList.get.all.db().find(message => message.role === 'assistant');
+    expect(assistant?.content.metadata).toEqual({ widget: 'weather', runId: 'run-7' });
+    expect(assistant?.content.parts.map(part => part.type)).toEqual(['text', 'error']);
+  });
+
   it('attaches to the attempt record after the response id was rotated, without splitting it', () => {
     const messageList = makeListWithPartialAttempt('attempt-1', [
       { type: 'text', text: 'partial answer' },
     ] as MastraDBMessage['content']['parts']);
 
     recordTerminalErrorMessage({
+      runId: 'run-1',
       messageList,
       attemptId: 'attempt-1',
       activeId: 'rotated-2',
@@ -251,6 +297,7 @@ describe('recordTerminalErrorMessage', () => {
     messageList.add('what is the weather?', 'input');
 
     recordTerminalErrorMessage({
+      runId: 'run-1',
       messageList,
       attemptId: 'attempt-1',
       activeId: 'attempt-1',
@@ -272,12 +319,14 @@ describe('recordTerminalErrorMessage', () => {
     ] as MastraDBMessage['content']['parts']);
 
     const first = recordTerminalErrorMessage({
+      runId: 'run-1',
       messageList,
       attemptId: 'attempt-1',
       activeId: 'attempt-1',
       error: new Error('model exploded'),
     });
     const second = recordTerminalErrorMessage({
+      runId: 'run-1',
       messageList,
       attemptId: 'attempt-1',
       activeId: 'attempt-1',
@@ -296,6 +345,7 @@ describe('recordTerminalErrorMessage', () => {
     ] as MastraDBMessage['content']['parts']);
 
     recordTerminalErrorMessage({
+      runId: 'run-1',
       messageList,
       attemptId: 'attempt-1',
       activeId: 'attempt-1',
@@ -320,6 +370,7 @@ describe('recordTerminalErrorMessage', () => {
     expect(messageList.drainUnsavedMessages().map(message => message.id)).toContain('attempt-1');
 
     recordTerminalErrorMessage({
+      runId: 'run-1',
       messageList,
       attemptId: 'attempt-1',
       activeId: 'attempt-1',
@@ -335,7 +386,7 @@ describe('recordTerminalErrorMessage', () => {
     const messageList = makeList();
     messageList.add('what is the weather?', 'input');
 
-    const recorded = recordTerminalErrorMessage({ messageList, error: new Error('model exploded') });
+    const recorded = recordTerminalErrorMessage({ messageList, runId: 'run-1', error: new Error('model exploded') });
 
     const assistants = messageList.get.all.db().filter(message => message.role === 'assistant');
     expect(assistants).toHaveLength(1);
@@ -359,6 +410,7 @@ describe('recordTerminalErrorMessage', () => {
     );
 
     recordTerminalErrorMessage({
+      runId: 'run-1',
       messageList,
       attemptId: 'attempt-1',
       activeId: 'attempt-1',
@@ -382,7 +434,7 @@ describe('recordTerminalErrorMessage', () => {
     });
     (error as Error & { self?: unknown }).self = error;
 
-    recordTerminalErrorMessage({ messageList, attemptId: 'attempt-1', activeId: 'attempt-1', error });
+    recordTerminalErrorMessage({ messageList, runId: 'run-1', attemptId: 'attempt-1', activeId: 'attempt-1', error });
 
     const serialized = JSON.stringify(messageList.serialize());
     expect(() => JSON.parse(serialized)).not.toThrow();

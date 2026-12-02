@@ -2933,6 +2933,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         });
         recordTerminalErrorMessage({
           messageList,
+          runId,
           attemptId: terminalInputStepFailure.attemptMessageId,
           activeId: currentMessageId,
           error,
@@ -3309,6 +3310,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         materializeFailedAttempt = undefined;
         recordTerminalErrorMessage({
           messageList,
+          runId,
           attemptId: attemptMessageId,
           activeId: currentMessageId,
           error: deferredError,

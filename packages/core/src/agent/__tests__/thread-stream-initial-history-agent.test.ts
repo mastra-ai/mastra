@@ -185,6 +185,22 @@ describe.each([
     expect(chunks[2]).toMatchObject({ runId: failed.runId, payload: { status: 'failed' } });
   });
 
+  // The reopened history already holds the saved failure, and the outcome tells why the run failed again: the run id
+  // both carry is how the app shows that failure once.
+  it('gives the failure saved in history the run id the replayed failure carries', async () => {
+    const { agent } = setup(delayBacklog);
+    const failed = await agent.stream('fail please', { memory, maxRetries: 0 });
+    await drain(failed);
+
+    const [history, replayed] = await historyThenChunks(agent);
+
+    const saved = (history!.payload.messages as Array<{ content: { parts: { type: string }[]; metadata?: object } }>)
+      .filter(message => message.content.parts.some(part => part.type === 'error'))
+      .map(message => message.content.metadata);
+    expect(saved).toEqual([expect.objectContaining({ runId: failed.runId })]);
+    expect(replayed).toMatchObject({ type: 'error', runId: failed.runId });
+  });
+
   // Core trims a failed run's unsaved output 30 seconds after it ends and keeps only its outcome. A phone offline for
   // longer, or a stream reopened after a minute of silence, reopened after that: it learned the reply failed, not why.
   it('tells a subscriber that reopens once the failed run output was trimmed why it failed', async () => {

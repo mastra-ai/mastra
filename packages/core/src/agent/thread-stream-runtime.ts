@@ -8294,9 +8294,11 @@ export class AgentThreadStreamRuntime {
           } else if (flush) {
             enqueueRun(deferredRecord);
           } else {
-            // Unpersisted terminal run (mid-stream failure surfaces as
-            // `run-completed` on the wire, aborts as `run-aborted`): no stored
-            // message backs its partial content, so it must not replay.
+            // A failed run (`run-completed` with persisted: false) or an aborted
+            // one: its parts don't replay. A failed run saves what it wrote with
+            // its error part (stamped with its runId), but only after its
+            // `run-completed` is published, so nothing here can tell whether the
+            // history read holds it. Why it failed still goes with its outcome.
             discardDeferredRun(eventStreamId);
           }
         }

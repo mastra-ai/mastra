@@ -62,15 +62,15 @@ describe('useChat when the reply fails mid-stream', () => {
     expect(JSON.stringify(result.current.messages)).toContain(PARTIAL_TEXT);
   });
 
-  // A server that doesn't trim errors sends the provider failure as the AI SDK's call error, whose request is the whole
-  // model request: the system prompt, the conversation and every tool schema. The chat showed it as the reply's text.
-  it('shows why the reply failed as an error, never the model request the failure carried', async () => {
+  // The server sends why a run failed in the form it saves it: name, message and what the provider said. The chat
+  // showed that object as the reply's text, as JSON.
+  it('shows why the reply failed as an error part, as the server sent it, never as JSON text', async () => {
     const providerFailure = {
       name: 'AI_APICallError',
       message: FAILURE_MESSAGE,
-      url: 'https://api.anthropic.com/v1/messages',
-      requestBodyValues: { model: 'claude-sonnet-4-5', system: 'You are a secret support agent' },
+      url: 'https://api.anthropic.com',
       statusCode: 529,
+      isRetryable: true,
     };
     server.use(
       http.post<never, StreamParams>(`${TEST_BASE_URL}/api/agents/agent-1/stream`, async ({ request }) => {
@@ -93,10 +93,7 @@ describe('useChat when the reply fails mid-stream', () => {
 
     const failures = result.current.messages.filter(message => message.content.metadata?.status === 'error');
     expect(failures).toHaveLength(1);
-    expect(failures[0]!.content.parts).toEqual([
-      { type: 'error', error: { name: 'AI_APICallError', message: FAILURE_MESSAGE, statusCode: 529 } },
-    ]);
-    expect(JSON.stringify(result.current.messages)).not.toContain('You are a secret support agent');
+    expect(failures[0]!.content.parts).toEqual([{ type: 'error', error: providerFailure }]);
   });
 
   it('rejects sendMessage and stops running when the connection drops without an error chunk', async () => {

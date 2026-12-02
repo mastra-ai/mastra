@@ -127,6 +127,44 @@ describe('agent error surfaces', () => {
       expect(carrier.role).toBe('assistant');
       expect(carrier.content.parts.map(part => part.type)).toEqual(['text', 'error']);
     });
+
+    // A client that reopens the thread gets the failed run's error chunk again, tagged with the run id, next to the
+    // saved failure in history: the run id on the saved message is how it shows the failure once.
+    it.each([
+      [
+        'the model refuses the call',
+        () =>
+          new MockLanguageModelV2({
+            doStream: async () => {
+              throw new Error('overloaded');
+            },
+          }),
+      ],
+      ['the reply breaks off mid-stream', () => createPartialThenErrorModel('overloaded')],
+    ])('saves the failure under the run that failed when %s', async (_case, createModel) => {
+      const mockMemory = new MockMemory();
+      const agent = new Agent({
+        id: 'run-tagged-terminal-error-agent',
+        name: 'Run Tagged Terminal Error Agent',
+        instructions: 'test',
+        model: createModel(),
+        memory: mockMemory,
+        errorProcessorDefaults: false,
+      });
+
+      const result = await agent.stream('tell me something', {
+        memory: { thread: 'thread-run-tagged-error', resource: 'resource-run-tagged-error' },
+        modelSettings: { maxRetries: 0 },
+      });
+      for await (const _chunk of result.fullStream) {
+        // drain so the run reaches its terminal error path
+      }
+
+      const messages = await recallAll(mockMemory, 'thread-run-tagged-error', 'resource-run-tagged-error');
+      const failed = messages.filter(message => (message.content?.parts ?? []).some(part => part.type === 'error'));
+      expect(failed).toHaveLength(1);
+      expect(failed[0]!.content.metadata).toMatchObject({ runId: result.runId });
+    });
   });
   describe('error handling consistency', () => {
     it('should preserve full APICallError in fullStream chunk, onError callback, and result.error', async () => {

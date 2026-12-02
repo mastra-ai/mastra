@@ -907,6 +907,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             recordTerminalError: error => {
               recordTerminalErrorMessage({
                 messageList,
+                runId,
                 attemptId: attemptMessageId,
                 activeId: currentMessageId,
                 error,
@@ -1825,6 +1826,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 materializeStreamedMessages?.();
                 recordTerminalErrorMessage({
                   messageList,
+                  runId,
                   attemptId: materializationMessageId,
                   activeId: currentMessageId,
                   error,

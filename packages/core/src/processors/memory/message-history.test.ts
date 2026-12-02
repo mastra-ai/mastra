@@ -877,6 +877,7 @@ describe('MessageHistory', () => {
       // A terminal failure recorded as an `error` part produces a real assistant
       // response message, which is saved alongside the user message.
       recordTerminalErrorMessage({
+        runId: 'run-1',
         messageList,
         attemptId: 'msg-3',
         activeId: 'msg-3',
@@ -944,6 +945,7 @@ describe('MessageHistory', () => {
       // The response id rotated after the partial output was stored, so the
       // error part has to land on the attempt's record instead of a new one.
       recordTerminalErrorMessage({
+        runId: 'run-1',
         messageList,
         attemptId: 'msg-3',
         activeId: 'msg-rotated',

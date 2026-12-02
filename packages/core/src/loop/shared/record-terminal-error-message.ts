@@ -78,6 +78,12 @@ export type RecordTerminalErrorMessageArgs = {
    * rotated it, in which case it no longer matches `attemptId`.
    */
   activeId?: string;
+  /**
+   * The run that failed. Saved as the message's `metadata.runId`: a subscriber
+   * that reopens the thread is told why the run failed again (an error chunk
+   * carrying this run id) next to this saved message, and matches the two by it.
+   */
+  runId: string;
   error: unknown;
 };
 
@@ -91,6 +97,7 @@ export function recordTerminalErrorMessage({
   messageList,
   attemptId,
   activeId,
+  runId,
   error,
 }: RecordTerminalErrorMessageArgs): MastraDBMessage | undefined {
   const errorPart: MastraErrorPart = { type: 'error', error: toPersistedErrorIdentity(error) };
@@ -110,6 +117,7 @@ export function recordTerminalErrorMessage({
     if (targetParts.some(part => part?.type === 'error')) return target;
 
     targetParts.push(errorPart);
+    target.content.metadata = { ...target.content.metadata, runId };
     // Re-add the same object rather than a copy: MessageList tracks messages by
     // identity, so this re-registers the record as unsaved (a debounced mid-run
     // flush may already have drained it) without leaving a stale duplicate
@@ -127,7 +135,7 @@ export function recordTerminalErrorMessage({
     id: id ?? globalThis.crypto.randomUUID(),
     role: 'assistant',
     createdAt: new Date(),
-    content: { format: 2, parts: [errorPart] },
+    content: { format: 2, parts: [errorPart], metadata: { runId } },
   };
 
   messageList.add(message, 'response', { merge: false });

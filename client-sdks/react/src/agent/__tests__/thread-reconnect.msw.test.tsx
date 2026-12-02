@@ -86,8 +86,8 @@ const stored = (id: string, role: 'user' | 'assistant', text: string) => ({
 const history = (activeRunId: string | null) =>
   chunk('thread-history', { messages: [], hasMore: false, activeRunId }, '');
 
-// What the server stored of a reply that failed: what it wrote, then why it failed as an error part.
-const storedFailure = (id: string, text: string, error: { name: string; message: string; statusCode?: number }) => ({
+// What the server stored of a reply that failed: what it wrote, then why it failed as an error part, under the run.
+const storedFailure = (id: string, text: string, error: { name: string; message: string }, runId = 'run-1') => ({
   ...stored(id, 'assistant', text),
   content: {
     format: 2,
@@ -95,19 +95,12 @@ const storedFailure = (id: string, text: string, error: { name: string; message:
       { type: 'text', text },
       { type: 'error', error },
     ],
+    metadata: { runId },
   },
 });
 
-// The error chunk a server that doesn't trim errors sends when the model provider fails: the AI SDK's call error, with
-// the whole model request in it.
-const providerFailure = {
-  name: 'AI_APICallError',
-  message: 'The model is overloaded',
-  url: 'https://api.anthropic.com/v1/messages',
-  requestBodyValues: { model: 'claude-sonnet-4-5', system: 'You are a secret support agent' },
-  statusCode: 529,
-};
-const savedProviderFailure = { name: 'AI_APICallError', message: 'The model is overloaded', statusCode: 529 };
+// Why a run failed, as the server sends and saves it.
+const overloaded = { name: 'AI_APICallError', message: 'The model is overloaded', statusCode: 529 };
 
 // Every message that shows a failure.
 const shownFailures = (messages: MastraDBMessage[]) =>
@@ -399,14 +392,14 @@ describe('useChat when the thread stream drops mid-reply', () => {
   });
 
   // The failure arrives live, then core replays it to the reopened stream, whose history holds it as saved.
-  it('shows why the reply failed once, as an error part, when the stream reopens after it failed live', async () => {
+  it('shows why the reply failed once, as the server saved it, when the stream reopens after it failed live', async () => {
     const { streams } = givenThreadStreams();
     const { result, unmount } = renderChat();
     try {
       await waitFor(() => expect(streams).toHaveLength(1));
       await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
       await streams[0]!.emit(chunk('text-delta', { id: 'text-1', text: 'Here is the first half' }));
-      await streams[0]!.emit(chunk('error', { error: providerFailure }));
+      await streams[0]!.emit(chunk('error', { error: overloaded }));
       await streams[0]!.emit(chunk('thread-run-status', { status: 'failed' }));
       await waitFor(() => expect(result.current.isRunning).toBe(false));
 
@@ -416,34 +409,79 @@ describe('useChat when the thread stream drops mid-reply', () => {
         chunk(
           'thread-history',
           {
-            messages: [storedFailure('msg-1', 'Here is the first half', savedProviderFailure)],
+            messages: [storedFailure('msg-1', 'Here is the first half', overloaded)],
             hasMore: false,
             activeRunId: null,
           },
           '',
         ),
       );
-      await streams[1]!.emit(chunk('error', { error: providerFailure }));
+      await streams[1]!.emit(chunk('error', { error: overloaded }));
       await streams[1]!.emit(chunk('thread-run-status', { status: 'failed' }));
 
       const failures = shownFailures(result.current.messages);
-      expect(failures).toHaveLength(1);
-      expect(failures[0]!.content.parts).toEqual([{ type: 'error', error: savedProviderFailure }]);
-      expect(JSON.stringify(result.current.messages)).not.toContain('You are a secret support agent');
+      expect(failures.map(message => message.id)).toEqual(['msg-1']);
+      expect(failures[0]!.content.parts).toEqual([
+        { type: 'text', text: 'Here is the first half' },
+        { type: 'error', error: overloaded },
+      ]);
     } finally {
       unmount();
     }
   });
 
-  // The reopened stream's history holds the reply as stored, failure included, before core replays why it failed.
-  it('shows why the reply failed once when the reopened history already holds it', async () => {
+  // The stream reopened before the server saved the failed reply: its history didn't hold the failure yet, so the app
+  // showed the replayed one. The next reopen's history holds it as saved, and core replays it again.
+  it('shows why the reply failed once, as the server saved it, when a later history brings the saved failure', async () => {
     const { streams } = givenThreadStreams();
     const { result, unmount } = renderChat();
     try {
       await waitFor(() => expect(streams).toHaveLength(1));
       await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
       await streams[0]!.emit(chunk('text-delta', { id: 'text-1', text: 'Here is the first half' }));
-      await waitFor(() => expect(result.current.isRunning).toBe(true));
+      await streams[0]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+      await streams[1]!.emit(history(null));
+      await streams[1]!.emit(chunk('error', { error: overloaded }));
+      await streams[1]!.emit(chunk('thread-run-status', { status: 'failed' }));
+      await waitFor(() => expect(shownFailures(result.current.messages)).toHaveLength(1));
+
+      await streams[1]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(streams).toHaveLength(3), { timeout: 3000 });
+      await streams[2]!.emit(
+        chunk(
+          'thread-history',
+          {
+            messages: [storedFailure('msg-1', 'Here is the first half', overloaded)],
+            hasMore: false,
+            activeRunId: null,
+          },
+          '',
+        ),
+      );
+      await streams[2]!.emit(chunk('error', { error: overloaded }));
+      await streams[2]!.emit(chunk('thread-run-status', { status: 'failed' }));
+
+      expect(shownFailures(result.current.messages).map(message => message.id)).toEqual(['msg-1']);
+    } finally {
+      unmount();
+    }
+  });
+
+  // Two replies in a row fail the same way, say an overloaded model: each failed, and each shows why.
+  it('shows why each of two replies that failed the same way failed when the stream reopens', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      for (const run of ['run-1', 'run-2']) {
+        const messageId = run === 'run-1' ? 'msg-1' : 'msg-2';
+        await streams[0]!.emit(chunk('start', { messageId }, run));
+        await streams[0]!.emit(chunk('text-delta', { id: `text-${run}`, text: 'Let me check' }, run));
+        await streams[0]!.emit(chunk('error', { error: overloaded }, run));
+        await streams[0]!.emit(chunk('thread-run-status', { status: 'failed' }, run));
+      }
+      await waitFor(() => expect(shownFailures(result.current.messages)).toHaveLength(2));
 
       await streams[0]!.drop(new TypeError('network error'));
       await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
@@ -451,18 +489,22 @@ describe('useChat when the thread stream drops mid-reply', () => {
         chunk(
           'thread-history',
           {
-            messages: [storedFailure('msg-1', 'Here is the first half', savedProviderFailure)],
+            messages: [
+              storedFailure('msg-1', 'Let me check', overloaded, 'run-1'),
+              storedFailure('msg-2', 'Let me check', overloaded, 'run-2'),
+            ],
             hasMore: false,
             activeRunId: null,
           },
           '',
         ),
       );
-      await streams[1]!.emit(chunk('error', { error: providerFailure }));
-      await streams[1]!.emit(chunk('thread-run-status', { status: 'failed' }));
+      for (const run of ['run-1', 'run-2']) {
+        await streams[1]!.emit(chunk('error', { error: overloaded }, run));
+        await streams[1]!.emit(chunk('thread-run-status', { status: 'failed' }, run));
+      }
 
-      await waitFor(() => expect(result.current.isRunning).toBe(false));
-      expect(shownFailures(result.current.messages).map(message => message.id)).toEqual(['msg-1']);
+      expect(shownFailures(result.current.messages).map(message => message.id)).toEqual(['msg-1', 'msg-2']);
     } finally {
       unmount();
     }
@@ -688,31 +730,41 @@ describe('useChat when the thread stream drops mid-reply', () => {
 // Core replays why the thread's last reply failed to every stream that opens after it, right behind the history that
 // already holds that failure as saved.
 describe('useChat when it opens on a thread whose last reply failed', () => {
+  const openedOn = (messages: unknown[]) =>
+    chunk('thread-history', { messages, hasMore: false, activeRunId: null }, '');
+  const failedThread = [
+    stored('question-1', 'user', 'The first?'),
+    storedFailure('msg-1', 'Here is the first half', overloaded),
+  ];
+
   it('shows why the reply failed once, as the server saved it', async () => {
     const { streams } = givenThreadStreams();
     const { result, unmount } = renderChat({ withInitialHistory: true });
     try {
       await waitFor(() => expect(streams).toHaveLength(1));
-      await streams[0]!.emit(
-        chunk(
-          'thread-history',
-          {
-            messages: [
-              stored('question-1', 'user', 'The first?'),
-              storedFailure('msg-1', 'Here is the first half', savedProviderFailure),
-            ],
-            hasMore: false,
-            activeRunId: null,
-          },
-          '',
-        ),
-      );
-      await streams[0]!.emit(chunk('error', { error: providerFailure }));
+      await streams[0]!.emit(openedOn(failedThread));
+      await streams[0]!.emit(chunk('error', { error: overloaded }));
       await streams[0]!.emit(chunk('thread-run-status', { status: 'failed' }));
 
       await waitFor(() => expect(result.current.messages.map(message => message.id)).toEqual(['question-1', 'msg-1']));
       expect(shownFailures(result.current.messages).map(message => message.id)).toEqual(['msg-1']);
-      expect(JSON.stringify(result.current.messages)).not.toContain('You are a secret support agent');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('shows why the reply failed as an error part under what it wrote, when nothing replays it', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat({ withInitialHistory: true });
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(openedOn(failedThread));
+
+      await waitFor(() => expect(result.current.messages.map(message => message.id)).toEqual(['question-1', 'msg-1']));
+      expect(result.current.messages[1]!.content.parts).toEqual([
+        { type: 'text', text: 'Here is the first half' },
+        { type: 'error', error: overloaded },
+      ]);
     } finally {
       unmount();
     }

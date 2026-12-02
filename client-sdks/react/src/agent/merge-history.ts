@@ -15,6 +15,20 @@ const storedClientMessageId = (message: MastraDBMessage): string | undefined => 
   return typeof clientMessageId === 'string' ? clientMessageId : undefined;
 };
 
+// The runs whose failure history holds as saved. What the page built of such a run from the stream (what it wrote, and
+// why it failed, replayed or live) gives way to the stored messages, so the failure shows once, as saved.
+const runsSavedAsFailed = (history: MastraDBMessage[]): Set<string> =>
+  new Set(
+    history.flatMap(message => {
+      const runId = message.content.metadata?.runId;
+      return message.role === 'assistant' &&
+        typeof runId === 'string' &&
+        message.content.parts.some(part => part.type === 'error')
+        ? [runId]
+        : [];
+    }),
+  );
+
 export const mergeHistoryIntoConversation = ({
   conversation,
   history,
@@ -39,9 +53,14 @@ export const mergeHistoryIntoConversation = ({
   latestRunId?: string;
 }): MastraDBMessage[] => {
   const previousById = new Map(previousHistory.map(message => [message.id, message]));
-  const fromActiveRun = (message: MastraDBMessage) =>
-    !!activeRunId && message.role === 'assistant' && message.content.metadata?.runId === activeRunId;
-  const live = conversation.filter(message => previousById.get(message.id) !== message && !fromActiveRun(message));
+  const failedRunIds = runsSavedAsFailed(history);
+  const fromStoredRun = (message: MastraDBMessage) => {
+    const runId = message.content.metadata?.runId;
+    return (
+      message.role === 'assistant' && typeof runId === 'string' && (runId === activeRunId || failedRunIds.has(runId))
+    );
+  };
+  const live = conversation.filter(message => previousById.get(message.id) !== message && !fromStoredRun(message));
   const liveById = new Map(live.map(message => [message.id, message]));
   const liveClientMessageIds = new Set(live.flatMap(message => liveClientMessageId(message) ?? []));
   const historyIds = new Set(history.map(message => message.id));
@@ -104,8 +123,9 @@ export const mergeHistoryIntoConversation = ({
 /**
  * History that arrives when a dropped subscription reopens. The page may be
  * shorter than what is on screen, so keep every message in place and only
- * swap the interrupted run's live copies for the stored ones; the stream that
- * follows re-sends that run's unsaved steps. Stored messages that are new
+ * swap the live copies of the interrupted run, and of runs whose failure the
+ * history holds as saved, for the stored ones; the stream that follows
+ * re-sends the interrupted run's unsaved steps. Stored messages that are new
  * (saved while disconnected) are appended.
  */
 export const mergeReconnectHistory = ({
@@ -118,8 +138,13 @@ export const mergeReconnectHistory = ({
   runId?: string;
 }): MastraDBMessage[] => {
   const historyById = new Map(history.map(message => [message.id, message]));
+  const failedRunIds = runsSavedAsFailed(history);
   const kept = conversation.flatMap(message => {
-    const fromRun = !!runId && message.role === 'assistant' && message.content.metadata?.runId === runId;
+    const messageRunId = message.content.metadata?.runId;
+    const fromRun =
+      message.role === 'assistant' &&
+      typeof messageRunId === 'string' &&
+      (messageRunId === runId || failedRunIds.has(messageRunId));
     if (!fromRun) return [message];
     const stored = historyById.get(message.id);
     return stored ? [stored] : [];
