@@ -364,9 +364,11 @@ async function applyCreatedThreadRecallScope(
     await saveRecallScope(session, recallScopes, thread.id, scope);
     return;
   }
+  // A source that is gone leaves the clone with the default.
   const pending = resolveThreadRecallScope(recallScopes, sourceThreadId, async threadId => {
-    return (await session.thread.getById({ threadId }))?.metadata as Record<string, unknown> | undefined;
-  });
+    const stored = await session.thread.getById({ threadId });
+    return stored ? (stored.metadata ?? {}) : undefined;
+  }).then(scope => scope ?? 'resource');
   recallScopes.scopes.set(thread.id, pending);
   let scope: RecallScope;
   try {
