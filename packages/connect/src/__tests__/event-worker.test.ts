@@ -455,10 +455,11 @@ describe('ConnectEventWorker', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
-  it('leaves an event unhandled when stopped while its handler waits to be retried', async () => {
+  it('leaves an event unhandled when stopped while its handler waits to be retried, and its successors unstarted', async () => {
     const service = await eventsService([
       { provider: 'linear', eventType: 'Issue.create', payload: { data: { id: 'a1' } } },
       { provider: 'linear', eventType: 'Issue.create', payload: { data: { id: 'a2' } } },
+      { provider: 'linear', eventType: 'Issue.create', payload: { data: { id: 'a3' } } },
     ]);
     const saved: Array<string | undefined> = [];
     const calls: string[] = [];
@@ -475,10 +476,43 @@ describe('ConnectEventWorker', () => {
     await vi.waitFor(() => expect(calls).toEqual(['11', '12']));
 
     await worker.stop({ drainTimeout: 5_000 });
+    await new Promise(resolve => setTimeout(resolve, 20));
 
-    // A restart must see event 12 again.
+    // A restart must see events 12 and 13 again, and 13 must not run before 12.
     expect(saved.at(-1)).toBe('11');
     expect(calls).toEqual(['11', '12']);
+  });
+
+  it('stops while more events than it reads ahead wait behind one being retried', async () => {
+    const service = await eventsService(
+      Array.from(
+        { length: 101 },
+        (_, i): Delivery => ({ provider: 'linear', eventType: 'Issue.create', payload: { data: { id: `s${i}` } } }),
+      ),
+    );
+    const calls: string[] = [];
+    const { worker } = await run(
+      service.url,
+      {
+        linear: ({ event }) => {
+          if (event.eventType !== 'Issue.create') return;
+          calls.push(event.payload.data.id);
+          throw new Error('down');
+        },
+      },
+      { retry: { delayMs: 60_000 } },
+    );
+    await vi.waitFor(() => expect(calls).toEqual(['s0']));
+    // Let the reader fill the 100 pending slots and wait for room for the 101st.
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const stopped = await Promise.race([
+      worker.stop().then(() => 'stopped'),
+      new Promise(resolve => setTimeout(() => resolve('hung'), 2_000)),
+    ]);
+
+    expect(stopped).toBe('stopped');
+    expect(calls).toEqual(['s0']);
   });
 
   it('rejects retry options that could never be met', () => {
@@ -562,6 +596,28 @@ describe('ConnectEventWorker', () => {
         'Connect event worker subscription ended; subscribing again',
         expect.objectContaining({ error: expect.objectContaining({ code: 'invalid_cursor' }) }),
       );
+    });
+
+    it('starts at the newest event when its cursor is rejected while the event it names is still being handled', async () => {
+      // Any request naming a cursor is rejected; one without streams the newest event.
+      const tailOnly: Handler = (req, res) => (req.headers['last-event-id'] ? rejectCursor : stream('21'))(req, res);
+      const service = await endingService(['11'], [tailOnly]);
+      let release!: () => void;
+      const blocked = new Promise<void>(resolve => (release = resolve));
+      const handled: string[] = [];
+      await run(service.url, {
+        linear: async ({ event }) => {
+          if (event.id === '11') await blocked;
+          handled.push(event.id);
+        },
+      });
+
+      // The subscription's own reconnect after event 11 is rejected while 11 is still being handled.
+      await vi.waitFor(() => expect(service.requests).toHaveLength(2), { timeout: 5_000 });
+      release();
+
+      await vi.waitFor(() => expect(handled).toEqual(['11', '21']), { timeout: 5_000 });
+      expect(service.requests.map(request => request.headers['last-event-id'])).toEqual([undefined, '11', undefined]);
     });
 
     it('backs off while the service keeps refusing it, and stops trying when stopped', async () => {
