@@ -43161,8 +43161,8 @@
     },
     "job:store/pg": {
       "tier": "in",
-      "since": "2026-12-01",
-      "last_failure": "2026-12-01",
+      "since": "2026-12-02",
+      "last_failure": "2026-12-02",
       "reason": "versioning-fail",
       "pr_failures": {
         "133714637078": {
