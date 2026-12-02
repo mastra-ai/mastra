@@ -1,5 +1,50 @@
 # @mastra/platform
 
+## 1.15.0-alpha.4
+
+### Patch Changes
+
+- Updated the `glob` dependency to 14.0.6. ([#32068](https://github.com/mastra-ai/mastra/pull/32068))
+
+- Updated dependencies [[`dd7747f`](https://github.com/mastra-ai/mastra/commit/dd7747f8dc6ff8d832b09d9d36c8888a9de03b9a), [`bc0dd40`](https://github.com/mastra-ai/mastra/commit/bc0dd406fa41f26352eb1ffbcfb00af359d4a92d), [`ee2b8af`](https://github.com/mastra-ai/mastra/commit/ee2b8afe4148aef7e3d6ec5fe107d605ea308cc9), [`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`b301361`](https://github.com/mastra-ai/mastra/commit/b30136118c99e19364b284ddf428dfde0db44296), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`e14647c`](https://github.com/mastra-ai/mastra/commit/e14647cc665d255da0800d310f2db1f1913b0385), [`06bb991`](https://github.com/mastra-ai/mastra/commit/06bb991846cd9b703ce25713e8f0d4c858b10326), [`a0723ef`](https://github.com/mastra-ai/mastra/commit/a0723efab8c9d3c05b04863fb10e0727a0e9205f), [`a6860f9`](https://github.com/mastra-ai/mastra/commit/a6860f943de6c4d5557b7953a4be8db9785c4b3e), [`4ffffaf`](https://github.com/mastra-ai/mastra/commit/4ffffaf5cac84e06caeb94be4d7f1a545d39bcb2), [`082403c`](https://github.com/mastra-ai/mastra/commit/082403c9f342947e3dedb0e9627730c1e72d4886), [`6208dca`](https://github.com/mastra-ai/mastra/commit/6208dca7b29881679c62c133bc21d9d19e951e43), [`b8ef62f`](https://github.com/mastra-ai/mastra/commit/b8ef62f268642d2a06db335bda92f76ba7d8ce01), [`3f626c1`](https://github.com/mastra-ai/mastra/commit/3f626c1a259a229b82231d8319e073c00ca3955b), [`98bc9a1`](https://github.com/mastra-ai/mastra/commit/98bc9a1af6a4975a6d1f4242aa1a692560aa1373), [`3a013e6`](https://github.com/mastra-ai/mastra/commit/3a013e6a0945daf521de15a86f00d6377a8534bf), [`4708010`](https://github.com/mastra-ai/mastra/commit/4708010a263c73d266be55791a7ca3ff691b295b), [`85caa02`](https://github.com/mastra-ai/mastra/commit/85caa02cf85c9af8cfa6e41ae9bf01d99c32f7c4), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`acb4977`](https://github.com/mastra-ai/mastra/commit/acb497763a965d84e2c16304d8a71dd68de1616a), [`9df8504`](https://github.com/mastra-ai/mastra/commit/9df85040c1cd4531ef9917dc27f14ece718b37a7), [`d340a72`](https://github.com/mastra-ai/mastra/commit/d340a724b6cbcdae259ac64227145e5a6184834a), [`a632bca`](https://github.com/mastra-ai/mastra/commit/a632bca5a5203ab0be8eb663f4ab392f24460224), [`b8abc19`](https://github.com/mastra-ai/mastra/commit/b8abc194aa0929373666fe6e40f681149e493a2a), [`b5a9b64`](https://github.com/mastra-ai/mastra/commit/b5a9b6439ac4fbdd42a9fa1e0689ea10f58ae5db)]:
+  - @mastra/core@1.87.0-alpha.19
+
+## 1.15.0-alpha.3
+
+### Patch Changes
+
+- Fixed multi-repository templates failing the whole build when one repository can't be cloned. With `continueOnSetupFailure: true`, a repository whose clone, fetch or checkout fails twice (for example, no access) now writes git's error to `.mastra-sandbox/clone-failed/<repo>`, skips its setup commands, and the build continues with the other repositories. A failed clone, fetch or checkout is tried once more after a few seconds, so a network blip doesn't fail the repository. The next build of a new commit tries the clone again. ([#31989](https://github.com/mastra-ai/mastra/pull/31989))
+
+- Updated dependencies [[`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0-alpha.15
+
+## 1.15.0-alpha.2
+
+### Minor Changes
+
+- Factory environment builds can run from a host's task queue instead of in the request that starts them. ([#31912](https://github.com/mastra-ai/mastra/pull/31912))
+
+  - `QueuedEnvironmentBuilds` enqueues a start task and a status-check task per build; any replica picks them up, and no process keeps a build in memory. Hosts choose which trigger a save or push starts, and can queue a build for any trigger.
+  - Pass `schedules` (a project-scoped `ScheduleService`) to keep the build schedule in host storage; scheduled fires that find the repositories and inputs unchanged record the skip with reason `unchanged`.
+  - `builds.history(projectId)` lists the environment's builds from the sandbox, newest first, with secrets redacted.
+  - `@mastra/platform-workspace`: Platform sandbox builds are read on every call rather than from a per-process cache. Platform keeps no build history of its own, since template builds are shared by the whole environment.
+
+### Patch Changes
+
+- Updated dependencies [[`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/core@1.87.0-alpha.14
+
+## 1.15.0-alpha.1
+
+### Minor Changes
+
+- Added `PlatformClient.requestProject` for calling project-level workspace routes that have no provider segment. ([#31665](https://github.com/mastra-ai/mastra/pull/31665))
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42)]:
+  - @mastra/core@1.87.0-alpha.9
+
 ## 1.14.1-alpha.0
 
 ### Patch Changes

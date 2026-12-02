@@ -74,7 +74,7 @@ constructor({
     isOptional: true,
     defaultValue: 'true',
     description:
-      'Install process exit and signal hooks that disconnect servers and end the process. Set to false when your application handles shutdown, and call disconnect() from that handler. See [Handle shutdown yourself](#handle-shutdown-yourself).',
+      'Install process exit and signal hooks that disconnect servers and end the process. The hooks are shared and removed once the last client that registered them disconnects. Set to false when your application handles shutdown, and call disconnect() from that handler. See [Handle shutdown yourself](#handle-shutdown-yourself).',
   },
   {
     name: 'webhook',
@@ -312,7 +312,7 @@ The client speaks the MCP `2026-07-28` revision. On connect it asks the server w
     type: 'MCPClientCapabilities',
     isOptional: true,
     description:
-      'Client capabilities to advertise: `elicitation` and `extensions`. `elicitation` is only accepted together with an `inputRequests` handler and defaults to form support when a handler is configured. Roots and sampling are not supported.',
+      "Client capabilities to advertise: `elicitation` and `extensions`. `elicitation` is only accepted together with an `inputRequests` handler and defaults to form support when a handler is configured. `extensions` is keyed by extension id: set an entry to `false` or `null` to opt out of an extension Mastra advertises by default (such as `io.modelcontextprotocol/ui` for MCP Apps), or to an object to customise its settings. One exception: enabling the server's `tasks` option takes precedence and advertises `io.modelcontextprotocol/tasks` as `{}`, overriding any entry set here for that id. Roots and sampling are not supported.",
   },
   {
     name: 'inputRequests',
@@ -978,6 +978,32 @@ mcpClient.resources.onListChanged('myWeatherServer', () => {
   // await mcpClient.resources.list();
 })
 ```
+
+### `skills` property
+
+Reads [Agent Skills](https://agentskills.io) that servers serve over the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview). When a skill lists its files, every file is checked against the size and SHA-256 digest the server listed for it. A file that isn't listed, or doesn't match, throws an error whose `cause` is a `SkillVerificationError`.
+
+A skill with `resources: 'dynamic'` lists no files, so its files are returned unchecked with `verified: false`. If your application needs verified content, check `verified` before using a file.
+
+```typescript
+const skills = await mcp.skills.list()
+const [skill] = skills.docsServer
+
+// SKILL.md, with its parsed frontmatter and the markdown after it
+const manifest = await mcp.skills.read('docsServer', skill)
+console.log(manifest.frontmatter.description, manifest.body)
+
+// Another file of the skill, by its path relative to the skill
+const reference = await mcp.skills.read('docsServer', skill, 'references/REFERENCE.md')
+console.log(reference.text)
+```
+
+- `list()`: The skills of every configured server, keyed by server name. A server without the extension lists none.
+- `get(serverName, uri)`: One skill by the URI of its `SKILL.md`, such as `skill://git-workflow/SKILL.md`.
+- `read(serverName, skill, ref?)`: Reads one file, and verifies it when the skill lists its files. `verified` in the result says whether it was checked. `ref` is a path relative to the skill, or an absolute `skill://` URI. Without it, reads the skill's `SKILL.md`. Returns `{ uri, mimeType, bytes, text, verified, frontmatter, body }`. `frontmatter` and `body` are set only for `SKILL.md`.
+- `readDirectory(serverName, uri)`: The files and folders directly inside a skill folder, such as `skill://git-workflow/references`. The server must support directory reads.
+
+The client only reads skills. Deciding which skills an agent uses, and asking a user before loading one, is up to your application.
 
 ### `prompts` property
 
@@ -2049,7 +2075,7 @@ process.once('SIGTERM', async () => {
 })
 ```
 
-Set the option on every `MCPClient` in the process before connecting. Once any client registers the default hooks, the global `SIGINT` and `SIGTERM` listeners remain until the process exits, even after `disconnect()`.
+The default hooks are shared across the process: the first client that registers them installs them, and the last one to disconnect removes them again. A connected client keeps the shutdown behavior above: `SIGINT` and `SIGTERM` disconnect its servers and end the process. After the last client disconnects, the listeners are gone and a later `SIGTERM` runs your own handler to completion. Set `registerProcessHooks: false` on every `MCPClient` in the process before connecting if your application should own shutdown even while clients are connected.
 
 With hooks disabled, your application is responsible for closing MCP connections. In a Mastra server, coordinate `disconnect()` with your server's shutdown lifecycle so in-flight requests can finish using the client.
 

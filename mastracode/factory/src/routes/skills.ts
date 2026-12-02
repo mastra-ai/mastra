@@ -13,14 +13,35 @@ import {
   originalSkillInfo,
   readFactorySkillOriginals,
 } from '../skills/catalog.js';
+import type { FactorySkillOriginal } from '../skills/catalog.js';
 import { formatSkillMessage, resolveSkillInvocation, SkillInvocationError } from '../skills/service.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
-import type { SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
+import type { SkillOverrideRecord, SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import { FACTORY_ROUTE_CONTRACTS, skillCreateBodySchema, skillOverrideSaveRequestSchema } from './contracts.js';
 import type { RouteDependencies } from './route.js';
 import { loose, Route } from './route.js';
+
+/**
+ * The files an edit's copy keeps serving from the original, which the project can't edit: those an existing copy
+ * already keeps, else the original's read-only files.
+ */
+function keptOriginalFiles(original: FactorySkillOriginal, existing: SkillOverrideRecord | null): string[] {
+  if (existing?.kind === 'edit' && existing.files) {
+    return Object.entries(existing.files)
+      .filter(([, content]) => content === null)
+      .map(([filePath]) => filePath);
+  }
+  return Object.keys(original.readOnlyFiles);
+}
+
+/** A saved file at a kept file's path, inside one, or that is the folder of one; the copy can't hold it. */
+function keptFileClash(kept: readonly string[], files: Record<string, string>): string | undefined {
+  return Object.keys(files).find(filePath =>
+    kept.some(other => other === filePath || other.startsWith(`${filePath}/`) || filePath.startsWith(`${other}/`)),
+  );
+}
 
 const MAX_SESSION_ID_LENGTH = 512;
 const MAX_ARGUMENTS_LENGTH = 16_384;
@@ -274,11 +295,28 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
           400,
         );
       }
+      const { files } = request.data;
+      const kept = original && files ? keptOriginalFiles(original, await overrides!.storage.get(scope)) : [];
+      const clash = files ? keptFileClash(kept, files) : undefined;
+      if (clash) {
+        return c.json(
+          {
+            error: 'invalid_skill',
+            message: `"${clash}" clashes with a file of the original that can't be edited here.`,
+          },
+          400,
+        );
+      }
       const write = { ...scope, content: request.data.content, updatedBy: access.userId };
       // A created skill is only updated while it exists, so a save racing a delete doesn't bring it back.
       const saved = original
-        ? await overrides!.storage.upsert({ ...write, baseHash: hashSkillContent(original.raw), kind: 'edit' })
-        : await overrides!.storage.updateCreated(write);
+        ? await overrides!.storage.upsert({
+            ...write,
+            baseHash: hashSkillContent(original.raw),
+            // An edit's copy keeps serving the original's read-only files, which the project can't edit.
+            ...(files ? { files: { ...Object.fromEntries(kept.map(filePath => [filePath, null])), ...files } } : {}),
+          })
+        : await overrides!.storage.updateCreated({ ...write, files });
       if (!saved) return c.json({ error: 'not_found', message: `Skill "${name}" not found.` }, 404);
       await overrides!.audit.emit({
         context: c,
@@ -319,7 +357,7 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
           400,
         );
       }
-      const { name, content } = request.data;
+      const { name, content, files } = request.data;
       const exists = { error: 'skill_exists', message: `A skill named "${name}" already exists. Edit it instead.` };
       if ((await readFactorySkillOriginals(this.deps.skills)).has(name)) return c.json(exists, 409);
       await overrides!.storage.ensureReady();
@@ -328,6 +366,7 @@ export class SkillRoutes extends Route<SkillRoutesDeps> {
         projectId: access.projectId,
         skillName: name,
         content,
+        files,
         updatedBy: access.userId,
       });
       if (!created) return c.json(exists, 409);
