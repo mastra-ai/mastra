@@ -20,7 +20,7 @@ export type SidebarLink = {
   isActive?: boolean;
   variant?: 'default' | 'featured';
   tooltipMsg?: string;
-  /** Shows the caret for a link that opens another sidebar view. Unset, it follows the views' `paths`. */
+  /** Shows the caret for a link that opens another sidebar view. Unset, it follows the nav stack's `viewForUrl`. */
   opensView?: boolean;
   /** @deprecated Prefer nested `children`; accepted for callers still rendering manual sublinks. */
   indent?: boolean;
@@ -135,9 +135,7 @@ function navInteractiveRow({
   // "you are here", and a fill says nothing to a screen reader.
   const current = isActive ? ('page' as const) : undefined;
   const caret =
-    opensView && state !== 'collapsed' ? (
-      <IconChevronRightMedium aria-hidden="true" data-slot="sidebar-nav-caret" className="!size-3.5" />
-    ) : null;
+    opensView && state !== 'collapsed' ? <IconChevronRightMedium aria-hidden="true" className="!size-3.5" /> : null;
 
   if (render || asChild) {
     const slotted = render ?? children;

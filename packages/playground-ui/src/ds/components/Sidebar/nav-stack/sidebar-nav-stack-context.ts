@@ -1,11 +1,10 @@
 import React from 'react';
-import type { ViewPathsStore } from './sidebar-nav-stack-paths';
 
 export type SidebarNavStackContextValue = {
   activeValue: string;
   rootValue: string;
   closeView: (returnFocusRef?: React.RefObject<HTMLElement | null>) => void;
-  viewPaths: ViewPathsStore;
+  viewForUrl?: (url: string) => string | undefined;
 };
 
 export const SidebarNavStackContext = React.createContext<SidebarNavStackContextValue | undefined>(undefined);
