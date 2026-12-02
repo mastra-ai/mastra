@@ -1,5 +1,6 @@
 import { Collapsible } from '@base-ui/react/collapsible';
 import { useEffect, useRef } from 'react';
+import { ScrollArea, ScrollAreaViewport } from '../../ScrollArea';
 import { IconArrowLeft } from '@/ds/icons/central/IconArrowLeft';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { cn } from '@/lib/utils';
@@ -54,49 +55,51 @@ export function ComposerSuggestions({
               </button>
             </div>
           )}
-          <div className="popup-scrollbars menu-scroll max-h-[min(22rem,50dvh)] overscroll-y-contain [--menu-scroll-y:--spacing(1.5)]">
-            <div id={id} role="listbox" aria-label={label} className="flex flex-col gap-px">
-              {items.map((item, index) => (
-                <button
-                  ref={index === activeIndex ? activeOption : undefined}
-                  id={item.id}
-                  key={item.id}
-                  type="button"
-                  role="option"
-                  tabIndex={-1}
-                  aria-selected={index === activeIndex}
-                  aria-current={item.active ? 'true' : undefined}
-                  className={cn(
-                    'flex w-full cursor-pointer items-center justify-between gap-4 rounded-2xl px-2 py-1.5 text-left text-caption transition-colors duration-normal ease-out-custom motion-reduce:transition-none',
-                    index === activeIndex
-                      ? 'bg-fill-subtle text-foreground'
-                      : 'text-muted-foreground hover:bg-fill-subtle hover:text-foreground',
-                  )}
-                  onMouseDown={event => event.preventDefault()}
-                  onClick={() => onSelect(index)}
-                >
-                  <span className="max-w-[60%] min-w-0 shrink-0 truncate" title={item.label}>
-                    {item.label}
-                  </span>
-                  {(item.description || item.active) && (
-                    <span className="flex min-w-0 items-center gap-1.5 text-right">
-                      {item.description && (
-                        <span className="truncate" title={item.description}>
-                          {item.description}
-                        </span>
-                      )}
-                      {item.active && (
-                        <span className="flex shrink-0 items-center gap-1">
-                          <IconCheckmark2Medium className="size-icon-sm" aria-hidden />
-                          Current
-                        </span>
-                      )}
+          <ScrollArea maxHeight="min(22rem, 50dvh)">
+            <ScrollAreaViewport className="overscroll-y-contain">
+              <div id={id} role="listbox" aria-label={label} className="flex flex-col gap-px p-1.5">
+                {items.map((item, index) => (
+                  <button
+                    ref={index === activeIndex ? activeOption : undefined}
+                    id={item.id}
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={index === activeIndex}
+                    aria-current={item.active ? 'true' : undefined}
+                    className={cn(
+                      'flex w-full cursor-pointer items-center justify-between gap-4 rounded-2xl px-2 py-1.5 text-left text-caption transition-colors duration-normal ease-out-custom motion-reduce:transition-none',
+                      index === activeIndex
+                        ? 'bg-fill-subtle text-foreground'
+                        : 'text-muted-foreground hover:bg-fill-subtle hover:text-foreground',
+                    )}
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => onSelect(index)}
+                  >
+                    <span className="max-w-[60%] min-w-0 shrink-0 truncate" title={item.label}>
+                      {item.label}
                     </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
+                    {(item.description || item.active) && (
+                      <span className="flex min-w-0 items-center gap-1.5 text-right">
+                        {item.description && (
+                          <span className="truncate" title={item.description}>
+                            {item.description}
+                          </span>
+                        )}
+                        {item.active && (
+                          <span className="flex shrink-0 items-center gap-1">
+                            <IconCheckmark2Medium className="size-icon-sm" aria-hidden />
+                            Current
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </ScrollAreaViewport>
+          </ScrollArea>
         </div>
       </Collapsible.Panel>
     </Collapsible.Root>
