@@ -1180,6 +1180,9 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                         {
                           "createdAt": 1704067200000,
                           "error": {
+                            "category": "SYSTEM",
+                            "domain": "AGENT",
+                            "id": "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
                             "message": "Structured output validation failed: - content: Invalid input: expected string, received undefined",
                             "name": "Error",
                           },
@@ -1238,6 +1241,9 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                       {
                         "createdAt": 1704067200000,
                         "error": {
+                          "category": "SYSTEM",
+                          "domain": "AGENT",
+                          "id": "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
                           "message": "Structured output validation failed: - content: Invalid input: expected string, received undefined",
                           "name": "Error",
                         },
@@ -1291,6 +1297,9 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                             {
                               "createdAt": 1704067200000,
                               "error": {
+                                "category": "SYSTEM",
+                                "domain": "AGENT",
+                                "id": "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
                                 "message": "Structured output validation failed: - content: Invalid input: expected string, received undefined",
                                 "name": "Error",
                               },
@@ -1349,6 +1358,9 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                           {
                             "createdAt": 1704067200000,
                             "error": {
+                              "category": "SYSTEM",
+                              "domain": "AGENT",
+                              "id": "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
                               "message": "Structured output validation failed: - content: Invalid input: expected string, received undefined",
                               "name": "Error",
                             },
@@ -1523,6 +1535,9 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                         {
                           "createdAt": 1704067200000,
                           "error": {
+                            "category": "SYSTEM",
+                            "domain": "AGENT",
+                            "id": "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
                             "message": "Structured output validation failed: - content: Invalid input: expected string, received undefined",
                             "name": "Error",
                           },
@@ -1581,6 +1596,9 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                       {
                         "createdAt": 1704067200000,
                         "error": {
+                          "category": "SYSTEM",
+                          "domain": "AGENT",
+                          "id": "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
                           "message": "Structured output validation failed: - content: Invalid input: expected string, received undefined",
                           "name": "Error",
                         },
@@ -1634,6 +1652,9 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                             {
                               "createdAt": 1704067200000,
                               "error": {
+                                "category": "SYSTEM",
+                                "domain": "AGENT",
+                                "id": "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
                                 "message": "Structured output validation failed: - content: Invalid input: expected string, received undefined",
                                 "name": "Error",
                               },
@@ -1692,6 +1713,9 @@ export function streamObjectTests({ loopFn, runId }: { loopFn: typeof loop; runI
                           {
                             "createdAt": 1704067200000,
                             "error": {
+                              "category": "SYSTEM",
+                              "domain": "AGENT",
+                              "id": "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
                               "message": "Structured output validation failed: - content: Invalid input: expected string, received undefined",
                               "name": "Error",
                             },

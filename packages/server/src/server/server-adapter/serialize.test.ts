@@ -89,12 +89,13 @@ describe('serializeStreamChunk', () => {
         }),
       );
       expect(JSON.parse(json).payload.error).toEqual({
+        id: 'TEST_ERROR',
         name: 'ProviderError',
         message: 'Provider unavailable',
       });
     });
 
-    it("files a tool error's own code under its codes", () => {
+    it("keeps a tool error's own code", () => {
       const error = Object.assign(new Error('Knowledge page "pricing" not found.'), {
         code: 'KNOWLEDGE_PAGE_NOT_FOUND',
       });
@@ -102,7 +103,7 @@ describe('serializeStreamChunk', () => {
       expect(JSON.parse(json).payload.error).toMatchObject({
         name: 'Error',
         message: 'Knowledge page "pricing" not found.',
-        codes: ['KNOWLEDGE_PAGE_NOT_FOUND'],
+        code: 'KNOWLEDGE_PAGE_NOT_FOUND',
       });
     });
 
@@ -154,6 +155,7 @@ describe('serializeStreamChunk', () => {
     const PUBLIC_FORM = {
       name: 'AI_APICallError',
       message: 'Bad Request',
+      isRetryable: false,
       statusCode: 400,
       responseBody: RESPONSE_BODY,
       requestId: 'req_123',
@@ -193,7 +195,7 @@ describe('serializeStreamChunk', () => {
       expect(received(errorChunk(replayed)).payload.error).toEqual(PUBLIC_FORM);
     });
 
-    it('a Mastra error keeps its name and message, not its id, domain, category, details or the model call it wraps', () => {
+    it('a Mastra error keeps its id, domain and category, but not its details or the model call it wraps', () => {
       const error = new MastraError(
         {
           id: 'STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED',
@@ -208,6 +210,9 @@ describe('serializeStreamChunk', () => {
       expect(received(errorChunk(error)).payload.error).toEqual({
         name: 'Error',
         message: 'Structured output validation failed',
+        id: 'STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED',
+        domain: 'AGENT',
+        category: 'USER',
         statusCode: 400,
         codes: ['invalid_request_error'],
         reason: 'Unsupported parameter: temperature',
@@ -232,6 +237,7 @@ describe('serializeStreamChunk', () => {
 
       expect(received(chunk).payload.error).toMatchObject({
         message: 'Failed agent tool execution for researcher',
+        id: 'AGENT_AGENT_TOOL_EXECUTION_FAILED',
       });
     });
 
