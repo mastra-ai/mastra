@@ -15,8 +15,10 @@ Use it for Valkey deployments. Use [`RedisStreamsPubSub`](/reference/pubsub/redi
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/valkey-streams
+npm install @mastra/valkey-streams @mastra/valkey @valkey/valkey-glide
 ```
+
+`@mastra/valkey` and `@valkey/valkey-glide` provide the shared server cache in the usage example.
 
 ## Usage example
 
@@ -28,15 +30,16 @@ import { ValkeyServerCache } from '@mastra/valkey'
 import { ValkeyStreamsPubSub } from '@mastra/valkey-streams'
 import { GlideClient } from '@valkey/valkey-glide'
 
-const client = await GlideClient.createClient({ addresses: [{ host: 'localhost', port: 6379 }] })
+// One GLIDE configuration for the pubsub and the cache, so both reach the same Valkey
+const valkey = { addresses: [{ host: 'localhost', port: 6379 }] }
 
 export const mastra = new Mastra({
-  pubsub: new ValkeyStreamsPubSub({
-    url: 'valkey://localhost:6379',
-  }),
-  cache: new ValkeyServerCache({ client }),
+  pubsub: new ValkeyStreamsPubSub({ valkeyOptions: valkey }),
+  cache: new ValkeyServerCache({ client: await GlideClient.createClient(valkey) }),
 })
 ```
+
+Add `credentials` or `useTLS` to that configuration when the server needs them.
 
 ## Constructor parameters
 
