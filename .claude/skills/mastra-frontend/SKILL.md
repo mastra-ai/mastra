@@ -69,7 +69,7 @@ Never make the lines or fills of a drawing transparent one by one (`stroke-opaci
 - **Line drawing on `fill-background` plates** (`EmptyStateIllustration`): put `line-art` on the `<svg>`. It paints the 0.35, 0.5, 0.7 and 0.75 `stroke-opacity` steps (and `opacity` 0.5 and 0.75 on a shape) opaque.
 - **The surface is unknown** (`BillingIllustration`): draw in opaque grays inside a `<mask>` over one rect, or put one `opacity` on a group whose shapes are all opaque.
 
-A dim line that ends on or runs along a brighter one is drawn before it, or gets `mix-blend-mode: lighten` (`darken` in light). Shadow hatching under an object may stay translucent if its lines never cross. `illustration-paint.test.tsx` checks the Playground UI drawings. In review, zoom in at 2x on every crossing, in dark and light.
+A dim line that ends on or runs along a brighter one is drawn before it, or gets `mix-blend-mode: lighten` (`darken` in light). Draw objects back to front: in an isometric drawing a part nearer the viewer (lower on screen along a row) is drawn after the parts behind it, also when it animates or has its own state. Shadow hatching under an object may stay translucent if its lines never cross. `illustration-paint.test.tsx` checks the Playground UI drawings. In review, zoom in at 2x on every crossing, in dark and light.
 
 ## Review smells
 
