@@ -94,9 +94,18 @@ describe('eval matchers', () => {
         () => expect(makeResult()).not.toHaveScoreAbove('relevanse', 0.9),
         /scorer "relevanse" not found/,
       ],
-      ['no gates', () => expect(makeResult()).not.toPassGates(), /no gates were configured/],
-      ['no thresholds', () => expect(makeResult()).not.toPassThresholds(), /no scorer thresholds were configured/],
-      ['no verdict', () => expect(makeResult()).not.toHaveVerdict('failed'), /no verdict/],
+      // A run with no gate results looks the same whether no gates were configured or every gate was not scorable.
+      [
+        'no gate results',
+        () => expect(makeResult()).not.toPassGates(),
+        /no gate results.*every gate run was not scorable/,
+      ],
+      [
+        'no threshold results',
+        () => expect(makeResult()).not.toPassThresholds(),
+        /no threshold results.*every scorer run was not scorable/,
+      ],
+      ['no verdict', () => expect(makeResult()).not.toHaveVerdict('failed'), /no verdict.*every run was not scorable/],
       [
         'a path that matches two scores',
         () =>
