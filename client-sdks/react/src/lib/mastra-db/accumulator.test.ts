@@ -709,7 +709,7 @@ describe('accumulateChunk - lifecycle', () => {
   });
 
   it('names a failure that carries no name or message as an unknown error', () => {
-    const out = reduce([errorChunk({ code: 42 })]);
+    const out = reduce([errorChunk({ status: 'failed' })]);
     expect(out[0].content.parts).toEqual([{ type: 'error', error: { name: 'Error', message: 'Unknown error' } }]);
   });
 });
