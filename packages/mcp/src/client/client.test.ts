@@ -395,6 +395,44 @@ describe('InternalMastraMCPClient - jsonSchemaValidator pass-through', () => {
       message: expect.stringMatching(/tool output validation failed for measure/i),
     });
   });
+
+  // The SDK's Ajv provider reuses compiled validators by `$id`, so two servers that publish different
+  // schemas under the same `$id` must not share one provider.
+  it('should keep default output validators isolated between clients with the same schema $id', async () => {
+    const buildTool = (name: string, valueType: 'string' | 'number', structuredContent: unknown) => {
+      const client = new InternalMastraMCPClient({
+        name,
+        server: { url: new URL('http://127.0.0.1:0/mcp') },
+      });
+      vi.spyOn(client, 'connect').mockResolvedValue();
+      // @ts-expect-error - accessing internal SDK client for isolated wrapper testing
+      vi.spyOn(client.client as Client, 'callTool').mockResolvedValue({
+        structuredContent,
+        content: [{ type: 'text', text: JSON.stringify(structuredContent) }],
+        isError: false,
+      });
+      return client.toolFromDefinition({
+        definition: {
+          name: 'lookup',
+          inputSchema: { type: 'object' },
+          outputSchema: {
+            $id: 'https://example.com/schemas/lookup-result',
+            type: 'object',
+            properties: { value: { type: valueType } },
+            required: ['value'],
+          },
+          server: { name },
+        },
+      });
+    };
+
+    const stringTool = buildTool('string-schema-client', 'string', { value: 'ok' });
+    const numberTool = buildTool('number-schema-client', 'number', { value: 42 });
+
+    await expect(stringTool.execute?.({})).resolves.toEqual({ value: 'ok' });
+    await expect(numberTool.execute?.({})).resolves.toEqual({ value: 42 });
+  });
+
   it('should leave the SDK Client default validator in place when omitted', () => {
     const client = new InternalMastraMCPClient({
       name: 'default-validator-client',

@@ -165,7 +165,6 @@ function withDefaultDialect(schema: JSONSchema7): JSONSchema7 {
 // Shared by every client in the process: Ajv cannot compile in runtimes that forbid code generation
 // from strings (Cloudflare Workers), and that does not change once seen.
 let codeGenerationUnavailable = false;
-let ajvValidatorLoad: Promise<jsonSchemaValidator> | undefined;
 let cfWorkerValidatorLoad: Promise<jsonSchemaValidator> | undefined;
 
 function isCodeGenerationError(error: unknown): boolean {
@@ -562,6 +561,9 @@ export class InternalMastraMCPClient extends MastraBase {
   private readonly taskOptions: MCPClientTasksOptions | undefined;
   private readonly taskRequester: TaskRequester;
   private readonly jsonSchemaValidator?: jsonSchemaValidator;
+  // Per client: the SDK's Ajv provider reuses compiled validators by `$id`, so sharing one across
+  // clients would let one server's schema shadow another's.
+  private ajvValidatorLoad?: Promise<jsonSchemaValidator>;
 
   /** Provides access to resource operations (list, read, notifications) */
   public readonly resources: ResourceClientActions;
@@ -1706,10 +1708,10 @@ export class InternalMastraMCPClient extends MastraBase {
   private async getOutputValidator(schema: JSONSchema7): Promise<JsonSchemaValidator<unknown>> {
     if (this.jsonSchemaValidator) return this.jsonSchemaValidator.getValidator(schema);
     if (!codeGenerationUnavailable) {
-      ajvValidatorLoad ??= import('@modelcontextprotocol/client/validators/ajv').then(
+      this.ajvValidatorLoad ??= import('@modelcontextprotocol/client/validators/ajv').then(
         ({ AjvJsonSchemaValidator }) => new AjvJsonSchemaValidator(),
       );
-      const ajvValidator = await ajvValidatorLoad;
+      const ajvValidator = await this.ajvValidatorLoad;
       try {
         return ajvValidator.getValidator(schema);
       } catch (error) {
