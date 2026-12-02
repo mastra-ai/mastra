@@ -118,6 +118,18 @@ it('opens a picked trace on the timeline through get_trace', async () => {
   expect(screen.getByRole('button', { name: 'Back to the list' })).toBeTruthy();
 });
 
+it("says why a picked trace couldn't load, with the way back to the list", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, traceError: 'Storage timed out' });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+
+  fireEvent.click(await screen.findByText('weather-agent'));
+
+  expect(await screen.findByText('Failed to load trace')).toBeTruthy();
+  expect(screen.getByText(/Storage timed out/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }));
+  expect(await screen.findByText('weather-agent')).toBeTruthy();
+});
+
 // Studio sends list paging as query-string text; the tool only takes integers.
 it('lists traces from a store without trace queries', async () => {
   const mcp = observabilityExplorerServer({ traceQuery: false });

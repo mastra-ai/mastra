@@ -20,7 +20,6 @@ import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
 import type { SetURLSearchParamsLike } from '@mastra/playground-ui/sort/use-url-sort';
 import { useLogs } from '@mastra/react/hooks/logs';
 import { useEntityNames, useEnvironments, useServiceNames, useTags } from '@mastra/react/hooks/traces';
-import type { App } from '@modelcontextprotocol/ext-apps';
 import { useCallback, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { AppState, AskButton } from '../../shared/host';
@@ -59,7 +58,7 @@ function useSearchParamsState(initial: string): [URLSearchParams, SetURLSearchPa
  * Opening a log's trace draws it with the trace viewer's timeline. Filters aren't saved between visits, since
  * hosts sandbox apps away from storage.
  */
-export function LogsTab({ app, initialParams, banner }: { app: App; initialParams: string; banner?: ReactNode }) {
+export function LogsTab({ initialParams, banner }: { initialParams: string; banner?: ReactNode }) {
   const [searchParams, setSearchParams] = useSearchParamsState(initialParams);
   const url = useLogsUrlState(searchParams, setSearchParams);
   const { sort, onSortChange } = useUrlSort({
@@ -146,7 +145,6 @@ export function LogsTab({ app, initialParams, banner }: { app: App; initialParam
   if (url.featuredTraceId) {
     return (
       <TraceView
-        app={app}
         traceId={url.featuredTraceId}
         spanId={url.featuredSpanId ?? undefined}
         backLabel="Back to the logs"

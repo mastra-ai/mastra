@@ -97,6 +97,19 @@ it('says so when a later page of the trace comes back empty', async () => {
   );
 });
 
+it("collapses and expands a span's children on the timeline", async () => {
+  await openTrace(traceServer(), 'trace-1');
+  expect(await spanRow("llm: 'gpt-5'")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Collapse children (2)' }));
+  await waitFor(() => expect(screen.queryByLabelText("View details for span llm: 'gpt-5'")).toBeNull());
+  expect(screen.queryByLabelText("View details for span tool: 'get-weather'")).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Expand children (2)' }));
+  expect(await spanRow("llm: 'gpt-5'")).toBeTruthy();
+  expect(await spanRow("tool: 'get-weather'")).toBeTruthy();
+});
+
 it("loads a picked span's details through get_span", async () => {
   const mcp = traceServer();
   await openTrace(mcp, 'trace-1');
@@ -108,6 +121,32 @@ it("loads a picked span's details through get_span", async () => {
   fireEvent.click(screen.getByRole('tab', { name: 'Output' }));
   await waitFor(() => expect(document.body.textContent).toContain('Sunny, 24°C'));
   expect(mcp.calls.at(-1)).toEqual({ tool: 'get_span', args: { traceId: 'trace-1', spanId: 'tool' } });
+});
+
+it("shows the span panel's skeleton while a picked span's details load", async () => {
+  let release!: () => void;
+  await openTrace(traceServer({ spanHeld: new Promise<void>(resolve => (release = resolve)) }), 'trace-1');
+
+  fireEvent.click(await spanRow("tool: 'get-weather'"));
+
+  expect(await screen.findByRole('status', { name: 'Loading span details' })).toBeTruthy();
+  expect(screen.queryByText('Parent span')).toBeNull();
+
+  release();
+  expect(await screen.findByText('Parent span')).toBeTruthy();
+  expect(screen.queryByRole('status', { name: 'Loading span details' })).toBeNull();
+});
+
+it("says why a picked span's details couldn't load, and keeps the trace", async () => {
+  await openTrace(traceServer({ spanError: 'Storage timed out' }), 'trace-1');
+
+  fireEvent.click(await spanRow("tool: 'get-weather'"));
+
+  expect(await screen.findByText('Failed to load span')).toBeTruthy();
+  expect(screen.getByText(/Storage timed out/)).toBeTruthy();
+  expect(screen.queryByRole('status', { name: 'Loading span details' })).toBeNull();
+  expect(screen.queryByText('Parent span')).toBeNull();
+  expect(await spanRow("llm: 'gpt-5'")).toBeTruthy();
 });
 
 it('says so when get_trace failed', async () => {

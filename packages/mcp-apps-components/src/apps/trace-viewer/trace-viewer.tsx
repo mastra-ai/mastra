@@ -1,13 +1,33 @@
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { MastraReactProvider } from '@mastra/react';
+import type { App } from '@modelcontextprotocol/ext-apps';
 import { useApp } from '@modelcontextprotocol/ext-apps/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { AppFrame, AppHost, AppToolbar, readStudioUrl } from '../../shared/host';
 import { applyTheme, readResult } from '../../shared/mcp-app';
-import { isLightTrace, OpenedTrace } from '../../shared/trace-view';
+import { createMcpFetch } from '../../shared/mcp-fetch';
+import { isLightTrace, TraceById } from '../../shared/trace-view';
 import type { LightTrace } from '../../shared/trace-view';
+
+/** The `get_trace` results the host handed the app, by trace id. */
+type HostPages = Map<string, LightTrace>;
+
+/**
+ * The app's Mastra client, as the explorer has it: Studio's data hooks call the built-in MCP server's tools
+ * through the host. A trace the host already sent starts from the page it sent.
+ */
+function McpClient({ app, hostPages, children }: { app: App; hostPages: HostPages; children: ReactNode }) {
+  const [customFetch] = useState(() => createMcpFetch(app, () => undefined, hostPages));
+  return (
+    <MastraReactProvider baseUrl="https://mcp-app.mastra.invalid" customFetch={customFetch}>
+      {children}
+    </MastraReactProvider>
+  );
+}
 
 /**
  * Draws the trace that the built-in server's `get_trace` tool returned, with Studio's timeline, and
@@ -21,6 +41,7 @@ export function TraceViewer() {
   const [queryClient] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } }),
   );
+  const [hostPages] = useState<HostPages>(() => new Map());
   const { app, error } = useApp({
     appInfo: { name: 'Mastra trace viewer', version: __PACKAGE_VERSION__ },
     capabilities: {},
@@ -29,6 +50,9 @@ export function TraceViewer() {
         const value = readResult(result);
         setStudioUrl(readStudioUrl(result));
         if (isLightTrace(value)) {
+          hostPages.set(value.traceId, value);
+          // A trace the host sends again replaces what the app loaded of it.
+          void queryClient.resetQueries({ predicate: query => query.queryKey.includes(value.traceId) });
           setTrace(value);
           setProblem(undefined);
         } else setProblem(result.isError ? 'The trace could not be loaded.' : 'The tool returned no trace.');
@@ -59,16 +83,18 @@ export function TraceViewer() {
   }
   return (
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <AppHost app={app} name="trace viewer" studioUrl={studioUrl}>
-          <AppFrame>
-            <div className="flex justify-end px-3 pt-2">
-              <AppToolbar />
-            </div>
-            <OpenedTrace app={app} trace={trace} />
-          </AppFrame>
-        </AppHost>
-      </TooltipProvider>
+      <McpClient app={app} hostPages={hostPages}>
+        <TooltipProvider>
+          <AppHost app={app} name="trace viewer" studioUrl={studioUrl}>
+            <AppFrame>
+              <div className="flex justify-end px-3 pt-2">
+                <AppToolbar />
+              </div>
+              <TraceById traceId={trace.traceId} firstPage={trace} />
+            </AppFrame>
+          </AppHost>
+        </TooltipProvider>
+      </McpClient>
     </QueryClientProvider>
   );
 }

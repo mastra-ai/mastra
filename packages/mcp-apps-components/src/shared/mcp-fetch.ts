@@ -224,25 +224,47 @@ async function callOffsetPage(app: App, tool: string, key: string, args: Args): 
   return { ...last, [key]: all, pagination: { ...last!.pagination, page, perPage } };
 }
 
-/** `get_trace` pages long traces by `nextOffset`; Studio's light trace has every span. */
-async function lightTrace(app: App, traceId: string): Promise<unknown> {
-  const first = (await call(app, 'get_trace', { traceId })) as { spans: unknown[]; nextOffset?: number };
+/** A page of `get_trace`: some of a trace's light spans, `nextOffset` while more remain, and `spanCount` in all. */
+type LightTracePage = { spans: unknown[]; spanCount?: unknown; nextOffset?: unknown };
+
+function isLightTracePage(value: unknown): value is LightTracePage {
+  return typeof value === 'object' && value !== null && 'spans' in value && Array.isArray(value.spans);
+}
+
+const nextOffsetOf = (page: LightTracePage) => (typeof page.nextOffset === 'number' ? page.nextOffset : undefined);
+
+/** `get_trace` pages the host already handed the app, by trace id. */
+type HostPages = ReadonlyMap<string, LightTracePage>;
+
+/**
+ * `get_trace` pages long traces by `nextOffset`; Studio's light trace has every span. A trace whose first page the
+ * host already handed the app starts from that page. A later page that fails or comes back empty ends the trace
+ * there; the tool's `spanCount` stays on it, so the reader can tell it came up short.
+ */
+async function lightTrace(app: App, traceId: string, hostPages: HostPages | undefined) {
+  const first = hostPages?.get(traceId) ?? (await call(app, 'get_trace', { traceId }));
+  if (!isLightTracePage(first)) throw new ToolError('The tool returned no trace.');
   const spans = [...first.spans];
-  let offset = first.nextOffset;
+  let offset = nextOffsetOf(first);
   while (offset !== undefined) {
-    const page = (await call(app, 'get_trace', { traceId, offset })) as { spans: unknown[]; nextOffset?: number };
-    if (page.spans.length === 0) break;
+    let page: unknown;
+    try {
+      page = await call(app, 'get_trace', { traceId, offset });
+    } catch {
+      break;
+    }
+    if (!isLightTracePage(page) || page.spans.length === 0) break;
     spans.push(...page.spans);
-    offset = page.nextOffset;
+    offset = nextOffsetOf(page);
   }
-  return { traceId, spans };
+  return { traceId, spanCount: first.spanCount, spans };
 }
 
 /** Span details fetched at once: enough to keep a long trace quick without flooding the host. */
 const FULL_TRACE_CONCURRENCY = 8;
 
-async function fullTrace(app: App, traceId: string): Promise<unknown> {
-  const { spans } = (await lightTrace(app, traceId)) as { spans: { spanId: string }[] };
+async function fullTrace(app: App, traceId: string, hostPages: HostPages | undefined): Promise<unknown> {
+  const { spans } = (await lightTrace(app, traceId, hostPages)) as { spans: { spanId: string }[] };
   const full: unknown[] = new Array(spans.length);
   let next = 0;
   const worker = async () => {
@@ -259,8 +281,14 @@ async function fullTrace(app: App, traceId: string): Promise<unknown> {
 /**
  * A `fetch` for `MastraClient` that serves Studio's observability requests from the built-in MCP server's
  * tools, over the host's connection. Requests no tool serves get a 404, which Studio treats as unsupported.
+ * `hostPages` holds the `get_trace` results the host handed the app, by trace id, so reading one of those
+ * traces doesn't ask for its first page again.
  */
-export function createMcpFetch(app: App, getOpened: () => OpenedTraceFilter | undefined): typeof fetch {
+export function createMcpFetch(
+  app: App,
+  getOpened: () => OpenedTraceFilter | undefined,
+  hostPages?: HostPages,
+): typeof fetch {
   return async (resource, init) => {
     const url = new URL(resource instanceof Request ? resource.url : String(resource));
     const method = (init?.method ?? 'GET').toUpperCase();
@@ -274,8 +302,8 @@ export function createMcpFetch(app: App, getOpened: () => OpenedTraceFilter | un
       if (route.filtered === 'logs') args = { ...getOpened()?.logs, ...args };
       else if (route.filtered) args = withOpenedFilter(args, getOpened());
       try {
-        if (route.fullTrace) return json(await fullTrace(app, args.traceId as string));
-        if (route.tool === 'get_trace') return json(await lightTrace(app, args.traceId as string));
+        if (route.fullTrace) return json(await fullTrace(app, args.traceId as string, hostPages));
+        if (route.tool === 'get_trace') return json(await lightTrace(app, args.traceId as string, hostPages));
         const result = await callPage(app, route, args);
         if (route.tool === 'get_observability_capabilities') {
           // The tools don't take delta polling, so the lists reload their pages instead. Logs and metrics show

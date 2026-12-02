@@ -156,12 +156,10 @@ function traceQuery(filter: OpenedTraceFilter | undefined): Args | undefined {
 }
 
 function TracesTab({
-  app,
   opened,
   filters,
   onClearQuery,
 }: {
-  app: App;
   opened: Opened;
   filters: TracesFilters;
   onClearQuery: () => void;
@@ -172,13 +170,7 @@ function TracesTab({
   const traceId = state.selection.traceId;
 
   if (traceId) {
-    return (
-      <TraceView
-        app={app}
-        traceId={traceId}
-        onBack={() => setState(s => ({ ...s, selection: EMPTY_TRACES_SELECTION }))}
-      />
-    );
+    return <TraceView traceId={traceId} onBack={() => setState(s => ({ ...s, selection: EMPTY_TRACES_SELECTION }))} />;
   }
   const params = encodeTraceFilters(state.filters);
   const context = [
@@ -294,11 +286,10 @@ function TracesHistogram({ filters, capabilities }: TracesQueryProps) {
   return <TracesExplorer.Histogram data={data} />;
 }
 
-function SpansTab({ app }: { app: App }) {
+function SpansTab() {
   const { data: capabilities, isLoading } = useObservabilityCapabilities();
   const [open, setOpen] = useState<{ traceId: string; spanId: string }>();
-  if (open)
-    return <TraceView app={app} traceId={open.traceId} spanId={open.spanId} onBack={() => setOpen(undefined)} />;
+  if (open) return <TraceView traceId={open.traceId} spanId={open.spanId} onBack={() => setOpen(undefined)} />;
   if (isLoading) return <TracesPageSkeleton />;
   // The tab shows only for a store that reports span queries.
   if (!capabilities) return null;
@@ -332,7 +323,7 @@ const VIEW_LABELS: Record<View, string> = {
  * The views the store supports and this caller's tools serve, as tabs. Metrics drilldowns switch to the traces
  * or logs tab, opened on the drilldown's filters.
  */
-function Views({ app, opened, onClearQuery }: { app: App; opened: Opened; onClearQuery: () => void }) {
+function Views({ opened, onClearQuery }: { opened: Opened; onClearQuery: () => void }) {
   const trace = useObservabilityViews({ current: 'traces', features: FEATURES });
   // Waits for the first answer only: a failed request asked again (each tab's mount retries it) must not
   // unmount the tabs, which would ask again on their next mount.
@@ -382,11 +373,11 @@ function Views({ app, opened, onClearQuery }: { app: App; opened: Opened; onClea
           <AppToolbar />
         </div>
         <TabContent value="traces" className="min-h-0 flex-1 overflow-auto">
-          <TracesTab key={traces.key} app={app} opened={opened} filters={traces.filters} onClearQuery={onClearQuery} />
+          <TracesTab key={traces.key} opened={opened} filters={traces.filters} onClearQuery={onClearQuery} />
         </TabContent>
         {views.includes('spans') && (
           <TabContent value="spans" className="min-h-0 flex-1 overflow-auto">
-            <SpansTab app={app} />
+            <SpansTab />
           </TabContent>
         )}
         {views.includes('threads') && (
@@ -398,7 +389,6 @@ function Views({ app, opened, onClearQuery }: { app: App; opened: Opened; onClea
           <TabContent value="logs" className="min-h-0 flex-1 overflow-auto">
             <LogsTab
               key={logs.key}
-              app={app}
               initialParams={logs.params}
               banner={logFilter && <OpenedQueryBar query={logFilter} onClear={onClearQuery} />}
             />
@@ -435,7 +425,7 @@ function Explorer({ app, opened: initial, studioUrl }: { app: App; opened: Opene
         <TooltipProvider>
           <AppHost app={app} name="observability explorer" studioUrl={studioUrl}>
             <AppFrame fixed>
-              <Views app={app} opened={opened} onClearQuery={clearQuery} />
+              <Views opened={opened} onClearQuery={clearQuery} />
             </AppFrame>
           </AppHost>
         </TooltipProvider>

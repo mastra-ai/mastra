@@ -1,5 +1,5 @@
 import { applyDocumentTheme } from '@modelcontextprotocol/ext-apps';
-import type { App, McpUiTheme } from '@modelcontextprotocol/ext-apps';
+import type { McpUiTheme } from '@modelcontextprotocol/ext-apps';
 
 export function applyTheme(theme: McpUiTheme | undefined) {
   if (!theme) return;
@@ -20,14 +20,4 @@ export function readResult(result: {
   } catch {
     return undefined;
   }
-}
-
-/** Calls a tool on the server that opened the app, through the host. Throws the tool's error text. */
-export async function callTool(app: App, name: string, args: Record<string, unknown>): Promise<unknown> {
-  const result = await app.callServerTool({ name, arguments: args });
-  if (result.isError) {
-    const text = result.content.find(block => block.type === 'text')?.text;
-    throw new Error(text ?? `${name} failed.`);
-  }
-  return readResult(result);
 }

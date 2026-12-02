@@ -158,11 +158,14 @@ export function observabilityExplorerServer({
   traceQuery,
   logs = false,
   withCapabilities = true,
+  traceError,
 }: {
   traceQuery: boolean;
   logs?: boolean;
   /** `false` plays a server that can't report its store's capabilities: the tool fails. */
   withCapabilities?: boolean;
+  /** `get_trace` fails with this message. */
+  traceError?: string;
 }) {
   const calls: { tool: string; args: Record<string, any> }[] = [];
   const record = (tool: string, args: Record<string, any>) => calls.push({ tool, args });
@@ -226,6 +229,7 @@ export function observabilityExplorerServer({
         inputSchema: z.object({ traceId: z.string(), offset: z.number().optional() }),
         execute: async args => {
           record('get_trace', args);
+          if (traceError) throw new Error(traceError);
           return { traceId: args.traceId, spanCount: traceSpans.length, spans: traceSpans };
         },
       }),
