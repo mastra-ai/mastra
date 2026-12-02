@@ -302,6 +302,11 @@ const DURABLE_THREAD_CLAIM_POLL_MS = 100;
  * interval is far longer, and still ends the run for followers sooner than the lease check would fail it.
  */
 const EXECUTION_END_QUIET_MS = AGENT_THREAD_LEASE_RENEW_INTERVAL_MS;
+/**
+ * How far a producer's clock must be past a subscriber's history read for a part to count as produced after it.
+ * Covers clock skew between machines; one renewal interval, far beyond what synchronized clocks drift.
+ */
+const LOG_POSITION_CLOCK_MARGIN_MS = AGENT_THREAD_LEASE_RENEW_INTERVAL_MS;
 /** Bound on reading a settled run's missed output from its log. */
 const EXECUTION_END_READ_TIMEOUT_MS = AGENT_THREAD_LEASE_TTL_MS;
 
@@ -8114,15 +8119,26 @@ export class AgentThreadStreamRuntime {
     };
 
     /**
-     * The run log keeps every part of a run, while the thread topic drops the ones storage holds. Only a stream this
-     * subscriber followed from its registration, published after it subscribed (and read its history), has received
-     * everything up to its last part and has none of the rest in its history. Any other stream would be resent saved
-     * steps from the log, so its end is left to the lease as before.
+     * The run log keeps every part of a run, while the thread topic drops the ones storage holds, so reading it after
+     * the part with the highest index M this subscriber received is safe only if nothing after M can be in the history
+     * it shows. Everything after M in the log was published after M, in M's step (saved only once that step ends) or
+     * in later steps. So it suffices that M was appended to the log, or the stream registered, after this subscriber
+     * read its history (or subscribed, without history). Both times come from the publisher's clock, so they must
+     * clear the subscriber's by a margin. The part's own `producedAt` is no proof: the relay stamps parts it rebuilds
+     * (step starts, finishes, processed chunks) when it emits them. Nor is receiving a part after that time: the relay
+     * can lag far behind the run. Without proof the log would resend saved steps, so the lease decides as before.
      */
-    const followedFromRegistration = (streamId: string) => {
+    const knowsLogPosition = async (runId: string, streamId: string): Promise<boolean> => {
+      const since = options.withInitialHistory ? historyLoadedAt : subscribedAt;
+      if (since === undefined) return false;
+      const after = since + LOG_POSITION_CLOCK_MARGIN_MS;
       const registeredAt = registeredAtByStreamId.get(streamId);
-      const since = options.withInitialHistory ? historyReadAt : subscribedAt;
-      return registeredAt !== undefined && since !== undefined && registeredAt > since;
+      if (registeredAt !== undefined && registeredAt > after) return true;
+      const index = maxPartIndexByStreamId.get(streamId);
+      const owner = runLogReader(runId);
+      if (index === undefined || !owner) return false;
+      const appendedAt = await owner.__readRunLogAppendTime(runId, index).catch(() => undefined);
+      return appendedAt !== undefined && appendedAt > after;
     };
 
     /** The run's output after the parts this subscriber received, or `undefined` when it cannot be read in time. */
@@ -8133,7 +8149,7 @@ export class AgentThreadStreamRuntime {
     ): Promise<unknown[] | undefined> => {
       const owner = runLogReader(runId);
       const after = maxPartIndexByStreamId.get(streamId);
-      if (!owner || after === undefined || !followedFromRegistration(streamId)) return undefined;
+      if (!owner || after === undefined || !(await knowsLogPosition(runId, streamId))) return undefined;
       const reader = await owner.__readRunOutput(runId, { offset: after + 1 });
       if (!reader) return undefined;
       pending.detach = reader.detach;
@@ -8208,7 +8224,7 @@ export class AgentThreadStreamRuntime {
         return;
       }
       if (deferredRecord) {
-        // Followed from its registration, so it holds every relayed part: flush it as `run-completed` would.
+        // Its parts and the log after them are output this subscriber does not have: flush it as `run-completed` would.
         deferredRunsByStreamId.delete(streamId);
         enqueueRun(deferredRecord);
       }
@@ -8286,7 +8302,11 @@ export class AgentThreadStreamRuntime {
         if (streamId === undefined) return;
         // A deferred stream is ended even without a position in the log, though only read from it with one. Either
         // kind waits for its publisher, whose terminal event, when it comes, takes the usual path.
-        if (!deferredRunsByStreamId.has(streamId) && !followedFromRegistration(streamId)) return;
+        if (!deferredRunsByStreamId.has(streamId)) {
+          const remoteRun = remoteRuns.get(streamId);
+          if (!(await knowsLogPosition(data.runId, streamId))) return;
+          if (done || remoteRuns.get(streamId) !== remoteRun || remoteRun?.done || executionEnds.has(streamId)) return;
+        }
         stopRemoteRunLeaseWatch(streamId);
         executionEnds.set(streamId, { runId: data.runId, status: data.status });
         armExecutionEnd(streamId);
@@ -8657,6 +8677,8 @@ export class AgentThreadStreamRuntime {
     };
 
     let historyReadAt: number | undefined;
+    /** When the initial history read returned: storage changes after it are not in that history. */
+    let historyLoadedAt: number | undefined;
     /** Events published before this subscription started are backlog. */
     const subscribedAt = Date.now();
     const storedStreamIds = new Set<string>();
@@ -8756,6 +8778,7 @@ export class AgentThreadStreamRuntime {
       historyReadAt = Date.now();
       try {
         const history = await this.#loadThreadHistory(agent, options);
+        historyLoadedAt = Date.now();
         // Only activeRunId depends on the lease backend, so it must not decide whether the subscription opens.
         // All reads share one renewal interval; a stalled or failing backend falls back to this process's view.
         const unreachable = Symbol('unreachable');

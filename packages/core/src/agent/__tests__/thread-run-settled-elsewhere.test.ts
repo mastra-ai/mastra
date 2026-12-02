@@ -200,6 +200,7 @@ type Engine = 'native evented engine' | 'EventedAgent';
  * Processes running one agent. Its model asks for `step` once, then answers (or fails, with `answer: 'fail'`).
  * `step` waits on `toolGate`, so a case can stop a process while the run is mid-way, part of its output relayed.
  * With `holdAnswer`, the tool returns at once and the answer waits on `answerGate` instead, after step 1 is saved.
+ * With `secondStep` as well, the model's second call asks for `step` again, and that call waits on `toolGate`.
  */
 async function cluster(
   engine: Engine,
@@ -208,11 +209,13 @@ async function cluster(
     requireApproval = false,
     answer = 'answer',
     holdAnswer = false,
+    secondStep = false,
   }: {
     sharedCache?: boolean;
     requireApproval?: boolean;
     answer?: 'answer' | 'fail' | 'blocked';
     holdAnswer?: boolean;
+    secondStep?: boolean;
   } = {},
 ) {
   const emitter = new EventEmitter();
@@ -225,8 +228,9 @@ async function cluster(
   const toolGate = Promise.withResolvers<void>();
   const answerEntered = Promise.withResolvers<void>();
   const answerGate = Promise.withResolvers<void>();
-  if (holdAnswer) toolGate.resolve();
+  if (holdAnswer && !secondStep) toolGate.resolve();
   let calls = 0;
+  let toolCalls = 0;
   const model = new MockLanguageModelV2({
     doStream: async () => {
       const call = ++calls;
@@ -234,12 +238,13 @@ async function cluster(
         answerEntered.resolve();
         await answerGate.promise;
       }
-      if (call > 1 && answer === 'fail') throw new Error('model unavailable');
+      const asksStep = call === 1 || (secondStep && call === 2);
+      if (!asksStep && answer === 'fail') throw new Error('model unavailable');
       return {
         stream: convertArrayToReadableStream([
           { type: 'stream-start', warnings: [] },
-          ...(call === 1
-            ? [{ type: 'tool-call' as const, toolCallId: 'call-1', toolName: 'step', input: '{}' }]
+          ...(asksStep
+            ? [{ type: 'tool-call' as const, toolCallId: `call-${call}`, toolName: 'step', input: '{}' }]
             : [
                 { type: 'text-start' as const, id: 'text' },
                 { type: 'text-delta' as const, id: 'text', delta: ANSWER },
@@ -247,7 +252,7 @@ async function cluster(
               ]),
           {
             type: 'finish',
-            finishReason: call === 1 ? 'tool-calls' : 'stop',
+            finishReason: asksStep ? 'tool-calls' : 'stop',
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
           },
         ]),
@@ -273,6 +278,7 @@ async function cluster(
       inputSchema: z.object({}),
       requireApproval,
       execute: async () => {
+        if (secondStep && ++toolCalls === 1) return { done: true };
         toolEntered.resolve();
         await toolGate.promise;
         return { done: true };
@@ -351,6 +357,9 @@ async function follow(agent: any, threadId: string, { withInitialHistory = false
     for await (const part of subscription.stream) parts.push(part);
   })();
   onTestFinished(() => subscription.unsubscribe());
+  // A session is open for a moment before anything else happens on the thread. Followers only trust a run that
+  // registered past a clock margin after they subscribed (one renewal interval, 100 ms here).
+  await sleep(250);
   const count = (type: string) => parts.filter(part => part.type === type).length;
   return {
     /** What a session shows: the stream's parts, and with history, the saved messages' parts. */
@@ -367,6 +376,7 @@ async function follow(agent: any, threadId: string, { withInitialHistory = false
         .filter(part => part.type === 'error')
         .map(part => String(part.payload?.error?.message ?? part.payload?.error)),
     texts: () => parts.filter(part => part.type === 'text-delta').map(part => part.payload?.text),
+    toolCallIds: () => parts.filter(part => part.type === 'tool-call').map(part => part.payload?.toolCallId),
   };
 }
 
@@ -608,10 +618,11 @@ describe.each(['native evented engine', 'EventedAgent'] as const)('%s', engine =
   });
 
   // The thread topic drops the parts storage holds, keeping `start`, so a subscriber joining mid-run gets only the
-  // unsaved output; the run log keeps them all. A joiner holds no proof of where it stands in that log, so its end
-  // stays with the lease, as on `main`: it must not be resent the saved step, which a session would show twice.
+  // unsaved output; the run log keeps them all. A tab that reopens after the starting process stopped relaying holds
+  // only parts produced before it opened, so nothing tells it where its history ends in that log. Its end stays with
+  // the lease, as on `main`: it must not be resent the saved step, which a session would show twice.
   it.each([false, true])(
-    'a subscriber joining mid-run after a saved step is not resent that step (history: %s)',
+    'a subscriber joining after the starting process stopped relaying is not resent a saved step, since it holds no part produced after it joined (history: %s)',
     async withInitialHistory => {
       const { boot, answerEntered, answerGate, trimSaved } = await cluster(engine, { holdAnswer: true });
       const threadId = `midrun-${withInitialHistory}`;
@@ -637,6 +648,79 @@ describe.each(['native evented engine', 'EventedAgent'] as const)('%s', engine =
     },
     30_000,
   );
+
+  // The incident: during a deploy, a session reconnects to a new process minutes after its run started, once the run's
+  // first step is saved. It gets the run's later output live from the old process, which then exits; a worker finishes
+  // the run. A part produced after the session read its history proves that nothing after it in the run log is in that
+  // history, so the session gets the rest from the log.
+  it.each([false, true])(
+    'a session that reconnected mid-run gets the rest once the starting process exits (history: %s)',
+    async withInitialHistory => {
+      const { boot, answerEntered, answerGate, toolEntered, toolGate, trimSaved } = await cluster(engine, {
+        holdAnswer: true,
+        secondStep: true,
+      });
+      const threadId = `reconnected-${withInitialHistory}`;
+      const api = await boot(false);
+      await boot(true);
+      await startRun(api.agent, threadId, { savePerStep: true });
+      await answerEntered.promise;
+      await sleep(1_000);
+      trimSaved(threadId);
+
+      const joiner = await boot(false);
+      const follower = await follow(joiner.agent, threadId, { withInitialHistory });
+      await sleep(500);
+      answerGate.resolve();
+      await toolEntered.promise;
+      await vi.waitFor(() => expect(follower.toolCallIds()).toEqual(['call-2']), { timeout: 5_000 });
+
+      await exitProcess(api);
+      toolGate.resolve();
+
+      await vi.waitFor(() => expect(follower.statuses()).toEqual(['success']), { timeout: 10_000 });
+      await sleep(1_000);
+      expect(follower.errors()).toEqual([]);
+      expect(follower.statuses()).toEqual(['success']);
+      // Nothing of step 1, which storage holds, is resent; the rest of step 2 and the answer arrive once.
+      expect(follower.toolCallIds()).toEqual(['call-2']);
+      expect(follower.count('tool-result')).toBe(1);
+      expect(follower.texts()).toEqual([ANSWER]);
+      expect(follower.count('finish')).toBe(1);
+      if (withInitialHistory) expect(follower.history()).toContain('tool-invocation');
+    },
+    30_000,
+  );
+
+  // The boundary: parts a session receives live after it joined can still have been produced before it read its
+  // history, when the relay lags behind the run. Receiving one proves nothing; only its production time does. Here
+  // every part the session gets was produced before it joined, so it keeps the lease error rather than being resent
+  // the end of step 1, which its history already holds.
+  it('a session that only received parts produced before it joined is not resent saved output', async () => {
+    const { boot, answerEntered, answerGate } = await cluster(engine, { holdAnswer: true });
+    const threadId = 'lagging-relay-join';
+    const api = await boot(false);
+    await boot(true);
+    api.pubsub.partDelayMs = 400;
+    await startRun(api.agent, threadId, { savePerStep: true });
+    await answerEntered.promise;
+    await sleep(300);
+
+    const joiner = await boot(false);
+    const follower = await follow(joiner.agent, threadId, { withInitialHistory: true });
+    await sleep(500);
+    await exitProcess(api);
+    answerGate.resolve();
+
+    await vi.waitFor(() => expect(follower.errors()).toEqual([expect.stringContaining(LEASE_LOST)]), {
+      timeout: 10_000,
+    });
+    await sleep(1_000);
+    expect(follower.history()).toContain('tool-invocation');
+    expect(follower.count('tool-call')).toBe(0);
+    expect(follower.count('tool-result')).toBe(0);
+    expect(follower.statuses()).toEqual([]);
+  }, 30_000);
 
   // The settling worker's announcement can land after the relay trimmed the finished run from the thread topic; a
   // later trim removes it, so it does not pile up for every subscriber that replays the topic.

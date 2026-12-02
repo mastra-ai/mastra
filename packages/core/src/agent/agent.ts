@@ -16765,6 +16765,20 @@ export class Agent<
   }
 
   /**
+   * When the producer appended the event at `index` to a durable run's stream log, on its clock. `undefined` when
+   * this agent has no durable execution engine or the log no longer holds that event.
+   *
+   * @internal
+   */
+  async __readRunLogAppendTime(runId: string, index: number): Promise<number | undefined> {
+    if (!this.#resolveExecutionEngine()) return undefined;
+    const pubsub = this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub;
+    const entry = (await pubsub.getHistory(AGENT_STREAM_TOPIC(runId), index)).find(event => event.index === index);
+    const createdAt = entry?.createdAt === undefined ? NaN : new Date(entry.createdAt).getTime();
+    return Number.isFinite(createdAt) ? createdAt : undefined;
+  }
+
+  /**
    * A replay from an offset can start past the marker of the execution that
    * took the run over, and would then accept what the lost execution still
    * publishes, its finish included. Start the reader with the floor it would
