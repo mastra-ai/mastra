@@ -142,6 +142,14 @@ await slack.configure({
       '**Experimental.** Gives the agent a `render_card` tool that posts structured cards to Slack as Block Kit. Requires the optional `@json-render/chat` package. With Mastra Connect, pass it through `providerOptions`. See [Generative UI cards](/reference/agents/channels#generative-ui-cards).',
   },
   {
+    name: 'agentView',
+    type: 'boolean',
+    isOptional: true,
+    defaultValue: 'false',
+    description:
+      "Use Slack's `agent_view` manifest feature and adapter mode instead of the default `assistant_view`. Enables per-message DM threading and automatic DM session titles. Managed apps switch to `agent_view` on creation or on the next startup while preserving custom manifest fields and suggested prompts.",
+  },
+  {
     name: 'waitUntil',
     type: 'WaitUntilFn',
     isOptional: true,
@@ -351,7 +359,9 @@ Returns: `Promise<void>`
 
 ## Default manifest
 
-When `connect()` builds a Slack app, the generated manifest requests a default set of bot scopes and event subscriptions. Configuring slash commands also adds the `commands` scope. Override the defaults with the `manifest` option on `connect()`.
+When `connect()` builds a Slack app, the generated manifest declares `features.assistant_view` and requests a default set of bot scopes and event subscriptions. Set `agentView: true` on `SlackProvider` to declare `features.agent_view` and enable the adapter's `agentView` mode instead. Configuring slash commands also adds the `commands` scope. Override the defaults with the `manifest` option on `connect()`.
+
+When provider-managed config changes (such as name, description, `baseUrl`, `slashCommands`, or `agentView`), `initialize()` exports the app's live manifest and updates only the provider-managed fields. Custom App Home settings, `suggested_prompts`, and extra bot scopes or event subscriptions are preserved; bot scopes and events are merged as a union and are not automatically removed on drift updates.
 
 | Default bot scopes | Default bot events |
 | - | - |

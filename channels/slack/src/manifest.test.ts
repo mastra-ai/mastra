@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
-import { buildManifest, DEFAULT_BOT_SCOPES, DEFAULT_BOT_EVENTS } from './manifest';
+import { applyManagedManifestFields, buildManifest, DEFAULT_BOT_SCOPES, DEFAULT_BOT_EVENTS } from './manifest';
+import type { SlackAppManifest } from './types';
 
 describe('buildManifest', () => {
   const baseOptions = {
@@ -77,10 +78,24 @@ describe('buildManifest', () => {
     expect(scopes).toContain('assistant:write');
   });
 
-  it('declares assistant_view feature (required by assistant:write scope)', () => {
+  it('declares assistant_view feature by default (required by assistant:write scope)', () => {
     const manifest = buildManifest(baseOptions);
     expect(manifest.features?.assistant_view).toBeDefined();
     expect(manifest.features?.assistant_view?.assistant_description).toBeTruthy();
+    expect(manifest.features?.agent_view).toBeUndefined();
+  });
+
+  it('declares agent_view instead of assistant_view when agentView is true', () => {
+    const manifest = buildManifest({ ...baseOptions, description: 'Custom agent desc', agentView: true });
+    expect(manifest.features?.agent_view).toBeDefined();
+    expect(manifest.features?.agent_view?.agent_description).toBe('Custom agent desc');
+    expect(manifest.features?.assistant_view).toBeUndefined();
+  });
+
+  it('truncates agent_description to 139 characters when agentView is true', () => {
+    const longDesc = 'B'.repeat(200);
+    const manifest = buildManifest({ ...baseOptions, description: longDesc, agentView: true });
+    expect(manifest.features?.agent_view?.agent_description.length).toBeLessThanOrEqual(139);
   });
 
   describe('slash commands', () => {
@@ -176,6 +191,87 @@ describe('buildManifest', () => {
       expect(commands).toHaveLength(2);
       expect(commands[0]?.command).toBe('/ask');
       expect(commands[1]?.command).toBe('/summarize');
+    });
+  });
+});
+
+describe('applyManagedManifestFields', () => {
+  const baseOptions = {
+    name: 'Test Bot',
+    description: 'A test bot',
+    webhookUrl: 'https://example.com/slack/events/abc',
+    oauthRedirectUrl: 'https://example.com/slack/oauth/callback',
+  };
+
+  it('switches assistant_view to agent_view while preserving customizations and suggested prompts', () => {
+    const current: SlackAppManifest = {
+      ...buildManifest(baseOptions),
+      display_information: { name: 'Old Bot', description: 'Old desc', background_color: '#112233' },
+      features: {
+        app_home: {
+          home_tab_enabled: true,
+          messages_tab_enabled: true,
+          messages_tab_read_only_enabled: false,
+        },
+        bot_user: { display_name: 'Old Bot', always_online: false },
+        assistant_view: {
+          assistant_description: 'Old desc',
+          suggested_prompts: [{ title: 'Summarize', message: 'Summarize this thread' }],
+        },
+      },
+      oauth_config: {
+        redirect_urls: ['https://old.example.com/slack/oauth/callback'],
+        scopes: { bot: [...DEFAULT_BOT_SCOPES, 'files:read'] },
+      },
+      settings: {
+        event_subscriptions: {
+          request_url: 'https://old.example.com/slack/events/abc',
+          bot_events: [...DEFAULT_BOT_EVENTS, 'reaction_added'],
+        },
+        interactivity: { is_enabled: true, request_url: 'https://old.example.com/slack/events/abc' },
+      },
+    };
+
+    const generated = buildManifest({ ...baseOptions, agentView: true });
+    const merged = applyManagedManifestFields(current, generated);
+
+    expect(merged.display_information).toEqual({
+      name: 'Test Bot',
+      description: 'A test bot',
+      background_color: '#112233',
+    });
+    expect(merged.features?.app_home?.home_tab_enabled).toBe(true);
+    expect(merged.features?.assistant_view).toBeUndefined();
+    expect(merged.features?.agent_view).toEqual({
+      agent_description: 'A test bot',
+      suggested_prompts: [{ title: 'Summarize', message: 'Summarize this thread' }],
+    });
+    expect(merged.oauth_config?.redirect_urls).toEqual([baseOptions.oauthRedirectUrl]);
+    expect(merged.oauth_config?.scopes?.bot).toContain('files:read');
+    expect(merged.oauth_config?.scopes?.bot).toContain('assistant:write');
+    expect(merged.settings?.event_subscriptions?.request_url).toBe(baseOptions.webhookUrl);
+    expect(merged.settings?.event_subscriptions?.bot_events).toContain('reaction_added');
+  });
+
+  it('switches agent_view back to assistant_view while preserving suggested prompts', () => {
+    const current: SlackAppManifest = {
+      ...buildManifest({ ...baseOptions, agentView: true }),
+      features: {
+        ...buildManifest({ ...baseOptions, agentView: true }).features,
+        agent_view: {
+          agent_description: 'Old agent desc',
+          suggested_prompts: [{ title: 'Help', message: 'How can you help?' }],
+        },
+      },
+    };
+
+    const generated = buildManifest({ ...baseOptions, agentView: false });
+    const merged = applyManagedManifestFields(current, generated);
+
+    expect(merged.features?.agent_view).toBeUndefined();
+    expect(merged.features?.assistant_view).toEqual({
+      assistant_description: 'A test bot',
+      suggested_prompts: [{ title: 'Help', message: 'How can you help?' }],
     });
   });
 });

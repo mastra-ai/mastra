@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import { Agent } from '@mastra/core/agent';
+import type { AgentChannels } from '@mastra/core/channels';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
 import { afterEach, describe, it, expect, vi } from 'vitest';
@@ -341,5 +343,305 @@ describe('setIcon', () => {
     await expect(provider.setIcon('agent-1', PNG_ICON)).rejects.toThrow(
       /No Slack installation found for agent "agent-1"/,
     );
+  });
+});
+
+describe('agentView opt-in', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const legacyHash = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        name: 'Helper',
+        description: 'Helps',
+        slashCommands: undefined,
+        baseUrl: 'https://example.com',
+      }),
+    )
+    .digest('hex')
+    .slice(0, 16);
+
+  const customizedLegacyManifest = {
+    display_information: { name: 'Helper', description: 'Helps', background_color: '#123456' },
+    features: {
+      app_home: { home_tab_enabled: true, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
+      bot_user: { display_name: 'Helper', always_online: true },
+      assistant_view: {
+        assistant_description: 'Helps',
+        suggested_prompts: [{ title: 'Status', message: 'What is the status?' }],
+      },
+    },
+    oauth_config: {
+      redirect_urls: ['https://old.example.com/slack/oauth/callback'],
+      scopes: { bot: ['chat:write', 'channels:join'] },
+    },
+    settings: {
+      event_subscriptions: {
+        request_url: 'https://old.example.com/slack/events/hook-1',
+        bot_events: ['app_mention', 'reaction_added'],
+      },
+      interactivity: { is_enabled: true, request_url: 'https://old.example.com/slack/events/hook-1' },
+      org_deploy_enabled: false,
+      socket_mode_enabled: false,
+      token_rotation_enabled: false,
+    },
+  };
+
+  async function bootInstalledProvider({
+    agentView,
+    configHash = legacyHash,
+    exportError,
+  }: {
+    agentView?: boolean;
+    configHash?: string;
+    exportError?: Error;
+  } = {}) {
+    const updateApp = vi.spyOn(SlackManifestClient.prototype, 'updateApp').mockResolvedValue(undefined as never);
+    const exportManifest = vi.spyOn(SlackManifestClient.prototype, 'exportManifest');
+    if (exportError) exportManifest.mockRejectedValue(exportError);
+    else exportManifest.mockResolvedValue(structuredClone(customizedLegacyManifest) as never);
+
+    let capturedChannels: AgentChannels | undefined;
+    const store = new InMemoryStore();
+    const channels = (await store.getStore('channels'))!;
+    const provider = new SlackProvider({
+      baseUrl: 'https://example.com',
+      token: 'xoxe-config',
+      refreshToken: 'xoxe-refresh',
+      ...(agentView !== undefined ? { agentView } : {}),
+    });
+
+    await channels.saveInstallation({
+      id: 'install-1',
+      platform: 'slack',
+      agentId: 'agent-1',
+      status: 'active',
+      webhookId: 'hook-1',
+      configHash,
+      data: {
+        appId: 'A1',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+        signingSecret: 'signing-secret',
+        teamId: 'T1',
+        botToken: 'xoxb-test',
+        botUserId: 'U-bot',
+      },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    provider.__attach({
+      getStorage: () => store,
+      getLogger: () => undefined,
+      getPubSub: () => undefined,
+      getAgentById: () => ({
+        name: 'Helper',
+        getDescription: () => 'Helps',
+        getChannels: () => capturedChannels,
+        setChannels: (ch: AgentChannels) => {
+          capturedChannels = ch;
+        },
+      }),
+      getServer: () => undefined,
+    } as unknown as Mastra);
+
+    await provider.initialize();
+    const adapterEntry = capturedChannels?.channelConfig?.adapters?.slack as
+      | {
+          adapter: {
+            supportsTurnCancellation?: boolean;
+            handleWebhook: (req: Request, opts?: unknown) => Promise<Response>;
+          };
+        }
+      | { supportsTurnCancellation?: boolean; handleWebhook: (req: Request, opts?: unknown) => Promise<Response> }
+      | undefined;
+    const adapter = adapterEntry && 'adapter' in adapterEntry ? adapterEntry.adapter : adapterEntry;
+    return { updateApp, exportManifest, channels, adapter };
+  }
+
+  it('keeps assistant_view as default without migrating existing apps on startup', async () => {
+    const { updateApp, exportManifest, adapter } = await bootInstalledProvider();
+
+    expect(exportManifest).not.toHaveBeenCalled();
+    expect(updateApp).not.toHaveBeenCalled();
+    expect(adapter?.supportsTurnCancellation).toBe(false);
+  });
+
+  it('mints agent_view manifests on connect when agentView is true', async () => {
+    const createApp = vi.spyOn(SlackManifestClient.prototype, 'createApp').mockResolvedValue({
+      appId: 'A1',
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+      signingSecret: 'signing-secret',
+      oauthAuthorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=client-id',
+    } as Awaited<ReturnType<SlackManifestClient['createApp']>>);
+
+    const store = new InMemoryStore();
+    const provider = new SlackProvider({
+      baseUrl: 'https://example.com',
+      tokenResolver: async () => 'token',
+      encryptionKey: 'k'.repeat(32),
+      agentView: true,
+    });
+    provider.__attach({
+      getStorage: () => store,
+      getAgentById: () => ({ name: 'Helper', getDescription: () => 'Helps' }),
+    } as unknown as Mastra);
+
+    await provider.connect({ id: 'agent-1', name: 'Helper', description: 'Helps' });
+
+    const manifest = createApp.mock.calls[0]![0] as {
+      features?: { agent_view?: { agent_description: string }; assistant_view?: unknown };
+    };
+    expect(manifest.features?.agent_view).toEqual({ agent_description: 'Helps' });
+    expect(manifest.features?.assistant_view).toBeUndefined();
+  });
+
+  it('keeps only the overridden view feature when connect({ manifest }) adds the other view', async () => {
+    const createApp = vi.spyOn(SlackManifestClient.prototype, 'createApp').mockResolvedValue({
+      appId: 'A1',
+      clientId: 'C1',
+      clientSecret: 'CS1',
+      signingSecret: 'SS1',
+      verificationToken: 'VT1',
+    });
+
+    const store = new InMemoryStore();
+    const provider = new SlackProvider({
+      baseUrl: 'https://example.com',
+      tokenResolver: async () => 'token',
+      encryptionKey: 'k'.repeat(32),
+    });
+    provider.__attach({
+      getStorage: () => store,
+      getAgentById: () => ({ name: 'Helper', getDescription: () => 'Helps' }),
+    } as unknown as Mastra);
+
+    await provider.connect({
+      id: 'agent-1',
+      name: 'Helper',
+      description: 'Helps',
+      manifest: m => ({
+        ...m,
+        features: {
+          ...m.features,
+          agent_view: { agent_description: 'Custom agent' },
+        },
+      }),
+    });
+
+    const manifest = createApp.mock.calls[0]![0] as {
+      features?: { agent_view?: { agent_description: string }; assistant_view?: unknown };
+    };
+    expect(manifest.features?.agent_view).toEqual({ agent_description: 'Custom agent' });
+    expect(manifest.features?.assistant_view).toBeUndefined();
+  });
+
+  it('migrates an existing assistant_view app to agent_view when agentView is enabled while preserving customizations', async () => {
+    const { updateApp, channels, adapter } = await bootInstalledProvider({ agentView: true });
+
+    expect(adapter?.supportsTurnCancellation).toBe(true);
+    expect(updateApp).toHaveBeenCalledTimes(1);
+    const [appId, manifest] = updateApp.mock.calls[0]!;
+    expect(appId).toBe('A1');
+    expect(manifest.features?.agent_view).toEqual({
+      agent_description: 'Helps',
+      suggested_prompts: [{ title: 'Status', message: 'What is the status?' }],
+    });
+    expect(manifest.features?.assistant_view).toBeUndefined();
+    expect(manifest.display_information.background_color).toBe('#123456');
+    expect(manifest.features?.app_home?.home_tab_enabled).toBe(true);
+    expect(manifest.oauth_config?.scopes?.bot).toContain('channels:join');
+    expect(manifest.settings?.event_subscriptions?.bot_events).toContain('reaction_added');
+
+    const [stored] = (await channels.listInstallations('slack')) as Array<{ configHash?: string }>;
+    expect(stored?.configHash).toBe(
+      hashConfig({ slashCommands: undefined, agentView: true }, 'https://example.com', 'Helper', 'Helps'),
+    );
+  });
+
+  it('keeps the installation when manifest export fails with no_permission', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { updateApp, channels } = await bootInstalledProvider({
+      agentView: true,
+      exportError: new Error('App manifest export failed: no_permission'),
+    });
+
+    expect(updateApp).not.toHaveBeenCalled();
+    expect(await channels.listInstallations('slack')).toHaveLength(1);
+    expect(errorSpy).toHaveBeenCalled();
+  });
+
+  it('removes the stale installation when manifest export fails with invalid_app_id', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { updateApp, channels } = await bootInstalledProvider({
+      agentView: true,
+      exportError: new Error('App manifest export failed: invalid_app_id'),
+    });
+
+    expect(updateApp).not.toHaveBeenCalled();
+    expect(await channels.listInstallations('slack')).toHaveLength(0);
+    expect(warnSpy).toHaveBeenCalled();
+  });
+
+  it('routes top-level DM messages with per-message threadTs when agentView is enabled', async () => {
+    const { adapter } = await bootInstalledProvider({
+      agentView: true,
+      configHash: hashConfig({ slashCommands: undefined, agentView: true }, 'https://example.com', 'Helper', 'Helps'),
+    });
+    expect(adapter).toBeDefined();
+
+    const receivedThreadIds: string[] = [];
+    const slackAdapter = adapter as unknown as {
+      chat: {
+        getState: () => { isSubscribed: (id: string) => Promise<boolean> };
+        processMessage: (_adapter: unknown, threadId: string) => Promise<void>;
+      };
+      applyConfiguredSessionTitle: () => Promise<void>;
+      handleWebhook: (req: Request, opts?: { waitUntil?: (p: Promise<unknown>) => void }) => Promise<Response>;
+    };
+    slackAdapter.chat = {
+      getState: () => ({ isSubscribed: async () => false }),
+      processMessage: async (_a, threadId) => {
+        receivedThreadIds.push(threadId);
+      },
+    };
+    slackAdapter.applyConfiguredSessionTitle = async () => {};
+
+    const body = JSON.stringify({
+      type: 'event_callback',
+      event: {
+        type: 'message',
+        channel: 'D12345',
+        channel_type: 'im',
+        user: 'U999',
+        text: 'hello',
+        ts: '1700000001.000100',
+      },
+    });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const sig = `v0=${crypto.createHmac('sha256', 'signing-secret').update(`v0:${timestamp}:${body}`).digest('hex')}`;
+
+    const pending: Promise<unknown>[] = [];
+    const res = await slackAdapter.handleWebhook(
+      new Request('https://example.com/slack/events/hook-1', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-slack-request-timestamp': timestamp,
+          'x-slack-signature': sig,
+        },
+        body,
+      }),
+      { waitUntil: p => pending.push(p) },
+    );
+
+    expect(res.status).toBe(200);
+    await Promise.all(pending);
+    expect(receivedThreadIds).toEqual(['slack:D12345:1700000001.000100']);
   });
 });
