@@ -23,6 +23,8 @@ export interface TracePanelContextValue {
   layoutKey?: string;
   /** The span whose detail is open. */
   selectedSpanId?: string;
+  /** `TracePanel.Body` keeps its span column open with no span selected. */
+  keepSpan: boolean;
   /** Opens a span (or closes it with `undefined`) and tells the host. */
   selectSpan: (spanId: string | undefined) => void;
   /** The span search query; it also highlights matches across the columns. */
