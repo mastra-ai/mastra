@@ -1,0 +1,112 @@
+---
+title: "Dashboards | Mastra platform"
+description: "Chart traces, spans, scores, and custom metrics on shared Mastra platform dashboards, compare periods, open the runs behind a number, and turn a card into an alert."
+---
+
+# Dashboards
+
+A dashboard is a saved page of cards that chart the data your application sends to [Mastra Platform Observability](/docs/mastra-platform/observability/overview). Each card answers one question, such as how many agent runs failed, which model costs the most, or how long a tool takes. The **Metrics** page is a dashboard too, and you can change it like any other.
+
+Dashboards are shared. Everyone in your organization who can open the page sees the same cards, and a change you make is saved for all of them.
+
+This page explains how dashboards decide what each card shows. The card editor previews every change, so it doesn't cover each field.
+
+## Before you begin
+
+- Send traces to [Mastra Platform Observability](/docs/mastra-platform/observability/overview). Cards chart only data your application has sent.
+- To create or change dashboards, use an organization member or admin account. Viewers can open dashboards but can't change them.
+
+## Organization and project dashboards
+
+A dashboard belongs to the organization or to one project, and only that page lists it:
+
+| Created on | Reads data from | Listed on |
+| - | - | - |
+| The organization's **Metrics** page | Every project | The organization's **Metrics** page |
+| A project's **Metrics** page | That project | That project's **Metrics** page |
+
+Create a dashboard on the organization's page when you want to compare projects, or watch something across all of them, such as total cost. Create it on a project's page when it's about that project only.
+
+To look at an organization dashboard for one project, choose the project in the filter bar. The cards then show only that project's data, and the dashboard becomes read-only, because the saved dashboard still covers every project. A project's own dashboards don't appear on the organization's page.
+
+### The Metrics dashboard
+
+The organization and each project have their own **Metrics** dashboard, which opens first. Until someone changes it, it shows Mastra's built-in cards. The first change saves a copy for that organization or project, and the copy replaces the built-in cards there. Changing the organization's **Metrics** dashboard doesn't change any project's.
+
+You can't rename or delete a **Metrics** dashboard, and no other dashboard can be named **Metrics**. To start it over, unpin its cards.
+
+An environment's **Metrics** page shows a read-only **Metrics** dashboard, filtered to that environment.
+
+## How a card works
+
+A card runs one or more queries over the dashboard's time range and draws the result as a chart, a set of KPIs, or a scores card. The editor starts from templates for common questions, such as runs, errors, latency, cost, and tokens. Pick one and change it, or build a card from an empty query.
+
+Each query reads one source:
+
+| Source | Reads |
+| - | - |
+| Traces | One item per request, described by its root span, such as the agent run or workflow run that handled it |
+| Spans | Every step inside a request, such as agent runs, model calls, tool calls, and workflow steps |
+| Scores | Results from your scorers |
+| [Custom metrics](/docs/observability/metrics/overview#emit-custom-metrics) | Metrics your application records |
+
+Traces and spans measure different things, especially for errors. A failed tool call is a failed span, but the agent can recover from it. The request then still succeeds. See [Choose what to watch](/docs/mastra-platform/observability/alerts#choose-what-to-watch) for when to use each.
+
+A query returns one of four shapes:
+
+- **Total**: One value over the whole time range, such as the number of agent runs this week.
+- **Over time**: One value for each period in the range, such as runs per hour. The dashboard picks the period length from the time range.
+- **Per group**: One value for each agent, tool, model, or other group, such as cost per model.
+- **Percentiles**: A value's P50, P95, or other percentile over time, such as tool latency.
+
+### Combine queries with formulas
+
+Some numbers are the result of two queries. An error rate, for example, is failed runs divided by all runs. Give each query a name, then write a formula that combines them by name. Formulas can add, subtract, divide, and pick the largest or the first available value. A card can show query results and formula results side by side.
+
+### Compare with the previous period
+
+**"Compare with the previous period"** runs each query a second time over the period of the same length right before the selected range. With the last 7 days selected, a card compares them with the 7 days before. KPI cards show the change next to each value, so a sudden drop or jump stands out.
+
+### Open the runs behind a number
+
+A number on a card shows that a value went up or down, but not which runs caused it. A card can open the **Traces** or **Logs** page filtered to what it shows: from a button on the card, or when you select a bar, point, or row. Selecting one adds its group, such as one agent or one model, and the time range. Set this up when you build the card, so whoever spots a spike can go straight to the runs that caused it.
+
+### Show several views on one card
+
+A card can hold more than one view, each with its own queries, as tabs. Use views for related questions that would otherwise take several cards, such as agent runs, tool calls, and workflow runs on one card.
+
+## Filters and time range
+
+The time range, project, and filters above a dashboard apply to every card on it. They're combined with each card's own filters, so a card that shows only one agent keeps showing only that agent. If the two contradict each other, for example, the card shows agent A and the page filters to agent B, the card shows no data.
+
+Filters aren't saved with the dashboard. Each person picks their own, and your browser remembers them for your next visit. The filters are also part of the page's URL, so to show a teammate exactly what you're seeing, send them the link.
+
+On the organization's page, a card that reads spans across every project can cover at most 14 days. The range picker then hides the longer ranges. Choose a project, or read traces instead of spans, to chart longer ranges. The cost and token templates read traces for this reason.
+
+## Edit with your team
+
+Mastra saves each change as you make it. There's no draft or edit mode, and changes appear for everyone who opens the dashboard. Keep this in mind when changing the organization's **Metrics** dashboard, because it's the first page everyone in the organization sees.
+
+- If two people change the same dashboard at once, the change saved last replaces the other.
+- Unpinning a card removes it and its settings for everyone, and it can't be undone.
+- Deleting a dashboard removes it for everyone in the organization.
+
+To try a larger change without disturbing others, create a new dashboard for it first.
+
+## Create an alert from a card
+
+A card shows a problem only while someone looks at it. To be notified instead, select **"Create alert"** on the card. Mastra opens the alert form with the card's query and the dashboard's filters filled in. Pick a threshold, then save it. See [Alerts](/docs/mastra-platform/observability/alerts) for how to choose one.
+
+**"Create alert"** is available to organization admins. An alert watches one value per window, so some cards can't become one. The button explains why, for example, when a card shows every scorer and an alert watches one, or when the card filters by labels or tags.
+
+## Limits
+
+- A dashboard holds up to 20 cards.
+- Each view of a card runs up to 8 queries.
+- Dashboard names are unique within the organization or project, ignoring case.
+
+## Related
+
+- [Alerts](/docs/mastra-platform/observability/alerts)
+- [Observability on Mastra platform](/docs/mastra-platform/observability/overview)
+- [Metrics API](/docs/mastra-platform/api#metrics-api)
