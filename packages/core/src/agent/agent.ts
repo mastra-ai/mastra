@@ -247,6 +247,7 @@ import {
   DurableExecutionFenceError,
   EXECUTION_UNVERIFIED_ERROR_ID,
   fencePubSub,
+  getExecutionClaim,
   setExecutionClaim,
   executionLeaseKey,
   readRunGeneration,
@@ -14970,6 +14971,23 @@ export class Agent<
     }
   }
 
+  /**
+   * Record on this execution's claim the thread stream its process registered. Call it before the workflow is
+   * dispatched: the claim travels on every workflow event of the run, so a process that never saw the registration
+   * learns the stream from it. A claim another execution of the run put on the context is left alone.
+   */
+  #setClaimThreadStream(
+    requestContext: RequestContext | undefined,
+    runId: string,
+    executionFence: ExecutionFence,
+    streamId: string | undefined,
+  ): void {
+    if (!requestContext || streamId === undefined) return;
+    const current = getExecutionClaim(requestContext, runId);
+    if (current && current.executionId !== executionFence.executionId) return;
+    setExecutionClaim(requestContext, runId, { ...(current ?? executionFence.claim), threadStream: { streamId } });
+  }
+
   async #executeBackgroundWorkflow(runId: string, workflowInput: DurableAgenticWorkflowInput): Promise<void> {
     // Captured now: a later resume() replaces the registry's fence before this
     // segment's background promise settles.
@@ -15023,8 +15041,13 @@ export class Agent<
             );
           throw error;
         }
+        // Keep the thread stream the start recorded before dispatch, unless a later execution's claim replaced it.
+        const recorded = getExecutionClaim(entry.requestContext, runId);
         setExecutionClaim(entry.requestContext, runId, {
           ...executionFence.claim,
+          ...(recorded?.executionId === executionFence.executionId && recorded.threadStream
+            ? { threadStream: recorded.threadStream }
+            : {}),
           threadId,
           resourceId,
         });
@@ -15460,7 +15483,8 @@ export class Agent<
       // Wait for the stream subscription to prevent publishing before it is ready.
       const workflowExecution = executionFence.run(() =>
         Promise.all([ready, threadRegistration])
-          .then(async () => {
+          .then(async ([, registered]) => {
+            this.#setClaimThreadStream(requestContext, runId, executionFence, registered?.streamId);
             if (await this.redeliverDeadlineError(registryEntry, executionFence)) return;
             // Emit 'start' chunk before the workflow begins (matches regular agent's stream.ts).
             // Only initial generate()/stream() emits 'start'; resume() does not.
