@@ -5494,6 +5494,9 @@ importers:
 
   packages/mcp:
     dependencies:
+      '@mastra/schema-compat':
+        specifier: workspace:*
+        version: link:../schema-compat
       '@modelcontextprotocol/client':
         specifier: 2.4.0
         version: 2.4.0
@@ -5543,9 +5546,6 @@ importers:
       '@mastra/observability':
         specifier: workspace:*
         version: link:../../observability/mastra
-      '@mastra/schema-compat':
-        specifier: workspace:*
-        version: link:../schema-compat
       '@mendable/firecrawl-js':
         specifier: ^1.29.3
         version: 1.29.3(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
@@ -6582,9 +6582,6 @@ importers:
 
   packages/schema-compat:
     dependencies:
-      '@cfworker/json-schema':
-        specifier: ^4.1.4
-        version: 4.1.4
       json-schema-to-zod:
         specifier: ^2.8.1
         version: 2.8.1
@@ -6601,6 +6598,9 @@ importers:
       '@ai-sdk/openai':
         specifier: ^3.0.135
         version: 3.0.136(zod@4.6.7)
+      '@cfworker/json-schema':
+        specifier: ^4.1.4
+        version: 4.1.4
       '@internal/ai-sdk-v4':
         specifier: workspace:*
         version: link:../_vendored/ai_v4
@@ -6673,6 +6673,9 @@ importers:
 
   packages/server:
     dependencies:
+      '@mastra/schema-compat':
+        specifier: workspace:*
+        version: link:../schema-compat
       hono:
         specifier: 4.13.18
         version: 4.13.18
@@ -6710,9 +6713,6 @@ importers:
       '@mastra/mcp':
         specifier: workspace:^
         version: link:../mcp
-      '@mastra/schema-compat':
-        specifier: workspace:*
-        version: link:../schema-compat
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15

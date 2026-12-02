@@ -121,7 +121,14 @@ To skip minification for a single deployment, run `npx wrangler deploy --no-mini
 
 ## Tool schema validation
 
-Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile JSON Schemas there. When Ajv can't compile, Mastra validates tool schemas written as JSON Schema, and MCP tool input and output, with the `@cfworker/json-schema` interpreter instead. Custom `ajvOptions`, such as extra formats or keywords, don't apply there. Mastra logs a warning that names the ignored options. The interpreter matches Ajv except in two known cases: it accepts `0.3` as a multiple of `0.1`, and it accepts `a@b` as an `email`.
+Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile JSON Schemas there. On Workers, Mastra validates tool schemas written as JSON Schema, and MCP tool input and output, with the `@cfworker/json-schema` interpreter instead. `CloudflareDeployer` sets this up for you. If you bundle a Worker yourself, Wrangler, the Cloudflare Vite plugin, and the `cf` CLI select the interpreter through the `workerd` export condition.
+
+Ajv isn't available on Workers, so two Ajv-specific options throw there instead of validating more loosely than you asked for:
+
+- Passing `ajvOptions` to `toStandardSchema()`, for example to add custom formats or keywords.
+- Calling `getAjv()` on a wrapped schema.
+
+The interpreter accepts and rejects the same input as Ajv, except in two known cases: it accepts `0.3` as a multiple of `0.1`, and it accepts `a@b` as an `email`.
 
 AI SDK v4 tools that define `parameters` as plain JSON Schema still fail on Workers ([#32132](https://github.com/mastra-ai/mastra/issues/32132)). Use `createTool()` for these tools instead.
 

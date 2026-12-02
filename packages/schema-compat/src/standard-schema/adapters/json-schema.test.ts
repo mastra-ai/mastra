@@ -3,7 +3,6 @@ import { describe, it, expect, vi } from 'vitest';
 import { isStandardSchemaWithJSON } from '../standard-schema';
 import { toStandardSchema } from './json-schema';
 import type { JsonSchemaAdapterOptions } from './json-schema';
-import { getLoadedInterpreter, toIssues } from './json-schema-interpreter';
 
 describe('json-schema standard-schema adapter', () => {
   describe('toStandardSchema', () => {
@@ -402,141 +401,22 @@ describe('json-schema standard-schema adapter', () => {
   });
 });
 
-// Cloudflare Workers forbid the code generation Ajv compiles with, so there the adapter falls back to
-// @cfworker/json-schema (covered in deployers/cloudflare/src/workerd-json-schema-validation.test.ts).
-// Where code generation works, as in Node, Ajv must stay the validator.
+// On Cloudflare Workers the `workerd` export condition swaps Ajv for an interpreter (see
+// validation-runtime.test.ts and deployers/cloudflare/src/workerd-json-schema-validation.test.ts).
+// Everywhere else Ajv must stay the validator.
 describe('validator choice in Node', () => {
-  it('keeps validating with Ajv and never loads the interpreter', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      // The interpreter accepts both of these; Ajv rejects them.
-      const multipleOf = await toStandardSchema({ type: 'number', multipleOf: 0.1 })['~standard'].validate(0.3);
-      expect(multipleOf.issues?.[0]?.message).toBe('must be multiple of 0.1');
-      const email = await toStandardSchema({ type: 'string', format: 'email' })['~standard'].validate('a@b');
-      expect(email.issues?.[0]?.message).toBe('must match format "email"');
+  it('validates with Ajv and honours ajvOptions', async () => {
+    // The Workers interpreter accepts both of these; Ajv rejects them.
+    const multipleOf = await toStandardSchema({ type: 'number', multipleOf: 0.1 })['~standard'].validate(0.3);
+    expect(multipleOf.issues?.[0]?.message).toBe('must be multiple of 0.1');
+    const email = await toStandardSchema({ type: 'string', format: 'email' })['~standard'].validate('a@b');
+    expect(email.issues?.[0]?.message).toBe('must match format "email"');
 
-      const withOptions = toStandardSchema(
-        { type: 'string', format: 'even' },
-        { ajvOptions: { formats: { even: /^\d*[02468]$/ } } },
-      );
-      expect((await withOptions['~standard'].validate('3')).issues?.[0]?.message).toBe('must match format "even"');
-      expect(withOptions.getAjv().constructor.name).toBe('Ajv');
-
-      expect(warn).not.toHaveBeenCalled();
-      expect(getLoadedInterpreter()).toBeUndefined();
-    } finally {
-      warn.mockRestore();
-    }
-  });
-});
-
-describe('interpreter issues', () => {
-  it('reports the most specific errors with Standard Schema paths', () => {
-    expect(
-      toIssues([
-        {
-          keyword: 'properties',
-          keywordLocation: '#/properties',
-          instanceLocation: '#',
-          error: 'Property "a/b" does not match schema.',
-        },
-        {
-          keyword: 'items',
-          keywordLocation: '#/properties/a~1b/items',
-          instanceLocation: '#/a~1b',
-          error: 'Items did not match schema.',
-        },
-        {
-          keyword: 'type',
-          keywordLocation: '#/properties/a~1b/items/type',
-          instanceLocation: '#/a~1b/0',
-          error: 'Instance type "string" is invalid. Expected "number".',
-        },
-        {
-          keyword: 'additionalProperties',
-          keywordLocation: '#/additionalProperties',
-          instanceLocation: '#',
-          error: 'Property "x y" does not match additional properties schema.',
-        },
-        { keyword: 'false', keywordLocation: '#/x%20y', instanceLocation: '#/x%20y', error: 'False boolean schema.' },
-      ]),
-    ).toEqual([
-      { message: 'Instance type "string" is invalid. Expected "number".', path: ['a/b', 0] },
-      { message: 'Property "x y" does not match additional properties schema.', path: [] },
-    ]);
-  });
-});
-
-describe('interpreter fallback with the real @cfworker/json-schema', () => {
-  const schema: JSONSchema7 = {
-    type: 'object',
-    properties: {
-      tags: { type: 'array', items: { type: 'number' } },
-      id: { anyOf: [{ type: 'string' }, { type: 'number' }] },
-    },
-    required: ['id'],
-    additionalProperties: false,
-  };
-
-  it('maps real interpreter errors through toIssues', async () => {
-    const { Validator } = await import('@cfworker/json-schema');
-    const result = new Validator(schema as Record<string, unknown>, '7', false).validate({
-      tags: [1, 'two'],
-      id: true,
-      extra: 1,
-    });
-    expect(result.valid).toBe(false);
-    const issues = toIssues(result.errors);
-    expect(issues.map(issue => issue.path)).toEqual(expect.arrayContaining([['tags', 1], ['id'], []]));
-    expect(issues.find(issue => issue.path?.[0] === 'tags')?.message).toMatch(/Expected "number"/);
-  });
-
-  it('validates with the interpreter when Ajv cannot compile', async () => {
-    // The code-generation flag is process-wide, so use fresh modules and drop them afterwards.
-    vi.resetModules();
-    const { Ajv } = await import('ajv');
-    const compile = vi.spyOn(Object.getPrototypeOf(Ajv.prototype), 'compile').mockImplementation(() => {
-      throw new EvalError('Code generation from strings disallowed for this context');
-    });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const { toStandardSchema: freshToStandardSchema } = await import('./json-schema');
-      const standard = freshToStandardSchema(schema)['~standard'];
-
-      expect(await standard.validate({ tags: [1, 2], id: 'a' })).toEqual({ value: { tags: [1, 2], id: 'a' } });
-      const invalid = await standard.validate({ tags: [1, 'two'], id: true, extra: 1 });
-      expect(invalid.issues?.map(issue => issue.path)).toEqual(expect.arrayContaining([['tags', 1], ['id'], []]));
-      expect(compile).toHaveBeenCalled();
-    } finally {
-      compile.mockRestore();
-      warn.mockRestore();
-      vi.resetModules();
-    }
-  });
-});
-
-describe('interpreter load failure', () => {
-  it('returns a validation issue instead of rejecting', async () => {
-    // The interpreter reads `self.location` at import time, which throws in some browser worker locations.
-    vi.resetModules();
-    vi.doMock('@cfworker/json-schema', () => {
-      throw new Error('self.location is not available');
-    });
-    try {
-      const interpreter = await import('./json-schema-interpreter');
-      const adapter = await import('./json-schema');
-      interpreter.markCodeGenerationUnavailable();
-
-      const result = await adapter.toStandardSchema({ type: 'string' })['~standard'].validate('ok');
-      expect(result.issues).toHaveLength(1);
-      expect(result.issues?.[0]?.message).toMatch(/^Schema validation error: /);
-
-      // The failed import isn't cached: once the interpreter loads, validation works again.
-      vi.doUnmock('@cfworker/json-schema');
-      expect(await adapter.toStandardSchema({ type: 'string' })['~standard'].validate('ok')).toEqual({ value: 'ok' });
-    } finally {
-      vi.doUnmock('@cfworker/json-schema');
-      vi.resetModules();
-    }
+    const withOptions = toStandardSchema(
+      { type: 'string', format: 'even' },
+      { ajvOptions: { formats: { even: /^\d*[02468]$/ } } },
+    );
+    expect((await withOptions['~standard'].validate('3')).issues?.[0]?.message).toBe('must match format "even"');
+    expect(withOptions.getAjv().constructor.name).toBe('Ajv');
   });
 });

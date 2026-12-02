@@ -371,10 +371,9 @@ export type BaseServerOptions = {
    * Optional custom JSON Schema validator forwarded to the underlying MCP
    * client. Use this to opt into a non-default validator implementation.
    *
-   * By default tool output is validated with `AjvJsonSchemaValidator`. In
-   * runtimes that forbid code generation from strings (Cloudflare Workers),
-   * Ajv cannot compile schemas, so the client falls back to
-   * `CfWorkerJsonSchemaValidator` automatically. A validator passed here is
+   * By default tool output is validated with `AjvJsonSchemaValidator`. On
+   * Cloudflare Workers, which forbid the code generation Ajv compiles with,
+   * the default is `CfWorkerJsonSchemaValidator`. A validator passed here is
    * always used instead.
    */
   jsonSchemaValidator?: jsonSchemaValidator;

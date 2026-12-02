@@ -139,6 +139,15 @@ async function capture<T>(fn: () => Promise<T> | T) {
   }
 }
 
+function thrownBy(fn: () => unknown) {
+  try {
+    fn();
+    return { thrown: null };
+  } catch (error) {
+    return { thrown: (error as Error).message };
+  }
+}
+
 /** Validates and reports whether the result was synchronous, which core's tool validation requires. */
 async function validate(wrapper: ReturnType<typeof toStandardSchema>, value: unknown) {
   const result = wrapper['~standard'].validate(value);
@@ -194,18 +203,9 @@ export default {
         case '/validate-new':
           return Response.json(await capture(() => validate(toStandardSchema(body.schema), body.value)));
         case '/ajv-options':
-          return Response.json(await capture(() => validate(withAjvOptions(), body.value)));
+          return Response.json(await capture(() => thrownBy(() => withAjvOptions())));
         case '/get-ajv':
-          return Response.json(
-            await capture(() => {
-              try {
-                withAjvOptions().getAjv();
-                return { thrown: null };
-              } catch (error) {
-                return { thrown: (error as Error).message };
-              }
-            }),
-          );
+          return Response.json(await capture(() => thrownBy(() => wrappers.person!.getAjv())));
         case '/tool':
           return Response.json(await capture(() => jsonSchemaTool.execute!(body.value, {} as never)));
         case '/agent':

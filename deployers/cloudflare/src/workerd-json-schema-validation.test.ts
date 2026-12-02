@@ -18,6 +18,10 @@ import { CloudflareDeployer } from './index.js';
 // Cloudflare Workers forbid code generation from strings while handling a request, and Ajv compiles every
 // JSON Schema with `new Function`. Before the fix every JSON Schema validation in a Worker failed with
 // "Code generation from strings disallowed for this context", valid input included (#14503).
+// The fix: `@mastra/schema-compat/validation-runtime` and the MCP SDK's default validator both have a
+// `workerd` export condition that selects an interpreter. Wrangler resolves it on its own (first suite,
+// which bundles a hand-written Worker). The deployer's Rollup build resolves browser conditions, so
+// `CloudflareDeployer` aliases the schema-compat runtime itself (second suite, the `mastra build` steps).
 const CODEGEN_ERROR = 'Code generation from strings disallowed';
 
 type Issue = { message: string; path?: PropertyKey[] };
@@ -148,7 +152,7 @@ describe('JSON Schema validation in workerd', () => {
       isPromise: false,
       result: { value: { name: 'Ada', age: 36, items: [{ name: 'pen' }] } },
     });
-    // Ajv logs the generated source of a schema it fails to compile; that dump is noise once the fallback works.
+    // Ajv logs the generated source of a schema it fails to compile. Seeing it means Ajv was bundled.
     expect(errors.join('\n')).not.toContain('Error compiling schema');
   });
 
@@ -200,19 +204,17 @@ describe('JSON Schema validation in workerd', () => {
     });
   });
 
-  it('ignores custom ajvOptions with a single warning naming them', async () => {
-    const first = await post<Validation>('/ajv-options', { value: '3' });
-    // The custom "even" format cannot be honoured without Ajv, so the value passes.
-    expect(first.output.result).toEqual({ value: '3' });
-    expect(first.warnings).toEqual([expect.stringContaining('Ignoring ajvOptions: formats.')]);
-    // Same options again: no second warning.
-    const second = await post<Validation>('/ajv-options', { value: '4' });
-    expect(second.warnings).toEqual([]);
+  // A custom format cannot be honoured without Ajv. Validating without it would accept input the
+  // schema's author meant to reject, so wrapping the schema throws.
+  it('throws for custom ajvOptions when the schema is wrapped', async () => {
+    const { output } = await post<{ thrown: string | null }>('/ajv-options');
+    expect(output.thrown).toContain('ajvOptions are not supported');
+    expect(output.thrown).toContain('Cloudflare Workers');
   });
 
   it('explains why getAjv() is unavailable', async () => {
     const { output } = await post<{ thrown: string | null }>('/get-ajv');
-    expect(output.thrown).toContain('getAjv() is unavailable');
+    expect(output.thrown).toContain('getAjv() is not supported');
     expect(output.thrown).toContain('@cfworker/json-schema');
   });
 
