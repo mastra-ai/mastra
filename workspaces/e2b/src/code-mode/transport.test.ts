@@ -25,26 +25,14 @@ function frame(f: CodeModeRunnerFrame): string {
   return FRAME_PREFIX + JSON.stringify(f) + '\n';
 }
 
-interface FakeE2B {
-  files: {
-    makeDir: ReturnType<typeof vi.fn>;
-    write: ReturnType<typeof vi.fn>;
-    remove: ReturnType<typeof vi.fn>;
-  };
-  writes: Array<{ path: string; data: string }>;
-}
+type FakeE2B = ReturnType<typeof makeFakeE2B>;
 
-function makeFakeE2B(): FakeE2B {
-  const writes: Array<{ path: string; data: string }> = [];
+function makeFakeE2B() {
   return {
-    writes,
     files: {
       makeDir: vi.fn().mockResolvedValue(true),
-      write: vi.fn((path: string, data: string) => {
-        writes.push({ path, data });
-        return Promise.resolve();
-      }),
-      remove: vi.fn().mockResolvedValue(undefined),
+      write: vi.fn<(entries: Array<{ path: string; data: string }>) => Promise<void>>().mockResolvedValue(undefined),
+      remove: vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined),
     },
   };
 }
@@ -81,7 +69,7 @@ describe('E2BCodeModeTransport', () => {
     await expect(transport.run({ sandbox: fakeSandbox, ...baseOpts() })).rejects.toThrow(/requires an E2BSandbox/);
   });
 
-  it('writes stripped JS into the sandbox and returns the program result', async () => {
+  it('uploads the program and runner together and waits for cleanup before returning (#32159)', async () => {
     const fakeE2B = makeFakeE2B();
     const handle: ProcessHandle = {
       sendStdin: vi.fn().mockResolvedValue(undefined),
@@ -94,23 +82,36 @@ describe('E2BCodeModeTransport', () => {
       return { handle };
     });
 
+    let finishCleanup!: () => void;
+    fakeE2B.files.remove.mockReturnValue(new Promise<void>(resolve => (finishCleanup = resolve)));
     const transport = new E2BCodeModeTransport();
-    const result = await transport.run({
+    const onResult = vi.fn();
+    const run = transport.run({
       sandbox,
       ...baseOpts({ program: 'const x: number = 42;\nreturn x;' }),
     });
+    void run.then(onResult);
 
-    expect(result).toEqual({ success: true, result: 42, logs: [] });
-    // Directory created and cleaned up.
-    expect(fakeE2B.files.makeDir).toHaveBeenCalledOnce();
-    expect(fakeE2B.files.remove).toHaveBeenCalledOnce();
-    // Program is TypeScript-stripped before upload: no type annotations remain.
-    const programWrite = fakeE2B.writes.find(w => w.path.includes('program-'));
-    expect(programWrite).toBeDefined();
-    expect(programWrite?.data).not.toContain(': number');
-    // Runner references the sandbox-internal path via a file:// URL.
-    const runnerWrite = fakeE2B.writes.find(w => w.path.includes('runner-'));
-    expect(runnerWrite?.data).toContain('file:///home/user/mastra-code-mode/');
+    try {
+      await vi.waitFor(() => expect(fakeE2B.files.remove).toHaveBeenCalledOnce());
+      expect(onResult).not.toHaveBeenCalled();
+    } finally {
+      finishCleanup();
+    }
+
+    await expect(run).resolves.toEqual({ success: true, result: 42, logs: [] });
+    expect(fakeE2B.files.makeDir).not.toHaveBeenCalled();
+    expect(fakeE2B.files.write).toHaveBeenCalledOnce();
+    expect(sandbox.processes.spawn).toHaveBeenCalledOnce();
+    const entries = fakeE2B.files.write.mock.calls[0]![0];
+    expect(entries).toHaveLength(2);
+    const programWrite = entries.find(entry => entry.path.includes('/program-'))!;
+    const runnerWrite = entries.find(entry => entry.path.includes('/runner-'))!;
+    const dir = fakeE2B.files.remove.mock.calls[0]![0];
+    expect(programWrite.path).toMatch(new RegExp(`^${dir}/program-`));
+    expect(programWrite.data).not.toContain(': number');
+    expect(runnerWrite.path).toMatch(new RegExp(`^${dir}/runner-`));
+    expect(runnerWrite.data).toContain(`file://${programWrite.path}`);
   });
 
   it('dispatches external tool calls and writes the result back over stdin', async () => {
@@ -240,7 +241,7 @@ describe('E2BCodeModeTransport', () => {
 
   it('resumes an auto-paused sandbox whose status is still running and runs the program', async () => {
     const pausedE2B = makeFakeE2B();
-    pausedE2B.files.makeDir.mockRejectedValue(new Error('Paused sandbox abc123 not found'));
+    pausedE2B.files.write.mockRejectedValue(new Error('Paused sandbox abc123 not found'));
     const resumedE2B = makeFakeE2B();
     const handle = {
       sendStdin: vi.fn().mockResolvedValue(undefined),
@@ -264,14 +265,16 @@ describe('E2BCodeModeTransport', () => {
     expect(result).toEqual({ success: true, result: 7, logs: [] });
     expect(startSpy).not.toHaveBeenCalled();
     expect(ensureSpy).toHaveBeenCalledOnce();
-    expect(resumedE2B.files.makeDir).toHaveBeenCalledOnce();
-    expect(resumedE2B.writes).toHaveLength(2);
+    expect(pausedE2B.files.write).toHaveBeenCalledOnce();
+    expect(resumedE2B.files.write).toHaveBeenCalledExactlyOnceWith(pausedE2B.files.write.mock.calls[0]![0]);
+    expect(sandbox.processes.spawn).toHaveBeenCalledOnce();
+    expect(pausedE2B.files.remove).not.toHaveBeenCalled();
     expect(resumedE2B.files.remove).toHaveBeenCalledOnce();
   });
 
   it('does not retry setup on errors unrelated to a dead sandbox', async () => {
     const fakeE2B = makeFakeE2B();
-    fakeE2B.files.makeDir.mockRejectedValue(new Error('permission denied'));
+    fakeE2B.files.write.mockRejectedValue(new Error('permission denied'));
     const sandbox = makeSandbox(fakeE2B, () => {
       throw new Error('spawn should not be reached');
     });
@@ -280,6 +283,8 @@ describe('E2BCodeModeTransport', () => {
     const transport = new E2BCodeModeTransport();
     await expect(transport.run({ sandbox, ...baseOpts() })).rejects.toThrow(/permission denied/);
     expect(ensureSpy).not.toHaveBeenCalled();
-    expect(fakeE2B.files.makeDir).toHaveBeenCalledOnce();
+    expect(fakeE2B.files.write).toHaveBeenCalledOnce();
+    expect(sandbox.processes.spawn).not.toHaveBeenCalled();
+    expect(fakeE2B.files.remove).toHaveBeenCalledOnce();
   });
 });
