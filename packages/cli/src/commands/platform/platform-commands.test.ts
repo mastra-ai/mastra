@@ -126,9 +126,11 @@ describe('mastra sandboxes', () => {
     const slow = await cli.run(['sandboxes', 'exec', sandbox.id, '--timeout', '1', '--', 'sleep', '60']);
     expect(slow.exitCode).toBe(124);
 
-    const bad = await cli.run(['sandboxes', 'exec', sandbox.id, '--var', 'NOVALUE', '--', 'echo']);
+    const secret = 'sk_live_not_a_pair';
+    const bad = await cli.run(['sandboxes', 'exec', sandbox.id, '--var', 'A=1', '--var', secret, '--', 'echo']);
     expect(bad.exitCode).toBe(1);
-    expect(bad.stderr).toContain('--var expects KEY=VALUE');
+    expect(bad.stderr.trim()).toBe('Error: --var 2 expects KEY=VALUE');
+    expect(bad.stdout + bad.stderr).not.toContain(secret);
   }, 180_000);
 
   it('runs sandboxes on E2B even when SANDBOX_PROVIDER says Railway', async () => {
