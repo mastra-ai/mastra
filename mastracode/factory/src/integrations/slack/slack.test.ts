@@ -10,6 +10,7 @@ import { FACTORY_INTERACTIVE_KEY } from '../../auth.js';
 import { factoryProjectSettingsUserId } from '../../storage/domains/projects/base.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import { FACTORY_SLACK_SENDER_KEY } from '../../tools/scope.js';
+import { ALERT_THREAD_CONTEXT_KEY } from '../alerts/mention.js';
 
 // Captures the tenant each prime saw: the stamp can be overwritten later in
 // the gate, so asserting on the final request context alone isn't enough.
@@ -375,6 +376,35 @@ describe('handler dispatch gating', () => {
     expect(prime).toHaveBeenCalledExactlyOnceWith(ctx.requestContext);
   });
 
+  it("routes every message in a subscribed alert thread to the alert's project, noting mentions on the card", async () => {
+    const thread = makeSubscribedThread();
+    thread.id = 'slack:C-1:1700.1';
+    // Two projects and no default: an ordinary thread would get the "Pick a default factory" card.
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1' });
+    const card = { id: 'card-1', orgId: 'org-1', factoryProjectId: 'fp-alerts', preamble: 'ALERT CONTEXT' };
+    const alertThreads = { find: vi.fn().mockResolvedValue(card), recordMention: vi.fn().mockResolvedValue(undefined) };
+    const handlers = createHandlers({
+      accountLinks,
+      projects: makeProjects([{ id: 'fp-1' }, { id: 'fp-alerts' }]),
+      alertThreads,
+    });
+
+    const plainCtx = handlerCtx(chatOnlyMastra());
+    const plain = vi.fn();
+    await handlers.onSubscribedMessage!(thread, makeMessage('T-1'), plain, plainCtx);
+    expect(plain).toHaveBeenCalledOnce();
+    expect(thread.post).not.toHaveBeenCalled();
+    expect(alertThreads.recordMention).not.toHaveBeenCalled();
+    expect(plainCtx.requestContext.get(ALERT_THREAD_CONTEXT_KEY)).toBe(true);
+
+    const mention = { ...makeMessage('T-1'), isMention: true };
+    const mentioned = vi.fn();
+    await handlers.onSubscribedMessage!(thread, mention, mentioned, handlerCtx(chatOnlyMastra()));
+    expect(alertThreads.recordMention).toHaveBeenCalledWith(card, expect.objectContaining({ text: 'hello bot' }));
+    // The session already holds the alert's context; it is not prepended again.
+    expect(mentioned).toHaveBeenCalledWith(thread, expect.objectContaining({ text: 'hello bot' }));
+  });
+
   it("lands a mention in an alert's thread on the alert card, with the card's context", async () => {
     const thread = makeThread();
     thread.id = 'slack:C-1:1700.1';
@@ -430,11 +460,14 @@ describe('handler dispatch gating', () => {
     const message = makeMessage('T-1');
     const defaultHandler = vi.fn();
     const handlers = createHandlers({ accountLinks, projects: makeProjects([{ id: 'fp-1' }]), alertThreads });
+    const ctx = handlerCtx(chatOnlyMastra());
 
-    await handlers.onMention!(thread, message, defaultHandler, handlerCtx(chatOnlyMastra()));
+    await handlers.onMention!(thread, message, defaultHandler, ctx);
 
     expect(defaultHandler).toHaveBeenCalledWith(thread, expect.objectContaining({ text: 'hello bot' }));
     expect(alertThreads.recordMention).not.toHaveBeenCalled();
+    // It might still be an alert's thread, so the run gets no general Slack tools.
+    expect(ctx.requestContext.get(ALERT_THREAD_CONTEXT_KEY)).toBe(true);
     warn.mockRestore();
   });
 

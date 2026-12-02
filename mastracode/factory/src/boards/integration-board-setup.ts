@@ -2,6 +2,7 @@ import type {
   StoredBoardScope,
   StoredBoardsStorage,
   StoredIntakeRouteInput,
+  StoredIntakeRouteRecord,
   StoredPhaseInput,
   StoredPhaseRecord,
 } from '../storage/domains/boards/base.js';
@@ -33,6 +34,7 @@ export interface IntegrationBoardSetup {
 }
 
 const ATTEMPTS = 3;
+const ROUTE_CREATED = 'factory.intake_route.created';
 const ACTOR = 'factory';
 
 function toInput({ position: _position, ...phase }: StoredPhaseRecord): StoredPhaseInput {
@@ -45,7 +47,20 @@ export function createIntegrationBoardSetup(deps: {
   boards: Pick<ProjectBoardCache, 'describe'>;
   storage: Pick<StoredBoardsStorage, 'get' | 'listIntakeRoutes' | 'createIntakeRouteUnlessNamed'>;
   audit: (scope: StoredBoardScope, entry: Parameters<BoardWriter['audit']>[0]) => Promise<void>;
+  /** Whether Factory's audit log has `action` for the target id, so a setup retry can fill one in. */
+  audited: (scope: StoredBoardScope, action: string, targetId: string) => Promise<boolean>;
 }): IntegrationBoardSetup {
+  const auditRouteCreated = (scope: StoredBoardScope, route: StoredIntakeRouteRecord) =>
+    deps.audit(scope, {
+      action: ROUTE_CREATED,
+      factoryProjectId: scope.factoryProjectId,
+      targets: [{ type: 'intake_route', id: route.id, name: route.name }],
+      metadata: {
+        boardKey: route.target.boardKey,
+        phaseKey: route.target.phaseKey ?? null,
+        cause: 'integration_setup',
+      },
+    });
   return {
     async addPhase(scope, { boardKey, phase, after, reachableFrom }) {
       const writer: BoardWriter = { id: ACTOR, audit: entry => deps.audit(scope, entry) };
@@ -53,9 +68,10 @@ export function createIntegrationBoardSetup(deps: {
       for (let attempt = 1; ; attempt++) {
         const row = await deps.storage.get(scope, boardKey);
         if (!row) return 'no_board';
-        if (row.phases.some(existing => existing.key === phase.key)) return 'present';
+        // Checked first: a board that has the phase but lost `after` is left alone like one without.
         const index = row.phases.findIndex(existing => existing.key === after);
         if (index < 0) return 'no_board';
+        if (row.phases.some(existing => existing.key === phase.key)) return 'present';
         const phases = row.phases.map(record => {
           const input = toInput(record);
           // Unset moves mean every other phase, the new one included.
@@ -88,20 +104,20 @@ export function createIntegrationBoardSetup(deps: {
     async addIntakeRoute(scope, route) {
       await deps.boards.describe(scope);
       const routes = await deps.storage.listIntakeRoutes(scope);
-      if (routes.some(existing => existing.name === route.name)) return 'present';
+      const existing = routes.find(stored => stored.name === route.name);
+      if (existing) {
+        // A setup whose audit failed after the route was stored is retried: its audit lands now.
+        if (existing.createdBy === ACTOR && !(await deps.audited(scope, ROUTE_CREATED, existing.id))) {
+          await auditRouteCreated(scope, existing);
+        }
+        return 'present';
+      }
       // Checked again under the routes' lock, so replicas setting up at once add it once.
       const board = await deps.storage.get(scope, route.target.boardKey);
       const phaseKey = route.target.phaseKey;
       if (!board || (phaseKey && !board.phases.some(phase => phase.key === phaseKey))) return 'no_phase';
       const added = await deps.storage.createIntakeRouteUnlessNamed(scope, route, ACTOR);
-      if (added.created) {
-        await deps.audit(scope, {
-          action: 'factory.intake_route.created',
-          factoryProjectId: scope.factoryProjectId,
-          targets: [{ type: 'intake_route', id: added.route.id, name: added.route.name }],
-          metadata: { boardKey: route.target.boardKey, phaseKey: phaseKey ?? null, cause: 'integration_setup' },
-        });
-      }
+      if (added.created) await auditRouteCreated(scope, added.route);
       return 'present';
     },
   };

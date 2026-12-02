@@ -27,7 +27,7 @@ import type { SlackAdapterChannelConfig } from '@mastra/slack';
 
 import { factoryWorkItemUrl } from '../../links.js';
 import type { Card, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
-import { createAlertThreads } from '../alerts/mention.js';
+import { ALERT_THREAD_CONTEXT_KEY, ALERT_THREAD_SETTING, createAlertThreads } from '../alerts/mention.js';
 import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
 import { alertThreadOwnsPullRequestAnnouncements } from '../alerts/slack-status.js';
 import type { FactoryChannelsConfig, FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
@@ -207,13 +207,15 @@ export class SlackIntegration implements FactoryIntegration {
    * they are called.
    *
    * A Mastra Alerts card's run reads untrusted alert content, so it gets none of these: it replies
-   * in the alert's own thread only, with `reply_in_thread` and `alert_post_update`. A run whose card
-   * can't be looked up gets none either.
+   * in the alert's own thread only, with `reply_in_thread` and `alert_post_update`. Neither does a
+   * session a human started in an alert's thread, whose first message carries the alert, on this
+   * turn or any later one. A run whose card or thread can't be looked up gets none either.
    */
   async agentTools({ requestContext }: { requestContext: RequestContext }): Promise<IntegrationTools> {
     const slackThread = await slackThreadOf(requestContext, this.#deps);
     if (!slackThread) return {};
     try {
+      if (await this.#inAlertThread(requestContext)) return {};
       if (await this.#everServedAlert(requestContext)) return {};
     } catch (error) {
       console.warn('[slack] Could not check whether this run works on an alert; leaving out Slack tools:', error);
@@ -246,6 +248,24 @@ export class SlackIntegration implements FactoryIntegration {
     const card = await this.#workItems.get({ orgId: binding.orgId, id: binding.workItemId });
     if (!card) throw new Error(`Run is bound to card ${binding.workItemId}, which could not be found.`);
     return card;
+  }
+
+  /**
+   * Whether this run's memory thread is an alert's Slack thread: the Slack handler marked this
+   * message as one, or an earlier one did and it was kept on the thread. Marking keeps it there.
+   */
+  async #inAlertThread(requestContext: RequestContext): Promise<boolean> {
+    const controller = requestContext.get('controller') as
+      | {
+          getThreadSetting?: (key: string) => Promise<unknown>;
+          setThreadSetting?: (setting: { key: string; value: unknown }) => Promise<void>;
+        }
+      | undefined;
+    if (requestContext.get(ALERT_THREAD_CONTEXT_KEY) === true) {
+      await controller?.setThreadSetting?.({ key: ALERT_THREAD_SETTING, value: 'true' });
+      return true;
+    }
+    return (await controller?.getThreadSetting?.(ALERT_THREAD_SETTING)) === 'true';
   }
 
   /**

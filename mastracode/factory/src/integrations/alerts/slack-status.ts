@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { factoryWorkItemUrl } from '../../links.js';
 import type { Card, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import type { FactoryRunOutcome } from '../../tools/reports.js';
+import { ALERT_TRIAGE_CONTEXT } from './board.js';
 import { updateCardMetadata } from './card-metadata.js';
 import { ALERT_STATE_KEY, ALERT_TIMELINE_KEY } from './rules.js';
 import { alertSlackThreadOf } from './run-thread.js';
@@ -39,6 +40,14 @@ interface PostedMessage {
   claim?: string;
   text?: string;
   shown?: string;
+  /** The conclusion `text` reports, saved with it so the status follows whichever reply Slack shows. */
+  outcome?: AlertReplyOutcome;
+}
+
+/** What a diagnosis or fix reply concludes; the status moves to it once Slack shows the reply. */
+export interface AlertReplyOutcome {
+  stage: 'diagnosed' | 'fix_up' | 'no_fix';
+  pullRequestUrl?: string;
 }
 
 export interface AlertSlackStatusRecord {
@@ -46,6 +55,8 @@ export interface AlertSlackStatusRecord {
   pullRequestUrl?: string;
   reason?: string;
   recoveredAt?: string;
+  /** When a triage run on the card last ended, so a start hook that finishes after its run ended can't restart the status. */
+  runEndedAt?: string;
   messages: Partial<Record<AlertMessageSlot, PostedMessage>>;
   /** The reaction last put on the alert message. */
   reaction?: string | null;
@@ -180,11 +191,15 @@ function recordedRecovery(card: Card): Pick<AlertSlackStatusRecord, 'recoveredAt
   const last = (timeline as Array<{ kind?: string; at?: string; incidentId?: string }>)
     .filter(entry => entry.kind !== 'mention' && entry.kind !== 'severity_raised')
     .at(-1);
-  if (last?.kind === 'recovered' && last.at) return { recoveredAt: recoveredAtText(new Date(last.at)) };
-  // A recovery during flapping folds into the episode's flap entry; the card state records when.
+  // The card state records when the incident resolved; a timeline entry's `at` is when Factory
+  // heard, and a recovery during flapping folds into the episode's flap entry.
   const incidents = (card.metadata?.[ALERT_STATE_KEY] as AlertCardState | undefined)?.incidents;
-  const resolvedAt = last?.kind === 'flapping' && last.incidentId ? incidents?.[last.incidentId]?.resolvedAt : null;
-  return resolvedAt ? { recoveredAt: recoveredAtText(new Date(resolvedAt)) } : {};
+  const resolvedAt = last?.incidentId ? incidents?.[last.incidentId]?.resolvedAt : null;
+  if (last?.kind === 'recovered') {
+    const at = resolvedAt ?? last.at;
+    return at ? { recoveredAt: recoveredAtText(new Date(at)) } : {};
+  }
+  return last?.kind === 'flapping' && resolvedAt ? { recoveredAt: recoveredAtText(new Date(resolvedAt)) } : {};
 }
 
 function threadOf(card: Card): AlertThreadRef | null {
@@ -263,26 +278,40 @@ export class AlertSlackStatus {
     return this.#writeStatus(card, previous => (previous ? null : { stage: 'filed' }));
   }
 
-  /** A run started on the card. A concluded triage keeps its status. */
-  async runStarted(card: Card): Promise<boolean> {
+  /**
+   * A run started on the card. A concluded triage keeps its status. `startedAt`, when the run's
+   * start began: a run that has ended since (its start hook ran late) doesn't restart the status.
+   */
+  async runStarted(card: Card, startedAt?: Date): Promise<boolean> {
     const thread = threadOf(card);
     if (!thread) return false;
     // With no status yet, Platform may own the thread's reply: only post where the app can.
     if (!readAlertSlackStatus(card) && !(await this.covers(thread))) return false;
-    return this.#writeStatus(card, previous =>
-      !previous || RESTARTABLE.has(previous.stage) ? { stage: 'investigating', reason: undefined } : null,
-    );
+    return this.#writeStatus(card, previous => {
+      if (previous && !RESTARTABLE.has(previous.stage)) return null;
+      if (startedAt && previous?.runEndedAt && Date.parse(previous.runEndedAt) >= startedAt.getTime()) return null;
+      return { stage: 'investigating', reason: undefined };
+    });
   }
 
-  /** A run on the card ended. A run that stopped without concluding says so instead of looking busy. */
+  /**
+   * A run on the card ended. A run that stopped without concluding says so instead of looking busy.
+   * Returns whether the stage moved; the end is noted either way, for a start hook still in flight.
+   */
   async runEnded(card: Card, outcome: FactoryRunOutcome): Promise<boolean> {
     if (outcome.status === 'blocked') return false;
-    return this.#writeStatus(card, previous => {
-      if (!previous || !WORKING.has(previous.stage)) return null;
+    let moved = false;
+    const written = await this.#writeStatus(card, previous => {
+      moved = false;
+      if (!previous) return null;
+      const ended = { runEndedAt: this.#now().toISOString() };
+      if (!WORKING.has(previous.stage)) return ended;
+      moved = true;
       return outcome.status === 'failed'
-        ? { stage: 'failed', reason: outcome.reason.slice(0, 300) }
-        : { stage: 'ended' };
+        ? { ...ended, stage: 'failed', reason: outcome.reason.slice(0, 300) }
+        : { ...ended, stage: 'ended' };
     });
+    return written && moved;
   }
 
   async concluded(card: Card, stage: 'diagnosed' | 'fix_up' | 'no_fix', pullRequestUrl?: string): Promise<boolean> {
@@ -299,16 +328,27 @@ export class AlertSlackStatus {
     return this.#writeStatus(card, previous => (previous ? { recoveredAt } : null));
   }
 
+  /** The alert fired again and is not recovered: the status and reaction stop saying it is. */
+  async refired(card: Card): Promise<boolean> {
+    return this.#writeStatus(card, previous => (previous?.recoveredAt ? { recoveredAt: undefined } : null));
+  }
+
   /**
    * The diagnosis or fix reply. A second call edits the first reply instead of posting another.
    * `pending` when another call's post of this reply hasn't landed yet: the text is saved and goes
-   * out with that post, but it isn't in Slack yet. A reply a later call replaced still counts as
-   * posted once Slack shows the latest text.
+   * out with that post, but it isn't in Slack yet. Once Slack shows the latest text, returns the
+   * outcome saved with that text, which is a later call's when one replaced this call's reply; the
+   * status moves to that, never to an outcome Slack doesn't show.
    */
-  async reply(card: Card, slot: 'diagnosis' | 'fix', markdown: string): Promise<'posted' | 'pending' | false> {
-    if (!(await this.#write(card, slot, () => ({}), markdown))) return false;
+  async reply(
+    card: Card,
+    slot: 'diagnosis' | 'fix',
+    markdown: string,
+    outcome: AlertReplyOutcome,
+  ): Promise<AlertReplyOutcome | 'pending' | false> {
+    if (!(await this.#write(card, slot, () => ({}), { text: markdown, outcome }))) return false;
     const message = (await this.#current(card))?.messages[slot];
-    return message?.ts && message.shown === message.text ? 'posted' : 'pending';
+    return message?.ts && message.shown === message.text ? (message.outcome ?? outcome) : 'pending';
   }
 
   #writeStatus(card: Card, change: StatusChange): Promise<boolean> {
@@ -325,15 +365,22 @@ export class AlertSlackStatus {
    * even when the change is a no-op, so a post or edit that failed earlier is redone. Returns
    * whether the change applied.
    */
-  async #write(card: Card, slot: AlertMessageSlot, change: StatusChange, text?: string): Promise<boolean> {
+  async #write(
+    card: Card,
+    slot: AlertMessageSlot,
+    change: StatusChange,
+    reply?: { text: string; outcome: AlertReplyOutcome },
+  ): Promise<boolean> {
     const thread = threadOf(card);
     if (!thread) return false;
     let claimed: string | null = null;
     let applied = false;
     let exists = false;
+    let wrote = false;
     const now = this.#now();
-    await updateCardMetadata(this.#workItems, { orgId: card.orgId, id: card.id, userId: STATUS_USER_ID }, current => {
+    const result = await updateCardMetadata(this.#workItems, { orgId: card.orgId, id: card.id, userId: STATUS_USER_ID }, current => {
       claimed = null;
+      wrote = false;
       const previous = readAlertSlackStatus(current);
       const changed = change(previous);
       applied = changed !== null;
@@ -349,12 +396,16 @@ export class AlertSlackStatus {
         claimed = randomUUID();
         message = { ...message, claimedAt: now.toISOString(), claim: claimed };
       }
-      if (text !== undefined && message?.text !== text) message = { ...message!, text };
+      if (reply && (message?.text !== reply.text || !sameOutcome(message.outcome, reply.outcome))) {
+        message = { ...message!, text: reply.text, outcome: reply.outcome };
+      }
       if (!changed && message === next.messages[slot]) return null;
       if (message) next.messages[slot] = message;
+      wrote = true;
       return { [ALERT_SLACK_STATUS_KEY]: next };
     });
-    if (!exists) return false;
+    // A write that found the card gone saved nothing: there is no post to make or confirm.
+    if (!exists || (wrote && !result)) return false;
     if (claimed) await this.#post(card, thread, slot, claimed);
     await this.#syncMessage(card, thread, slot);
     if (slot === 'status') await this.#syncReaction(card, thread);
@@ -578,7 +629,8 @@ export function buildAlertUpdateTool(input: {
           factoryProjectId: input.factoryProjectId,
           sessionId: input.sessionId,
         });
-        if (binding?.workItemId !== workItemId) {
+        // Only the triage run speaks in the alert thread; a review run on the card is bound to it too.
+        if (binding?.workItemId !== workItemId || binding.role !== ALERT_TRIAGE_CONTEXT) {
           return { posted: false, reason: "Only the card this run is working on can be updated." };
         }
         const card = await input.workItems.get({ orgId: input.orgId, id: workItemId });
@@ -586,7 +638,10 @@ export function buildAlertUpdateTool(input: {
           return { posted: false, reason: 'No such work item in this Factory project.' };
         }
         try {
-          const delivery = await input.status.reply(card, kind === 'diagnosis' ? 'diagnosis' : 'fix', markdown);
+          const delivery = await input.status.reply(card, kind === 'diagnosis' ? 'diagnosis' : 'fix', markdown, {
+            stage: kind === 'diagnosis' ? 'diagnosed' : kind === 'fix' ? 'fix_up' : 'no_fix',
+            ...(pullRequestUrl ? { pullRequestUrl } : {}),
+          });
           if (!delivery) return { posted: false, reason: 'This card has no linked Slack thread.' };
           if (delivery === 'pending') {
             return {
@@ -595,11 +650,7 @@ export function buildAlertUpdateTool(input: {
               reason: 'An earlier post of this reply is still going out; your text is saved. Call again shortly to confirm it reached Slack.',
             };
           }
-          await input.status.concluded(
-            card,
-            kind === 'diagnosis' ? 'diagnosed' : kind === 'fix' ? 'fix_up' : 'no_fix',
-            pullRequestUrl,
-          );
+          await input.status.concluded(card, delivery.stage, delivery.pullRequestUrl);
         } catch (error) {
           return {
             posted: false,
@@ -623,6 +674,15 @@ export function alertThreadOwnsPullRequestAnnouncements(card: Card | null, pullR
   if (!card || !alertSlackThreadOf(card)) return false;
   const status = readAlertSlackStatus(card);
   return Object.values(status?.messages ?? {}).some(
-    message => !!message?.ts && !!message.shown && message.shown.includes(pullRequestUrl),
+    message => !!message?.ts && !!message.shown && linksIn(message.shown).includes(pullRequestUrl),
   );
+}
+
+/** The URLs in a message, whole: `…/pull/70` is not a link to `…/pull/7`. */
+function linksIn(text: string): string[] {
+  return (text.match(/https?:\/\/[^\s<>|()[\]]+/g) ?? []).map(url => url.replace(/[.,;:!?'"*_]+$/, ''));
+}
+
+function sameOutcome(a: AlertReplyOutcome | undefined, b: AlertReplyOutcome): boolean {
+  return a?.stage === b.stage && a.pullRequestUrl === b.pullRequestUrl;
 }

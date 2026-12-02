@@ -154,8 +154,10 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
     thread,
   }: Parameters<NonNullable<FactoryIntegration['beforeWorkItemRun']>>[0]) {
     if (binding.role !== ALERT_TRIAGE_CONTEXT) return;
+    // The run doesn't wait on this hook forever; if the run ends first, its end stands.
+    const startedAt = new Date();
     if (!(await bindAlertRunThread({ item, binding, thread }))) return;
-    await this.#status?.runStarted(item);
+    await this.#status?.runStarted(item, startedAt);
   }
 
   /** A run that ended without concluding, or failed, says so on the alert's status. */
@@ -201,6 +203,9 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
             },
             onRecovered: async (card, at) => {
               await status.recovered(card, at);
+            },
+            onFiring: async card => {
+              await status.refired(card);
             },
           }
         : {},
@@ -275,12 +280,23 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
               403,
             );
           }
+          // The org that owns this Factory's credential, known without writing: its current
+          // connection, else the org Platform deployed it for. Unknown, nothing is connected, since
+          // the PUT would connect the credential's org whichever admin asked.
           const existing = await this.connection();
           const ownerOrgId = existing?.organizationId ?? process.env.MASTRA_ORGANIZATION_ID?.trim();
-          if (ownerOrgId && ownerOrgId !== who.orgId) {
+          if (!ownerOrgId) {
+            return c.json(
+              {
+                error: 'organization_unknown',
+                message: "This Factory doesn't know which organization it belongs to; set MASTRA_ORGANIZATION_ID.",
+              },
+              409,
+            );
+          }
+          if (ownerOrgId !== who.orgId) {
             return c.json({ error: 'This Factory reports alerts for another organization' }, 403);
           }
-          // The PUT can only connect the org that owns this Factory's credential, which the check below confirms.
           const connection = await this.connect();
           if (connection.organizationId !== who.orgId) {
             return c.json({ error: 'This Factory reports alerts for another organization' }, 403);

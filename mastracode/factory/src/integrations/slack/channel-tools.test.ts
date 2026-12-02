@@ -5,6 +5,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 
+import { ALERT_THREAD_CONTEXT_KEY } from '../alerts/mention.js';
 import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
 import { SlackIntegration } from './integration.js';
 
@@ -161,6 +162,32 @@ describe('Slack channel tools', () => {
     const reply = (await stepTools(channels, requestContext))[REPLY_TOOL_NAME];
     await (reply as unknown as Execute).execute({ text: 'Diagnosis posted.' }, {});
     expect(post).toHaveBeenCalledWith({ markdown: 'Diagnosis posted.' });
+  });
+
+  it("withholds Slack tools from a human's session in an alert's thread, on that turn and later ones", async () => {
+    const { slack, requestContext } = await factoryWithSlack();
+    const settings = new Map<string, unknown>();
+    const controller = requestContext.get('controller') as Record<string, unknown>;
+    const withSettings = {
+      ...controller,
+      getThreadSetting: async (key: string) => settings.get(key),
+      setThreadSetting: async ({ key, value }: { key: string; value: unknown }) => void settings.set(key, value),
+    };
+    requestContext.set('controller', withSettings);
+    requestContext.set('channel', { platform: 'slack', isDM: false });
+    requestContext.set(ALERT_THREAD_CONTEXT_KEY, true);
+    await expect(slack.agentTools({ requestContext })).resolves.toEqual({});
+
+    // A later web prompt on the same session carries no Slack marker, but the thread kept it.
+    const later = new RequestContext();
+    later.set('user', { organizationId: 'org-1' });
+    later.set('controller', withSettings);
+    await expect(slack.agentTools({ requestContext: later })).resolves.toEqual({});
+
+    const ordinary = await factoryWithSlack();
+    expect(Object.keys(await ordinary.slack.agentTools({ requestContext: ordinary.requestContext }))).toContain(
+      'attach_file',
+    );
   });
 
   it('keeps an alert-triage session confined after its run ends and the binding is revoked', async () => {

@@ -7,7 +7,7 @@ import { createBoardRegistry } from '../../boards/registry.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
-import { ALERT_TRIAGE_PHASE_KEY, ALERT_TRIAGE_ROUTE, setUpAlertTriage } from './board.js';
+import { ALERT_TRIAGE_PHASE, ALERT_TRIAGE_PHASE_KEY, ALERT_TRIAGE_ROUTE, setUpAlertTriage } from './board.js';
 import { ALERT_INTEGRATION_ID, PlatformAlertRules } from './rules.js';
 
 const T0 = Date.parse('2026-11-13T10:00:00Z');
@@ -45,15 +45,26 @@ async function harness() {
     warn: () => {},
   });
   const audits: string[] = [];
+  const audited: Array<{ action: string; ids: string[] }> = [];
+  const faults = { failAudits: 0 };
   const boardSetup = createIntegrationBoardSetup({
     writes: new BoardWrites({ storage: seeded.boards, boards: projectBoards, workItems: seeded.workItems }),
     boards: projectBoards,
     storage: seeded.boards,
-    audit: async (_scope, entry) => void audits.push(entry.action),
+    audit: async (_scope, entry) => {
+      if (faults.failAudits > 0) {
+        faults.failAudits -= 1;
+        throw new Error('audit store down');
+      }
+      audits.push(entry.action);
+      audited.push({ action: entry.action, ids: entry.targets.map(target => target.id) });
+    },
+    audited: async (_scope, action, targetId) =>
+      audited.some(entry => entry.action === action && entry.ids.includes(targetId)),
   });
   const work = async () => (await projectBoards.describe(scope)).registry.get('work')!;
   const routes = async () => (await seeded.boards.listIntakeRoutes(scope)).map(route => route.name);
-  return { seeded, project, scope, projectBoards, setup: boardSetup, audits, work, routes };
+  return { seeded, project, scope, projectBoards, setup: boardSetup, audits, faults, work, routes };
 }
 
 describe('alert triage on the Work board', () => {
@@ -137,10 +148,61 @@ describe('alert triage on the Work board', () => {
     expect(board.startsAutomatically(ALERT_TRIAGE_PHASE_KEY, facts('github'))).toBe(false);
   });
 
+  it('records the route audit on a retry when it failed after the route was stored', async () => {
+    const { setup, scope, audits, faults, routes } = await harness();
+    await setup.addPhase(scope, {
+      boardKey: 'work',
+      phase: ALERT_TRIAGE_PHASE,
+      after: 'intake',
+      reachableFrom: ['intake'],
+    });
+    faults.failAudits = 1;
+    await expect(setUpAlertTriage(setup, scope)).rejects.toThrow('audit store down');
+    expect(await routes()).toContain(ALERT_TRIAGE_ROUTE.name);
+    expect(audits).toEqual(['factory.board.updated']);
+
+    await setUpAlertTriage(setup, scope);
+    expect(audits).toEqual(['factory.board.updated', 'factory.intake_route.created']);
+    // Recorded once: a later setup finds it.
+    await setUpAlertTriage(setup, scope);
+    expect(audits).toEqual(['factory.board.updated', 'factory.intake_route.created']);
+    expect((await routes()).filter(name => name === ALERT_TRIAGE_ROUTE.name)).toHaveLength(1);
+  });
+
+  it('adds no route to a board that kept Alert triage but lost Intake', async () => {
+    const warnings: string[] = [];
+    const { setup, scope, seeded, routes } = await harness();
+    await setUpAlertTriage(setup, scope);
+    const triageRoute = (await seeded.boards.listIntakeRoutes(scope)).find(
+      route => route.name === ALERT_TRIAGE_ROUTE.name,
+    )!;
+    await seeded.boards.deleteIntakeRoute(scope, triageRoute.id, { expectedRevision: triageRoute.revision });
+    const row = (await seeded.boards.get(scope, 'work'))!;
+    // Straight to storage: board writes refuse it, so only stored state this old or edited by hand has it.
+    await seeded.boards.replace(
+      scope,
+      'work',
+      {
+        name: row.name,
+        description: row.description,
+        // Intake renamed away, as an admin might, along with every reference to it.
+        phases: row.phases.map(
+          ({ position: _position, ...phase }) =>
+            JSON.parse(JSON.stringify(phase).replaceAll('"intake"', '"inbox"')) as typeof phase,
+        ),
+      },
+      { expectedRevision: row.revision, actor: 'admin' },
+    );
+
+    await setUpAlertTriage(setup, scope, { warn: message => void warnings.push(message) });
+    expect(warnings).toHaveLength(1);
+    expect(await routes()).not.toContain(ALERT_TRIAGE_ROUTE.name);
+  });
+
   it('leaves a project without a Work Intake alone', async () => {
     const warnings: string[] = [];
     const scope = { orgId: 'org-1', factoryProjectId: 'gone' };
-    await setUpAlertTriage({ addPhase: async () => 'no_board', addIntakeRoute: async () => 'added' }, scope, {
+    await setUpAlertTriage({ addPhase: async () => 'no_board', addIntakeRoute: async () => 'present' }, scope, {
       warn: message => void warnings.push(message),
     });
     expect(warnings).toHaveLength(1);
