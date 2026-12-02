@@ -41,6 +41,8 @@ export function AgentModelField({ value, agentModel, canReset, onValueChange, on
         onValueChange={({ provider, model }) => onValueChange({ provider, modelId: model })}
         reset={canReset ? { label: "Use the agent's model", onClick: onReset } : undefined}
         triggerClassName="w-60"
+        // The field sits in the dialog's right column: the list opens toward the dialog, not past its edge.
+        align="end"
       />
     </Fieldset>
   );
