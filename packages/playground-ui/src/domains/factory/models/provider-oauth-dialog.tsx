@@ -44,7 +44,8 @@ export type OAuthPollResponse =
 
 /** Completes a sign-in: `complete` sends a pasted code, `poll` checks a device-code sign-in. */
 export interface ProviderOAuthActions {
-  complete: (args: { provider: string; sessionId: string; code: string }) => Promise<OAuthCompleteResponse>;
+  /** Resolves anything; a host that sends the server's `OAuthCompleteResponse` gets the already-signed-in notice. */
+  complete: (args: { provider: string; sessionId: string; code: string }) => Promise<unknown>;
   poll: (args: { provider: string; sessionId: string }) => Promise<OAuthPollResponse>;
 }
 
@@ -72,9 +73,11 @@ function openAuthorizationUrl(url: string) {
 const focusOnAttach = (node: HTMLElement | null) => node?.focus();
 
 /** A sign-in that added nothing would otherwise look like one that added an account. */
-function reportAlreadySignedIn({ alreadySignedIn }: OAuthCompleteResponse) {
-  if (!alreadySignedIn) return;
-  const account = alreadySignedIn.label ?? 'This account';
+function reportAlreadySignedIn(response: unknown) {
+  if (typeof response !== 'object' || response === null || !('alreadySignedIn' in response)) return;
+  const held = response.alreadySignedIn;
+  if (typeof held !== 'object' || held === null) return;
+  const account = 'label' in held && typeof held.label === 'string' ? held.label : 'This account';
   toast.info(`${account} is already signed in. Its sign-in was renewed, and no account was added.`);
 }
 

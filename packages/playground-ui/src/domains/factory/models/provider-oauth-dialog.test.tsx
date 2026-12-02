@@ -34,7 +34,7 @@ function pasteCode(code: string) {
 
 describe('ProviderOAuthDialog', () => {
   it("given a pasted code, sends it through the host's complete action and then completes", async () => {
-    const complete = vi.fn().mockResolvedValue({ status: 'complete' });
+    const complete = vi.fn().mockResolvedValue(undefined);
     const onComplete = openDialog(pasteCodeSession, { complete });
 
     pasteCode('  code-123  ');
