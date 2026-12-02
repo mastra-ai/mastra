@@ -649,4 +649,23 @@ describe('goal judge on a deployed host', () => {
     expect(await judgeFor(THREAD)).toBe('claude-opus-5-5');
     expect(await judgeFor('thread-without-goal')).toBe('gpt-5.1');
   });
+
+  // Core asks for the judge before it turns judge failures into a paused goal,
+  // so a failed goal read must not throw out of the resolver.
+  it('falls back to the goalJudgeModel setting when the goal cannot be read', async () => {
+    const settingsPath = `${appDataDir}/goal-judge-settings.json`;
+    mkdirSync(appDataDir, { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ models: { goalJudgeModel: 'openai/gpt-5.1' } }));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mastra = new Mastra({ storage: new InMemoryStore(), logger: false });
+    vi.spyOn(mastra, 'getStorage').mockImplementation(() => {
+      throw new Error('storage is down');
+    });
+
+    const requestContext = new RequestContext();
+    requestContext.set(MASTRA_THREAD_ID_KEY, THREAD);
+    const model = await getGoalJudgeModel({ requestContext, mastra }, settingsPath);
+
+    expect(model && 'modelId' in model ? model.modelId : undefined).toBe('gpt-5.1');
+  });
 });

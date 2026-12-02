@@ -710,6 +710,18 @@ export function getActiveRouteMemoryModelId(
   )?.memoryModelId;
 }
 
+// Core asks for the judge before it turns judge failures into a paused goal, so
+// a failed read must not throw: judge with the configured model instead.
+async function readGoal(mastra: Mastra | undefined, threadId: string | undefined) {
+  if (!mastra || !threadId) return undefined;
+  try {
+    return await readObjective(await resolveGoalStore(mastra), threadId);
+  } catch (error) {
+    console.warn('[goal judge] Could not read the goal; judging with the configured goal judge model.', error);
+    return undefined;
+  }
+}
+
 /**
  * Goal judge model resolver for the agent's `goal.judge` config. Resolves the
  * goal's own judge (`judgeModelId`, e.g. a Factory phase goal judged by its
@@ -730,7 +742,7 @@ export async function getGoalJudgeModel(
   settingsPath?: string,
 ): Promise<ResolvedModel | undefined> {
   const threadId = requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined;
-  const goal = mastra && threadId ? await readObjective(await resolveGoalStore(mastra), threadId) : undefined;
+  const goal = await readGoal(mastra, threadId);
   const judgeModelId = goal?.judgeModelId || loadSettings(settingsPath).models.goalJudgeModel;
   if (!judgeModelId) return undefined;
   return resolveModel(judgeModelId, { remapForCodexOAuth: true, requestContext });
