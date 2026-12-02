@@ -1,6 +1,7 @@
 import type {
   AIV5Type,
   MastraDBMessage,
+  MastraErrorPart,
   MastraMessagePart,
   MastraMessageContentV2,
   MastraToolInvocation,
@@ -69,6 +70,47 @@ function toolErrorText(error: unknown): string {
     return 'The tool call failed.';
   }
   return String(error);
+}
+
+// The longest response body the server keeps with a failure; a longer one is cut there, as the server saves it.
+const MAX_RESPONSE_BODY_LENGTH = 2000;
+
+const nonBlankText = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() ? value : undefined;
+
+/**
+ * Why a run failed, in the shape the server saves it as an `error` part: the name, the message and the provider's
+ * details. Nothing else an error chunk carries reaches the conversation: a model provider's call error carries the URL
+ * and the whole request it sent (system prompt, conversation, tool schemas).
+ */
+export function toErrorIdentity(error: unknown): MastraErrorPart['error'] {
+  if (typeof error === 'string') return { name: 'Error', message: nonBlankText(error) ?? 'Unknown error' };
+  // Read, not spread: an Error's `message` isn't enumerable.
+  const fields = (typeof error === 'object' && error !== null ? error : {}) as Record<string, unknown>;
+  const { statusCode, codes } = fields;
+  const responseBody = nonBlankText(fields.responseBody);
+  const requestId = nonBlankText(fields.requestId);
+  const modelId = nonBlankText(fields.modelId);
+  const reason = nonBlankText(fields.reason);
+  return {
+    name: nonBlankText(fields.name) ?? 'Error',
+    message: nonBlankText(fields.message) ?? 'Unknown error',
+    ...(typeof statusCode === 'number' && Number.isInteger(statusCode) ? { statusCode } : {}),
+    ...(responseBody
+      ? {
+          responseBody:
+            responseBody.length > MAX_RESPONSE_BODY_LENGTH
+              ? `${responseBody.slice(0, MAX_RESPONSE_BODY_LENGTH)}…`
+              : responseBody,
+        }
+      : {}),
+    ...(requestId ? { requestId } : {}),
+    ...(modelId ? { modelId } : {}),
+    ...(Array.isArray(codes) && codes.length > 0 && codes.every((code): code is string => typeof code === 'string')
+      ? { codes }
+      : {}),
+    ...(reason ? { reason } : {}),
+  };
 }
 
 type AgentChildMessage =
@@ -1792,12 +1834,7 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
     case 'error': {
       const newMessage = newAssistantMessage(
         `error-${chunk.runId + Date.now()}`,
-        [
-          {
-            type: 'text',
-            text: typeof chunk.payload.error === 'string' ? chunk.payload.error : JSON.stringify(chunk.payload.error),
-          } as MastraMessagePart,
-        ],
+        [{ type: 'error', error: toErrorIdentity(chunk.payload.error) }],
         {
           ...metadata,
           status: 'error',

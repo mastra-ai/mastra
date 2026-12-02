@@ -17,6 +17,7 @@ import {
   fromCoreUserMessagesToMastraDBMessage,
 } from '../lib/mastra-db';
 import type { MastraDBMessageMetadata } from '../lib/mastra-db';
+import { toErrorIdentity } from '../lib/mastra-db/accumulator';
 import { useMastraClient } from '../mastra-client-context';
 import {
   extractLatestTasksFromMessages,
@@ -304,18 +305,22 @@ const isAbortError = (error: unknown) => getErrorName(error) === 'AbortError';
 // a connection left on a dead network (a phone that switched networks), and is reopened.
 const THREAD_STREAM_IDLE_TIMEOUT_MS = 60_000;
 
-// The text a failure shows, as the accumulator writes it.
-const failureText = (error: unknown) => (typeof error === 'string' ? error : JSON.stringify(error));
-
-// Whether the conversation already shows this failure of the run: a stream that reopens after a run failed replays it.
-const showsFailure = (conversation: MastraDBMessage[], runId: string, error: unknown) =>
-  conversation.some(
-    message =>
-      message.role === 'assistant' &&
-      message.content.metadata?.status === 'error' &&
-      message.content.metadata?.runId === runId &&
-      message.content.parts.some(part => part.type === 'text' && part.text === failureText(error)),
-  );
+// Whether the conversation already shows this failure of the run, as an error part: a stream that opens after a run
+// failed replays why. The run's own messages show it under any wording. Stored ones say no run, so one holding the same
+// failure (the error part the server saved for it) shows it too.
+const showsFailure = (conversation: MastraDBMessage[], runId: string, error: unknown) => {
+  const failure = toErrorIdentity(error);
+  return conversation.some(message => {
+    if (message.role !== 'assistant') return false;
+    const messageRunId = message.content.metadata?.runId;
+    return message.content.parts.some(
+      part =>
+        part.type === 'error' &&
+        (messageRunId === runId ||
+          (messageRunId === undefined && part.error.name === failure.name && part.error.message === failure.message)),
+    );
+  });
+};
 
 // The conversation showing why an older run failed, under that run's own messages: a newer run's chunks go on into the
 // last message. A conversation holding none of the run's messages can't place it, and stays as it is.

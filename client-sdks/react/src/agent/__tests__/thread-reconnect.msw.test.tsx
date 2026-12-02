@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -84,6 +85,36 @@ const stored = (id: string, role: 'user' | 'assistant', text: string) => ({
 });
 const history = (activeRunId: string | null) =>
   chunk('thread-history', { messages: [], hasMore: false, activeRunId }, '');
+
+// What the server stored of a reply that failed: what it wrote, then why it failed as an error part.
+const storedFailure = (id: string, text: string, error: { name: string; message: string; statusCode?: number }) => ({
+  ...stored(id, 'assistant', text),
+  content: {
+    format: 2,
+    parts: [
+      { type: 'text', text },
+      { type: 'error', error },
+    ],
+  },
+});
+
+// The error chunk a server that doesn't trim errors sends when the model provider fails: the AI SDK's call error, with
+// the whole model request in it.
+const providerFailure = {
+  name: 'AI_APICallError',
+  message: 'The model is overloaded',
+  url: 'https://api.anthropic.com/v1/messages',
+  requestBodyValues: { model: 'claude-sonnet-4-5', system: 'You are a secret support agent' },
+  statusCode: 529,
+};
+const savedProviderFailure = { name: 'AI_APICallError', message: 'The model is overloaded', statusCode: 529 };
+
+// Every message that shows a failure.
+const shownFailures = (messages: MastraDBMessage[]) =>
+  messages.filter(
+    message =>
+      message.content.metadata?.status === 'error' || message.content.parts.some(part => part.type === 'error'),
+  );
 
 // What the chat showed as running, from each render on.
 function renderChat(options: Pick<Parameters<typeof useChat>[0], 'withInitialHistory'> = {}) {
@@ -367,6 +398,76 @@ describe('useChat when the thread stream drops mid-reply', () => {
     }
   });
 
+  // The failure arrives live, then core replays it to the reopened stream, whose history holds it as saved.
+  it('shows why the reply failed once, as an error part, when the stream reopens after it failed live', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await streams[0]!.emit(chunk('text-delta', { id: 'text-1', text: 'Here is the first half' }));
+      await streams[0]!.emit(chunk('error', { error: providerFailure }));
+      await streams[0]!.emit(chunk('thread-run-status', { status: 'failed' }));
+      await waitFor(() => expect(result.current.isRunning).toBe(false));
+
+      await streams[0]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+      await streams[1]!.emit(
+        chunk(
+          'thread-history',
+          {
+            messages: [storedFailure('msg-1', 'Here is the first half', savedProviderFailure)],
+            hasMore: false,
+            activeRunId: null,
+          },
+          '',
+        ),
+      );
+      await streams[1]!.emit(chunk('error', { error: providerFailure }));
+      await streams[1]!.emit(chunk('thread-run-status', { status: 'failed' }));
+
+      const failures = shownFailures(result.current.messages);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]!.content.parts).toEqual([{ type: 'error', error: savedProviderFailure }]);
+      expect(JSON.stringify(result.current.messages)).not.toContain('You are a secret support agent');
+    } finally {
+      unmount();
+    }
+  });
+
+  // The reopened stream's history holds the reply as stored, failure included, before core replays why it failed.
+  it('shows why the reply failed once when the reopened history already holds it', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat();
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(chunk('start', { messageId: 'msg-1' }));
+      await streams[0]!.emit(chunk('text-delta', { id: 'text-1', text: 'Here is the first half' }));
+      await waitFor(() => expect(result.current.isRunning).toBe(true));
+
+      await streams[0]!.drop(new TypeError('network error'));
+      await waitFor(() => expect(streams).toHaveLength(2), { timeout: 3000 });
+      await streams[1]!.emit(
+        chunk(
+          'thread-history',
+          {
+            messages: [storedFailure('msg-1', 'Here is the first half', savedProviderFailure)],
+            hasMore: false,
+            activeRunId: null,
+          },
+          '',
+        ),
+      );
+      await streams[1]!.emit(chunk('error', { error: providerFailure }));
+      await streams[1]!.emit(chunk('thread-run-status', { status: 'failed' }));
+
+      await waitFor(() => expect(result.current.isRunning).toBe(false));
+      expect(shownFailures(result.current.messages).map(message => message.id)).toEqual(['msg-1']);
+    } finally {
+      unmount();
+    }
+  });
+
   it('shows why the interrupted reply failed while a newer reply that started meanwhile runs', async () => {
     const { streams } = givenThreadStreams();
     const { result, unmount } = renderChat();
@@ -418,7 +519,9 @@ describe('useChat when the thread stream drops mid-reply', () => {
       const texts = result.current.messages.map(message => ({
         id: message.id,
         status: message.content.metadata?.status,
-        text: message.content.parts.map(part => (part.type === 'text' ? part.text : '')).join(''),
+        text: message.content.parts
+          .map(part => (part.type === 'text' ? part.text : part.type === 'error' ? part.error.message : ''))
+          .join(''),
       }));
       const failure = texts.findIndex(message => message.status === 'error');
       expect(texts.find(message => message.id === 'msg-2')?.text).toBe('The second answer goes on.');
@@ -466,7 +569,9 @@ describe('useChat when the thread stream drops mid-reply', () => {
       const texts = result.current.messages.map(message => ({
         id: message.id,
         status: message.content.metadata?.status,
-        text: message.content.parts.map(part => (part.type === 'text' ? part.text : '')).join(''),
+        text: message.content.parts
+          .map(part => (part.type === 'text' ? part.text : part.type === 'error' ? part.error.message : ''))
+          .join(''),
       }));
       const failure = texts.find(message => message.status === 'error');
       expect(texts.find(message => message.id === 'msg-2')?.text).toBe('The second answer goes on.');
@@ -574,6 +679,40 @@ describe('useChat when the thread stream drops mid-reply', () => {
       expect(result.current.isRunning).toBe(true);
       await streams[1]!.emit(chunk('thread-run-status', { status: 'success' }, 'run-2'));
       await waitFor(() => expect(result.current.isRunning).toBe(false));
+    } finally {
+      unmount();
+    }
+  });
+});
+
+// Core replays why the thread's last reply failed to every stream that opens after it, right behind the history that
+// already holds that failure as saved.
+describe('useChat when it opens on a thread whose last reply failed', () => {
+  it('shows why the reply failed once, as the server saved it', async () => {
+    const { streams } = givenThreadStreams();
+    const { result, unmount } = renderChat({ withInitialHistory: true });
+    try {
+      await waitFor(() => expect(streams).toHaveLength(1));
+      await streams[0]!.emit(
+        chunk(
+          'thread-history',
+          {
+            messages: [
+              stored('question-1', 'user', 'The first?'),
+              storedFailure('msg-1', 'Here is the first half', savedProviderFailure),
+            ],
+            hasMore: false,
+            activeRunId: null,
+          },
+          '',
+        ),
+      );
+      await streams[0]!.emit(chunk('error', { error: providerFailure }));
+      await streams[0]!.emit(chunk('thread-run-status', { status: 'failed' }));
+
+      await waitFor(() => expect(result.current.messages.map(message => message.id)).toEqual(['question-1', 'msg-1']));
+      expect(shownFailures(result.current.messages).map(message => message.id)).toEqual(['msg-1']);
+      expect(JSON.stringify(result.current.messages)).not.toContain('You are a secret support agent');
     } finally {
       unmount();
     }

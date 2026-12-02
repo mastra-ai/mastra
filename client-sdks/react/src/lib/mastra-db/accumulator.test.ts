@@ -655,18 +655,66 @@ describe('accumulateChunk - lifecycle', () => {
     expect(out).toEqual(initial);
   });
 
-  it('error emits an assistant message with status=error', () => {
-    const out = reduce([errorChunk('boom')]);
+  it('error emits an assistant message with status=error holding the failure as an error part', () => {
+    const out = reduce([errorChunk('boom')], { mode: 'stream', runId: RUN_ID });
     expect(out).toHaveLength(1);
     expect(out[0].role).toBe('assistant');
-    expect(out[0].content.metadata).toMatchObject({ status: 'error' });
-    expect(out[0].content.parts[0]).toMatchObject({ type: 'text', text: 'boom' });
+    expect(out[0].content.metadata).toMatchObject({ status: 'error', runId: RUN_ID });
+    expect(out[0].content.parts).toEqual([{ type: 'error', error: { name: 'Error', message: 'boom' } }]);
   });
 
-  it('error with non-string error JSON-stringifies the payload', () => {
+  // A provider failure reaches the client as the AI SDK's call error: its request is the whole model request, with
+  // the system prompt, the conversation and every tool schema. Only what the server saves for the failure is shown.
+  it('keeps only the name, message and provider details of a provider failure, never the request it sent', () => {
+    const out = reduce([
+      errorChunk({
+        name: 'AI_APICallError',
+        message: 'Bad Request',
+        url: 'https://api.openai.com/v1/responses',
+        requestBodyValues: {
+          model: 'gpt-5',
+          instructions: 'You are a secret support agent',
+          tools: [{ name: 'refund' }],
+        },
+        statusCode: 400,
+        responseHeaders: { 'x-request-id': 'req_123' },
+        responseBody: '{"error":{"message":"Invalid tool schema"}}',
+        isRetryable: false,
+      }),
+    ]);
+    expect(out[0].content.parts).toEqual([
+      {
+        type: 'error',
+        error: {
+          name: 'AI_APICallError',
+          message: 'Bad Request',
+          statusCode: 400,
+          responseBody: '{"error":{"message":"Invalid tool schema"}}',
+        },
+      },
+    ]);
+    expect(JSON.stringify(out)).not.toContain('You are a secret support agent');
+    expect(JSON.stringify(out)).not.toContain('api.openai.com');
+  });
+
+  it('shows a failure a server already reduced to its saved form as the server saved it', () => {
+    const saved = {
+      name: 'AI_APICallError',
+      message: 'Bad Request',
+      statusCode: 400,
+      responseBody: '{"error":{"message":"Invalid tool schema"}}',
+      requestId: 'req_123',
+      modelId: 'gpt-5',
+      codes: ['invalid_request_error'],
+      reason: 'Invalid tool schema',
+    };
+    const out = reduce([errorChunk(saved)]);
+    expect(out[0].content.parts).toEqual([{ type: 'error', error: saved }]);
+  });
+
+  it('names a failure that carries no name or message as an unknown error', () => {
     const out = reduce([errorChunk({ code: 42 })]);
-    const text = out[0].content.parts[0] as MastraTextPart;
-    expect(text.text).toBe('{"code":42}');
+    expect(out[0].content.parts).toEqual([{ type: 'error', error: { name: 'Error', message: 'Unknown error' } }]);
   });
 });
 
