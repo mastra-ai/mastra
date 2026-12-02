@@ -63,7 +63,8 @@ import {
 import { getToolDefinitionsForTracing } from '../../../../stream/aisdk/v5/compat/prepare-tools';
 import { execute, sendsNativeResponseFormat } from '../../../../stream/aisdk/v5/execute';
 import { MastraModelOutput, persistProcessorDataChunk } from '../../../../stream/base/output';
-import type { ChunkType, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
+import { StructuredOutputAccumulator } from '../../../../stream/base/output-format-handlers';
+import type { ChunkType, MastraFinishReason, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import { withToolPayloadTransformProviderMetadata } from '../../../../tools/payload-transform';
 import { findProviderToolByName, inferProviderExecuted } from '../../../../tools/provider-tool-utils';
@@ -99,6 +100,7 @@ import {
   emitIterationStartEvent,
   publishStepStartChunk,
 } from '../../stream-adapter';
+import { toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
 import type { DurableAgenticWorkflowInput, DurableLLMStepOutput, DurableToolCallInput } from '../../types';
 import { resolveRuntimeDependencies, resolveModelFromListEntry } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
@@ -2026,6 +2028,48 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 }
               : undefined;
 
+            // Direct-mode structured output is built here, from the text this step publishes, so every
+            // reader of the run stream gets `object` and `object-result`, also one without the schema
+            // (COR-1547). Only text in final form may feed it: this process ran the output processors,
+            // or none are configured. Otherwise the reader that runs the processors builds it, as before.
+            // The live schema keeps Zod refinements and transforms; a remote worker has only the
+            // persisted one, like finalize.
+            const liveStructuredOutput = registryEntry?.structuredOutput;
+            const objectAccumulator =
+              pubsub &&
+              structuredOutputConfig?.schema &&
+              !structuredOutputConfig.structuringModelConfig &&
+              !structuredOutputConfig.hasStructuringModel &&
+              (effectiveOutputProcessors.length === 0 || registryEntry?.processorStates)
+                ? new StructuredOutputAccumulator<unknown>({
+                    structuredOutput: {
+                      schema:
+                        liveStructuredOutput?.schema ??
+                        toLiveStructuredOutputSchema(
+                          structuredOutputConfig.schema,
+                          structuredOutputConfig.nullToUndefined,
+                        ),
+                      errorStrategy: liveStructuredOutput
+                        ? liveStructuredOutput.errorStrategy
+                        : structuredOutputConfig.errorStrategy,
+                      fallbackValue: liveStructuredOutput
+                        ? liveStructuredOutput.fallbackValue
+                        : structuredOutputConfig.fallbackValue,
+                    },
+                    logger: logger as any,
+                  })
+                : undefined;
+            /**
+             * Publishes the partial object a text delta completes. Call it before publishing the delta:
+             * the plain engine's transformer enqueues the object ahead of the text that completed it.
+             */
+            const publishObjectFor = async (chunk: ChunkType) => {
+              if (!pubsub || !objectAccumulator || chunk.type !== 'text-delta') return;
+              const objectChunk = await objectAccumulator.appendText(chunk);
+              // Marked processed: the plain step forwards object chunks past the output processors.
+              if (objectChunk) await emitChunkEvent(pubsub, runId, { ...objectChunk, runId } as ChunkType, true);
+            };
+
             const releaseStreamActivity = markRunActive(runId);
             // A run that loses its thread lease while this request streams lets the request finish before it stops.
             const settleRequest = startRunStep(registryEntry);
@@ -2346,6 +2390,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // Set when output processors ran on this chunk: the processed chunk
                 // (what the client received), or null when a processor dropped it.
                 let processedChunk: typeof clientChunk | null | undefined;
+                // A pending client tool call makes this step's text narration, not the answer.
+                if (rawChunk.type === 'tool-call') objectAccumulator?.observe(rawChunk);
                 if (rawChunk.type === 'step-finish') {
                   recordProcessedChunk(rawChunk);
                   registryEntry?.runScope?.set(LOCAL_MODEL_REQUEST_KEY, request);
@@ -2388,6 +2434,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           recordProcessedChunk(chunk);
                           trackOpenReasoning(chunk, openReasoningIds);
                           try {
+                            // Processors may release held text here too, so build from what they emit.
+                            await publishObjectFor(chunk);
                             await emitChunkEvent(pubsub, runId, chunk, true);
                           } catch (error) {
                             ownership?.throwIfLost();
@@ -2422,6 +2470,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     // none are configured; another worker may own those processors.
                     if (effectiveOutputProcessors.length === 0) recordProcessedChunk(clientChunk);
                     trackOpenReasoning(clientChunk, openReasoningIds);
+                    await publishObjectFor(clientChunk);
                     await emitChunkEvent(pubsub, runId, clientChunk);
                   }
                 }
@@ -2736,6 +2785,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   }
                   if (r.part == null) continue;
                   trackOpenReasoning(r.part, openReasoningIds);
+                  // Released text never passed through processAndEmitChunk, but it is part of the answer.
+                  await publishObjectFor(r.part);
                   await emitChunkEvent(pubsub, runId, r.part, true);
                   if (r.part.type === 'tool-result') releasedToolResultIds.push(r.part.payload.toolCallId);
                   collectedChunks.push({
@@ -2747,6 +2798,23 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 }
               }
               throwIfInterrupted();
+              // Finalize only now: the held parts released above belong to the answer, and the
+              // model's finish became the deferred step-finish the loop predicate publishes later,
+              // so object-result reaches readers before it, as on the plain engine.
+              if (
+                pubsub &&
+                objectAccumulator &&
+                !outputStreamBlocked &&
+                !executionAbortSignal?.aborted &&
+                !outputStream.error
+              ) {
+                const finalization = await objectAccumulator.finalize(finishReason as MastraFinishReason);
+                for (const chunk of finalization?.chunks ?? []) {
+                  if (chunk.type === 'error') continue;
+                  // Marked processed: the plain step forwards object chunks past the output processors.
+                  await emitChunkEvent(pubsub, runId, { ...chunk, runId } as ChunkType, true);
+                }
+              }
               interruptible = false;
               stopListening?.();
               // Clean up any unclosed observability spans after successful stream completion.
@@ -2760,7 +2828,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
                 const kept = await getToolResultRunner().discardHeldParts(registryEntry.processorStates);
                 if (pubsub) {
-                  for (const part of kept) await emitChunkEvent(pubsub, runId, part, true);
+                  for (const part of kept) {
+                    await publishObjectFor(part);
+                    await emitChunkEvent(pubsub, runId, part, true);
+                  }
                 }
               }
               throwIfInterrupted();
