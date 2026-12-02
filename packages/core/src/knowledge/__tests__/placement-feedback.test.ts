@@ -38,7 +38,7 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     const { page } = setup();
     await page({ name: 'Platform', key: 'platform' });
     const created = await page({ name: 'platform/areas/x' });
-    expect(created.warning).toContain('Section "org:acme#platform" exists, but "areas" under it does not');
+    expect(created.warning).toContain('Section "org:acme#platform" exists; but "areas" under it does not');
     expect(created.warning).toContain('key "x"');
   });
 
@@ -152,6 +152,55 @@ describe('Knowledge write feedback on unresolved links', () => {
     expect(created.unresolvedLinks).toBeUndefined();
     expect(created.hint).toBeUndefined();
     expect(created.uncheckedLinks).toBe(2);
+  });
+
+  it('suggests a move the tools accept: with the destination scope, keeping the key the page has', async () => {
+    const { page, call } = setup();
+    const platform = await page({ name: 'Platform', key: 'platform' });
+    await page({ name: 'Areas', key: 'areas', parent: platform.page.ref });
+    const created = await page({ name: 'platform/areas/x' });
+
+    expect(created.warning).toContain('scope "org:acme"');
+    expect(created.warning).not.toMatch(/move[^.]*with key/);
+
+    const moved = await call('knowledge_page', {
+      op: 'move',
+      page: created.page.id,
+      scope: 'org:acme',
+      parent: 'org:acme#platform/areas',
+    });
+    expect(moved.page.id).toBe(created.page.id);
+    expect(created.warning).toContain('A move keeps its title and lack of a key');
+    expect(created.warning).toContain('key "x"');
+    const parentAfter = await call('knowledge_read', { page: 'org:acme#platform/areas' });
+    expect(JSON.stringify(parentAfter)).toContain(created.page.id);
+  });
+
+  it('resolves a name the way stored links do: the one page in the home scope wins', async () => {
+    const knowledge = new Knowledge({ storage: new InMemoryStore(), scopes: knowledgeMemoryScopes(), tools: true });
+    const both = caller(knowledge, ['org:acme', 'org:other']);
+    await both.page({ name: 'Runbook', key: 'runbook' });
+    await both.page({ scope: 'org:other', name: 'Runbook', key: 'runbook' });
+
+    const created = await both.page({ name: 'Ops', body: 'Follow [[Runbook]].' });
+    expect(created.unresolvedLinks).toBeUndefined();
+    const elsewhere = await both.page({ scope: 'org:other', name: 'Ops', body: 'Follow [[Runbook]].' });
+    expect(elsewhere.unresolvedLinks).toBeUndefined();
+  });
+
+  it('ignores a link written into an existing code fence by a range edit', async () => {
+    const { page } = setup();
+    const created = await page({ name: 'Snippets', body: 'Intro\n```\ncode here\n```\nOutro' });
+
+    const edited = await page({
+      page: created.page.id,
+      scope: undefined,
+      range: { start: { line: 3 }, end: { line: 3 } },
+      expectedVersion: created.page.version,
+      body: 'see [[nowhere]]',
+    });
+    expect(edited.page.version).toBeGreaterThan(created.page.version);
+    expect(edited.unresolvedLinks).toBeUndefined();
   });
 
   it('keeps a committed write when its feedback lookups fail', async () => {
