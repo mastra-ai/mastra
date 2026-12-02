@@ -1035,6 +1035,7 @@ export const TABLE_SCHEMAS: Record<TABLE_NAMES, Record<string, StorageColumn>> =
     owner_id: { type: 'text', nullable: true },
     run_at: { type: 'bigint', nullable: true },
     end_at: { type: 'bigint', nullable: true },
+    tenant_id: { type: 'text', nullable: true },
   },
   [TABLE_SCHEDULE_TRIGGERS]: {
     id: { type: 'text', nullable: false, primaryKey: true },
@@ -1047,6 +1048,7 @@ export const TABLE_SCHEMAS: Record<TABLE_NAMES, Record<string, StorageColumn>> =
     trigger_kind: { type: 'text', nullable: false },
     parent_trigger_id: { type: 'text', nullable: true },
     metadata: { type: 'jsonb', nullable: true },
+    tenant_id: { type: 'text', nullable: true },
   },
   [TABLE_CHANNEL_INSTALLATIONS]: {
     id: { type: 'text', nullable: false, primaryKey: true },

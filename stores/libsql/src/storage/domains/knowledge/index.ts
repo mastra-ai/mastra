@@ -139,6 +139,8 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
+      supportsPageRekey: true,
+      serializedWriteTransactions: true,
     } as const;
   }
 
@@ -273,6 +275,17 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     input: Parameters<NonNullable<KnowledgeStorage['getPagesByPaths']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['getPagesByPaths']>> {
     return this.#pages.getPagesByPaths(input);
+  }
+  override getPagesAtPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesAtPaths']>> {
+    return this.#pages.getPagesAtPaths(input);
+  }
+
+  override listPinsByTier(
+    input: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPinsByTier']>> {
+    return this.#pages.listPinsByTier(input);
   }
 
   override getLastChildPositions(

@@ -15,6 +15,7 @@ import { Spinner } from '@/ds/components/Spinner';
 import { Txt } from '@/ds/components/Txt';
 
 import { IconFileText } from '@/ds/icons/central/IconFileText';
+import { rankBySearch } from '@/lib/search/search-score';
 import { cn } from '@/utils/cn';
 
 const PROMPT_BLOCKS_PER_PAGE = 50;
@@ -43,13 +44,12 @@ export function PromptBlockPickerDialog({ open, onOpenChange, onSelect }: Prompt
   const handlePrevPage = () => {
     if (!isPlaceholderData) setPage(p => Math.max(0, p - 1));
   };
-  const filtered = search
-    ? blocks.filter(
-        b =>
-          b.name.toLowerCase().includes(search.toLowerCase()) ||
-          b.description?.toLowerCase().includes(search.toLowerCase()),
-      )
-    : blocks;
+  const filtered = rankBySearch(
+    blocks,
+    search,
+    block => block.name,
+    block => (block.description ? [block.description] : []),
+  );
 
   const handleSelect = (blockId: string) => {
     onSelect(blockId);

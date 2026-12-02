@@ -89,15 +89,40 @@ function textOf(message: MastraDBMessage): string {
   return text || message.content.content || '';
 }
 
-/** User/assistant messages with all their parts (tool calls, reasoning, files). System messages are skipped. */
+function isTransientSignal(message: MastraDBMessage): boolean {
+  const signal = message.content.metadata?.signal as { transient?: boolean } | undefined;
+  return signal?.transient === true;
+}
+
+/**
+ * User, assistant and signal messages with all their parts (tool calls, reasoning, files).
+ * System messages and transient signals are skipped, as in the reference Memory.
+ */
 function toApiMessages(messages: MastraDBMessage[]): MemoryMessageInput[] {
   return messages.flatMap((message): MemoryMessageInput[] => {
-    if (message.role !== 'user' && message.role !== 'assistant') return [];
+    if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'signal') return [];
+    if (message.role === 'signal' && isTransientSignal(message)) return [];
     const parts = message.content.parts ?? [];
     const createdAt = new Date(message.createdAt).toISOString();
     const content = textOf(message) || undefined;
     if (!parts.length && !content) return [];
-    return [{ id: message.id, role: message.role, content, parts: parts.length ? parts : undefined, createdAt }];
+    const signalFields =
+      message.role === 'signal'
+        ? {
+            ...(message.type ? { type: message.type } : {}),
+            ...(message.content.metadata ? { metadata: message.content.metadata } : {}),
+          }
+        : {};
+    return [
+      {
+        id: message.id,
+        role: message.role,
+        content,
+        parts: parts.length ? parts : undefined,
+        createdAt,
+        ...signalFields,
+      },
+    ];
   });
 }
 
