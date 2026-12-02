@@ -392,6 +392,8 @@ Lines 1–150 run past what one knowledge_read from line 1 shows, so this can't 
 
 A `body` that still has the line numbers from a read is refused: `This body still has the line numbers a knowledge_read put in front of each line ("12│"). Write the text without them.`
 
+A `write` returns `{ page, warning?, unresolvedLinks?, hint? }`. When a create puts a page at the scope root with `/` in its `name`, the page is still created with that literal title, and `warning` says how to nest it. If a page already exists at the name's leading segments, the warning names it, for example `Section "org:acme#platform/areas" exists: move this page there (op "move", parent "org:acme#platform/areas") and give it key "x", then a title without "/".` Without such a page, `warning` is set only for key-shaped names like `runbooks/deploy`, not for titles like `CI/CD`. `unresolvedLinks` lists the `[[links]]` in the written body that match no page the run can read, and `hint` says to link with the ref a Knowledge result or pinned page shows.
+
 | Operation | Role needed |
 | - | - |
 | Create (`write` without `page`) | `contributor` on `scope` |
@@ -554,6 +556,8 @@ Adds, restamps and removes notes. A note is one durable fact on a page. Link oth
   },
 ]}
 />
+
+`add` returns `{ note, page, unresolvedLinks?, hint? }`. `unresolvedLinks` lists the `[[links]]` in the text that match no page the run can read. Those links stay plain text.
 
 | Operation | Role needed |
 | - | - |
