@@ -11,6 +11,7 @@ await web.startProviderOAuth('anthropic', { addAccount: true });
 
 const { providers } = await web.providers();
 const accounts = providers.find(info => info.provider === 'anthropic')?.accounts ?? [];
-const expired = accounts.find(account => account.expired);
-if (expired) await web.removeProviderAccount('anthropic', expired.id, expired.scope);
+// Removing an org subscription needs an org admin, so this picks a personal one.
+const expired = accounts.find(account => account.expired && account.scope === 'user');
+if (expired) await web.removeProviderAccount('anthropic', expired.id, 'user');
 ```
