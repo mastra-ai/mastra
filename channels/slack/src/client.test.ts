@@ -256,6 +256,37 @@ describe('SlackManifestClient', () => {
     });
   });
 
+  describe('SLACK_API_URL', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('sends manifest and token calls to SLACK_API_URL when set', async () => {
+      vi.stubEnv('SLACK_API_URL', 'http://localhost:4003/api/');
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ ok: true, token: 'rt', refresh_token: 'rrt' }))
+        .mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+      await client.deleteApp('A123');
+
+      expect(mockFetch.mock.calls.map(call => call[0])).toEqual([
+        'http://localhost:4003/api/tooling.tokens.rotate',
+        'http://localhost:4003/api/apps.manifest.delete',
+      ]);
+    });
+
+    it('uses slack.com when SLACK_API_URL is unset', async () => {
+      vi.stubEnv('SLACK_API_URL', '');
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ ok: true, token: 'rt', refresh_token: 'rrt' }))
+        .mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+      await client.deleteApp('A123');
+
+      expect(mockFetch.mock.calls[1]?.[0]).toBe('https://slack.com/api/apps.manifest.delete');
+    });
+  });
+
   describe('deleteApp', () => {
     it('rotates tokens then deletes an app', async () => {
       mockFetch
