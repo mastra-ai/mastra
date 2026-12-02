@@ -1395,9 +1395,15 @@ export const mastra = new Mastra({
       timeout,
     );
 
-    it(
-      'lets an in-flight evented workflow run finish before the generated server exits on SIGTERM',
-      async () => {
+    // `server.drain: 'step'` hands runs to another process, which the in-process pubsub cannot
+    // reach. The generated server must forward it, and Mastra must warn and still drain the run.
+    const drainStepIgnored = 'needs a pubsub that redelivers unacknowledged events';
+    it.each([
+      { mode: 'the default drain', drain: undefined },
+      { mode: "server.drain: 'step' on the in-process pubsub", drain: 'step' },
+    ])(
+      'lets an in-flight evented workflow run finish before the generated server exits on SIGTERM ($mode)',
+      async ({ drain }) => {
         // The route starts the run without awaiting it and responds at once, so
         // there is no open HTTP connection for the request drain to hold the
         // process open. Only `mastra.shutdown({ drainTimeout })` — which the
@@ -1412,13 +1418,19 @@ export const mastra = new Mastra({
           env: {
             OPENAI_API_KEY: process.env.OPENAI_API_KEY,
             MASTRA_PORT: drainPort.toString(),
+            MASTRA_E2E_SERVER_DRAIN: drain,
           },
         });
         activeProcesses.push({ controller: drainController, proc: server });
 
         let stdout = '';
+        let output = '';
         server.stdout?.on('data', (chunk: Buffer) => {
           stdout += chunk.toString();
+          output += chunk.toString();
+        });
+        server.stderr?.on('data', (chunk: Buffer) => {
+          output += chunk.toString();
         });
 
         try {
@@ -1444,6 +1456,7 @@ export const mastra = new Mastra({
 
           await expect(server).resolves.toMatchObject({ exitCode: 0 });
           expect(stdout).toContain('shutdown-drain-workflow:finished');
+          expect(output.includes(drainStepIgnored)).toBe(drain === 'step');
         } finally {
           server.kill('SIGKILL');
           await Promise.race([server.catch(() => {}), new Promise(resolve => setTimeout(resolve, 5_000))]);
