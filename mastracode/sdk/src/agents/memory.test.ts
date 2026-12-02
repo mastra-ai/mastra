@@ -626,9 +626,11 @@ describe('getDynamicMemory', () => {
     const { getDynamicMemory } = await import('./memory.js');
     const recallScope = await import('./thread-caveman-state.js');
     const metadataById = new Map(threads.map(({ threadId, metadata }) => [threadId, metadata]));
+    const recallScopes = recallScope.createThreadRecallScopes();
     const resolve = recallScope.withThreadRecallScope(
-      getDynamicMemory({ storage: true } as never, vector as never),
+      getDynamicMemory({ storage: true } as never, vector as never, undefined, { recallScopes }),
       async threadId => metadataById.get(threadId),
+      recallScopes,
     );
     const resolveFor = async ({ threadId }: { threadId: string }) => {
       const requestContext = createRequestContext(
@@ -676,35 +678,56 @@ describe('getDynamicMemory', () => {
     expect(fork!.config.options.observationalMemory.scope).toBe('thread');
   });
 
-  it('isolates the first run of a new isolated thread before its metadata write lands', async () => {
+  it("holds a new isolated thread's first run until its scope is stored, then isolates it", async () => {
     vi.resetModules();
     memoryConstructorMock.mockClear();
     getOmScopeMock.mockReturnValue('resource');
     const { getDynamicMemory } = await import('./memory.js');
-    const { attachOMThreadStatePersistence, withThreadRecallScope } = await import('./thread-caveman-state.js');
+    const { attachOMThreadStatePersistence, createThreadRecallScopes, withThreadRecallScope } =
+      await import('./thread-caveman-state.js');
+    const recallScopes = createThreadRecallScopes();
     let onEvent: ((event: unknown) => void) | undefined;
+    let finishWrite: () => void = () => {};
+    const stored: Record<string, unknown> = {};
     const pending = new Promise<void>(() => {});
     attachOMThreadStatePersistence(
       {
         state: { get: () => ({}), set: () => pending },
-        thread: { getId: () => 'thread-1', list: () => pending, setSettingOn: () => pending },
+        thread: {
+          getId: () => 'thread-1',
+          list: () => pending,
+          getById: async () => ({ id: 'thread-1', metadata: stored }),
+          setSettingOn: ({ key, value }: { key: string; value: unknown }) =>
+            new Promise<void>(resolve => {
+              finishWrite = () => {
+                stored[key] = value;
+                resolve();
+              };
+            }),
+        },
         subscribe: (handler: (event: unknown) => void) => {
           onEvent = handler;
           return () => {};
         },
       } as never,
-      { newThreadRecallScope: () => 'thread' },
+      { recallScopes, newThreadRecallScope: () => 'thread' },
     );
     onEvent?.({ type: 'thread_created', thread: { id: 'thread-1', createdAt: new Date() } });
 
     const requestContext = createRequestContext({ projectPath: '/tmp/project' });
-    const memory = (await withThreadRecallScope(
-      getDynamicMemory({ storage: true } as never, undefined as never),
+    let settled = false;
+    const run = withThreadRecallScope(
+      getDynamicMemory({ storage: true } as never, undefined as never, undefined, { recallScopes }),
       async () => undefined,
-    )({
-      requestContext: requestContext as never,
-    })) as unknown as { config: MemoryConfig };
+      recallScopes,
+    )({ requestContext: requestContext as never }).finally(() => {
+      settled = true;
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
 
+    finishWrite();
+    const memory = (await run) as unknown as { config: MemoryConfig };
     expect(memory.config.options.observationalMemory.scope).toBe('thread');
   });
 

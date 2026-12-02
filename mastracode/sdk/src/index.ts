@@ -88,6 +88,7 @@ import { builtinSubagents } from './agents/subagents/index.js';
 import {
   applyRecallScopeToStartupThread,
   attachOMThreadStatePersistence,
+  createThreadRecallScopes,
   restoreOMThreadStateForCurrentThread,
   withThreadRecallScope,
 } from './agents/thread-caveman-state.js';
@@ -949,6 +950,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     ...(knowledgeOption === true && !(config?.scopes ?? []).length ? [`org:${LOCAL_KNOWLEDGE_ORG_ID}`] : []),
   ];
   const threadState: ThreadStateOptions = {
+    recallScopes: createThreadRecallScopes(),
     newThreadRecallScope: () =>
       !config?.disableSettingsOmSeed && loadSettings(config?.settingsPath).preferences.isolatedNewThreads
         ? 'thread'
@@ -962,6 +964,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
           disableSettingsOmSeed: config?.disableSettingsOmSeed,
           embedder,
           embedderOptions: config?.embedderOptions,
+          recallScopes: threadState.recallScopes,
         })
       : undefined;
   const memory =
@@ -970,9 +973,14 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       : (config?.memory ??
         // Keep settled() so shutdown still drains background memory work.
         (dynamicMemory &&
-          Object.assign(withCredentialTenantPreparation(withThreadRecallScope(dynamicMemory, readThreadMetadata)), {
-            settled: dynamicMemory.settled,
-          })));
+          Object.assign(
+            withCredentialTenantPreparation(
+              withThreadRecallScope(dynamicMemory, readThreadMetadata, threadState.recallScopes),
+            ),
+            {
+              settled: dynamicMemory.settled,
+            },
+          )));
 
   // MCP
   const mcpManager = config?.disableMcp
@@ -2026,7 +2034,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
           controllerStartedAt,
           threadState,
         ).catch(() => {
-          // Persistence is best-effort; don't crash startup if storage hiccups.
+          // Don't crash startup if storage hiccups: the thread's first run retries a failed write.
         });
         const advertisement = createSessionThreadAdvertisement({
           session,
@@ -2234,7 +2242,7 @@ export type MastraCodeAgentController = Awaited<ReturnType<typeof createMastraCo
 export async function wireSessionConcerns(
   base: Pick<MastraCodeAgentController, 'hookManager' | 'githubSignals' | 'setActiveSession'>,
   session: Session<MastraCodeState>,
-  threadState: ThreadStateOptions = {},
+  threadState?: ThreadStateOptions,
 ): Promise<void> {
   const { hookManager, githubSignals } = base;
   base.setActiveSession(session);
@@ -2320,7 +2328,7 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
     base.controllerStartedAt,
     base.threadState,
   ).catch(() => {
-    // Persistence is best-effort; don't crash startup if storage hiccups.
+    // Don't crash startup if storage hiccups: the thread's first run retries a failed write.
   });
   // Knowledge is opt-in: only touch Knowledge storage when a runtime is configured, and never let
   // an incompatible or failing Knowledge store stop the agent from starting.

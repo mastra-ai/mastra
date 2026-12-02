@@ -15,6 +15,7 @@ import { getOmScope } from '../utils/project.js';
 import { embedInSubprocess } from './fastembed-subprocess.js';
 import { canUseProvider, getActiveMemoryRoute, resolveModel } from './model.js';
 import { getThreadRecallScope } from './thread-caveman-state.js';
+import type { ThreadRecallScopes } from './thread-caveman-state.js';
 
 /**
  * `fastembed.small`, run in a reusable child process (see `FastembedWorker`) so ONNX Runtime and the model
@@ -247,6 +248,8 @@ export function getDynamicMemory(
     embedder?: MemoryEmbedder;
     /** Options passed to every embedding call, e.g. provider options or headers. */
     embedderOptions?: MastraEmbeddingOptions;
+    /** The controller's thread recall scopes, loaded by withThreadRecallScope before each run. */
+    recallScopes?: ThreadRecallScopes;
   },
 ) {
   // Built now, so a missing provider key throws here rather than on the first embed.
@@ -288,7 +291,7 @@ export function getDynamicMemory(
     // var, nor a repository's database.json can switch it.
     // A thread created with isolated memory (`recallScope: 'thread'` metadata) keeps both its
     // observations and its recall to itself.
-    const threadOnlyRecall = getThreadRecallScope(controller?.threadId) === 'thread';
+    const threadOnlyRecall = getThreadRecallScope(options?.recallScopes, controller?.threadId) === 'thread';
     const omScope = isFactory || threadOnlyRecall ? 'thread' : (state?.omScope ?? getOmScope(state?.projectPath));
     const isResourceScope = omScope === 'resource';
 
