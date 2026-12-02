@@ -35,8 +35,8 @@ describe('split pins match the run-state mode table', () => {
     for (const [field, { file, ticket }] of Object.entries(PINNED_ELSEWHERE)) {
       expect(RUN_STATE_MODES[field as keyof typeof RUN_STATE_MODES]).toMatchObject({ status: 'dropped', ticket });
       const source = readFileSync(join(__dirname, file), 'utf8');
-      expect(source).toContain('it.fails(');
-      expect(source).toContain(ticket);
+      // The ticket comment sits directly above its it.fails declaration.
+      expect(source).toMatch(new RegExp(`// ${ticket}\\b[^\\n]*\\n\\s*it\\.fails\\(`));
     }
   });
 });

@@ -414,10 +414,10 @@ async function buildOneScenarioAgent({
 
   // Start workers if background tasks are enabled (unless the scenario opts
   // out to keep dispatched tasks deterministically pending).
-  if (backgroundTasks?.enabled && startWorkers !== false) {
+  // Split hosts start on the split layout's schedule only.
+  if (splitHost ? splitHost.workers === 'now' : backgroundTasks?.enabled && startWorkers !== false) {
     await mastra.startWorkers();
   }
-  if (splitHost?.workers === 'now') await mastra.startWorkers();
 
   return { agent: mastra.getAgent(agentId), mastra };
 }

@@ -185,6 +185,8 @@ export function restoreCustomContext(
  * instructions — the exact failure mode this rebuild exists to fix.
  */
 export class DurableProcessorRebuildError extends DurableRunStateUnavailableError {
+  readonly #serializedCause: unknown;
+
   constructor(agentId: string, cause: unknown, field: 'inputProcessors' | 'memory' = 'inputProcessors') {
     super({
       id: 'DURABLE_AGENT_PROCESSOR_REBUILD_FAILED',
@@ -195,7 +197,13 @@ export class DurableProcessorRebuildError extends DurableRunStateUnavailableErro
     });
     this.name = 'DurableProcessorRebuildError';
     // Keep the original cause object, as before this became a MastraError (which serializes it).
+    // toJSON keeps using the serializable copy MastraError made.
+    this.#serializedCause = this.cause;
     Object.defineProperty(this, 'cause', { value: cause, writable: true, enumerable: true, configurable: true });
+  }
+
+  override toJSON() {
+    return { ...super.toJSON(), cause: (this.#serializedCause as { toJSON?: () => any } | undefined)?.toJSON?.() };
   }
 }
 

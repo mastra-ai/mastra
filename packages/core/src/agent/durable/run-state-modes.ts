@@ -95,7 +95,13 @@ export const RUN_STATE_MODES = {
     ticket: 'COR-1694',
     note: 'Agent-level processors are rebuilt; output processors passed to stream() are not.',
   },
-  errorProcessors: { mode: 'R', source: 'rebuildProcessorPipeline' },
+  errorProcessors: {
+    mode: 'R',
+    source: 'rebuildProcessorPipeline',
+    status: 'dropped',
+    ticket: 'COR-1694',
+    note: 'Rebuilt from the agent; error processors passed to stream() are replaced by the agent defaults.',
+  },
   processorStates: {
     mode: 'S',
     status: 'dropped',

@@ -161,15 +161,23 @@ describe('evented run state gaps under split mode', () => {
       };
     };
 
-    await run(build, [{ id: 'call-0', toolName: REPLY_TOOL_NAME, text: 'reply 0' }], {
-      starter: 'A',
-      first: 'B',
-      rest: 'C',
-    });
+    // Prerequisites are not the pinned gap: if the layout or C's post fails, return so `it.fails` reports it.
+    try {
+      await run(build, [{ id: 'call-0', toolName: REPLY_TOOL_NAME, text: 'reply 0' }], {
+        starter: 'A',
+        first: 'B',
+        rest: 'C',
+      });
+    } catch (error) {
+      console.error('three-instance layout failed', error);
+      return;
+    }
+    if (!messages.some(message => message.host === 'C' && !message.deleted && message.text === 'reply 0')) {
+      console.error('C did not post the reply', messages);
+      return;
+    }
 
-    const visible = messages.filter(message => !message.deleted);
-    expect(visible.map(({ text }) => text)).toEqual(['reply 0']);
-    expect(visible[0]!.host).toBe('C');
+    expect(messages.filter(message => message.host !== 'C' && !message.deleted)).toEqual([]);
   }, 30_000);
 
   // Reported during COR-1689: in a step where some calls fail `Tool not found` on the other process,
