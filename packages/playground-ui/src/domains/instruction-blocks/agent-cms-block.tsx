@@ -1,11 +1,10 @@
 import type { DraggableProvidedDragHandleProps } from '@hello-pangea/dnd';
 import { useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
-import type { ReactCodeMirrorRef } from '@uiw/react-codemirror';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AgentCMSRefBlock } from './agent-cms-ref-block';
+import { canSetDisplayConditions } from './can-set-display-conditions';
 import { DisplayConditionsDialog } from './display-conditions-dialog';
 import type { InstructionBlock, InlineInstructionBlock } from './types';
-import { Button } from '@/ds/components/Button';
 import { ContentBlock } from '@/ds/components/ContentBlocks';
 import {
   Dialog,
@@ -18,22 +17,27 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/ds/components/Dialog';
+import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Form } from '@/ds/components/Form';
 import { Input } from '@/ds/components/Input';
 import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
 import { Notice } from '@/ds/components/Notice';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
+import { Txt } from '@/ds/components/Txt';
 import { IconBookmarkPlus } from '@/ds/icons/central/IconBookmarkPlus';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 
+import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
 import { IconDotGrid2x3 } from '@/ds/icons/central/IconDotGrid2x3';
+import { IconRuler } from '@/ds/icons/central/IconRuler';
 import { Icon } from '@/ds/icons/Icon';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
 import { quietTextHover } from '@/ds/primitives/typography';
 import { cn } from '@/utils/cn';
 import type { JsonSchema } from '@/utils/json-schema';
 import type { RuleGroup } from '@/utils/rule-engine';
+import { countLeafRules } from '@/utils/rule-engine';
 
 export interface AgentCMSBlockProps {
   index: number;
@@ -138,15 +142,18 @@ const SaveAsPromptBlockDialog = ({
   );
 };
 
-/** The Save as prompt block button and its dialog. Mounted only while saving is allowed, so turning it off drops the dialog. */
+/** The Save as prompt block dialog and its save. Mounted only while saving is allowed, so turning it off drops the dialog. */
 const SaveAsPromptBlockAction = ({
   block,
+  open,
+  onOpenChange,
   onConvertToRef,
 }: {
   block: InlineInstructionBlock;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onConvertToRef: (blockId: string) => void;
 }) => {
-  const [open, setOpen] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const { createStoredPromptBlock } = useStoredPromptBlockMutations();
 
@@ -156,7 +163,7 @@ const SaveAsPromptBlockAction = ({
       { name, description: description || undefined, content: block.content, rules: block.rules },
       {
         onSuccess: data => {
-          setOpen(false);
+          onOpenChange(false);
           onConvertToRef(data.id);
         },
         onError: (err: Error) => setSaveError(err.message || 'Failed to create prompt block'),
@@ -165,23 +172,87 @@ const SaveAsPromptBlockAction = ({
   };
 
   return (
-    <>
-      {block.content.trim().length > 0 && (
-        <Button variant="ghost" size="icon-sm" onClick={() => setOpen(true)} tooltip="Save as prompt block">
-          <IconBookmarkPlus />
-        </Button>
+    <SaveAsPromptBlockDialog
+      open={open}
+      onOpenChange={next => {
+        onOpenChange(next);
+        if (next) setSaveError(null);
+      }}
+      onSave={save}
+      isPending={createStoredPromptBlock.isPending}
+      error={saveError}
+    />
+  );
+};
+
+/** A block's actions menu, with the dialogs it opens. */
+const BlockActions = ({
+  label,
+  block,
+  schema,
+  onRulesChange,
+  onConvertToRef,
+  onDelete,
+}: {
+  label: string;
+  block: InlineInstructionBlock;
+  schema?: JsonSchema;
+  onRulesChange: (rules: RuleGroup | undefined) => void;
+  onConvertToRef?: (promptBlockId: string) => void;
+  onDelete?: () => void;
+}) => {
+  const [openDialog, setOpenDialog] = useState<'conditions' | 'save'>();
+  const canSetConditions = canSetDisplayConditions(schema);
+  const canSave = Boolean(onConvertToRef) && block.content.trim().length > 0;
+
+  return (
+    <div className="absolute top-0 right-0 z-10 flex items-center">
+      {(canSetConditions || canSave || onDelete) && (
+        <div className="opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 has-data-popup-open:opacity-100 motion-reduce:transition-none">
+          <DropdownMenu>
+            <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={`Actions for ${label}`}>
+              <IconDotGrid1x3Horizontal />
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Content align="end">
+              {canSetConditions && (
+                <DropdownMenu.Item onSelect={() => setOpenDialog('conditions')}>
+                  <IconRuler />
+                  Display conditions
+                </DropdownMenu.Item>
+              )}
+              {canSave && (
+                <DropdownMenu.Item onSelect={() => setOpenDialog('save')}>
+                  <IconBookmarkPlus />
+                  Save as prompt block
+                </DropdownMenu.Item>
+              )}
+              {onDelete && (
+                <DropdownMenu.Item variant="destructive" onSelect={onDelete}>
+                  <IconCrossMedium />
+                  Delete block
+                </DropdownMenu.Item>
+              )}
+            </DropdownMenu.Content>
+          </DropdownMenu>
+        </div>
       )}
-      <SaveAsPromptBlockDialog
-        open={open}
-        onOpenChange={next => {
-          setOpen(next);
-          if (next) setSaveError(null);
-        }}
-        onSave={save}
-        isPending={createStoredPromptBlock.isPending}
-        error={saveError}
+      <DisplayConditionsDialog
+        entityName={label}
+        schema={schema}
+        rules={block.rules}
+        onRulesChange={onRulesChange}
+        open={openDialog === 'conditions'}
+        onOpenChange={open => setOpenDialog(open ? 'conditions' : undefined)}
       />
-    </>
+      {onConvertToRef && (
+        <SaveAsPromptBlockAction
+          block={block}
+          open={openDialog === 'save'}
+          onOpenChange={open => setOpenDialog(open ? 'save' : undefined)}
+          onConvertToRef={onConvertToRef}
+        />
+      )}
+    </div>
   );
 };
 
@@ -200,14 +271,7 @@ const InlineBlockContent = ({
   autoFocus = false,
   readOnly = false,
 }: InlineBlockContentProps) => {
-  const editorRef = useRef<ReactCodeMirrorRef>(null);
   const label = `Block ${index + 1}`;
-
-  useEffect(() => {
-    if (autoFocus) {
-      editorRef.current?.editor?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [autoFocus]);
 
   const handleContentChange = (content: string) => {
     onBlockChange({ ...block, content });
@@ -239,38 +303,39 @@ const InlineBlockContent = ({
         )}
 
         {!readOnly && (
-          <div className="absolute top-1 right-0 z-10 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
-            <DisplayConditionsDialog
-              entityName={label}
-              schema={schema}
-              rules={block.rules}
-              onRulesChange={handleRulesChange}
-            />
-
-            {onConvertToRef && <SaveAsPromptBlockAction block={block} onConvertToRef={onConvertToRef} />}
-
-            {onDelete && (
-              <Button variant="ghost" size="icon-sm" onClick={onDelete} tooltip="Delete block">
-                <IconCrossMedium />
-              </Button>
-            )}
-          </div>
+          <BlockActions
+            // Remounts when saving is turned off, so a Save dialog it had open doesn't come back with it.
+            key={onConvertToRef ? 'can-save' : 'no-save'}
+            label={label}
+            block={block}
+            schema={schema}
+            onRulesChange={handleRulesChange}
+            onConvertToRef={onConvertToRef}
+            onDelete={onDelete}
+          />
         )}
 
-        <MarkdownEditor
-          // The editor keeps the label it mounted with, so a block that moves needs a fresh one.
-          key={label}
-          ref={editorRef}
-          variant="inline"
-          minLines={1}
-          aria-label={label}
-          value={block.content}
-          onChange={handleContentChange}
-          placeholder={placeholder}
-          variables={schema ?? ANY_VARIABLES}
-          autoFocus={autoFocus}
-          editable={!readOnly}
-        />
+        {countLeafRules(block.rules) > 0 && (
+          <Txt as="p" variant="meta" tone="muted" className="pb-1">
+            Only when its conditions match
+          </Txt>
+        )}
+        {/* Room on the right for the actions menu, so the text never runs under it. */}
+        <div className={readOnly ? undefined : 'pr-8'}>
+          <MarkdownEditor
+            // The editor keeps the label it mounted with, so a block that moves needs a fresh one.
+            key={label}
+            variant="inline"
+            minLines={1}
+            aria-label={label}
+            value={block.content}
+            onChange={handleContentChange}
+            placeholder={placeholder}
+            variables={schema ?? ANY_VARIABLES}
+            autoFocus={autoFocus}
+            editable={!readOnly}
+          />
+        </div>
       </div>
     </>
   );
