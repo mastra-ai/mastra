@@ -4,6 +4,7 @@
  * caching follow https://github.com/modelcontextprotocol/experimental-ext-server-card (commit 28db12c).
  */
 
+import { createHash } from 'node:crypto';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/server';
 
 import { MCP_PROTOCOL_VERSION } from './types';
@@ -198,28 +199,27 @@ export function validateServerCardOptions(options: MCPServerCardOptions): void {
   }
 }
 
-// FNV-1a, so a shortened default name stays distinct per server id.
-function shortHash(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
-
 /**
  * Default Server Card name for a server without a reverse-DNS name: the endpoint host in reverse-DNS order, then the
- * server id. IP addresses and single-label hosts such as `localhost` are kept as they are. A name over the schema's
- * 200 characters is shortened, the namespace to 100 and the id to the rest with a hash of the full id.
+ * server id. IP addresses and single-label hosts such as `localhost` are kept as they are. When that name is over the
+ * schema's 200 characters, it's shortened and ends with a hash of the full host and id, so distinct endpoints keep
+ * distinct names.
  */
 export function defaultServerCardName(endpointUrl: string, id: string): string {
   const { hostname } = new URL(endpointUrl);
   const isIP = /^[\d.]+$/.test(hostname) || hostname.startsWith('[');
   const namespace =
-    (isIP ? (hostname.startsWith('[') ? 'localhost' : hostname) : hostname.split('.').reverse().join('.'))
-      .replace(/[^a-zA-Z0-9.-]/g, '-')
-      .slice(0, 100) || 'localhost';
+    (isIP ? (hostname.startsWith('[') ? 'localhost' : hostname) : hostname.split('.').reverse().join('.')).replace(
+      /[^a-zA-Z0-9.-]/g,
+      '-',
+    ) || 'localhost';
   const slug = id.replace(/[^a-zA-Z0-9._-]/g, '-') || 'server';
-  const room = MAX_NAME - namespace.length - 1;
-  return `${namespace}/${slug.length <= room ? slug : `${slug.slice(0, room - 9)}-${shortHash(id)}`}`;
+  const name = `${namespace}/${slug}`;
+  if (name.length <= MAX_NAME) return name;
+  const hash = createHash('sha256').update(`${hostname}/${id}`).digest('hex').slice(0, 16);
+  const shortNamespace = namespace.slice(0, 100);
+  const room = MAX_NAME - shortNamespace.length - 1 - hash.length - 1;
+  return `${shortNamespace}/${slug.slice(0, room)}-${hash}`;
 }
 
 /**

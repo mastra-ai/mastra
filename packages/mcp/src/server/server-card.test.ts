@@ -160,6 +160,26 @@ describe('createServerCard', () => {
     expect(defaultServerCardName('https://mcp.example.com/mcp', 'weather')).toBe('com.example.mcp/weather');
   });
 
+  it('keeps the full derived name whenever it fits, even for a host over 100 characters', () => {
+    const host = `${'a'.repeat(63)}.${'b'.repeat(63)}.example`;
+    const name = defaultServerCardName(`https://${host}/mcp`, 'weather');
+    expect(name).toBe(`example.${'b'.repeat(63)}.${'a'.repeat(63)}/weather`);
+    expect(name.length).toBeGreaterThan(101);
+  });
+
+  it('gives distinct long hosts distinct names for the same id', () => {
+    // Reversed, both hosts share their first 100+ characters and differ only in the leftmost label.
+    const shared = `${'b'.repeat(63)}.${'c'.repeat(63)}.example`;
+    const id = 'tool-server-'.repeat(8);
+    const first = defaultServerCardName(`https://one.${shared}/mcp`, id);
+    const second = defaultServerCardName(`https://two.${shared}/mcp`, id);
+    expect(first.length).toBeLessThanOrEqual(200);
+    expect(second.length).toBeLessThanOrEqual(200);
+    expect(first).not.toBe(second);
+    // Stable: the same endpoint always gets the same name.
+    expect(defaultServerCardName(`https://one.${shared}/mcp`, id)).toBe(first);
+  });
+
   it('serves a schema-valid card for an MCPServer with a long id and no reverse-DNS name', () => {
     const card = new MCPServer({
       id: 'x'.repeat(250),
