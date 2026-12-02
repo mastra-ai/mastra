@@ -361,6 +361,9 @@ async function bestEffort<T>(
 }
 
 /** Lowercase key-shaped segments joined by "/", like "platform/areas/x"; titles such as "CI/CD" don't match. */
+// Bounds the section lookups one create can trigger: deeper prefixes of a long name aren't looked up.
+const ROOT_PATH_WARNING_MAX_DEPTH = 8;
+
 const PATH_LIKE_NAME = /^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+$/;
 
 /**
@@ -376,7 +379,7 @@ async function rootPathNameWarning(
   const name = created.name;
   const segments = name.split('/').map(segment => segment.trim());
   if (segments.length < 2 || segments.some(segment => !segment) || !scope.address) return undefined;
-  for (let depth = segments.length - 1; depth > 0; depth--) {
+  for (let depth = Math.min(segments.length - 1, ROOT_PATH_WARNING_MAX_DEPTH); depth > 0; depth--) {
     const section = `${scope.address}#${segments.slice(0, depth).join('/')}`;
     let found: KnowledgePage;
     try {
