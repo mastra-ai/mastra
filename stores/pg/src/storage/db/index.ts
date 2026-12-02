@@ -1900,7 +1900,7 @@ export class PgDB extends MastraBase {
       const schemaName = this.schemaName || 'public';
       const snapshot = this.schemaSnapshot;
       if (snapshot) {
-        if (!snapshot.indexes.has(indexName)) return;
+        if (!snapshot.indexes.has(indexName) && !snapshot.invalidIndexes.has(indexName)) return;
         if (options.replacedBy && !snapshot.indexes.has(options.replacedBy)) return;
       } else {
         const indexExists = await this.client.oneOrNone(
@@ -1930,6 +1930,7 @@ export class PgDB extends MastraBase {
       const sql = `DROP INDEX ${concurrentStr}IF EXISTS ${getSchemaName(this.schemaName)}.${quotedIndexName}`;
       await this.client.none(sql);
       snapshot?.indexes.delete(indexName);
+      snapshot?.invalidIndexes.delete(indexName);
     } catch (error) {
       throw new MastraError(
         {

@@ -47,6 +47,8 @@ export interface SchemaSnapshot {
    * excluded so init rebuilds them instead of treating them as present.
    */
   indexes: Set<string>;
+  /** Invalid index names, e.g. left by an interrupted `DROP INDEX CONCURRENTLY`, so a retry can finish the drop. */
+  invalidIndexes: Set<string>;
   /** Names of indexes that are the replica identity of their table. */
   replicaIdentityIndexes: Set<string>;
   /**
@@ -159,10 +161,12 @@ export async function loadSchemaSnapshot(client: DbClient, schemaName: string | 
   }
 
   const indexes = new Set<string>();
+  const invalidIndexes = new Set<string>();
   const replicaIdentityIndexes = new Set<string>();
   const primaryKeyIndexes = new Map<string, string>();
   for (const row of indexRows) {
     if (row.is_valid) indexes.add(row.indexname);
+    else invalidIndexes.add(row.indexname);
     if (row.is_replica_identity) {
       replicaIdentityIndexes.add(row.indexname);
     }
@@ -178,6 +182,7 @@ export async function loadSchemaSnapshot(client: DbClient, schemaName: string | 
     columnTypes,
     notNullColumns,
     indexes,
+    invalidIndexes,
     replicaIdentityIndexes,
     primaryKeyIndexes,
     createdTables: new Set(),
