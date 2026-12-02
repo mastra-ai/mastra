@@ -2,6 +2,7 @@ import type { z } from 'zod/v4';
 import type { AgentExecutionOptionsBase } from '../agent/agent.types';
 import type { SerializedError } from '../error';
 import type { ScoringSamplingConfig, ScoringSource } from '../evals/types';
+import type { ThinkingLevelSetting } from '../llm/reasoning/thinking';
 import type { MastraDBMessage, StorageThreadType, SerializedMemoryConfig } from '../memory/types';
 import type { ProcessorPhase } from '../processor-provider';
 import { getZodInnerType, getZodTypeName } from '../utils/zod-utils';
@@ -433,6 +434,8 @@ export interface StorageModelListEntry {
   modelId: string;
   enabled: boolean;
   maxRetries: number;
+  /** How hard this model thinks when it runs. Unset or `'off'` sends no thinking options. */
+  thinkingLevel?: ThinkingLevelSetting;
 }
 
 /**

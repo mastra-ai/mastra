@@ -25,6 +25,7 @@ import type {
   StorageConditionalField,
   StorageDefaultOptions,
   StorageModelConfig,
+  StorageModelListEntry,
   AgentInstructionBlock,
   StoredProcessorGraph,
   StorageWorkspaceRef,
@@ -36,6 +37,7 @@ import { convertSchemaToZod } from '@mastra/schema-compat';
 import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';
 import type { MastraBrowser } from '@mastra/core/browser';
 
+import { thinkingProviderOptions } from '@mastra/core/llm/reasoning';
 import { RequestContext } from '@mastra/core/request-context';
 import { resolveStoredToolProviders } from '@mastra/core/tool-provider';
 import type { ToolProviders } from '@mastra/core/tool-provider';
@@ -48,6 +50,19 @@ import type { StorageAdapter } from './base';
 import { EditorMCPNamespace } from './mcp';
 import { createVersionFromSnapshotUpdate, getProvidedSnapshotFields } from './versioned-update';
 import { computeInlineWorkspaceIdentity } from './workspace-identity';
+
+/** The fallback entry an Agent runs for a saved model-list entry: its thinking level becomes that model's provider options. */
+function runtimeModelListEntry(entry: StorageModelListEntry) {
+  const model = `${entry.provider}/${entry.modelId}`;
+  const providerOptions = thinkingProviderOptions(model, entry.thinkingLevel);
+  return {
+    id: entry.id,
+    model,
+    enabled: entry.enabled,
+    maxRetries: entry.maxRetries,
+    ...(providerOptions && { providerOptions }),
+  };
+}
 
 type AgentEditorConfig =
   | false
@@ -1143,6 +1158,9 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       model = `${staticModelConfig.provider}/${staticModelConfig.name}`;
     }
 
+    // A saved model list is the order the agent runs its models in, so it wins over `model`, which stays its head.
+    const modelList = storedAgent.modelList?.length ? storedAgent.modelList.map(runtimeModelListEntry) : undefined;
+
     // Default options (object): accumulate by merging from all matching variants.
     // When the model is conditional, defaultOptions must also be dynamic so that
     // model-level settings (temperature, topP, etc.) are forwarded at request time.
@@ -1246,7 +1264,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       description: storedAgent.description,
       metadata: storedAgent.metadata,
       instructions: instructions ?? '',
-      model,
+      model: modelList ?? model,
       memory,
       tools,
       workflows,

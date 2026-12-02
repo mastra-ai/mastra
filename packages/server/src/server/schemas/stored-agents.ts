@@ -1,3 +1,4 @@
+import { THINKING_LEVEL_VALUES } from '@mastra/core/llm/reasoning';
 import { z } from 'zod/v4';
 import { paginationInfoSchema, createPagePaginationSchema, resolvedAuthorSchema, statusQuerySchema } from './common';
 import { defaultOptionsSchema } from './default-options';
@@ -116,6 +117,10 @@ const modelListEntrySchema = z.object({
   modelId: z.string(),
   enabled: z.boolean(),
   maxRetries: z.number(),
+  thinkingLevel: z
+    .enum(THINKING_LEVEL_VALUES)
+    .optional()
+    .describe('How hard this model thinks when it runs; unset or off sends no thinking options'),
 });
 
 /** Per-tool config schema */
