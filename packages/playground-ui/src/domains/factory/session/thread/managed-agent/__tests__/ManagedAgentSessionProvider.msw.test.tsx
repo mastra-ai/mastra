@@ -16,6 +16,7 @@ import type { SessionHost, SessionHostData, SessionLinkProps } from '../../chat/
 import { useChatSessionActions } from '../../chat/context/useChatSessionActions';
 import { OverlaysProvider } from '../../chat/overlays';
 import { ManagedAgentSessionProvider } from '../ManagedAgentSessionProvider';
+import type { ManagedAgentThreadSource } from '../ManagedAgentSessionProvider';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -166,9 +167,19 @@ function serveThread(history: MastraDBMessage[]) {
 
 function renderSession(
   children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />,
-  onActivityChange?: (threadId: string, status: string | undefined) => void,
-  beforeFirstSend?: () => Promise<void>,
-  sessionHost: SessionHost = host,
+  {
+    onActivityChange,
+    beforeFirstSend,
+    sessionHost = host,
+    threadSource = sessionHost.threadId
+      ? { threadId: sessionHost.threadId, resourceId: RESOURCE }
+      : { resourceId: RESOURCE },
+  }: {
+    onActivityChange?: (threadId: string, status: string | undefined) => void;
+    beforeFirstSend?: () => Promise<void>;
+    sessionHost?: SessionHost;
+    threadSource?: ManagedAgentThreadSource;
+  } = {},
 ) {
   return renderWithProviders(
     <SessionHostContext.Provider value={sessionHost}>
@@ -176,8 +187,7 @@ function renderSession(
         <OverlaysProvider>
           <ManagedAgentSessionProvider
             agentId={AGENT}
-            resourceId={RESOURCE}
-            threadId={sessionHost.threadId}
+            {...threadSource}
             baseUrl={TEST_BASE_URL}
             onActivityChange={onActivityChange}
             beforeFirstSend={beforeFirstSend}
@@ -203,7 +213,7 @@ describe('ManagedAgentSessionProvider', () => {
   it('reports the thread as waiting on you while a tool call needs approval', async () => {
     const thread = serveThread([question, awaitingApproval]);
     const activity = vi.fn();
-    renderSession(undefined, activity);
+    renderSession(undefined, { onActivityChange: activity });
     await thread.ready();
 
     await waitFor(() => expect(activity).toHaveBeenLastCalledWith(THREAD, 'ready'));
@@ -250,8 +260,10 @@ describe('ManagedAgentSessionProvider', () => {
     const user = userEvent.setup();
     const thread = serveThread([]);
     const sentBefore: number[] = [];
-    renderSession(undefined, undefined, async () => {
-      sentBefore.push(thread.requests.length);
+    renderSession(undefined, {
+      beforeFirstSend: async () => {
+        sentBefore.push(thread.requests.length);
+      },
     });
     await thread.ready();
 
@@ -267,7 +279,7 @@ describe('ManagedAgentSessionProvider', () => {
     const user = userEvent.setup();
     const thread = serveThread([question]);
     const hook = vi.fn(() => Promise.resolve());
-    renderSession(undefined, undefined, hook);
+    renderSession(undefined, { beforeFirstSend: hook });
     await thread.ready();
     await screen.findByText('Write the notes file');
 
@@ -290,7 +302,7 @@ describe('ManagedAgentSessionProvider', () => {
       }),
     );
     const hook = vi.fn(() => Promise.resolve());
-    renderSession(undefined, undefined, hook);
+    renderSession(undefined, { beforeFirstSend: hook });
     await screen.findByText(/Failed to load messages/);
 
     const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
@@ -491,7 +503,7 @@ describe('ManagedAgentSessionProvider', () => {
       routeKind: 'draft',
       location: { pathname: '/sessions/new', search: '', state: null },
     };
-    renderSession(undefined, undefined, undefined, draftHost);
+    renderSession(undefined, { sessionHost: draftHost });
 
     const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
     await user.type(composer, 'Start the notes{Enter}');
@@ -501,6 +513,42 @@ describe('ManagedAgentSessionProvider', () => {
     expect(thread.requests.find(request => request.path === 'send-message')?.body).toMatchObject({
       resourceId: RESOURCE,
       threadId: 'thread-new',
+    });
+  });
+
+  describe('on a draft whose host creates the thread', () => {
+    const draftHost: SessionHost = {
+      ...host,
+      threadId: undefined,
+      routeKind: 'draft',
+      location: { pathname: '/sessions/new', search: '', state: null },
+    };
+
+    it('sends the first message to the thread and resource the host created', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      let createdByClient = false;
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/memory/threads`, () => {
+          createdByClient = true;
+          return HttpResponse.json({ error: 'unexpected' }, { status: 500 });
+        }),
+      );
+      const createThread = vi.fn(() => Promise.resolve({ id: 'factory-thread', resourceId: 'factory:project-1' }));
+      renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread } });
+
+      const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+        'textbox',
+      );
+      await user.type(composer, 'Start the notes{Enter}');
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      expect(createThread).toHaveBeenCalledOnce();
+      expect(createdByClient).toBe(false);
+      expect(thread.requests.find(request => request.path === 'send-message')?.body).toMatchObject({
+        resourceId: 'factory:project-1',
+        threadId: 'factory-thread',
+      });
     });
   });
 

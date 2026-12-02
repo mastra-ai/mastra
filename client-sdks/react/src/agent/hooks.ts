@@ -234,6 +234,8 @@ interface SharedArgs {
   model?: string;
   requestContext?: RequestContext;
   threadId?: string;
+  /** The resource that owns `threadId`, when it differs from the chat's, e.g. a thread a draft just created elsewhere. */
+  resourceId?: string;
   modelSettings?: ModelSettings;
   signal?: AbortSignal;
   tracingOptions?: TracingOptions;
@@ -975,6 +977,7 @@ export const useChat = ({
     model,
     requestContext,
     threadId,
+    resourceId: threadResourceId = resourceId,
     modelSettings,
     signal,
     onFinish,
@@ -1030,7 +1033,7 @@ export const useChat = ({
       instructions,
       system,
       requestContext: resolvedRequestContext,
-      ...(threadId ? { memory: { thread: threadId, resource: resourceId || agentId } } : {}),
+      ...(threadId ? { memory: { thread: threadId, resource: threadResourceId || agentId } } : {}),
       providerOptions,
       tracingOptions,
       requireToolApproval,
@@ -1074,6 +1077,7 @@ export const useChat = ({
     model,
     requestContext,
     threadId,
+    resourceId: threadResourceId = resourceId,
     onChunk,
     modelSettings,
     signal,
@@ -1186,7 +1190,7 @@ export const useChat = ({
         instructions,
         system,
         requestContext: resolvedRequestContext,
-        ...(threadId ? { memory: { thread: threadId, resource: resourceId || agentId } } : {}),
+        ...(threadId ? { memory: { thread: threadId, resource: threadResourceId || agentId } } : {}),
         providerOptions,
         requireToolApproval,
         tracingOptions,
@@ -1214,7 +1218,7 @@ export const useChat = ({
 
     _onChunk.current = onChunk;
 
-    await ensureThreadSubscription({ threadId, resourceId: resourceId || agentId });
+    await ensureThreadSubscription({ threadId, resourceId: threadResourceId || agentId });
 
     if (_threadSignalsUnsupportedRef.current) {
       await streamWithLegacyRoute();
@@ -1262,7 +1266,7 @@ export const useChat = ({
                 metadata: { ...metadata, ...(clientMessageId ? { [CLIENT_MESSAGE_ID_KEY]: clientMessageId } : {}) },
               }
             : messageContents,
-        resourceId: resourceId || agentId,
+        resourceId: threadResourceId || agentId,
         threadId,
         ifIdle: {
           streamOptions: {
@@ -1321,7 +1325,7 @@ export const useChat = ({
               ...(attributes ? { attributes } : {}),
               ...(metadata ? { metadata } : {}),
             },
-            resourceId: resourceId || agentId,
+            resourceId: threadResourceId || agentId,
             threadId,
             ifIdle: { streamOptions },
           });
@@ -1357,6 +1361,7 @@ export const useChat = ({
     model,
     requestContext,
     threadId,
+    resourceId: threadResourceId = resourceId,
     onNetworkChunk,
     modelSettings,
     signal,
@@ -1396,7 +1401,7 @@ export const useChat = ({
       },
       runId,
       requestContext: resolvedRequestContext,
-      ...(threadId ? { memory: { thread: threadId, resource: resourceId || agentId } } : {}),
+      ...(threadId ? { memory: { thread: threadId, resource: threadResourceId || agentId } } : {}),
       tracingOptions,
     });
 

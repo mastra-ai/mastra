@@ -25,3 +25,4 @@ export * from './chat/context/useChatThinking';
 export * from './chat/context/useChatPermissions';
 export * from './chat/overlays';
 export { ManagedAgentSessionProvider } from './managed-agent/ManagedAgentSessionProvider';
+export type { ManagedAgentThread, ManagedAgentThreadSource } from './managed-agent/ManagedAgentSessionProvider';

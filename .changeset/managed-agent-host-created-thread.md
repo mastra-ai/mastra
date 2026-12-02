@@ -1,0 +1,15 @@
+---
+'@mastra/playground-ui': minor
+---
+
+`ManagedAgentSessionProvider` takes `createThread` on a new-session draft, for hosts whose server creates the thread and picks its resource. The first message goes to the thread and resource it returns. Without `createThread`, a draft still creates its thread on `resourceId` as before. The `ManagedAgentThread` and `ManagedAgentThreadSource` types are exported.
+
+```tsx
+<ManagedAgentSessionProvider
+  agentId={agentId}
+  baseUrl={baseUrl}
+  createThread={() => createSession()} // resolves to { id, resourceId }
+>
+  {children}
+</ManagedAgentSessionProvider>
+```

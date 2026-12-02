@@ -58,11 +58,36 @@ function readThreadModel(metadata: Record<string, unknown> | undefined): ThreadM
   return { modelId, thinkingLevel: isThinkingLevelSetting(level) ? level : undefined };
 }
 
-const managedAgentThreadsKey = (agentId: string, resourceId: string) =>
+const managedAgentThreadsKey = (agentId: string, resourceId: string | undefined) =>
   ['managed-agent-session', agentId, resourceId, 'threads'] as const;
 
 const managedAgentThreadKey = (agentId: string, threadId: string | undefined) =>
   ['managed-agent-session', agentId, 'thread', threadId] as const;
+
+/** A memory thread and the resource that owns it. */
+export interface ManagedAgentThread {
+  id: string;
+  resourceId: string;
+}
+
+/** Where the session's thread lives, or where a new-session draft creates it. */
+export type ManagedAgentThreadSource =
+  | {
+      /** Owns the thread; a draft's first message creates its thread here. */
+      resourceId: string;
+      /** The routed thread; absent on a new-session draft until the first message creates one. */
+      threadId?: string;
+      createThread?: undefined;
+    }
+  | {
+      resourceId?: undefined;
+      threadId?: undefined;
+      /**
+       * Creates a draft's thread when the host owns that step, e.g. a server that picks the
+       * thread's resource. The first message goes to the thread and resource it returns.
+       */
+      createThread: () => Promise<ManagedAgentThread>;
+    };
 
 /**
  * Fills the session view's contexts from a managed agent's memory thread instead of an
@@ -74,16 +99,14 @@ export function ManagedAgentSessionProvider({
   agentId,
   resourceId,
   threadId,
+  createThread,
   baseUrl,
   activeModelId,
   onActivityChange,
   beforeFirstSend,
   children,
-}: {
+}: ManagedAgentThreadSource & {
   agentId: string;
-  resourceId: string;
-  /** The routed thread; absent on a new-session draft until the first message creates one. */
-  threadId?: string;
   baseUrl: string;
   activeModelId?: string;
   /** Reports the open thread's belt state (`working`, `ready` = waiting on you, or none) to hosts that draw it outside the view. */
@@ -102,7 +125,7 @@ export function ManagedAgentSessionProvider({
   const objective = useAgentObjective({ agentId, threadId, resourceId });
   const objectiveActions = useAgentObjectiveActions({ agentId, threadId, resourceId });
   // A draft's composer creates the thread, then sends before the route catches up: that send goes to it.
-  const draftThreadId = useRef<string | undefined>(undefined);
+  const draftThread = useRef<ManagedAgentThread | undefined>(undefined);
   const historyError = chat.threadSubscriptionError;
   const historyLoading =
     Boolean(threadId) && !historyError && chat.initialHistoryPagination === undefined && chat.messages.length === 0;
@@ -110,7 +133,8 @@ export function ManagedAgentSessionProvider({
   const threadsKey = managedAgentThreadsKey(agentId, resourceId);
   const threadsQuery = useQuery({
     queryKey: threadsKey,
-    queryFn: () => client.listMemoryThreads({ agentId, resourceId }),
+    // Without a resource the list would hold every thread of the agent.
+    queryFn: resourceId ? () => client.listMemoryThreads({ agentId, resourceId }) : skipToken,
   });
 
   // The open thread itself, not the list: the list stops at one page, and the model lives on the thread.
@@ -173,8 +197,8 @@ export function ManagedAgentSessionProvider({
   const sendMutation = useMutation({
     mutationFn: async (message: OutgoingMessage | string) => {
       const outgoing = typeof message === 'string' ? { text: message } : message;
-      const sendThreadId = threadId ?? draftThreadId.current;
-      draftThreadId.current = undefined;
+      const draft = draftThread.current;
+      draftThread.current = undefined;
       if (beforeFirstSend && chat.messages.length === 0 && !historyLoading && !historyError) await beforeFirstSend();
       // A message sent before the thread loads still goes out with the thread's own model.
       const sendModel = threadId
@@ -187,7 +211,8 @@ export function ManagedAgentSessionProvider({
       await chat.sendMessage({
         message: outgoing.text,
         ...browserTimeZoneAttributes(),
-        threadId: sendThreadId,
+        threadId: threadId ?? draft?.id,
+        resourceId: draft?.resourceId ?? resourceId,
         onChunk,
         ...(sendModel.modelId ? { model: sendModel.modelId } : {}),
         modelSettings: {
@@ -231,8 +256,10 @@ export function ManagedAgentSessionProvider({
 
   const createThreadMutation = useMutation({
     mutationFn: async () => {
-      const thread = await client.createMemoryThread({ agentId, resourceId });
-      draftThreadId.current = thread.id;
+      const thread = createThread
+        ? await createThread()
+        : { id: (await client.createMemoryThread({ agentId, resourceId })).id, resourceId };
+      draftThread.current = thread;
       return { id: thread.id };
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
@@ -291,7 +318,7 @@ export function ManagedAgentSessionProvider({
   const session = useMemo<ChatSessionContextApi>(
     () => ({
       sessionId: threadId ?? '',
-      resourceId,
+      resourceId: resourceId ?? '',
       sessionEnabled: true,
       sandboxReady: true,
       resourceReady: true,
