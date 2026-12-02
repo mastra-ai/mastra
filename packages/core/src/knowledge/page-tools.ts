@@ -328,11 +328,9 @@ interface LinkFeedback {
 
 /** The tool-result fields reporting links that didn't resolve, or none when every checked link resolved. */
 function linkFeedbackResult(links: { unresolved: UnresolvedLink[]; unchecked: number } | undefined): LinkFeedback {
-  if (!links?.unresolved.length) return {};
   return {
-    unresolvedLinks: links.unresolved,
-    ...(links.unchecked ? { uncheckedLinks: links.unchecked } : {}),
-    hint: UNRESOLVED_LINKS_HINT,
+    ...(links?.unresolved.length ? { unresolvedLinks: links.unresolved, hint: UNRESOLVED_LINKS_HINT } : {}),
+    ...(links?.unchecked ? { uncheckedLinks: links.unchecked } : {}),
   };
 }
 
@@ -348,7 +346,9 @@ async function bestEffort<T>(
   try {
     return await work();
   } catch (error) {
-    host.warn?.(`Knowledge ${what} feedback failed; the write itself succeeded: ${String(error)}`);
+    host.warn?.(
+      `Knowledge ${what} feedback failed; the write itself succeeded: ${error instanceof Error && error.stack ? error.stack : String(error)}`,
+    );
     return undefined;
   }
 }
@@ -382,10 +382,10 @@ async function rootPathNameWarning(
     const rest = segments.slice(depth);
     const leaf = rest[rest.length - 1]!;
     if (rest.length === 1) {
-      return `"${name}" was created at the root of ${scope.address} with that literal title. Section "${section}" exists: move this page there (op "move", parent "${section}") with key "${leaf}", and give it a title without "/".`;
+      return `"${name}" was created at the root of ${scope.address} with that literal title. Section "${section}" exists: move this page there (op "move", parent "${section}") with key "${leaf}", and give it a plain title.`;
     }
     const missing = rest.slice(0, -1);
-    return `"${name}" was created at the root of ${scope.address} with that literal title. Section "${section}" exists, but ${missing.map(key => `"${key}"`).join(', then ')} under it ${missing.length === 1 ? 'does' : 'do'} not: create ${missing.length === 1 ? 'that page' : 'those pages'} there with parent and a one-segment key each, then move this page under the last one with key "${leaf}" and a title without "/".`;
+    return `"${name}" was created at the root of ${scope.address} with that literal title. Section "${section}" exists, but ${missing.map(key => `"${key}"`).join(', then ')} under it ${missing.length === 1 ? 'does' : 'do'} not: create ${missing.length === 1 ? 'that page' : 'those pages'} there with parent and a one-segment key each, then move this page under the last one with key "${leaf}" and a plain title.`;
   }
   if (!PATH_LIKE_NAME.test(name)) return undefined;
   return `"${name}" was created at the root of ${scope.address} with that literal title; name is only a title, not a path. To nest, pass parent (the section's ref from a Knowledge result or pinned page) and a one-segment key.`;
@@ -1385,7 +1385,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           type: 'string',
           minLength: 1,
           description:
-            "The page's title, not a path; no '/'. On create, nest with `parent` and a one-segment `key`; relocate with op \"move\".",
+            'The page\'s title, not a section path. To nest, pass `parent` and a one-segment `key` on create; relocate with op "move".',
         },
         description: { type: 'string', description: 'A short synopsis (about 100 tokens). Empty clears it.' },
         body: {

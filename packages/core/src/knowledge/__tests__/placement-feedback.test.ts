@@ -142,6 +142,18 @@ describe('Knowledge write feedback on unresolved links', () => {
     expect(JSON.stringify(created)).not.toContain('Hidden');
   });
 
+  it('counts links past the check cap even when every checked link resolves', async () => {
+    const { page } = setup();
+    const keys = Array.from({ length: 22 }, (_, i) => `p${i}`);
+    for (const key of keys) await page({ name: `Page ${key}`, key });
+
+    const created = await page({ name: 'Index', body: keys.map(key => `[[org:acme#${key}]]`).join(' ') });
+
+    expect(created.unresolvedLinks).toBeUndefined();
+    expect(created.hint).toBeUndefined();
+    expect(created.uncheckedLinks).toBe(2);
+  });
+
   it('keeps a committed write when its feedback lookups fail', async () => {
     const knowledge = new Knowledge({ storage: new InMemoryStore(), scopes: knowledgeMemoryScopes(), tools: true });
     const warn = vi.spyOn(knowledge['logger'], 'warn').mockImplementation(() => {});
