@@ -156,19 +156,23 @@ const MAX_COMPLETION_VALUES = 100;
 
 const EMPTY_COMPLETION: CompleteResult = { completion: { values: [], hasMore: false } };
 
-/** Bounds a callback's completion to the spec: at most 100 string values, `hasMore` when any were dropped. */
+/**
+ * Bounds a callback's completion to the spec: at most 100 string values, with `hasMore` set when
+ * values were dropped or the total reports more matches than were sent.
+ */
 function completionResult(completion: MCPServerCompletion): CompleteResult {
   const values: unknown = completion?.values;
   if (!Array.isArray(values) || values.some(value => typeof value !== 'string')) {
     throw new Error('Completion callback must return { values: string[] }');
   }
-  const truncated = values.length > MAX_COMPLETION_VALUES;
+  const sent = values.slice(0, MAX_COMPLETION_VALUES);
+  const truncated = values.length > sent.length;
   const total = completion.total ?? (truncated ? values.length : undefined);
   return {
     completion: {
-      values: values.slice(0, MAX_COMPLETION_VALUES),
+      values: sent,
       ...(total !== undefined ? { total } : {}),
-      hasMore: truncated || completion.hasMore === true,
+      hasMore: truncated || completion.hasMore === true || (total !== undefined && total > sent.length),
     },
   };
 }

@@ -1071,7 +1071,7 @@ The server checks each request before it calls your callback:
 
 When only one of `prompts.complete` and `resources.complete` is set, a valid request for the other kind returns no values.
 
-A response carries at most 100 values. When the callback returns more, the server sends the first 100, sets `hasMore: true`, and sets `total` to the number returned unless the callback set it.
+A response carries at most 100 values. When the callback returns more, the server sends the first 100, sets `hasMore: true`, and sets `total` to the number returned unless the callback set it. The server also sets `hasMore: true` when `total` is larger than the number of values sent, so a callback that returns one page of results and the full `total` doesn't need to set `hasMore` itself.
 
 Example:
 
@@ -1079,7 +1079,7 @@ Example:
 import { MCPServer } from '@mastra/mcp'
 
 const languages = ['javascript', 'python', 'rust', 'typescript']
-const frameworks: Record<string, string[]> = { python: ['django', 'fastapi', 'flask'] }
+const frameworks = new Map([['python', ['django', 'fastapi', 'flask']]])
 
 const server = new MCPServer({
   id: 'review-server',
@@ -1100,7 +1100,7 @@ const server = new MCPServer({
       const options =
         argument.name === 'language'
           ? languages
-          : (frameworks[context?.arguments?.language ?? ''] ?? [])
+          : (frameworks.get(context?.arguments?.language ?? '') ?? [])
       return { values: options.filter(value => value.startsWith(argument.value)) }
     },
   },

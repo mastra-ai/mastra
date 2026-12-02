@@ -130,6 +130,18 @@ describe.each(connections)('argument completion, %s', (_label, connect) => {
     expect(completion.total).toBe(250);
   });
 
+  it('reports hasMore when a callback limits its own results and returns a larger total', async () => {
+    const tag = (value: string) =>
+      client.complete({ ref: { type: 'ref/prompt', name: 'catalog' }, argument: { name: 'tag', value } });
+
+    expect((await tag('')).completion).toEqual({
+      values: ['tag-0', 'tag-1', 'tag-2', 'tag-3', 'tag-4'],
+      total: 40,
+      hasMore: true,
+    });
+    expect((await tag('tag-39')).completion).toEqual({ values: ['tag-39'], total: 1, hasMore: false });
+  });
+
   it('rejects refs and arguments the server does not list with invalid params', async () => {
     const attempts = [
       { ref: { type: 'ref/prompt' as const, name: 'missing' }, argument: { name: 'language', value: '' } },

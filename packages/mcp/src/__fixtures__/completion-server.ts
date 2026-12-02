@@ -10,6 +10,8 @@ const REPOS: Record<string, string[]> = {
   modelcontextprotocol: ['modelcontextprotocol', 'typescript-sdk'],
 };
 
+const TAGS = Array.from({ length: 40 }, (_, i) => `tag-${i}`);
+
 const startingWith = (values: string[], prefix: string) => values.filter(value => value.startsWith(prefix));
 
 /**
@@ -29,7 +31,10 @@ export function createCompletionServer({ completeDelayMs = 0 }: { completeDelayM
           name: 'code_review',
           arguments: [{ name: 'language', required: true }, { name: 'framework' }],
         },
-        { name: 'catalog', arguments: [{ name: 'item' }, { name: 'broken' }, { name: 'malformed' }] },
+        {
+          name: 'catalog',
+          arguments: [{ name: 'item' }, { name: 'tag' }, { name: 'broken' }, { name: 'malformed' }],
+        },
       ],
       getPromptMessages: async ({ name }) => [{ role: 'user', content: { type: 'text', text: `Run ${name}` } }],
       complete: async ({ name, argument, context }) => {
@@ -44,6 +49,11 @@ export function createCompletionServer({ completeDelayMs = 0 }: { completeDelayM
         if (argument.name === 'item') {
           // More matches than one response may carry.
           return { values: Array.from({ length: 250 }, (_, i) => `item-${i}`) };
+        }
+        if (argument.name === 'tag') {
+          // Pages its own matches and reports how many exist, without setting hasMore.
+          const matches = startingWith(TAGS, argument.value);
+          return { values: matches.slice(0, 5), total: matches.length };
         }
         if (argument.name === 'broken') throw new Error('catalog database unavailable');
         return { values: [1, 2, 3] } as unknown as { values: string[] };

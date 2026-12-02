@@ -109,7 +109,7 @@ export interface MCPServerCompletion {
   values: string[];
   /** Total number of matches, which may exceed the values returned. */
   total?: number;
-  /** Whether more matches exist beyond the values returned. */
+  /** Whether more matches exist beyond the values returned. Implied when `total` exceeds the values sent. */
   hasMore?: boolean;
 }
 
