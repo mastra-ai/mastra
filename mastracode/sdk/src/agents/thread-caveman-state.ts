@@ -123,10 +123,15 @@ export interface ThreadRecallScopes {
   readonly scopes: Map<string, RecallScope | Promise<RecallScope>>;
   /** Isolated scopes whose write hasn't been confirmed yet. Memory on these threads waits for it. */
   readonly unsaved: Map<string, UnsavedRecallScope>;
+  /**
+   * Bumped when a thread with the id is created or deleted, so work started for an earlier thread
+   * with the same id doesn't update the current one.
+   */
+  readonly generations: Map<string, number>;
 }
 
 export function createThreadRecallScopes(): ThreadRecallScopes {
-  return { scopes: new Map(), unsaved: new Map() };
+  return { scopes: new Map(), unsaved: new Map(), generations: new Map() };
 }
 
 export interface ThreadStateOptions {
@@ -184,6 +189,12 @@ async function resolveThreadRecallScope(
     : 'resource';
 }
 
+function nextGeneration(recallScopes: ThreadRecallScopes, threadId: string): number {
+  const generation = (recallScopes.generations.get(threadId) ?? 0) + 1;
+  recallScopes.generations.set(threadId, generation);
+  return generation;
+}
+
 function trackRecallScopeSave(
   recallScopes: ThreadRecallScopes,
   threadId: string,
@@ -216,10 +227,15 @@ function trackRecallScopeSave(
  * write and a later run retries it. A shared scope needs no tracking because a thread with no
  * stored scope already shares memory.
  *
- * Known gap: persisting the scope in the row core writes when it creates the thread would need a
- * core hook. Without one, if the write fails and the process exits before a retry succeeds, the
- * thread is stored with no scope and shares memory when it is resumed. Memory waits for the write,
- * so such a thread has no runs on it yet.
+ * Known gaps, both needing core changes:
+ * - Persisting the scope in the row core writes when it creates the thread needs a core hook.
+ *   Without one, if every write fails and the process exits before a retry succeeds, the thread is
+ *   stored with no scope and shares memory when it is resumed. A run waits for the write attempt
+ *   but goes ahead, isolated in this process, when the attempt fails, so the thread can already
+ *   hold messages by then.
+ * - Core's setSettingOn reads the thread row and then upserts it, outside thread deletion. A
+ *   thread deleted from another session between that read and write comes back. This applies to
+ *   every thread setting write, and retries here only add writes while the thread is in use.
  */
 function saveRecallScope(
   session: Session<Record<string, unknown>>,
@@ -270,8 +286,15 @@ export function withThreadRecallScope<T>(
     )?.threadId;
     if (threadId) {
       if (getThreadRecallScope(recallScopes, threadId) === undefined) {
+        const generation = recallScopes.generations.get(threadId);
         const scope = await resolveThreadRecallScope(recallScopes, threadId, readMetadata);
-        if (getThreadRecallScope(recallScopes, threadId) === undefined) recallScopes.scopes.set(threadId, scope);
+        // Skip the update when the thread was deleted or its id reused while its scope was read.
+        if (
+          recallScopes.generations.get(threadId) === generation &&
+          getThreadRecallScope(recallScopes, threadId) === undefined
+        ) {
+          recallScopes.scopes.set(threadId, scope);
+        }
       }
       await ensureRecallScopeSaved(recallScopes, threadId);
     }
@@ -289,6 +312,7 @@ async function applyCreatedThreadRecallScope(
   thread: Pick<AgentControllerThread, 'id' | 'metadata'>,
   { recallScopes, newThreadRecallScope }: ThreadStateOptions,
 ): Promise<void> {
+  const generation = nextGeneration(recallScopes, thread.id);
   const persisted = thread.metadata?.[RECALL_SCOPE_KEY];
   if (isRecallScope(persisted)) {
     recallScopes.scopes.set(thread.id, persisted);
@@ -313,6 +337,8 @@ async function applyCreatedThreadRecallScope(
     if (recallScopes.scopes.get(thread.id) === pending) recallScopes.scopes.delete(thread.id);
     throw error;
   }
+  // The clone was deleted, or its id reused by a new thread, while its source was read.
+  if (recallScopes.generations.get(thread.id) !== generation) return;
   recallScopes.scopes.set(thread.id, scope);
   await saveRecallScope(session, recallScopes, thread.id, scope);
 }
@@ -355,6 +381,7 @@ export function attachOMThreadStatePersistence(
     if (event.type === 'thread_deleted' && options) {
       // Drop the deleted thread's scope so a pending retry can't write it onto a new thread that
       // reuses the id.
+      nextGeneration(options.recallScopes, event.threadId);
       options.recallScopes.scopes.delete(event.threadId);
       options.recallScopes.unsaved.delete(event.threadId);
     }
