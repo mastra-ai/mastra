@@ -80,7 +80,7 @@ async function setup(options: Pick<PlatformAlertRulesOptions, 'onThreadAttached'
   });
   const drain = () => dispatcher.runOnce(new Date(now + 60_000));
   // An opened incident opens when it is ingested; the polled-late case lives in state.test.ts.
-  const ingest = (event: PlatformAlertEvent, at = now, extra: { createCards?: boolean } = {}) => {
+  const ingest = (event: PlatformAlertEvent, at = now, extra: { createCards?: boolean; filedIncidentsOnly?: boolean } = {}) => {
     now = at;
     const fired =
       event.type === 'alert.opened'
@@ -250,6 +250,31 @@ describe('PlatformAlertRules', () => {
       status: 'committed',
       created: false,
     });
+    const [card, ...rest] = await cards();
+    expect(rest).toHaveLength(0);
+    expect(timeline(card!)).toEqual(['fired', 'severity_raised']);
+  });
+
+  it('lands a fire of an incident that came and went only on a card that already holds it', async () => {
+    const { ingest, drain, cards, timeline } = await setup();
+    const filedOnly = { filedIncidentsOnly: true };
+    // Never filed: no card.
+    await expect(ingest(alert('alert.opened', 'i1'), T0, filedOnly)).resolves.toEqual({ status: 'missing' });
+    await drain();
+    expect(await cards()).toHaveLength(0);
+
+    // Filed before (its ack failed): the opening replays onto the card, and a raise still lands.
+    const opened = alert('alert.opened', 'i2');
+    await ingest(opened, T0 + MIN);
+    await drain();
+    await expect(ingest(opened, T0 + 2 * MIN, filedOnly)).resolves.toMatchObject({ status: 'replayed' });
+    await expect(
+      ingest(alert('alert.severity_raised', 'i2', 'critical'), T0 + 3 * MIN, filedOnly),
+    ).resolves.toMatchObject({ status: 'committed', created: false });
+
+    // Another incident of the same rule doesn't fire again on that card.
+    await expect(ingest(alert('alert.opened', 'i3'), T0 + 4 * MIN, filedOnly)).resolves.toEqual({ status: 'missing' });
+    await drain();
     const [card, ...rest] = await cards();
     expect(rest).toHaveLength(0);
     expect(timeline(card!)).toEqual(['fired', 'severity_raised']);
