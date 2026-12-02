@@ -12,7 +12,6 @@ export { ChartCard, type ChartCardProps } from './chart-card';
 export { ChartCardError } from './chart-card-error';
 export { AggregateLimiterProvider } from '../hooks/aggregate-limiter-provider';
 export { KpiCard, type KpiCardProps } from './kpi-card';
-export { MetricsKpis } from './metrics-kpis';
 export { MetricsGrid, type MetricsGridProps, type MetricsGridItemProps } from './metrics-grid/metrics-grid';
 export { TokenUsageCard, type TokenUsageCardProps } from './token-usage-card';
 export { AgentRunsCard, type AgentRunsCardProps } from './agent-runs-card';

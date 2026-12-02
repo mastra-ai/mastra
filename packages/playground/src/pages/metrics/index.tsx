@@ -10,7 +10,6 @@ import {
   DistinctIdsCard,
   LatencyCard,
   MetricsGrid,
-  MetricsKpis,
   ScoresCard,
   TokenUsageCard,
   TraceVolumeCard,
@@ -271,12 +270,10 @@ function MetricsCards() {
     <TokenUsageCard onViewTraces={() => openTraces()} onTimeRangeClick={range => openTraces({ window: range })} />
   );
 
-  // The KPIs and the breakdown first, then four charts in two rows: totals and who did what on top,
-  // usage and health below.
+  // The breakdown first, then four charts in two rows: who did what on top, usage and health below.
   if (layout === 'unified') {
     return (
       <div className="grid content-start gap-4 pb-6">
-        <MetricsKpis />
         <BreakdownCard onRowClick={openTraces} />
         <MetricsGrid columns={2}>
           <MetricsGrid.Item>{tokenUsage}</MetricsGrid.Item>

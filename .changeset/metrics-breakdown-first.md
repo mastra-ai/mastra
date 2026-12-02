@@ -3,4 +3,4 @@
 'mastra': patch
 ---
 
-The Metrics page opens with its KPI cards again (agent runs, model cost, tokens and threads, each against the previous range), then the Breakdown table, then the token usage, agent runs, latency and resources charts. `MetricsKpis` is exported again for pages that compose the Metrics cards themselves.
+The Breakdown table is back at the top of the Metrics page, above the token usage, agent runs, latency and resources charts, so you see which agents, models or threads drove usage before the trends.

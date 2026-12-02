@@ -39,10 +39,7 @@ export function useTotalTokensKpiMetrics<TData = TotalTokensKpi>(
       const hasPrevious = input.previousValue != null || output.previousValue != null;
       const value = (input.value ?? 0) + (output.value ?? 0);
       const previousValue = (input.previousValue ?? 0) + (output.previousValue ?? 0);
-      // Only totals of the same series compare: every series with tokens now needs a figure before too.
-      const comparable = hasCurrent && [input, output].every(a => a.value == null || a.previousValue != null);
-      const changePercent =
-        comparable && hasPrevious && previousValue > 0 ? ((value - previousValue) / previousValue) * 100 : null;
+      const changePercent = hasPrevious && previousValue > 0 ? ((value - previousValue) / previousValue) * 100 : null;
 
       return {
         value: hasCurrent ? value : null,

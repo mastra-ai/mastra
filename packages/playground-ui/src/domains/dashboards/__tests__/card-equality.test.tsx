@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { AggregateTracesResponse, DashboardWidget, MastraClient } from '@mastra/client-js';
+import type { AggregateTracesResponse, DashboardWidget } from '@mastra/client-js';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ReactElement } from 'react';
@@ -21,12 +21,7 @@ import {
   usageByModel,
   usageByThread,
 } from '../../metrics/components/__tests__/fixtures/breakdown';
-import {
-  agentLatencyFixture,
-  emptyBreakdownFixture,
-  previousOnlyTokensFixture,
-  unlikeTokensFixture,
-} from '../../metrics/components/__tests__/fixtures/metrics';
+import { agentLatencyFixture, emptyBreakdownFixture } from '../../metrics/components/__tests__/fixtures/metrics';
 import {
   aggregateCapabilities,
   distinctIdsSeriesFixture,
@@ -43,7 +38,6 @@ import { AgentRunsCard } from '../../metrics/components/agent-runs-card';
 import { BreakdownCard } from '../../metrics/components/breakdown-card';
 import { DistinctIdsCard } from '../../metrics/components/distinct-ids-card';
 import { LatencyCard } from '../../metrics/components/latency-card';
-import { MetricsKpis } from '../../metrics/components/metrics-kpis';
 import { ScoresCard } from '../../metrics/components/scores-card';
 import { TokenUsageCard } from '../../metrics/components/token-usage-card';
 import type { MetricsScope } from '../../metrics/hooks/use-metrics';
@@ -268,7 +262,6 @@ async function expectSameViewFromCache(card: Rendered, widget: Rendered, view: s
 const noop = () => {};
 
 const API = `${TEST_BASE_URL}/api/observability`;
-type MetricAggregateRequest = Parameters<MastraClient['getMetricAggregate']>[0];
 const now = new Date('2026-10-28T12:00:00Z').getTime();
 /** Whether a window ends now (the page's) rather than a window earlier (the previous one). */
 const endsNow = (end: unknown) => Math.abs(now - new Date(String(end)).getTime()) < 3_600_000;
@@ -381,25 +374,6 @@ describe.each(Object.entries(SCOPES))('cards and their widgets at %s scope', (_n
     it('shows the run count', async () => {
       const widget = await renderWidget(kpisWidget, scope);
       expect(within(widget.root).getByText('693')).toBeDefined();
-    });
-
-    // A token total compares only when every series with tokens now had a figure before, too.
-    it.each([
-      ['tokens only the previous range had', previousOnlyTokensFixture],
-      ['a token series the previous range lacked', unlikeTokensFixture],
-    ])('shows %s the same way, with no change', async (_case, tokens) => {
-      server.use(
-        http.post(`${API}/metrics/aggregate`, async ({ request }) => {
-          const body = (await request.clone().json()) as MetricAggregateRequest;
-          const [name] = [body.name].flat();
-          return name && name in tokens ? HttpResponse.json(tokens[name as keyof typeof tokens]) : undefined;
-        }),
-      );
-      const card = await renderCard(<MetricsKpis />, scope);
-      const widget = await renderWidget(kpisWidget, scope);
-      const tokensCard = (root: HTMLElement) => within(root).getByText('Tokens').closest('.rounded-xl') as HTMLElement;
-      expect(within(tokensCard(card.root)).queryAllByText(/%/)).toHaveLength(0);
-      expectSameMarkup(card.root, widget.root);
     });
   });
 
