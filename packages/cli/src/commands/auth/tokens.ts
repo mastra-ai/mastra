@@ -67,7 +67,7 @@ export async function createToken(
       // Verify the issued secret directly: session refresh must never substitute
       // the creator's credential for the key whose restrictions are being checked.
       const verification = await fetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/verify`, {
-        headers: authHeaders(data.secret, orgId),
+        headers: { ...authHeaders(data.secret, orgId), 'x-mastra-auth-capabilities': 'scoped-api-keys-v1' },
         signal: AbortSignal.timeout(10_000),
         redirect: 'error',
       });

@@ -38,6 +38,11 @@ beforeAll(async () => {
     req.on('end', () => {
       if (req.method === 'GET' && req.url === '/v1/auth/verify') {
         verifyHeaders.push(req.headers);
+        if (req.headers['x-mastra-auth-capabilities'] !== 'scoped-api-keys-v1') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Scoped API key capability required' }));
+          return;
+        }
         if (disconnectVerify) {
           req.socket.destroy();
           return;
