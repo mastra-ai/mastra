@@ -552,6 +552,11 @@ export class AuthStorage {
     creds: OAuthCredentials,
     opts?: { label?: string; replaceAccountId?: string; activate?: boolean; renewHeld?: boolean },
   ): Promise<OAuthAccountRecord> {
+    // With `renewHeld`, resolve the label first: choosing between the aimed and the
+    // holding account, and writing, must share one read with no await between them.
+    const earlyLabel = opts?.renewHeld
+      ? (opts.label ?? (await getOAuthProvider(providerId)?.getAccountLabel?.(creds)) ?? null)
+      : undefined;
     this.reload();
     const entries = this.accountEntries(providerId);
     const target = opts?.replaceAccountId ? entries.find(entry => entry.id === opts.replaceAccountId) : undefined;
@@ -644,7 +649,8 @@ export class AuthStorage {
     // clobbered by a stale snapshot.
     const provider = getOAuthProvider(providerId);
     const identity = providerIdentity(provider, creds);
-    const label = opts?.label ?? (await provider?.getAccountLabel?.(creds)) ?? null;
+    const label =
+      earlyLabel !== undefined ? earlyLabel : (opts?.label ?? (await provider?.getAccountLabel?.(creds)) ?? null);
     this.reload();
     const freshEntries = this.accountEntries(providerId);
 
