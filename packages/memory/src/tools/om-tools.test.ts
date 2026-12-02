@@ -3584,6 +3584,45 @@ describe('om-tools', () => {
       expect(result.results).toContain(`- source: raw message range: ${colonRange}`);
     });
 
+    it('should render raw range when a merged range mixes colon-containing and plain segments', async () => {
+      const threads = [
+        {
+          id: 'thread-a',
+          title: 'Mixed Thread',
+          resourceId: 'res',
+          createdAt: new Date('2024-01-01'),
+          updatedAt: new Date('2024-01-01'),
+        },
+      ];
+
+      const mergedRange = 'thread-history:uuid1:slack1:msg-2,msg-3:msg-4';
+      const memory = makeMockMemory({
+        searchResults: [
+          {
+            threadId: 'thread-a',
+            groupId: 'group-1',
+            range: mergedRange,
+            score: 0.9,
+            text: 'Observed mixed range discussion.',
+          },
+        ],
+        threads,
+      });
+
+      const result = await searchMessagesForResource({
+        memory,
+        resourceId: 'res',
+        currentThreadId: 'thread-a',
+        query: 'mixed',
+      });
+
+      expect(result.count).toBe(1);
+      // The first segment has >1 colon, so parsing would extract wrong endpoints.
+      // Must fall back to showing the full raw range.
+      expect(result.results).toContain(`- source: raw message range: ${mergedRange}`);
+      expect(result.results).not.toContain('from ID thread-history through');
+    });
+
     it('should return empty message when no results found', async () => {
       const memory = makeMockMemory({ searchResults: [] });
 
