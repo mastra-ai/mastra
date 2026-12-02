@@ -92,6 +92,27 @@ describe.each([
     expect(screen.getByRole('menu')).toBeTruthy();
   });
 
+  it('waits for the latest press when an earlier one copies first', async () => {
+    const user = setupUser();
+    await openMenu();
+    let allowFirst = () => {};
+    let allowSecond = () => {};
+    vi.spyOn(navigator.clipboard, 'writeText')
+      .mockImplementationOnce(() => new Promise(resolve => (allowFirst = resolve)))
+      .mockImplementationOnce(() => new Promise(resolve => (allowSecond = resolve)));
+    const item = await copyItem();
+
+    await user.click(item);
+    await user.click(item);
+    await act(async () => allowFirst());
+    await waitForClose();
+    expect(screen.getByRole('menu')).toBeTruthy();
+
+    await act(async () => allowSecond());
+    await waitForClose();
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  });
+
   it('stays open and says so when the browser blocks the copy', async () => {
     const user = setupUser();
     vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new DOMException('Blocked', 'NotAllowedError'));

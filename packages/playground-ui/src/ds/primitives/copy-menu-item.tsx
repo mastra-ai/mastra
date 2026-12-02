@@ -27,6 +27,7 @@ export function CopyMenuItem({ value, children, className, ...props }: CopyMenuI
   const menuActions = React.useContext(MenuActionsContext);
   const itemRef = React.useRef<HTMLDivElement>(null);
   const closeTimer = React.useRef<ReturnType<typeof setTimeout>>(undefined);
+  const latestCopy = React.useRef(0);
 
   function closeMenu() {
     const item = itemRef.current;
@@ -37,8 +38,10 @@ export function CopyMenuItem({ value, children, className, ...props }: CopyMenuI
 
   async function copy() {
     clearTimeout(closeTimer.current);
+    const press = ++latestCopy.current;
     const copied = await copyToClipboard(value);
-    // Again: an earlier press may have set it while this copy was pending.
+    // Only the latest press decides: an earlier one that resolves late must not close under it.
+    if (press !== latestCopy.current) return;
     clearTimeout(closeTimer.current);
     if (copied) closeTimer.current = setTimeout(closeMenu, CLOSE_AFTER_COPY_MS);
   }
