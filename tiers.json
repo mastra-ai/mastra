@@ -74195,8 +74195,8 @@
     },
     "job:store/chroma": {
       "tier": "in",
-      "since": "2026-12-01",
-      "last_failure": "2026-12-01",
+      "since": "2026-12-02",
+      "last_failure": "2026-12-02",
       "reason": "versioning-fail",
       "pr_failures": {
         "136315690702": {
