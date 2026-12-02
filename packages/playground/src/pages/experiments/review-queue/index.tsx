@@ -13,9 +13,9 @@ import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { DatasetReview } from '@/domains/review/components/dataset-review';
-import type { ReviewListFilters } from '@/domains/review/components/dataset-review';
 import { ReviewQueueFilterBar } from '@/domains/review/components/review-queue-filter-bar';
 import type { ReviewQueueFilters } from '@/domains/review/components/review-queue-filter-bar';
+import type { ReviewListFilters } from '@/domains/review/types';
 import { TARGET_ID_PARAM, TARGET_TYPE_PARAM } from '@/domains/shared/hooks/use-target-filter-params';
 
 const crumbs = [navCrumb('/experiments'), navCrumb('/experiments/review-queue')];
@@ -33,8 +33,8 @@ function ReviewQueuePage() {
   const rawType = searchParams.get(TARGET_TYPE_PARAM);
   const targetType = isDatasetTargetType(rawType) ? rawType : '';
   const targetId = targetType ? (searchParams.get(TARGET_ID_PARAM) ?? '') : '';
-  const selectedId = searchParams.get(EXPERIMENT_PARAM);
-  const featuredResultId = searchParams.get(REVIEW_PARAM);
+  const selectedId = searchParams.get(EXPERIMENT_PARAM) ?? undefined;
+  const featuredResultId = searchParams.get(REVIEW_PARAM) ?? undefined;
 
   const { Link, paths } = useLinkComponent();
   // Servers without the trace-query API don't expose feedback either.
@@ -105,9 +105,7 @@ function ReviewQueuePage() {
       withFeedback={traceQuery.enabled}
       breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
       datasetId={selected?.datasetId ?? undefined}
-      experimentId={selectedId ?? undefined}
-      targetType={targetType}
-      targetId={targetId}
+      scope={{ experimentId: selectedId, targetType, targetId }}
       featuredItemId={featuredResultId}
       renderFilters={list => (
         <ReviewQueueFilterBar

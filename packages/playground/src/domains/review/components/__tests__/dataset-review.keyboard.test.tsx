@@ -12,8 +12,8 @@ const dataset: DatasetRecord = {
   id: 'ds-1',
   name: 'Dataset One',
   version: 1,
-  createdAt: new Date('2026-08-25T10:00:00.000Z'),
-  updatedAt: new Date('2026-08-25T10:00:00.000Z'),
+  createdAt: '2026-08-25T10:00:00.000Z',
+  updatedAt: '2026-08-25T10:00:00.000Z',
 };
 
 const experiment: DatasetExperiment = {
@@ -34,14 +34,15 @@ const experiment: DatasetExperiment = {
   succeededCount: 3,
   failedCount: 0,
   skippedCount: 0,
-  startedAt: new Date('2026-08-25T10:00:00.000Z'),
-  completedAt: new Date('2026-08-25T10:05:00.000Z'),
-  createdAt: new Date('2026-08-25T10:00:00.000Z'),
-  updatedAt: new Date('2026-08-25T10:05:00.000Z'),
+  startedAt: '2026-08-25T10:00:00.000Z',
+  completedAt: '2026-08-25T10:05:00.000Z',
+  createdAt: '2026-08-25T10:00:00.000Z',
+  updatedAt: '2026-08-25T10:05:00.000Z',
 };
 
 const makeResult = (id: string, input: string): DatasetExperimentResult => ({
   id,
+  targetType: 'workflow',
   experimentId: 'exp-1',
   itemId: `item-${id}`,
   itemDatasetVersion: 1,
@@ -49,14 +50,14 @@ const makeResult = (id: string, input: string): DatasetExperimentResult => ({
   output: `output for ${input}`,
   groundTruth: null,
   error: null,
-  startedAt: new Date('2026-08-25T10:00:00.000Z'),
-  completedAt: new Date('2026-08-25T10:01:00.000Z'),
+  startedAt: '2026-08-25T10:00:00.000Z',
+  completedAt: '2026-08-25T10:01:00.000Z',
   retryCount: 0,
   traceId: null,
   status: 'needs-review',
   tags: [],
   scores: [],
-  createdAt: new Date('2026-08-25T10:00:00.000Z'),
+  createdAt: '2026-08-25T10:00:00.000Z',
 });
 
 const results = [makeResult('r-1', 'first input'), makeResult('r-2', 'second input'), makeResult('r-3', 'third input')];

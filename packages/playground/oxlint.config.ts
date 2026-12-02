@@ -53,6 +53,27 @@ const restrictedTestMockSelectors = [
   },
 ];
 
+// Studio's own domain components follow the playground-ui rule: they never take loading or error flags. The
+// component that calls a data hook picks what shows (`XxxSkeleton` while loading, `XxxError` on failure, the part
+// once its data arrived); an action is a callback returning a promise that the component tracks.
+const NO_LOADING_PROPS_MESSAGE =
+  'Components never take loading or error flags. The component calling the data hook renders an `XxxSkeleton` ' +
+  'while loading and an `XxxError` on failure, and the part only once its data has arrived. For an action, ' +
+  'return a promise from the callback and track it with `usePendingAction`.';
+const LOADING_PROP_NAMES =
+  '^(is(Loading|Fetching|Pending|Error|Updating|Refetching|Submitting|Deleting|Saving|PlaceholderData|Flagging|Tagging|Analyzing)\\w*|is[A-Z]\\w*Loading|loading)$';
+const noLoadingPropsSelectors = [
+  { selector: `TSPropertySignature[key.name=/${LOADING_PROP_NAMES}/]`, message: NO_LOADING_PROPS_MESSAGE },
+  {
+    // An `XxxError` part takes the error it draws; every other part leaves failures to its host.
+    selector: [
+      'TSInterfaceDeclaration[id.name=/Props$/]:not([id.name=/ErrorProps$/]) TSPropertySignature[key.name=/^(error|isError)$/]',
+      'TSTypeAliasDeclaration[id.name=/Props$/]:not([id.name=/ErrorProps$/]) TSPropertySignature[key.name=/^(error|isError)$/]',
+    ].join(', '),
+    message: NO_LOADING_PROPS_MESSAGE,
+  },
+];
+
 // Enforce the Playwright E2E BDD shape, including modifier forms like `test.skip('...')`.
 const E2E_BDD_MESSAGE =
   "E2E BDD: every test()/it() must live inside a test.describe('when …') precondition block. " +
@@ -119,6 +140,10 @@ export default defineConfig({
         'playground-ui/placeholder-text': 'off',
         'playground-ui/date-locale': 'off',
       },
+    },
+    {
+      files: ['src/domains/review/**/*.{ts,tsx}'],
+      rules: { 'mastra/restricted-syntax': ['error', ...noLoadingPropsSelectors] },
     },
     {
       files: ['src/**/*.{test,spec}.{ts,tsx}'],

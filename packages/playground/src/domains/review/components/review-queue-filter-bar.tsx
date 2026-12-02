@@ -15,7 +15,7 @@ import { IconLab } from '@mastra/playground-ui/icons/central/IconLab';
 import { IconTag } from '@mastra/playground-ui/icons/central/IconTag';
 import { hueAccentColor } from '@mastra/playground-ui/utils/colors';
 import { useMemo } from 'react';
-import type { ReviewListStatus } from './dataset-review';
+import type { ReviewListStatus, ReviewTagOption } from '../types';
 
 export const EXPERIMENT_FIELD_ID = 'experiment';
 export const STATUS_FIELD_ID = 'status';
@@ -32,13 +32,13 @@ const OPERATORS: FilterBarOperator[] = [{ id: 'is', label: 'is' }];
 export interface ReviewQueueFilters extends TargetFilterValue {
   experimentId: string;
   status: ReviewListStatus;
-  /** `null` → every tag. */
-  tag: string | null;
+  /** `undefined` → every tag. */
+  tag?: string;
 }
 
 export interface ReviewQueueFilterBarProps extends ReviewQueueFilters {
   experiments: Pick<DatasetExperiment, 'id' | 'name'>[];
-  tagOptions: Array<{ value: string; label: string }>;
+  tagOptions: ReviewTagOption[];
   onChange: (next: ReviewQueueFilters) => void;
 }
 
@@ -55,7 +55,7 @@ const fromItems = (items: FilterBarItem[]): ReviewQueueFilters => ({
   ...targetFromItems(items),
   experimentId: getFilterBarItemValue(items, EXPERIMENT_FIELD_ID),
   status: getFilterBarItemValue(items, STATUS_FIELD_ID) === 'completed' ? 'completed' : 'review',
-  tag: getFilterBarItemValue(items, TAG_FIELD_ID) || null,
+  tag: getFilterBarItemValue(items, TAG_FIELD_ID) || undefined,
 });
 
 /**

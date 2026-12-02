@@ -5,11 +5,12 @@ import type {
   UpdateExperimentResultParams,
 } from '@mastra/client-js';
 import { useDatasetMutations } from '@mastra/react/hooks/datasets';
+import { useExperimentsForDatasetFilter } from '@mastra/react/hooks/experiments';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, delay } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
-import { DatasetReview } from '../dataset-review';
+import { DatasetReview, DatasetReviewSkeleton } from '../dataset-review';
 import { emptyScoresResponse } from '@/domains/experiments/__tests__/fixtures/experiment-item-route';
 import { noScorers } from '@/domains/experiments/components/__tests__/fixtures/target-registries';
 import { metricsUnavailableCapabilities } from '@/pages/traces/__tests__/fixtures/traces';
@@ -20,8 +21,8 @@ const dataset: DatasetRecord = {
   id: 'ds-1',
   name: 'Dataset One',
   version: 1,
-  createdAt: new Date('2026-08-25T10:00:00.000Z'),
-  updatedAt: new Date('2026-08-25T10:00:00.000Z'),
+  createdAt: '2026-08-25T10:00:00.000Z',
+  updatedAt: '2026-08-25T10:00:00.000Z',
 };
 
 const makeExperiment = (id: string): DatasetExperiment => ({
@@ -42,14 +43,15 @@ const makeExperiment = (id: string): DatasetExperiment => ({
   succeededCount: 1,
   failedCount: 0,
   skippedCount: 0,
-  startedAt: new Date('2026-08-25T10:00:00.000Z'),
-  completedAt: new Date('2026-08-25T10:05:00.000Z'),
-  createdAt: new Date('2026-08-25T10:00:00.000Z'),
-  updatedAt: new Date('2026-08-25T10:05:00.000Z'),
+  startedAt: '2026-08-25T10:00:00.000Z',
+  completedAt: '2026-08-25T10:05:00.000Z',
+  createdAt: '2026-08-25T10:00:00.000Z',
+  updatedAt: '2026-08-25T10:05:00.000Z',
 });
 
 const makeResult = (id: string, experimentId: string, input: string): DatasetExperimentResult => ({
   id,
+  targetType: 'workflow',
   experimentId,
   itemId: `item-${id}`,
   itemDatasetVersion: 1,
@@ -57,14 +59,14 @@ const makeResult = (id: string, experimentId: string, input: string): DatasetExp
   output: `output for ${input}`,
   groundTruth: null,
   error: null,
-  startedAt: new Date('2026-08-25T10:00:00.000Z'),
-  completedAt: new Date('2026-08-25T10:01:00.000Z'),
+  startedAt: '2026-08-25T10:00:00.000Z',
+  completedAt: '2026-08-25T10:01:00.000Z',
   retryCount: 0,
   traceId: null,
   status: 'needs-review',
   tags: [],
   scores: [],
-  createdAt: new Date('2026-08-25T10:00:00.000Z'),
+  createdAt: '2026-08-25T10:00:00.000Z',
 });
 
 const resultsByExperiment: Record<string, DatasetExperimentResult[]> = {
@@ -95,6 +97,18 @@ const setupHandlers = () => {
     }),
   );
 };
+
+/** A host that loads the experiments itself: the review skeleton until they arrive, then the queue of one of them. */
+function HostOfExperiment({ experimentId }: { experimentId: string }) {
+  const { data, isLoading } = useExperimentsForDatasetFilter({ datasetId: undefined, target: {} });
+  if (isLoading || !data) return <DatasetReviewSkeleton />;
+  return (
+    <DatasetReview
+      withFeedback
+      scope={{ experiments: data.experiments.filter(experiment => experiment.id === experimentId) }}
+    />
+  );
+}
 
 function SendToReview() {
   const { updateExperimentResult } = useDatasetMutations();
@@ -134,7 +148,7 @@ describe('DatasetReview with a parent experiment source', () => {
       const first = renderWithProviders(
         <>
           <SendToReview />
-          <DatasetReview withFeedback experiments={[makeExperiment('exp-1')]} />
+          <DatasetReview withFeedback scope={{ experiments: [makeExperiment('exp-1')] }} />
         </>,
       );
       expect(await screen.findByText('No items to review')).toBeTruthy();
@@ -149,7 +163,7 @@ describe('DatasetReview with a parent experiment source', () => {
       fireEvent.click(screen.getByRole('option', { name: 'Completed' }), { detail: 1 });
       expect(await screen.findByText(/persisted input/)).toBeTruthy();
       first.unmount();
-      renderWithProviders(<DatasetReview withFeedback experiments={[makeExperiment('exp-1')]} />);
+      renderWithProviders(<DatasetReview withFeedback scope={{ experiments: [makeExperiment('exp-1')] }} />);
       expect(await screen.findByText('No items to review')).toBeTruthy();
       fireEvent.click(screen.getByRole('combobox'));
       fireEvent.pointerDown(screen.getByRole('option', { name: 'Completed' }), { pointerType: 'mouse' });
@@ -158,13 +172,30 @@ describe('DatasetReview with a parent experiment source', () => {
     });
   });
 
-  describe('when the parent is loading experiments', () => {
-    it('waits for the parent instead of showing an empty queue', async () => {
+  describe('when the parent is still loading its experiments', () => {
+    it('shows the queue skeleton, then the queue of the experiments it loaded', async () => {
       setupHandlers();
-      const { rerender } = renderWithProviders(<DatasetReview withFeedback experiments={[]} isLoadingExperiments />);
+      renderWithProviders(<HostOfExperiment experimentId="exp-2" />);
+
+      expect(screen.getByRole('status', { name: 'Loading review items' })).toBeTruthy();
       expect(screen.queryByText('No items to review')).toBeNull();
-      rerender(<DatasetReview withFeedback experiments={[]} isLoadingExperiments={false} />);
+
+      expect(await screen.findByText(/exp two input/)).toBeTruthy();
+      expect(screen.queryByText(/exp one input/)).toBeNull();
+    });
+  });
+
+  describe('when the parent supplies an empty list', () => {
+    it('shows an empty queue without discovering experiments', async () => {
+      setupHandlers();
+      const discover = vi.fn(() =>
+        HttpResponse.json({ experiments: [], pagination: { total: 0, page: 0, perPage: 100, hasMore: false } }),
+      );
+      server.use(http.get('*/api/experiments', discover));
+      renderWithProviders(<DatasetReview withFeedback scope={{ experiments: [] }} />);
+
       expect(await screen.findByText('No items to review')).toBeTruthy();
+      expect(discover).not.toHaveBeenCalled();
     });
   });
 
@@ -175,7 +206,7 @@ describe('DatasetReview with a parent experiment source', () => {
         HttpResponse.json({ experiments: [], pagination: { total: 0, page: 0, perPage: 100, hasMore: false } }),
       );
       server.use(http.get('*/api/experiments', discover));
-      renderWithProviders(<DatasetReview withFeedback experiments={[makeExperiment('exp-2')]} />);
+      renderWithProviders(<DatasetReview withFeedback scope={{ experiments: [makeExperiment('exp-2')] }} />);
       expect(await screen.findByText(/exp two input/)).toBeTruthy();
       expect(screen.queryByText(/exp one input/)).toBeNull();
       expect(discover).not.toHaveBeenCalled();
@@ -187,7 +218,7 @@ describe('DatasetReview scoped to an experiment', () => {
   describe('when mounted before the review queue has loaded', () => {
     it('shows that experiment’s review items once they arrive', async () => {
       setupHandlers();
-      renderWithProviders(<DatasetReview withFeedback datasetId="ds-1" experimentId="exp-2" />);
+      renderWithProviders(<DatasetReview withFeedback datasetId="ds-1" scope={{ experimentId: 'exp-2' }} />);
 
       expect(await screen.findByText(/exp two input/)).toBeTruthy();
       expect(screen.queryByText(/exp one input/)).toBeNull();
@@ -195,7 +226,7 @@ describe('DatasetReview scoped to an experiment', () => {
 
     it('never flashes the empty state while the dataset experiments are still loading', async () => {
       setupHandlers();
-      renderWithProviders(<DatasetReview withFeedback datasetId="ds-1" experimentId="exp-2" />);
+      renderWithProviders(<DatasetReview withFeedback datasetId="ds-1" scope={{ experimentId: 'exp-2' }} />);
 
       // Before any request resolves the queue is unknown: a spinner, not "No items to review".
       expect(screen.queryByText('No items to review')).toBeNull();
@@ -262,7 +293,9 @@ describe('DatasetReview with an open agent result', () => {
         http.get('*/api/scores/scorers', () => HttpResponse.json(noScorers)),
         http.get('*/api/observability/capabilities', () => HttpResponse.json(metricsUnavailableCapabilities)),
       );
-      renderWithProviders(<DatasetReview withFeedback experiments={[makeExperiment('exp-1')]} featuredItemId="r-1" />);
+      renderWithProviders(
+        <DatasetReview withFeedback scope={{ experiments: [makeExperiment('exp-1')] }} featuredItemId="r-1" />,
+      );
     };
 
     it('shows the agent answer as text rather than raw JSON', async () => {
@@ -288,7 +321,11 @@ describe('DatasetReview scoped to an agent', () => {
       setupHandlers();
       const onCreateScorer = vi.fn();
       renderWithProviders(
-        <DatasetReview withFeedback targetType="agent" targetId="chef-agent" onCreateScorer={onCreateScorer} />,
+        <DatasetReview
+          withFeedback
+          scope={{ targetType: 'agent', targetId: 'chef-agent' }}
+          onCreateScorer={onCreateScorer}
+        />,
       );
 
       await screen.findByText(/exp one input/);
@@ -308,7 +345,7 @@ describe('DatasetReview scoped to an agent', () => {
   describe('when onCreateScorer is not provided', () => {
     it('does not render the Create scorer action', async () => {
       setupHandlers();
-      renderWithProviders(<DatasetReview withFeedback targetType="agent" targetId="chef-agent" />);
+      renderWithProviders(<DatasetReview withFeedback scope={{ targetType: 'agent', targetId: 'chef-agent' }} />);
 
       await screen.findByText(/exp one input/);
       expect(screen.queryByRole('button', { name: 'Create scorer' })).toBeNull();
