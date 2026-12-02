@@ -854,11 +854,17 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         it('replays a held item that kept its children as unchanged once its parent has landed', async () => {
           const { page, sequences } = await setup();
           const x = body('x', 0, { externalParentId: 'p' });
-          await sequences.upsertItems({ sequenceId: page.id, parents: 'hold', items: [x, body('y', 1, { externalParentId: 'x' })] });
+          await sequences.upsertItems({
+            sequenceId: page.id,
+            parents: 'hold',
+            items: [x, body('y', 1, { externalParentId: 'x' })],
+          });
           await sequences.upsertItems({ sequenceId: page.id, parents: 'hold', items: [body('p', 4)] });
           // A retried flush sends x again: it stays held at root, with y under it.
           const replay = await sequences.upsertItems({ sequenceId: page.id, parents: 'hold', items: [x] });
-          expect(replay).toMatchObject([{ status: 'unchanged', item: { externalParentId: null, pendingParentId: 'p' } }]);
+          expect(replay).toMatchObject([
+            { status: 'unchanged', item: { externalParentId: null, pendingParentId: 'p' } },
+          ]);
           expect(await tree(sequences, page.id)).toEqual([
             ['x', null, 'p'],
             ['y', 'x', null],

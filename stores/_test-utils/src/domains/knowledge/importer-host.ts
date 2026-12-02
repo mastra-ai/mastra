@@ -1188,15 +1188,14 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       const originalWrites = proto.applyPageWrites;
       let linkBatches = 0;
       const batch = originalWrites
-        ? vi.spyOn(proto as Required<typeof proto>, 'applyPageWrites').mockImplementation(function (
-            this: unknown,
-            input,
-          ) {
-            if (input.writes.every(write => write.op === 'replace-links') && ++linkBatches === 1) {
-              return Promise.reject(new Error('link index is down'));
-            }
-            return originalWrites.call(this, input);
-          })
+        ? vi
+            .spyOn(proto as Required<typeof proto>, 'applyPageWrites')
+            .mockImplementation(function (this: unknown, input) {
+              if (input.writes.every(write => write.op === 'replace-links') && ++linkBatches === 1) {
+                return Promise.reject(new Error('link index is down'));
+              }
+              return originalWrites.call(this, input);
+            })
         : null;
       try {
         await expect(flushOnce(host, started.runId, started.generation, 1, ops)).rejects.toThrow();
