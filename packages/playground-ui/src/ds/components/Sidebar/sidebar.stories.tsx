@@ -329,7 +329,7 @@ export const Customizable: Story = {
     docs: {
       description: {
         story:
-          'With `customizable`, the sidebar always ends with More, which opens Customize sidebar to show or hide the optional links. Without it, More only appears to hold folded links.',
+          'With `customizable`, More opens Customize sidebar to show or hide the optional links, and a group ends with More even when nothing is folded. `reorderable` turns this on too. Unset, it follows whether any section has `moreLinks`; with `customizable={false}`, More only appears when it holds folded links.',
       },
     },
   },

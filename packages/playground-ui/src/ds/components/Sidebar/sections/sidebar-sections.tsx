@@ -20,7 +20,8 @@ export type SidebarSectionsProps = {
   visibilityStorageKey?: string;
   /**
    * Offers Customize sidebar from a More row that always ends the sidebar, and applies the layout people save there.
-   * Off by default: the sidebar keeps its default layout and shows More only when it holds folded `moreLinks`.
+   * Unset, it's on when any section has `moreLinks` and off otherwise. Off, the sidebar keeps its default layout and
+   * shows More only when it holds folded `moreLinks`.
    */
   customizable?: boolean;
   /**

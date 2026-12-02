@@ -17,10 +17,10 @@ export function SidebarSectionsContent({
   isActive,
   className,
   visibilityStorageKey,
-  customizable = false,
+  customizable,
   reorderable = false,
 }: SidebarSectionsProps & { visibilityStorageKey: string }) {
-  const canCustomize = customizable || reorderable;
+  const canCustomize = reorderable || (customizable ?? hasOptionalLinks(sections));
   const baseId = useId();
   const [customizeOpen, setCustomizeOpen] = useState(false);
   // `null` here is the Dialog's `finalFocus` contract.
@@ -92,4 +92,9 @@ export function SidebarSectionsContent({
       ) : null}
     </>
   );
+}
+
+/** Sidebars with `moreLinks` offered Customize sidebar before `customizable` existed, so leaving it unset keeps that. */
+function hasOptionalLinks(sections: SidebarSectionsProps['sections']) {
+  return sections.some(section => (section.moreLinks?.length ?? 0) > 0);
 }
