@@ -34,10 +34,12 @@ function SectionsFixture({
   items = sections,
   activeUrl = '/agents',
   visibilityStorageKey = storageKey,
+  reorderable = false,
 }: {
   items?: SidebarSection[];
   activeUrl?: string;
   visibilityStorageKey?: string;
+  reorderable?: boolean;
 }) {
   return (
     <Sidebar.Provider LinkComponent={TestLink}>
@@ -46,6 +48,7 @@ function SectionsFixture({
           <Sidebar.Sections
             sections={items}
             visibilityStorageKey={visibilityStorageKey}
+            reorderable={reorderable}
             isActive={link => link.url === activeUrl}
           />
         </Sidebar.Nav>
@@ -135,7 +138,12 @@ describe('Sidebar.Sections', () => {
   });
 
   it('returns focus to More after hiding the only optional link', async () => {
-    renderSections([{ key: 'build', links: [], moreLinks: [{ name: 'Workspaces', url: '/workspaces' }] }]);
+    render(
+      <SectionsFixture
+        reorderable
+        items={[{ key: 'build', links: [], moreLinks: [{ name: 'Workspaces', url: '/workspaces' }] }]}
+      />,
+    );
     const dialog = await openCustomizeDialog();
     fireEvent.click(within(dialog).getByRole('combobox', { name: 'Workspaces placement' }));
     const option = await screen.findByRole('option', { name: 'Hide in More menu' });
@@ -233,20 +241,39 @@ describe('Sidebar.Sections', () => {
   });
 
   it('keeps a single optional link in place, with More holding only Customize sidebar', async () => {
-    renderSections([{ key: 'infrastructure', links: [], moreLinks: [{ name: 'Workspaces', url: '/workspaces' }] }]);
+    render(
+      <SectionsFixture
+        reorderable
+        items={[{ key: 'infrastructure', links: [], moreLinks: [{ name: 'Workspaces', url: '/workspaces' }] }]}
+      />,
+    );
     expect(navigation().getByRole('link', { name: 'Workspaces' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Customize sidebar']);
   });
 
-  it('gives the last group a More row when no group folds anything, so Customize sidebar stays reachable', () => {
+  it('gives a reorderable sidebar a More row in its last group when no group folds anything', () => {
+    render(
+      <SectionsFixture
+        reorderable
+        items={[
+          { key: 'main', links: [{ name: 'Agents', url: '/agents' }] },
+          { key: 'infra', title: 'Infrastructure', links: [{ name: 'Deploys', url: '/deploys' }] },
+        ]}
+      />,
+    );
+    expect(screen.getAllByRole('button', { name: 'More' })).toHaveLength(1);
+    expect(
+      within(screen.getByRole('region', { name: 'Infrastructure' })).getByRole('button', { name: 'More' }),
+    ).toBeTruthy();
+  });
+
+  it('shows no More row on a sidebar that folds nothing and is not reorderable', () => {
     renderSections([
       { key: 'main', links: [{ name: 'Agents', url: '/agents' }] },
       { key: 'infra', title: 'Infrastructure', links: [{ name: 'Deploys', url: '/deploys' }] },
     ]);
-    const more = screen.getAllByRole('button', { name: 'More' });
-    expect(more).toHaveLength(1);
-    expect(screen.getByRole('region', { name: 'Infrastructure' }).contains(more[0] ?? null)).toBe(true);
+    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
   });
 
   it('keeps a choice when the link URL changes between projects', async () => {

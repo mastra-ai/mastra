@@ -40,7 +40,8 @@ export function SidebarSectionsContent({
     const emptyByDesign = group.links.length === 0 && !group.custom && linkCounts.get(group.key) === 0;
     return emptyByDesign || inline.length > 0 || hasMoreRow;
   });
-  // More is the only way into Customize sidebar, so with no group folding anything the last group still has it.
+  // In a reorderable sidebar More is the only way into Customize sidebar, so with nothing folded the last group
+  // still has it. Other sidebars show More only when it holds links.
   const anyMoreRow = groups.some(group => sidebarGroupLinks({ group, isActive }).hasMoreRow);
 
   function openCustomize(returnFocusTo: HTMLElement | undefined) {
@@ -67,7 +68,7 @@ export function SidebarSectionsContent({
           headerId={group.title ? `${baseId}-${group.key}` : undefined}
           className={className}
           isActive={isActive}
-          withMoreRow={!anyMoreRow && index === groups.length - 1}
+          withMoreRow={reorderable && !anyMoreRow && index === groups.length - 1}
           onCustomize={openCustomize}
         />
       ))}
