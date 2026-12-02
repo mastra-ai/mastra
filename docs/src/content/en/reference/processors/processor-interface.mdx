@@ -667,7 +667,7 @@ Return a state signal to store it, or `undefined` or `void` when nothing changed
     name: 'lastSnapshot',
     type: 'ProcessorActiveStateSignal | undefined',
     description:
-      'Latest snapshot for this lane, resolved from message history when the current message list does not contain it.',
+      'Latest snapshot for this lane in the active message window. Undefined when the window has no snapshot.',
     isOptional: true,
   },
   {
@@ -680,7 +680,7 @@ Return a state signal to store it, or `undefined` or `void` when nothing changed
     name: 'tracking',
     type: 'ProcessorStateSignalTracking | undefined',
     description:
-      'Last persisted tracking metadata for this lane, including the current cache key, mode, version, and active copies.',
+      'The newest state signal for this lane in the active message window: its cache key, mode, version, and time, plus the active copies. Undefined when the window has none.',
     isOptional: true,
   },
   {
@@ -695,7 +695,7 @@ Return a state signal to store it, or `undefined` or `void` when nothing changed
 
 #### Deduplication
 
-Mastra stores tracking metadata under `metadata.mastra.stateSignals[stateId]` on the thread. When a returned state signal has the same `cacheKey` and mode as the current state and a copy is still in the active message window, Mastra skips it instead of storing a duplicate. If the matching copy has left the active window, Mastra stores it again so the model keeps seeing the state. State signals can't be transient because this tracking is rebuilt from persisted history.
+Mastra reads the current state from the newest state signal for the lane in the active message window. It writes nothing to the thread. When a returned state signal has the same `cacheKey` and mode as that signal, Mastra skips it instead of storing a duplicate. The next version is one more than that signal's version. If the lane has left the active window, Mastra stores the signal again at version 1, so the model keeps seeing the state. State signals can't be transient because this state is read from stored history.
 
 #### Use cases
 

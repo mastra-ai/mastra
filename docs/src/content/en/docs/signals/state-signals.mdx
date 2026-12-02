@@ -15,7 +15,7 @@ Your application code, background job, or integration supplies the updates. This
 
 The named slot identified by a state `id` is also called a **state lane**. Start it with a snapshot. After that, send deltas while the model still has the snapshot it needs to understand them. Send a fresh snapshot if the old one has left the model's context, or if you're unsure a delta is sufficient.
 
-Mastra tracks the current `cacheKey` and mode for each state ID. If both match an incoming update, [`sendStateSignal()`](/reference/agents/agent#sendstatesignalstate-options) skips it and returns `{ skipped: true, reason: 'unchanged' }`. Change the cache key when the state changes.
+Each state signal records its `cacheKey`, mode, and version. Inside a run, Mastra reads the newest state signal for the lane in the context window. If an update returned by a processor has the same `cacheKey` and mode, Mastra skips it. Mastra writes nothing to the thread for this. [`sendStateSignal()`](/reference/agents/agent#sendstatesignalstate-options) runs outside the context window, so it stores every update it gets. Change the cache key when the state changes, and don't send an update that hasn't changed.
 
 State signals are durable, so they survive later turns and, with shared storage, process restarts. Because every accepted update becomes context, batch or summarize frequent changes before sending.
 
@@ -102,6 +102,6 @@ Mastra uses state signals for long-lived context, and the same patterns apply to
 
 ## Persistence and truncation
 
-State signals can't be transient. Mastra rebuilds tracking metadata from persisted history, so a delivery-only signal would break deduplication. With shared storage, persisted state and its tracking survive a restart; without it, a new process starts without the lane.
+State signals can't be transient. Mastra reads a lane's current state from its stored signals in the context window, so a delivery-only signal would break deduplication. With shared storage, persisted state survives a restart; without it, a new process starts without the lane.
 
 `contextWindow.hasSnapshot` tells the processor whether the active window already contains a snapshot for the lane. If it's `false`, return a fresh `snapshot` so the model sees current state after older state messages are trimmed.

@@ -367,11 +367,9 @@ describe('Working memory via state signals (opt-in)', () => {
 
       expect(wmCallParts.length).toBeGreaterThanOrEqual(1);
 
-      // Thread metadata should track the working-memory state signal lifecycle.
+      // State signals keep their state on their own rows, not on the thread.
       const refreshedThread = await memory.getThreadById({ threadId });
-      const tracking = (refreshedThread?.metadata as any)?.mastra?.stateSignals?.['working-memory'];
-      expect(tracking).toBeDefined();
-      expect(tracking?.currentMode).toBe('snapshot');
+      expect((refreshedThread?.metadata as any)?.mastra?.stateSignals).toBeUndefined();
 
       // The WorkingMemoryStateProcessor should have emitted a snapshot signal during
       // the agent run, and it should be persisted as a state signal row.
@@ -381,6 +379,11 @@ describe('Working memory via state signals (opt-in)', () => {
         return signal?.type === 'state' && signal?.metadata?.state?.id === 'working-memory';
       });
       expect(wmStateSignals.length).toBeGreaterThanOrEqual(1);
+      expect(wmStateSignals[0].content.metadata.signal.metadata.state).toMatchObject({
+        id: 'working-memory',
+        mode: 'snapshot',
+        version: 1,
+      });
     });
 
     it('strips updateWorkingMemory tool-invocation parts on agent.stream with useStateSignals: false (default behavior preserved)', async () => {

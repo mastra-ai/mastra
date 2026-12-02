@@ -4,7 +4,12 @@ import type { Agent } from '../agent';
 import type { MastraDBMessage, MessageInput } from '../agent/message-list';
 import { MessageList, messagesAreEqual } from '../agent/message-list';
 import type { AgentStateSignalInput } from '../agent/signals';
-import { applyStateSignal, getStateSignalsMetadata, resolveStateSignalHistory } from '../agent/state-signals';
+import {
+  applyStateSignal,
+  deriveStateSignalHistory,
+  deriveStateSignalTracking,
+  getActiveStateSignals,
+} from '../agent/state-signals';
 import { TripWire } from '../agent/trip-wire';
 import type { TripWireOptions } from '../agent/trip-wire';
 import { isSupportedLanguageModel, supportedLanguageModelSpecifications } from '../agent/utils';
@@ -534,30 +539,13 @@ export class ProcessorRunner {
       return;
     }
 
-    const loadedThread = (await resolvedMemory.getThreadById({ threadId: resolvedThreadId })) ?? memoryContext?.thread;
-    if (!loadedThread) {
-      throw new Error(`[Processor:${processor.id}] computeStateSignal could not load thread ${resolvedThreadId}`);
-    }
-    let thread = {
-      ...loadedThread,
-      id: resolvedThreadId,
-      resourceId: loadedThread.resourceId ?? resolvedResourceId,
-      createdAt: loadedThread.createdAt ?? new Date(),
-      updatedAt: loadedThread.updatedAt ?? new Date(),
-      metadata: loadedThread.metadata,
-    };
-
     const stateId = processor.stateId ?? processor.id;
     const beforeAddStateSignal = rotateResponseMessageId;
-    const trackingById = getStateSignalsMetadata(thread.metadata);
-    const tracking = trackingById[stateId];
-    const { activeStateSignals, contextWindow, lastSnapshot, deltasSinceSnapshot } = await resolveStateSignalHistory({
-      messageList,
-      memory: resolvedMemory,
-      threadId: resolvedThreadId,
-      stateId,
-      tracking,
-    });
+    // Everything the lane knows about its state comes from its rows in the context window.
+    const activeLaneSignals = getActiveStateSignals(messageList, stateId, resolvedThreadId);
+    const { activeStateSignals, contextWindow, lastSnapshot, deltasSinceSnapshot } =
+      deriveStateSignalHistory(activeLaneSignals);
+    const tracking = deriveStateSignalTracking(activeLaneSignals);
     const result = (await computeStateSignal({
       // The args type extends ProcessorContext, so `tracingContext` has always
       // been part of the contract — it was simply never passed, leaving it
@@ -583,20 +571,12 @@ export class ProcessorRunner {
       sendStateSignal: async stateSignal => {
         const sendResult = await applyStateSignal({
           input: stateSignal,
-          memory: resolvedMemory,
-          thread,
-          resourceId: resolvedResourceId,
           threadId: resolvedThreadId,
-          memoryConfig: memoryContext?.memoryConfig,
           messageList,
           defaultId: stateId,
           beforeAddSignal: beforeAddStateSignal,
           writeSignal: signal => writer?.custom(signal.toDataPart()),
         });
-        if (!sendResult.skipped) {
-          const updated = await resolvedMemory.getThreadById({ threadId: resolvedThreadId });
-          if (updated) thread = { ...thread, metadata: updated.metadata };
-        }
         return sendResult.skipped ? sendResult : sendResult.signal;
       },
     })) as ComputeStateSignalResult;
@@ -605,11 +585,7 @@ export class ProcessorRunner {
 
     await applyStateSignal({
       input: result,
-      memory: resolvedMemory,
-      thread,
-      resourceId: resolvedResourceId,
       threadId: resolvedThreadId,
-      memoryConfig: memoryContext?.memoryConfig,
       messageList,
       defaultId: stateId,
       beforeAddSignal: beforeAddStateSignal,
@@ -2051,26 +2027,9 @@ export class ProcessorRunner {
                 `[Processor:${processor.id}] sendStateSignal requires Mastra memory with an active resourceId and threadId`,
               );
             }
-            const loadedThread =
-              (await resolvedMemory.getThreadById({ threadId: resolvedThreadId })) ?? memoryContext?.thread;
-            if (!loadedThread) {
-              throw new Error(`[Processor:${processor.id}] sendStateSignal could not load thread ${resolvedThreadId}`);
-            }
-            const thread = {
-              ...loadedThread,
-              id: resolvedThreadId,
-              resourceId: loadedThread.resourceId ?? resolvedResourceId,
-              createdAt: loadedThread.createdAt ?? new Date(),
-              updatedAt: loadedThread.updatedAt ?? new Date(),
-              metadata: loadedThread.metadata,
-            };
             const result = await applyStateSignal({
               input: stateSignal,
-              memory: resolvedMemory,
-              thread,
-              resourceId: resolvedResourceId,
               threadId: resolvedThreadId,
-              memoryConfig: memoryContext?.memoryConfig,
               messageList,
               defaultId: processor.stateId ?? processor.id,
               beforeAddSignal: rotateResponseMessageId,

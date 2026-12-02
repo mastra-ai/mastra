@@ -27,7 +27,7 @@ describe('Agent signals: state and notification signals', () => {
     agentThreadStreamRuntime.resetForTests();
   });
 
-  it('persists external state signals with cache-key tracking', async () => {
+  it('persists every external state signal and leaves thread metadata alone', async () => {
     const memory = new MockMemory();
     await memory.createThread({ threadId: 'state-thread', resourceId: 'state-user' });
     const agent = new Agent({
@@ -60,24 +60,16 @@ describe('Agent signals: state and notification signals', () => {
         value: { activeUrl: 'https://example.com' },
       }),
     });
-    await expect(
-      agent.sendStateSignal(
-        { id: 'browser', cacheKey: 'browser:v1', contents: 'unchanged' },
-        { resourceId: 'state-user', threadId: 'state-thread', ifIdle: { behavior: 'persist' } },
-      ),
-    ).resolves.toEqual({ skipped: true, reason: 'unchanged' });
-    const thread = await memory.getThreadById({ threadId: 'state-thread' });
-    expect(thread?.metadata?.mastra).toEqual(
-      expect.objectContaining({
-        stateSignals: expect.objectContaining({
-          browser: expect.objectContaining({
-            currentCacheKey: 'browser:v1',
-            version: 1,
-            lastSnapshotSignalId: result.signal!.id,
-          }),
-        }),
-      }),
+    // An external send has no context window to compare against, so a repeat is stored again.
+    const repeat = await agent.sendStateSignal(
+      { id: 'browser', cacheKey: 'browser:v1', contents: 'unchanged' },
+      { resourceId: 'state-user', threadId: 'state-thread', ifIdle: { behavior: 'persist' } },
     );
+    if (repeat.skipped) throw new Error('expected the repeat to be persisted, not skipped');
+    await expect(repeat.accepted).resolves.toMatchObject({ action: 'persist' });
+    expect(repeat.signal?.metadata?.state).toMatchObject({ id: 'browser', cacheKey: 'browser:v1', version: 1 });
+    const thread = await memory.getThreadById({ threadId: 'state-thread' });
+    expect(thread?.metadata?.mastra).toBeUndefined();
   });
 
   it('sends notifications from a registered durable agent fork', async () => {

@@ -1,5 +1,3 @@
-import type { MastraMemory } from '../memory/memory';
-import type { MemoryConfigInternal, StorageThreadType } from '../memory/types';
 import { isQueueThreadId } from '../storage/domains/memory/queue-thread';
 import type { MessageList } from './message-list';
 import type { MastraDBMessage } from './message-list/state/types';
@@ -45,35 +43,6 @@ export type StateSignalHistory = {
 export type ApplyStateSignalResult =
   | { skipped: true; reason: 'unchanged'; stateId: string; tracking?: StateSignalTracking }
   | { skipped: false; signal: CreatedAgentSignal; stateId: string; version: number; tracking: StateSignalTracking };
-
-export function getStateSignalsMetadata(threadMetadata?: Record<string, unknown>): Record<string, StateSignalTracking> {
-  if (!threadMetadata) return {};
-  const mastra = threadMetadata.mastra;
-  if (!isPlainObject(mastra)) return {};
-  const stateSignals = mastra.stateSignals;
-  return isPlainObject(stateSignals) ? (stateSignals as Record<string, StateSignalTracking>) : {};
-}
-
-export function setStateSignalMetadata(
-  threadMetadata: Record<string, unknown> | undefined,
-  stateId: string,
-  tracking: StateSignalTracking,
-): Record<string, unknown> {
-  const existing = threadMetadata ?? {};
-  const existingMastra = isPlainObject(existing.mastra) ? existing.mastra : {};
-  const existingStateSignals = isPlainObject(existingMastra.stateSignals) ? existingMastra.stateSignals : {};
-
-  return {
-    ...existing,
-    mastra: {
-      ...existingMastra,
-      stateSignals: {
-        ...existingStateSignals,
-        [stateId]: tracking,
-      },
-    },
-  };
-}
 
 function signalCreatedAt(signal: ActiveStateSignal): number {
   const createdAt = signal.createdAt instanceof Date ? signal.createdAt : new Date(signal.createdAt);
@@ -121,14 +90,6 @@ export function getActiveStateSignals(
   return dbMessagesToStateSignals(messageList.get.all.db(), stateId, threadId);
 }
 
-export function mergeStateSignals(...signalGroups: ActiveStateSignal[][]): ActiveStateSignal[] {
-  const signalsById = new Map<string, ActiveStateSignal>();
-  for (const signal of signalGroups.flat()) {
-    signalsById.set(signal.id, signal);
-  }
-  return sortStateSignals([...signalsById.values()]);
-}
-
 export function deriveStateSignalHistory(activeStateSignals: ActiveStateSignal[]): StateSignalHistory {
   const sortedStateSignals = sortStateSignals(activeStateSignals);
   const lastSnapshotIndex = sortedStateSignals.findLastIndex(signal => signal.metadata?.state?.mode === 'snapshot');
@@ -147,47 +108,32 @@ export function deriveStateSignalHistory(activeStateSignals: ActiveStateSignal[]
   };
 }
 
-export async function resolveStateSignalHistory({
-  messageList,
-  memory,
-  threadId,
-  stateId,
-  tracking,
-}: {
-  messageList: MessageList;
-  memory: MastraMemory;
-  threadId: string;
-  stateId: string;
-  tracking?: StateSignalTracking;
-}): Promise<StateSignalHistory> {
-  const localStateSignals = getActiveStateSignals(messageList, stateId, threadId);
-  const localHistory = deriveStateSignalHistory(localStateSignals);
-  const contextWindow = localHistory.contextWindow;
-
-  if (localHistory.contextWindow.hasSnapshot || !tracking?.lastSnapshotSignalId) {
-    return { ...localHistory, contextWindow };
-  }
-
-  const memoryStore = await memory.storage.getStore('memory');
-  if (!memoryStore) return { ...localHistory, contextWindow };
-
-  const trackedSignalIds = new Set<string>();
-  for (const activeCopy of tracking.activeCopies ?? []) {
-    trackedSignalIds.add(activeCopy.id);
-  }
-  trackedSignalIds.add(tracking.lastSnapshotSignalId);
-
-  if (trackedSignalIds.size === 0 || typeof memoryStore.listMessagesById !== 'function') {
-    return { ...localHistory, contextWindow };
-  }
-
-  const storedMessages = await memoryStore.listMessagesById({ messageIds: [...trackedSignalIds] });
-  const storedStateSignals = dbMessagesToStateSignals(storedMessages.messages, stateId, threadId);
-  const resolvedStateSignals = mergeStateSignals(storedStateSignals, localStateSignals);
-
+/**
+ * Reads a lane's tracking from its rows in the context window: the newest row is the current
+ * state. Nothing is read from or written to the thread.
+ */
+export function deriveStateSignalTracking(activeStateSignals: ActiveStateSignal[]): StateSignalTracking | undefined {
+  const sorted = sortStateSignals(activeStateSignals);
+  const newest = sorted.at(-1);
+  if (!newest) return undefined;
+  const state = newest.metadata?.state ?? {};
+  const lastSnapshot = sorted.findLast(signal => signal.metadata?.state?.mode === 'snapshot');
   return {
-    ...deriveStateSignalHistory(resolvedStateSignals.length > 0 ? resolvedStateSignals : localStateSignals),
-    contextWindow,
+    ...(typeof state.cacheKey === 'string' ? { currentCacheKey: state.cacheKey } : {}),
+    ...(state.mode === 'snapshot' || state.mode === 'delta' ? { currentMode: state.mode } : {}),
+    ...(typeof state.version === 'number' ? { version: state.version } : {}),
+    lastSignalId: newest.id,
+    ...(lastSnapshot ? { lastSnapshotSignalId: lastSnapshot.id } : {}),
+    updatedAt: new Date(signalCreatedAt(newest)).toISOString(),
+    activeCopies: sorted.map(signal => {
+      const copy = signal.metadata?.state ?? {};
+      return {
+        id: signal.id,
+        ...(typeof copy.cacheKey === 'string' ? { cacheKey: copy.cacheKey } : {}),
+        ...(copy.mode === 'snapshot' || copy.mode === 'delta' ? { mode: copy.mode } : {}),
+        ...(typeof copy.version === 'number' ? { version: copy.version } : {}),
+      };
+    }),
   };
 }
 
@@ -233,11 +179,7 @@ export function createStateSignalInput(
 
 export async function applyStateSignal({
   input,
-  memory,
-  thread,
-  resourceId,
   threadId,
-  memoryConfig,
   messageList,
   activeStateSignals,
   defaultId,
@@ -246,11 +188,7 @@ export async function applyStateSignal({
   writeSignal,
 }: {
   input: AgentStateSignalInput | (Omit<AgentStateSignalInput, 'id'> & { id?: string });
-  memory: MastraMemory;
-  thread: StorageThreadType;
-  resourceId: string;
   threadId: string;
-  memoryConfig?: MemoryConfigInternal;
   messageList?: MessageList;
   activeStateSignals?: ActiveStateSignal[];
   defaultId?: string;
@@ -261,21 +199,14 @@ export async function applyStateSignal({
   const { stateId, signal, cacheKey, mode } = createStateSignalInput(input, { defaultId, acceptedAt });
   const activeSignals =
     activeStateSignals ?? (messageList ? getActiveStateSignals(messageList, stateId, threadId) : []);
-  const tracking = getStateSignalsMetadata(thread.metadata)[stateId];
-
-  const usesActiveWindow = Boolean(messageList || activeStateSignals);
-  const hasActiveCopy = activeSignals.some(
-    signal => signal.metadata?.state?.cacheKey === cacheKey && signal.metadata?.state?.mode === mode,
-  );
-  const matchesCurrentState =
-    tracking?.currentCacheKey === cacheKey &&
-    (tracking.currentMode === mode || (!tracking.currentMode && hasActiveCopy));
-  if (matchesCurrentState && (!usesActiveWindow || hasActiveCopy)) {
+  // The newest row of the lane in the context window is its current state. Without a window
+  // (an external send) there is no current state, so the value is always stored.
+  const tracking = deriveStateSignalTracking(activeSignals);
+  if (tracking?.currentCacheKey === cacheKey && tracking.currentMode === mode) {
     return { skipped: true, reason: 'unchanged', stateId, tracking };
   }
 
-  const previousVersion = typeof tracking?.version === 'number' ? tracking.version : 0;
-  const version = matchesCurrentState ? previousVersion || 1 : previousVersion + 1;
+  const version = (tracking?.version ?? 0) + 1;
   const updatedSignal = createSignal({
     ...signal,
     metadata: {
@@ -297,39 +228,11 @@ export async function applyStateSignal({
   }
   await writeSignal?.(updatedSignal);
 
-  const updatedAt = new Date().toISOString();
-  const updatedActiveSignals = [...activeSignals, updatedSignal];
-  const nextTracking: StateSignalTracking = {
-    currentCacheKey: cacheKey,
-    currentMode: mode,
+  return {
+    skipped: false,
+    signal: updatedSignal,
+    stateId,
     version,
-    lastSignalId: updatedSignal.id,
-    lastSnapshotSignalId: mode === 'snapshot' ? updatedSignal.id : tracking?.lastSnapshotSignalId,
-    updatedAt,
-    activeCopies: updatedActiveSignals.map(activeSignal => {
-      const activeStateMetadata = isPlainObject(activeSignal.metadata?.state) ? activeSignal.metadata.state : {};
-      return {
-        id: activeSignal.id,
-        ...(typeof activeStateMetadata.cacheKey === 'string' ? { cacheKey: activeStateMetadata.cacheKey } : {}),
-        ...(activeStateMetadata.mode === 'snapshot' || activeStateMetadata.mode === 'delta'
-          ? { mode: activeStateMetadata.mode }
-          : {}),
-        ...(typeof activeStateMetadata.version === 'number' ? { version: activeStateMetadata.version } : {}),
-      };
-    }),
+    tracking: deriveStateSignalTracking([...activeSignals, updatedSignal as ActiveStateSignal])!,
   };
-
-  await memory.saveThread({
-    thread: {
-      ...thread,
-      id: threadId,
-      resourceId: thread.resourceId ?? resourceId,
-      createdAt: thread.createdAt ?? new Date(),
-      updatedAt: new Date(updatedAt),
-      metadata: setStateSignalMetadata(thread.metadata, stateId, nextTracking),
-    },
-    memoryConfig,
-  });
-
-  return { skipped: false, signal: updatedSignal, stateId, version, tracking: nextTracking };
 }

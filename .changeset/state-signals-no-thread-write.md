@@ -1,0 +1,12 @@
+---
+'@mastra/core': patch
+---
+
+Fixed state signals undoing a thread rename made during a run. A state signal saved the whole thread, with the title it read at the start of the step, to record its tracking in `metadata.mastra.stateSignals`. State signals no longer read or write the thread: whether an update is unchanged, and its next version, now come from the newest state signal for the lane in the context window.
+
+What changes for you:
+
+- `computeStateSignal` gets `tracking` and `lastSnapshot` from the context window only. When the lane's snapshot has left the window, `lastSnapshot` is `undefined` instead of loaded from storage, and the next signal starts at version 1.
+- `Agent.sendStateSignal()` has no context window to compare against, so it stores every update and no longer returns `{ skipped: true, reason: 'unchanged' }`.
+- `computeStateSignal` and a processor's `sendStateSignal` no longer throw `could not load thread` when the thread isn't stored yet.
+- Mastra no longer writes `metadata.mastra.stateSignals`. Existing values are left on the thread and ignored.

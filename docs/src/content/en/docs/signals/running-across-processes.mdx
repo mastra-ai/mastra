@@ -74,7 +74,7 @@ What survives a crash depends on where the data lives:
 - Runtime queues live in process memory. A crash before the run consumes them loses those signals.
 - Evented agents on [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent) keep the signals sent to an active run in their memory storage until the run takes them. Once stored, a signal doesn't depend on the process that accepted it. Until then it depends on one process: a forwarded signal on the process that holds the run, and a signal sent while a `stream()` call is starting its run on the sending process. Input from `queueMessage()` and `queueSignal()` lives in process memory.
 - Signals sent with `persist` behavior are written to memory storage and survive a restart when that storage is shared.
-- [State signals](/docs/signals/state-signals) and their tracking are stored on the thread and survive a restart with shared storage.
+- [State signals](/docs/signals/state-signals) are stored in the thread's messages and survive a restart with shared storage.
 - [Notifications](/docs/signals/notifications) are durable records in notification storage. Their dispatcher can retry delivery after a restart.
 - A shared PubSub backend transports events and isn't a durable input queue. Retained events can help a subscriber reconnect, but they don't replace storage.
 - Durable-agent recovery restores a run from its checkpoints. It doesn't restore the crashed process's in-memory signal queue.

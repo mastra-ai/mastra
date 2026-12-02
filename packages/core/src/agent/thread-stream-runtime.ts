@@ -9847,7 +9847,6 @@ export class AgentThreadStreamRuntime {
     if (!target.resourceId || !target.threadId) {
       throw new Error('resourceId and threadId are required to send a state signal');
     }
-    const resourceId = target.resourceId;
     const threadId = target.threadId;
 
     const requestContext = target.ifIdle?.streamOptions?.requestContext;
@@ -9862,22 +9861,11 @@ export class AgentThreadStreamRuntime {
       throw new Error(`sendStateSignal could not load thread ${threadId}`);
     }
 
-    const thread = {
-      ...loadedThread,
-      id: threadId,
-      resourceId: loadedThread.resourceId ?? resourceId,
-      createdAt: loadedThread.createdAt ?? new Date(),
-      updatedAt: loadedThread.updatedAt ?? new Date(),
-      metadata: loadedThread.metadata,
-    };
-
+    // There is no context window here, so the value is always sent: an unchanged repeat
+    // cannot be skipped, and its version starts at 1.
     const applied = await applyStateSignal({
       input: stateInput,
-      memory,
-      thread,
-      resourceId,
       threadId,
-      memoryConfig: memoryContext?.memoryConfig,
       acceptedAt: new Date(),
     });
 

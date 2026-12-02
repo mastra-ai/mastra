@@ -226,7 +226,7 @@ describeForAllEngines('AIMock scenario: signal edge cases', engine => {
     expect(received).toBe(false);
   });
 
-  it('sendStateSignal with unchanged cacheKey+contents is skipped', async () => {
+  it('sendStateSignal stores an unchanged cacheKey+contents again', async () => {
     const pubsub = new InMemoryPubSub();
     const mock = getMock();
     const memory = new MockMemory();
@@ -271,7 +271,8 @@ describeForAllEngines('AIMock scenario: signal edge cases', engine => {
     expect(result1.skipped).toBeFalsy();
     await expect(result1.accepted).resolves.toMatchObject({ action: 'persist' });
 
-    // Second state signal with same cacheKey and same contents — should be skipped
+    // Second state signal with same cacheKey and same contents. An external send has no
+    // context window to compare against, so it is stored again.
     const result2 = await agent.sendStateSignal(
       {
         id: 'browser',
@@ -285,7 +286,8 @@ describeForAllEngines('AIMock scenario: signal edge cases', engine => {
       },
     );
 
-    expect(result2.skipped).toBe(true);
+    expect(result2.skipped).toBeFalsy();
+    await expect(result2.accepted).resolves.toMatchObject({ action: 'persist' });
 
     // Third state signal with a changed cacheKey (and changed contents) — the
     // changed cacheKey means it is not deduplicated, so it is accepted.
