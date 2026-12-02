@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-01",
+  "updated": "2026-12-02",
   "scope": "all",
   "files": {
     ".github/scripts/ci-routing.test.ts": {
@@ -17026,10 +17026,10 @@
       "reason": "versioning-fail"
     },
     "packages/core/src/events/unix-socket-pubsub.test.ts": {
-      "tier": "out",
-      "since": "2026-11-22",
-      "last_failure": "2026-10-20",
-      "reason": "clean-30-days"
+      "tier": "in",
+      "since": "2026-12-02",
+      "last_failure": "2026-12-02",
+      "reason": "versioning-fail"
     },
     "packages/core/src/hooks/index.test.ts": {
       "tier": "out",
