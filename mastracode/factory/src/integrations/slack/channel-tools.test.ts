@@ -8,13 +8,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
 import { SlackIntegration } from './integration.js';
 
-function ctxWith(boundCard: Record<string, unknown> | null | 'missing' = null) {
+function ctxWith(boundCard: Record<string, unknown> | null | 'missing' = null, bindingStatus = 'active') {
+  const binding = boundCard ? { orgId: 'org-1', workItemId: 'card-1', status: bindingStatus } : null;
   return {
     storage: { channelIdentity: {}, projects: {}, memorySettings: {} },
     runtime: {
       workItems: {
         findRunBindingByThread: async () => null,
-        findActiveRunBindingByThread: async () => (boundCard ? { orgId: 'org-1', workItemId: 'card-1' } : null),
+        findActiveRunBindingByThread: async () => (binding?.status === 'active' ? binding : null),
+        listRunBindingsForSession: async () => (binding ? [binding] : []),
         get: async () => (boundCard === 'missing' ? null : boundCard),
       },
     },
@@ -47,12 +49,15 @@ async function factoryWithSlack({
   textDisplay,
   bindChannels = true,
   boundCard = null,
+  bindingStatus = 'active',
 }: {
   threadMetadata?: Record<string, unknown>;
   textDisplay?: 'show' | 'hidden';
   bindChannels?: boolean;
   /** The card the session's active run works on. */
   boundCard?: Record<string, unknown> | null | 'missing';
+  /** Whether the session's run binding is still active or was revoked when the run ended. */
+  bindingStatus?: 'active' | 'revoked';
 } = {}) {
   const storage = new InMemoryStore();
   const memory = await storage.getStore('memory');
@@ -75,7 +80,7 @@ async function factoryWithSlack({
     ...(textDisplay ? { adapterOptions: { textDisplay } } : {}),
   });
   // The display options Factory hands to channels, with the test adapter in place of Slack's.
-  const { adapter: _real, ...options } = slack.channels(ctxWith(boundCard)).adapters.slack as Record<string, unknown>;
+  const { adapter: _real, ...options } = slack.channels(ctxWith(boundCard, bindingStatus)).adapters.slack as Record<string, unknown>;
   const channels = new AgentControllerChannels({
     adapters: { slack: { ...options, adapter, streaming: false } as any },
   });
@@ -156,6 +161,22 @@ describe('Slack channel tools', () => {
     const reply = (await stepTools(channels, requestContext))[REPLY_TOOL_NAME];
     await (reply as unknown as Execute).execute({ text: 'Diagnosis posted.' }, {});
     expect(post).toHaveBeenCalledWith({ markdown: 'Diagnosis posted.' });
+  });
+
+  it('keeps an alert-triage session confined after its run ends and the binding is revoked', async () => {
+    const revoked = await factoryWithSlack({
+      boundCard: { id: 'card-1', externalSource: { integrationId: ALERT_INTEGRATION_ID } },
+      bindingStatus: 'revoked',
+    });
+    await expect(revoked.slack.agentTools({ requestContext: revoked.requestContext })).resolves.toEqual({});
+
+    const ordinary = await factoryWithSlack({
+      boundCard: { id: 'card-1', externalSource: { integrationId: 'linear' } },
+      bindingStatus: 'revoked',
+    });
+    expect(Object.keys(await ordinary.slack.agentTools({ requestContext: ordinary.requestContext }))).toEqual(
+      expect.arrayContaining(['fetchChannelMessages', 'postChannelMessage']),
+    );
   });
 
   it('leaves out the reply tool when reply text is shown', async () => {

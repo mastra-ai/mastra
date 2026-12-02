@@ -102,7 +102,7 @@ function setup(
 
 /** `createdAt` of the default binding, as the cursor records it. */
 const BOUND_AT = '2026-11-01T00:00:00.000Z';
-const committed = { status: 'committed', workItemId: 'w1', board: 'work', created: true, reopened: false } as const;
+const committed = { status: 'committed', workItemId: 'w1', board: 'work', created: true, reopened: false, filedIncident: true } as const;
 
 describe('createAlertSync', () => {
   it('starts a newly bound project from the incidents still open, then tails the log', async () => {
@@ -131,6 +131,13 @@ describe('createAlertSync', () => {
       ['i1', 'http://factory/w1', 'platform'],
       ['i1', 'http://factory/w1', 'platform'],
     ]);
+  });
+
+  it("doesn't ack a card that only noted the incident's early resolve", async () => {
+    const { sync, append, acks } = setup([{ ...committed, created: false, filedIncident: false }]);
+    append('i2', 'alert.resolved');
+    await sync();
+    expect(acks).toEqual([]);
   });
 
   it('holds a project on an unfiled create, then resumes from it', async () => {
@@ -407,13 +414,14 @@ describe('createAlertSync', () => {
   });
 
   it('drops the place of a project that no longer exists', async () => {
-    const { sync, append, cursor, bind } = setup([], {
+    const { sync, append, cursor, seedCursor, bind } = setup([], {
       bound: [{ factoryProjectId: 'fp-gone', labels: null, createdAt: new Date('2026-11-01'), approvedAt: new Date('2026-11-01') }],
     });
+    seedCursor({ projects: { 'fp-gone': { after: '1-0', boundAt: '2026-11-01T00:00:00.000Z' } } });
     append('i1');
     bind([]);
     await sync();
-    expect(cursor()).toEqual({});
+    expect(cursor().projects?.['fp-gone']).toBeUndefined();
   });
 
   it("scans a newly bound project's log a few pages per sync before feeding it", async () => {
@@ -496,6 +504,8 @@ describe('AlertReadClient', () => {
     await client.read('org-1', 'inc-1', { method: 'GET', path: '/traces' });
     now = Date.parse('2026-11-13T10:12:00Z');
     await client.read('org-1', 'inc-1', { method: 'GET', path: '/traces' });
+    // Three minutes left: still reused.
+    expect(mint).toHaveBeenCalledTimes(1);
     now = Date.parse('2026-11-13T10:13:30Z');
     await client.read('org-1', 'inc-1', { method: 'GET', path: '/traces' });
     expect(mint).toHaveBeenCalledTimes(2);

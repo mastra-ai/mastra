@@ -40,7 +40,7 @@ import type { FactoryProjectsStorage } from '../../storage/domains/projects/base
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import { FACTORY_SLACK_SENDER_KEY } from '../../tools/scope.js';
-import type { AlertThreads } from '../alerts/mention.js';
+import type { AlertThreadCard, AlertThreads } from '../alerts/mention.js';
 import type { FactoryChannelsConfig } from '../base.js';
 import { prepareSessionRunContext } from '../subscription-session.js';
 
@@ -403,7 +403,7 @@ export function createChannelResourceIdResolver(
       // time a new thread is created, so this is a read-only re-resolve.
       const orgId = link.orgId ?? '';
       let factoryProjectId: string | undefined;
-      const alertCard = await deps.alertThreads?.find({ teamId: externalTeamId, threadId: thread.id });
+      const alertCard = await findAlertThreadCard(deps, { teamId: externalTeamId, threadId: thread.id });
       if (alertCard && alertCard.orgId === orgId) {
         factoryProjectId = alertCard.factoryProjectId;
       } else if (link.defaultFactoryProjectId && (await projects.get({ orgId, id: link.defaultFactoryProjectId }))) {
@@ -868,7 +868,13 @@ async function gateDispatch(
   message: HandlerMessage,
   deps: SlackChannelDeps,
   ctx: ChannelHandlerContext,
-  options: { requireInternalThread: boolean; internalThread?: InternalThread; addressed?: boolean } = {
+  options: {
+    requireInternalThread: boolean;
+    internalThread?: InternalThread;
+    addressed?: boolean;
+    /** The alert card whose Slack thread this is; its project routes the run for a same-org sender. */
+    alertCard?: AlertThreadCard | null;
+  } = {
     requireInternalThread: false,
   },
 ): Promise<DispatchGate | null> {
@@ -904,7 +910,15 @@ async function gateDispatch(
     // fails the run until that user happens to hit the web UI.
     await primeTenantCredentialsForRequestContext(ctx.requestContext);
 
-    const route = await resolveFactoryForLink({ thread, ...sender, accountLinks, projects });
+    // A thread that is a same-org alert's routes to the alert's project, as the resource resolver
+    // does, without asking the sender for a default; other threads use the sender's default.
+    const alertProject =
+      options.alertCard && options.alertCard.orgId === sender.link.orgId && projects
+        ? await projects.get({ orgId: sender.link.orgId, id: options.alertCard.factoryProjectId })
+        : null;
+    const route: FactoryRouteResult = alertProject
+      ? { status: 'resolved', factoryProjectId: alertProject.id }
+      : await resolveFactoryForLink({ thread, ...sender, accountLinks, projects });
     if (route.status === 'blocked') return null;
     if (route.status === 'resolved' && sender.link.orgId) {
       // The model runs with the session owner's credentials, but Factory tools
@@ -922,11 +936,13 @@ async function gateDispatch(
     const orgId = sender.link.orgId ?? '';
     const loadFactory = (id: () => Promise<string>) =>
       projects ? async () => (await projects.get({ orgId, id: await id() })) ?? undefined : undefined;
+    // The sender's own project stays their home for voice settings, even when an alert routes the run.
+    const homeId = alertProject ? sender.link.defaultFactoryProjectId : route.status === 'resolved' ? route.factoryProjectId : undefined;
     return {
       link: sender.link,
       voiceFactories: {
         run: factoryId && loadFactory(factoryId),
-        home: route.status === 'resolved' ? loadFactory(async () => route.factoryProjectId) : undefined,
+        home: homeId ? loadFactory(async () => homeId) : undefined,
       },
     };
   }
@@ -1029,19 +1045,17 @@ async function transcribeBatch(
   return false;
 }
 
-type GatedHook = (gate: DispatchGate) => Promise<void>;
-
 function createNewSessionChatHandler(
   deps: SlackChannelDeps,
-): (...args: [...Parameters<ChannelHandler>, onGated?: GatedHook]) => Promise<void> {
-  return async (thread, message, defaultHandler, ctx, onGated) => {
+): (...args: [...Parameters<ChannelHandler>, alertCard?: AlertThreadCard | null]) => Promise<void> {
+  return async (thread, message, defaultHandler, ctx, alertCard) => {
     // Gate on the sender having linked their Slack account to a Mastra tenant.
     // Unlinked → post the Connect card and stop; no session/run is
     // created (which would otherwise be tenant-less and fail credential
     // resolution). This handler is the only gate — core dispatches whatever
     // reaches it — so every slot that can start a run must call it.
     try {
-      const gate = await gateDispatch(thread, message, deps, ctx);
+      const gate = await gateDispatch(thread, message, deps, ctx, { requireInternalThread: false, alertCard });
       if (!gate) return;
       // A mention on a not-yet-subscribed thread is a NEW session. The default
       // handler auto-subscribes, so once subscribed this is a follow-up — the
@@ -1051,7 +1065,7 @@ function createNewSessionChatHandler(
       if (!(await thread.isSubscribed())) markNewChannelThread(ctx.requestContext);
       acknowledgeReceipt(thread, deps);
       if (!(await transcribeBatch(thread, message, deps, ctx, gate))) return;
-      await onGated?.(gate);
+      if (alertCard) await noteAlertMention(deps, thread, message, alertCard, gate);
     } catch (error) {
       await reportPreDispatchError(thread, message, ctx, error);
       return;
@@ -1060,25 +1074,40 @@ function createNewSessionChatHandler(
   };
 }
 
-/** A mention in an alert's thread is noted on its card, and a new session starts with the card's context. */
-async function alertMentionHook(
+/** The alert card whose Slack thread this is. A failed lookup is logged and treated as no alert, so ordinary routing goes on. */
+async function findAlertThreadCard(
+  deps: SlackChannelDeps,
+  thread: { teamId: string | undefined; threadId: string },
+): Promise<AlertThreadCard | null> {
+  if (!deps.alertThreads || !thread.teamId) return null;
+  try {
+    return await deps.alertThreads.find({ teamId: thread.teamId, threadId: thread.threadId });
+  } catch (error) {
+    console.warn('[slack] Could not look up whether this thread is an alert; routing it as an ordinary thread:', error);
+    return null;
+  }
+}
+
+/**
+ * A same-org mention in an alert's thread is noted on its card, and a new session starts with the
+ * card's context. A failed timeline write is logged; the mention still dispatches with the brief.
+ */
+async function noteAlertMention(
   deps: SlackChannelDeps,
   thread: HandlerThread,
   message: HandlerMessage,
-): Promise<GatedHook | undefined> {
-  const teamId = rawTeamId(message.raw);
-  if (!deps.alertThreads || !teamId) return undefined;
-  const card = await deps.alertThreads.find({ teamId, threadId: thread.id });
-  if (!card) return undefined;
-  return async gate => {
-    if (gate.link?.orgId !== card.orgId) return;
-    await deps.alertThreads!.recordMention(card, {
+  card: AlertThreadCard,
+  gate: DispatchGate,
+): Promise<void> {
+  if (!deps.alertThreads || gate.link?.orgId !== card.orgId) return;
+  await deps.alertThreads
+    .recordMention(card, {
       author: message.author.fullName || message.author.userName || message.author.userId,
       text: typedText(message),
       at: new Date(),
-    });
-    if (!(await thread.isSubscribed())) message.text = `${card.preamble}\n\n${message.text}`;
-  };
+    })
+    .catch(error => console.warn(`[slack] Could not note the mention on alert card ${card.id}:`, error));
+  if (!(await thread.isSubscribed())) message.text = `${card.preamble}\n\n${message.text}`;
 }
 
 export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
@@ -1126,8 +1155,8 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
       // `@bot mute` in a thread the bot never joined has nothing to mute, and
       // must not start a session about the word "mute".
       if (muteCommand(message)) return;
-      const onGated = await alertMentionHook(deps, thread, message);
-      await newSessionChatHandler(thread, message, defaultHandler, ctx, onGated);
+      const alertCard = await findAlertThreadCard(deps, { teamId: rawTeamId(message.raw), threadId: thread.id });
+      await newSessionChatHandler(thread, message, defaultHandler, ctx, alertCard);
     },
     onDirectMessage: (thread, message, defaultHandler, ctx) =>
       newSessionChatHandler(thread, message, defaultHandler, ctx),

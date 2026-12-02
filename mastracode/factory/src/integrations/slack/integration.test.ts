@@ -423,7 +423,12 @@ describe('SlackIntegration pull request announcements', () => {
         ],
       },
       metadata: {
-        [ALERT_SLACK_STATUS_KEY]: { stage: 'investigating', messages: { status: { ts: '1700.2', claimedAt: 'x' } } },
+        [ALERT_SLACK_STATUS_KEY]: {
+          stage: 'fix_up',
+          messages: {
+            status: { ts: '1700.2', claimedAt: 'x', shown: 'Fix is up: https://github.com/mastra-ai/mastra/pull/123' },
+          },
+        },
       },
     };
     const owned = setup('slack', {
@@ -433,6 +438,26 @@ describe('SlackIntegration pull request announcements', () => {
     await owned.emit(prResult);
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(owned.post).not.toHaveBeenCalled();
+
+    // A status that doesn't show this PR yet: the run may stop before reporting it, so announce.
+    const notYet = setup('slack', {
+      findActiveRunBindingByThread: vi.fn(async () => ({ orgId: 'org-1', workItemId: 'card-1' })),
+      get: vi.fn(async () => ({
+        ...alertCard,
+        metadata: {
+          [ALERT_SLACK_STATUS_KEY]: { stage: 'investigating', messages: { status: { ts: '1700.2', claimedAt: 'x' } } },
+        },
+      })),
+    });
+    await notYet.emit(prResult);
+    await vi.waitFor(() => expect(notYet.post).toHaveBeenCalled());
+
+    // Error and preliminary results skip the card lookup.
+    const get = vi.fn(async () => alertCard);
+    const skipped = setup('slack', { findActiveRunBindingByThread: vi.fn(async () => ({ orgId: 'org-1', workItemId: 'card-1' })), get });
+    await skipped.emit({ ...prResult, payload: { ...prResult.payload, isError: true } });
+    await skipped.emit({ ...prResult, payload: { ...prResult.payload, preliminary: true } });
+    expect(get).not.toHaveBeenCalled();
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const broken = setup('slack', {
