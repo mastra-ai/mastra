@@ -231,12 +231,14 @@ export function githubPullRequestWorking(
   const { pullRequest, item } = context;
   if (!pullRequest || !item) return false;
   if (isPullRequestCard(item) || pullRequest.factoryAuthored) return true;
-  if (pointedPullRequest(item) === pullRequest.number) return true;
+  return worksOnPullRequest(item, context.repository.id, context.repository.fullName, pullRequest.number);
+}
+
+/** Whether an issue card points at, or works on, the repository's pull request `number`. */
+function worksOnPullRequest(item: Card, repositoryId: number, repositoryName: string, number: number): boolean {
+  if (pointedPullRequest(item) === number) return true;
   const working = workingPullRequest(item);
-  return (
-    working !== undefined &&
-    isRepositoryPullRequest(working, context.repository.id, context.repository.fullName, pullRequest.number)
-  );
+  return working !== undefined && isRepositoryPullRequest(working, repositoryId, repositoryName, number);
 }
 
 export function githubPullRequestTrusted(
@@ -915,6 +917,7 @@ export class GithubRules {
           ...event,
           pullRequest: attached.externalId,
           pullRequestTrusted: trustedPullRequestSource(item, attached),
+          pullRequestWorking: worksOnPullRequest(item, repositoryId, repositoryName, pullRequestNumber),
         },
       );
       return { status: queued === 'committed' || queued === 'replayed' ? 'committed' : 'ignored' };
@@ -946,7 +949,7 @@ export class GithubRules {
       repositoryName,
       project,
       item,
-      event && { ...event, pullRequestTrusted: authorTrusted(item.metadata) },
+      event && { ...event, pullRequestTrusted: authorTrusted(item.metadata), pullRequestWorking: true },
     );
     // Queued before the new lists are recorded: if queueing fails, a redelivery still sees the change.
     if (queued === 'ignored') return { status: 'ignored' };

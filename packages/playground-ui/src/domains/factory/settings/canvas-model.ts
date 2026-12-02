@@ -245,7 +245,11 @@ export function triggerFallback(event: RuleEvent, context: FallbackContext): str
     return canceled ? `No rule: ${completed}, or ${canceled} if not planned` : `No rule: ${completed}`;
   }
   if (event === 'pull_request.merged' && completed) return `Otherwise: Factory moves it to ${completed}`;
-  if (event.startsWith('pull_request.')) return 'Otherwise: Factory’s own move, else it stays';
+  // Merges and closes still fall back to the integration's move; opens, pushes and review requests
+  // move a card only by a rule.
+  if (event === 'pull_request.merged' || event === 'pull_request.closed') {
+    return 'Otherwise: Factory’s own move, else it stays';
+  }
   return 'Otherwise, the card stays where it is';
 }
 

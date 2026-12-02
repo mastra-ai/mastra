@@ -22,7 +22,11 @@ import type {
 
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { FactoryStorageOps } from '@mastra/core/storage';
-import { PULL_REQUEST_TRUST_MIGRATION, withPullRequestTrustConditions } from '../../../boards/route-trust-migration.js';
+import {
+  fitsRuleGroupLimits,
+  PULL_REQUEST_TRUST_MIGRATION,
+  withPullRequestTrustConditions,
+} from '../../../boards/route-trust-migration.js';
 import {
   DEFAULT_INTAKE_ROUTES,
   LINKED_PULL_REQUEST_ROUTE_KEY,
@@ -1354,10 +1358,38 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
           });
           // A rule the gates never narrowed keeps its revision, so an admin's open edit still saves.
           if (when === undefined) continue;
+          if (fitsRuleGroupLimits(when)) {
+            await updateIntakeRouteRow(ops, row, {
+              when_condition: when,
+              outsider_pull_requests_gated: false,
+              updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+            });
+            continue;
+          }
+          // Conditions too deep or long to take the gates: the rule is switched off rather than left
+          // acting for outsiders, and named in the decision log so an admin can narrow it by hand.
           await updateIntakeRouteRow(ops, row, {
-            when_condition: when,
+            enabled: false,
             outsider_pull_requests_gated: false,
             updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+          });
+          if (!row.enabled) continue;
+          await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
+            ...scopeWhere(scope),
+            idempotency_key: `rule-retired:${row.id}`,
+            outcome: 'rule_retired',
+            evaluator: current.intake_evaluator ?? 'route-list',
+            board_key: row.board_key,
+            route_id: row.id,
+            reason:
+              "Switched off: rules now say themselves whose pull request events they act on, and this rule's conditions are too deep or too long to add that to. Add `actor.trusted` is yes for pushes, reopens and review requests, then switch it back on.",
+            source_key: null,
+            title: row.name,
+            url: null,
+            arrival: null,
+            decided_at: new Date(),
+            resolved_at: null,
+            resolved_by: null,
           });
         }
         await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {

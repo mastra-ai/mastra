@@ -400,23 +400,43 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])("Factory's comme
   // only hand-off the builder gets.
   const requestChanges = '> Opened by @someone\n\nVerdict: request changes\nReviewed head: ' + 'a'.repeat(40);
 
-    async function ingestReview(input: {
-      body: string;
-      sender?: string;
-      state?: string;
-      factoryPullRequest?: boolean;
-      pullRequest?: { state?: string; merged?: boolean };
-      deliveries?: number;
-      stage?: string;
-    }) {
-      const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
-        'read',
-        undefined,
-        backend === 'postgres'
-          ? await createIsolatedFactoryPostgresForTests(postgresUrl!)
-          : new LibSQLFactoryStorage({ id: 'github-commented-verdict', url: ':memory:' }),
-      );
-      const work = await workItems.upsert({
+  async function ingestReview(input: {
+    body: string;
+    sender?: string;
+    state?: string;
+    factoryPullRequest?: boolean;
+    pullRequest?: { state?: string; merged?: boolean };
+    deliveries?: number;
+    stage?: string;
+  }) {
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
+      'read',
+      undefined,
+      backend === 'postgres'
+        ? await createIsolatedFactoryPostgresForTests(postgresUrl!)
+        : new LibSQLFactoryStorage({ id: 'github-commented-verdict', url: ':memory:' }),
+    );
+    const work = await workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      input: {
+        externalSource: {
+          integrationId: 'github',
+          type: 'issue',
+          externalId: 'github:10:issue:42',
+          url: 'https://github.com/acme/repo/issues/42',
+        },
+        title: 'Issue 42',
+        stages: [input.stage ?? 'execute'],
+        sessions: {},
+        metadata: {},
+      },
+    });
+    if (input.factoryPullRequest === false) {
+      // Not Factory's pull request: no provenance, a person's login, and a PR
+      // card that names the issue card as its author.
+      await workItems.upsert({
         orgId: 'org-1',
         userId: 'user-1',
         factoryProjectId: project.id,
@@ -427,8 +447,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])("Factory's comme
             externalId: 'github:10:pull-request:17',
             url: 'https://github.com/acme/repo/pull/17',
           },
-          title: 'Issue 42',
-          stages: [input.stage ?? 'execute'],
+          parentWorkItemId: work.item.id,
+          title: 'PR 17',
+          stages: ['review'],
           sessions: {},
           metadata: {},
         },
@@ -441,41 +462,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])("Factory's comme
         status: 'active',
         data: { kind: 'factory-pr-provenance', factoryProjectId: project.id, workItemId: work.item.id },
       });
-      const sender = input.sender ?? 'factory-app[bot]';
-      const delivery = {
-        event: 'pull_request_review',
-        deliveryId: 'delivery-commented-verdict',
-        payload: {
-          action: 'submitted',
-          installation: { id: 7 },
-          repository: { id: 10, full_name: 'acme/repo' },
-          sender: { login: sender },
-          review: {
-            id: 99,
-            state: input.state ?? 'commented',
-            body: input.body,
-            html_url: 'https://github.com/acme/repo/pull/17#pullrequestreview-99',
-            user: { login: sender },
-          },
-          pull_request: {
-            number: 17,
-            title: 'PR 17',
-            html_url: 'https://github.com/acme/repo/pull/17',
-            state: input.pullRequest?.state ?? 'open',
-            merged: input.pullRequest?.merged ?? false,
-            user: { login: input.factoryPullRequest === false ? 'contributor' : 'factory-app[bot]' },
-            head: { ref: 'feature' },
-            base: { ref: 'main' },
-          },
-        },
-      };
-      const results = [];
-      for (let delivered = 0; delivered < (input.deliveries ?? 1); delivered++) {
-        results.push(await service.ingest(delivery));
-      }
-      const decisions = await workItems.listDeferredDecisions('org-1', project.id);
-      const messages = decisions.filter(record => record.decision.type === 'sendMessage');
-      return { results, decisions, messages, workItemId: work.item.id };
     }
     const service = new GithubRules({
       github,
@@ -519,10 +505,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])("Factory's comme
     for (let delivered = 0; delivered < (input.deliveries ?? 1); delivered++) {
       results.push(await service.ingest(delivery));
     }
-    const messages = (await workItems.listDeferredDecisions('org-1', project.id)).filter(
-      record => record.decision.type === 'sendMessage',
-    );
-    return { results, messages, workItemId: work.item.id };
+    const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+    const messages = decisions.filter(record => record.decision.type === 'sendMessage');
+    return { results, decisions, messages, workItemId: work.item.id };
   }
 
   it('wakes the builder on a Factory-sent commented review that requests changes on its pull request', async () => {
@@ -538,6 +523,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])("Factory's comme
           message: expect.stringContaining('#pullrequestreview-99'),
         }),
       }),
+    ]);
+  });
+
+  it('leaves a card resting in Review in place, so the reviewer can still record its verdict', async () => {
+    const { decisions } = await ingestReview({ body: requestChanges, stage: 'pr-review' });
+    expect(decisions.map(record => record.decision)).toEqual([
+      expect.objectContaining({ type: 'sendMessage', role: 'work', priority: 'high' }),
     ]);
   });
 
@@ -4739,8 +4731,14 @@ describe('GithubRules issue labels', () => {
       // trust; the maintainer who made the change is the event's actor either way.
       const pullRequest =
         where === 'own card'
-          ? { pullRequestTrusted: false, actorTrusted: true }
-          : { pullRequest: 'pull-request:github:10:pull-request:17', pullRequestTrusted: true, actorTrusted: true };
+          ? { pullRequestTrusted: false, pullRequestWorking: true, actorTrusted: true }
+          : {
+              pullRequest: 'pull-request:github:10:pull-request:17',
+              pullRequestTrusted: true,
+              // The issue card's one open linked pull request is the one it works on.
+              pullRequestWorking: true,
+              actorTrusted: true,
+            };
       expect(events).toEqual([
         { type: 'pull_request.updated', labels: { added: ['ready'], removed: [] }, ...pullRequest },
         { type: 'pull_request.updated', assignees: { added: [], removed: ['ada'] }, ...pullRequest },
@@ -8297,6 +8295,24 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         "testing for an outsider's pull request, stored before rules decided",
         outsidersOnly,
         true,
+        // Older rules on an opening now say whose opening moves a card: only someone with write access.
+        ['intake'],
+      ],
+      // One an admin had let outsiders match: no hidden gate, but runs still waited for a person.
+      [
+        'an outsider',
+        'read',
+        'testing nothing, stored before rules decided, let outsiders match',
+        null,
+        'ungated',
+        ['intake'],
+      ],
+      [
+        'a maintainer',
+        'write',
+        'testing nothing, stored before rules decided, let outsiders match',
+        null,
+        'ungated',
         ['pr-review'],
       ],
     ] as const)(
@@ -8314,7 +8330,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           'factory_intake_routes',
           { ...where, name: PULL_REQUEST_INTAKE_ROUTE.name },
           // NULL is what a rule stored before the column existed reads as: it was never backfilled.
-          { when_condition: when, ...(legacy ? { outsider_pull_requests_gated: null } : {}) },
+          {
+            when_condition: when,
+            ...(legacy ? { outsider_pull_requests_gated: legacy === 'ungated' ? false : null } : {}),
+          },
         );
         // A project from before the gates became conditions: the next read writes them in.
         if (legacy) await h.storage.ops.updateMany('factory_intake_route_locks', where, { route_migrations: null });
@@ -8330,8 +8349,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         const stored = (await h.boards.listIntakeRoutes(scope)).find(
           route => route.name === PULL_REQUEST_INTAKE_ROUTE.name,
         );
-        if (!legacy || testsField(when, 'pullRequest.trusted')) expect(stored?.when).toEqual(when);
-        else expect(testsField(stored!.when, 'pullRequest.trusted')).toBe(true);
+        if (!legacy) expect(stored?.when).toEqual(when);
+        else {
+          expect(testsField(stored!.when, 'pullRequest.trusted')).toBe(legacy !== 'ungated');
+          expect(testsField(stored!.when, 'actor.trusted')).toBe(true);
+        }
       },
     );
 

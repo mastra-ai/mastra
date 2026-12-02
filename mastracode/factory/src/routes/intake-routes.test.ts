@@ -634,6 +634,19 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       updated_at: new Date(),
     });
     const labelled = { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: 'docs' }] };
+    const label = (value: string) => ({ field: 'item.labels', operator: 'contains', value });
+    const inPhases = {
+      operator: 'AND',
+      conditions: [{ field: 'card.phase', operator: 'in', value: ['intake', 'pr-review'] }],
+    };
+    // Three groups deep already: the gates can't be added under an AND without passing the limit.
+    const deep = {
+      operator: 'OR',
+      conditions: [
+        { operator: 'AND', conditions: [label('a'), { operator: 'OR', conditions: [label('b'), label('c')] }] },
+        label('d'),
+      ],
+    };
     // As a project from before rules decided outsiders' pull requests stored them: a push rule from
     // before the gate column (null, so gated), one an admin let outsiders match (false), a review
     // request rule sharing its events with a merge, and a merge rule no gate ever touched.
@@ -642,6 +655,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       { ...stored('Ungated pushes', ['pull_request.synchronized'], false, labelled), position: 1 },
       { ...stored('Requests and merges', ['pull_request.review_requested', 'pull_request.merged'], true), position: 2 },
       { ...stored('Merges', ['pull_request.merged'], null), position: 3 },
+      { ...stored('Pushes in phases', ['pull_request.synchronized'], false, inPhases), position: 4 },
+      { ...stored('Deep pushes', ['pull_request.synchronized'], false, deep), position: 5 },
+      { ...stored('Opened pull requests', ['pull_request.opened'], false), position: 6 },
     ];
     for (const row of rows) await a.storage.ops.insertOne('factory_intake_routes', row);
     await a.storage.ops.updateMany('factory_intake_route_locks', where, { route_migrations: null });
@@ -679,6 +695,25 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       when: { operator: 'AND', conditions: [offMerges(ownOrTrusted.conditions), offMerges([trustedActor])] },
     });
     expect(migrated.get('Merges')).toMatchObject({ when: null, revision: 1 });
+    // A rule's own phase list may name a resting phase, so the push still leaves those alone.
+    expect(migrated.get('Pushes in phases')).toMatchObject({
+      when: { operator: 'AND', conditions: [...inPhases.conditions, trustedActor, notResting] },
+    });
+    // An opening moves a card only for a trusted actor; the rule still files new pull requests,
+    // which carry no event.
+    expect(migrated.get('Opened pull requests')).toMatchObject({
+      when: {
+        operator: 'AND',
+        conditions: [
+          {
+            operator: 'OR',
+            conditions: [{ field: 'event.type', operator: 'not_in', value: ['pull_request.opened'] }, trustedActor],
+          },
+        ],
+      },
+    });
+    // One too deep to take the gates is switched off rather than left acting for outsiders.
+    expect(migrated.get('Deep pushes')).toMatchObject({ enabled: false, when: deep, revision: 2 });
 
     // Once: an admin's edit after it stays as they left it.
     const pushes = migrated.get('Pushes go to Review')!;
