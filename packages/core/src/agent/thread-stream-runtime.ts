@@ -999,7 +999,13 @@ type AgentThreadStreamRegistrationOptions = AgentThreadRunClaim & {
   generation?: number;
 };
 
-export type AgentThreadRunRegistration = {
+/** What a non-strict registration resolves with once its `run-registered` event is published. */
+export type AgentThreadRunRegistered = {
+  /** The thread stream this registration opened, which a durable execution records on its claim. */
+  streamId: string;
+};
+
+export type AgentThreadRunRegistration = AgentThreadRunRegistered & {
   /**
    * Remove this exact registration. Callers that lost an external ownership
    * claim can preserve the same-run thread lease for its successor.
@@ -6319,6 +6325,19 @@ export class AgentThreadStreamRuntime {
     }
   }
 
+  /**
+   * @internal The thread stream this process holds for `runId`. A stream continued with `continueRun` keeps the id
+   * it was registered with, which `continueRun` does not return because its callers only need to know whether it
+   * continued. Read it right after `continueRun` returns `true`: a later registration of the run replaces it.
+   */
+  getThreadRunStreamId(runId: string, pubsub?: PubSub): string | undefined {
+    return this.#getState(pubsub).threadRunsById.get(runId)?.streamId;
+  }
+
+  /**
+   * Keep the run's open thread stream for a resume in the process that registered it, instead of registering a new
+   * one. Returns `false` when the stream cannot continue, so the caller registers a new stream.
+   */
   continueRun<OUTPUT>(
     agent: Agent<any, any, any, any>,
     output: MastraModelOutput<OUTPUT>,
@@ -6489,6 +6508,11 @@ export class AgentThreadStreamRuntime {
     return { record, streamId, streamSeq, ...broadcast };
   }
 
+  /**
+   * Open a new thread stream for `output` on the thread its options name. Resolves once `run-registered` is
+   * published, with the new stream's id so a durable execution can record it on its claim. `undefined` when the
+   * options name no thread.
+   */
   registerRun<OUTPUT>(
     agent: Agent<any, any, any, any>,
     output: MastraModelOutput<OUTPUT>,
@@ -6502,14 +6526,14 @@ export class AgentThreadStreamRuntime {
     streamOptions: AgentExecutionOptions<OUTPUT>,
     pubsub?: PubSub,
     registrationOptions?: AgentThreadStreamRegistrationOptions,
-  ): Promise<void> | undefined;
+  ): Promise<AgentThreadRunRegistered> | undefined;
   registerRun<OUTPUT>(
     agent: Agent<any, any, any, any>,
     output: MastraModelOutput<OUTPUT>,
     streamOptions: AgentExecutionOptions<OUTPUT>,
     pubsub?: PubSub,
     registrationOptions?: AgentThreadStrictRegistrationOptions | AgentThreadStreamRegistrationOptions,
-  ): Promise<void | AgentThreadRunRegistration> | undefined {
+  ): Promise<AgentThreadRunRegistered | AgentThreadRunRegistration> | undefined {
     const { threadId, resourceId } = this.#getThreadTarget(streamOptions);
     const preparedRun = streamOptions.abortSignal
       ? this.#preparedRunsByAbortSignal.get(streamOptions.abortSignal)
@@ -6617,6 +6641,7 @@ export class AgentThreadStreamRuntime {
         generation: registrationOptions?.generation,
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
       });
+      return { streamId };
     })();
     // Always drive the run's stream to completion, even when no caller consumes
     // the returned output (e.g. a fire-and-forget schedule wake). The broadcast
@@ -6780,7 +6805,7 @@ export class AgentThreadStreamRuntime {
     }
     this.#watchThreadRunCompletion(state, pubsub, key, record, undefined, () => completionWatcherDisabled);
     startBroadcast();
-    return { rollback };
+    return { rollback, streamId };
   }
 
   async #publishRunSuspended(
