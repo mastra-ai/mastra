@@ -945,12 +945,17 @@ export class LibSQLDB {
       // them. Without these, the default trace-list query
       // (WHERE parentSpanId IS NULL ORDER BY startedAt DESC) and the trace-detail query
       // (WHERE traceId = ? ORDER BY startedAt ASC) full-scan the table and build a
-      // temporary B-tree for ordering.
+      // temporary B-tree for ordering. The thread index serves the trace list filtered
+      // by thread, which otherwise scans every root span to find one thread's traces.
       await this.client.execute(
         `CREATE INDEX IF NOT EXISTS "mastra_ai_spans_roots_started_at_idx" ON "${TABLE_SPANS}" ("startedAt" DESC) WHERE "parentSpanId" IS NULL`,
       );
       await this.client.execute(
         `CREATE INDEX IF NOT EXISTS "mastra_ai_spans_trace_started_at_idx" ON "${TABLE_SPANS}" ("traceId", "startedAt")`,
+      );
+      // Last, so a failed build of this newer index cannot skip the ones above.
+      await this.client.execute(
+        `CREATE INDEX IF NOT EXISTS "mastra_ai_spans_roots_thread_started_at_idx" ON "${TABLE_SPANS}" ("threadId", "startedAt" DESC) WHERE "parentSpanId" IS NULL`,
       );
       this.#logger.debug(`LibSQLDB: Ensured trace read indexes for ${TABLE_SPANS}`);
 

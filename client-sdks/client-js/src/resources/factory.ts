@@ -544,11 +544,18 @@ export class Factory extends BaseResource {
     return skill;
   }
 
-  /** Saves this project's edit of a skill, or updates a skill it created. */
-  async saveSkill(name: string, content: string): Promise<FactorySkillInfo | undefined> {
+  /**
+   * Saves this project's edit of a skill, or updates a skill it created. `files` replaces a created skill's other
+   * files; leave it out to keep them.
+   */
+  async saveSkill(
+    name: string,
+    content: string,
+    files?: Record<string, string>,
+  ): Promise<FactorySkillInfo | undefined> {
     const { skill } = await this.request<FactorySkillWriteResponse>(
       `${this.project}/skills/${encodeURIComponent(name)}`,
-      { method: 'PUT', body: { content } },
+      { method: 'PUT', body: { content, ...(files ? { files } : {}) } },
     );
     return skill ?? undefined;
   }

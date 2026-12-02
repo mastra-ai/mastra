@@ -410,7 +410,7 @@ export const environmentRoute = registerApiRoute('/environment', {
               // Ignore punycode warning
               return;
             }
-            if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+            if (errMsg && errMsg.includes('using in-memory storage')) {
               // Ignore in-memory storage fallback warning (no storage configured in fixture)
               return;
             }
@@ -891,7 +891,7 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
             // Ignore punycode warning
             return;
           }
-          if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+          if (errMsg && errMsg.includes('using in-memory storage')) {
             // Ignore in-memory storage fallback warning (no storage configured in fixture)
             return;
           }
@@ -1613,7 +1613,7 @@ export const mastra = new Mastra({
           if (errMsg && errMsg.includes('punycode')) {
             return;
           }
-          if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+          if (errMsg && errMsg.includes('using in-memory storage')) {
             return;
           }
 

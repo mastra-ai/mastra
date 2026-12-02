@@ -36,7 +36,6 @@ import type {
 } from '@modelcontextprotocol/client';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { asyncExitHook, gracefulExit } from 'exit-hook';
 import { z } from 'zod/v4';
 import {
   EVENTS_METHODS,
@@ -72,6 +71,7 @@ import { EventStreamRouter } from './events/stream-router';
 import { EventSubscription } from './events/subscription';
 import type { EventsPort, EventsWebhookSetup, MCPEventSubscribeOptions, MCPEventSubscription } from './events/types';
 import { getInputSchemaError, loadInputSchemaMetaValidator } from './input-schema-meta-schema';
+import { registerProcessHook } from './process-hooks';
 import { interceptTaskResults, takeTaskHandle } from './tasks/intercept';
 import { resolveTasksOptions } from './tasks/options';
 import { TaskRequester } from './tasks/requester';
@@ -552,9 +552,7 @@ export class InternalMastraMCPClient extends MastraBase {
    * which belong to the connection rather than to the handler that produced them.
    */
   private replyContextStore = new AsyncLocalStorage<RequestContext | null>();
-  private exitHookUnsubscribe?: () => void;
-  private sigTermHandler?: () => void;
-  private sigHupHandler?: () => void;
+  private releaseProcessHooks?: () => void;
   private serverInstructions?: string;
   private serverImplementation?: MCPServerImplementation;
   /** The verdict of the last successful probe, reused so reconnects skip it. */
@@ -1153,7 +1151,8 @@ export class InternalMastraMCPClient extends MastraBase {
     // Registered before the connection settles so an exit during a connect attempt still
     // tears down anything the transport already started (a spawned stdio child, say).
     // The failure path inside the promise removes them again. Hosts that own shutdown must
-    // skip even the first registration: exit-hook's global signal listeners outlive unsubscribe.
+    // skip even the first registration: the default hooks end the process, and only the last
+    // client to release them restores the host's own signal handling.
     if (this.processHooks) {
       this.registerProcessHooks();
     }
@@ -1163,64 +1162,40 @@ export class InternalMastraMCPClient extends MastraBase {
 
   /**
    * Installs the process-exit and signal handlers that tear this client down when the
-   * host process goes away. Idempotent, so repeated connects add at most one of each.
+   * host process goes away. Idempotent, so repeated connects add at most one registration.
+   *
+   * The listeners themselves are shared and reference-counted across clients: the first
+   * registration installs them and the last release removes them, so a disconnected host gets its
+   * own signal handling back instead of ending the process before its cleanup finishes (#29547).
    */
   private registerProcessHooks() {
-    if (!this.exitHookUnsubscribe) {
-      this.exitHookUnsubscribe = asyncExitHook(
+    if (!this.releaseProcessHooks) {
+      this.releaseProcessHooks = registerProcessHook(
         async () => {
           this.log('debug', `Disconnecting MCP server during exit`);
           await this.disconnect();
         },
-        { wait: 5000 },
+        {
+          wait: 5000,
+          onReleaseError: (hook, error) => this.reportHookReleaseFailure(hook, error),
+        },
       );
-    }
-
-    if (!this.sigTermHandler) {
-      this.sigTermHandler = () => gracefulExit();
-      process.on('SIGTERM', this.sigTermHandler);
-    }
-
-    if (!this.sigHupHandler) {
-      this.sigHupHandler = () => gracefulExit();
-      process.on('SIGHUP', this.sigHupHandler);
     }
   }
 
   /**
-   * Removes whatever {@link registerProcessHooks} installed. Keyed on the handlers this
-   * client actually registered rather than on connection state, so a client that never
-   * reached a transport still releases its process listeners.
+   * Releases the process hooks this client registered. Keyed on the registration this client
+   * holds rather than on connection state, so a client that never reached a transport still
+   * releases it.
    *
-   * Each release is attempted on its own: a host that refuses one `process.off` call must not
-   * keep the other listeners installed, and must not make this throw at its callers (#30820).
-   * A handler whose listener could not be removed stays tracked, so a later connect registers
-   * no duplicate of it.
+   * The lifecycle owner attempts each `process.off` on its own and reports a refusal through
+   * {@link reportHookReleaseFailure} without throwing (#30820). It keeps tracking a listener it
+   * could not remove, so a later connect registers no duplicate (#29547).
    */
   private unregisterProcessHooks() {
-    if (this.exitHookUnsubscribe) {
-      try {
-        this.exitHookUnsubscribe();
-        this.exitHookUnsubscribe = undefined;
-      } catch (error) {
-        this.reportHookReleaseFailure('process exit hook', error);
-      }
-    }
-    if (this.sigTermHandler) {
-      try {
-        process.off('SIGTERM', this.sigTermHandler);
-        this.sigTermHandler = undefined;
-      } catch (error) {
-        this.reportHookReleaseFailure('SIGTERM handler', error);
-      }
-    }
-    if (this.sigHupHandler) {
-      try {
-        process.off('SIGHUP', this.sigHupHandler);
-        this.sigHupHandler = undefined;
-      } catch (error) {
-        this.reportHookReleaseFailure('SIGHUP handler', error);
-      }
+    if (this.releaseProcessHooks) {
+      this.releaseProcessHooks();
+      this.releaseProcessHooks = undefined;
     }
   }
 

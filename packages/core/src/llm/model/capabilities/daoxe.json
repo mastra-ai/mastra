@@ -27,18 +27,6 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "kimi-k2.5": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "claude-opus-4-8": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
     "grok-4.3": [
       {
         "type": "effort",
@@ -51,13 +39,13 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "grok-4.5": [
+    "claude-sonnet-4-6": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
       }
     ],
-    "gpt-5.4": [
+    "claude-opus-4-8": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
@@ -69,7 +57,19 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "claude-sonnet-4-6": [
+    "kimi-k2.5": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "grok-4.5": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "gpt-5.4": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
