@@ -126,6 +126,16 @@ describe('mastra sandboxes', () => {
     const slow = await cli.run(['sandboxes', 'exec', sandbox.id, '--timeout', '1', '--', 'sleep', '60']);
     expect(slow.exitCode).toBe(124);
 
+    // Cut-short output is reported, and the command's own exit code still comes through.
+    const long = await cli.run(['sandboxes', 'exec', sandbox.id, '--', 'yes']);
+    expect(long.exitCode).toBe(3);
+    expect(long.stdout).toBe('y\ny\ny\ny');
+    expect(long.stderr).toContain('cut short');
+    const longJson = await cli.run(['sandboxes', 'exec', sandbox.id, '--json', '--', 'yes']);
+    expect(longJson.exitCode).toBe(3);
+    expect(JSON.parse(longJson.stdout)).toMatchObject({ exitCode: 3, truncated: true });
+    expect(env.stderr).not.toContain('cut short');
+
     const secret = 'sk_live_not_a_pair';
     const bad = await cli.run(['sandboxes', 'exec', sandbox.id, '--var', 'A=1', '--var', secret, '--', 'echo']);
     expect(bad.exitCode).toBe(1);

@@ -110,6 +110,8 @@ export async function startPlatformApi() {
         if (program === 'echo') result.stdout = `${args.join(' ')}\n`;
         else if (program === 'pwd') result.stdout = `${cwd ?? '/home/user'}\n`;
         else if (program === 'printenv') result.stdout = `${body.env?.[args[0]!] ?? ''}\n`;
+        // Endless output: the Platform keeps the start and reports the rest was cut, with the command's own exit code.
+        else if (program === 'yes') Object.assign(result, { exitCode: 3, stdout: 'y\n'.repeat(4), truncated: true });
         else if (program === 'sleep') {
           // Never finishes on its own: it's stopped at its timeout, which the CLI must pass.
           if (!body.timeoutSec) return;

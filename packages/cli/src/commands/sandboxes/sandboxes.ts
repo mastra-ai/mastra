@@ -94,12 +94,21 @@ export function registerSandboxesCommand(program: Command) {
         if (opts.json) {
           print(
             opts,
-            { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, timedOut: result.timedOut },
+            {
+              exitCode: result.exitCode,
+              stdout: result.stdout,
+              stderr: result.stderr,
+              timedOut: result.timedOut,
+              truncated: result.truncated,
+            },
             () => '',
           );
         } else {
           process.stdout.write(result.stdout);
           process.stderr.write(result.stderr);
+          if (result.truncated) {
+            process.stderr.write('\nmastra: the output was too long and was cut short; it is incomplete.\n');
+          }
         }
         // Writes to a pipe are asynchronous on macOS; let them drain before exiting with the command's code.
         await Promise.all([process.stdout, process.stderr].map(s => new Promise(resolve => s.write('', resolve))));
