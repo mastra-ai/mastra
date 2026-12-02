@@ -116,6 +116,32 @@ export const threadRowsPage: QueryTraceThreadsResult = {
 
 export const emptyThreadRows: QueryTraceThreadsResult = { threads: [], page: { next: null } };
 
+/** The cursor of the page after `threadRowsFirstPage`. */
+export const THREAD_ROWS_NEXT_CURSOR = 'thread-rows-page-2';
+
+/** `threadRowsPage` with another page after it. */
+export const threadRowsFirstPage: QueryTraceThreadsResult = {
+  ...threadRowsPage,
+  page: { next: THREAD_ROWS_NEXT_CURSOR },
+};
+
+/** The page after `threadRowsFirstPage`: an older thread, and no page after it. */
+export const threadRowsNextPage: QueryTraceThreadsResult = {
+  threads: [
+    makeThread({
+      threadId: 'thread-0',
+      firstTraceId: 'trace-0a',
+      lastTraceId: 'trace-0a',
+      entityId: 'billing-agent',
+      entityName: 'Billing Agent',
+      startedAt: '2026-10-20T08:00:00.000Z',
+      endedAt: '2026-10-20T08:01:00.000Z',
+      traceCount: 1,
+    }),
+  ],
+  page: { next: null },
+};
+
 /** The window the thread lists below are queried over. */
 export const threadTimeRange = { from: '2026-10-15T00:00:00.000Z', to: '2026-10-22T00:00:00.000Z' };
 

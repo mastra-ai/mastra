@@ -19,7 +19,7 @@ const FETCHING_HOOK_MODULES = [
   '^@tanstack\\/react-query$',
   '^@\\/domains\\/capabilities(\\/|$)',
   '(^|\\/)use-[a-z-]+-(query|list-source|data)$',
-  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|live-tool-calls|download-trace-json|list-head-poll|spans-filter-bar-fields)$',
+  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|live-tool-calls|download-trace-json|list-head-poll|spans-filter-bar-fields|threads-filter-bar-fields|columns-menu-support)$',
 ];
 const LOADING_PROP_NAMES =
   '^(is(Loading|Fetching|FetchingNextPage|Pending|Error|Updating|Refetching|Submitting|Deleting|Downloading|Saving|PlaceholderData)|isLoading[A-Z]\\w*|is[A-Z]\\w*Loading|loading)$';
@@ -93,16 +93,16 @@ export default defineConfig({
       rules: { 'playground-ui/font-mono': 'off' },
     },
     {
-      files: ['src/domains/{traces,spans,observability}/**/*.{ts,tsx}'],
+      files: ['src/domains/{traces,spans,threads,observability}/**/*.{ts,tsx}'],
       rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors] },
     },
     {
       // Hooks are what the host calls to fetch; tests and stories play the host.
       files: [
-        'src/domains/{traces,spans,observability}/**/hooks/**',
-        'src/domains/{traces,spans,observability}/**/use-*.{ts,tsx}',
-        'src/domains/{traces,spans,observability}/**/__tests__/**',
-        'src/domains/{traces,spans,observability}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/{traces,spans,threads,observability}/**/hooks/**',
+        'src/domains/{traces,spans,threads,observability}/**/use-*.{ts,tsx}',
+        'src/domains/{traces,spans,threads,observability}/**/__tests__/**',
+        'src/domains/{traces,spans,threads,observability}/**/*.{test,stories}.{ts,tsx}',
       ],
       rules: { 'mastra/restricted-syntax': 'off' },
     },

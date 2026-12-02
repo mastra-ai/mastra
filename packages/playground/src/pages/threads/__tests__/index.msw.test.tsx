@@ -61,7 +61,7 @@ const renderPage = (initialEntry = '/threads') =>
     { router: { initialEntries: [initialEntry] } },
   );
 
-const getFilterInput = () => screen.getByRole('combobox', { name: 'Add filter' }) as HTMLInputElement;
+const getFilterInput = () => screen.getByRole<HTMLInputElement>('combobox', { name: 'Add filter' });
 const typeFilter = (text: string) => fireEvent.change(getFilterInput(), { target: { value: text } });
 const pressFilterKey = (key: string) => fireEvent.keyDown(getFilterInput(), { key });
 
@@ -90,13 +90,14 @@ function setThreadsHandlers(
     http.get(ENTITY_NAMES_URL, () => HttpResponse.json(emptyEntityNames)),
     http.get(ENVIRONMENTS_URL, () => HttpResponse.json(emptyEnvironments)),
     http.post(THREADS_QUERY_URL, async ({ request }) => {
-      const body = (await request.json()) as ThreadQueryRequest;
+      const body: ThreadQueryRequest = await request.json();
       requests.push(body);
       const after = body.page?.after;
       return HttpResponse.json(after ? (pages.byCursor?.[after] ?? emptyThreads) : pages.first);
     }),
     http.post(TRACES_QUERY_URL, async ({ request }) => {
-      traceRequests.push((await request.json()) as TraceQueryKeysetRequest);
+      const traceRequest: TraceQueryKeysetRequest = await request.json();
+      traceRequests.push(traceRequest);
       return HttpResponse.json(emptyThreadTraces);
     }),
   );
@@ -318,6 +319,30 @@ describe('Threads page', () => {
     });
   });
 
+  describe('while the first page loads', () => {
+    it("holds the list's place with skeleton rows under the filter bar", async () => {
+      setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
+      let release = () => {};
+      const firstPageHeld = new Promise<void>(resolve => (release = resolve));
+      // Holds the first page; the handlers above answer once it's released.
+      server.use(
+        http.post(THREADS_QUERY_URL, async () => {
+          await firstPageHeld;
+        }),
+      );
+
+      renderPage();
+
+      expect(await screen.findByRole('status', { name: 'Loading threads' })).toBeTruthy();
+      expect(screen.getByPlaceholderText('Filter threads')).toBeTruthy();
+
+      release();
+
+      expect(await screen.findByText('Weather Agent')).toBeTruthy();
+      expect(screen.queryByRole('status', { name: 'Loading threads' })).toBeNull();
+    });
+  });
+
   describe('when the end of the list scrolls into view', () => {
     const { intersect } = useMockIntersectionObserver();
 
@@ -329,6 +354,63 @@ describe('Threads page', () => {
 
       renderPage();
       await screen.findByText('Weather Agent');
+      act(() => intersect(true));
+
+      expect(await screen.findByText('Onboarding Workflow')).toBeTruthy();
+      expect(requests.at(-1)?.page).toEqual({ limit: 25, after: THREADS_PAGE_TWO_CURSOR });
+    });
+
+    it('stops requesting once the last page is loaded', async () => {
+      const { requests } = setThreadsHandlers(threadQueryCapabilities, {
+        first: threadsFirstPage,
+        byCursor: { [THREADS_PAGE_TWO_CURSOR]: threadsLastPage },
+      });
+
+      renderPage();
+      await screen.findByText('Weather Agent');
+      act(() => intersect(true));
+      await screen.findByText('Onboarding Workflow');
+      const requestsAfterLastPage = requests.length;
+      act(() => intersect(false));
+      act(() => intersect(true));
+
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(requests).toHaveLength(requestsAfterLastPage);
+    });
+  });
+
+  describe('when the end of the list scrolls into view while the list refreshes', () => {
+    const { intersect } = useMockIntersectionObserver();
+
+    it('waits for the refresh, then appends the next page', async () => {
+      const { requests } = setThreadsHandlers(threadQueryCapabilities, {
+        first: threadsFirstPage,
+        byCursor: { [THREADS_PAGE_TWO_CURSOR]: threadsLastPage },
+      });
+      let release = () => {};
+      const refreshHeld = new Promise<void>(resolve => (release = resolve));
+      let refreshing = false;
+      // Holds the first page while it refreshes; every other request falls through to the handlers above.
+      server.use(
+        http.post(THREADS_QUERY_URL, async ({ request }) => {
+          const body: ThreadQueryRequest = await request.clone().json();
+          if (refreshing && !body.page?.after) await refreshHeld;
+        }),
+      );
+
+      const { queryClient } = renderPage();
+      await screen.findByText('Weather Agent');
+      refreshing = true;
+      void queryClient.invalidateQueries({ type: 'active' });
+      await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0));
+
+      act(() => intersect(true));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      // A next-page request now would cancel the refresh and leave its rows stale.
+      expect(requests.filter(request => request.page?.after)).toEqual([]);
+
+      release();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       act(() => intersect(true));
 
       expect(await screen.findByText('Onboarding Workflow')).toBeTruthy();

@@ -1,19 +1,26 @@
 // @vitest-environment jsdom
-import type { GetObservabilityCapabilitiesResponse, QueryTraceThreadsResult } from '@mastra/client-js';
+import type {
+  GetObservabilityCapabilitiesResponse,
+  QueryTraceThreadsResult,
+  ThreadQueryRequest,
+} from '@mastra/client-js';
 import type { ThreadQueryArgs } from '@mastra/react/hooks/traces';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   discoveredEntityNames,
   discoveredEnvironments,
   emptyThreadRows,
   noStreamingTimingsThreadCapabilities,
+  THREAD_ROWS_NEXT_CURSOR,
   threadHeadPage,
   threadQueryCapabilities,
+  threadRowsFirstPage,
+  threadRowsNextPage,
   threadRowsPage,
 } from '../../__tests__/fixtures/threads';
-import { ThreadsExplorerBody } from '../threads-explorer-body';
+import { StudioThreadsExplorer } from './studio-threads-explorer';
 import { OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@/domains/observability/list-polling';
 import { savedViewFromSearchParams } from '@/domains/observability/saved-view-state';
 import { SavedViewsProvider } from '@/domains/observability/saved-views';
@@ -42,36 +49,32 @@ const setHandlers = (
     http.post(THREADS_QUERY_URL, () => HttpResponse.json(threads)),
   );
 
-// Rendered with no router: the body only talks to its host through props.
-const renderBody = () => {
+// Rendered with no router: the explorer only talks to its host through props.
+const renderExplorer = () => {
   const onSelectedThreadChange = vi.fn<(threadId: string | undefined) => void>();
   const { unmount } = renderWithProviders(
-    <ThreadsExplorerBody selectedThreadId={undefined} onSelectedThreadChange={onSelectedThreadChange} />,
+    <StudioThreadsExplorer selectedThreadId={undefined} onSelectedThreadChange={onSelectedThreadChange} />,
   );
   return { onSelectedThreadChange, unmount };
 };
 
 /**
- * The body inside a stand-in router whose URL starts as `initial`, under a saved views store when
+ * The explorer inside a stand-in router whose URL starts as `initial`, under a saved views store when
  * one is given; returns each thread query sent.
  */
-const renderBodyAtUrl = (initial: string, savedViews?: SavedViewsSource) => {
+const renderExplorerAtUrl = (initial: string, savedViews?: SavedViewsSource) => {
   const queries: ThreadQueryArgs[] = [];
   server.use(
     http.post(THREADS_QUERY_URL, async ({ request }) => {
-      queries.push((await request.json()) as ThreadQueryArgs);
+      const query: ThreadQueryArgs = await request.json();
+      queries.push(query);
       return HttpResponse.json(threadRowsPage);
     }),
   );
   const body = (
     <SearchParamsHost initial={initial}>
       {urlState => (
-        <ThreadsExplorerBody
-          selectedThreadId={undefined}
-          onSelectedThreadChange={() => {}}
-
-          urlState={urlState}
-        />
+        <StudioThreadsExplorer selectedThreadId={undefined} onSelectedThreadChange={() => {}} urlState={urlState} />
       )}
     </SearchParamsHost>
   );
@@ -87,18 +90,58 @@ const renderBodyAtUrl = (initial: string, savedViews?: SavedViewsSource) => {
   return { queries };
 };
 
-/** The body next to the traces and spans column selections, which live in their own storage. */
-function BodyWithOtherListsColumns() {
+/** The explorer next to the traces and spans column selections, which live in their own storage. */
+function ExplorerWithOtherListsColumns() {
   const traces = useTraceColumnPreferences();
   const spans = useTraceColumnPreferences({ scope: 'spans' });
   return (
     <>
-      <ThreadsExplorerBody selectedThreadId={undefined} onSelectedThreadChange={() => {}} />
+      <StudioThreadsExplorer selectedThreadId={undefined} onSelectedThreadChange={() => {}} />
       <output data-testid="traces-columns">{traces.preferences.visibleColumns.join(',')}</output>
       <output data-testid="spans-columns">{spans.preferences.visibleColumns.join(',')}</output>
     </>
   );
 }
+
+/** The end of the list is always in view, so the list asks for the next page as soon as it has one. */
+class EndOfListInView implements IntersectionObserver {
+  readonly root = null;
+  readonly rootMargin = '';
+  readonly scrollMargin = '';
+  readonly thresholds = [];
+  constructor(private callback: IntersectionObserverCallback) {}
+  observe(target: Element) {
+    const rect = target.getBoundingClientRect();
+    this.callback(
+      [
+        {
+          target,
+          isIntersecting: true,
+          intersectionRatio: 1,
+          boundingClientRect: rect,
+          intersectionRect: rect,
+          rootBounds: null,
+          time: 0,
+        },
+      ],
+      this,
+    );
+  }
+  unobserve() {}
+  disconnect() {}
+  takeRecords() {
+    return [];
+  }
+}
+
+const JSDOM_INTERSECTION_OBSERVER = globalThis.IntersectionObserver;
+
+/** A promise a handler can wait on, and the function that settles it. */
+const hold = () => {
+  let release = () => {};
+  const held = new Promise<void>(resolve => (release = resolve));
+  return { held, release };
+};
 
 const turnOnStreamingColumns = async () => {
   // The host holds the picker's place with a disabled button until it knows what the store offers.
@@ -109,7 +152,7 @@ const turnOnStreamingColumns = async () => {
   fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 };
 
-describe('ThreadsExplorerBody', () => {
+describe('ThreadsExplorer', () => {
   useFixedChartSize(1200, 800);
   // Base UI ScrollArea calls getAnimations once a ResizeObserver exists; jsdom has no Web Animations API.
   beforeAll(() => {
@@ -120,7 +163,7 @@ describe('ThreadsExplorerBody', () => {
     it('lists each thread by its agent', async () => {
       setHandlers(threadRowsPage);
 
-      renderBody();
+      renderExplorer();
 
       expect(await screen.findByText('Weather Agent')).toBeTruthy();
       expect(screen.getByText('Support Agent')).toBeTruthy();
@@ -129,7 +172,7 @@ describe('ThreadsExplorerBody', () => {
     it("shows each thread's message count", async () => {
       setHandlers(threadRowsPage);
 
-      renderBody();
+      renderExplorer();
 
       const weatherRow = await screen.findByRole('button', { name: /Weather Agent/ });
       const supportRow = screen.getByRole('button', { name: /Support Agent/ });
@@ -151,7 +194,7 @@ describe('ThreadsExplorerBody', () => {
     it('labels them TTFC and TTFT and shows how long each thread took to stream its first chunk and token', async () => {
       setHandlers(threadRowsPage);
 
-      renderBody();
+      renderExplorer();
       await turnOnStreamingColumns();
 
       expect(await screen.findByText('TTFC')).toBeTruthy();
@@ -164,12 +207,12 @@ describe('ThreadsExplorerBody', () => {
     it('keeps the selection for the next visit, apart from the traces and spans lists', async () => {
       setHandlers(threadRowsPage);
 
-      const { unmount } = renderWithProviders(<BodyWithOtherListsColumns />);
+      const { unmount } = renderWithProviders(<ExplorerWithOtherListsColumns />);
       await turnOnStreamingColumns();
       await screen.findByText('412ms');
       unmount();
 
-      renderWithProviders(<BodyWithOtherListsColumns />);
+      renderWithProviders(<ExplorerWithOtherListsColumns />);
 
       expect(await screen.findByText('538ms')).toBeTruthy();
       expect(screen.getByTestId('traces-columns').textContent).not.toContain('timeToFirst');
@@ -182,13 +225,13 @@ describe('ThreadsExplorerBody', () => {
 
     it('leaves both columns out of the list', async () => {
       setHandlers(threadRowsPage);
-      const { unmount } = renderBody();
+      const { unmount } = renderExplorer();
       await turnOnStreamingColumns();
       await screen.findByText('412ms');
       unmount();
 
       setHandlers(threadRowsPage, noStreamingTimingsThreadCapabilities);
-      renderBody();
+      renderExplorer();
 
       expect(await screen.findByText('Weather Agent')).toBeTruthy();
       expect(screen.queryByText('TTFC')).toBeNull();
@@ -201,7 +244,7 @@ describe('ThreadsExplorerBody', () => {
     it('asks the host to open that thread', async () => {
       setHandlers(threadRowsPage);
 
-      const { onSelectedThreadChange } = renderBody();
+      const { onSelectedThreadChange } = renderExplorer();
       fireEvent.click(await screen.findByText('Support Agent'));
 
       expect(onSelectedThreadChange).toHaveBeenCalledWith('thread-2');
@@ -213,7 +256,7 @@ describe('ThreadsExplorerBody', () => {
       setHandlers(threadRowsPage);
       server.use(http.post(THREADS_QUERY_URL, () => HttpResponse.json({ error: 'boom' }, { status: 500 })));
 
-      renderBody();
+      renderExplorer();
 
       expect(await screen.findByText('Failed to load threads')).toBeTruthy();
     });
@@ -223,9 +266,65 @@ describe('ThreadsExplorerBody', () => {
     it('shows the empty state', async () => {
       setHandlers(emptyThreadRows);
 
-      renderBody();
+      renderExplorer();
 
       expect(await screen.findByRole('heading', { name: 'No threads for the last 7 days' })).toBeTruthy();
+    });
+  });
+
+  describe('while the first page loads', () => {
+    it("holds the list's place with skeleton rows under the filter bar", async () => {
+      setHandlers(threadRowsPage);
+      const firstPage = hold();
+      server.use(
+        http.post(THREADS_QUERY_URL, async () => {
+          await firstPage.held;
+          return HttpResponse.json(threadRowsPage);
+        }),
+      );
+
+      renderExplorer();
+
+      expect(await screen.findByRole('status', { name: 'Loading threads' })).toBeTruthy();
+      expect(screen.getByPlaceholderText('Filter threads')).toBeTruthy();
+      expect(screen.queryByText('Weather Agent')).toBeNull();
+
+      firstPage.release();
+
+      expect(await screen.findByText('Weather Agent')).toBeTruthy();
+      expect(screen.queryByRole('status', { name: 'Loading threads' })).toBeNull();
+    });
+  });
+
+  describe('when the end of the list is in view and the store has another page', () => {
+    beforeAll(() => vi.stubGlobal('IntersectionObserver', EndOfListInView));
+    afterAll(() => vi.stubGlobal('IntersectionObserver', JSDOM_INTERSECTION_OBSERVER));
+
+    it('says more threads are loading, then appends the page after the cursor', async () => {
+      setHandlers(threadRowsFirstPage);
+      const nextPage = hold();
+      const pages: ThreadQueryRequest['page'][] = [];
+      server.use(
+        http.post(THREADS_QUERY_URL, async ({ request }) => {
+          const body: ThreadQueryRequest = await request.json();
+          pages.push(body.page);
+          if (body.page?.after !== THREAD_ROWS_NEXT_CURSOR) return HttpResponse.json(threadRowsFirstPage);
+          await nextPage.held;
+          return HttpResponse.json(threadRowsNextPage);
+        }),
+      );
+
+      renderExplorer();
+
+      expect(await screen.findByRole('status', { name: 'Loading more threads' })).toBeTruthy();
+      expect(screen.getByText('Weather Agent')).toBeTruthy();
+
+      nextPage.release();
+
+      expect(await screen.findByText('Billing Agent')).toBeTruthy();
+      expect(screen.getByText('Weather Agent')).toBeTruthy();
+      expect(pages.at(-1)).toEqual({ limit: 25, after: THREAD_ROWS_NEXT_CURSOR });
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading more threads' })).toBeNull());
     });
   });
 
@@ -238,13 +337,13 @@ describe('ThreadsExplorerBody', () => {
       setHandlers(threadRowsPage);
       server.use(
         http.post(THREADS_QUERY_URL, async ({ request }) => {
-          const body = (await request.json()) as { orderBy?: Array<{ field: string }> };
+          const body: ThreadQueryArgs = await request.json();
           return HttpResponse.json(body.orderBy?.[0]?.field === 'endedAt' ? threadHeadPage : threadRowsPage);
         }),
       );
       vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'], shouldAdvanceTime: true });
 
-      renderBody();
+      renderExplorer();
       expect(await screen.findAllByText('Weather Agent')).toHaveLength(1);
 
       await act(async () => {
@@ -263,7 +362,7 @@ describe('ThreadsExplorerBody', () => {
     it('sends both conditions when the store records both', async () => {
       setHandlers(threadRowsPage);
 
-      const { queries } = renderBodyAtUrl(STREAMING_FILTERS);
+      const { queries } = renderExplorerAtUrl(STREAMING_FILTERS);
       await screen.findByText('Weather Agent');
 
       await waitFor(() =>
@@ -283,7 +382,7 @@ describe('ThreadsExplorerBody', () => {
         }),
       );
 
-      const { queries } = renderBodyAtUrl(STREAMING_FILTERS);
+      const { queries } = renderExplorerAtUrl(STREAMING_FILTERS);
       await screen.findByText('Weather Agent');
       await waitFor(() => expect(onCapabilities).toHaveBeenCalled());
 
@@ -298,7 +397,9 @@ describe('ThreadsExplorerBody', () => {
     it('queries threads with them', async () => {
       setHandlers(threadRowsPage);
 
-      const { queries } = renderBodyAtUrl('filter.entityName=Support+Agent&sort=startedAt&dir=asc&datePreset=last-24h');
+      const { queries } = renderExplorerAtUrl(
+        'filter.entityName=Support+Agent&sort=startedAt&dir=asc&datePreset=last-24h',
+      );
       await screen.findByText('Weather Agent');
 
       const [query] = queries;
@@ -314,7 +415,7 @@ describe('ThreadsExplorerBody', () => {
     it('writes the sort to the URL and keeps the other params', async () => {
       setHandlers(threadRowsPage);
 
-      renderBodyAtUrl('threadId=thread-2&filter.entityName=Support+Agent');
+      renderExplorerAtUrl('threadId=thread-2&filter.entityName=Support+Agent');
       fireEvent.click(await screen.findByRole('button', { name: /^Start, sorted descending/ }));
 
       await waitFor(() =>
@@ -329,7 +430,7 @@ describe('ThreadsExplorerBody', () => {
     it('queries the wider window and writes it to the URL', async () => {
       setHandlers(threadRowsPage);
 
-      const { queries } = renderBodyAtUrl('threadId=thread-2');
+      const { queries } = renderExplorerAtUrl('threadId=thread-2');
       await screen.findByText('Weather Agent');
       fireEvent.click(screen.getByRole('button', { name: /Last 7 days/ }));
       fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Last 30 days' }));
@@ -347,7 +448,7 @@ describe('ThreadsExplorerBody', () => {
 
     it('shows no saved views when the host does not store them', async () => {
       setHandlers(threadRowsPage);
-      renderBodyAtUrl(URL_BY_HAND);
+      renderExplorerAtUrl(URL_BY_HAND);
       await screen.findByText('Weather Agent');
 
       expect(screen.queryByLabelText(/^View: /)).toBeNull();
@@ -357,7 +458,7 @@ describe('ThreadsExplorerBody', () => {
       setHandlers(threadRowsPage);
       const state = savedViewFromSearchParams('threads', new URLSearchParams(URL_BY_HAND));
       const source = createInMemorySavedViewsSource([{ name: 'Support', state }]);
-      const { queries } = renderBodyAtUrl('', source);
+      const { queries } = renderExplorerAtUrl('', source);
       await screen.findByText('Weather Agent');
 
       fireEvent.click(await screen.findByLabelText(/^View: /));

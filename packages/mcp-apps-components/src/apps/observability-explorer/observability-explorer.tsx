@@ -4,7 +4,6 @@ import { Tabs, TabList, Tab, TabContent } from '@mastra/playground-ui/components
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useObservabilityViews } from '@mastra/playground-ui/domains/observability/hooks/use-observability-views';
-import { ThreadsExplorerBody } from '@mastra/playground-ui/domains/threads/components/threads-explorer-body';
 import {
   DEFAULT_TRACES_FILTERS,
   DEFAULT_TRACES_SORT,
@@ -47,6 +46,7 @@ import {
 } from './opened-filters';
 import { SpansList } from './spans-list';
 import { ThreadDrawer } from './thread-drawer';
+import { ThreadsList } from './threads-list';
 
 type Args = Record<string, unknown>;
 type View = 'traces' | 'spans' | 'threads' | 'logs' | 'metrics';
@@ -312,10 +312,14 @@ function SpansTab({ app }: { app: App }) {
 }
 
 function ThreadsTab() {
+  const { data: capabilities, isLoading } = useObservabilityCapabilities();
   const [threadId, setThreadId] = useState<string>();
+  if (isLoading) return <TracesPageSkeleton />;
+  // The tab shows only for a store that reports thread queries.
+  if (!capabilities) return null;
   return (
     <>
-      <ThreadsExplorerBody selectedThreadId={threadId} onSelectedThreadChange={setThreadId} />
+      <ThreadsList capabilities={capabilities} selectedThreadId={threadId} onSelectedThreadChange={setThreadId} />
       <ThreadDrawer threadId={threadId} onClose={() => setThreadId(undefined)} />
     </>
   );

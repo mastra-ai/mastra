@@ -138,6 +138,20 @@ it("lists traces from a server that can't report its store's capabilities", asyn
   expect(mcp.calls.some(call => call.tool === 'list_traces')).toBe(true);
 });
 
+it("lists the store's threads on the Threads tab through query_threads", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+
+  fireEvent.click(await screen.findByRole('tab', { name: 'Threads' }));
+
+  expect(await screen.findByText('concierge-agent')).toBeTruthy();
+  expect(screen.getByText('billing-agent')).toBeTruthy();
+  // The first page asks for threads with trace activity in the window, newest first, and passed the real schema.
+  const [query] = mcp.calls.filter(call => call.tool === 'query_threads');
+  expect(query?.args.orderBy).toEqual([{ field: 'startedAt', direction: 'desc' }]);
+  expect(Object.keys(query?.args.timeRange ?? {})).toEqual(['traces']);
+});
+
 it("opens the model's log query on the Logs tab and keeps its level until cleared", async () => {
   const mcp = observabilityExplorerServer({ traceQuery: true, logs: true });
   await openList(mcp, 'list_logs', { level: 'error' });

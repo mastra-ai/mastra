@@ -1,6 +1,8 @@
 import {
   listLogsArgsSchema,
   listLogsResponseSchema,
+  threadQueryRequestSchema,
+  threadQueryResponseSchema,
   traceQueryRequestSchema,
   traceQueryResponseSchema,
 } from '@mastra/core/storage';
@@ -54,6 +56,34 @@ const listRow = (trace: (typeof traces)[number]) => ({
   updatedAt: trace.endedAt,
 });
 
+/** Two conversations, as `query_threads` returns them: each a thread of runs by one agent. */
+const threadRows = [
+  { threadId: 'thread-1', entityName: 'concierge-agent', startedAt: at(20), endedAt: at(40), traceCount: 3 },
+  { threadId: 'thread-2', entityName: 'billing-agent', startedAt: at(25), endedAt: at(30), traceCount: 1 },
+].map(thread => ({
+  ...thread,
+  organizationId: null,
+  firstTraceId: `${thread.threadId}-trace-1`,
+  lastTraceId: `${thread.threadId}-trace-${thread.traceCount}`,
+  resourceId: null,
+  userId: null,
+  entityType: 'agent',
+  entityId: thread.entityName,
+  entityVersionId: null,
+  runId: null,
+  sessionId: null,
+  requestId: null,
+  serviceName: null,
+  experimentId: null,
+  environment: null,
+  executionSource: null,
+  status: 'success' as const,
+  timeToFirstChunkMs: null,
+  inputPreview: null,
+  outputPreview: null,
+  errorPreview: null,
+}));
+
 /** One log line per run: the support agent's carrier lookup failed. */
 const logRecords = [
   { level: 'info' as const, message: 'Forecast fetched for Lisbon', traceId: 'trace-1', entityName: 'weather-agent' },
@@ -77,9 +107,10 @@ function matches(where: unknown, trace: (typeof traces)[number]): boolean {
 
 /**
  * What `get_observability_capabilities` reports for a store that runs trace queries (the shape DuckDB reports),
- * less the aggregates, discovery and span/thread queries this server doesn't serve; or for one that only lists.
+ * less the aggregates, discovery and span queries this server doesn't serve; or for one that only lists. With
+ * `threads`, the store also lists thread rows.
  */
-function capabilities(traceQuery: boolean, logs: boolean) {
+function capabilities(traceQuery: boolean, logs: boolean, threads: boolean) {
   const queries = {
     traceQuery,
     traceQueryTextSearch: false,
@@ -110,8 +141,8 @@ function capabilities(traceQuery: boolean, logs: boolean) {
     ...queries,
     traceQueryDiscovery: false,
     traceAggregate: false,
-    threadQuery: false,
-    threadQueryRows: false,
+    threadQuery: threads,
+    threadQueryRows: threads,
     spanQuery: false,
     spanQueryTextSearch: false,
     spanQueryContextFields: false,
@@ -128,16 +159,17 @@ function capabilities(traceQuery: boolean, logs: boolean) {
  * The observability tools the observability explorer calls, answering as the built-in server does for a store that runs
  * trace queries (`traceQuery`) or one that only lists traces. Requests are validated as the real tools validate
  * them: `query_traces` with core's request schema, `list_traces` with integer paging. With `logs`, the store
- * also keeps logs and the caller can read them through `list_logs`, filtered by `level`.
+ * also keeps logs and the caller can read them through `list_logs`, filtered by `level`. With `threads`, it lists
+ * thread rows through `query_threads`, validated with core's request schema, and names the values it has seen.
  */
-function capabilitiesTool(traceQuery: boolean, logs: boolean) {
+function capabilitiesTool(traceQuery: boolean, logs: boolean, threads: boolean) {
   return createTool({
     id: 'get_observability_capabilities',
     description: 'Store capabilities',
     inputSchema: z.object({}),
     execute: async () => ({
       observabilityStorageType: 'Test',
-      capabilities: capabilities(traceQuery, logs),
+      capabilities: capabilities(traceQuery, logs, threads),
       tools: { logs, metrics: false },
     }),
   });
@@ -157,10 +189,12 @@ function failingCapabilitiesTool() {
 export function observabilityExplorerServer({
   traceQuery,
   logs = false,
+  threads = false,
   withCapabilities = true,
 }: {
   traceQuery: boolean;
   logs?: boolean;
+  threads?: boolean;
   /** `false` plays a server that can't report its store's capabilities: the tool fails. */
   withCapabilities?: boolean;
 }) {
@@ -212,6 +246,29 @@ export function observabilityExplorerServer({
     }),
   };
 
+  const threadTools = {
+    query_threads: createTool({
+      id: 'query_threads',
+      description: 'Queries threads',
+      inputSchema: z.object({}).passthrough(),
+      execute: async args => {
+        record('query_threads', args);
+        threadQueryRequestSchema.parse(args);
+        return threadQueryResponseSchema.parse({ threads: threadRows, page: { next: null } });
+      },
+    }),
+    list_observability_values: createTool({
+      id: 'list_observability_values',
+      description: 'Values seen in observability data',
+      inputSchema: z.object({ kind: z.string() }).passthrough(),
+      execute: async ({ kind }) => {
+        if (kind === 'entityNames') return { names: threadRows.map(thread => thread.entityName) };
+        if (kind === 'environments') return { environments: [] };
+        throw new Error(`Unsupported kind in test server: ${kind}`);
+      },
+    }),
+  };
+
   const server = new MCPServer({
     id: 'traces',
     name: 'Traces',
@@ -219,7 +276,10 @@ export function observabilityExplorerServer({
     tools: {
       ...(traceQuery ? queryTools : listTools),
       ...(logs ? logTools : {}),
-      get_observability_capabilities: withCapabilities ? capabilitiesTool(traceQuery, logs) : failingCapabilitiesTool(),
+      ...(threads ? threadTools : {}),
+      get_observability_capabilities: withCapabilities
+        ? capabilitiesTool(traceQuery, logs, threads)
+        : failingCapabilitiesTool(),
       get_trace: createTool({
         id: 'get_trace',
         description: 'Reads a trace',
