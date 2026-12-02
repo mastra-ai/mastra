@@ -25,6 +25,7 @@ import { ValkeyStreamsPubSub } from '@mastra/valkey-streams';
 import { GlideClient } from '@valkey/valkey-glide';
 
 // One GLIDE configuration for the pubsub and the cache, so both reach the same Valkey.
+// The top-level await below needs an ES module entry point, as in projects created with create-mastra.
 const valkey = { addresses: [{ host: process.env.VALKEY_HOST!, port: Number(process.env.VALKEY_PORT ?? 6379) }] };
 
 export const mastra = new Mastra({
