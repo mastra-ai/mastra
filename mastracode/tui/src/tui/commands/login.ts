@@ -13,16 +13,18 @@ import { LoginSelectorComponent } from '../components/login-selector.js';
 import { showModalOverlay } from '../overlay.js';
 import type { SlashCommandContext } from './types.js';
 
-/** Each account with its owner, unless its name is the owner already. */
+/** Each account with its owner, unless its name is the owner already, with or without the provider prefix. */
 function toManagedAccounts(providerId: string, accounts: OAuthAccountRecord[]) {
   const provider = getOAuthProviders().find(p => p.id === providerId);
+  const providerName = provider?.name ?? providerId;
   return accounts.map(account => {
     const owner = provider?.getAccountOwner?.(account);
+    const named = owner && (account.label === owner || account.label === withProviderPrefix(providerName, owner));
     return {
       id: account.id,
       label: account.label,
       active: account.active,
-      ...(owner && account.label !== owner ? { owner } : {}),
+      ...(owner && !named ? { owner } : {}),
     };
   });
 }
