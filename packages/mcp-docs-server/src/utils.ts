@@ -13,6 +13,17 @@ export function fromPackageRoot(relative: string) {
   return path.resolve(__dirname, `../`, relative);
 }
 
+/** Resolves `segments` under `base`, or returns `undefined` if the result would leave `base`. */
+export function resolveInside(base: string, ...segments: string[]): string | undefined {
+  const root = path.resolve(base);
+  const target = path.resolve(root, ...segments);
+  const relative = path.relative(root, target);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return undefined;
+  }
+  return target;
+}
+
 // can't use console.log() because it writes to stdout which will interfere with the MCP Stdio protocol
 export const log = console.error;
 

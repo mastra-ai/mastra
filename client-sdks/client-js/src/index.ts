@@ -154,6 +154,7 @@ export type {
   WorkItemBoardSource,
   WorkItemFilterOptionsResponse,
   WorkItemListQuery,
+  WorkItemRunStateResponse,
   WorkItemSessionRef,
   WorkItemSessionRepositoryResponse,
   WorkItemStageEntry,

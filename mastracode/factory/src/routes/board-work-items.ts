@@ -141,6 +141,15 @@ function patchedFields(patch: Record<string, unknown>): string[] {
   return Object.keys(patch).filter(key => patch[key] !== undefined);
 }
 
+/** Audits a change that is already saved: a failed emit must not turn the saved change into an error. */
+export async function emitCommitted(audit: AuditEmitter, event: Parameters<AuditEmitter['emit']>[0]): Promise<void> {
+  try {
+    await audit.emit(event);
+  } catch (error) {
+    console.warn('[Factory] Unable to audit a saved work-item change.', error);
+  }
+}
+
 /** Records a card's non-stage edit. */
 export async function auditWorkItemPatch({
   audit,
@@ -153,7 +162,7 @@ export async function auditWorkItemPatch({
   item: Card;
   patch: Record<string, unknown>;
 }): Promise<void> {
-  await audit.emit({
+  await emitCommitted(audit, {
     context,
     input: {
       action: 'factory.work_item.updated',
@@ -339,6 +348,8 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
           if (body === undefined) return c.json({ error: 'Invalid JSON body' }, 400);
           const input = parseCreateWorkItem(body);
           if (!input) return c.json({ error: 'invalid_work_item' }, 400);
+          // Filing (and source-key reuse) goes through the host's transition engine; refuse before any write.
+          if (!boardEngine) return c.json({ error: 'factory_transitions_unavailable' }, 503);
           try {
             const created = await createFactoryWorkItem({
               workItems,
@@ -346,7 +357,7 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
               boardEngine,
               intakeRoutes: this.deps.intakeRoutes,
               intakeEvaluator: this.deps.intakeEvaluator,
-              audit: auditInput => audit.emit({ context: loose(c), input: auditInput }),
+              audit: auditInput => emitCommitted(audit, { context: loose(c), input: auditInput }),
               orgId: resolved.orgId,
               userId: resolved.userId,
               factoryProjectId: resolved.factoryProjectId,
@@ -365,7 +376,7 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
               case 'reused': {
                 // Source-key reuse: the POST updated an existing card, not created one.
                 const { stages: _stages, sessions: _sessions, ...boundedPatch } = input;
-                await audit.emit({
+                await emitCommitted(audit, {
                   context: loose(c),
                   input: {
                     action: 'factory.work_item.updated',
@@ -484,6 +495,7 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
               factoryProjectId: existing.factoryProjectId,
             });
             const board = boards.get(patch.board);
+            // Assigning a board takes exactly one stage; any other count is an invalid migration phase.
             const stage = patch.stages?.length === 1 ? patch.stages[0] : undefined;
             if (existing.board !== null) {
               return c.json({ error: 'board_already_assigned' }, 409);
@@ -557,7 +569,7 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
           } catch (error) {
             console.warn("[Factory] Unable to end a deleted card's board run.", error);
           }
-          await audit.emit({
+          await emitCommitted(audit, {
             context: loose(c),
             input: {
               action: 'factory.work_item.deleted',

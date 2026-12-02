@@ -7,7 +7,7 @@ description: "Browse Model Oracle AI model IDs, capabilities, and context window
 
 # <img src="https://models.dev/logos/model-oracle-ai.svg" alt="Model Oracle AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Model Oracle AI
 
-Access 15 Model Oracle AI models through Mastra's model router. Authentication is handled automatically using the `MODEL_ORACLE_API_KEY` environment variable.
+Access 14 Model Oracle AI models through Mastra's model router. Authentication is handled automatically using the `MODEL_ORACLE_API_KEY` environment variable.
 
 Learn more in the [Model Oracle AI documentation](https://modeloracle.com/setup/).
 
@@ -212,18 +212,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": null,
     "outputCost": null
-  },
-  {
-    "model": "model-oracle-ai/o4-mini",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 100000,
-    "inputCost": null,
-    "outputCost": null
   }
 ]}
 />
@@ -262,7 +250,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "model-oracle-ai/o4-mini"
+      ? "model-oracle-ai/gpt-5.5"
       : "model-oracle-ai/auto";
   }
 });

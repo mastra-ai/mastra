@@ -7,7 +7,7 @@ description: "Browse SOKKAN Router model IDs, capabilities, context windows, and
 
 # <img src="https://models.dev/logos/sokkan.svg" alt="SOKKAN Router logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />SOKKAN Router
 
-Access 5 SOKKAN Router models through Mastra's model router. Authentication is handled automatically using the `SOKKAN_API_KEY` environment variable.
+Access 4 SOKKAN Router models through Mastra's model router. Authentication is handled automatically using the `SOKKAN_API_KEY` environment variable.
 
 Learn more in the [SOKKAN Router documentation](https://router.sokkan.ch/docs).
 
@@ -58,18 +58,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.5
   },
   {
-    "model": "sokkan/openai/gpt-oss-20b",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 65536,
-    "maxOutput": 65536,
-    "inputCost": 0.015,
-    "outputCost": 0.075
-  },
-  {
     "model": "sokkan/qwen/qwen3.5-397b-a17b",
     "imageInput": true,
     "audioInput": false,
@@ -101,7 +89,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 131072,
-    "maxOutput": 32768,
+    "maxOutput": 131072,
     "inputCost": 0.2,
     "outputCost": 2.5
   }

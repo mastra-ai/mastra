@@ -26,7 +26,8 @@ interface ObservabilityRegistryConfig {
   {
     name: 'default',
     type: '{ enabled?: boolean }',
-    description: 'Enable default configuration with MastraStorageExporter and MastraPlatformExporter',
+    description:
+      '**Deprecated.** Use explicit `configs` with MastraStorageExporter, MastraPlatformExporter, and SensitiveDataFilter instead. Enables default configuration with MastraStorageExporter and MastraPlatformExporter',
     required: false,
   },
   {
@@ -220,7 +221,7 @@ interface ObservabilityInstanceConfig {
             name: 'level',
             type: 'LogLevel',
             description:
-              "Minimum log level to forward. One of 'debug', 'info', 'warn', 'error', 'fatal' (default: 'debug')",
+              "Minimum log level to forward. One of 'debug', 'info', 'warn', 'error', 'fatal' (default: 'warn')",
             isOptional: true,
           },
         ],

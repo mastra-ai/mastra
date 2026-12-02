@@ -2,7 +2,14 @@ import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations
 import { StorageDomain } from '../base';
 import type { KnowledgeImportersStorage } from './importers';
 import { KnowledgeMoveTooLargeError, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from './pages';
-import type { KnowledgeNote, KnowledgePage, KnowledgePageStore, KnowledgePageWrite, KnowledgeReadScope } from './pages';
+import type {
+  KnowledgeListedPin,
+  KnowledgeNote,
+  KnowledgePage,
+  KnowledgePageStore,
+  KnowledgePageWrite,
+  KnowledgeReadScope,
+} from './pages';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
@@ -37,6 +44,19 @@ export interface KnowledgeStorageCapabilities {
    * report it, and core refuses oldest-first activity reads on them.
    */
   supportsActivityAscending?: boolean;
+  /**
+   * `movePage` and batched `move` writes accept a new `key`. Importer items placed by `path` need
+   * it, since a path change renames the page's key; adapters without it refuse those items.
+   */
+  supportsPageRekey?: boolean;
+  /**
+   * A write transaction excludes every other write transaction from its start (one at a time in
+   * process, or the database's write lock held from BEGIN, as SQLite's write transactions do), and
+   * `lockPages` holds nothing. Importer flushes then read their rows once instead of again after
+   * locking. Where a write made outside any transaction can land at once (the in-memory store), the
+   * flag still applies: `lockPages` holds nothing there, so a second read adds reads and no isolation.
+   */
+  serializedWriteTransactions?: boolean;
 }
 
 /** @experimental */
@@ -239,14 +259,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }
 
   /**
-   * On a {@link transaction} view: locks the pages' rows against other writers until commit. A no-op
-   * on stores whose transactions already exclude every other writer (one write transaction at a
-   * time).
+   * On a {@link transaction} view: locks the pages' rows against other writers until commit, and
+   * returns the id and version of each row it locked (a page that is gone has none). A no-op that
+   * returns nothing on stores whose transactions already exclude every other writer (one write
+   * transaction at a time). A store may also return nothing (`undefined`, its contract before
+   * versions were returned): callers then have no versions to check and read the rows again.
    *
    * @experimental
    */
-  lockPages(_ids: string[]): Promise<void> {
-    return Promise.resolve();
+  lockPages(_ids: string[]): Promise<{ id: string; version: number }[] | void> {
+    return Promise.resolve([]);
   }
 
   /**
@@ -399,6 +421,32 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     paths: string[][];
     read: KnowledgeReadScope;
   }): Promise<(KnowledgePage | null)[]>;
+  /**
+   * For each lookup, what {@link getPageByPath} returns for its `scopeId` and `path`, in input order.
+   * Like {@link getPagesByPaths}, but the paths may be under different scopes.
+   *
+   * @experimental
+   */
+  getPagesAtPaths?(input: {
+    lookups: { scopeId: string; path: string[] }[];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]>;
+  /**
+   * What {@link listPins} returns tier by tier, in one call: pins whose audience intersects a tier,
+   * ranked by the first tier they match, newest first within it (`createdAt` desc, then `id` desc),
+   * each pin once, at most `limit`. Takes the other {@link listPins} filters. `count` adds `total`,
+   * the number of pins matching any tier.
+   *
+   * @experimental
+   */
+  listPinsByTier?(input: {
+    tiers: string[][];
+    read: KnowledgeReadScope;
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    limit?: number;
+  }): Promise<{ pins: KnowledgeListedPin[]; total?: number }>;
   /**
    * For each parent, the position {@link createPage} places a new child after: the position of its
    * last live child, or `null` with none. Every requested id is a key. Takes no read scope, like

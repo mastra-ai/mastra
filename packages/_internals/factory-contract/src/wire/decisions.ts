@@ -6,6 +6,7 @@ export const FACTORY_DISPATCH_FAILURE_CODES = [
   'source_repository_missing',
   'source_repository_ambiguous',
   'unsupported_provider_item',
+  'unsupported_agent',
   'notification_delivery_failed',
   'run_terminal_event_missing',
   'run_incomplete',

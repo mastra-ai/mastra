@@ -105,6 +105,68 @@ describe('ToolsSection', () => {
     expect(screen.getByText('Connect tools')).toBeTruthy();
     expect(screen.getByText('Linear')).toBeTruthy();
   });
+
+  it('turns a connection on through the host selection and shows a failed save', () => {
+    const onToggle = vi.fn();
+    withHost(
+      {
+        tools: {
+          title: 'Tools',
+          description: 'Tools',
+          connections: {
+            status: 'success',
+            connections: [
+              {
+                id: 'c1',
+                integrationId: 'linear',
+                providerName: 'Linear',
+                logoUrl: null,
+                accountLabel: null,
+                status: 'active',
+              },
+            ],
+          },
+          toolList: { status: 'success', tools: [], otherLabel: 'Other', onRetry: () => {} },
+          manageHref: '/connect',
+          selection: { enabledIds: [], onToggle, errorMessage: 'Only admins can change Factory tools' },
+        },
+      },
+      <ToolsSection />,
+    );
+    const toggle = screen.getByRole('switch', { name: 'Select Linear' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    expect(onToggle).toHaveBeenCalledWith('c1', true);
+    expect(screen.getByText('Only admins can change Factory tools')).toBeTruthy();
+  });
+
+  it('names same-provider switches apart and toggles the one picked', () => {
+    const onToggle = vi.fn();
+    const linear = (id: string) => ({
+      id,
+      integrationId: 'linear',
+      providerName: 'Linear',
+      logoUrl: null,
+      accountLabel: null,
+      status: 'active' as const,
+    });
+    withHost(
+      {
+        tools: {
+          title: 'Tools',
+          description: 'Tools',
+          connections: { status: 'success', connections: [linear('c1'), linear('c2')] },
+          toolList: { status: 'success', tools: [], otherLabel: 'Other', onRetry: () => {} },
+          manageHref: '/connect',
+          selection: { enabledIds: [], onToggle },
+        },
+      },
+      <ToolsSection />,
+    );
+    fireEvent.click(screen.getByRole('switch', { name: 'Select Linear – c2' }));
+    expect(onToggle).toHaveBeenCalledWith('c2', true);
+    expect(screen.getByRole('switch', { name: 'Select Linear – c1' })).toBeTruthy();
+  });
 });
 
 describe('BehaviorSection', () => {

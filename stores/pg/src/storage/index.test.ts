@@ -7,26 +7,57 @@ import {
   createDomainIndexTests,
 } from '@internal/storage-test-utils';
 import { Mastra } from '@mastra/core/mastra';
+import type { CreateIndexOptions } from '@mastra/core/storage';
 import { TABLE_THREADS } from '@mastra/core/storage';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { Pool } from 'pg';
-import { describe, it, expect, vi } from 'vitest';
+import { afterAll, describe, it, expect, vi } from 'vitest';
 import { z } from 'zod/v4';
 
+import { schemaNamePrefix } from '../shared/schema-name';
+import { PoolAdapter } from './client';
+import { generateIndexSQL } from './db';
+import { buildConstraintName, POSTGRES_IDENTIFIER_MAX_LENGTH } from './db/constraint-utils';
+import { BackgroundTasksPG } from './domains/background-tasks';
+import { ChannelsPG } from './domains/channels';
 import { DatasetsPG } from './domains/datasets';
 import { ExperimentsPG } from './domains/experiments';
+import { MCPClientsPG } from './domains/mcp-clients';
+import { MCPServersPG } from './domains/mcp-servers';
 import { MemoryPG } from './domains/memory';
+import { NotificationsPG } from './domains/notifications';
+import { ObservabilityPG } from './domains/observability';
+import { PromptBlocksPG } from './domains/prompt-blocks';
+import { SchedulesPG } from './domains/schedules';
+import { ScorerDefinitionsPG } from './domains/scorer-definitions';
 import { ScoresPG } from './domains/scores';
-import { WorkflowsPG } from './domains/workflows';
+import { SkillsPG } from './domains/skills';
+import { ToolProviderConnectionsPG } from './domains/tool-provider-connections';
+import { WorkflowDefinitionsPG } from './domains/workflow-definitions';
+import { WorkflowsPG, workflowSnapshotStatusIndexName, workflowSnapshotThreadIdIndexName } from './domains/workflows';
+import { WorkspacesPG } from './domains/workspaces';
 import { pgTests, TEST_CONFIG, connectionString } from './test-utils';
-import { PostgresStore } from '.';
+import { PostgresStore, exportSchemas } from '.';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-createTestSuite(new PostgresStore(TEST_CONFIG));
-createTestSuite(new PostgresStore({ ...TEST_CONFIG, schemaName: 'my_schema' }));
+// Each suite gets a second store on the same database and schema, with its own pool, standing in
+// for another process in the races of the pending-signal tests.
+const peers: PostgresStore[] = [];
+const withPeer = (config: typeof TEST_CONFIG, name: string) => {
+  const peerStorage = new PostgresStore({ ...config, id: `${config.id}-${name}-peer` });
+  peers.push(peerStorage);
+  createTestSuite(new PostgresStore(config), {}, { peerStorage });
+};
+
+withPeer(TEST_CONFIG, 'public');
+withPeer({ ...TEST_CONFIG, schemaName: 'my_schema' }, 'my-schema');
 // Schema names that are only valid when quoted, e.g. one schema per tenant (#24790)
-createTestSuite(new PostgresStore({ ...TEST_CONFIG, schemaName: 'my-tenant' }));
+withPeer({ ...TEST_CONFIG, schemaName: 'my-tenant' }, 'my-tenant');
+
+afterAll(async () => {
+  await Promise.all(peers.map(peer => peer.close()));
+});
 
 describe('agent persistence', () => {
   it('persists a sparse model-only agent override', async () => {
@@ -1008,5 +1039,430 @@ describe('PostgresStore.init() — concurrency & disableInit (issue #18282)', ()
       await store.close();
       await pool.end();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Generated default index names for long schema names (#31238)
+//
+// A generated default index name is `${schemaPrefix}${base}`. For a long valid
+// schema name the combined name exceeds PostgreSQL's 63-byte identifier limit,
+// and `parseSqlIdentifier` rejects it: `createIndex()` throws, the domain loop
+// logs "Failed to create index ..." and carries on, so the index is silently
+// missing; `exportSchemas()` throws outright. The generated names must be
+// normalized (hash-on-truncation) at the definition source so runtime creation
+// and exported DDL agree, while every currently valid name stays byte-identical.
+// ---------------------------------------------------------------------------
+
+// Exact BYTE lengths (the limit is 63 bytes, not characters).
+const SCORES_INDEX_SUFFIX = 'mastra_scores_trace_id_span_id_created_at_idx'; // 45 bytes
+const WORKFLOW_SNAPSHOT_INDEX_BASE = 'mastra_workflow_snapshot_name_createdat_idx'; // 43 bytes
+const schemaOfLength = (encoded: Buffer, length: number) => encoded.subarray(0, length).toString('utf8');
+
+// 17 and 18 byte schema names (s-prefixed, so prefix == schema name): the scores base is 45 bytes,
+// so a 17-byte prefix is exactly 63 bytes (still valid) and an 18-byte prefix is 64 (first overflow).
+// The cutoff is on the generated prefix, not the raw schema length: a digit-leading schema gains a
+// leading `_` from schemaNamePrefix, so a 17-byte digit-leading schema already overflows.
+const LONG_SCHEMA_17 = schemaOfLength(Buffer.from(`s${'x'.repeat(20)}`), 17);
+const LONG_SCHEMA_18 = schemaOfLength(Buffer.from(`s${'y'.repeat(30)}`), 18);
+// The reporter's scale, and PostgreSQL's hard limit.
+const LONG_SCHEMA_20 = schemaOfLength(Buffer.from(`reporter_${'z'.repeat(30)}`), 20);
+const LONG_SCHEMA_63 = schemaOfLength(Buffer.from(`s${'m'.repeat(80)}`), 63);
+
+const expectedNormalized = (fullName: string) => buildConstraintName({ baseName: fullName, hashWhenTruncated: true });
+
+/** Generated default index names actually present in `pg_indexes`, with validity. */
+const generatedIndexes = async (schemaName: string) => {
+  const pool = createTestPool();
+  try {
+    const { rows } = await pool.query<{ indexname: string; valid: boolean }>(
+      `SELECT c.relname AS indexname, i.indisvalid AS valid
+         FROM pg_index i
+         JOIN pg_class c ON c.oid = i.indexrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1`,
+      [schemaName],
+    );
+    return rows;
+  } finally {
+    await pool.end();
+  }
+};
+
+describe('[#31238] schema-prefixed default index names', () => {
+  const created: string[] = [];
+
+  afterAll(async () => {
+    const pool = createTestPool();
+    try {
+      for (const schema of created) await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  /**
+   * Run-unique schema name of exactly `bytes` ASCII bytes. The random suffix is reserved inside
+   * the requested length, and the returned name is the one registered for teardown, so
+   * exact-length cases stay unique across runs and clean up the schema they actually created.
+   */
+  const runUniqueOfLength = (prefix: string, bytes: number) => {
+    // Reserve the run-unique suffix inside the requested byte length, then fit whatever seed
+    // remains into the space left over, so the result is always exactly `bytes` ASCII bytes and
+    // the name registered for teardown is the schema the test actually created. Both the suffix
+    // and the seed are clamped to the requested length: a seed longer than the space left for it
+    // (or a length too small for the full suffix) used to push the name past `bytes`.
+    const suffixLen = Math.min(8, Math.max(0, bytes - 1));
+    const suffix = Math.random()
+      .toString(36)
+      .slice(2, 2 + suffixLen);
+    const seedSpace = Math.max(0, bytes - suffix.length - 1);
+    const seed = prefix.slice(0, seedSpace);
+    const name = `${seed.padEnd(seedSpace, 'n')}_${suffix}`;
+    created.push(name);
+    return name;
+  };
+
+  it('scores default index exists at 17 bytes (63-byte name is still valid)', async () => {
+    const schemaName = runUniqueOfLength('xx31238_', 17);
+    const fullName = `${schemaName}_${SCORES_INDEX_SUFFIX}`;
+    expect(Buffer.byteLength(fullName, 'utf8')).toBe(63);
+
+    const pool = createTestPool();
+    const scores = new ScoresPG({ pool, schemaName });
+    try {
+      await scores.init();
+      const indexes = await generatedIndexes(schemaName);
+      expect(indexes).toContainEqual({ indexname: fullName, valid: true });
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('scores default index exists for a 17-byte digit-leading schema name', async () => {
+    const schemaName = runUniqueOfLength('1', 17);
+    expect(/^[0-9]/.test(schemaName)).toBe(true);
+    // schemaNamePrefix prepends `_` to a digit-leading name, so the generated prefix is one byte
+    // longer than the schema name and 17 bytes already overflows the 63-byte limit.
+    const prefix = `${schemaNamePrefix(schemaName)}_`;
+    expect(prefix).toBe(`_${schemaName}_`);
+    const fullName = `${prefix}${SCORES_INDEX_SUFFIX}`;
+    expect(Buffer.byteLength(fullName, 'utf8')).toBeGreaterThan(63);
+
+    const pool = createTestPool();
+    const scores = new ScoresPG({ pool, schemaName });
+    try {
+      await scores.init();
+      const expected = expectedNormalized(fullName);
+      const indexes = await generatedIndexes(schemaName);
+      // Assert the catalog, not the implementation's own output: the raw 64-byte name cannot exist
+      // and the hash-normalized form is what the domain actually created.
+      expect(indexes.map(i => i.indexname)).toContain(expected);
+      expect(indexes.map(i => i.indexname)).not.toContain(fullName);
+      expect(indexes).toContainEqual({ indexname: expected, valid: true });
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it.each([
+    ['18 bytes', 18],
+    ['20 bytes (reporter scale)', 20],
+    ['63 bytes (PostgreSQL max)', 63],
+  ])('scores default index exists at %s', async (_label, bytes) => {
+    const schemaName = runUniqueOfLength('xx31238_s', bytes);
+    const fullName = `${schemaName}_${SCORES_INDEX_SUFFIX}`;
+    expect(Buffer.byteLength(schemaName, 'utf8')).toBe(bytes);
+    expect(Buffer.byteLength(fullName, 'utf8')).toBeGreaterThan(63);
+
+    const pool = createTestPool();
+    const scores = new ScoresPG({ pool, schemaName });
+    try {
+      await scores.init();
+      const indexes = await generatedIndexes(schemaName);
+      const expected = expectedNormalized(fullName);
+      expect(expected).toBe(ScoresPG.getDefaultIndexDefs(`${schemaName}_`)[0]!.name);
+      expect(indexes).toContainEqual({ indexname: expected, valid: true });
+      // The raw over-long name can never be created, so it must not be the one in the catalog.
+      expect(indexes.map(i => i.indexname)).not.toContain(fullName);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('leaves a valid mixed-case schema name byte-identical', async () => {
+    // Mixed case in the schema name, with the prefixed default name still under the byte limit.
+    const schemaName = runUniqueOfLength('Mx31238_', 16);
+    expect(Buffer.byteLength(schemaName, 'utf8')).toBe(16);
+    const fullName = `${schemaName}_${SCORES_INDEX_SUFFIX}`;
+    expect(fullName).toMatch(/[A-Z]/);
+    expect(Buffer.byteLength(fullName, 'utf8')).toBeLessThanOrEqual(63);
+
+    const pool = createTestPool();
+    const scores = new ScoresPG({ pool, schemaName });
+    try {
+      await scores.init();
+      const indexes = await generatedIndexes(schemaName);
+      expect(indexes).toContainEqual({ indexname: fullName, valid: true });
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('creates and exports the same generated names for a 20-byte schema, warm re-init is idempotent (#31238)', async () => {
+    const schemaName = runUniqueOfLength('reporter_', 20);
+    expect(Buffer.byteLength(schemaName, 'utf8')).toBe(20);
+    const store = new PostgresStore({ ...TEST_CONFIG, id: `pg-31238-${schemaName}`, schemaName });
+    const scoresName = expectedNormalized(`${schemaName}_${SCORES_INDEX_SUFFIX}`);
+    const snapshotName = expectedNormalized(`${schemaName}_${WORKFLOW_SNAPSHOT_INDEX_BASE}`);
+
+    try {
+      await store.init();
+      const first = await generatedIndexes(schemaName);
+      expect(first).toContainEqual({ indexname: scoresName, valid: true });
+      expect(first).toContainEqual({ indexname: snapshotName, valid: true });
+
+      // A warm re-init must not duplicate or drop anything.
+      await store.close();
+      const reopened = new PostgresStore({ ...TEST_CONFIG, id: `pg-31238-${schemaName}-reinit`, schemaName });
+      try {
+        await reopened.init();
+        const second = await generatedIndexes(schemaName);
+        expect(second).toEqual(first);
+      } finally {
+        await reopened.close();
+      }
+
+      // Runtime definitions and exported DDL must agree.
+      const ddl = exportSchemas(schemaName);
+      expect(ddl).toContain(scoresName);
+      expect(ddl).toContain(snapshotName);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('exportSchemas does not throw and includes generated indexes for long schema names', () => {
+    for (const schemaName of [LONG_SCHEMA_17, LONG_SCHEMA_18, LONG_SCHEMA_20, LONG_SCHEMA_63]) {
+      const ddl = exportSchemas(schemaName);
+      expect(ddl).toContain(expectedNormalized(`${schemaName}_${SCORES_INDEX_SUFFIX}`));
+      expect(ddl).toContain(expectedNormalized(`${schemaName}_${WORKFLOW_SNAPSHOT_INDEX_BASE}`));
+    }
+  });
+
+  it('normalizes the workflow snapshot index for a 20-byte schema and keeps sibling names distinct', async () => {
+    const schemaName = runUniqueOfLength('xx31238_wf', 20);
+    const rawSnapshotName = `${schemaName}_${WORKFLOW_SNAPSHOT_INDEX_BASE}`;
+    const snapshotName = expectedNormalized(rawSnapshotName);
+    // The whole point of this case: the raw name must overflow, otherwise the normalizer
+    // deliberately leaves it unchanged and the test would pass without the fix.
+    expect(Buffer.byteLength(rawSnapshotName, 'utf8')).toBeGreaterThan(63);
+    expect(snapshotName).not.toBe(rawSnapshotName);
+
+    const store = new PostgresStore({ ...TEST_CONFIG, id: `pg-31238-wf-${schemaName}`, schemaName });
+
+    try {
+      await store.init();
+      const indexes = await generatedIndexes(schemaName);
+      const names = new Set(indexes.map(i => i.indexname));
+
+      // Each workflow-snapshot index is verified by its own expected name.
+      const statusName = workflowSnapshotStatusIndexName(schemaName);
+      const threadIdName = workflowSnapshotThreadIdIndexName(schemaName);
+      expect(indexes).toContainEqual({ indexname: snapshotName, valid: true });
+      expect(names.has(statusName)).toBe(true);
+      expect(names.has(threadIdName)).toBe(true);
+      // The raw over-long name can never be created, so it must not be the one in the catalog.
+      expect(names.has(rawSnapshotName)).toBe(false);
+
+      // The three share the long `<schema>_mastra_workflow_snapshot_` prefix; none may collapse.
+      const siblings = [snapshotName, statusName, threadIdName];
+      expect(new Set(siblings).size).toBe(siblings.length);
+      const catalogSnapshotNames = [...names].filter(name => name.includes('mastra_workflow_snapshot'));
+      expect(new Set(catalogSnapshotNames).size).toBe(catalogSnapshotNames.length);
+    } finally {
+      await store.close();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #31238 covers every generated default-index source, so the normalization rule
+// is exercised across all 16 at once: the 15 static getDefaultIndexDefs() methods
+// plus WorkflowDefinitionsPG, which now exposes the same static definition source
+// for both its runtime init and its DDL export. These are pure definition checks
+// (no database), so they run fast and catch a source that was missed by the wrapper.
+// ---------------------------------------------------------------------------
+
+/** A definition source: `getExportDDL` is the domain's schema-export method. */
+interface StaticIndexSource {
+  getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[];
+  getExportDDL(schemaName?: string): string[];
+}
+
+const STATIC_INDEX_SOURCES: Array<[string, StaticIndexSource]> = [
+  ['background-tasks', BackgroundTasksPG],
+  ['channels', ChannelsPG],
+  ['mcp-clients', MCPClientsPG],
+  ['mcp-servers', MCPServersPG],
+  ['memory', MemoryPG],
+  ['notifications', NotificationsPG],
+  ['observability', ObservabilityPG],
+  ['prompt-blocks', PromptBlocksPG],
+  ['schedules', SchedulesPG],
+  ['scorer-definitions', ScorerDefinitionsPG],
+  ['scores', ScoresPG],
+  ['skills', SkillsPG],
+  ['tool-provider-connections', ToolProviderConnectionsPG],
+  ['workflow-definitions', WorkflowDefinitionsPG],
+  ['workflows', WorkflowsPG],
+  ['workspaces', WorkspacesPG],
+];
+
+// Independent raw base-name fixtures (before any schema prefix), kept separate from the
+// implementation so the generated names are checked against a fixed expectation rather than
+// against the same code path under test.
+const SCORES_BASE = 'mastra_scores_trace_id_span_id_created_at_idx'; // 45 bytes
+const OBSERVABILITY_SHARED_PREFIX_BASES = [
+  'mastra_ai_spans_entitytype_entityid_idx',
+  'mastra_ai_spans_entitytype_entityname_idx',
+] as const;
+
+describe('[#31238] generated default index definitions normalize across every source', () => {
+  // One pool backs the WorkflowDefinitionsPG instances; definition generation is pure, so it is
+  // never queried.
+  const pool = createTestPool();
+  const client = new PoolAdapter(pool);
+
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  const prefixFor = (schemaName?: string) =>
+    schemaName && schemaName !== 'public' ? `${schemaNamePrefix(schemaName)}_` : '';
+
+  const definitionsFor = (source: string, schemaName?: string): CreateIndexOptions[] => {
+    const entry = STATIC_INDEX_SOURCES.find(([name]) => name === source);
+    if (!entry) throw new Error(`unknown index source ${source}`);
+    return entry[1].getDefaultIndexDefs(prefixFor(schemaName));
+  };
+
+  const sourceNames = STATIC_INDEX_SOURCES.map(([name]) => name);
+
+  it('exposes the workflow-definitions instance source from the same static definition path', () => {
+    const schemaName = schemaOfLength(Buffer.from(`reporter_${'j'.repeat(80)}`), 20);
+    const instance = new WorkflowDefinitionsPG({ client, schemaName }).getDefaultIndexDefinitions();
+    expect(instance).toEqual(WorkflowDefinitionsPG.getDefaultIndexDefs(prefixFor(schemaName)));
+  });
+
+  it('normalizes every source at exact byte-length boundaries with schema-global unique names', () => {
+    const cases: Array<[string, string]> = [
+      ['16 bytes', schemaOfLength(Buffer.from(`s${'a'.repeat(80)}`), 16)],
+      ['17 bytes', schemaOfLength(Buffer.from(`s${'b'.repeat(80)}`), 17)],
+      ['18 bytes', schemaOfLength(Buffer.from(`s${'c'.repeat(80)}`), 18)],
+      ['20 bytes (reporter scale)', schemaOfLength(Buffer.from(`reporter_${'d'.repeat(80)}`), 20)],
+      ['63 bytes (PostgreSQL max)', schemaOfLength(Buffer.from(`s${'e'.repeat(80)}`), 63)],
+    ];
+
+    for (const [label, schemaName] of cases) {
+      const prefix = prefixFor(schemaName);
+      const seen = new Set<string>();
+
+      for (const source of sourceNames) {
+        const defs = definitionsFor(source, schemaName);
+        const baseNames = definitionsFor(source, 'public').map(def => def.name);
+        expect(defs.length, `${label}/${source}`).toBe(baseNames.length);
+
+        defs.forEach((def, index) => {
+          const raw = `${prefix}${baseNames[index]}`;
+          const expected =
+            Buffer.byteLength(raw, 'utf8') > POSTGRES_IDENTIFIER_MAX_LENGTH
+              ? buildConstraintName({ baseName: raw, hashWhenTruncated: true })
+              : raw;
+
+          expect(def.name, `${label}/${source}`).toBe(expected);
+          expect(Buffer.byteLength(def.name, 'utf8'), `${label}/${source}`).toBeLessThanOrEqual(
+            POSTGRES_IDENTIFIER_MAX_LENGTH,
+          );
+          expect(seen.has(def.name), `${label}/${source} duplicate ${def.name}`).toBe(false);
+          seen.add(def.name);
+        });
+      }
+    }
+  });
+
+  it('is deterministic across repeated definition calls', () => {
+    const schemaName = schemaOfLength(Buffer.from(`reporter_${'f'.repeat(80)}`), 20);
+    for (const source of sourceNames) {
+      expect(definitionsFor(source, schemaName), source).toEqual(definitionsFor(source, schemaName));
+    }
+  });
+
+  it('matches independent raw base-name fixtures at the scores boundary and for a shared-prefix pair', () => {
+    // 18-byte schema: the smallest scores name that overflows (18 + 1 + 45 = 64).
+    const schema18 = schemaOfLength(Buffer.from(`s${'g'.repeat(80)}`), 18);
+    const scoresRaw = `${schema18}_${SCORES_BASE}`;
+    expect(Buffer.byteLength(scoresRaw, 'utf8')).toBe(64);
+    expect(definitionsFor('scores', schema18)[0]!.name).toBe(
+      buildConstraintName({ baseName: scoresRaw, hashWhenTruncated: true }),
+    );
+
+    // 63-byte schema: both observability names overflow and share the 54-byte truncated prefix,
+    // so plain truncation would collapse them; the hash must keep them distinct.
+    const schema63 = schemaOfLength(Buffer.from(`s${'h'.repeat(80)}`), 63);
+    const observability = definitionsFor('observability', schema63).map(def => def.name);
+    const expectedPair = OBSERVABILITY_SHARED_PREFIX_BASES.map(base =>
+      buildConstraintName({ baseName: `${schema63}_${base}`, hashWhenTruncated: true }),
+    );
+    for (const expected of expectedPair) expect(observability).toContain(expected);
+    expect(new Set(expectedPair).size).toBe(2);
+    // The two collapse to the same identifier under plain truncation; only the hash separates them.
+    expect(expectedPair[0]!.slice(0, 54)).toBe(expectedPair[1]!.slice(0, 54));
+  });
+
+  it('leaves short, public, and mixed-case names byte-identical', () => {
+    const short = 'my_tenant';
+    expect(definitionsFor('scores', short)[0]!.name).toBe(`${short}_${SCORES_BASE}`);
+    expect(definitionsFor('scores', 'public')[0]!.name).toBe(SCORES_BASE);
+    expect(definitionsFor('workflow-definitions', 'public')[0]!.name).toBe('idx_workflow_definitions_status');
+
+    const mixed = 'MySchema';
+    const mixedName = definitionsFor('scores', mixed)[0]!.name;
+    expect(mixedName).toBe(`${mixed}_${SCORES_BASE}`);
+    expect(mixedName).toMatch(/[A-Z]/);
+    expect(Buffer.byteLength(mixedName, 'utf8')).toBeLessThanOrEqual(POSTGRES_IDENTIFIER_MAX_LENGTH);
+  });
+
+  it('generates DDL that quotes each normalized name and exports every source at the reporter scale', () => {
+    const schemaName = schemaOfLength(Buffer.from(`reporter_${'i'.repeat(80)}`), 20);
+
+    for (const source of sourceNames) {
+      for (const def of definitionsFor(source, schemaName)) {
+        expect(generateIndexSQL(def, schemaName), `${source}/${def.name}`).toContain(`"${def.name}"`);
+      }
+    }
+
+    // Every source exports the default indexes it creates at init, including WorkflowDefinitionsPG.
+    for (const [source, domain] of STATIC_INDEX_SOURCES) {
+      const ddl = domain.getExportDDL(schemaName).join('\n');
+      for (const def of definitionsFor(source, schemaName)) {
+        expect(ddl, `${source}/${def.name}`).toContain(def.name);
+      }
+    }
+  });
+
+  it('exports the normalized workflow-definitions index through exportSchemas', () => {
+    // A 63-byte schema overflows even this short base, so normalization is what makes the export
+    // and the runtime init agree on one name.
+    const schemaName = schemaOfLength(Buffer.from(`s${'k'.repeat(80)}`), 63);
+    const definitions = WorkflowDefinitionsPG.getDefaultIndexDefs(prefixFor(schemaName));
+    expect(definitions).toHaveLength(1);
+    const exportedName = definitions[0]!.name;
+    expect(exportedName).not.toBe(`${schemaName}_idx_workflow_definitions_status`);
+    expect(Buffer.byteLength(exportedName, 'utf8')).toBeLessThanOrEqual(POSTGRES_IDENTIFIER_MAX_LENGTH);
+
+    const schemaDdl = exportSchemas(schemaName);
+    expect(schemaDdl).toContain(exportedName);
+    expect(schemaDdl).toContain(WorkflowDefinitionsPG.getExportDDL(schemaName).join('\n'));
   });
 });

@@ -35,6 +35,7 @@ export function WorkItemCard({
   evaluatingStage,
   transitionReason,
   decision,
+  attentionReason,
   proposal,
   approvingDecisionId,
   retryingDecisionId,
@@ -63,6 +64,8 @@ export function WorkItemCard({
   evaluatingStage?: string;
   transitionReason?: string;
   decision?: FactoryDecisionSummary;
+  /** Why the card's failed phase run needs a person, as its board run records it; the board resolves it. */
+  attentionReason?: string;
   /** The decision's place in the run queue while it waits for a run slot. */
   queuePosition?: number;
   /** Run a rule wants to start on this card, waiting for someone to release it. */
@@ -111,6 +114,7 @@ export function WorkItemCard({
     retryingDecisionId,
     sessionStatus,
     sessionHolds,
+    ...(attentionReason ? { attentionReason } : {}),
     onApproveProposal,
     onRetryDecision,
     onMove,

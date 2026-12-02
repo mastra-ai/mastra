@@ -94,6 +94,35 @@ describe('KnowledgeLibSQL batch reads', () => {
     expect(found.map(page => (page as { id: string } | null)?.id)).toEqual(leaves);
   });
 
+  it('reads every path under several scopes in one statement', async () => {
+    const { scope: other } = await store.materializeScope({
+      address: 'org:globex',
+      declaration: 'org:$orgId',
+      name: 'Globex',
+      provenance,
+    });
+    const g = await store.createPage({ parentId: other.id, name: 'g', key: 'g', provenance });
+    const lookups = [...paths.map(path => ({ scopeId, path })), { scopeId: other.id, path: ['g'] }];
+    let found: unknown[] = [];
+    expect(await queriesFor(async () => (found = await store.getPagesAtPaths({ lookups, read: 'all' })))).toBe(1);
+    expect(found.map(page => (page as { id: string } | null)?.id)).toEqual([...leaves, g.id]);
+  });
+
+  it('lists pins across every tier, with their total, in one statement', async () => {
+    for (const [i, pageId] of leaves.slice(0, 4).entries()) {
+      await store.addPinAudience({ pageId, audience: [i % 2 ? 'agent:sam' : 'team:low'], createdBy: 'agent:alex' });
+    }
+    let listed: { pins: { pageId: string }[]; total?: number } = { pins: [] };
+    const tiers = [['agent:sam'], ['team:low']];
+    expect(
+      await queriesFor(
+        async () => (listed = await store.listPinsByTier({ tiers, read: 'all', limit: 3, count: true })),
+      ),
+    ).toBe(1);
+    expect(listed.total).toBe(4);
+    expect(listed.pins.map(pin => pin.pageId)).toEqual([leaves[3], leaves[1], leaves[2]]);
+  });
+
   it('reads every last child position in one statement', async () => {
     let positions: Record<string, string | null> = {};
     expect(await queriesFor(async () => (positions = await store.getLastChildPositions({ parentIds: leaves })))).toBe(
