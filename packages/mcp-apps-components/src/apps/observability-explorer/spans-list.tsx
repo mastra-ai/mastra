@@ -35,7 +35,15 @@ export function SpansList({
   ) : (
     canLoadMore && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
   );
-  const listSlot = list.isLoading ? <SpansExplorer.ListSkeleton /> : <SpansExplorer.List footer={footer} />;
+  const spansList = (
+    <SpansExplorer.List>
+      <SpansExplorer.ListHeader />
+      <SpansExplorer.ListEmpty />
+      <SpansExplorer.ListRows />
+      {footer}
+    </SpansExplorer.List>
+  );
+  const listSlot = list.isLoading ? <SpansExplorer.ListSkeleton /> : spansList;
 
   return (
     <SpansExplorer

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TracesListView } from './traces-list-view';
-import type { TracesListViewTrace } from './traces-list-view';
+import { ComposedTracesList } from './__tests__/composed-traces-list';
+import type { TracesListViewTrace } from './traces-list/traces-list-types';
 
 const scrollToIndex = vi.fn();
 
@@ -26,7 +26,7 @@ const makeTrace = (i: number): TracesListViewTrace => ({
 
 const renderList = () => {
   const traces = [makeTrace(0), makeTrace(1), makeTrace(2)];
-  render(<TracesListView traces={traces} onTraceClick={vi.fn()} />);
+  render(<ComposedTracesList traces={traces} onTraceClick={vi.fn()} />);
   return traces;
 };
 
@@ -37,9 +37,9 @@ afterEach(() => {
   scrollToIndex.mockClear();
 });
 
-describe('TracesListView horizontal overflow', () => {
+describe('TracesList horizontal overflow', () => {
   it('fades the left and right edges of the scroll viewport when columns overflow', () => {
-    const { container } = render(<TracesListView traces={[makeTrace(0)]} onTraceClick={vi.fn()} />);
+    const { container } = render(<ComposedTracesList traces={[makeTrace(0)]} onTraceClick={vi.fn()} />);
     const grid = container.querySelector<HTMLElement>('[style*="grid-template-columns"]');
     const viewport = grid?.closest<HTMLElement>('[data-slot="scroll-area-viewport"], [class*="mask-"]');
 
@@ -48,7 +48,7 @@ describe('TracesListView horizontal overflow', () => {
   });
 });
 
-describe('TracesListView keyboard navigation', () => {
+describe('TracesList keyboard navigation', () => {
   it('uses roving tabindex so only one row is tabbable', () => {
     renderList();
 

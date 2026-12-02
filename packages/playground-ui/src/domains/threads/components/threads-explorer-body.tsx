@@ -13,13 +13,8 @@ import type { SavedViewColumnsControl } from '@/domains/observability/saved-view
 import { ColumnsMenu, ColumnsMenuSkeleton } from '@/domains/traces/components/columns-menu';
 import { NoTracesInfo } from '@/domains/traces/components/no-traces-info';
 import { TracesErrorContent } from '@/domains/traces/components/traces-error-content';
-import {
-  TracesListLoadMore,
-  TracesListLoadingMore,
-  TracesListView,
-  TracesListViewSkeleton,
-} from '@/domains/traces/components/traces-list-view';
-import type { TracesListViewTrace } from '@/domains/traces/components/traces-list-view';
+import { TracesList, threadListColumns } from '@/domains/traces/components/traces-list';
+import type { TracesListViewTrace } from '@/domains/traces/components/traces-list/traces-list-types';
 import { useColumnsMenuSupport } from '@/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@/domains/traces/hooks/use-trace-column-preferences';
 import { withoutUnrecordedStreamingColumns } from '@/domains/traces/trace-list-columns';
@@ -83,6 +78,13 @@ export function ThreadsExplorerBody({ selectedThreadId, onSelectedThreadChange, 
   const showEmptyState =
     !isLoading && !isError && rows.length === 0 && !filters.contentFiltersApplied && !selectedThreadId;
 
+  const listColumns = threadListColumns(displayedColumns);
+  const footer = isFetchingNextPage ? (
+    <TracesList.LoadingMore label="Loading more threads" />
+  ) : (
+    hasNextPage && <TracesList.LoadMore onLoadMore={fetchNextPage} />
+  );
+
   return (
     <>
       <h1 className="sr-only">Threads</h1>
@@ -134,32 +136,19 @@ export function ThreadsExplorerBody({ selectedThreadId, onSelectedThreadChange, 
         }
       >
         {isLoading ? (
-          <TracesListViewSkeleton
-            listId="all-threads"
-            columnPreferences={displayedColumns}
-            outcomeColumn={false}
-            resource="threads"
-          />
+          <TracesList.Skeleton listId="all-threads" columns={listColumns} label="Loading threads" />
         ) : (
-          <TracesListView
-            listId="all-threads"
-            columnPreferences={displayedColumns}
-            outcomeColumn={false}
-            traces={rows}
-            footer={
-              isFetchingNextPage ? (
-                <TracesListLoadingMore resource="threads" />
-              ) : hasNextPage ? (
-                <TracesListLoadMore onLoadMore={fetchNextPage} />
-              ) : undefined
-            }
-            filtersApplied={filters.filtersApplied}
-            resource="threads"
-            sort={sort}
-            onSortChange={next => filters.setSort({ field: 'startedAt', direction: next.direction })}
-            featuredTraceId={selectedRow?.traceId}
-            onTraceClick={handleThreadClick}
-          />
+          <TracesList rows={rows} columns={listColumns} listId="all-threads">
+            <TracesList.Header
+              sort={sort}
+              onSortChange={next => filters.setSort({ field: 'startedAt', direction: next.direction })}
+            />
+            <TracesList.Empty
+              message={filters.filtersApplied ? 'No threads found for applied filters' : 'No threads found yet'}
+            />
+            <TracesList.Rows isFeatured={row => row.traceId === selectedRow?.traceId} onRowClick={handleThreadClick} />
+            {footer}
+          </TracesList>
         )}
       </ObservabilityListBody>
     </>

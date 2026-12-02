@@ -176,11 +176,15 @@ export function StudioTracesExplorer({
     ) : (
       <TracesExplorer.ListError error={list.error} />
     ));
-  const listSlot = list.isLoading ? (
-    <TracesExplorer.ListSkeleton />
-  ) : (
-    <TracesExplorer.List usage={usage} footer={footer} />
+  const tracesList = (
+    <TracesExplorer.List>
+      <TracesExplorer.ListHeader />
+      <TracesExplorer.ListEmpty />
+      <TracesExplorer.ListRows usage={usage} />
+      {footer}
+    </TracesExplorer.List>
   );
+  const listSlot = list.isLoading ? <TracesExplorer.ListSkeleton /> : tracesList;
   const body = discovery.isLoading ? (
     <TracesExplorer.Skeleton />
   ) : (

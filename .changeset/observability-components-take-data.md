@@ -8,11 +8,11 @@ The data hooks in each domain's `hooks` folder return `isLoading` and `error` ne
 
 **Lists and explorers**
 
-- `TracesExplorer` takes the capabilities response itself as `capabilities` (render `TracesPageSkeleton` until it arrives), `rows` instead of `traces`, and `metricsSupport={{ supported }}`. `TracesExplorer.Body` takes a `fallback` (such as `TracesExplorer.ListError`) and the list slot as children. `TracesExplorer.List` takes `usage`, a paging `footer` and `errorDetails`. `TracesExplorer.Histogram` takes `data` only. New parts: `Skeleton`, `ListSkeleton`, `ListError` (with an optional `onRetry`), `LoadMore`, `LoadingMore`, `HistogramSkeleton` and `HistogramError`.
+- `TracesExplorer` takes the capabilities response itself as `capabilities` (render `TracesPageSkeleton` until it arrives), `rows` instead of `traces`, and `metricsSupport={{ supported }}`. `TracesExplorer.Body` takes a `fallback` (such as `TracesExplorer.ListError`) and the list slot as children. `TracesExplorer.List` is composed from parts that read the explorer's state: `ListHeader` (sort and column filters), `ListEmpty`, `ListRows` (takes `usage` and `errorDetails`), then your paging footer as a child. `TracesExplorer.Histogram` takes `data` only. New parts: `Skeleton`, `ListSkeleton`, `ListError` (with an optional `onRetry`), `LoadMore`, `LoadingMore`, `HistogramSkeleton` and `HistogramError`.
 - `TracesExplorer.Panel` is a compound you build from `PanelFrame`, `PanelNavigation`, `OpenFullThreadButton`, `DatasetButton` and `ScoreDrawer`. `useTracesExplorerPanel()` returns the thread drawer and dataset dialog state for your own parts.
-- `SpansExplorerBody` is replaced by the `SpansExplorer` compound (`Body`, `FilterBar`, `ColumnsMenu`, `Histogram`, `List`, plus their skeleton and error parts). `SpansFilterBar` takes `fields` from `useSpansFilterBarFields`.
+- `SpansExplorerBody` is replaced by the `SpansExplorer` compound (`Body`, `FilterBar`, `ColumnsMenu`, `Histogram`, and `List` composed from `ListHeader`, `ListEmpty` and `ListRows`, plus their skeleton and error parts). `SpansFilterBar` takes `fields` from `useSpansFilterBarFields`.
 - `ColumnsMenu` takes `support` from `useColumnsMenuSupport`; render `ColumnsMenuSkeleton` until it resolves.
-- `TracesListView` takes `footer` and `errorDetails`, and exports `TracesListViewSkeleton`, `TracesListLoadMore` and `TracesListLoadingMore`. `TraceErrorDetails` takes the loaded `span`. Use `TraceErrorDetailsSkeleton` while that span loads and `TraceErrorDetailsError` when it fails.
+- `TracesListView` is replaced by the `TracesList` compound. A column is defined once as `{ key, width, header, cell }`, and the header and the rows both read the same list: build it with `traceListColumns(preferences)`, `spanListColumns` or `threadListColumns`, and add or replace columns in the array. The root takes `rows`, `columns` and `listId`; `TracesList.Header` takes the sort and the custom-column filter; `TracesList.Rows` takes `onRowClick`, `isFeatured`, `usage` and `errorDetails`; `TracesList.Empty` takes its `message`; `Skeleton`, `LoadMore` and `LoadingMore` complete it. The `outcomeColumn`, `resource`, `isBranchesMode`, `featuredSpanId` and `recentlyAddedKeys` props are gone, as are `buildTraceListColumns` and `buildTraceListColumnKeys`.
 
 ```tsx
 // Before
@@ -27,13 +27,22 @@ const capabilities = useTracesCapabilities();
 const list = useTracesListQuery({ filters, sort, columns, capabilities: capabilities.data });
 if (capabilities.isLoading) return <TracesPageSkeleton />;
 
+const tracesList = (
+  <TracesExplorer.List>
+    <TracesExplorer.ListHeader />
+    <TracesExplorer.ListEmpty />
+    <TracesExplorer.ListRows usage={usage} />
+    {footer}
+  </TracesExplorer.List>
+);
+
 <TracesExplorer capabilities={capabilities.data} rows={list.rows} {...state}>
   <TracesExplorer.Body
     toolbar={toolbar}
     chart={<TracesChart />}
-    fallback={list.error && <TracesExplorer.ListError error={list.error} />}
+    fallback={list.error && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />}
   >
-    {list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesExplorer.List footer={footer} />}
+    {list.isLoading ? <TracesExplorer.ListSkeleton /> : tracesList}
   </TracesExplorer.Body>
 </TracesExplorer>;
 

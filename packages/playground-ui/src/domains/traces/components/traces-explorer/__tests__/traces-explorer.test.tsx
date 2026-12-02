@@ -10,7 +10,7 @@ import type { FeedbackOptions } from '../../feedback-options';
 import type { TraceNavigation } from '../../trace-navigation';
 import { TracePanel, useTracePanel } from '../../trace-panel';
 import type { TracePanelSpan } from '../../trace-panel';
-import type { TracesListViewTrace } from '../../traces-list-view';
+import type { TracesListViewTrace } from '../../traces-list/traces-list-types';
 import { toTracesListViewTraces } from '../../traces-list-view-adapter';
 import { TracesPageSkeleton } from '../../traces-page-skeleton';
 import { TracesExplorer, useTracesConfig, useTracesExplorerPanel, useTracesSelection } from '../index';
@@ -189,10 +189,14 @@ function AppTracesPage({
           }
         >
           {data.list.rows ? (
-            <TracesExplorer.List
-              usage={new Map([[TRACE_THREAD_ITEM_ID, { inputTokens: 1200, outputTokens: 34 }]])}
-              footer={data.list.hasNextPage && <TracesExplorer.LoadMore onLoadMore={data.list.onLoadMore} />}
-            />
+            <TracesExplorer.List>
+              <TracesExplorer.ListHeader />
+              <TracesExplorer.ListEmpty />
+              <TracesExplorer.ListRows
+                usage={new Map([[TRACE_THREAD_ITEM_ID, { inputTokens: 1200, outputTokens: 34 }]])}
+              />
+              {data.list.hasNextPage && <TracesExplorer.LoadMore onLoadMore={data.list.onLoadMore} />}
+            </TracesExplorer.List>
           ) : (
             <TracesExplorer.ListSkeleton />
           )}

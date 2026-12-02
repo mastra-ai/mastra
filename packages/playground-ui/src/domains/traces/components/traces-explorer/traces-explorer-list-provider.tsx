@@ -1,6 +1,6 @@
 import { memo, useMemo } from 'react';
 import type { ReactNode } from 'react';
-import type { TracesListViewTrace } from '../traces-list-view';
+import type { TracesListViewTrace } from '../traces-list/traces-list-types';
 import type { TracesSort } from './traces-explorer-actions';
 import { TracesListContext, useTraceUsageColumns, useTracesConfig } from './traces-explorer-context';
 import type { TracesListContextValue } from './traces-explorer-context';

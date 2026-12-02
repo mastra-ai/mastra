@@ -242,7 +242,15 @@ function TracesList({
   );
 
   // No usage columns here: the app's tools serve no metrics.
-  const listSlot = list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesExplorer.List footer={footer} />;
+  const tracesList = (
+    <TracesExplorer.List>
+      <TracesExplorer.ListHeader />
+      <TracesExplorer.ListEmpty />
+      <TracesExplorer.ListRows />
+      {footer}
+    </TracesExplorer.List>
+  );
+  const listSlot = list.isLoading ? <TracesExplorer.ListSkeleton /> : tracesList;
 
   return (
     <TracesExplorer

@@ -9,7 +9,7 @@ import {
 } from '../components/traces-explorer/traces-explorer-support';
 import type { TracesExplorerFeatures, TracesRootSource } from '../components/traces-explorer/traces-explorer-support';
 import { useTracesDateWindow } from '../components/traces-explorer/use-traces-date-window';
-import type { TracesListViewTrace } from '../components/traces-list-view';
+import type { TracesListViewTrace } from '../components/traces-list/traces-list-types';
 import type { TraceColumnPreferences } from '../trace-list-columns';
 import { useTracesListSource } from './use-traces-list-source';
 import { hasTokenSearchFilter } from '@/domains/observability/lib/token-search-predicate';

@@ -84,6 +84,15 @@ function LoadedSpansExplorer({
     list.hasNextPage && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
   );
 
+  const spansList = (
+    <SpansExplorer.List>
+      <SpansExplorer.ListHeader />
+      <SpansExplorer.ListEmpty />
+      <SpansExplorer.ListRows />
+      {footer}
+    </SpansExplorer.List>
+  );
+
   return (
     <>
       <SpansExplorer
@@ -116,7 +125,7 @@ function LoadedSpansExplorer({
           chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
           fallback={list.isError && <SpansExplorer.ListError error={list.error} />}
         >
-          {list.isLoading ? <SpansExplorer.ListSkeleton /> : <SpansExplorer.List footer={footer} />}
+          {list.isLoading ? <SpansExplorer.ListSkeleton /> : spansList}
         </SpansExplorer.Body>
       </SpansExplorer>
       {renderPanel({

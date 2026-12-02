@@ -8,7 +8,7 @@ import { spanToListRow } from '../../span-list-row';
 import type { SpanSelection } from '../../span-selection';
 import { SpansExplorerContext } from './spans-explorer-context';
 import type { ObservabilityListFilters } from '@/domains/observability/hooks/use-observability-list-filters';
-import type { TracesListSortField } from '@/domains/traces/components/traces-list-view';
+import type { TracesListSortField } from '@/domains/traces/components/traces-list/traces-list-types';
 
 export type SpansExplorerRootProps = {
   /** What the store supports. The host loads them (Studio: `useObservabilityCapabilities`) before rendering the explorer. */

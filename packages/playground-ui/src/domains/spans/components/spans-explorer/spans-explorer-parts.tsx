@@ -3,21 +3,16 @@ import { ColumnsMenu } from '../../../traces/components/columns-menu';
 import type { ColumnsMenuSupport } from '../../../traces/components/columns-menu';
 import { NoTracesInfo } from '../../../traces/components/no-traces-info';
 import { TracesErrorContent } from '../../../traces/components/traces-error-content';
-import {
-  TracesListLoadMore,
-  TracesListLoadingMore,
-  TracesListView,
-  TracesListViewSkeleton,
-} from '../../../traces/components/traces-list-view';
-import type {
-  TracesListLoadMoreProps,
-  TracesListViewProps,
-  TracesListViewTrace,
-} from '../../../traces/components/traces-list-view';
+import { spanListColumns } from '../../../traces/components/traces-list/trace-list-column-sets';
+import { TracesListLoadMore } from '../../../traces/components/traces-list/traces-list-load-more';
+import type { TracesListLoadMoreProps } from '../../../traces/components/traces-list/traces-list-load-more';
+import { TracesListLoadingMore } from '../../../traces/components/traces-list/traces-list-loading-more';
+import { TracesListSkeleton } from '../../../traces/components/traces-list/traces-list-skeleton';
 import type { SpansHistogramQuery } from '../../hooks/use-spans-histogram-query';
 import { SpansFilterBar } from '../spans-filter-bar';
 import type { SpansFilterBarProps } from '../spans-filter-bar';
 import { useSpansExplorer } from './spans-explorer-context';
+import { SPANS_LIST_ID } from './spans-explorer-list-id';
 import {
   ObservabilityHistogram,
   ObservabilityHistogramError,
@@ -26,7 +21,6 @@ import {
 import { ObservabilityListBody } from '@/domains/observability/components/observability-list-body';
 import { bucketCountRows, zoomWindow } from '@/domains/observability/lib/histogram-buckets';
 
-const LIST_ID = 'all-spans';
 const HISTOGRAM_LABEL = 'Spans over time';
 
 export type SpansExplorerBodyProps = {
@@ -124,44 +118,12 @@ export function SpansExplorerHistogramError() {
   return <ObservabilityHistogramError label={HISTOGRAM_LABEL} />;
 }
 
-export type SpansExplorerListProps = Pick<TracesListViewProps, 'footer' | 'errorDetails'>;
-
-/** The listed spans, sortable, with the open one featured. Renders nothing until the host has spans. */
-export function SpansExplorerList({ footer, errorDetails }: SpansExplorerListProps) {
-  const { rows, filters, sort, sortableFields, displayedColumns, selection, onSelectionChange } = useSpansExplorer();
-  if (!rows) return null;
-
-  // Clicking the open row again closes the panel.
-  const handleSpanClick = (row: TracesListViewTrace) => {
-    if (!row.spanId) return;
-    const isOpen = selection?.traceId === row.traceId && selection.spanId === row.spanId;
-    onSelectionChange(isOpen ? undefined : { traceId: row.traceId, spanId: row.spanId });
-  };
-
-  return (
-    <TracesListView
-      listId={LIST_ID}
-      traces={rows}
-      footer={footer}
-      errorDetails={errorDetails}
-      columnPreferences={displayedColumns}
-      filtersApplied={filters.filtersApplied}
-      resource="spans"
-      isBranchesMode
-      sort={sort}
-      sortableFields={sortableFields}
-      onSortChange={filters.setSort}
-      featuredTraceId={selection?.traceId}
-      featuredSpanId={selection?.spanId}
-      onTraceClick={handleSpanClick}
-    />
-  );
-}
-
 /** The list's place while the host loads the first page: the same columns, skeleton rows. */
 export function SpansExplorerListSkeleton() {
   const { displayedColumns } = useSpansExplorer();
-  return <TracesListViewSkeleton listId={LIST_ID} columnPreferences={displayedColumns} resource="spans" />;
+  return (
+    <TracesListSkeleton listId={SPANS_LIST_ID} columns={spanListColumns(displayedColumns)} label="Loading spans" />
+  );
 }
 
 /** The list failed to load: pass it as `SpansExplorer.Body`'s `fallback`. */
@@ -176,5 +138,5 @@ export function SpansExplorerLoadMore(props: TracesListLoadMoreProps) {
 
 /** Under the rows while the host loads the next page. */
 export function SpansExplorerLoadingMore() {
-  return <TracesListLoadingMore resource="spans" />;
+  return <TracesListLoadingMore label="Loading more spans" />;
 }

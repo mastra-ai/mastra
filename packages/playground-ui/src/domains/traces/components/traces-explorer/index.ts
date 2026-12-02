@@ -8,6 +8,9 @@ import {
 import { TracesExplorerHistogram } from './traces-explorer-histogram';
 import { TracesExplorerLayout } from './traces-explorer-layout';
 import { TracesExplorerList } from './traces-explorer-list';
+import { TracesExplorerListEmpty } from './traces-explorer-list-empty';
+import { TracesExplorerListHeader } from './traces-explorer-list-header';
+import { TracesExplorerListRows } from './traces-explorer-list-rows';
 import {
   TracesExplorerDatasetButton,
   TracesExplorerOpenFullThreadButton,
@@ -50,6 +53,9 @@ export const TracesExplorer = Object.assign(TracesExplorerRoot, {
   HistogramSkeleton: TracesExplorerHistogramSkeleton,
   HistogramError: TracesExplorerHistogramError,
   List: TracesExplorerList,
+  ListHeader: TracesExplorerListHeader,
+  ListEmpty: TracesExplorerListEmpty,
+  ListRows: TracesExplorerListRows,
   ListSkeleton: TracesExplorerListSkeleton,
   ListError: TracesExplorerListError,
   LoadMore: TracesExplorerLoadMore,
@@ -75,6 +81,7 @@ export type {
 } from './traces-explorer-filter-bar';
 export type { TracesExplorerHistogramProps } from './traces-explorer-histogram';
 export type { TracesExplorerListProps } from './traces-explorer-list';
+export type { TracesExplorerListRowsProps } from './traces-explorer-list-rows';
 export { useTracesExplorerPanel } from './traces-explorer-panel-context';
 export type {
   TracesExplorerPanelContextValue,

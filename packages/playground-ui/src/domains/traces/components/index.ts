@@ -17,7 +17,16 @@ export {
   type FeedbackThreadListProps,
   type FeedbackThreadListErrorProps,
 } from './feedback-thread';
-export { TracesListView, type TracesListViewProps, type TracesListViewTrace } from './traces-list-view';
+export {
+  TracesList,
+  type TracesListProps,
+  type TracesListHeaderProps,
+  type TracesListRowsProps,
+  type TracesListEmptyProps,
+  type TracesListSkeletonProps,
+  type TracesListLoadMoreProps,
+  type TracesListViewTrace,
+} from './traces-list';
 export { TracesPageSkeleton, type TracesPageSkeletonProps } from './traces-page-skeleton';
 export { TracesErrorContent, type TracesErrorContentProps } from './traces-error-content';
 export { NoTracesInfo, type NoTracesInfoProps } from './no-traces-info';

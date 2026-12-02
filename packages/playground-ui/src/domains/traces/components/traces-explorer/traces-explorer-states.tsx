@@ -1,6 +1,9 @@
 import { TracesErrorContent } from '../traces-error-content';
-import { TracesListLoadMore, TracesListLoadingMore, TracesListViewSkeleton } from '../traces-list-view';
-import type { TracesListLoadMoreProps } from '../traces-list-view';
+import { traceListColumns } from '../traces-list/trace-list-column-sets';
+import { TracesListLoadMore } from '../traces-list/traces-list-load-more';
+import type { TracesListLoadMoreProps } from '../traces-list/traces-list-load-more';
+import { TracesListLoadingMore } from '../traces-list/traces-list-loading-more';
+import { TracesListSkeleton } from '../traces-list/traces-list-skeleton';
 import { TracesPageSkeleton } from '../traces-page-skeleton';
 import { useTraceUsageColumns, useTracesConfig } from './traces-explorer-context';
 import {
@@ -29,7 +32,7 @@ export function TracesExplorerSkeleton() {
 export function TracesExplorerListSkeleton() {
   const { listId } = useTracesConfig();
   const { displayedPreferences } = useTraceUsageColumns();
-  return <TracesListViewSkeleton listId={listId} columnPreferences={displayedPreferences} />;
+  return <TracesListSkeleton listId={listId} columns={traceListColumns(displayedPreferences)} label="Loading traces" />;
 }
 
 export interface TracesExplorerListErrorProps {
@@ -56,7 +59,7 @@ export function TracesExplorerLoadMore(props: TracesListLoadMoreProps) {
 
 /** Under the rows while the host loads the next page. */
 export function TracesExplorerLoadingMore() {
-  return <TracesListLoadingMore />;
+  return <TracesListLoadingMore label="Loading more traces" />;
 }
 
 /** The histogram strip while the host loads the counts. */

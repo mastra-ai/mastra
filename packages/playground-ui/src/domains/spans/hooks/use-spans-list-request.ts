@@ -4,7 +4,7 @@ import type { SpanQueryArgs } from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
 import { buildSpanQueryWhere } from '../span-filters';
 import type { ObservabilityListFilters } from '@/domains/observability/hooks/use-observability-list-filters';
-import type { TracesListSort, TracesListSortField } from '@/domains/traces/components/traces-list-view';
+import type { TracesListSort, TracesListSortField } from '@/domains/traces/components/traces-list/traces-list-types';
 import { hasTraceColumn, withoutUnrecordedStreamingColumns } from '@/domains/traces/trace-list-columns';
 import type { TraceColumnPreferences } from '@/domains/traces/trace-list-columns';
 

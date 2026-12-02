@@ -7,7 +7,7 @@ import type { TraceNavigation } from '../trace-navigation';
 import { TracePanel, useTracePanel } from '../trace-panel';
 import type { TracePanelFrameProps, TracePanelSpan } from '../trace-panel';
 import { getTraceRootSpan, getTraceThreadId } from '../trace-thread-context';
-import type { TracesListViewTrace } from '../traces-list-view';
+import type { TracesListViewTrace } from '../traces-list/traces-list-types';
 import { useTracesList, useTracesSelection } from './traces-explorer-context';
 import { TracesExplorerPanelContext, useTracesExplorerPanel } from './traces-explorer-panel-context';
 import type { PanelSize, TracesExplorerPanelContextValue } from './traces-explorer-panel-context';

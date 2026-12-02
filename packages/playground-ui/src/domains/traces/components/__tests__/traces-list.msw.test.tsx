@@ -7,7 +7,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { tracePreviewsPage, tracesWithoutPreviewsPage } from '../../hooks/__tests__/fixtures/trace-query';
 import { useTracesListSource } from '../../hooks/use-traces-list-source';
-import { TracesListView } from '../traces-list-view';
+import { ComposedTracesList } from './composed-traces-list';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
@@ -51,7 +51,7 @@ afterEach(() => {
 
 function TracesList() {
   const { rows } = useTracesListSource({ query, autoRefetch: false });
-  return <TracesListView traces={rows} onTraceClick={() => {}} />;
+  return <ComposedTracesList traces={rows} onTraceClick={() => {}} />;
 }
 
 function renderTracesList(page: TraceQueryKeysetTraceResponse) {
@@ -78,7 +78,7 @@ function rowOf(text: string): HTMLElement {
   return row;
 }
 
-describe('TracesListView Output column', () => {
+describe('TracesList Output column', () => {
   describe('when the server returns output and error previews', () => {
     it("shows a finished run's output from the list response alone", async () => {
       const requests = renderTracesList(tracePreviewsPage);

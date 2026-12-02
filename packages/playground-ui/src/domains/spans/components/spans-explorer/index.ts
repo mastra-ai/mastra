@@ -1,3 +1,7 @@
+import { SpansExplorerList } from './spans-explorer-list';
+import { SpansExplorerListEmpty } from './spans-explorer-list-empty';
+import { SpansExplorerListHeader } from './spans-explorer-list-header';
+import { SpansExplorerListRows } from './spans-explorer-list-rows';
 import {
   SpansExplorerBody,
   SpansExplorerColumnsMenu,
@@ -5,7 +9,6 @@ import {
   SpansExplorerHistogram,
   SpansExplorerHistogramError,
   SpansExplorerHistogramSkeleton,
-  SpansExplorerList,
   SpansExplorerListError,
   SpansExplorerListSkeleton,
   SpansExplorerLoadMore,
@@ -28,7 +31,16 @@ import { SpansExplorerRoot } from './spans-explorer-root';
  *     chart={<SpansHistogram />}
  *     fallback={list.error && <SpansExplorer.ListError error={list.error} />}
  *   >
- *     {list.isLoading ? <SpansExplorer.ListSkeleton /> : <SpansExplorer.List />}
+ *     {list.isLoading ? (
+ *       <SpansExplorer.ListSkeleton />
+ *     ) : (
+ *       <SpansExplorer.List>
+ *         <SpansExplorer.ListHeader />
+ *         <SpansExplorer.ListEmpty />
+ *         <SpansExplorer.ListRows />
+ *         {footer}
+ *       </SpansExplorer.List>
+ *     )}
  *   </SpansExplorer.Body>
  * </SpansExplorer>
  *
@@ -49,6 +61,9 @@ export const SpansExplorer = Object.assign(SpansExplorerRoot, {
   HistogramSkeleton: SpansExplorerHistogramSkeleton,
   HistogramError: SpansExplorerHistogramError,
   List: SpansExplorerList,
+  ListHeader: SpansExplorerListHeader,
+  ListEmpty: SpansExplorerListEmpty,
+  ListRows: SpansExplorerListRows,
   ListSkeleton: SpansExplorerListSkeleton,
   ListError: SpansExplorerListError,
   LoadMore: SpansExplorerLoadMore,
@@ -62,5 +77,6 @@ export type {
   SpansExplorerBodyProps,
   SpansExplorerFilterBarProps,
   SpansExplorerHistogramProps,
-  SpansExplorerListProps,
 } from './spans-explorer-parts';
+export type { SpansExplorerListProps } from './spans-explorer-list';
+export type { SpansExplorerListRowsProps } from './spans-explorer-list-rows';

@@ -3,9 +3,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DEFAULT_TRACE_COLUMN_PREFERENCES } from '../../trace-list-columns';
 import { TraceErrorDetails, TraceErrorDetailsError, TraceErrorDetailsSkeleton } from '../trace-error-details';
-import { TracesListLoadMore, TracesListLoadingMore, TracesListView, TracesListViewSkeleton } from '../traces-list-view';
-import type { TracesListViewTrace } from '../traces-list-view';
+import { TracesList, traceListColumns } from '../traces-list';
+import type { TracesListColumn } from '../traces-list';
+import type { TracesListViewTrace } from '../traces-list/traces-list-types';
+import { ComposedTracesList } from './composed-traces-list';
 import {
   FAILED_SPAN_ID,
   FAILED_TRACE_ID,
@@ -13,6 +16,7 @@ import {
   failedSpanDetail,
   fullErrorMessage,
 } from './fixtures/trace-error-cell';
+import { DataList, TracesDataList } from '@/ds/components/DataList';
 
 // jsdom implements neither ResizeObserver nor element layout; without both the
 // virtualizer sees a zero-height scroll container and renders no rows. The stub
@@ -73,10 +77,10 @@ function headerTexts(container: HTMLElement): (string | null)[] {
   return Array.from(top.children).map(cell => cell.textContent);
 }
 
-describe('TracesListView columns', () => {
+describe('TracesList columns', () => {
   describe('when no column preferences are provided', () => {
     it('renders the default headers in order with the matching grid', () => {
-      const { container } = render(<TracesListView traces={[]} onTraceClick={vi.fn()} />);
+      const { container } = render(<ComposedTracesList traces={[]} onTraceClick={vi.fn()} />);
 
       const grid = container.querySelector<HTMLElement>('[style*="grid-template-columns"]');
       const top = container.querySelector('.data-list-top');
@@ -105,7 +109,7 @@ describe('TracesListView columns', () => {
   describe('when optional and metadata columns are selected', () => {
     it('renders every selected header in the matching grid', () => {
       const { container } = render(
-        <TracesListView
+        <ComposedTracesList
           traces={[]}
           columnPreferences={{
             visibleColumns: ['duration', 'inputTokens', 'outputTokens', 'estimatedCost'],
@@ -133,13 +137,13 @@ describe('TracesListView columns', () => {
   });
 });
 
-describe('TracesListView — status column', () => {
+describe('TracesList — status column', () => {
   // Outcome is followed only by Stop reason when the trailing optional columns are hidden.
   const statusLast = { visibleColumns: [], customColumns: [], metadataKeys: [] } as const;
 
   it('renders the computed status carried by lightweight rows', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         columnPreferences={statusLast}
         traces={[
           makeTrace({ traceId: 'trace-failed', status: 'error', endedAt: timestamp }),
@@ -156,7 +160,7 @@ describe('TracesListView — status column', () => {
 
   it('renders a dash when a row carries no status', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         columnPreferences={statusLast}
         traces={[makeTrace({ traceId: 'trace-unknown' })]}
         onTraceClick={vi.fn()}
@@ -168,7 +172,7 @@ describe('TracesListView — status column', () => {
   });
 });
 
-describe('TracesListView — outcome column', () => {
+describe('TracesList — outcome column', () => {
   const outcomeLast = { visibleColumns: [], customColumns: [], metadataKeys: [] } as const;
   // Outcome and Stop reason are the last two cells when no optional columns follow them.
   const cellFromEnd = (traceName: string, fromEnd: number) => {
@@ -182,7 +186,7 @@ describe('TracesListView — outcome column', () => {
 
   it('shows the outcome and the stop reason in their own columns', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         columnPreferences={outcomeLast}
         traces={[makeTrace({ traceId: 'limited', status: 'success', outcome: 'limit', stopReason: 'max_steps' })]}
         onTraceClick={vi.fn()}
@@ -195,7 +199,7 @@ describe('TracesListView — outcome column', () => {
 
   it('shows only the badge when no stop reason was recorded', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         columnPreferences={outcomeLast}
         traces={[makeTrace({ traceId: 'ok', status: 'success', outcome: 'success' })]}
         onTraceClick={vi.fn()}
@@ -210,7 +214,7 @@ describe('TracesListView — outcome column', () => {
   it('lists the stop reason context when hovering the stop reason', async () => {
     const user = userEvent.setup();
     render(
-      <TracesListView
+      <ComposedTracesList
         columnPreferences={outcomeLast}
         traces={[
           makeTrace({
@@ -237,7 +241,7 @@ describe('TracesListView — outcome column', () => {
   it('falls back to the error-based status and says the outcome was not recorded', async () => {
     const user = userEvent.setup();
     render(
-      <TracesListView
+      <ComposedTracesList
         columnPreferences={outcomeLast}
         traces={[makeTrace({ traceId: 'legacy', status: 'error' })]}
         onTraceClick={vi.fn()}
@@ -253,7 +257,7 @@ describe('TracesListView — outcome column', () => {
 
   it('shows unknown and custom outcomes as neutral badges', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         columnPreferences={outcomeLast}
         traces={[
           makeTrace({ traceId: 'unknown', outcome: 'unknown' }),
@@ -267,11 +271,11 @@ describe('TracesListView — outcome column', () => {
     expect(screen.getByText('handed_off').className).toContain('text-badge-neutral-foreground');
   });
 
-  it('keeps the Status column when the outcome column is turned off', () => {
+  it('shows the Status column in a threads list, which records no outcome', () => {
     const { container } = render(
-      <TracesListView
+      <ComposedTracesList
         columnPreferences={outcomeLast}
-        outcomeColumn={false}
+        kind="threads"
         traces={[makeTrace({ traceId: 'thread', status: 'error', outcome: 'limit' })]}
         onTraceClick={vi.fn()}
       />,
@@ -283,18 +287,20 @@ describe('TracesListView — outcome column', () => {
   });
 });
 
-describe('TracesListView — time to first chunk column', () => {
+describe('TracesList — time to first chunk column', () => {
   const ttfcOnly = { visibleColumns: ['timeToFirstChunk'], customColumns: [], metadataKeys: [] } as const;
 
   it('labels the column TTFC right after Outcome', () => {
-    const { container } = render(<TracesListView traces={[]} columnPreferences={ttfcOnly} onTraceClick={vi.fn()} />);
+    const { container } = render(
+      <ComposedTracesList traces={[]} columnPreferences={ttfcOnly} onTraceClick={vi.fn()} />,
+    );
 
     expect(headerTexts(container)).toEqual(['Start', 'Primitive name', 'Outcome', 'Stop reason', 'TTFC']);
   });
 
   it('shows how long each root took to stream its first chunk, leaving rows that never streamed empty', () => {
     const { container } = render(
-      <TracesListView
+      <ComposedTracesList
         columnPreferences={ttfcOnly}
         traces={[
           makeTrace({ traceId: 'trace-streamed', timeToFirstChunkMs: 412 }),
@@ -316,18 +322,20 @@ describe('TracesListView — time to first chunk column', () => {
   });
 });
 
-describe('TracesListView — time to first token column', () => {
+describe('TracesList — time to first token column', () => {
   const ttftOnly = { visibleColumns: ['timeToFirstToken'], customColumns: [], metadataKeys: [] } as const;
 
   it('labels the column TTFT right after Outcome', () => {
-    const { container } = render(<TracesListView traces={[]} columnPreferences={ttftOnly} onTraceClick={vi.fn()} />);
+    const { container } = render(
+      <ComposedTracesList traces={[]} columnPreferences={ttftOnly} onTraceClick={vi.fn()} />,
+    );
 
     expect(headerTexts(container)).toEqual(['Start', 'Primitive name', 'Outcome', 'Stop reason', 'TTFT']);
   });
 
   it('places TTFT right after TTFC when both are shown', () => {
     const { container } = render(
-      <TracesListView
+      <ComposedTracesList
         traces={[]}
         columnPreferences={{
           visibleColumns: ['timeToFirstToken', 'timeToFirstChunk'],
@@ -343,7 +351,7 @@ describe('TracesListView — time to first token column', () => {
 
   it("shows how long each root's model took to produce its first token, leaving rows without one empty", () => {
     const { container } = render(
-      <TracesListView
+      <ComposedTracesList
         columnPreferences={ttftOnly}
         traces={[
           makeTrace({ traceId: 'trace-streamed', timeToFirstTokenMs: 538 }),
@@ -365,10 +373,10 @@ describe('TracesListView — time to first token column', () => {
   });
 });
 
-describe('TracesListView — name column', () => {
+describe('TracesList — name column', () => {
   it('shows the primitive name, falling back to the span name', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[
           makeTrace({ traceId: 'trace-named', entityName: 'Chef Agent V2 Model', name: 'chef-model-v2-agent' }),
           makeTrace({ traceId: 'trace-unnamed', name: 'custom span' }),
@@ -383,11 +391,11 @@ describe('TracesListView — name column', () => {
   });
 });
 
-describe('TracesListView — type column', () => {
+describe('TracesList — type column', () => {
   describe('when rows carry an entity type', () => {
     it('labels each row by its entity type', () => {
       render(
-        <TracesListView
+        <ComposedTracesList
           traces={[
             makeTrace({ traceId: 'trace-agent', entityType: 'agent', name: 'weatherAgent' }),
             makeTrace({ traceId: 'trace-tool', entityType: 'tool', name: 'fetchWeather' }),
@@ -404,7 +412,7 @@ describe('TracesListView — type column', () => {
   });
 });
 
-describe('TracesListView — failed row error', () => {
+describe('TracesList — failed row error', () => {
   const failedRow = makeTrace({
     traceId: FAILED_TRACE_ID,
     spanId: FAILED_SPAN_ID,
@@ -415,7 +423,7 @@ describe('TracesListView — failed row error', () => {
   describe('when the host draws the full error', () => {
     const withFullError = (onTraceClick = vi.fn()) =>
       render(
-        <TracesListView
+        <ComposedTracesList
           traces={[failedRow]}
           onTraceClick={onTraceClick}
           errorDetails={row => <TraceErrorDetails span={failedSpanDetail.span} errorPreview={row.errorPreview} />}
@@ -450,7 +458,7 @@ describe('TracesListView — failed row error', () => {
     it('keeps the preview and says the full error is on its way', async () => {
       const user = userEvent.setup();
       render(
-        <TracesListView
+        <ComposedTracesList
           traces={[failedRow]}
           onTraceClick={vi.fn()}
           errorDetails={row => <TraceErrorDetailsSkeleton errorPreview={row.errorPreview} />}
@@ -468,7 +476,7 @@ describe('TracesListView — failed row error', () => {
     it('keeps the preview and says so', async () => {
       const user = userEvent.setup();
       render(
-        <TracesListView
+        <ComposedTracesList
           traces={[failedRow]}
           onTraceClick={vi.fn()}
           errorDetails={row => <TraceErrorDetailsError errorPreview={row.errorPreview} />}
@@ -485,7 +493,7 @@ describe('TracesListView — failed row error', () => {
   describe('when the host draws no full error', () => {
     it('shows the stored preview in the card', async () => {
       const user = userEvent.setup();
-      render(<TracesListView traces={[failedRow]} onTraceClick={vi.fn()} />);
+      render(<ComposedTracesList traces={[failedRow]} onTraceClick={vi.fn()} />);
 
       await user.hover(screen.getByText(errorPreview));
 
@@ -494,11 +502,11 @@ describe('TracesListView — failed row error', () => {
   });
 });
 
-describe('TracesListView — rows', () => {
+describe('TracesList — rows', () => {
   it('reports the trace behind the row that was clicked', () => {
     const onTraceClick = vi.fn();
     const first = makeTrace({ traceId: 'trace-1' });
-    render(<TracesListView traces={[first, makeTrace({ traceId: 'trace-2' })]} onTraceClick={onTraceClick} />);
+    render(<ComposedTracesList traces={[first, makeTrace({ traceId: 'trace-2' })]} onTraceClick={onTraceClick} />);
 
     screen.getAllByRole('button')[1]?.click();
 
@@ -507,7 +515,7 @@ describe('TracesListView — rows', () => {
 
   it('features the selected trace and leaves the others plain', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[makeTrace({ traceId: 'trace-1' }), makeTrace({ traceId: 'trace-2' })]}
         featuredTraceId="trace-2"
         onTraceClick={vi.fn()}
@@ -521,7 +529,7 @@ describe('TracesListView — rows', () => {
 
   it('needs the span to match too when branch rows share a trace', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[
           makeTrace({ traceId: 'trace-1', spanId: 'span-a', name: 'branch a' }),
           makeTrace({ traceId: 'trace-1', spanId: 'span-b', name: 'branch b' }),
@@ -537,29 +545,9 @@ describe('TracesListView — rows', () => {
     expect(rows[1]?.hasAttribute('data-featured')).toBe(true);
   });
 
-  it('tints only the rows that just arrived', () => {
-    render(
-      <TracesListView
-        traces={[makeTrace({ traceId: 'trace-1' }), makeTrace({ traceId: 'trace-2' })]}
-        recentlyAddedKeys={new Set(['trace-2:'])}
-        onTraceClick={vi.fn()}
-      />,
-    );
-
-    const rows = screen.getAllByRole('button');
-    expect(rows[0]?.className).not.toContain('animate-row-highlight');
-    expect(rows[1]?.className).toContain('animate-row-highlight');
-  });
-
-  it('tints nothing when no rows are marked as new', () => {
-    render(<TracesListView traces={[makeTrace({ traceId: 'trace-1' })]} onTraceClick={vi.fn()} />);
-
-    expect(screen.getAllByRole('button')[0]?.className).not.toContain('animate-row-highlight');
-  });
-
   it('stamps a row by when it started, not when the record was created', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[
           makeTrace({
             traceId: 'trace-1',
@@ -579,7 +567,7 @@ describe('TracesListView — rows', () => {
 
   it('falls back to the created time when the trace never started', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[
           makeTrace({
             traceId: 'trace-1',
@@ -598,7 +586,7 @@ describe('TracesListView — rows', () => {
 
   it('prefers the preview the server rendered over one derived from the raw input', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[makeTrace({ traceId: 'trace-1', inputPreview: 'server preview', input: { raw: 'local input' } })]}
         onTraceClick={vi.fn()}
       />,
@@ -610,7 +598,7 @@ describe('TracesListView — rows', () => {
 
   it('derives a preview itself when the row carries none', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[makeTrace({ traceId: 'trace-1', input: { prompt: 'what is the weather' } })]}
         onTraceClick={vi.fn()}
       />,
@@ -619,45 +607,81 @@ describe('TracesListView — rows', () => {
     expect(screen.getByText(/what is the weather/)).toBeTruthy();
   });
 
-  it('explains the level icon only where rows mix traces and subtraces', () => {
+  it('explains the level icon only in a spans list, where rows mix traces and subtraces', () => {
     const trigger = (root: HTMLElement) => root.querySelector('[data-base-ui-tooltip-trigger]');
 
-    const flat = render(<TracesListView traces={[makeTrace({ traceId: 'trace-1' })]} onTraceClick={vi.fn()} />);
+    const flat = render(<ComposedTracesList traces={[makeTrace({ traceId: 'trace-1' })]} onTraceClick={vi.fn()} />);
     expect(trigger(flat.container)).toBeNull();
 
     cleanup();
 
     const branches = render(
-      <TracesListView traces={[makeTrace({ traceId: 'trace-1' })]} isBranchesMode onTraceClick={vi.fn()} />,
+      <ComposedTracesList traces={[makeTrace({ traceId: 'trace-1' })]} kind="spans" onTraceClick={vi.fn()} />,
     );
     expect(trigger(branches.container)).not.toBeNull();
   });
 });
 
-describe('TracesListViewSkeleton', () => {
+/** The skeleton a traces explorer shows while its first page loads. */
+function TracesSkeleton() {
+  return (
+    <TracesList.Skeleton
+      columns={traceListColumns(DEFAULT_TRACE_COLUMN_PREFERENCES)}
+      listId="all-traces"
+      label="Loading traces"
+    />
+  );
+}
+
+describe('TracesList columns a host adds', () => {
+  it('draws the column in the header and in every row alike', () => {
+    const scoreColumn: TracesListColumn = {
+      key: 'score',
+      width: '6rem',
+      header: <TracesDataList.TopCell>Score</TracesDataList.TopCell>,
+      cell: row => <DataList.TextCell>{row.traceId === 'trace-1' ? '0.9' : '0.4'}</DataList.TextCell>,
+    };
+    render(
+      <TracesList
+        rows={[makeTrace({ traceId: 'trace-1' }), makeTrace({ traceId: 'trace-2' })]}
+        columns={[...traceListColumns(DEFAULT_TRACE_COLUMN_PREFERENCES), scoreColumn]}
+        listId="all-traces"
+      >
+        <TracesList.Header />
+        <TracesList.Rows onRowClick={vi.fn()} />
+      </TracesList>,
+    );
+
+    expect(screen.getByText('Score')).toBeTruthy();
+    expect(screen.getByText('0.9')).toBeTruthy();
+    expect(screen.getByText('0.4')).toBeTruthy();
+  });
+});
+
+describe('TracesList.Skeleton', () => {
   it('announces the list is loading', () => {
-    render(<TracesListViewSkeleton />);
+    render(<TracesSkeleton />);
 
     expect(screen.getByRole('status', { name: 'Loading traces' })).toBeTruthy();
   });
 
   it('keeps the headers of the columns the list will show', () => {
-    const { container } = render(<TracesListViewSkeleton />);
+    const { container } = render(<TracesSkeleton />);
 
     expect(headerTexts(container)).toEqual(
-      headerTexts(render(<TracesListView traces={[]} onTraceClick={vi.fn()} />).container),
+      headerTexts(render(<ComposedTracesList traces={[]} onTraceClick={vi.fn()} />).container),
     );
   });
 
   it('offers no row to open and no empty-state copy', () => {
-    render(<TracesListViewSkeleton />);
+    render(<TracesSkeleton />);
 
     expect(screen.queryByText('No traces found yet')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
   });
 });
 
-describe('TracesListView — pagination footer', () => {
+describe('TracesList — pagination footer', () => {
   describe('when the host has another page', () => {
     it('asks for it once the end of the list scrolls into view', async () => {
       const observed: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
@@ -673,10 +697,10 @@ describe('TracesListView — pagination footer', () => {
       );
       const onLoadMore = vi.fn();
       render(
-        <TracesListView
+        <ComposedTracesList
           traces={[makeTrace({ traceId: 'a' })]}
           onTraceClick={vi.fn()}
-          footer={<TracesListLoadMore onLoadMore={onLoadMore} />}
+          footer={<TracesList.LoadMore onLoadMore={onLoadMore} />}
         />,
       );
 
@@ -691,10 +715,10 @@ describe('TracesListView — pagination footer', () => {
   describe('when the host is loading the next page', () => {
     it('says so under the rows', () => {
       render(
-        <TracesListView
+        <ComposedTracesList
           traces={[makeTrace({ traceId: 'a' })]}
           onTraceClick={vi.fn()}
-          footer={<TracesListLoadingMore />}
+          footer={<TracesList.LoadingMore label="Loading more traces" />}
         />,
       );
 
@@ -703,40 +727,40 @@ describe('TracesListView — pagination footer', () => {
   });
 });
 
-describe('TracesListView — empty', () => {
+describe('TracesList — empty', () => {
   it('distinguishes an empty result from an empty filter result', () => {
-    const unfiltered = render(<TracesListView traces={[]} onTraceClick={vi.fn()} />);
+    const unfiltered = render(<ComposedTracesList traces={[]} onTraceClick={vi.fn()} />);
     expect(screen.getByText('No traces found yet')).toBeTruthy();
     expect(unfiltered.container).toBeTruthy();
 
     cleanup();
 
-    render(<TracesListView traces={[]} filtersApplied onTraceClick={vi.fn()} />);
+    render(<ComposedTracesList traces={[]} filtersApplied onTraceClick={vi.fn()} />);
     expect(screen.getByText('No traces found for applied filters')).toBeTruthy();
   });
 
   it('names spans in the empty messages of a span list', () => {
-    render(<TracesListView traces={[]} resource="spans" onTraceClick={vi.fn()} />);
+    render(<ComposedTracesList traces={[]} kind="spans" onTraceClick={vi.fn()} />);
     expect(screen.getByText('No spans found yet')).toBeTruthy();
 
     cleanup();
 
-    render(<TracesListView traces={[]} resource="spans" filtersApplied onTraceClick={vi.fn()} />);
+    render(<ComposedTracesList traces={[]} kind="spans" filtersApplied onTraceClick={vi.fn()} />);
     expect(screen.getByText('No spans found for applied filters')).toBeTruthy();
   });
 
   it('names threads in the empty messages of a thread list', () => {
-    render(<TracesListView traces={[]} resource="threads" onTraceClick={vi.fn()} />);
+    render(<ComposedTracesList traces={[]} kind="threads" onTraceClick={vi.fn()} />);
     expect(screen.getByText('No threads found yet')).toBeTruthy();
 
     cleanup();
 
-    render(<TracesListView traces={[]} resource="threads" filtersApplied onTraceClick={vi.fn()} />);
+    render(<ComposedTracesList traces={[]} kind="threads" filtersApplied onTraceClick={vi.fn()} />);
     expect(screen.getByText('No threads found for applied filters')).toBeTruthy();
   });
 });
 
-describe('TracesListView — usage cells', () => {
+describe('TracesList — usage cells', () => {
   const usageColumns = {
     visibleColumns: ['inputTokens', 'outputTokens', 'estimatedCost'] as const,
     customColumns: [],
@@ -746,7 +770,7 @@ describe('TracesListView — usage cells', () => {
   describe('when the total tokens column is visible and usage is present', () => {
     it('shows the sum of input and output tokens', () => {
       const { container } = render(
-        <TracesListView
+        <ComposedTracesList
           traces={[makeTrace({ traceId: 'trace-1' })]}
           columnPreferences={{ visibleColumns: ['totalTokens'], customColumns: [], metadataKeys: [] }}
           usageByTraceId={new Map([['trace-1', { inputTokens: 12_000, outputTokens: 400 }]])}
@@ -761,7 +785,7 @@ describe('TracesListView — usage cells', () => {
 
     it('leaves the cell blank when neither token count is known', () => {
       render(
-        <TracesListView
+        <ComposedTracesList
           traces={[makeTrace({ traceId: 'trace-1' })]}
           columnPreferences={{ visibleColumns: ['totalTokens'], customColumns: [], metadataKeys: [] }}
           usageByTraceId={new Map([['trace-1', { estimatedCost: 1 }]])}
@@ -776,7 +800,7 @@ describe('TracesListView — usage cells', () => {
 
   it('shows the totals for the trace they belong to', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[makeTrace({ traceId: 'trace-1' })]}
         columnPreferences={usageColumns}
         usageByTraceId={
@@ -793,7 +817,7 @@ describe('TracesListView — usage cells', () => {
 
   it('leaves the usage cells blank for a trace with no totals', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[makeTrace({ traceId: 'trace-1' })]}
         columnPreferences={usageColumns}
         usageByTraceId={new Map()}
@@ -806,10 +830,10 @@ describe('TracesListView — usage cells', () => {
   });
 });
 
-describe('TracesListView — metadata cells', () => {
+describe('TracesList — metadata cells', () => {
   it('shows the value under each selected metadata key', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[makeTrace({ traceId: 'trace-1', metadata: { tenantId: 'acme', region: 'eu-west-1' } })]}
         columnPreferences={{ visibleColumns: [], customColumns: [], metadataKeys: ['tenantId', 'region'] }}
         onTraceClick={vi.fn()}
@@ -822,7 +846,7 @@ describe('TracesListView — metadata cells', () => {
 
   it('leaves the cell alone when the trace carries no such key', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[makeTrace({ traceId: 'trace-1', metadata: { tenantId: 'acme' } })]}
         columnPreferences={{ visibleColumns: [], customColumns: [], metadataKeys: ['tenantId', 'missing'] }}
         onTraceClick={vi.fn()}
@@ -834,11 +858,11 @@ describe('TracesListView — metadata cells', () => {
   });
 });
 
-describe('TracesListView — environment and end time cells', () => {
+describe('TracesList — environment and end time cells', () => {
   describe('when the environment column is visible', () => {
     it('renders the header and the value, with a dash when the trace has none', () => {
       const { container } = render(
-        <TracesListView
+        <ComposedTracesList
           traces={[
             makeTrace({ traceId: 'trace-1', environment: 'production' }),
             makeTrace({ traceId: 'trace-2', environment: null }),
@@ -858,7 +882,7 @@ describe('TracesListView — environment and end time cells', () => {
   describe('when the end time column is visible', () => {
     it('formats the end timestamp like the start one, without the year', () => {
       render(
-        <TracesListView
+        <ComposedTracesList
           traces={[makeTrace({ traceId: 'trace-1', endedAt: new Date(2026, 5, 10, 13, 7, 47) })]}
           columnPreferences={{ visibleColumns: ['endTime'], customColumns: [], metadataKeys: [] }}
           onTraceClick={vi.fn()}
@@ -887,11 +911,11 @@ describe('TracesListView — environment and end time cells', () => {
   });
 });
 
-describe('TracesListView — custom columns', () => {
+describe('TracesList — custom columns', () => {
   describe('when a threadId custom column is added', () => {
     it('renders the header and each row value', () => {
       const { container } = render(
-        <TracesListView
+        <ComposedTracesList
           traces={[makeTrace({ traceId: 'trace-1', threadId: 'thread-42' })]}
           columnPreferences={{ visibleColumns: [], customColumns: ['threadId'], metadataKeys: [] }}
           onTraceClick={vi.fn()}
@@ -906,7 +930,7 @@ describe('TracesListView — custom columns', () => {
     it('offers to filter by any value currently listed from the header menu', async () => {
       const onFilterByField = vi.fn();
       render(
-        <TracesListView
+        <ComposedTracesList
           traces={[
             makeTrace({ traceId: 'trace-1', threadId: 'thread-42' }),
             makeTrace({ traceId: 'trace-2', threadId: 'thread-42' }),
@@ -932,7 +956,7 @@ describe('TracesListView — custom columns', () => {
 
     it('renders a plain header when no filter handler is wired', () => {
       render(
-        <TracesListView
+        <ComposedTracesList
           traces={[makeTrace({ traceId: 'trace-1', threadId: 'thread-42' })]}
           columnPreferences={{ visibleColumns: [], customColumns: ['threadId'], metadataKeys: [] }}
           onTraceClick={vi.fn()}
@@ -945,20 +969,20 @@ describe('TracesListView — custom columns', () => {
   });
 });
 
-describe('TracesListView — scroll container', () => {
+describe('TracesList — scroll container', () => {
   const gridOf = (container: HTMLElement) => container.querySelector('[style*="grid-template-columns"]');
 
   it('keeps the same scroll container once a query resolves', () => {
-    const { container, rerender } = render(<TracesListView traces={[]} onTraceClick={vi.fn()} />);
+    const { container, rerender } = render(<ComposedTracesList traces={[]} onTraceClick={vi.fn()} />);
     const gridBefore = gridOf(container);
 
-    rerender(<TracesListView traces={[makeTrace({ traceId: 'trace-1' })]} onTraceClick={vi.fn()} />);
+    rerender(<ComposedTracesList traces={[makeTrace({ traceId: 'trace-1' })]} onTraceClick={vi.fn()} />);
 
     expect(gridOf(container)).toBe(gridBefore);
   });
 });
 
-describe('TracesListView — the virtual window', () => {
+describe('TracesList — the virtual window', () => {
   const spacersIn = (container: HTMLElement) =>
     Array.from(container.querySelectorAll<HTMLElement>('.col-span-full[style*="height"]')).map(
       spacer => spacer.style.height,
@@ -966,7 +990,7 @@ describe('TracesListView — the virtual window', () => {
 
   it('reserves no room above or below a list that fits', () => {
     const { container } = render(
-      <TracesListView
+      <ComposedTracesList
         traces={[makeTrace({ traceId: 'trace-1' }), makeTrace({ traceId: 'trace-2' })]}
         onTraceClick={vi.fn()}
       />,
@@ -978,7 +1002,7 @@ describe('TracesListView — the virtual window', () => {
 
   it('reserves room below for the rows it did not render', () => {
     const traces = Array.from({ length: 400 }, (_, index) => makeTrace({ traceId: `trace-${index}` }));
-    const { container } = render(<TracesListView traces={traces} onTraceClick={vi.fn()} />);
+    const { container } = render(<ComposedTracesList traces={traces} onTraceClick={vi.fn()} />);
 
     expect(screen.getAllByRole('button').length).toBeLessThan(traces.length);
 
@@ -990,10 +1014,10 @@ describe('TracesListView — the virtual window', () => {
   });
 });
 
-describe('TracesListView — the duration column', () => {
+describe('TracesList — the duration column', () => {
   it('shows how long each trace took', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[
           makeTrace({
             traceId: 'trace-1',
@@ -1011,7 +1035,7 @@ describe('TracesListView — the duration column', () => {
 
   it('leaves the duration out when the column is not selected', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[
           makeTrace({
             traceId: 'trace-1',
@@ -1028,10 +1052,10 @@ describe('TracesListView — the duration column', () => {
   });
 });
 
-describe('TracesListView — featuring by trace alone', () => {
+describe('TracesList — featuring by trace alone', () => {
   it('features a branch row by its trace when no span was named', () => {
     render(
-      <TracesListView
+      <ComposedTracesList
         traces={[
           makeTrace({ traceId: 'trace-1', spanId: 'span-a', name: 'branch a' }),
           makeTrace({ traceId: 'trace-2', spanId: 'span-b', name: 'branch b' }),
@@ -1047,7 +1071,7 @@ describe('TracesListView — featuring by trace alone', () => {
   });
 });
 
-describe('TracesListView column reordering', () => {
+describe('TracesList column reordering', () => {
   function dragHeader(container: HTMLElement, from: string, to: string) {
     const top = container.querySelector('.data-list-top');
     assert(top);
@@ -1084,7 +1108,7 @@ describe('TracesListView column reordering', () => {
   describe('when every column is rendered', () => {
     it('makes every header draggable, including the Start column', () => {
       const { container } = render(
-        <TracesListView traces={[makeTrace({ traceId: 'trace-1' })]} onTraceClick={vi.fn()} />,
+        <ComposedTracesList traces={[makeTrace({ traceId: 'trace-1' })]} onTraceClick={vi.fn()} />,
       );
       const top = container.querySelector('.data-list-top');
       assert(top);
@@ -1097,7 +1121,7 @@ describe('TracesListView column reordering', () => {
       const traces = [makeTrace({ traceId: 'trace-1' })];
       const base = { visibleColumns: ['type', 'input', 'duration'] as const, customColumns: [], metadataKeys: [] };
       const { container, rerender } = render(
-        <TracesListView traces={traces} columnPreferences={base} onTraceClick={vi.fn()} />,
+        <ComposedTracesList traces={traces} columnPreferences={base} onTraceClick={vi.fn()} />,
       );
       dragHeader(container, 'Outcome', 'Start');
       expect(visualHeaders(container)).toEqual([
@@ -1111,7 +1135,7 @@ describe('TracesListView column reordering', () => {
       ]);
 
       rerender(
-        <TracesListView
+        <ComposedTracesList
           traces={traces}
           columnPreferences={{ ...base, visibleColumns: ['input', 'duration'], metadataKeys: ['tenant'] }}
           onTraceClick={vi.fn()}

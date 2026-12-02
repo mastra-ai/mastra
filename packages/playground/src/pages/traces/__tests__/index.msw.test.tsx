@@ -168,7 +168,7 @@ beforeEach(() => {
   onBreakdownRequest.mockClear();
 });
 
-// `TracesListView` dispatches a synthetic `scroll` event on its scroll container to make the
+// `TracesList.Rows` (through `TracesDataList`) dispatches a synthetic `scroll` event on its scroll container to make the
 // virtualizer re-read `scrollTop` once a query settles. The virtualizer answers scroll events
 // through a trailing debounce of `isScrollingResetDelay` (150ms) that its `cleanup()` never
 // cancels, so a test that finishes right after a render leaves that timer pending. Vitest tears

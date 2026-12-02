@@ -4,7 +4,7 @@ import {
   TraceErrorDetailsSkeleton,
   TraceErrorPreview,
 } from '@mastra/playground-ui/domains/traces/components/trace-error-details';
-import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list-view';
+import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list';
 import { useSpanDetail } from '@mastra/react/hooks/traces';
 
 /**

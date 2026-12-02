@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { TRACE_COLUMN_CATALOGS } from '../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../trace-list-columns';
 import type { FeedbackOptions } from '../feedback-options';
-import type { TracesListViewTrace } from '../traces-list-view';
+import type { TracesListViewTrace } from '../traces-list/traces-list-types';
 import {
   applyDate,
   applyDatePreset,

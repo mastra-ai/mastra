@@ -3,7 +3,7 @@ import type { TraceColumnPreferences } from '../../trace-list-columns';
 import type { SpanTab, TraceDatePreset } from '../../types';
 import type { FeedbackOptions } from '../feedback-options';
 import type { TraceSpanView } from '../trace-panel';
-import type { TracesListViewTrace } from '../traces-list-view';
+import type { TracesListViewTrace } from '../traces-list/traces-list-types';
 import type { TracesFilters, TracesSelection, TracesSort } from './traces-explorer-actions';
 import type { TracesExplorerDiscovery } from './traces-explorer-data';
 import { resolveTraceUsageColumns } from './traces-explorer-support';

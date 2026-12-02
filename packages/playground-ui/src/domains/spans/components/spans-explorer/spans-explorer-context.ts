@@ -3,7 +3,10 @@ import type { TraceColumnPreferences } from '../../../traces/trace-list-columns'
 import type { SpansListRequest, SpansSupport } from '../../hooks/use-spans-list-request';
 import type { SpanSelection } from '../../span-selection';
 import type { ObservabilityListFilters } from '@/domains/observability/hooks/use-observability-list-filters';
-import type { TracesListSortField, TracesListViewTrace } from '@/domains/traces/components/traces-list-view';
+import type {
+  TracesListSortField,
+  TracesListViewTrace,
+} from '@/domains/traces/components/traces-list/traces-list-types';
 
 export type SpansExplorerContextValue = Pick<SpansListRequest, 'sort' | 'sortableFields' | 'displayedColumns'> & {
   support: SpansSupport;

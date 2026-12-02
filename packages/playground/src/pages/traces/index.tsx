@@ -13,7 +13,7 @@ import { useTraceFilterPersistence } from './hooks/use-trace-filter-persistence'
 import { useTracesRouteState } from './hooks/use-traces-route-state';
 import { useTracesScopeParams } from './hooks/use-traces-scope-params';
 import { TracesChart } from './traces-chart';
-import { TracesList } from './traces-list';
+import { TracesListRows } from './traces-list-rows';
 import { TracesPageFrame } from './traces-page-frame';
 import { TracesPanel } from './traces-panel';
 import { TracesToolbar } from './traces-toolbar';
@@ -83,7 +83,15 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
     canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />
   );
 
-  const listSlot = list.isLoading ? <TracesExplorer.ListSkeleton /> : <TracesList footer={footer} />;
+  const tracesList = (
+    <TracesExplorer.List>
+      <TracesExplorer.ListHeader />
+      <TracesExplorer.ListEmpty />
+      <TracesListRows />
+      {footer}
+    </TracesExplorer.List>
+  );
+  const listSlot = list.isLoading ? <TracesExplorer.ListSkeleton /> : tracesList;
 
   return (
     <TracesExplorer

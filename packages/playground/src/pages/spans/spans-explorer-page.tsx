@@ -16,7 +16,7 @@ import {
 import { useSpansListSource } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-source';
 import type { SpanSelection } from '@mastra/playground-ui/domains/spans/span-selection';
 import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
-import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list-view';
+import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list';
 import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
 import { useMemo } from 'react';
@@ -64,6 +64,15 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
     canLoadMore && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
   );
 
+  const spansList = (
+    <SpansExplorer.List>
+      <SpansExplorer.ListHeader />
+      <SpansExplorer.ListEmpty />
+      <SpansExplorer.ListRows errorDetails={renderErrorDetails} />
+      {footer}
+    </SpansExplorer.List>
+  );
+
   return (
     <>
       <SpansExplorer
@@ -93,11 +102,7 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
           chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
           fallback={list.isError && <SpansExplorer.ListError error={list.error} />}
         >
-          {list.isLoading ? (
-            <SpansExplorer.ListSkeleton />
-          ) : (
-            <SpansExplorer.List errorDetails={renderErrorDetails} footer={footer} />
-          )}
+          {list.isLoading ? <SpansExplorer.ListSkeleton /> : spansList}
         </SpansExplorer.Body>
       </SpansExplorer>
       <SpanDetailSidePanel
