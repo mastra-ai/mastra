@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { Command } from 'commander';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // A real HTTP server stands in for the Platform token endpoint, so the request
 // the CLI sends and the response it reads are the actual wire format.
@@ -10,6 +11,19 @@ let lastBody: Record<string, unknown> | undefined;
 let respond: (body: Record<string, unknown>) => Record<string, unknown>;
 let revoked: string[];
 let revokeStatus: number;
+let createStatus: number;
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+async function runCreate(args: string[]) {
+  const { configureTokenCreateCommand, createTokenAction } = await import('./tokens.js');
+  const command = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+  configureTokenCreateCommand(command.command('create <name>')).action(createTokenAction);
+  return command.parseAsync(['create', 'ci', ...args], { from: 'user' });
+}
 
 beforeAll(async () => {
   server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -22,7 +36,7 @@ beforeAll(async () => {
         return;
       }
       lastBody = raw ? JSON.parse(raw) : undefined;
-      res.writeHead(201, { 'Content-Type': 'application/json' });
+      res.writeHead(createStatus, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(respond(lastBody ?? {})));
     });
   });
@@ -39,6 +53,10 @@ beforeEach(() => {
   lastBody = undefined;
   revoked = [];
   revokeStatus = 204;
+  createStatus = 201;
+  vi.stubEnv('MASTRA_API_TOKEN', 'tok');
+  vi.stubEnv('MASTRA_ORG_ID', 'org_1');
+  vi.spyOn(console, 'info').mockImplementation(() => {});
   // Current Platform: echoes the permissions it minted the key with.
   respond = body => ({
     token: { id: 'api_key_1', name: body.name, permissions: body.permissions ?? [] },
@@ -56,13 +74,15 @@ describe('createToken', () => {
     expect(result).toEqual({ id: 'api_key_1', secret: 'sk_test_secret', permissions: ['databases:write'] });
   });
 
-  it('mints a plain key exactly as before when no permission is asked for', async () => {
-    const { createToken } = await import('./tokens.js');
+  it.each([{ permissions: undefined }, { permissions: [] }, { permissions: [''] }, { permissions: [' ', ','] }])(
+    'rejects missing or empty permissions ($permissions) without minting a key',
+    async ({ permissions }) => {
+      const { createToken } = await import('./tokens.js');
 
-    await createToken('tok', 'org_1', 'ci');
-
-    expect(lastBody).toEqual({ name: 'ci' });
-  });
+      await expect(createToken('tok', 'org_1', 'ci', permissions)).rejects.toThrow(/--permissions/);
+      expect(lastBody).toBeUndefined();
+    },
+  );
 
   // An older Platform drops unknown fields, so it would mint a plain key and
   // report success; the CI job would then fail later with a 403.
@@ -92,5 +112,55 @@ describe('createToken', () => {
     await createToken('tok', 'org_1', 'ci', ['databases:write', 'databases:write']);
 
     expect(lastBody).toEqual({ name: 'ci', permissions: ['databases:write'] });
+  });
+});
+
+describe('auth tokens create command', () => {
+  it('requires --permissions before sending a mint request', async () => {
+    await expect(runCreate([])).rejects.toThrow(/--permissions/);
+    expect(lastBody).toBeUndefined();
+  });
+
+  it.each(['', ' ', ','])('rejects empty --permissions %j', async value => {
+    await expect(runCreate(['--permissions', value])).rejects.toThrow(/--permissions/);
+    expect(lastBody).toBeUndefined();
+  });
+
+  it('sends explicit permissions and an optional project allowlist', async () => {
+    await runCreate(['--permissions', 'memory:write,agents:read', '--projects', 'project_1,project_2']);
+    expect(lastBody).toEqual({
+      name: 'ci',
+      permissions: ['memory:write', 'agents:read'],
+      projects: ['project_1', 'project_2'],
+    });
+  });
+
+  it('collects repeated permission and project options', async () => {
+    await runCreate([
+      '--permissions',
+      ' agents:read ',
+      '--permissions',
+      'agents:read,memory:write',
+      '--projects',
+      'project_1',
+      '--projects',
+      'project_2',
+    ]);
+    expect(lastBody).toEqual({
+      name: 'ci',
+      permissions: ['agents:read', 'memory:write'],
+      projects: ['project_1', 'project_2'],
+    });
+  });
+
+  it('omits projects when none are provided', async () => {
+    await runCreate(['--permissions', 'agents:read']);
+    expect(lastBody).toEqual({ name: 'ci', permissions: ['agents:read'] });
+  });
+
+  it('preserves actionable server errors', async () => {
+    createStatus = 400;
+    respond = () => ({ detail: 'Explicit permissions are required. Upgrade mastra to the latest version.' });
+    await expect(runCreate(['--permissions', 'agents:read'])).rejects.toThrow(/Upgrade mastra/);
   });
 });

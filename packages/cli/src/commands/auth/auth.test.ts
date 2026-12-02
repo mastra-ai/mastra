@@ -506,6 +506,7 @@ describe('createTokenAction', () => {
           token: {
             id: 't1',
             name: 'ci-token',
+            permissions: ['agents:read'],
             obfuscatedValue: 'msk_***',
             lastUsedAt: null,
             createdAt: '2025-01-01',
@@ -516,7 +517,7 @@ describe('createTokenAction', () => {
 
     const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { createTokenAction } = await import('./tokens.js');
-    await createTokenAction('ci-token');
+    await createTokenAction('ci-token', { permissions: ['agents:read'] });
 
     const output = spy.mock.calls.map(c => c[0]).join('\n');
     expect(output).toContain('ci-token');
@@ -530,7 +531,9 @@ describe('createTokenAction', () => {
     delete process.env.MASTRA_ORG_ID;
 
     const { createTokenAction } = await import('./tokens.js');
-    await expect(createTokenAction('test')).rejects.toThrow('No organization selected');
+    await expect(createTokenAction('test', { permissions: ['agents:read'] })).rejects.toThrow(
+      'No organization selected',
+    );
   });
 });
 

@@ -1,3 +1,5 @@
+import type { Command } from 'commander';
+
 import { MASTRA_PLATFORM_API_URL, authHeaders, platformFetch, throwApiError } from './client.js';
 import { getToken, getCurrentOrgId } from './credentials.js';
 
@@ -20,15 +22,28 @@ export async function createToken(
   orgId: string,
   name: string,
   requested: string[] = [],
+  projects?: string[],
 ): Promise<{ id: string; secret: string; permissions: string[] }> {
-  const permissions = [...new Set(requested)];
+  const permissions = [
+    ...new Set(
+      requested
+        .flatMap(value => value.split(','))
+        .map(value => value.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (permissions.length === 0) {
+    throw new Error(
+      'Explicit permissions are required. Pass --permissions <permission,...>, for example: --permissions agents:read',
+    );
+  }
   const resp = await platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens`, {
     method: 'POST',
     headers: {
       ...authHeaders(token, orgId),
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify(permissions.length > 0 ? { name, permissions } : { name }),
+    body: JSON.stringify({ name, permissions, ...(projects ? { projects } : {}) }),
   });
 
   if (!resp.ok) {
@@ -56,12 +71,31 @@ export async function createToken(
   return { id: data.token.id, secret: data.secret, permissions: granted };
 }
 
-export async function createTokenAction(name: string, options: { permission?: string[] } = {}) {
+export function configureTokenCreateCommand(command: Command<[string]>) {
+  const collect = (value: string, previous: string[] = []) => [
+    ...previous,
+    ...value
+      .split(',')
+      .map(item => item.trim())
+      .filter(Boolean),
+  ];
+  return command
+    .description('Create a new API token with explicit permissions')
+    .requiredOption('--permissions <permissions>', 'permissions to grant, comma-separated (repeatable)', collect, [])
+    .option('--projects <projects>', 'restrict access to these project IDs, comma-separated (repeatable)', collect);
+}
+
+export async function createTokenAction(name: string, options: { permissions?: string[]; projects?: string[] } = {}) {
+  if (!options.permissions?.length) {
+    throw new Error(
+      'Explicit permissions are required. Pass --permissions <permission,...>, for example: --permissions agents:read',
+    );
+  }
   const token = await getToken();
   const orgId = await resolveOrgId();
   if (!orgId) throw new Error('No organization selected. Run: mastra auth orgs switch');
 
-  const result = await createToken(token, orgId, name, options.permission ?? []);
+  const result = await createToken(token, orgId, name, options.permissions, options.projects);
 
   console.info('\nToken created successfully!\n');
   console.info(`  Name:    ${name}`);
