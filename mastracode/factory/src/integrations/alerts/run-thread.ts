@@ -39,7 +39,9 @@ export async function bindAlertRunThread(input: {
 
 /**
  * Binds the card's active runs that started before its Slack thread was known, when
- * `alert.thread_linked` attaches the thread. Returns the number of runs bound.
+ * `alert.thread_linked` attaches the thread. A run that fails to bind doesn't stop the others;
+ * once all were tried, the first failure is thrown so the caller retries (binding is idempotent).
+ * Returns the number of runs bound.
  */
 export async function bindAlertRunsOnThreadLink(input: {
   card: Card;
@@ -49,11 +51,18 @@ export async function bindAlertRunsOnThreadLink(input: {
   if (!input.card.factoryProjectId || !alertSlackThreadOf(input.card)) return 0;
   const bindings = await input.listRunBindings(input.card.orgId, input.card.factoryProjectId, input.card.id);
   let bound = 0;
+  const failures: unknown[] = [];
   for (const binding of bindings) {
     // Only the triage run joins the alert thread, as when a run starts after the thread is known.
     if (binding.status !== 'active' || binding.role !== ALERT_TRIAGE_CONTEXT) continue;
-    const session = await input.getSession(binding.sessionId);
-    if (session && (await bindAlertRunThread({ item: input.card, binding, thread: session.thread }))) bound++;
+    try {
+      const session = await input.getSession(binding.sessionId);
+      if (session && (await bindAlertRunThread({ item: input.card, binding, thread: session.thread }))) bound++;
+    } catch (error) {
+      console.warn(`[alerts] Could not bind run session ${binding.sessionId} to the alert thread:`, error);
+      failures.push(error);
+    }
   }
+  if (failures.length > 0) throw failures[0];
   return bound;
 }

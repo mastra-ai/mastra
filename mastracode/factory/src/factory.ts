@@ -128,6 +128,7 @@ import {
 } from './integrations/platform/foundation/connect-event-poller.js';
 import { isPlatformConnectEventSource } from './integrations/platform/foundation/connect-events.js';
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
+import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
@@ -1569,14 +1570,11 @@ export class MastraFactory {
     };
     const integrationsRunEnd = async (input: FactoryRunEndInput) => {
       await Promise.all(
-        integrations.map(async integration => {
-          if (!integration.afterWorkItemRun) return;
-          try {
-            await integration.afterWorkItemRun(input);
-          } catch (error) {
-            console.warn(`[factory] Integration '${integration.id}' run-end hook failed:`, error);
-          }
-        }),
+        integrations.map(integration =>
+          integration.afterWorkItemRun
+            ? runIntegrationHook(integration.id, 'run-end', () => integration.afterWorkItemRun!(input))
+            : undefined,
+        ),
       );
     };
     const sessionReports = {
@@ -2678,11 +2676,9 @@ export class MastraFactory {
                 beforeSkillRun: async ({ item, binding, session }) => {
                   for (const integration of integrations) {
                     if (!integration.beforeWorkItemRun) continue;
-                    try {
-                      await integration.beforeWorkItemRun({ item, binding, thread: session.thread });
-                    } catch (error) {
-                      console.warn(`[factory] Integration '${integration.id}' run-start hook failed:`, error);
-                    }
+                    await runIntegrationHook(integration.id, 'run-start', () =>
+                      integration.beforeWorkItemRun!({ item, binding, thread: session.thread }),
+                    );
                   }
                 },
                 ...(githubIntegration

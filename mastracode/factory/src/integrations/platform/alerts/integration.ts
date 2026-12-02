@@ -72,6 +72,8 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
   readonly intake: Intake = {
     // Binding sets the project's Work board up for alert triage.
     bindingRequiresAdmin: true,
+    // One alert source feeds several Factory projects, each taking the alerts its labels match.
+    bindingLabelFilters: true,
     listSources: () => this.#listSources(),
     listItems: async () => ({ items: [], nextCursor: null }),
     listIssues: async () => ({ issues: [], nextCursor: null }),
@@ -179,15 +181,23 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
       controller && workItems && status
         ? {
             onThreadAttached: async card => {
-              await status.linked(card);
-              // A run that started before the thread was known is linked to it now.
+              // Slack status first so "filed" precedes "looking"; a refused post doesn't hold up binding.
+              await status.linked(card).catch(error => {
+                console.warn(`[alerts] Could not post the filed status for card ${card.id}:`, error);
+              });
+              // A run that started before the thread was known is linked to it now. A failed bind
+              // throws after the others are bound, and the next delivery for the card retries it.
               const bound = await bindAlertRunsOnThreadLink({
                 card,
                 listRunBindings: (orgId, factoryProjectId, workItemId) =>
                   workItems.listRunBindings(orgId, factoryProjectId, workItemId),
                 getSession: sessionId => controller.getSession(sessionId),
               });
-              if (bound > 0) await status.runStarted(card);
+              if (bound > 0) {
+                await status.runStarted(card).catch(error => {
+                  console.warn(`[alerts] Could not post the investigating status for card ${card.id}:`, error);
+                });
+              }
             },
             onRecovered: async (card, at) => {
               await status.recovered(card, at);

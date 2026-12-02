@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Intake } from '../capabilities/intake.js';
+import { PlatformAlertsIntegration } from '../integrations/platform/alerts/integration.js';
 import { PlatformGithubIntegration } from '../integrations/platform/github/integration.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
@@ -295,13 +296,9 @@ describe('intake configuration', () => {
     };
     const withAlerts = [...integrations, { id: 'mastra-alerts', intake: alerts }];
     const admin = { workosId: 'admin', organizationId: 'org1' };
+    const adminAuth = () => fakeRouteAuth({ isOrganizationAdmin: async (_org, userId) => userId === admin.workosId });
     const put = (user: typeof orgUser, body: unknown) =>
-      buildApp(
-        user,
-        withAlerts,
-        undefined,
-        fakeRouteAuth({ isOrganizationAdmin: async (_org, userId) => userId === admin.workosId }),
-      ).request('/web/intake/bindings', {
+      buildApp(user, withAlerts, undefined, adminAuth()).request('/web/intake/bindings', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
@@ -344,6 +341,43 @@ describe('intake configuration', () => {
       const body = (await approved.json()) as { bindings: Array<{ integrationId: string; approvedAt: string | null }> };
       expect(body.bindings.find(b => b.integrationId === 'mastra-alerts')?.approvedAt).toEqual(expect.any(String));
       expect(await approvedAt()).toBeInstanceOf(Date);
+    });
+
+    it('keeps one Mastra Alerts binding per factory when each takes its own labels', async () => {
+      const platformAlerts = new PlatformAlertsIntegration({
+        connect: { baseUrl: 'https://api.example', accessToken: 'sk_org' },
+      });
+      const app = buildApp(
+        admin,
+        [...integrations, { id: platformAlerts.id, intake: platformAlerts.intake }],
+        undefined,
+        adminAuth(),
+      );
+      const putAlerts = (body: unknown) =>
+        app.request('/web/intake/bindings', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      const create = (name: string) => seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name } });
+      const [api, web] = [await create('api'), await create('web')];
+      const source = { integrationId: platformAlerts.id, sourceId: 'alerts' };
+      expect((await putAlerts({ ...source, factoryProjectId: api.id, labels: ['api'] })).status).toBe(200);
+      expect((await putAlerts({ ...source, factoryProjectId: web.id, labels: ['web'] })).status).toBe(200);
+
+      const { bindings } = (await (await app.request('/web/intake/bindings')).json()) as {
+        bindings: Array<{ integrationId: string; factoryProjectId: string; labels: string[] | null }>;
+      };
+      expect(
+        bindings
+          .filter(b => b.integrationId === platformAlerts.id)
+          .map(({ factoryProjectId, labels }) => ({ factoryProjectId, labels })),
+      ).toEqual(
+        expect.arrayContaining([
+          { factoryProjectId: api.id, labels: ['api'] },
+          { factoryProjectId: web.id, labels: ['web'] },
+        ]),
+      );
     });
   });
 

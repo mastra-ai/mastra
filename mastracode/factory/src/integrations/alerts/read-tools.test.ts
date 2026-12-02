@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AlertReadClient, buildAlertReadTools, dashboardSearch } from './read-tools.js';
+import { AlertReadClient, MAX_CACHED_TOKENS, buildAlertReadTools, dashboardSearch } from './read-tools.js';
 
 const DASH = 'https://projects.mastra.ai/org-1/proj-app';
 
@@ -59,5 +59,47 @@ describe('alert read tools', () => {
   it('returns the bare result when Platform sends no dashboard URL', async () => {
     const t = tools({ traces: [] }, null);
     expect(await run(t.alert_list_traces, { incidentId: 'i1' })).toEqual({ traces: [] });
+  });
+});
+
+describe('AlertReadClient token cache', () => {
+  const client = (clock: { now: number }, mints: string[]) =>
+    new AlertReadClient({
+      now: () => clock.now,
+      mint: async incidentId => {
+        mints.push(incidentId);
+        return {
+          token: `t-${incidentId}`,
+          region: 'us',
+          observabilityBaseUrl: 'https://obs',
+          projectId: 'proj-app',
+          expiresAt: new Date(clock.now + 900_000).toISOString(),
+          dashboardUrl: `${DASH}/`,
+        };
+      },
+      fetch: async () => new Response('{}'),
+    });
+
+  it('reuses a live token and drops expired ones on the next mint', async () => {
+    const clock = { now: Date.parse('2026-11-16T17:00:00Z') };
+    const mints: string[] = [];
+    const c = client(clock, mints);
+    await c.read('org-1', 'i1', { method: 'GET', path: '/traces' });
+    await c.read('org-1', 'i1', { method: 'GET', path: '/traces' });
+    expect(mints).toEqual(['i1']);
+    clock.now += 901_000;
+    await c.read('org-1', 'i2', { method: 'GET', path: '/traces' });
+    expect(c.dashboardUrl('i1')).toBeNull();
+    expect(c.dashboardUrl('i2')).toBe(DASH);
+  });
+
+  it('keeps at most MAX_CACHED_TOKENS, dropping the oldest', async () => {
+    const clock = { now: Date.parse('2026-11-16T17:00:00Z') };
+    const mints: string[] = [];
+    const c = client(clock, mints);
+    for (let i = 0; i <= MAX_CACHED_TOKENS; i++) await c.read('org-1', `i${i}`, { method: 'GET', path: '/traces' });
+    expect(c.dashboardUrl('i0')).toBeNull();
+    expect(c.dashboardUrl('i1')).toBe(DASH);
+    expect(c.dashboardUrl(`i${MAX_CACHED_TOKENS}`)).toBe(DASH);
   });
 });

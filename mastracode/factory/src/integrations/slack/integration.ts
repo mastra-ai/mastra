@@ -144,7 +144,7 @@ export class SlackIntegration implements FactoryIntegration {
    */
   #repoBackedSessions = false;
   /** Set by `channels()`; reads the card a run serves when deciding what to announce. */
-  #workItems: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'> | undefined;
+  #workItems: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'listRunBindingsForSession' | 'get'> | undefined;
 
   constructor(config: SlackIntegrationConfig) {
     const mode = config.mode ?? 'webhook';
@@ -180,14 +180,15 @@ export class SlackIntegration implements FactoryIntegration {
           id: announcements.id,
           processOutputStream: async args => {
             const { part, requestContext } = args;
-            if (
-              part.type === 'tool-result' &&
-              requestContext &&
-              parseCreatedPullRequest({ toolName: part.payload.toolName, input: part.payload.args, output: part.payload.result }) &&
-              (await this.#alertOwnsAnnouncements(requestContext))
-            ) {
+            if (part.type !== 'tool-result' || !requestContext || part.payload.isError || part.payload.preliminary) {
               return part;
             }
+            const url = parseCreatedPullRequest({
+              toolName: part.payload.toolName,
+              input: part.payload.args,
+              output: part.payload.result,
+            });
+            if (url && (await this.#alertOwnsAnnouncements(requestContext, url))) return part;
             return announcements.processOutputStream(args);
           },
         },
@@ -213,7 +214,7 @@ export class SlackIntegration implements FactoryIntegration {
     const slackThread = await slackThreadOf(requestContext, this.#deps);
     if (!slackThread) return {};
     try {
-      if ((await this.#runCard(requestContext))?.externalSource?.integrationId === ALERT_INTEGRATION_ID) return {};
+      if (await this.#everServedAlert(requestContext)) return {};
     } catch (error) {
       console.warn('[slack] Could not check whether this run works on an alert; leaving out Slack tools:', error);
       return {};
@@ -247,10 +248,31 @@ export class SlackIntegration implements FactoryIntegration {
     return card;
   }
 
+  /**
+   * Whether this session ever ran for a Mastra Alerts card, revoked bindings included, so a session
+   * resumed after its alert run ended (a thread reply after terminal cleanup) stays confined.
+   * Throws when a card the session was bound to is missing.
+   */
+  async #everServedAlert(requestContext: RequestContext): Promise<boolean> {
+    const controller = requestContext.get('controller') as { sessionId?: string } | undefined;
+    const user = requestContext.get('user') as { organizationId?: string } | undefined;
+    if (!this.#workItems || !controller?.sessionId || !user?.organizationId) return false;
+    const bindings = await this.#workItems.listRunBindingsForSession({
+      orgId: user.organizationId,
+      sessionId: controller.sessionId,
+    });
+    for (const workItemId of new Set(bindings.map(binding => binding.workItemId))) {
+      const card = await this.#workItems.get({ orgId: user.organizationId, id: workItemId });
+      if (!card) throw new Error(`Session was bound to card ${workItemId}, which could not be found.`);
+      if (card.externalSource?.integrationId === ALERT_INTEGRATION_ID) return true;
+    }
+    return false;
+  }
+
   /** A Mastra Alerts card's own Slack status carries its PR link; see `alertThreadOwnsPullRequestAnnouncements`. */
-  async #alertOwnsAnnouncements(requestContext: RequestContext): Promise<boolean> {
+  async #alertOwnsAnnouncements(requestContext: RequestContext, pullRequestUrl: string): Promise<boolean> {
     try {
-      return alertThreadOwnsPullRequestAnnouncements(await this.#runCard(requestContext));
+      return alertThreadOwnsPullRequestAnnouncements(await this.#runCard(requestContext), pullRequestUrl);
     } catch (error) {
       // A duplicate announcement beats a missing one.
       console.warn('[slack] Could not check whether an alert owns this thread:', error);

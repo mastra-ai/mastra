@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { createTool } from '@mastra/core/tools';
 import type { Chat } from 'chat';
 import { z } from 'zod';
@@ -26,12 +28,15 @@ export type AlertMessageSlot = 'status' | 'diagnosis' | 'fix';
  * A message the Factory posts once. The slot is claimed in the card's metadata before posting, so
  * two replicas (or two calls) never both post; `ts` is set once the post lands. A claim with no
  * `ts` older than {@link CLAIM_STALE_MS} belongs to a post that never landed and may be taken over.
+ * `claim` fences the post: only the holder of the current claim records its `ts`, so a post that
+ * finished after being taken over is deleted instead of replacing the newer one.
  * The card holds what the message should say (`text` for a reply; the status renders from the
  * record) and what Slack last took (`shown`), so a failed or overtaken edit is redone later.
  */
 interface PostedMessage {
   ts?: string;
   claimedAt: string;
+  claim?: string;
   text?: string;
   shown?: string;
 }
@@ -74,6 +79,8 @@ export interface AlertSlackClient {
   edit(thread: AlertThreadRef, ts: string, markdown: string): Promise<void>;
   react(thread: AlertThreadRef, ts: string, emoji: string): Promise<void>;
   unreact(thread: AlertThreadRef, ts: string, emoji: string): Promise<void>;
+  /** Deletes a message the Factory posted; used to take back a post that lost its claim. */
+  remove?(thread: AlertThreadRef, ts: string): Promise<void>;
 }
 
 interface SlackWebClientLike {
@@ -89,6 +96,7 @@ interface SlackAdapterLike {
   editMessage(threadId: string, messageId: string, message: { markdown: string }): Promise<unknown>;
   addReaction(threadId: string, messageId: string, emoji: string): Promise<void>;
   removeReaction(threadId: string, messageId: string, emoji: string): Promise<void>;
+  deleteMessage(threadId: string, messageId: string): Promise<void>;
 }
 
 /**
@@ -128,6 +136,7 @@ export function chatAlertSlackClient(chat: () => Chat | null | undefined): Alert
       withWorkspace(thread.teamId, adapter => adapter.addReaction(thread.threadId, ts, emoji)),
     unreact: (thread, ts, emoji) =>
       withWorkspace(thread.teamId, adapter => adapter.removeReaction(thread.threadId, ts, emoji)),
+    remove: (thread, ts) => withWorkspace(thread.teamId, adapter => adapter.deleteMessage(thread.threadId, ts)),
   };
 }
 
@@ -290,9 +299,16 @@ export class AlertSlackStatus {
     return this.#writeStatus(card, previous => (previous ? { recoveredAt } : null));
   }
 
-  /** The diagnosis or fix reply. A second call edits the first reply instead of posting another. */
-  async reply(card: Card, slot: 'diagnosis' | 'fix', markdown: string): Promise<boolean> {
-    return this.#write(card, slot, () => ({}), markdown);
+  /**
+   * The diagnosis or fix reply. A second call edits the first reply instead of posting another.
+   * `pending` when another call's post of this reply hasn't landed yet: the text is saved and goes
+   * out with that post, but it isn't in Slack yet. A reply a later call replaced still counts as
+   * posted once Slack shows the latest text.
+   */
+  async reply(card: Card, slot: 'diagnosis' | 'fix', markdown: string): Promise<'posted' | 'pending' | false> {
+    if (!(await this.#write(card, slot, () => ({}), markdown))) return false;
+    const message = (await this.#current(card))?.messages[slot];
+    return message?.ts && message.shown === message.text ? 'posted' : 'pending';
   }
 
   #writeStatus(card: Card, change: StatusChange): Promise<boolean> {
@@ -312,12 +328,12 @@ export class AlertSlackStatus {
   async #write(card: Card, slot: AlertMessageSlot, change: StatusChange, text?: string): Promise<boolean> {
     const thread = threadOf(card);
     if (!thread) return false;
-    let claimed = false;
+    let claimed: string | null = null;
     let applied = false;
     let exists = false;
     const now = this.#now();
     await updateCardMetadata(this.#workItems, { orgId: card.orgId, id: card.id, userId: STATUS_USER_ID }, current => {
-      claimed = false;
+      claimed = null;
       const previous = readAlertSlackStatus(current);
       const changed = change(previous);
       applied = changed !== null;
@@ -330,8 +346,8 @@ export class AlertSlackStatus {
       };
       let message = next.messages[slot];
       if (!message?.ts && (!message || now.getTime() - Date.parse(message.claimedAt) > CLAIM_STALE_MS)) {
-        claimed = true;
-        message = { ...message, claimedAt: now.toISOString() };
+        claimed = randomUUID();
+        message = { ...message, claimedAt: now.toISOString(), claim: claimed };
       }
       if (text !== undefined && message?.text !== text) message = { ...message!, text };
       if (!changed && message === next.messages[slot]) return null;
@@ -339,7 +355,7 @@ export class AlertSlackStatus {
       return { [ALERT_SLACK_STATUS_KEY]: next };
     });
     if (!exists) return false;
-    if (claimed) await this.#post(card, thread, slot);
+    if (claimed) await this.#post(card, thread, slot, claimed);
     await this.#syncMessage(card, thread, slot);
     if (slot === 'status') await this.#syncReaction(card, thread);
     return applied;
@@ -350,8 +366,13 @@ export class AlertSlackStatus {
     return current && readAlertSlackStatus(current);
   }
 
-  /** Posts the claimed message with what the card says now. A refused post drops the claim, keeping a reply's text. */
-  async #post(card: Card, thread: AlertThreadRef, slot: AlertMessageSlot): Promise<void> {
+  /**
+   * Posts the claimed message with what the card says now, and records its ts while `claim` is
+   * still the slot's claim. A refused post drops the claim, keeping a reply's text. A post whose
+   * claim was taken over meanwhile, or whose ts couldn't be recorded, is deleted from Slack so the
+   * thread keeps one message per slot.
+   */
+  async #post(card: Card, thread: AlertThreadRef, slot: AlertMessageSlot, claim: string): Promise<void> {
     const latest = await this.#current(card);
     if (!latest) return;
     const text = this.#render(card, latest, slot);
@@ -360,11 +381,33 @@ export class AlertSlackStatus {
       ts = await this.#client.post(thread, text);
     } catch (error) {
       await this.#setMessage(card, slot, message =>
-        message?.ts ? message : message?.text ? { text: message.text, claimedAt: new Date(0).toISOString() } : undefined,
+        message?.ts || message?.claim !== claim
+          ? message
+          : message.text
+            ? { text: message.text, claimedAt: new Date(0).toISOString() }
+            : undefined,
       ).catch(() => undefined);
       throw error;
     }
-    await this.#setMessage(card, slot, message => ({ ...message, claimedAt: message?.claimedAt ?? this.#now().toISOString(), ts, shown: text }));
+    let recorded = false;
+    try {
+      await this.#setMessage(card, slot, message => {
+        recorded = !message?.ts && message?.claim === claim;
+        return recorded ? { ...message!, ts, shown: text } : message;
+      });
+    } catch (error) {
+      recorded = false;
+      await this.#takeBack(thread, ts, slot);
+      throw error;
+    }
+    if (!recorded) await this.#takeBack(thread, ts, slot);
+  }
+
+  async #takeBack(thread: AlertThreadRef, ts: string, slot: AlertMessageSlot): Promise<void> {
+    if (!this.#client.remove) return;
+    await this.#client.remove(thread, ts).catch(error => {
+      console.warn(`[alerts] Could not delete a duplicate ${slot} message ${ts} in Slack:`, error);
+    });
   }
 
   /**
@@ -420,10 +463,18 @@ export class AlertSlackStatus {
    * while the removal was in flight.
    */
   async #takeOff(card: Card, thread: AlertThreadRef, emoji: string): Promise<'kept' | 'removed' | 'refused'> {
-    if (reactionFor(await this.#current(card)) === emoji) {
-      await this.#setStale(card, list => list.filter(other => other !== emoji));
-      return 'kept';
-    }
+    // Decide "kept" in the same write that drops the stale entry, so a stage change in between
+    // can't drop the entry for a reaction that is no longer wanted.
+    let kept = false;
+    await updateCardMetadata(this.#workItems, { orgId: card.orgId, id: card.id, userId: STATUS_USER_ID }, current => {
+      const status = readAlertSlackStatus(current);
+      kept = reactionFor(status) === emoji;
+      if (!kept || !status?.staleReactions?.includes(emoji)) return null;
+      const stale = status.staleReactions.filter(other => other !== emoji);
+      const { staleReactions: _, ...rest } = status;
+      return { [ALERT_SLACK_STATUS_KEY]: stale.length > 0 ? { ...rest, staleReactions: stale } : rest };
+    });
+    if (kept) return 'kept';
     if (!(await settled(this.#client.unreact(thread, thread.rootTs, emoji), 'no_reaction'))) return 'refused';
     await updateCardMetadata(this.#workItems, { orgId: card.orgId, id: card.id, userId: STATUS_USER_ID }, current => {
       const status = readAlertSlackStatus(current);
@@ -509,13 +560,18 @@ export function buildAlertUpdateTool(input: {
         "Use kind 'diagnosis' once you know the cause (before writing code), 'fix' once the pull request is open " +
         "(pass pullRequestUrl), or 'no_fix' when no code change from you is right. Calling a kind again edits " +
         "its earlier reply. Only for the card this run is working on. Returns posted:false when the card has no " +
-        'linked Slack thread.',
-      inputSchema: z.object({
-        workItemId: z.string().min(1),
-        kind: z.enum(['diagnosis', 'fix', 'no_fix']),
-        markdown: z.string().min(1).max(3_500),
-        pullRequestUrl: z.string().url().optional(),
-      }),
+        'linked Slack thread, and pending:true when an earlier post of the reply has not landed yet (call again).',
+      inputSchema: z
+        .object({
+          workItemId: z.string().min(1),
+          kind: z.enum(['diagnosis', 'fix', 'no_fix']),
+          markdown: z.string().min(1).max(3_500),
+          pullRequestUrl: z.string().url().optional(),
+        })
+        .refine(input => input.kind !== 'fix' || input.pullRequestUrl, {
+          message: "kind 'fix' needs the pull request's pullRequestUrl.",
+          path: ['pullRequestUrl'],
+        }),
       execute: async ({ workItemId, kind, markdown, pullRequestUrl }) => {
         const binding = await input.workItems.findActiveRunBindingForSession({
           orgId: input.orgId,
@@ -530,8 +586,14 @@ export function buildAlertUpdateTool(input: {
           return { posted: false, reason: 'No such work item in this Factory project.' };
         }
         try {
-          if (!(await input.status.reply(card, kind === 'diagnosis' ? 'diagnosis' : 'fix', markdown))) {
-            return { posted: false, reason: 'This card has no linked Slack thread.' };
+          const delivery = await input.status.reply(card, kind === 'diagnosis' ? 'diagnosis' : 'fix', markdown);
+          if (!delivery) return { posted: false, reason: 'This card has no linked Slack thread.' };
+          if (delivery === 'pending') {
+            return {
+              posted: false,
+              pending: true,
+              reason: 'An earlier post of this reply is still going out; your text is saved. Call again shortly to confirm it reached Slack.',
+            };
           }
           await input.status.concluded(
             card,
@@ -551,10 +613,16 @@ export function buildAlertUpdateTool(input: {
 }
 
 /**
- * True when the run's work item is an alert card whose thread carries the Factory's status: that
- * status and the fix reply hold the PR link, so the generic "Pull request opened" line would only
- * repeat it. Read from the card, so every replica agrees.
+ * True when the run's work item is an alert card whose thread already shows this pull request's
+ * link in a message Slack took (the fix status or the fix reply), so the generic "Pull request
+ * opened" line would only repeat it. Until then the generic line still goes out, so a run that
+ * opens a PR and stops before `alert_post_update` still links it. Read from the card, so every
+ * replica agrees.
  */
-export function alertThreadOwnsPullRequestAnnouncements(card: Card | null): boolean {
-  return !!card && !!alertSlackThreadOf(card) && !!readAlertSlackStatus(card)?.messages.status;
+export function alertThreadOwnsPullRequestAnnouncements(card: Card | null, pullRequestUrl: string): boolean {
+  if (!card || !alertSlackThreadOf(card)) return false;
+  const status = readAlertSlackStatus(card);
+  return Object.values(status?.messages ?? {}).some(
+    message => !!message?.ts && !!message.shown && message.shown.includes(pullRequestUrl),
+  );
 }

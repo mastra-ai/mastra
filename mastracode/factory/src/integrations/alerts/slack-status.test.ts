@@ -177,7 +177,7 @@ describe('AlertSlackStatus', () => {
     const { ingest, record, calls, card } = await setup();
     await ingest(alert('alert.opened', 'i1'));
     expect(calls).toEqual([]);
-    expect(alertThreadOwnsPullRequestAnnouncements(await card())).toBe(false);
+    expect(alertThreadOwnsPullRequestAnnouncements(await card(), 'https://github.com/acme/app/pull/7')).toBe(false);
     await ingest(alert('alert.thread_linked', 'i1'), T0 + MIN);
     await ingest({ ...alert('alert.thread_linked', 'i1'), eventId: 'i1:thread:again' }, T0 + 2 * MIN);
 
@@ -185,7 +185,26 @@ describe('AlertSlackStatus', () => {
     expect(calls[0]!.text).toContain('Filed in the Factory');
     expect(calls[0]!.text).toContain('[Factory card](https://f/');
     expect(await record()).toMatchObject({ stage: 'filed', messages: { status: { ts: calls[0]!.ts } } });
-    expect(alertThreadOwnsPullRequestAnnouncements(await card())).toBe(true);
+    expect(alertThreadOwnsPullRequestAnnouncements(await card(), 'https://github.com/acme/app/pull/7')).toBe(false);
+  });
+
+  it('leaves the PR link to the thread only once Slack shows that link', async () => {
+    const { linked, card, post, status } = await setup();
+    const linkedCard = await linked();
+    await status.runStarted(linkedCard);
+    // The run opened a PR but hasn't reported it: the generic announcement still goes out.
+    expect(alertThreadOwnsPullRequestAnnouncements(await card(), 'https://github.com/acme/app/pull/7')).toBe(false);
+    await post({ workItemId: linkedCard.id, kind: 'fix', markdown: 'Fix: guard the retry.', pullRequestUrl: 'https://github.com/acme/app/pull/7' });
+    expect(alertThreadOwnsPullRequestAnnouncements(await card(), 'https://github.com/acme/app/pull/7')).toBe(true);
+    expect(alertThreadOwnsPullRequestAnnouncements(await card(), 'https://github.com/acme/app/pull/8')).toBe(false);
+  });
+
+  it("refuses a fix report without the pull request's URL", async () => {
+    const { linked, post } = await setup();
+    const linkedCard = await linked();
+    await expect(post({ workItemId: linkedCard.id, kind: 'fix', markdown: 'Fixed.' })).resolves.toMatchObject({
+      error: true,
+    });
   });
 
   it("leaves the thread to Platform when the Factory's Slack app can't post there", async () => {
@@ -196,7 +215,7 @@ describe('AlertSlackStatus', () => {
     expect(await status.runStarted(await card())).toBe(false);
     expect(calls).toEqual([]);
     expect(await record()).toBeUndefined();
-    expect(alertThreadOwnsPullRequestAnnouncements(await card())).toBe(false);
+    expect(alertThreadOwnsPullRequestAnnouncements(await card(), 'https://github.com/acme/app/pull/7')).toBe(false);
   });
 
   it('reads filed → looking → diagnosis → fix: one reply each, the status edited in place, the reaction swapped', async () => {
@@ -523,15 +542,18 @@ describe('AlertSlackStatus', () => {
     const { linked, card, calls, slack, status, post } = await setup();
     const workItemId = (await linked()).id;
     let release!: () => void;
+    let reached!: () => void;
     const held = new Promise<void>(resolve => (release = resolve));
+    const atEdit = new Promise<void>(resolve => (reached = resolve));
     let holding = true;
     slack.hold = (call, text) => {
       if (call !== 'edit' || !holding || !text.includes('looking into this alert')) return undefined;
       holding = false;
+      reached();
       return held;
     };
     const started = status.runStarted(await card());
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await atEdit;
     await post({ workItemId, kind: 'no_fix', markdown: 'Upstream outage' });
     release();
     await started;
@@ -553,11 +575,21 @@ describe('AlertSlackStatus', () => {
     await status.runStarted(await card());
     calls.length = 0;
     let release!: () => void;
+    let reached!: () => void;
     const held = new Promise<void>(resolve => (release = resolve));
-    slack.hold = (call, text) => (call === 'post' && text === 'first take' ? held : undefined);
+    const atPost = new Promise<void>(resolve => (reached = resolve));
+    slack.hold = (call, text) => {
+      if (call !== 'post' || text !== 'first take') return undefined;
+      reached();
+      return held;
+    };
     const first = post({ workItemId, kind: 'diagnosis', markdown: 'first take' });
-    await new Promise(resolve => setTimeout(resolve, 20));
-    expect(await post({ workItemId, kind: 'diagnosis', markdown: 'corrected' })).toEqual({ posted: true });
+    await atPost;
+    // The first post hasn't landed, so the correction is saved but not yet confirmed on Slack.
+    expect(await post({ workItemId, kind: 'diagnosis', markdown: 'corrected' })).toMatchObject({
+      posted: false,
+      pending: true,
+    });
     release();
     expect(await first).toEqual({ posted: true });
 

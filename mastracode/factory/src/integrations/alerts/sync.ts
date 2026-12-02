@@ -335,7 +335,9 @@ function namesSeverity(binding: AlertBinding, event: PlatformAlertEvent): boolea
 }
 
 function cardOf(result: PlatformAlertIngestResult): AlertCardRef | undefined {
-  if (result.status === 'committed') return { workItemId: result.workItemId, board: result.board };
+  if (result.status === 'committed') {
+    return result.filedIncident ? { workItemId: result.workItemId, board: result.board } : undefined;
+  }
   if (result.status === 'replayed') return result.card;
   return undefined;
 }

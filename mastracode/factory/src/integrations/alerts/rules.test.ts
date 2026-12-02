@@ -443,6 +443,20 @@ describe('PlatformAlertRules', () => {
     expect(state(card!).incidents.i1?.resolvedAt).not.toBeNull();
   });
 
+  it("doesn't call a card the incident's when it only noted that incident's early resolve", async () => {
+    const { ingest, drain } = await setup();
+    await ingest(alert('alert.opened', 'i1'));
+    await drain();
+    // i2's resolve reaches the alert's card before i2's opened does.
+    const early = await ingest(alert('alert.resolved', 'i2', T0 + MIN), T0 + MIN);
+    expect(early).toMatchObject({ status: 'committed', filedIncident: false });
+    await expect(ingest(alert('alert.resolved', 'i2', T0 + MIN), T0 + MIN)).resolves.toEqual({ status: 'replayed' });
+    await expect(ingest(alert('alert.resolved', 'i1', T0 + 2 * MIN), T0 + 2 * MIN)).resolves.toMatchObject({
+      status: 'committed',
+      filedIncident: true,
+    });
+  });
+
   it("links the card's run thread to the alert's Slack thread once the thread is known", async () => {
     const { ingest, drain, cards } = await setup();
     await ingest(alert('alert.opened', 'i1'));

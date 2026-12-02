@@ -2684,7 +2684,12 @@ describe('FactoryDecisionDispatcher', () => {
         kickoffMessage: null,
       });
       const order: string[] = [];
-      session.sendSignal.mockImplementation(async () => void order.push('skill'));
+      // Record the order but keep the mock's acceptance contract, so the dispatch itself succeeds.
+      const send = session.sendSignal.getMockImplementation()!;
+      session.sendSignal.mockImplementation((...args: Parameters<typeof send>) => {
+        order.push('skill');
+        return send(...args);
+      });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const beforeSkillRun = vi.fn(
         async (input: { item: { id: string }; binding: { threadId: string }; session: unknown }) => {
@@ -2708,6 +2713,7 @@ describe('FactoryDecisionDispatcher', () => {
 
       expect(beforeSkillRun).toHaveBeenCalledOnce();
       expect(order).toEqual(['before', 'skill']);
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]?.status).toBe('succeeded');
       warn.mockRestore();
     }
   });
