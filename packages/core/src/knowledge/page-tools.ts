@@ -506,7 +506,7 @@ const PATH_LIKE_NAME = /^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+$/;
  */
 function rootPathNameWarning(scope: KnowledgePage, name: string): string | undefined {
   if (!PATH_LIKE_NAME.test(name)) return undefined;
-  return `"${name}" was created at the root of ${scope.address}; name is only a title, not a path. To nest a page, pass parent (a section's ref from a Knowledge result or pinned page) and a one-segment key. To fix this page, move it under the right parent with op "move".`;
+  return `"${name}" was created at the root of ${scope.address}; name is only a title, not a path. To nest a page, pass parent (a section's ref from a Knowledge result or pinned page) and a one-segment key. To fix this page, move it under the right parent with op "move" (moving needs editor on the scope).`;
 }
 
 async function visibleNote(run: KnowledgeRun, id: string): Promise<{ note: KnowledgeNote; page: KnowledgePage }> {

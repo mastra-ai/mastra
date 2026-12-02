@@ -27,7 +27,7 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     const created = await page({ name: 'platform/areas/x' });
     expect(created.page.name).toBe('platform/areas/x');
     expect(created.warning).toBe(
-      '"platform/areas/x" was created at the root of org:acme; name is only a title, not a path. To nest a page, pass parent (a section\'s ref from a Knowledge result or pinned page) and a one-segment key. To fix this page, move it under the right parent with op "move".',
+      '"platform/areas/x" was created at the root of org:acme; name is only a title, not a path. To nest a page, pass parent (a section\'s ref from a Knowledge result or pinned page) and a one-segment key. To fix this page, move it under the right parent with op "move" (moving needs editor on the scope).',
     );
   });
 
