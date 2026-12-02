@@ -2,7 +2,7 @@ import 'dotenv/config'
 import prismMastraDark from './src/theme/prism-mastra-dark.js'
 import prismMastraLight from './src/theme/prism-mastra-light.js'
 import remarkModelTokens from './src/plugins/remark-model-tokens'
-import type { Config } from '@docusaurus/types'
+import type { Config, PluginConfig } from '@docusaurus/types'
 import type { Options as PresetOptions, ThemeConfig } from '@docusaurus/preset-classic'
 import type { AlgoliaPluginOptions } from '@mastra/docusaurus-plugin-algolia'
 import type { KapaPluginOptions } from '@mastra/docusaurus-plugin-kapa'
@@ -55,6 +55,13 @@ const kapaThemes: Config['themes'] =
       ]
     : []
 
+// Publish builds run the site only to produce the markdown that packages and
+// `@mastra/mcp-docs-server` embed. The generated models section is 345 pages
+// and two thirds of the bundling time, and no package embeds it, so those
+// builds leave it out. Links into it then point nowhere, so the link check is
+// off for them; the regular docs builds still run it.
+const WITHOUT_MODELS = process.env.DOCS_WITHOUT_MODELS === 'true'
+
 const config: Config = {
   title: 'Mastra Docs',
   tagline: 'The TypeScript Agent Framework',
@@ -64,7 +71,7 @@ const config: Config = {
   // hint: do NOT set trailingSlash to any value to avoid rendering issues on vercel
   // see: https://github.com/slorber/trailing-slash-guide
   // trailingSlash: false,
-  onBrokenLinks: 'throw',
+  onBrokenLinks: WITHOUT_MODELS ? 'ignore' : 'throw',
   markdown: {
     mermaid: true,
     hooks: {
@@ -130,18 +137,22 @@ const config: Config = {
         remarkPlugins: [...SHARED_REMARK_PLUGINS],
       },
     ],
-    [
-      '@docusaurus/plugin-content-docs',
-      {
-        id: 'models',
-        path: 'src/content/en/models',
-        routeBasePath: SITE_SECTION_ROOTS.models.slice(1),
-        sidebarPath: './src/content/en/models/sidebars.js',
-        editUrl: 'https://github.com/mastra-ai/mastra/tree/main/docs',
-        admonitions: ADMONITIONS_CONFIG,
-        remarkPlugins: [...SHARED_REMARK_PLUGINS],
-      },
-    ],
+    ...(WITHOUT_MODELS
+      ? []
+      : [
+          [
+            '@docusaurus/plugin-content-docs',
+            {
+              id: 'models',
+              path: 'src/content/en/models',
+              routeBasePath: SITE_SECTION_ROOTS.models.slice(1),
+              sidebarPath: './src/content/en/models/sidebars.js',
+              editUrl: 'https://github.com/mastra-ai/mastra/tree/main/docs',
+              admonitions: ADMONITIONS_CONFIG,
+              remarkPlugins: [...SHARED_REMARK_PLUGINS],
+            },
+          ] satisfies PluginConfig,
+        ]),
     [
       '@docusaurus/plugin-content-docs',
       {

@@ -8,6 +8,7 @@
       "env": [
         "ALGOLIA_APP_ID",
         "ALGOLIA_SEARCH_API_KEY",
+        "DOCS_WITHOUT_MODELS",
         "GA_ID",
         "HS_FORM_GUID",
         "HS_PORTAL_ID",

@@ -58,6 +58,9 @@ jobs:
     permissions:
       contents: read
     env:
+      # Packages embed docs pages, never the generated models section, so
+      # the docs build skips its 345 pages.
+      DOCS_WITHOUT_MODELS: 'true'
       TURBO_CACHE: local:rw
       NODE_OPTIONS: --max-old-space-size=8192
     steps:
@@ -249,6 +252,9 @@ jobs:
     timeout-minutes: 30
     env:
       RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
+      # Packages embed docs pages, never the generated models section, so
+      # the docs build skips its 345 pages.
+      DOCS_WITHOUT_MODELS: 'true'
       TURBO_CACHE: local:rw
       NODE_OPTIONS: --max-old-space-size=8192
     permissions:
@@ -842,6 +848,9 @@ jobs:
     permissions:
       contents: read
     env:
+      # Packages embed docs pages, never the generated models section, so
+      # the docs build skips its 345 pages.
+      DOCS_WITHOUT_MODELS: 'true'
       TURBO_CACHE: local:rw
       NODE_OPTIONS: --max-old-space-size=8192
     steps:
