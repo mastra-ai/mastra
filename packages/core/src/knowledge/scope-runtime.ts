@@ -49,10 +49,10 @@ type MaterializeRun = {
 /** How long the store's scope declarations are reused before {@link KnowledgeScopeRuntime.resolve} reads them again. */
 export const KNOWLEDGE_STORE_DECLARATIONS_TTL_MS = 30_000;
 
-/** Declaration-backed access and lazy scope creation shared by the Knowledge lifecycle and tools. @internal */
 /** Declaration fields that read and authorize the same whether or not the scope exists yet. */
 const DEFERRABLE = new Set(['access', 'belongsTo', 'create', 'pinnedContextPriority']);
 
+/** Declaration-backed access and lazy scope creation shared by the Knowledge lifecycle and tools. @internal */
 export class KnowledgeScopeRuntime {
   readonly #config: KnowledgeScopeDeclarations;
   readonly #configCompiled: CompiledKnowledgeScopes;
