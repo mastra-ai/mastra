@@ -514,8 +514,9 @@ export interface Config<
   /**
    * Pub/sub system for event-driven communication between components.
    *
-   * The default delivers inside this process. Evented workflows and evented
-   * agents that run on several processes need a pubsub that redelivers
+   * The default delivers inside this process. A pubsub shared by several
+   * processes goes with a `cache` they share too. Evented workflows and evented
+   * agents that run on several processes also need a pubsub that redelivers
    * unacknowledged events and a workflows store with step guards.
    * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
    * @default EventEmitterPubSub
@@ -526,13 +527,16 @@ export interface Config<
   durable?: ExecutionEngineDefaults;
 
   /**
-   * Server cache for storing stream events and other temporary data.
-   * Used by durable agents for resumable streams - clients can disconnect
-   * and reconnect without missing events.
+   * Server cache that holds each agent run's numbered event log and ownership
+   * record. Resumable streams, `observe(runId, { offset })` and the observe and
+   * abort routes read it. Agents without their own cache use this one.
    *
-   * When provided, durable agents created without their own cache will
-   * inherit this cache instance.
-   *
+   * The default keeps everything in this process. When `pubsub` reaches other
+   * processes, set a cache every process shares, such as `RedisServerCache`
+   * from `@mastra/redis`. Otherwise the observe and abort routes only find a
+   * run on the process that started it, and evented agent steps that run in
+   * another process publish frames an offset can't skip.
+   * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
    * @default InMemoryServerCache
    */
   cache?: MastraServerCache;
