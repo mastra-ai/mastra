@@ -39,6 +39,7 @@ export const isolatedTestFiles = [
   'src/agent/__tests__/thread-lease-loss-no-abort-run-stream.test.ts', // env
   'src/agent/__tests__/thread-lease-loss-parked.test.ts', // env
   'src/agent/__tests__/thread-lease-loss-tool-scope.test.ts', // env
+  'src/agent/__tests__/thread-run-settled-elsewhere.test.ts', // env,reset-modules
   'src/agent/__tests__/thread-shutdown-lease-release.test.ts', // env
   'src/agent/__tests__/thread-stream-generation.test.ts', // env
   'src/agent/__tests__/thread-stream-initial-history.test.ts', // timers
