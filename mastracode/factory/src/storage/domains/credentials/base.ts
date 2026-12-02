@@ -263,7 +263,7 @@ function tenantWhere(tenant: CredentialTenant, provider: string): CollectionWher
  * account identity when it exposes one, else identical refresh tokens (all
  * GitHub Copilot gives us).
  */
-export function sameSubscription(provider: string, a: OAuthCredentials, b: OAuthCredentials): boolean {
+function sameSubscription(provider: string, a: OAuthCredentials, b: OAuthCredentials): boolean {
   const identityOf = getOAuthProvider(provider)?.getAccountIdentity;
   const identities = identityOf ? [identityOf(a), identityOf(b)] : [];
   if (identities[0] !== undefined && identities[1] !== undefined) return identities[0] === identities[1];
@@ -543,7 +543,7 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
    */
   async removeAccount(tenant: CredentialTenant, provider: string, accountId: string): Promise<boolean> {
     let removed = false;
-    let lastAccount: Pick<CredentialDbRow, 'id' | 'updated_at'> | undefined;
+    let lastAccount: Pick<CredentialDbRow, 'id' | 'type' | 'updated_at'> | undefined;
     await this.#db.updateAtomic<CredentialDbRow>(
       'model_provider_credentials',
       tenantWhere(tenant, provider),
@@ -561,7 +561,7 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
         removed = true;
         const [next, ...rest] = extras;
         if (!next) {
-          lastAccount = { id: row.id, updated_at: row.updated_at };
+          lastAccount = { id: row.id, type: 'oauth', updated_at: row.updated_at };
           return null;
         }
         return {
@@ -574,7 +574,7 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
         };
       },
     );
-    // `updateAtomic` can't delete: skip the delete if a sign-in or refresh wrote the row since.
+    // `updateAtomic` can't delete: skip the delete if a sign-in, refresh or API key wrote the row since.
     if (lastAccount) return (await this.#db.deleteMany('model_provider_credentials', lastAccount)) > 0;
     return removed;
   }

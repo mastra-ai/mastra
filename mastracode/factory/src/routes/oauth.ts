@@ -39,11 +39,7 @@ import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
 
 import { providerDisplayName } from '../provider-display-name.js';
-import {
-  ModelCredentialsStorage,
-  OAuthAccountLimitError,
-  sameSubscription,
-} from '../storage/domains/credentials/base.js';
+import { ModelCredentialsStorage, OAuthAccountLimitError } from '../storage/domains/credentials/base.js';
 import type {
   AddAccountOptions,
   AlreadyHeldAccount,
@@ -287,11 +283,10 @@ async function persistOAuthCredential({
   const replaceAccountId = 'accountId' in target ? target.accountId : undefined;
   // As in tenant mode, a subscription already held under another account renews that one:
   // writing it over the account aimed at would drop the aimed account and hold this one twice.
-  const heldElsewhere = replaceAccountId
-    ? accounts.find(
-        account => account.id !== replaceAccountId && sameSubscription(authProviderId, account, credentials),
-      )
+  const heldElsewhereId = replaceAccountId
+    ? authStorage.heldAccountId(authProviderId, credentials, replaceAccountId)
     : undefined;
+  const heldElsewhere = accounts.find(account => account.id === heldElsewhereId);
   if (heldElsewhere) {
     await authStorage.addAccount(authProviderId, credentials, { activate: false });
     return { alreadySignedIn: heldElsewhere.label ? { label: heldElsewhere.label } : {} };
