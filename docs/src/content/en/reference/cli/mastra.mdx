@@ -1145,7 +1145,7 @@ List all available scorer templates. Use the ID for the `add` command.
 
 These commands act as the signed-in user (run [`mastra auth login`](#mastra-auth-login) first, or set `MASTRA_API_TOKEN` in CI). The organization comes from `--org`, then `MASTRA_ORG_ID`, then the current organization. The project comes from `--project <id|slug>`, then `MASTRA_PROJECT_ID`, then the `.mastra-project.json` file in the current directory.
 
-Every option is available as a flag and no command prompts, so they run unattended in scripts and CI. Commands that provision something wait until it's ready and exit with an error if provisioning fails. `memory create`, `knowledge create`, and `filesystems create` also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
+Every option is available as a flag, and the commands run unattended in scripts and CI. The one prompt is `projects delete`, which asks you to confirm unless you pass `--yes`, and fails without it when there's no terminal to ask in. Commands that provision something wait until it's ready and exit with an error if provisioning fails. `memory create`, `knowledge create`, and `filesystems create` also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
 
 Creating and deleting Memory and Knowledge instances requires the `admin` role in the organization.
 
@@ -1342,7 +1342,7 @@ mastra sandboxes destroy <sandboxId>
 
 `sandboxes create` also accepts `--public-ports`, which lets anyone with a port's URL reach it without signing in, and `--network-isolation ISOLATED|PRIVATE`.
 
-Sandboxes run on E2B. `sandboxes exec` runs the command placed after `--` through Mastra Platform. It prints the output when the command finishes and exits with the command's exit code. Pass `--var KEY=VALUE` (repeatable) to set environment variables for the command, and `--timeout <seconds>` to stop it after that many seconds, in which case the exit code is `124`. If the sandbox doesn't exist, the command fails instead of starting a new sandbox. `sandboxes list` hides destroyed sandboxes unless you pass `--all`.
+Sandboxes run on E2B. `sandboxes exec` runs the command placed after `--` through Mastra Platform. It prints the output when the command finishes and exits with the command's exit code. Pass `--var KEY=VALUE` (repeatable) to set environment variables for the command, and `--timeout <seconds>` to stop it after that many seconds, in which case the exit code is `124`. Output that's too long arrives cut short, with a note on stderr and `"truncated": true` in `--json` output. A sandbox ID that doesn't exist fails the command rather than starting a new sandbox. `sandboxes list` hides destroyed sandboxes unless you pass `--all`.
 
 ## `mastra browsers`
 
