@@ -5567,6 +5567,12 @@ importers:
       '@vitest/ui':
         specifier: 'catalog:'
         version: 5.1.0(vitest@5.1.0)
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
+      ajv-formats:
+        specifier: ^3.0.1
+        version: 3.0.1(ajv@8.20.0)
       json-schema-to-typescript-lite:
         specifier: 15.0.0
         version: 15.0.0
@@ -5894,10 +5900,19 @@ importers:
       '@mastra/agent-browser':
         specifier: workspace:*
         version: link:../../browser/agent-browser
+      '@mastra/client-js':
+        specifier: workspace:*
+        version: link:../../client-sdks/client-js
+      '@mastra/connect':
+        specifier: workspace:*
+        version: link:../connect
       '@mastra/platform-workspace':
         specifier: workspace:*
         version: link:../../workspaces/platform-workspace
     devDependencies:
+      '@hono/node-server':
+        specifier: ^2.1.3
+        version: 2.1.7(hono@4.13.18)
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../_vendored/ai_v5
@@ -5910,12 +5925,21 @@ importers:
       '@mastra/core':
         specifier: workspace:*
         version: link:../core
+      '@mastra/hono':
+        specifier: workspace:*
+        version: link:../../server-adapters/hono
+      '@mastra/libsql':
+        specifier: workspace:*
+        version: link:../../stores/libsql
       '@mastra/memory':
         specifier: workspace:*
         version: link:../memory
       '@mastra/pg':
         specifier: workspace:*
         version: link:../../stores/pg
+      '@mastra/redis':
+        specifier: workspace:*
+        version: link:../../stores/redis
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
@@ -5925,6 +5949,9 @@ importers:
       '@vitest/ui':
         specifier: 'catalog:'
         version: 5.1.0(vitest@5.1.0)
+      hono:
+        specifier: 4.13.18
+        version: 4.13.18
       playwright-core:
         specifier: ^1.64.1
         version: 1.64.1
@@ -7112,6 +7139,9 @@ importers:
       '@copilotkit/aimock':
         specifier: ^1.46.0
         version: 1.47.0(vitest@5.1.0)
+      '@fastify/cors':
+        specifier: ^11.4.3
+        version: 11.4.3
       '@fastify/swagger':
         specifier: ^9.9.2
         version: 9.9.3(supports-color@10.2.2)
@@ -7279,6 +7309,9 @@ importers:
       '@internal/types-builder':
         specifier: workspace:*
         version: link:../../packages/_types-builder
+      '@koa/cors':
+        specifier: ^5.0.0
+        version: 5.0.0
       '@mastra/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -7303,6 +7336,9 @@ importers:
       '@types/koa-bodyparser':
         specifier: ^4.3.13
         version: 4.3.13
+      '@types/koa__cors':
+        specifier: ^5.0.1
+        version: 5.0.1
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
@@ -7494,6 +7530,12 @@ importers:
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
+      ajv-formats:
+        specifier: ^3.0.1
+        version: 3.0.1(ajv@8.20.0)
       jose:
         specifier: ^6.2.12
         version: 6.2.15
@@ -14897,6 +14939,9 @@ packages:
   '@fastify/busboy@3.2.4':
     resolution: {integrity: sha512-lQS8xcXT54rdJb+wlG/Q7SMSdtkZEpLPHooSDUZyyZm9LJD7X1kONPhVoPaHq+dsPtWUGGLIz9gBNhs9qKbylw==}
 
+  '@fastify/cors@11.4.3':
+    resolution: {integrity: sha512-6NNFNR1i9t1oG1WlQftwc2ugElFm4cG75ylYyGNiKKiyxlVGueneup9MQ9Nd3eI4lT6kVOJaxV1Jqa727/E4jg==}
+
   '@fastify/deepmerge@3.2.4':
     resolution: {integrity: sha512-kc8GQq5gX9RRhw0rov3DMrN8wS8yRlxJRdDzsYwwdBV/wazuVgc/1K7CKL90tlvu3RlHan6Y0R0aE3nJtBz2eQ==}
 
@@ -15974,6 +16019,10 @@ packages:
 
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
+
+  '@koa/cors@5.0.0':
+    resolution: {integrity: sha512-x/iUDjcS90W69PryLDIMgFyV21YLTnG9zOpPXS7Bkt2b8AsY3zZsIpOLBkYr9fBcF3HbkKaER5hOBZLfpLgYNw==}
+    engines: {node: '>= 14.0.0'}
 
   '@koa/router@15.7.1':
     resolution: {integrity: sha512-dAMN3Sp/YBSSpaJ/Mgb2emPs4nPWnrKyfv+Zy22AQGBDC53gClhBwiyXdaC/ZPccMs7JWnzgIl1ungYyzyoScg==}
@@ -21865,6 +21914,9 @@ packages:
 
   '@types/koa@3.0.3':
     resolution: {integrity: sha512-TdtNEJ7sYSrFQcVuS2ySsVqnq5EyE3oJbnfFJvkC9UtGP4Kpem5KE7r+ivHIbIAQAofSqnlB5D3vkfYO69TQpg==}
+
+  '@types/koa__cors@5.0.1':
+    resolution: {integrity: sha512-xZckuh3B6ycSBAIYnBImG1VDHyBNZsltGAuGb4THuZllccdLgD5DUs4RA7TAUjB58THg00SSZ1e//duQef7WRw==}
 
   '@types/mdast@4.0.4':
     resolution: {integrity: sha512-kGaNbPh1k7AFzgpud/gMdvIm5xuECykRR+JnWKQno9TAXVa6WIVCGTPvYGekIDL4uwCZQSYbUxNBSb1aUo79oA==}
@@ -38550,6 +38602,11 @@ snapshots:
 
   '@fastify/busboy@3.2.4': {}
 
+  '@fastify/cors@11.4.3':
+    dependencies:
+      fastify-plugin: 6.0.1
+      toad-cache: 3.7.4
+
   '@fastify/deepmerge@3.2.4': {}
 
   '@fastify/error@4.2.1': {}
@@ -39677,6 +39734,10 @@ snapshots:
       keyv: 5.6.0
 
   '@keyv/serialize@1.1.1': {}
+
+  '@koa/cors@5.0.0':
+    dependencies:
+      vary: 1.1.2
 
   '@koa/router@15.7.1(koa@3.3.0)(supports-color@10.2.2)':
     dependencies:
@@ -45800,6 +45861,10 @@ snapshots:
       '@types/keygrip': 1.0.6
       '@types/koa-compose': 3.2.9
       '@types/node': 22.19.15
+
+  '@types/koa__cors@5.0.1':
+    dependencies:
+      '@types/koa': 3.0.3
 
   '@types/mdast@4.0.4':
     dependencies:

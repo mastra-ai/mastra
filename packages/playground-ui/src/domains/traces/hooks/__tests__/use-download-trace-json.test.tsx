@@ -120,7 +120,9 @@ describe('useDownloadTraceJson', () => {
       );
       await waitFor(() => expect(result.current.trace.data?.spans).toHaveLength(1));
       response = resumedTrace;
-      act(() => result.current.download.download(suspendedTrace.traceId));
+      act(() => {
+        void result.current.download.download(suspendedTrace.traceId);
+      });
       await waitFor(() => expect(result.current.download.isPending).toBe(false));
       await waitFor(() => expect(result.current.trace.data?.spans).toHaveLength(2));
       expect(requested).toHaveBeenCalledTimes(2);
@@ -132,7 +134,9 @@ describe('useDownloadTraceJson', () => {
 
     const { result } = renderHook(() => useDownloadTraceJson(), { wrapper: makeWrapper() });
 
-    act(() => result.current.download(TRACE_ID));
+    act(() => {
+      void result.current.download(TRACE_ID);
+    });
     expect(result.current.isPending).toBe(true);
 
     await waitFor(() => expect(result.current.isPending).toBe(false));
@@ -150,7 +154,9 @@ describe('useDownloadTraceJson', () => {
 
     const { result } = renderHook(() => useDownloadTraceJson(), { wrapper: makeWrapper() });
 
-    act(() => result.current.download(TRACE_ID));
+    act(() => {
+      void result.current.download(TRACE_ID);
+    });
     await waitFor(() => expect(result.current.isPending).toBe(false));
 
     expect(toastCalls).toHaveLength(1);
@@ -164,14 +170,38 @@ describe('useDownloadTraceJson', () => {
 
     const { result } = renderHook(() => useDownloadTraceJson(), { wrapper: makeWrapper() });
 
-    act(() => result.current.download(TRACE_ID));
-    act(() => result.current.download(TRACE_ID));
+    act(() => {
+      void result.current.download(TRACE_ID);
+    });
+    act(() => {
+      void result.current.download(TRACE_ID);
+    });
 
     await waitFor(() => expect(result.current.isPending).toBe(false));
 
     // One file and one toast \u2014 an impatient second click changes nothing.
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(toastCalls).toHaveLength(1);
+  });
+
+  describe('when the caller waits for the download', () => {
+    it('settles once the file is saved', async () => {
+      server.use(http.get(`${BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(traceFixture)));
+      const { result } = renderHook(() => useDownloadTraceJson(), { wrapper: makeWrapper() });
+
+      await act(() => result.current.download(TRACE_ID));
+
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+    });
+
+    it('settles without throwing when the trace fetch fails, the toast reporting it', async () => {
+      server.use(
+        http.get(`${BASE_URL}/api/observability/traces/:traceId`, () => new HttpResponse(null, { status: 500 })),
+      );
+      const { result } = renderHook(() => useDownloadTraceJson(), { wrapper: makeWrapper() });
+
+      await expect(act(() => result.current.download(TRACE_ID))).resolves.toBeUndefined();
+    });
   });
 
   it('does not download when the trace fetch fails and resets the pending state', async () => {
@@ -181,7 +211,9 @@ describe('useDownloadTraceJson', () => {
 
     const { result } = renderHook(() => useDownloadTraceJson(), { wrapper: makeWrapper() });
 
-    act(() => result.current.download(TRACE_ID));
+    act(() => {
+      void result.current.download(TRACE_ID);
+    });
 
     await waitFor(() => expect(result.current.isPending).toBe(false));
     expect(createObjectURL).not.toHaveBeenCalled();

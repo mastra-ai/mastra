@@ -62,6 +62,7 @@ const WORK_ITEM_SOURCES: readonly WorkItemSource[] = [
   'github-dependabot-alert',
   'vanta-vulnerability',
   'detail-finding',
+  'platform-alert',
   'manual',
 ];
 const REJECTION_CODES: readonly FactoryRuleRejectionCode[] = [
@@ -329,11 +330,14 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
     case 'transition': {
       assertExactKeys(
         value,
-        ['type', 'idempotencyKey', 'board', 'stage', 'message', 'reenter', 'event'],
+        ['type', 'idempotencyKey', 'board', 'stage', 'message', 'reenter', 'afterRun', 'event'],
         'Factory transition decision',
       );
       if (value.reenter !== undefined && typeof value.reenter !== 'boolean') {
         throw new FactoryRuleValidationError('Factory transition reenter must be a boolean.');
+      }
+      if (value.afterRun !== undefined && typeof value.afterRun !== 'boolean') {
+        throw new FactoryRuleValidationError('Factory transition afterRun must be a boolean.');
       }
       let message: { text: string; role?: string } | undefined;
       if (value.message !== undefined) {
@@ -357,6 +361,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
         stage: boardIdentifier(value.stage, 'Factory transition stage'),
         ...(message ? { message } : {}),
         ...(value.reenter === true ? { reenter: true } : {}),
+        ...(value.afterRun === true ? { afterRun: true } : {}),
         ...(value.event !== undefined ? { event: boardEvent(value.event, 'Factory transition') } : {}),
       };
     }

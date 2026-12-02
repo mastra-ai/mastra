@@ -6,7 +6,7 @@ import type { Mastra } from '../../mastra';
 import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
-import { warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
+import { warnProcessLocalServerCache, warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
 import type { ShouldPersistSnapshotFn, WorkflowRunState, WorkflowRunStatus } from '../../workflows/types';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
@@ -443,8 +443,10 @@ export class DefaultAgentExecutionEngine {
    * Close the stored signals of a parked run that was aborted. Call it before
    * the snapshot is deleted and before the abort terminal is published.
    * Returns nothing to wait for when this engine's runs never store signals.
+   * Resolves `false` when the run was left open: its committed state could not
+   * be determined yet, or the close did not commit.
    */
-  closeParkedRunSignals(_runId: string): Promise<void> | undefined {
+  closeParkedRunSignals(_runId: string): Promise<boolean> | undefined {
     return undefined;
   }
 
@@ -657,6 +659,7 @@ export class DefaultAgentExecutionEngine {
         // events local would strand runs started in a process without workers.
         if (this.resolveWorkflowEngine(options.workflowEngine, options.logger) === 'evented') {
           this.mastra.__registerInternalWorkflow(this.#workflow, undefined, { distributed: true });
+          warnProcessLocalServerCache(this.mastra);
         }
       }
     }
@@ -1082,7 +1085,7 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     return false;
   }
 
-  override closeParkedRunSignals(runId: string): Promise<void> | undefined {
+  override closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
     return this.#closeParkedRunSignals(runId);
   }
 
@@ -1093,22 +1096,25 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
    * give one it delivered to the next run again. Its taken rows then go to the
    * thread's next signal run, with the thread's pending rows.
    */
-  async #closeParkedRunSignals(runId: string): Promise<void> {
+  async #closeParkedRunSignals(runId: string): Promise<boolean> {
     const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
     const snapshot = await workflowsStore
       ?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })
       .catch(() => null);
-    if (!snapshot) return;
+    if (!snapshot) return false;
     const context = snapshot.context as Record<string, any> | undefined;
-    if (!context?.input?.signalsStored) return;
+    if (!context?.input?.signalsStored) return true;
     const committed = await this.#parkedRunState(workflowsStore!, snapshot);
-    if (!committed) return;
-    await closeStoredSignalRun({
-      mastra: this.mastra,
-      runId,
-      input: context.input,
-      state: committed.state,
-    });
+    if (!committed) return false;
+    // `undefined`: the run's deadline closes it, or its store can't be named; either way it is still open.
+    return (
+      (await closeStoredSignalRun({
+        mastra: this.mastra,
+        runId,
+        input: context.input,
+        state: committed.state,
+      })) ?? false
+    );
   }
 
   /**
