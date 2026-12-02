@@ -766,6 +766,82 @@ describe('isolated thread scope on a real controller', () => {
     expect(await startRun(createThreadRecallScopes(), clone.id, readMetadata)).toBe('thread');
   }, 30_000);
 
+  /** Makes the session's next read of `threadId` fail, as a storage outage would. */
+  function failNextSessionRead(
+    session: { thread: { getById: (args: { threadId: string }) => Promise<unknown> } },
+    threadId: string,
+  ) {
+    const getById = session.thread.getById.bind(session.thread);
+    let fail = true;
+    session.thread.getById = async args => {
+      if (fail && args.threadId === threadId) {
+        fail = false;
+        throw new Error('storage down');
+      }
+      return getById(args);
+    };
+  }
+
+  it("applies the startup thread's scope after a failed startup read even once the session moved to another thread", async () => {
+    const { session, readMetadata, recallScopes } = await createStoredController(() => 'thread');
+    const startupThreadId = session.thread.getId()!;
+    failNextSessionRead(session, startupThreadId);
+    await expect(
+      applyRecallScopeToStartupThread(session as never, new Date(0), {
+        recallScopes,
+        newThreadRecallScope: () => 'thread',
+      }),
+    ).rejects.toThrow('storage down');
+    await session.thread.create();
+
+    expect(await startRun(recallScopes, startupThreadId, readMetadata)).toBe('thread');
+    expect((await readMetadata(startupThreadId))?.recallScope).toBe('thread');
+  }, 30_000);
+
+  it('stops a run on a startup thread that another session deletes while its startup retry reads it', async () => {
+    const { controller, session, readMetadata, recallScopes, resourceId } = await createStoredController(
+      () => 'thread',
+    );
+    const other = await controller.createSession({ id: 'recall-scope-other', ownerId: 'owner', resourceId });
+    attachOMThreadStatePersistence(other as never, { recallScopes, newThreadRecallScope: () => 'thread' });
+    const startupThreadId = session.thread.getId()!;
+    failNextSessionRead(session, startupThreadId);
+    await expect(
+      applyRecallScopeToStartupThread(session as never, new Date(0), {
+        recallScopes,
+        newThreadRecallScope: () => 'thread',
+      }),
+    ).rejects.toThrow('storage down');
+
+    // Hold the retry's read, then delete the thread from the other session.
+    const retryRead = hold();
+    const getById = session.thread.getById.bind(session.thread);
+    let reading = false;
+    session.thread.getById = async args => {
+      const row = await getById(args);
+      if (!reading && args.threadId === startupThreadId) {
+        reading = true;
+        await retryRead.held;
+      }
+      return row;
+    };
+    const run = startRun(recallScopes, startupThreadId, readMetadata);
+    await vi.waitFor(() => expect(reading).toBe(true));
+    await other.thread.delete({ threadId: startupThreadId });
+    retryRead.release();
+
+    await expect(run).rejects.toThrow('was deleted while its memory was loading');
+  }, 30_000);
+
+  it('shares memory without an error when two runs load an id that has no stored thread', async () => {
+    const { recallScopes, readMetadata } = await createStoredController(() => 'thread');
+    const runs = await Promise.all([
+      startRun(recallScopes, 'not-stored-yet', readMetadata),
+      startRun(recallScopes, 'not-stored-yet', readMetadata),
+    ]);
+    expect(runs).toEqual([undefined, undefined]);
+  }, 30_000);
+
   it('keeps running threads that share memory when their scope save fails', async () => {
     const { session, faults, readMetadata, recallScopes } = await createStoredController(() => 'resource');
     faults.failing = true;
