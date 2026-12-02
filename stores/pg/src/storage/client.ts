@@ -70,7 +70,110 @@ export interface DbClient {
    * Execute a function within a transaction.
    * Automatically handles BEGIN, COMMIT, and ROLLBACK.
    */
-  tx<T>(callback: (t: TxClient) => Promise<T>): Promise<T>;
+  tx<T>(callback: (t: TxClient) => Promise<T>, options?: TxOptions): Promise<T>;
+}
+
+/** @experimental */
+export interface TxOptions {
+  /**
+   * Absolute time (epoch ms) by which the transaction's work must be done. It is checked before
+   * BEGIN (after waiting for a pool connection, or for the pinned client's queue), before each
+   * statement and again after setting that statement's timeouts, and before COMMIT. Each statement
+   * runs with `statement_timeout` and `lock_timeout` set to the time left, so the server ends it
+   * there. Not bounded: BEGIN, the `SET LOCAL` round trips, ROLLBACK, and COMMIT once sent. A
+   * deadline therefore stops new work in time but can be overrun by those round trips; an expired
+   * `pool.connect()` is abandoned and its late connection released.
+   */
+  deadlineAt?: number;
+  /**
+   * Isolation level the transaction starts with, sent in its `BEGIN`. Defaults to the session's
+   * level.
+   */
+  isolationLevel?: 'read committed' | 'repeatable read' | 'serializable';
+}
+
+const ISOLATION_LEVELS = {
+  'read committed': 'READ COMMITTED',
+  'repeatable read': 'REPEATABLE READ',
+  serializable: 'SERIALIZABLE',
+} as const;
+
+function beginStatement(options?: TxOptions): string {
+  return options?.isolationLevel ? `BEGIN ISOLATION LEVEL ${ISOLATION_LEVELS[options.isolationLevel]}` : 'BEGIN';
+}
+
+/** @experimental */
+export interface TransactionTimeoutOptions {
+  /**
+   * How long, in ms, a deadline-bound transaction may reuse the `statement_timeout` and
+   * `lock_timeout` it set instead of setting them again before the next statement. When more than
+   * twice this is left, the timeouts are set to the time left minus this, so a reused setting
+   * never gives a statement more time than is left; a statement may be stopped up to this much
+   * earlier than with `0`. A setting is reused only within this long of reading the clock for it,
+   * never after a refresh that took this long or failed, and never after `ROLLBACK TO SAVEPOINT`
+   * (which restores the earlier setting). Only this package's own SQL reuses a setting: any
+   * statement sent through the `TxClient` a caller gets (from `tx()` or
+   * `pgKnowledgeTransactionClient`) may change the timeouts, in a function or `DO` block for
+   * example, so the next statement sets them again. `0` (the default) sets them before every statement.
+   */
+  timeoutHeadroomMs?: number;
+}
+
+/** The transaction ran past its `deadlineAt` and was rolled back. Nothing in it was applied. */
+export class TransactionDeadlineError extends Error {
+  readonly retryable = true;
+  constructor(options?: { cause?: unknown }) {
+    super('The transaction ran past its deadline and was rolled back.', options);
+    this.name = 'TransactionDeadlineError';
+  }
+}
+
+/** `query_canceled` (statement_timeout) and `lock_not_available` (lock_timeout). */
+const DEADLINE_SQLSTATES = new Set(['57014', '55P03']);
+
+/**
+ * Store SQL that may restore or change `statement_timeout`/`lock_timeout`. Matched anywhere in the
+ * text, so comments and multi-statement strings can't hide it; a false match only costs one more refresh.
+ */
+const MAY_CHANGE_TIMEOUTS = /rollback|\breset\b|set_config|\bset\b[\s\S]*\b(statement_timeout|lock_timeout)\b/i;
+
+const trustedViews = new WeakMap<TransactionClient, TxClient>();
+
+/**
+ * The same transaction as `tx`, for this package's own SQL: its statements may reuse the timeouts
+ * set within the headroom, where the caller's `tx` sets them again after each of its statements.
+ * Not exported from the package. Returns `tx` itself when it is not a {@link TransactionClient}.
+ */
+export function trustedTransactionClient(tx: TxClient): TxClient {
+  return (tx instanceof TransactionClient && trustedViews.get(tx)) || tx;
+}
+
+function remainingMs(deadlineAt: number): number {
+  return Math.ceil(deadlineAt - Date.now());
+}
+
+/** Waits for a pooled connection no longer than the deadline; a late one goes back to the pool. */
+async function connectBy(pool: Pool, deadlineAt: number | undefined): Promise<PoolClient> {
+  if (deadlineAt === undefined) return pool.connect();
+  const left = remainingMs(deadlineAt);
+  if (left <= 0) throw new TransactionDeadlineError();
+  const connecting = pool.connect();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new TransactionDeadlineError()), left);
+  });
+  try {
+    return await Promise.race([connecting, late]);
+  } catch (error) {
+    if (error instanceof TransactionDeadlineError)
+      void connecting.then(
+        client => client.release(),
+        () => {},
+      );
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -110,6 +213,7 @@ export class PoolAdapter implements DbClient {
   constructor(
     public readonly $pool: Pool,
     private readonly onRollbackError?: (error: unknown) => void | Promise<void>,
+    private readonly timeouts?: TransactionTimeoutOptions,
   ) {}
 
   connect(): Promise<PoolClient> {
@@ -164,22 +268,24 @@ export class PoolAdapter implements DbClient {
     return this.$pool.query(query, values);
   }
 
-  async tx<T>(callback: (t: TxClient) => Promise<T>): Promise<T> {
-    const client = await this.$pool.connect();
+  async tx<T>(callback: (t: TxClient) => Promise<T>, options?: TxOptions): Promise<T> {
+    const deadlineAt = options?.deadlineAt;
+    const client = await connectBy(this.$pool, deadlineAt);
     let destroyClient = false;
     try {
       try {
-        await client.query('BEGIN');
+        await client.query(beginStatement(options));
       } catch (error) {
         destroyClient = true;
         throw error;
       }
-      const txClient = new TransactionClient(client);
+      const txClient = new TransactionClient(client, deadlineAt, this.timeouts?.timeoutHeadroomMs);
       try {
         const result = await callback(txClient);
         // Drain before COMMIT so fire-and-forget / batch tails can't race it.
         await txClient.drain();
-        await client.query('COMMIT');
+        txClient.assertWithinDeadline();
+        assertCommitted(await client.query('COMMIT'));
         return result;
       } catch (error) {
         // Drain before ROLLBACK: Promise.all in batch() rejects on the first
@@ -206,6 +312,22 @@ export class PoolAdapter implements DbClient {
 }
 
 /**
+ * PostgreSQL answers COMMIT on an aborted transaction (a statement failed outside any savepoint, and
+ * the caller caught it) with a ROLLBACK, not an error. Treat that as the failure it is, so the
+ * caller never sees a commit that didn't happen.
+ */
+export class TransactionRolledBackError extends Error {
+  constructor() {
+    super('The transaction was rolled back at COMMIT: a statement in it failed earlier and the failure was caught.');
+    this.name = 'TransactionRolledBackError';
+  }
+}
+
+function assertCommitted(result: QueryResult | undefined): void {
+  if (result?.command === 'ROLLBACK') throw new TransactionRolledBackError();
+}
+
+/**
  * Transaction client that wraps a PoolClient for executing queries within a transaction.
  *
  * Query methods are serialized through a tail promise (same pattern as
@@ -216,15 +338,80 @@ export class PoolAdapter implements DbClient {
  * those internally and emits a DeprecationWarning; pg@9 will throw.
  * (#20820)
  */
-class TransactionClient implements TxClient {
+export class TransactionClient implements TxClient {
   /**
    * Serialization tail. Without this gate, concurrent t.none()/t.query()
    * from Promise.all / batch land on the same PoolClient at once.
    */
   #tail: Promise<void> = Promise.resolve();
   #error: { value: unknown } | undefined;
+  /** When the clock was read for the timeouts now set, while they may be reused; see {@link TransactionTimeoutOptions}. */
+  #timeoutsReadAt: number | undefined;
 
-  constructor(private readonly client: PoolClient) {}
+  constructor(
+    private readonly client: PoolClient,
+    private readonly deadlineAt?: number,
+    private readonly timeoutHeadroomMs = 0,
+  ) {
+    const statement =
+      <T>(read: (result: QueryResult, query: string) => T) =>
+      (query: string, values?: QueryValues): Promise<T> =>
+        this.#enqueue(async () => read(await this.#run(query, values, true), query));
+    trustedViews.set(this, {
+      none: statement(() => null),
+      one: statement(oneRow),
+      oneOrNone: statement(oneOrNoneRow),
+      any: statement(result => result.rows),
+      manyOrNone: statement(result => result.rows),
+      many: statement(manyRows),
+      query: statement(result => result),
+      batch: promises => this.batch(promises),
+    } as TxClient);
+  }
+
+  /** Throws {@link TransactionDeadlineError} once the transaction's deadline has passed. */
+  assertWithinDeadline(): void {
+    if (this.deadlineAt !== undefined && remainingMs(this.deadlineAt) <= 0) throw new TransactionDeadlineError();
+  }
+
+  /** One statement, bounded by what is left of the deadline (statement time and lock waits). */
+  async #run(query: string, values?: QueryValues, trusted = false): Promise<QueryResult> {
+    if (this.deadlineAt === undefined) return this.client.query(query, values);
+    if (!this.#timeoutsReusable()) await this.#setTimeouts(this.deadlineAt);
+    // Setting the timeouts is itself a round trip; don't send the statement if it used up the rest.
+    this.assertWithinDeadline();
+    try {
+      return await this.client.query(query, values);
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (typeof code === 'string' && DEADLINE_SQLSTATES.has(code))
+        throw new TransactionDeadlineError({ cause: error });
+      throw error;
+    } finally {
+      // A caller's SQL may change the timeouts where no text shows it (a function, a `DO` block),
+      // so only this package's own SQL reuses them, and not after its own rollback or reset.
+      if (!trusted || MAY_CHANGE_TIMEOUTS.test(query)) this.#timeoutsReadAt = undefined;
+    }
+  }
+
+  #timeoutsReusable(): boolean {
+    if (this.#timeoutsReadAt === undefined) return false;
+    const age = Date.now() - this.#timeoutsReadAt;
+    return age >= 0 && age < this.timeoutHeadroomMs;
+  }
+
+  async #setTimeouts(deadlineAt: number): Promise<void> {
+    this.#timeoutsReadAt = undefined;
+    const readAt = Date.now();
+    const left = Math.ceil(deadlineAt - readAt);
+    if (left <= 0) throw new TransactionDeadlineError();
+    const headroom = this.timeoutHeadroomMs;
+    const reusable = headroom > 0 && left > 2 * headroom;
+    const bound = reusable ? left - headroom : left;
+    await this.client.query(`SET LOCAL statement_timeout = ${bound}; SET LOCAL lock_timeout = ${bound}`);
+    // Aged from before the round trip, so a refresh that took the headroom is never reused.
+    if (reusable) this.#timeoutsReadAt = readAt;
+  }
 
   #enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.#tail.then(fn);
@@ -251,42 +438,47 @@ class TransactionClient implements TxClient {
     }
   }
 
+  /**
+   * Runs `callback` inside a savepoint. When it fails, the transaction rolls back to the savepoint
+   * and stays usable, so its failure isn't kept for COMMIT; the caller gets it.
+   */
+  async savepoint<T>(name: string, callback: () => Promise<T>): Promise<T> {
+    await this.drain();
+    await trustedViews.get(this)!.none(`SAVEPOINT ${name}`);
+    try {
+      const result = await callback();
+      await this.drain();
+      await trustedViews.get(this)!.none(`RELEASE SAVEPOINT ${name}`);
+      return result;
+    } catch (error) {
+      await this.drain().catch(() => undefined);
+      // It restores the timeouts set before the savepoint, so set them again before the next statement.
+      this.#timeoutsReadAt = undefined;
+      // Not bounded by the deadline: it takes no locks, and it keeps the caller's own error.
+      await this.#enqueue(() => this.client.query(`ROLLBACK TO SAVEPOINT ${name}`));
+      await this.#enqueue(() => this.client.query(`RELEASE SAVEPOINT ${name}`));
+      throw error;
+    }
+  }
+
   none(query: string, values?: QueryValues): Promise<null> {
     return this.#enqueue(async () => {
-      await this.client.query(query, values);
+      await this.#run(query, values);
       return null;
     });
   }
 
   one<T = any>(query: string, values?: QueryValues): Promise<T> {
-    return this.#enqueue(async () => {
-      const result = await this.client.query(query, values);
-      if (result.rows.length === 0) {
-        throw new Error(`No data returned from query: ${truncateQuery(query)}`);
-      }
-      if (result.rows.length > 1) {
-        throw new Error(`Multiple rows returned when one was expected: ${truncateQuery(query)}`);
-      }
-      return result.rows[0] as T;
-    });
+    return this.#enqueue(async () => oneRow<T>(await this.#run(query, values), query));
   }
 
   oneOrNone<T = any>(query: string, values?: QueryValues): Promise<T | null> {
-    return this.#enqueue(async () => {
-      const result = await this.client.query(query, values);
-      if (result.rows.length === 0) {
-        return null;
-      }
-      if (result.rows.length > 1) {
-        throw new Error(`Multiple rows returned when one or none was expected: ${truncateQuery(query)}`);
-      }
-      return result.rows[0] as T;
-    });
+    return this.#enqueue(async () => oneOrNoneRow<T>(await this.#run(query, values), query));
   }
 
   any<T = any>(query: string, values?: QueryValues): Promise<T[]> {
     return this.#enqueue(async () => {
-      const result = await this.client.query(query, values);
+      const result = await this.#run(query, values);
       return result.rows as T[];
     });
   }
@@ -296,17 +488,11 @@ class TransactionClient implements TxClient {
   }
 
   many<T = any>(query: string, values?: QueryValues): Promise<T[]> {
-    return this.#enqueue(async () => {
-      const result = await this.client.query(query, values);
-      if (result.rows.length === 0) {
-        throw new Error(`No data returned from query: ${truncateQuery(query)}`);
-      }
-      return result.rows as T[];
-    });
+    return this.#enqueue(async () => manyRows<T>(await this.#run(query, values), query));
   }
 
   query(query: string, values?: QueryValues): Promise<QueryResult> {
-    return this.#enqueue(() => this.client.query(query, values));
+    return this.#enqueue(() => this.#run(query, values));
   }
 
   async batch<T>(promises: Promise<T>[]): Promise<T[]> {
@@ -314,6 +500,33 @@ class TransactionClient implements TxClient {
     // methods above; awaiting them together is fine.
     return Promise.all(promises);
   }
+}
+
+function oneRow<T>(result: QueryResult, query: string): T {
+  if (result.rows.length === 0) {
+    throw new Error(`No data returned from query: ${truncateQuery(query)}`);
+  }
+  if (result.rows.length > 1) {
+    throw new Error(`Multiple rows returned when one was expected: ${truncateQuery(query)}`);
+  }
+  return result.rows[0] as T;
+}
+
+function oneOrNoneRow<T>(result: QueryResult, query: string): T | null {
+  if (result.rows.length === 0) {
+    return null;
+  }
+  if (result.rows.length > 1) {
+    throw new Error(`Multiple rows returned when one or none was expected: ${truncateQuery(query)}`);
+  }
+  return result.rows[0] as T;
+}
+
+function manyRows<T>(result: QueryResult, query: string): T[] {
+  if (result.rows.length === 0) {
+    throw new Error(`No data returned from query: ${truncateQuery(query)}`);
+  }
+  return result.rows as T[];
 }
 
 /**
@@ -443,21 +656,26 @@ export class PinnedClientAdapter implements DbClient {
     return this.#enqueue(() => this.pinnedClient.query(query, values));
   }
 
-  tx<T>(callback: (t: TxClient) => Promise<T>): Promise<T> {
+  tx<T>(callback: (t: TxClient) => Promise<T>, options?: TxOptions): Promise<T> {
     // Enqueue the entire BEGIN/work/COMMIT block so concurrent callers
     // can't interleave statements inside someone else's transaction.
     return this.#enqueue(async () => {
+      // The queue wait counts against the deadline, like a pool wait does for PoolAdapter.
+      if (options?.deadlineAt !== undefined && remainingMs(options.deadlineAt) <= 0) {
+        throw new TransactionDeadlineError();
+      }
       try {
-        await this.pinnedClient.query('BEGIN');
+        await this.pinnedClient.query(beginStatement(options));
       } catch (error) {
         this.#rollbackError = error;
         throw error;
       }
-      const txClient = new TransactionClient(this.pinnedClient);
+      const txClient = new TransactionClient(this.pinnedClient, options?.deadlineAt);
       try {
         const result = await callback(txClient);
         await txClient.drain();
-        await this.pinnedClient.query('COMMIT');
+        txClient.assertWithinDeadline();
+        assertCommitted(await this.pinnedClient.query('COMMIT'));
         return result;
       } catch (error) {
         await txClient.drain().catch(() => undefined);
@@ -567,7 +785,7 @@ export class RoutingDbClient implements DbClient, SchemaSnapshotHost {
     return this.active.query(query, values);
   }
 
-  tx<T>(callback: (t: TxClient) => Promise<T>): Promise<T> {
-    return this.active.tx<T>(callback);
+  tx<T>(callback: (t: TxClient) => Promise<T>, options?: TxOptions): Promise<T> {
+    return this.active.tx<T>(callback, options);
   }
 }

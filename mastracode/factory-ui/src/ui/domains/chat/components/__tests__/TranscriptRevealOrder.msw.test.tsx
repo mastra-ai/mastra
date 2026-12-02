@@ -1,11 +1,12 @@
 import type { MastraDBMessage } from '@mastra/core/agent-controller';
 import { act, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
+import { RouterSessionHost } from '../../context/RouterSessionHost';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
-import type { TimelineEntry } from '../../services/transcript';
-import { TranscriptEntries } from '../Transcript';
+import type { TimelineEntry } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 
 const PROSE = Array.from({ length: 80 }, (_, index) => `word${index}`).join(' ');
 
@@ -44,7 +45,9 @@ describe('a reply that calls a tool mid-sentence', () => {
     vi.useFakeTimers();
     renderWithProviders(
       <MemoryRouter>
-        <TranscriptEntries entries={[reply]} onApprove={() => {}} onRespond={() => {}} />
+        <RouterSessionHost>
+          <TranscriptEntries entries={[reply]} onApprove={() => {}} onRespond={() => {}} />
+        </RouterSessionHost>
       </MemoryRouter>,
     );
 

@@ -52,17 +52,21 @@ describe('Prebuild test routing', () => {
     expect(result.flags.e2e_changed).toBe(true);
   });
 
-  test('splits 500 or more unit test files across three affected-unit jobs', () => {
+  test('gives each affected-unit job about 300 unit test files, up to eight jobs', () => {
     const unitTests = (count: number) => Array.from({ length: count }, (_, i) => `packages/core/src/t${i}.test.ts`);
     const changedFiles = ['packages/core/src/index.ts'];
+    const shards = (affectedTests: string[], fullSuite = false) =>
+      route({ changedFiles, affectedTests, fullSuite }).unitShards;
 
-    expect(route({ changedFiles, affectedTests: unitTests(499) }).unitShards).toEqual([1]);
-    expect(route({ changedFiles, affectedTests: unitTests(500) }).unitShards).toEqual([1, 2, 3]);
+    expect(shards(unitTests(1))).toEqual([1]);
+    expect(shards(unitTests(300))).toEqual([1]);
+    expect(shards(unitTests(301))).toEqual([1, 2]);
+    expect(shards(unitTests(2000))).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(shards(unitTests(5000))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     // E2E tests run in their own job, so they don't count toward the split.
-    const mixed = [...unitTests(499), 'packages/core/src/a.e2e.test.ts'];
-    expect(route({ changedFiles, affectedTests: mixed }).unitShards).toEqual([1]);
+    expect(shards([...unitTests(300), 'packages/core/src/a.e2e.test.ts'])).toEqual([1]);
     // The full suite shards itself; the affected-unit job doesn't run.
-    expect(route({ changedFiles, affectedTests: unitTests(600), fullSuite: true }).unitShards).toEqual([1]);
+    expect(shards(unitTests(600), true)).toEqual([1]);
   });
 
   test('a lockfile-only change starts the suites that install published packages', () => {
@@ -70,11 +74,38 @@ describe('Prebuild test routing', () => {
 
     expect(flags).toMatchObject({
       e2e_changed: true,
-      mastracode_e2e_changed: true,
+      mastracode_e2e_changed: false,
       durable_streams_changed: true,
       stores_changed: false,
       memory_changed: false,
     });
+  });
+
+  test('Mastra Code E2E runs only for Mastra Code changes', () => {
+    for (const file of [
+      'mastracode/tui/src/index.ts',
+      'mastracode/sdk/src/index.ts',
+      '.github/workflows/mastracode-e2e.yml',
+    ]) {
+      expect(route({ changedFiles: [file] }).flags.mastracode_e2e_changed).toBe(true);
+    }
+    expect(route({ changedFiles: ['packages/core/src/index.ts'] }).flags.mastracode_e2e_changed).toBe(false);
+    expect(route({ changedFiles: ['packages/core/src/index.ts'], fullSuite: true }).flags.mastracode_e2e_changed).toBe(
+      true,
+    );
+  });
+
+  test('workspace tests run only when the PR edits workspaces', () => {
+    const reached = { changedFiles: ['packages/core/src/index.ts'], affectedTests: ['workspaces/s3/src/a.test.ts'] };
+    const upstream = route(reached);
+    // Unit tests of reached workspaces still run in the affected-unit job.
+    expect(upstream.unitTestFiles).toContain('workspaces/s3/src/a.test.ts');
+    expect(upstream.workspaceUnitRun).toEqual([]);
+    expect(upstream.flags.workspaces_changed).toBe(false);
+
+    expect(route({ changedFiles: ['workspaces/s3/src/index.ts'] }).flags.workspaces_changed).toBe(true);
+    expect(route({ changedFiles: ['workspaces/_test-utils/src/index.ts'] }).flags.workspaces_changed).toBe(true);
+    expect(route({ ...reached, fullSuite: true }).flags.workspaces_changed).toBe(true);
   });
 
   test('editing the routing itself runs the suites it gates', () => {
@@ -110,7 +141,7 @@ describe('Prebuild test tiers', () => {
     route({ ...input, storeNames: ['pg', 'libsql'], tiers: { tiers: { files: tierFiles }, fullTestsLabel } } as never);
 
   test('drops quiet files the PR does not edit, before deciding the unit shards', () => {
-    const many = Array.from({ length: 499 }, (_, i) => `packages/core/src/t${i}.test.ts`);
+    const many = Array.from({ length: 300 }, (_, i) => `packages/core/src/t${i}.test.ts`);
     const result = tiered({
       changedFiles: ['packages/core/src/index.ts'],
       affectedTests: [...many, 'packages/core/src/quiet.test.ts', 'packages/core/src/quiet.e2e.test.ts'],
@@ -156,7 +187,7 @@ describe('Prebuild test tiers', () => {
 
   test('skips quiet workspace packages but keeps the full list for the cloud tests', () => {
     const result = tiered({
-      changedFiles: ['packages/core/src/index.ts'],
+      changedFiles: ['packages/core/src/index.ts', 'workspaces/s3/src/index.ts'],
       affectedTests: ['workspaces/docker/src/a.test.ts', 'workspaces/s3/src/a.test.ts'],
     });
 
@@ -172,6 +203,15 @@ describe('Prebuild test tiers', () => {
     expect(tiered(input, true).unitTestFiles).toEqual(['packages/core/src/quiet.test.ts']);
     expect(tiered(input, true).tiers.skippedJobs).toEqual([]);
     expect(tiered({ ...input, fullSuite: true }).tiers.skippedJobs).toEqual([]);
+  });
+
+  test('the full-tests label starts Mastra Code E2E and workspace tests for a core-only PR', () => {
+    const coreOnly = { changedFiles: ['packages/core/src/index.ts'], affectedTests: ['workspaces/s3/src/a.test.ts'] };
+
+    expect(tiered(coreOnly).flags).toMatchObject({ mastracode_e2e_changed: false, workspaces_changed: false });
+    const labeled = tiered(coreOnly, true);
+    expect(labeled.flags).toMatchObject({ mastracode_e2e_changed: true, workspaces_changed: true });
+    expect(labeled.workspaceUnitRun).toEqual(['s3']);
   });
 
   test('the E2E workflow still starts for npm import when every tiered E2E job is quiet', () => {
@@ -329,5 +369,26 @@ describe('Grouped container store tests', () => {
     expect(unbounded).toEqual([]);
     const total = job.steps.reduce((sum, step) => sum + (step['timeout-minutes'] ?? 0), 0);
     expect(job['timeout-minutes']).toBeGreaterThanOrEqual(total);
+  });
+
+  // The DuckDB vector tests run `INSTALL vss`, which downloads the extension when DuckDB's extension
+  // directory is empty. A stalled download takes DuckDB about 120 s to give up, past the tests' 60 s
+  // hook timeout, so the light-store tests must find the extension already installed.
+  test('test-combined-stores.yml test-light restores the DuckDB extension directory before the store tests', () => {
+    type Step = { name?: string; uses?: string; if?: string; with?: Record<string, string> };
+    const workflow = parse(readFileSync(new URL('../workflows/test-combined-stores.yml', import.meta.url), 'utf8'));
+    const steps = (workflow.jobs['test-light'] as { steps: Step[] }).steps;
+    const cacheIndex = steps.findIndex(
+      step => step.uses?.startsWith('actions/cache@') && step.with?.path === '~/.duckdb/extensions',
+    );
+    const testsIndex = steps.findIndex(step => step.name === 'Run light store tests');
+    expect(cacheIndex).toBeGreaterThan(-1);
+    expect(testsIndex).toBeGreaterThan(cacheIndex);
+    const cache = steps[cacheIndex]!;
+    // Keyed on the installed DuckDB version, so a DuckDB upgrade fetches the matching extension.
+    expect(cache.with?.key).toContain('steps.duckdb.outputs.version');
+    const versionIndex = steps.findIndex(step => (step as { id?: string }).id === 'duckdb');
+    expect(versionIndex).toBeGreaterThan(-1);
+    expect(versionIndex).toBeLessThan(cacheIndex);
   });
 });

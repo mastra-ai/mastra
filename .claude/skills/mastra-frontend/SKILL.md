@@ -46,7 +46,7 @@ Pick the highest rung that fits; each step down needs a reason:
 
 Every page renders inside one `PageLayout`, and its `variant` sets the width, gutter, scrolling and way back. Pick the variant by what the page is for:
 
-- **`variant="form"`**: a create or edit form. A 640px column under a title and optional back link (`backHref` + `backLabel`), with no breadcrumbs. `aside` adds a live preview.
+- **`variant="form"`**: a create or edit form. A 640px column under a title and one way back: a back link (`backHref` + `backLabel`), or `breadcrumbs` for a multi-step create flow such as onboarding. `aside` adds a live preview beside the form, or a step list with `asidePlacement="start"`.
 - **`variant="settings"`**: a settings page someone browses to and changes in place. Breadcrumbs and a title over a 640px column of `SettingsGroup`s.
 - **`variant="page"`**: everything else (lists, dashboards, detail pages, explorers). Full width, up to 1536px. Add `body="fixed"` when the body is panels that scroll on their own (chat, board, editor, graph, dataset panels).
 
@@ -65,6 +65,7 @@ A row that only shows a value, status or per-item actions is a `SettingsItem`, a
 
 - Look overrides on DS components: `bg-*`, text color or size, border color, `rounded-*`, `shadow-*`, or padding via `className`
 - A new component that duplicates an existing `ds/` or `domains/` component
+- A hand-centered full-page loader, or a `Spinner` as one: a page that hasn't shown yet loads with `<BrandLoader fill />`, the window with `fill="screen"`. Dialogs, panels, cards and anything else inside a page that already shows keep `Spinner` or a skeleton
 - A `SettingsRow` per list entry or read-only value (versions, members, keys), or a `SettingsItem` wrapping a control that changes a setting: see "Settings pages" above
 - `bg-[#hex]`, `text-[15px]`, `p-[13px]` — a token or scale value exists
 - Token names that don't exist in `theme.css` (guessed from memory)

@@ -10,7 +10,7 @@ curl https://gateway-api.mastra.ai/v1/messages \
   -H "anthropic-version: 2023-06-01" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "__GATEWAY_ANTHROPIC_MODEL_HAIKU__",
+    "model": "__MASTRA_GATEWAY_ANTHROPIC_MODEL_HAIKU__",
     "max_tokens": 100,
     "messages": [{ "role": "user", "content": "Hello, Claude." }]
   }'
@@ -29,7 +29,7 @@ const client = new Anthropic({
 })
 
 const message = await client.messages.create({
-  model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+  model: '__MASTRA_GATEWAY_ANTHROPIC_MODEL_HAIKU__',
   max_tokens: 100,
   messages: [{ role: 'user', content: 'Hello, Claude.' }],
 })

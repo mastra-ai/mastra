@@ -1,5 +1,5 @@
-import { cardContextSessions, phaseContext } from '@mastra/factory/work-items/card-context-sessions';
-import type { CardContextSession } from '@mastra/factory/work-items/card-context-sessions';
+import { cardContextSessions, phaseContext } from '@internal/factory-contract';
+import type { CardContextSession, WorkItem, WorkItemSessionRef } from '@internal/factory-contract';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { IconArrowRight } from '@mastra/playground-ui/icons/central/IconArrowRight';
 import { Link, useParams } from 'react-router';
@@ -10,9 +10,8 @@ import type { SessionFrameSlots } from '../components/SessionRouteFrame';
 import { UserSessionSharing } from '../../workspaces/components/UserSessionSharing';
 import { threadPath } from '../../workspaces/services/factoryPaths';
 import type { WorkspacePanelPage } from '../../workspace-viewer/context/WorkspacePanelContext';
-import { useThreadWorkspacePath } from '../../workspace-viewer/hooks/useThreadWorkspacePath';
-import { currentItemStage } from '../boardStages';
-import type { WorkItem, WorkItemSessionRef } from '../services/workItems';
+import { useThreadWorkspacePath } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/hooks/useThreadWorkspacePath';
+import { currentItemStage } from '@mastra/playground-ui/domains/factory';
 import { CardStageBar } from '../components/CardStageBar';
 import { CardStageSummary } from '../components/CardStageSummary';
 import { SessionContextMenu } from '../components/SessionContextMenu';
@@ -100,6 +99,7 @@ export function useThreadFrame(): SessionFrameSlots {
           <SessionContextMenu factoryId={factoryId} sessions={switchable.sessions} openSessionId={sessionId} />
           {switchable.workingSession ? (
             <Button
+              iconEnd={<IconArrowRight />}
               variant="ghost"
               size="sm"
               className="shrink-0"
@@ -107,7 +107,6 @@ export function useThreadFrame(): SessionFrameSlots {
               render={<Link to={threadPath(factoryId, switchable.workingSession.ref)} />}
             >
               {switchable.workingSession.label}
-              <IconArrowRight aria-hidden />
             </Button>
           ) : null}
         </>

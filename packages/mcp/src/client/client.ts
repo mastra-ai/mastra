@@ -27,13 +27,14 @@ import type {
   McpSubscription,
   ReadResourceResult,
   ClientCapabilities,
+  JSONObject,
   PriorDiscovery,
   SubscriptionFilter,
   VersionNegotiationMode,
   jsonSchemaValidator,
 } from '@modelcontextprotocol/client';
+import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { asyncExitHook, gracefulExit } from 'exit-hook';
 import { z } from 'zod/v4';
 import {
   EVENTS_METHODS,
@@ -69,6 +70,7 @@ import { EventStreamRouter } from './events/stream-router';
 import { EventSubscription } from './events/subscription';
 import type { EventsPort, EventsWebhookSetup, MCPEventSubscribeOptions, MCPEventSubscription } from './events/types';
 import { getInputSchemaError, loadInputSchemaMetaValidator } from './input-schema-meta-schema';
+import { registerProcessHook } from './process-hooks';
 import { interceptTaskResults, takeTaskHandle } from './tasks/intercept';
 import { resolveTasksOptions } from './tasks/options';
 import { TaskRequester } from './tasks/requester';
@@ -83,6 +85,7 @@ import type {
   ProgressHandler,
   MastraMCPServerDefinition,
   InternalMastraMCPClientOptions,
+  MCPClientCapabilities,
   MCPClientProtocolVersion,
   MCPClientTasksOptions,
   MCPServerImplementation,
@@ -115,6 +118,31 @@ export type {
 type MCPToolListEntry = Awaited<ReturnType<Client['listTools']>>['tools'][0];
 
 const DEFAULT_SERVER_CONNECT_TIMEOUT_MSEC = 3000;
+
+/** MCP Apps extension id, advertised by default so servers know we can render UI resources. */
+const UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
+
+/**
+ * Builds the SDK `extensions` capability from a server's configured extensions.
+ *
+ * `false`, `null` and `undefined` are opt-out sentinels: they drop the extension (including the
+ * MCP Apps extension Mastra advertises by default) rather than being sent, since the SDK only
+ * accepts JSON objects. Any other value passes through untouched, so a caller can customise an
+ * extension's settings. A configured entry always wins over the default `{}`.
+ */
+function resolveExtensions(
+  configured: MCPClientCapabilities['extensions'] | undefined,
+  taskOptions: MCPClientTasksOptions | undefined,
+): Record<string, JSONObject> {
+  const extensions: Record<string, JSONObject> = {};
+  for (const [id, value] of Object.entries(configured ?? {})) {
+    if (value !== undefined && value !== null && value !== false) extensions[id] = value;
+  }
+  // Advertise MCP Apps support unless the caller opted out of it above.
+  if (configured?.[UI_EXTENSION_ID] === undefined) extensions[UI_EXTENSION_ID] = {};
+  if (taskOptions) Object.assign(extensions, tasksCapabilityEntry());
+  return extensions;
+}
 
 const SUPPORTED_DIALECTS = new Set([
   JSON_SCHEMA_2020_12,
@@ -510,9 +538,7 @@ export class InternalMastraMCPClient extends MastraBase {
    * which belong to the connection rather than to the handler that produced them.
    */
   private replyContextStore = new AsyncLocalStorage<RequestContext | null>();
-  private exitHookUnsubscribe?: () => void;
-  private sigTermHandler?: () => void;
-  private sigHupHandler?: () => void;
+  private releaseProcessHooks?: () => void;
   private serverInstructions?: string;
   private serverImplementation?: MCPServerImplementation;
   /** The verdict of the last successful probe, reused so reconnects skip it. */
@@ -574,12 +600,7 @@ export class InternalMastraMCPClient extends MastraBase {
     }
     const clientCapabilities: ClientCapabilities = {
       ...(server.inputRequests ? { elicitation: configured.elicitation ?? { form: {} } } : {}),
-      // Advertise MCP Apps extension support so servers know we can render UI resources
-      extensions: {
-        ...(configured.extensions ?? {}),
-        'io.modelcontextprotocol/ui': {},
-        ...(this.taskOptions ? tasksCapabilityEntry() : {}),
-      },
+      extensions: resolveExtensions(configured.extensions, this.taskOptions),
     };
 
     this.client = new Client(
@@ -1117,7 +1138,8 @@ export class InternalMastraMCPClient extends MastraBase {
     // Registered before the connection settles so an exit during a connect attempt still
     // tears down anything the transport already started (a spawned stdio child, say).
     // The failure path inside the promise removes them again. Hosts that own shutdown must
-    // skip even the first registration: exit-hook's global signal listeners outlive unsubscribe.
+    // skip even the first registration: the default hooks end the process, and only the last
+    // client to release them restores the host's own signal handling.
     if (this.processHooks) {
       this.registerProcessHooks();
     }
@@ -1127,64 +1149,40 @@ export class InternalMastraMCPClient extends MastraBase {
 
   /**
    * Installs the process-exit and signal handlers that tear this client down when the
-   * host process goes away. Idempotent, so repeated connects add at most one of each.
+   * host process goes away. Idempotent, so repeated connects add at most one registration.
+   *
+   * The listeners themselves are shared and reference-counted across clients: the first
+   * registration installs them and the last release removes them, so a disconnected host gets its
+   * own signal handling back instead of ending the process before its cleanup finishes (#29547).
    */
   private registerProcessHooks() {
-    if (!this.exitHookUnsubscribe) {
-      this.exitHookUnsubscribe = asyncExitHook(
+    if (!this.releaseProcessHooks) {
+      this.releaseProcessHooks = registerProcessHook(
         async () => {
           this.log('debug', `Disconnecting MCP server during exit`);
           await this.disconnect();
         },
-        { wait: 5000 },
+        {
+          wait: 5000,
+          onReleaseError: (hook, error) => this.reportHookReleaseFailure(hook, error),
+        },
       );
-    }
-
-    if (!this.sigTermHandler) {
-      this.sigTermHandler = () => gracefulExit();
-      process.on('SIGTERM', this.sigTermHandler);
-    }
-
-    if (!this.sigHupHandler) {
-      this.sigHupHandler = () => gracefulExit();
-      process.on('SIGHUP', this.sigHupHandler);
     }
   }
 
   /**
-   * Removes whatever {@link registerProcessHooks} installed. Keyed on the handlers this
-   * client actually registered rather than on connection state, so a client that never
-   * reached a transport still releases its process listeners.
+   * Releases the process hooks this client registered. Keyed on the registration this client
+   * holds rather than on connection state, so a client that never reached a transport still
+   * releases it.
    *
-   * Each release is attempted on its own: a host that refuses one `process.off` call must not
-   * keep the other listeners installed, and must not make this throw at its callers (#30820).
-   * A handler whose listener could not be removed stays tracked, so a later connect registers
-   * no duplicate of it.
+   * The lifecycle owner attempts each `process.off` on its own and reports a refusal through
+   * {@link reportHookReleaseFailure} without throwing (#30820). It keeps tracking a listener it
+   * could not remove, so a later connect registers no duplicate (#29547).
    */
   private unregisterProcessHooks() {
-    if (this.exitHookUnsubscribe) {
-      try {
-        this.exitHookUnsubscribe();
-        this.exitHookUnsubscribe = undefined;
-      } catch (error) {
-        this.reportHookReleaseFailure('process exit hook', error);
-      }
-    }
-    if (this.sigTermHandler) {
-      try {
-        process.off('SIGTERM', this.sigTermHandler);
-        this.sigTermHandler = undefined;
-      } catch (error) {
-        this.reportHookReleaseFailure('SIGTERM handler', error);
-      }
-    }
-    if (this.sigHupHandler) {
-      try {
-        process.off('SIGHUP', this.sigHupHandler);
-        this.sigHupHandler = undefined;
-      } catch (error) {
-        this.reportHookReleaseFailure('SIGHUP handler', error);
-      }
+    if (this.releaseProcessHooks) {
+      this.releaseProcessHooks();
+      this.releaseProcessHooks = undefined;
     }
   }
 
@@ -2172,6 +2170,30 @@ export class InternalMastraMCPClient extends MastraBase {
       });
       return undefined;
     }
+  }
+
+  private skillsClient?: SkillsClient;
+
+  /**
+   * Lists, gets and reads this server's Agent Skills (SEP-2640) with the configured request timeout.
+   * Files of skills with a manifest are verified against its sizes and digests; `"dynamic"` skills are
+   * not (`verified: false`).
+   */
+  get skills(): Pick<SkillsClient, 'supported' | 'directoryRead' | 'list' | 'get' | 'read' | 'readDirectory'> {
+    const client = (this.skillsClient ??= new SkillsClient(this.client));
+    const options = { timeout: this.timeout };
+    return {
+      get supported() {
+        return client.supported;
+      },
+      get directoryRead() {
+        return client.directoryRead;
+      },
+      list: params => client.list(params, options),
+      get: uri => client.get(uri, options),
+      read: (skill, ref) => client.read(skill, ref, options),
+      readDirectory: uri => client.readDirectory(uri, options),
+    };
   }
 
   /** Reads, answers and cancels this server's tasks (SEP-2663). */

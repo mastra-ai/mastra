@@ -1,15 +1,28 @@
-import { ACTIVITY_EVENTS, CLOSE_REASONS, isUpdateEvent, STATUS_EVENTS } from '../boards/board-events.js';
-import type { BoardEventFacts, ItemChange } from '../boards/board-events.js';
-import type { BoardRegistry } from '../boards/registry.js';
+import {
+  ACTIVITY_EVENTS,
+  BOARD_IDENTIFIER_RE,
+  IDENTIFIER_RE,
+  MAX_BOARD_IDENTIFIER_LENGTH,
+  CLOSE_REASONS,
+  isUpdateEvent,
+  STATUS_EVENTS,
+} from '@internal/factory-contract';
 import type {
+  BoardEventFacts,
   FactoryCommitDecision,
+  FactoryRouteEventDecision,
   FactoryRuleDecision,
   FactoryRuleJsonValue,
   FactoryRuleRejectionCode,
-  FactoryRouteEventDecision,
   FactoryTransitionDecision,
+  ItemChange,
   WorkItemSource,
-} from './types.js';
+} from '@internal/factory-contract';
+import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
+import type { BoardRegistry } from '../boards/registry.js';
+
+// Kept so `@mastra/factory/rules/validation` still exports them after they moved to the shared contract.
+export { BOARD_IDENTIFIER_RE, IDENTIFIER_RE, MAX_BOARD_IDENTIFIER_LENGTH };
 
 export const MAX_FACTORY_RULE_CAUSAL_DEPTH = 8;
 
@@ -29,15 +42,14 @@ const MAX_METADATA_JSON_LENGTH = 16_384;
 const MAX_JSON_DEPTH = 8;
 const MAX_JSON_COLLECTION_SIZE = 100;
 
-export const MAX_BOARD_IDENTIFIER_LENGTH = 128;
 /** A source reference such as `acme/app#12` or `group/sub/project#3`. */
 const SOURCE_REFERENCE_RE = /^[a-z0-9_][a-z0-9_.\/-]*#\d+$/i;
 /** A provider login such as `octocat`, `dependabot[bot]`, `jane.doe` or GitLab's `_jane`. */
 const LOGIN_RE = /^[a-z0-9_][a-z0-9_.-]*(\[bot\])?$/i;
 const MAX_LOGIN_LENGTH = 100;
-export const IDENTIFIER_RE = /^[a-z0-9][a-z0-9_-]*$/i;
-export const BOARD_IDENTIFIER_RE = IDENTIFIER_RE;
 export const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** An agent id as a board phase or a run decision names it: a slug or a UUID. */
+const AGENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const SENSITIVE_KEY_RE = /(?:authorization|cookie|credential|password|secret|token)/i;
 const WORK_ITEM_SOURCES: readonly WorkItemSource[] = [
   'github-issue',
@@ -92,6 +104,15 @@ function boundedString(value: unknown, label: string, max: number, pattern?: Reg
     throw new FactoryRuleValidationError(`${label} is invalid.`);
   }
   return normalized;
+}
+
+/** Factory's code agent id in another case: no agent's id, or it would pass for a second agent beside it. */
+export function isMiscasedCodeAgentId(value: unknown): boolean {
+  return typeof value === 'string' && value !== CODE_AGENT_ID && value.toLowerCase() === CODE_AGENT_ID;
+}
+
+export function isAgentId(value: unknown): value is string {
+  return typeof value === 'string' && AGENT_ID_RE.test(value) && !isMiscasedCodeAgentId(value);
 }
 
 export function isBoardIdentifier(value: unknown): value is string {
@@ -460,6 +481,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
           'untrustedPullRequestEvent',
           'resume',
           'goal',
+          'agentId',
         ],
         'Factory invoke skill decision',
       );
@@ -493,10 +515,15 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
         throw new FactoryRuleValidationError('Factory skill resume requires skillName.');
       }
       const goal = invokeSkillGoal(value.goal);
+      const agentId = value.agentId;
+      if (agentId !== undefined && !isAgentId(agentId)) {
+        throw new FactoryRuleValidationError('Factory skill agent is invalid.');
+      }
       return {
         type,
         ...commonCommitFields(value),
         role: boundedString(value.role, 'Factory skill role', MAX_ROLE_LENGTH, IDENTIFIER_RE),
+        ...(agentId === undefined ? {} : { agentId }),
         ...(value.skillName === undefined
           ? { prompt: boundedString(value.prompt, 'Factory skill prompt', MAX_MESSAGE_LENGTH) }
           : {
