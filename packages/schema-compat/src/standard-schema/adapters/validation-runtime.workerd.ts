@@ -38,8 +38,21 @@ function decodeUri(pointer: string): string {
  */
 function toValidationErrors(errors: readonly OutputUnit[]): ValidationError[] {
   const units = errors.filter((unit, index) => !(unit.keyword === 'false' && index > 0));
+
+  // Every keyword location that has a deeper error below it. Collected in one pass, because input with
+  // thousands of invalid items produces thousands of errors and comparing each against all the others
+  // would cost quadratic CPU time.
+  const enclosing = new Set<string>();
+  for (const { keywordLocation } of units) {
+    for (let slash = keywordLocation.lastIndexOf('/'); slash > 0; slash = keywordLocation.lastIndexOf('/', slash - 1)) {
+      const parent = keywordLocation.slice(0, slash);
+      if (enclosing.has(parent)) break;
+      enclosing.add(parent);
+    }
+  }
+
   return units
-    .filter(unit => !units.some(other => other.keywordLocation.startsWith(`${unit.keywordLocation}/`)))
+    .filter(unit => !enclosing.has(unit.keywordLocation))
     .map(unit => {
       // The interpreter reports locations as URI fragments ("#/items/0"); Ajv as JSON Pointers ("/items/0").
       const location = decodeUri(unit.instanceLocation);
@@ -60,9 +73,18 @@ export const compile: Compile = (schema, ajvOptions) => {
   }
 
   // The interpreter annotates the schema objects it is given, so give it a copy.
-  const validator = new Validator(JSON.parse(JSON.stringify(schema)) as Schema, draftFor(schema), false);
+  const draft = draftFor(schema);
+  const validator = new Validator(JSON.parse(JSON.stringify(schema)) as Schema, draft, false);
   const validate: ValidateFunction = value => {
-    const result = validator.validate(value);
+    let result;
+    try {
+      result = validator.validate(value);
+    } catch (error) {
+      // The interpreter merges error lists with a spread, which overflows the call stack once input
+      // produces tens of thousands of errors. Stop at the first error instead of failing to report any.
+      if (!(error instanceof RangeError)) throw error;
+      result = new Validator(JSON.parse(JSON.stringify(schema)) as Schema, draft, true).validate(value);
+    }
     validate.errors = result.valid ? null : toValidationErrors(result.errors);
     return result.valid;
   };

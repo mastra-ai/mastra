@@ -208,6 +208,25 @@ describe('validation runtimes: Ajv (default) and the interpreter (workerd)', () 
     });
   });
 
+  // Tool input comes from callers, so reporting errors has to stay cheap however much of it is invalid.
+  describe('large invalid input', () => {
+    const schema: JSONSchema7 = { type: 'object', properties: { xs: { type: 'array', items: { type: 'string' } } } };
+    const numbers = (length: number) => ({ xs: Array.from({ length }, (_, index) => index) });
+
+    // Comparing every error against every other one took about 8 seconds here; one pass takes milliseconds.
+    it('reports 40,000 invalid array items at the same paths as Ajv', { timeout: 2_000 }, () => {
+      const expected = verdict(ajvRuntime, schema, numbers(40_000));
+      expect(expected.paths).toHaveLength(40_000);
+      expect(verdict(workerdRuntime, schema, numbers(40_000))).toEqual(expected);
+    });
+
+    // Past roughly 55,000 errors the interpreter overflows the call stack while collecting them.
+    it('still rejects 500,000 invalid array items, at the first one', () => {
+      expect(verdict(workerdRuntime, schema, numbers(500_000))).toEqual({ valid: false, paths: ['/xs/0'] });
+      expect(verdict(ajvRuntime, schema, numbers(500_000)).valid).toBe(false);
+    });
+  });
+
   it('does not modify the schema it is given', () => {
     const schema: JSONSchema7 = {
       type: 'object',
