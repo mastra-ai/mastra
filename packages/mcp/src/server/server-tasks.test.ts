@@ -614,16 +614,17 @@ describe.each([
     });
 
     it('frees a slot when a task is cancelled or completes', async () => {
-      await start({ tools: { hang: 'always', quick: 'always' }, maxOpenTasksPerClient: 1 });
+      // `slow` (500ms), not `quick` (10ms): a busy runner can finish a 10ms task before the next call lands.
+      await start({ tools: { hang: 'always', slow: 'always' }, maxOpenTasksPerClient: 1 });
       const tasks = await requester();
       const first = (await call('hang')).result;
       expect((await call('hang')).result).toMatchObject({ isError: true });
       await tasks.cancel(first.taskId);
 
-      const quick = (await call('quick')).result;
-      expect(quick).toMatchObject({ resultType: 'task' });
+      const slow = (await call('slow')).result;
+      expect(slow).toMatchObject({ resultType: 'task' });
       expect((await call('hang')).result).toMatchObject({ isError: true });
-      await waitFor(tasks, quick.taskId, 'completed');
+      await waitFor(tasks, slow.taskId, 'completed');
       expect((await call('hang')).result).toMatchObject({ resultType: 'task' });
     });
 
