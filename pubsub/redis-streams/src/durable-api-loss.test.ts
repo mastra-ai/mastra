@@ -91,9 +91,11 @@ describe('healthy durable workers survive API loss (COR-1490)', () => {
         const worker = launch(local ? 'local' : 'worker');
         await waitForLine(worker, 'api-loss-ready');
         const api = local ? worker : launch('api');
-        await waitForLine(worker, 'tool-entered:operation-3');
+        // Wait for the newline too, so a stdout chunk split inside the timestamp can't be read half-written.
+        const toolEnteredLine = /tool-entered:operation-3 at=(\d+)\r?\n/;
+        await waitForLine(worker, toolEnteredLine);
         // Use the fixture's own timestamp: the test can see the line late, but the tool timer started then.
-        const toolEnteredAt = Number(/tool-entered:operation-3 at=(\d+)/.exec(worker.stdout)![1]);
+        const toolEnteredAt = Number(toolEnteredLine.exec(worker.stdout)![1]);
         const initial = await workflows!.getRunOwnership({ runId });
         expect(initial?.live).toBe(true);
         expect(initial?.leaseExpiresAt).not.toBeNull();
