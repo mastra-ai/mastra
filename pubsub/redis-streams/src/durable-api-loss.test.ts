@@ -92,14 +92,15 @@ describe('healthy durable workers survive API loss (COR-1490)', () => {
         await waitForLine(worker, 'api-loss-ready');
         const api = local ? worker : launch('api');
         await waitForLine(worker, 'tool-entered:operation-3');
-        const toolEnteredAt = Date.now();
+        // Use the fixture's own timestamp: the test can see the line late, but the tool timer started then.
+        const toolEnteredAt = Number(/tool-entered:operation-3 at=(\d+)/.exec(worker.stdout)![1]);
         const initial = await workflows!.getRunOwnership({ runId });
         expect(initial?.live).toBe(true);
         expect(initial?.leaseExpiresAt).not.toBeNull();
         if (workerShutdown) {
           const survivor = launch('worker');
-          // SIGTERM has to land while operation-3 runs (the fixture's leaseTtl * 2 + 5s), so leave it
-          // a 2s margin and say so instead of timing out on 'tool-aborted' when start-up is too slow.
+          // SIGTERM has to land while operation-3 runs (the fixture's leaseTtl * 2 + 5s from toolEnteredAt),
+          // so leave it a 2s margin and say so instead of timing out on 'tool-aborted' when start-up is too slow.
           const toolWindowMs = AGENT_LEASE_TTL_MS * 2 + 5000;
           const readyBudgetMs = toolWindowMs - 2000 - (Date.now() - toolEnteredAt);
           await waitForLine(survivor, 'api-loss-ready', Math.max(readyBudgetMs, 0)).catch(error => {
