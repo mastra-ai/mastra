@@ -42,6 +42,22 @@ export function resolveAgentStreamsOff(env: { MASTRACODE_AGENT_STREAMS?: string 
   throw new Error(`Invalid MASTRACODE_AGENT_STREAMS value ${JSON.stringify(value)}. Expected "on", "off", or unset.`);
 }
 
+/**
+ * Reads `MASTRACODE_EVENTED_STORAGE_VERSION`, the workflow storage version new
+ * evented runs use. `2` or unset uses version 2; `1` falls back to version 1.
+ * Any other value, including an empty string, throws.
+ */
+export function resolveEventedStorageVersion(
+  env: { MASTRACODE_EVENTED_STORAGE_VERSION?: string } = process.env,
+): 1 | 2 {
+  const value = env.MASTRACODE_EVENTED_STORAGE_VERSION;
+  if (value === undefined || value === '2') return 2;
+  if (value === '1') return 1;
+  throw new Error(
+    `Invalid MASTRACODE_EVENTED_STORAGE_VERSION value ${JSON.stringify(value)}. Expected "1", "2", or unset.`,
+  );
+}
+
 export function validateExperimentalAgent(
   agent: Agent,
   mastra: Mastra | undefined,

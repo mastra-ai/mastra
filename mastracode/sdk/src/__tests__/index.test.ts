@@ -733,6 +733,7 @@ describe('createMastraCode', () => {
     delete process.env.MASTRA_GATEWAY_API_KEY;
     delete process.env.MASTRA_GATEWAY_URL;
     delete process.env.MASTRACODE_EXPERIMENTAL_AGENT;
+    delete process.env.MASTRACODE_EVENTED_STORAGE_VERSION;
   });
 
   it('keeps the plain coding agent when the experiment is disabled', async () => {
@@ -844,6 +845,23 @@ describe('createMastraCode', () => {
     expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 2 });
     expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(result.codeAgent);
     expect(createDurableAgentMock).not.toHaveBeenCalled();
+  });
+
+  it('runs evented on workflow storage version 1 when MASTRACODE_EVENTED_STORAGE_VERSION=1', async () => {
+    process.env.MASTRACODE_EXPERIMENTAL_AGENT = 'evented';
+    process.env.MASTRACODE_EVENTED_STORAGE_VERSION = '1';
+    const { createMastraCodeAgentController } = await import('../index.js');
+    await createMastraCodeAgentController();
+
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 1 });
+  });
+
+  it('ignores MASTRACODE_EVENTED_STORAGE_VERSION when evented is not selected', async () => {
+    process.env.MASTRACODE_EVENTED_STORAGE_VERSION = 'not-a-version';
+    const { createMastraCodeAgentController } = await import('../index.js');
+    await createMastraCodeAgentController();
+
+    expect(codeAgentConfig().durable).toBeUndefined();
   });
 
   it('omits background task infrastructure unless background tools are enabled', async () => {

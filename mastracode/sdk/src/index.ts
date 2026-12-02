@@ -99,7 +99,12 @@ import {
 import { isKimiCodingDeviceId } from './auth/providers/kimi-coding.js';
 import { AuthStorage } from './auth/storage.js';
 import { CODE_AGENT_ID, DEFAULT_CONFIG_DIR, DEFAULT_OM_MODEL_ID, validateConfigDirName } from './constants.js';
-import { resolveAgentStreamsOff, resolveExperimentalAgent, validateExperimentalAgent } from './experimental-agent.js';
+import {
+  resolveAgentStreamsOff,
+  resolveEventedStorageVersion,
+  resolveExperimentalAgent,
+  validateExperimentalAgent,
+} from './experimental-agent.js';
 import { HookManager } from './hooks/index.js';
 import { createKnowledgeInspector as createScopedKnowledgeInspector } from './knowledge-inspector.js';
 import { LOCAL_KNOWLEDGE_ORG_ID, resolveKnowledgeSessionScopes } from './knowledge-scope.js';
@@ -659,6 +664,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   const authStorage = createAuthStorage();
   const globalSettings = loadSettings(config?.settingsPath);
   const experimentalAgent = resolveExperimentalAgent(globalSettings);
+  const eventedStorageVersion = experimentalAgent === 'evented' ? resolveEventedStorageVersion() : undefined;
   const agentStreamsOff = resolveAgentStreamsOff();
   const backgroundToolsEnabled = globalSettings.backgroundTools?.enabled ?? false;
   const storedGatewayKey = authStorage.getStoredApiKey(MASTRA_GATEWAY_PROVIDER);
@@ -1440,7 +1446,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     id: CODE_AGENT_ID,
     name: 'Code Agent',
     ...(experimentalAgent === 'evented'
-      ? { durable: { executionEngine: 'evented', storageVersion: 2 } }
+      ? { durable: { executionEngine: 'evented', storageVersion: eventedStorageVersion } }
       : agentStreamsOff
         ? { durable: false }
         : {}),

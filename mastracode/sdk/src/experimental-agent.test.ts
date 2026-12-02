@@ -8,6 +8,7 @@ vi.mock('@mastra/core/agent/durable', () => ({
 
 import {
   parseExperimentalAgentEnvironment,
+  resolveEventedStorageVersion,
   resolveExperimentalAgent,
   validateExperimentalAgent,
 } from './experimental-agent.js';
@@ -55,6 +56,22 @@ describe('experimental agent selection', () => {
 
   it('uses settings when the environment is unset', () => {
     expect(resolveExperimentalAgent({ experimentalAgent: 'durable' }, {})).toBe('durable');
+  });
+});
+
+describe('evented storage version', () => {
+  it.each([
+    [{}, 2],
+    [{ MASTRACODE_EVENTED_STORAGE_VERSION: '2' }, 2],
+    [{ MASTRACODE_EVENTED_STORAGE_VERSION: '1' }, 1],
+  ] as const)('parses %j as %s', (env, expected) => {
+    expect(resolveEventedStorageVersion(env)).toBe(expected);
+  });
+
+  it.each(['', '3', 'v2'])('rejects %j', value => {
+    expect(() => resolveEventedStorageVersion({ MASTRACODE_EVENTED_STORAGE_VERSION: value })).toThrow(
+      `Invalid MASTRACODE_EVENTED_STORAGE_VERSION value ${JSON.stringify(value)}`,
+    );
   });
 });
 
