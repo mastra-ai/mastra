@@ -186,6 +186,16 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
     return scopes.some(scope => scope === 'comments:create' || scope === 'write' || scope === 'admin');
   }
 
+  // Connect does not expose individual token scopes. Linear authorizes the
+  // mutation against the selected workspace's token, not the synthetic row.
+  canEditIssues(_connection: LinearConnectionRow): boolean {
+    return true;
+  }
+
+  resolveIssueTarget(_connection: LinearConnectionRow, issueId: string, sourceId?: string) {
+    return this.intake.resolveIssueTarget(sourceId, issueId);
+  }
+
   async checkConnection(_orgId: string): Promise<LinearConnectionCheck> {
     // One snapshot for everything, so the count and the slug can't disagree.
     // A single link pattern is only accurate with one connected workspace;
@@ -324,7 +334,7 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
   }
 
   async agentTools({ requestContext }: { requestContext: RequestContext }): Promise<IntegrationTools> {
-    return buildLinearAgentTools({ requestContext, linear: this as unknown as LinearIntegration });
+    return buildLinearAgentTools({ requestContext, linear: this });
   }
 
   diagnostics(): Record<string, unknown> {

@@ -7,6 +7,7 @@ export default defineConfig({
       'monorepo.test.ts',
       'monorepo-auth.test.ts',
       'monorepo-bundler.test.ts',
+      'monorepo-bundler-externals.test.ts',
       'monorepo-install.test.ts',
       'bun-workspace.test.ts',
       'npm-workspace.test.ts',
