@@ -67,8 +67,17 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     const { page } = setup();
     await page({ name: 'CI', key: 'CI' });
     await page({ name: 'Q3', key: 'Q3' });
-    expect((await page({ name: 'CI/CD' })).warning).toBeUndefined();
-    expect((await page({ name: 'Q3/Q4 plan' })).warning).toBeUndefined();
+    await page({ name: 'A', key: 'a' });
+    await page({ name: 'Café', key: 'café' });
+    for (const name of ['CI/CD', 'Q3/Q4 plan', 'a/b testing', 'café/menu']) {
+      expect((await page({ name })).warning, name).toBeUndefined();
+    }
+  });
+
+  it('suggests the section move for a lowercase title like "n/a" when section "n" exists', async () => {
+    const { page } = setup();
+    await page({ name: 'N', key: 'n' });
+    expect((await page({ name: 'n/a' })).warning).toContain('Section "org:acme#n" exists: move this page there');
   });
 
   it('makes no section lookup for a plain title at the root', async () => {
@@ -77,8 +86,9 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     const { page } = caller(knowledge, ['org:acme']);
     await page({ name: 'Seed', key: 'seed' });
     const lookups = vi.spyOn((await storage.getStore('knowledge'))!, 'getPageByPath');
-    const created = await page({ name: 'Billing' });
-    expect(created.warning).toBeUndefined();
+    for (const name of ['Billing', 'a/b testing', 'café/menu']) {
+      expect((await page({ name })).warning, name).toBeUndefined();
+    }
     expect(lookups).not.toHaveBeenCalled();
   });
 
