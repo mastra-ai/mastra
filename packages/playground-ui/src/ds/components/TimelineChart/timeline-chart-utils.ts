@@ -4,19 +4,32 @@ export type TimelineChartPoint = { x: number; y: number };
 /** Something that happened at a time (ms): a message, a run, a reflection. */
 export type TimelineChartEvent = { x: number; id?: string; label?: string };
 
-/** An event placed on a track: on its value curve, or at a fixed height on a track without one. */
-export type TimelineChartTrackRow = { x: number; y: number; event?: TimelineChartEvent };
+/**
+ * One row a track draws, readings and events together so hovering either shows its tooltip. `y` is
+ * the value at `x`; `areaY` is the same value where the curve runs and absent outside the readings,
+ * so an event there doesn't stretch the curve.
+ */
+export type TimelineChartTrackRow = { x: number; y: number; areaY?: number; event?: TimelineChartEvent };
 
 /**
- * Where each event sits on a track's curve: on the line between the readings around it, or level
- * with the nearest reading outside them. Events only add dots; the curve stays the readings'.
+ * A track's rows: each reading, and each event on the line between the readings around it (level
+ * with the nearest reading outside them). A point on a straight segment leaves the curve's shape as
+ * it was, so events only add dots.
  */
-export function placeTimelineEvents(
+export function buildTimelineTrackRows(
   points: Array<TimelineChartPoint>,
   events: Array<TimelineChartEvent>,
 ): Array<TimelineChartTrackRow> {
   const readings = points.toSorted((left, right) => left.x - right.x);
-  return events.map(event => ({ x: event.x, y: valueAt(readings, event.x), event }));
+  const first = readings[0]?.x;
+  const last = readings.at(-1)?.x;
+  const readingRows = readings.map(reading => ({ x: reading.x, y: reading.y, areaY: reading.y }));
+  const eventRows = events.map(event => {
+    const y = valueAt(readings, event.x);
+    const onCurve = first !== undefined && last !== undefined && event.x >= first && event.x <= last;
+    return onCurve ? { x: event.x, y, areaY: y, event } : { x: event.x, y, event };
+  });
+  return [...readingRows, ...eventRows].toSorted((left, right) => left.x - right.x);
 }
 
 function valueAt(readings: Array<TimelineChartPoint>, x: number) {

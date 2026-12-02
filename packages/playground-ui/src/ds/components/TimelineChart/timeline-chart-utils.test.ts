@@ -4,7 +4,7 @@ import {
   getTimelineTicks,
   getTimelineTrackDomain,
   isInTimelineDomain,
-  placeTimelineEvents,
+  buildTimelineTrackRows,
 } from './timeline-chart-utils';
 
 describe('TimelineChart utilities', () => {
@@ -15,26 +15,32 @@ describe('TimelineChart utilities', () => {
     ];
 
     it('places an event between readings on the line joining them', () => {
-      expect(placeTimelineEvents(readings, [{ x: 20, id: 'between' }])).toEqual([
-        { x: 20, y: 250, event: { x: 20, id: 'between' } },
+      expect(buildTimelineTrackRows(readings, [{ x: 20, id: 'between' }])).toEqual([
+        { x: 10, y: 100, areaY: 100 },
+        { x: 20, y: 250, areaY: 250, event: { x: 20, id: 'between' } },
+        { x: 30, y: 400, areaY: 400 },
       ]);
     });
 
     it('places an event at a reading on that reading', () => {
-      expect(placeTimelineEvents(readings, [{ x: 30 }]).map(row => row.y)).toEqual([400]);
+      const rows = buildTimelineTrackRows(readings, [{ x: 30, id: 'at' }]);
+      expect(rows.find(row => row.event)?.y).toBe(400);
     });
 
-    it('levels events outside the readings with the nearest one', () => {
-      expect(placeTimelineEvents(readings, [{ x: 0 }, { x: 50 }]).map(row => row.y)).toEqual([100, 400]);
+    it('levels events outside the readings with the nearest one, without stretching the curve', () => {
+      const rows = buildTimelineTrackRows(readings, [{ x: 0 }, { x: 50 }]);
+      expect(rows.filter(row => row.event)).toEqual([
+        { x: 0, y: 100, event: { x: 0 } },
+        { x: 50, y: 400, event: { x: 50 } },
+      ]);
     });
 
     it('keeps every event that shares a time', () => {
-      expect(
-        placeTimelineEvents(readings, [
-          { x: 10, id: 'a' },
-          { x: 10, id: 'b' },
-        ]).map(row => row.event?.id),
-      ).toEqual(['a', 'b']);
+      const rows = buildTimelineTrackRows(readings, [
+        { x: 10, id: 'a' },
+        { x: 10, id: 'b' },
+      ]);
+      expect(rows.flatMap(row => (row.event ? [row.event.id] : []))).toEqual(['a', 'b']);
     });
   });
 

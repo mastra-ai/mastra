@@ -5,5 +5,5 @@ export type {
   TimelineChartRowProps,
   TimelineChartTrackProps,
 } from './timeline-chart';
-export { placeTimelineEvents } from './timeline-chart-utils';
+export { buildTimelineTrackRows } from './timeline-chart-utils';
 export type { TimelineChartEvent, TimelineChartPoint, TimelineChartTrackRow } from './timeline-chart-utils';

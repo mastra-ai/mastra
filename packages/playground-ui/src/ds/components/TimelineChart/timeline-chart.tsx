@@ -2,10 +2,10 @@ import { createContext, useContext } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { Area, ComposedChart, ReferenceLine, Scatter, Tooltip, XAxis, YAxis } from 'recharts';
 import {
+  buildTimelineTrackRows,
   getTimelineTicks,
   getTimelineTrackDomain,
   isInTimelineDomain,
-  placeTimelineEvents,
 } from './timeline-chart-utils';
 import type { TimelineChartEvent, TimelineChartPoint, TimelineChartTrackRow } from './timeline-chart-utils';
 import { ChartTooltip } from '@/ds/components/ChartTooltip';
@@ -130,14 +130,14 @@ export function TimelineChartTrack({
 }: TimelineChartTrackProps) {
   const { domain, formatTime } = useTimelineChart();
   const id = useChartDefsId();
-  const eventRows = points ? placeTimelineEvents(points, events) : events.map(event => ({ x: event.x, y: 1, event }));
+  const rows = points ? buildTimelineTrackRows(points, events) : events.map(event => ({ x: event.x, y: 1, event }));
   const yDomain = points ? getTimelineTrackDomain(points, threshold) : TICK_DOMAIN;
   const eventLabel = (event: TimelineChartEvent) => event.label ?? `${label} at ${formatTime(event.x)}`;
 
   return (
     <TimelineChartRow label={label}>
       <ChartPlot height={height} plotRef={null} onResize={ignoreResize}>
-        <ComposedChart margin={points ? TRACK_MARGIN : NO_MARGIN}>
+        <ComposedChart data={rows} margin={points ? TRACK_MARGIN : NO_MARGIN}>
           <defs>
             <linearGradient id={`${id}-area`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={color} stopOpacity={AREA_OPACITY} />
@@ -164,9 +164,8 @@ export function TimelineChartTrack({
           ) : null}
           {points ? (
             <Area
-              data={points}
               type="linear"
-              dataKey="y"
+              dataKey="areaY"
               name={valueLabel}
               stroke={color}
               strokeWidth={LINE_WIDTH}
@@ -184,7 +183,6 @@ export function TimelineChartTrack({
             />
           ) : null}
           <Scatter
-            data={eventRows}
             dataKey="y"
             isAnimationActive={false}
             shape={(props: { cx?: number; cy?: number; payload?: TimelineChartTrackRow }) => {

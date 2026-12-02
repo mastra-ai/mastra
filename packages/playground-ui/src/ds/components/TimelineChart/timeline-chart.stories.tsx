@@ -36,12 +36,21 @@ const observedAt = [
 const REFLECTED_AT = START + 25 * MINUTE;
 const reflectedAt = [REFLECTED_AT];
 
-// Pending message tokens grow with each message and drop after each observation.
-const pendingTokens: TimelineChartPoint[] = messages.map((message, index) => {
-  const lastObservation = observedAt.filter(time => time <= message.x).at(-1) ?? START;
-  const sinceObservation = messages.filter(other => other.x > lastObservation && other.x <= message.x).length;
-  return { x: message.x, y: Math.min(OBSERVATION_THRESHOLD, sinceObservation * 3_900 + (index % 4) * 600) };
-});
+// Pending message tokens: a reading every few messages, peaking just before each observation and
+// dropping right after it. Most messages fall between readings.
+const pendingTokens: TimelineChartPoint[] = [
+  ...messages
+    .filter((_, index) => index % 3 === 0)
+    .map((message, index) => {
+      const lastObservation = observedAt.filter(time => time <= message.x).at(-1) ?? START;
+      const sinceObservation = messages.filter(other => other.x > lastObservation && other.x <= message.x).length;
+      return { x: message.x, y: sinceObservation * 3_400 + (index % 2) * 500 };
+    }),
+  ...observedAt.flatMap((x, index) => [
+    { x: x - 1_000, y: OBSERVATION_THRESHOLD - (index % 2) * 1_800 },
+    { x: x + 1_000, y: 1_200 },
+  ]),
+];
 
 // Observation tokens step up with each observation and fall back after the reflection.
 const observationTokens: TimelineChartPoint[] = observedAt.map((x, index) => ({
