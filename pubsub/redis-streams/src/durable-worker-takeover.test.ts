@@ -102,7 +102,7 @@ describe('healthy durable workers survive API loss (COR-1490)', () => {
           worker.proc.kill('SIGTERM');
           await waitForLine(worker, 'tool-aborted:operation-3');
           await waitForLine(worker, 'shutdown-completed');
-          // Reclaimed tool deliveries can run serially after the step-fence TTL elapses.
+          // Reclaimed tool deliveries can run one after another.
           await waitFor(async () => terminal !== undefined, AGENT_LEASE_TTL_MS * 12);
           expect(terminal?.type).toBe('workflow.end');
           await waitForLine(api, 'caller-completed:All four operations completed.');

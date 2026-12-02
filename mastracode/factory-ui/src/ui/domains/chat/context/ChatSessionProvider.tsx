@@ -3,34 +3,40 @@ import { ChatAnnotationsProvider } from '@mastra/playground-ui/components/ai/ann
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import type { ReactNode } from 'react';
 import { useContext, useMemo } from 'react';
-import { useLocation, useParams } from 'react-router';
+import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
 import { useApiConfig } from '../../../../api/config';
 import { SkeletonRows } from '../../../ui/SkeletonRows';
 import { useAgentControllerThreadMessages } from '../../../../hooks/useAgentControllerThreadMessages';
-import { useFactoryQuery } from '../../../../hooks/useFactories';
-import { sessionUnavailableError, useUserSessionQuery } from '../../../../hooks/useWorkspaces';
-import type { LinkedRepositoryPayload } from '../../workspaces/services/github';
-import { isSessionNotFound } from '../../workspaces/services/user-sessions';
-import type { FactoryUserSession } from '../../workspaces/services/user-sessions';
+import {
+  sessionUnavailableError,
+  isSessionNotFound,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionErrors';
+import type { LinkedRepositoryPayload, FactoryUserSession } from '@internal/factory-contract';
+import { isFactoryOwnedSession } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionPresentation';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
-import { readFailedDraft } from '../services/handoffFiles';
-import { opensWithPrompt } from '../services/promptHandoff';
-import { ChatCommandsProvider } from './ChatCommandsProvider';
+import { readFailedDraft } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/handoffFiles';
+import { opensWithPrompt } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/promptHandoff';
+import { ChatCommandsProvider } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatCommandsProvider';
 import { ComposerImagesProvider } from './ComposerImagesProvider';
 import { ChatModelsProvider } from './ChatModelsProvider';
 import { ChatThinkingProvider } from './ChatThinkingProvider';
-import { ChatSessionContext } from './ChatSessionContext';
-import { ChatThreadMessagesContext } from './ChatThreadMessagesContext';
-import type { ChatThreadMessagesApi } from './ChatThreadMessagesContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import { ChatThreadMessagesContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatThreadMessagesContext';
+import type { ChatThreadMessagesApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatThreadMessagesContext';
+import { ChatSessionActionsProvider } from './ChatSessionActionsProvider';
+import { ChatMessageBoundary } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatMessageBoundary';
 import { ChatTranscriptProvider } from './ChatTranscriptProvider';
-import { useChatMessagePreparation } from './useChatMessagePreparation';
-import { TranscriptLoading } from '../components/TranscriptLoading';
-import { useChatSessionContext } from './useChatSessionContext';
+import { useChatMessagePreparation } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatMessagePreparation';
+import { TranscriptLoading } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/TranscriptLoading';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 import { TranscriptContinuationContext, useTranscriptKey } from './transcriptKey';
 
 function modelLockedReason(session: FactoryUserSession | undefined): string | undefined {
   if (session?.capabilities?.switchModel !== false) return undefined;
+  if (isFactoryOwnedSession(session)) {
+    return 'Only an organization admin can change this session’s model or thinking level.';
+  }
   return `Only ${session.owner?.name ?? 'the session owner'} can change this session’s model or thinking level.`;
 }
 
@@ -46,12 +52,11 @@ export function ChatSessionConfigProvider({
   userScoped?: boolean;
   draftSessionId?: string;
 }) {
-  const { factoryId, sessionId } = useParams<{ factoryId: string; sessionId: string }>();
-  const location = useLocation();
+  const { factoryProjectId: factoryId, sessionId, location, data } = useSessionHost();
   const { baseUrl } = useApiConfig();
-  const factoryQuery = useFactoryQuery(factoryId);
+  const factoryQuery = data.useProject(factoryId);
   const isDraft = Boolean(draftSessionId);
-  const sessionQuery = useUserSessionQuery(userScoped ? threadId : sessionId);
+  const sessionQuery = data.useUserSession(userScoped ? threadId : sessionId);
   const factory = factoryQuery.data;
   const storedSession = sessionQuery.data;
   const owner = useMemo(
@@ -183,7 +188,7 @@ export function ChatSessionBoundary({
   deferUntilMessagesReady?: boolean;
 }) {
   const { sessionId, resourceReady, baseUrl, sessionThreadId, draftSessionId } = useChatSessionContext();
-  const location = useLocation();
+  const { location } = useSessionHost();
   const failedDraft = readFailedDraft(location.state, draftSessionId);
   const transcript = useTranscriptKey({ sessionId, threadId });
   const messagesQuery = useAgentControllerThreadMessages({
@@ -211,99 +216,33 @@ export function ChatSessionBoundary({
   // Above the transcript so the favicon and the stepper read one pending state.
   return (
     <ChatThreadMessagesContext.Provider value={messages}>
-      <TranscriptContinuationContext.Provider value={transcript.continueInto}>
-        <ChatTranscriptProvider
-          // No `isPending` segment: remounting on the pending -> ready flip would drop
-          // the live SSE listener. Results merge into the reducer instead.
-          key={transcript.key}
-          threadId={threadId}
-          initialMessages={messagesQuery.data}
-          hasMoreHistory={messagesQuery.hasMore}
-          isLoadingMoreHistory={messagesQuery.isLoadingMore}
-          loadMoreHistory={messagesQuery.loadMore}
-        >
-          <ChatModelsProvider initialDraftModelId={failedDraft?.modelId}>
-            <ChatThinkingProvider initialDraftThinkingLevel={failedDraft?.thinkingLevel}>
-              <ChatCommandsProvider initialDraft={failedDraft?.prompt}>
-                <ComposerImagesProvider initialImages={failedDraft?.files}>
-                  {/* Below the keyed transcript, so each thread starts with no annotations. */}
-                  <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
-                </ComposerImagesProvider>
-              </ChatCommandsProvider>
-            </ChatThinkingProvider>
-          </ChatModelsProvider>
-        </ChatTranscriptProvider>
-      </TranscriptContinuationContext.Provider>
+      <ChatSessionActionsProvider>
+        <TranscriptContinuationContext.Provider value={transcript.continueInto}>
+          <ChatTranscriptProvider
+            // No `isPending` segment: remounting on the pending -> ready flip would drop
+            // the live SSE listener. Results merge into the reducer instead.
+            key={transcript.key}
+            threadId={threadId}
+            initialMessages={messagesQuery.data}
+            hasMoreHistory={messagesQuery.hasMore}
+            isLoadingMoreHistory={messagesQuery.isLoadingMore}
+            loadMoreHistory={messagesQuery.loadMore}
+          >
+            <ChatModelsProvider initialDraftSelection={failedDraft?.modelSelection}>
+              <ChatThinkingProvider>
+                <ChatCommandsProvider initialDraft={failedDraft?.prompt}>
+                  <ComposerImagesProvider initialImages={failedDraft?.files}>
+                    {/* Below the keyed transcript, so each thread starts with no annotations. */}
+                    <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
+                  </ComposerImagesProvider>
+                </ChatCommandsProvider>
+              </ChatThinkingProvider>
+            </ChatModelsProvider>
+          </ChatTranscriptProvider>
+        </TranscriptContinuationContext.Provider>
+      </ChatSessionActionsProvider>
     </ChatThreadMessagesContext.Provider>
   );
-}
-
-/** Limits delayed thread-history feedback to the transcript content region. */
-export function ChatMessageBoundary({
-  children,
-  showPreparation = true,
-}: {
-  children: ReactNode;
-  showPreparation?: boolean;
-}) {
-  const value = useContext(ChatThreadMessagesContext);
-  if (!value) throw new Error('ChatMessageBoundary must be used within a ChatSessionBoundary');
-  const { sessionError } = useChatSessionContext();
-  const { preparing } = useChatMessagePreparation();
-
-  if (sessionError) return <ChatMessageFeedback error={sessionError} />;
-
-  if (preparing) {
-    return showPreparation ? <TranscriptLoading /> : null;
-  }
-
-  if (value.threadId && value.error) {
-    return <ChatMessageFallback {...value} />;
-  }
-
-  return <>{children}</>;
-}
-
-function ChatMessageFeedback({ error }: { error: Error }) {
-  const { retrySession } = useChatSessionContext();
-  const notFound = isSessionNotFound(error);
-  return (
-    <div className="flex flex-col items-stretch gap-4">
-      <Notice variant="destructive">
-        {notFound
-          ? 'This session was not found or is private to another user.'
-          : `Failed to prepare the workspace: ${error.message}`}
-      </Notice>
-      {retrySession && (
-        <div>
-          <Button variant="default" onClick={retrySession}>
-            Retry
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ChatMessageFallback({ threadId, isPending, error }: ChatThreadMessagesApi) {
-  if (threadId && isPending) {
-    return (
-      <div className="flex flex-col gap-4">
-        <SkeletonRows label="Loading messages" rows={6} />
-      </div>
-    );
-  }
-
-  if (threadId && error) {
-    const errorMessage = error instanceof Error ? error.message : undefined;
-    return (
-      <Notice variant="destructive">
-        {errorMessage ? `Failed to load messages: ${errorMessage}` : 'Failed to load messages.'}
-      </Notice>
-    );
-  }
-
-  return null;
 }
 
 /** Backward-compatible full chat boundary for focused component tests. */

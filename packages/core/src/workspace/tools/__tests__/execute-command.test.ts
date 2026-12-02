@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -9,6 +10,7 @@ import { RequestContext } from '../../../request-context';
 import type { ToolExecutionContext } from '../../../tools/types';
 import type { WorkspaceFilesystem } from '../../filesystem';
 import { LocalSandbox } from '../../sandbox/local-sandbox';
+import type { LocalSandboxOptions } from '../../sandbox/local-sandbox';
 import type { CommandResult, ExecuteCommandOptions } from '../../sandbox/types';
 import { Workspace } from '../../workspace';
 import { executeCommandTool } from '../execute-command';
@@ -724,9 +726,9 @@ describe('executeCommandTool data chunks', () => {
       }
     });
 
-    async function runCommand(command: string, tail = 0) {
-      const directory = await mkdtemp(join(tmpdir(), 'mastra-command-'));
-      const sandbox = new LocalSandbox({ workingDirectory: directory, isolation: 'none' });
+    async function runCommand(command: string, tail = 0, options: LocalSandboxOptions = {}) {
+      const directory = options.workingDirectory ?? (await mkdtemp(join(tmpdir(), 'mastra-command-')));
+      const sandbox = new LocalSandbox({ ...options, workingDirectory: directory, isolation: 'none' });
       resources.push({ sandbox, directory });
       const chunks: { type: string; data: any }[] = [];
       const result = await execute(
@@ -743,6 +745,11 @@ describe('executeCommandTool data chunks', () => {
       return {
         result,
         chunks,
+        status: chunks.find(chunk => chunk.type === 'data-sandbox-exit')?.data.exitCode,
+        stderr: chunks
+          .filter(chunk => chunk.type === 'data-sandbox-stderr')
+          .map(chunk => chunk.data.output)
+          .join(''),
         stdout: chunks
           .filter(chunk => chunk.type === 'data-sandbox-stdout')
           .map(chunk => chunk.data.output)
@@ -766,6 +773,220 @@ describe('executeCommandTool data chunks', () => {
         exitCode: 7,
         success: false,
       });
+    });
+
+    // These run through the POSIX rewrite of the final pipeline, so they pass the same way on a dash
+    // /bin/sh without pipefail (Debian, Ubuntu 22.04/24.04) and on shells that have it.
+    it('reports the failing stage of a multi-stage pipeline ending in tail', async () => {
+      const { result } = await runCommand(`sh -c 'echo match-line; exit 3' | grep match | tail -5`);
+      expect(result).toBe('match-line\n\nExit code: 3');
+    });
+
+    it('reports an upstream failure after && in a pipeline ending in tail', async () => {
+      const { result } = await runCommand(`cd . && sh -c 'echo hi; exit 4' 2>&1 | tail -1`);
+      expect(result).toBe('hi\n\nExit code: 4');
+    });
+
+    it('keeps single quotes intact in a pipeline ending in tail', async () => {
+      const { result } = await runCommand(`printf '%s\\n' "it's | here" 'x' | tail -n 2`);
+      expect(result).toBe("it's | here\nx\n");
+    });
+
+    it('expands words the way the configured shell does in a pipeline ending in tail', async () => {
+      // dash leaves `{a,b}` as written; bash expands it. The tool must match `/bin/sh` itself.
+      const command = `printf '%s\\n' report{a,b}.txt | tail -1`;
+      const expected = execFileSync('/bin/sh', ['-c', command], { encoding: 'utf8' });
+      const { result } = await runCommand(command);
+      expect(result).toBe(expected);
+    });
+
+    it('reports an upstream failure in a command over 40,000 bytes', async () => {
+      const command = `: ${'x'.repeat(40_000)}; false | tail -1`;
+      const { result, chunks } = await runCommand(command);
+      expect(result).toBe('Exit code: 1');
+      expect(chunks.find(chunk => chunk.type === 'data-sandbox-exit')?.data).toMatchObject({ exitCode: 1 });
+    });
+
+    it('keeps set -e for an ordinary pipeline ending in tail', async () => {
+      const { result } = await runCommand(`set -e; false | tail -1`);
+      expect(result).toBe('Exit code: 1');
+    });
+
+    it('keeps $? from the previous command in a pipeline ending in tail', async () => {
+      const { result } = await runCommand(`false; echo "previous=$?" | tail -1`);
+      expect(result).toBe('previous=1\n');
+    });
+
+    const bashHasPipefail = spawnSync('bash', ['-c', 'set -o pipefail']).status === 0;
+    const dashLacksPipefail = spawnSync('dash', ['-c', 'set -o pipefail']).status === 2;
+
+    async function runInShell(shell: string, command: string, cwd?: string) {
+      const run = (script: string) => spawnSync(shell, ['-c', script], { encoding: 'utf8', cwd });
+      const runs: ReturnType<typeof run>[] = [];
+      const { context } = createMockContext({
+        executeCommand: async cmd => {
+          const result = run(cmd);
+          runs.push(result);
+          return {
+            success: result.status === 0,
+            exitCode: result.status ?? 1,
+            stdout: result.stdout ?? '',
+            stderr: result.stderr ?? '',
+            executionTimeMs: 1,
+          };
+        },
+      });
+      await execute({ command, timeout: null, cwd: null, tail: null }, context);
+      return runs.at(-1)!;
+    }
+
+    it.skipIf(!bashHasPipefail)('keeps native pipefail active for earlier pipelines in bash', async () => {
+      const { status, stdout, stderr } = await runInShell('bash', 'false | true && printf ok | tail -1');
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: '', stderr: '' });
+    });
+
+    it.skipIf(!bashHasPipefail).each(['$BASH_SUBSHELL', '${BASH_SUBSHELL}'])(
+      'runs the native bash pipeline when expanding %s',
+      async parameter => {
+        const { status, stdout, stderr } = await runInShell(
+          'bash',
+          `false; printf '%s:%s\\n' "${parameter}" "$?" | tail -1`,
+        );
+        expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: '0:1\n', stderr: '' });
+      },
+    );
+
+    it.skipIf(!dashLacksPipefail)('emulates pipefail in legacy dash', async () => {
+      const command = 'exit 7 | tail -1';
+      expect(spawnSync('dash', ['-c', command]).status).toBe(0);
+      const { status, stdout, stderr } = await runInShell('dash', command);
+      expect({ status, stdout, stderr }).toEqual({ status: 7, stdout: '', stderr: '' });
+    });
+
+    it.skipIf(!dashLacksPipefail)(
+      'keeps the previous command status when expanding tail arguments in dash',
+      async () => {
+        const command = 'false; printf x | tail -n "$?"';
+        const expected = spawnSync('dash', ['-c', command], { encoding: 'utf8' });
+        const { status, stdout, stderr } = await runInShell('dash', command);
+        expect(expected.stdout).toBe('x');
+        expect({ status, stdout, stderr }).toEqual({ status: expected.status, stdout: expected.stdout, stderr: '' });
+      },
+    );
+
+    it.skipIf(!dashLacksPipefail)('preserves the preceding status with errexit enabled in dash', async () => {
+      const command = 'set -e; false || printf x | tail -n "$?"';
+      const native = spawnSync('dash', ['-c', command], { encoding: 'utf8' });
+      expect({ status: native.status, stdout: native.stdout, stderr: native.stderr }).toEqual({
+        status: 0,
+        stdout: 'x',
+        stderr: '',
+      });
+      const { status, stdout, stderr } = await runInShell('dash', command);
+      expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: 'x', stderr: '' });
+    });
+
+    for (const { shell, available, unsupportedStatus } of [
+      { shell: 'dash', available: dashLacksPipefail, unsupportedStatus: 0 },
+      { shell: 'bash', available: bashHasPipefail, unsupportedStatus: 7 },
+    ]) {
+      it.skipIf(!available)(`reports the rightmost failure in an ordinary pipeline in ${shell}`, async () => {
+        const { status, stdout, stderr } = await runInShell(
+          shell,
+          `sh -c 'exit 7' | sh -c 'printf x >&2; exit 4' 2>&1 | tail -1`,
+        );
+        expect({ status, stdout, stderr }).toEqual({ status: 4, stdout: 'x', stderr: '' });
+      });
+
+      it.skipIf(!available)(`preserves a redirected tail when the prefix closes stdout in ${shell}`, async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'mastra-command-'));
+        try {
+          const { status, stdout, stderr } = await runInShell(
+            shell,
+            `exec 1>&-; sh -c 'printf x; exit 7' | tail -1 >result.txt`,
+            directory,
+          );
+          expect({ status, stdout, stderr }).toEqual({ status: 7, stdout: '', stderr: '' });
+          expect(await readFile(join(directory, 'result.txt'), 'utf8')).toBe('x');
+        } finally {
+          await rm(directory, { recursive: true, force: true });
+        }
+      });
+
+      it.skipIf(!available).each([
+        ['a dynamically expanded descriptor', `fd=8; eval "exec $fd>&1"; printf x >&"$fd" | tail -1`, 'x'],
+        ['a quoted descriptor', `fd=8; eval "exec $fd>&1"; printf x >&'8' | tail -1`, 'x'],
+        ['an expanded command name', `cmd=false; "$cmd" | tail -1`, ''],
+        ['a command substitution', `printf '%s' "$(printf x)" | false | tail -1`, ''],
+        ['backticks', 'printf %s `printf x` | false | tail -1', ''],
+        ['caller-defined echo', `echo() { printf 'E:%s\\n' "$@"; }; echo x | false | tail -1`, ''],
+      ])(`leaves %s to the configured ${shell} shell`, async (_label, command, output) => {
+        const expected = spawnSync(shell, ['-c', `(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`], {
+          encoding: 'utf8',
+        });
+        const { status, stdout, stderr } = await runInShell(shell, command);
+        expect({ status, stdout, stderr }).toEqual({ status: expected.status, stdout: output, stderr: '' });
+      });
+
+      it.skipIf(!available).each([`"$_"`, `"\${_}"`])(
+        `keeps the previous command's last argument for %s in ${shell}`,
+        async parameter => {
+          const command = `: marker; printf '%s\\n' ${parameter} | tail -1`;
+          const expected = spawnSync(shell, ['-c', `(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`], {
+            encoding: 'utf8',
+          });
+          if (shell === 'bash') expect(expected.stdout).toBe('marker\n');
+          const { status, stdout, stderr } = await runInShell(shell, command);
+          expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: expected.stdout, stderr: '' });
+        },
+      );
+
+      it.skipIf(!available)(
+        `uses the configured shell status for an unsupported case pipeline in ${shell}`,
+        async () => {
+          const { status, stdout, stderr } = await runInShell(shell, 'case yes in yes) exit 7;; esac | tail -1');
+          expect({ status, stdout, stderr }).toEqual({ status: unsupportedStatus, stdout: '', stderr: '' });
+        },
+      );
+    }
+
+    it.skipIf(!dashLacksPipefail).each(['', '1:bad ', '1:0', '1:256 ', '1:0 1:0 '])(
+      'reports an internal failure in dash when stage status data is %j',
+      async record => {
+        const wrapped = await receivedCommandFor('true | tail -1');
+        // Simulate a lost or damaged status record without changing either pipeline stage.
+        const emission = `command printf '1:%s ' "$?" >&9`;
+        expect(wrapped).toContain(emission);
+        const damaged = wrapped.replace(emission, `command printf '%s' '${record}' >&9`);
+        const { status, stdout, stderr } = spawnSync('dash', ['-c', damaged], { encoding: 'utf8' });
+        expect({ status, stdout, stderr }).toEqual({ status: 125, stdout: '', stderr: '' });
+      },
+    );
+
+    it('keeps shell error line numbers in a pipeline ending in tail', async () => {
+      const command = `echo one\nmastra-missing-command-xyz | tail -1`;
+      const expected = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' }).stderr;
+      const { chunks } = await runCommand(command);
+      const stderr = chunks
+        .filter(chunk => chunk.type === 'data-sandbox-stderr')
+        .map(chunk => chunk.data.output)
+        .join('');
+      expect(expected).toContain('mastra-missing-command-xyz');
+      expect(stderr).toBe(expected);
+    });
+
+    it('runs a pipeline ending in tail when bash is not on PATH', async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'mastra-nobash-'));
+      const bin = join(directory, 'bin');
+      await mkdir(bin);
+      await symlink(execFileSync('sh', ['-c', 'command -v tail'], { encoding: 'utf8' }).trim(), join(bin, 'tail'));
+      const sandbox = new LocalSandbox({ workingDirectory: directory, isolation: 'none', env: { PATH: bin } });
+      resources.push({ sandbox, directory });
+      const result = await execute(
+        { command: `printf 'a\\nb\\n' | tail -1`, tail: 0, timeout: 10 },
+        { workspace: new Workspace({ sandbox }) },
+      );
+      expect(result).toBe('b\n');
     });
 
     it('keeps shell exit status for pipelines that do not end in tail', async () => {
@@ -831,6 +1052,139 @@ describe('executeCommandTool data chunks', () => {
       await execute({ command: 'cat file.txt | grep error', timeout: null, cwd: null, tail: null }, context);
 
       expect(receivedCommand).toBe('cat file.txt | grep error');
+    });
+
+    async function receivedCommandFor(command: string): Promise<string> {
+      let receivedCommand = '';
+      const { context } = createMockContext({
+        executeCommand: async cmd => {
+          receivedCommand = cmd;
+          return { success: true, exitCode: 0, stdout: '', stderr: '', executionTimeMs: 1 };
+        },
+      });
+      await execute({ command, timeout: null, cwd: null, tail: null }, context);
+      return receivedCommand;
+    }
+
+    it.skipIf(!dashLacksPipefail)('emulates a long UTF-8 pipeline that fits the dispatch budget', async () => {
+      const payload = `${"'".repeat(16_000)}${'é'.repeat(20_000)}`;
+      const { status, stdout, stderr } = await runInShell('dash', `false | printf '%s' "${payload}" | tail -1`);
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
+    });
+
+    // Too long to repeat the pipeline inline, but short enough to pass to the shell once.
+    function shellPath(shell: 'dash' | 'bash') {
+      return execFileSync('/bin/sh', ['-c', `command -v ${shell}`], { encoding: 'utf8' }).trim();
+    }
+
+    it.skipIf(!dashLacksPipefail).each(['é'.repeat(34_000), "'".repeat(74_000)])(
+      'preserves oversized output and upstream status in configured legacy dash (%#)',
+      async payload => {
+        const command = `false | printf '%s' "${payload}" | tail -1`;
+        expect(spawnSync('dash', ['-c', command]).status).toBe(0);
+        const { status, stdout, stderr } = await runCommand(command, 0, {
+          shell: { path: shellPath('dash'), nativePipefail: false },
+        });
+        expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: payload, stderr: '' });
+      },
+    );
+
+    it.skipIf(!dashLacksPipefail)(
+      'keeps quotes, the previous status and errexit in legacy dash for a pipeline too long to repeat',
+      async () => {
+        const payload = 'é'.repeat(34_000);
+        const command = `set -e; false || sh -c 'exit 3' |\n printf '%s:%s' "$?" 'a'\\''b${payload}' | tail -1`;
+        const { status, stdout, stderr } = await runCommand(command, 0, {
+          shell: { path: shellPath('dash'), nativePipefail: false },
+        });
+        expect({ status, stdout, stderr }).toEqual({ status: 3, stdout: `1:a'b${payload}`, stderr: '' });
+      },
+    );
+
+    it('falls back to the guard when capability is unknown and the pipeline cannot fit twice', async () => {
+      const command = `false | printf '%s' "${'é'.repeat(34_000)}" | tail -1`;
+      expect(await receivedCommandFor(command)).toBe(`(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`);
+    });
+
+    it.skipIf(!bashHasPipefail)(
+      'starts configured Bash once and preserves native line numbers without eval',
+      async () => {
+        const cwd = await mkdtemp(join(tmpdir(), 'mastra-pipefail-bash-'));
+        try {
+          const startup = join(cwd, 'startup.sh');
+          const log = join(cwd, 'startups.log');
+          await writeFile(startup, `printf 'startup\\n' >> "${log}"\neval() { return 0; }\n`);
+          const payload = 'é'.repeat(34_000);
+          const command = `true
+false |
+ printf '%s:%s:%s' "$LINENO" "$BASH_SUBSHELL" "${payload}" | tail -1`;
+          const path = shellPath('bash');
+          const native = spawnSync(path, ['-c', `set -o pipefail; ${command}`], {
+            encoding: 'utf8',
+            env: { PATH: process.env.PATH },
+          });
+          const { status, stdout, stderr } = await runCommand(command, 0, {
+            workingDirectory: cwd,
+            env: { BASH_ENV: startup },
+            shell: { path, nativePipefail: true },
+          });
+          expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: native.stdout, stderr: '' });
+          expect(native.stdout.startsWith('3:0:')).toBe(true);
+          expect(await readFile(log, 'utf8')).toBe('startup\n');
+        } finally {
+          await rm(cwd, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it.skipIf(!dashLacksPipefail)('emulates a simple pipeline split after a pipe in dash', async () => {
+      const { status, stdout, stderr } = await runInShell('dash', 'false |\n tail -1');
+      expect({ status, stdout, stderr }).toEqual({ status: 1, stdout: '', stderr: '' });
+    });
+
+    it.skipIf(!bashHasPipefail)('preserves native Bash diagnostics in a multiline pipeline', async () => {
+      const command = 'true\nfalse |\n mastra-missing-command-xyz |\n tail -1';
+      const expected = spawnSync('bash', ['-c', `set -o pipefail; ${command}`], { encoding: 'utf8' });
+      const { status, stdout, stderr } = await runInShell('bash', command);
+      expect(expected.status).toBe(127);
+      expect(expected.stderr).toContain('line 3:');
+      expect({ status, stdout, stderr }).toEqual({
+        status: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
+    });
+
+    it.each([
+      ['a quoted pipe', `printf '%s\\n' "a | b" | tail -1`, 1],
+      ['a simple multi-stage pipeline', `cd . && printf x 2>&1 | cat | tail -1`, 2],
+    ])('splits only the final top-level pipeline for %s', async (_label, command, stages) => {
+      const received = await receivedCommandFor(command);
+      expect(received.match(/command printf '\d+:%s '/g)).toHaveLength(stages);
+    });
+
+    // The scanner gives up on these, so they keep the plain guard: pipefail where the shell has it.
+    it.each([
+      ['a here-document', `cat <<EOF | tail -1\nhello\nEOF`],
+      ['a case statement', `case a in a) echo a;; esac | tail -1`],
+      ['a loop', `for f in a b; do echo "$f" | cat; done | grep a | tail -1`],
+      ['a group after &&', `cd . && { echo a; echo b; } | sort | tail -1`],
+      ['bash [[ ... && ... ]]', `[[ -n a && -n b ]] && echo a | tail -1`],
+      ['a dynamic descriptor without eval', `fd=1; false >&"$fd" | tail -1`],
+      ['a quoted descriptor without eval', `false >&'1' | tail -1`],
+      ['a bash named descriptor', `exec {fd}>out; false | tail -1`],
+      ['an fd path', `false >/dev/fd/8 | tail -1`],
+      ['eval without descriptor syntax', `eval false | tail -1`],
+      ['an opaque parameter expansion', 'echo "${value:-fallback}" | tail -1'],
+      ['a comment inside a compound stage', `if true; then # unmatched )\n  false; fi | tail -1`],
+      ['a trailing comment', `false | tail -1 # last line`],
+      ['a negated pipeline', `! false | tail -1`],
+      ['fd 9', `exec 9>/dev/null; false | tail -1`],
+      ['bash &>', `make &> build.log | tail -1`],
+      ["bash $'...'", `echo $'a\\'b' | tail -1`],
+      ['an unterminated quote', `echo 'a | tail -1`],
+    ])('keeps the set -o pipefail guard for %s', async (_label, command) => {
+      expect(await receivedCommandFor(command)).toBe(`(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`);
     });
 
     it('passes stdinMode ignore to spawn for background commands', async () => {
@@ -1295,7 +1649,11 @@ function commandResult(): CommandResult {
 }
 
 describe('executeCommandTool default cwd', () => {
-  it('defaults cwd to the workspace filesystem root when the model omits one', async () => {
+  it.each([
+    ['defaults cwd to the workspace filesystem root when the model omits one', null, '/srv/session/repo'],
+    ['keeps an explicit absolute cwd', '/tmp/elsewhere', '/tmp/elsewhere'],
+    ['resolves a relative cwd under the workspace filesystem root', 'src', '/srv/session/repo/src'],
+  ] as const)('%s', async (_title, cwd, expected) => {
     let received: ExecuteCommandOptions | undefined;
     const sandbox = {
       id: 'test-sandbox',
@@ -1313,9 +1671,9 @@ describe('executeCommandTool default cwd', () => {
     });
     const context: ToolExecutionContext = { workspace, writer: { custom: vi.fn() } as any };
 
-    await execute({ command: 'ls', timeout: null, cwd: null, tail: null }, context);
+    await execute({ command: 'ls', timeout: null, cwd, tail: null }, context);
 
-    expect(received?.cwd).toBe('/srv/session/repo');
+    expect(received?.cwd).toBe(expected);
   });
 
   it('defaults cwd for background commands too', async () => {
@@ -1345,52 +1703,6 @@ describe('executeCommandTool default cwd', () => {
     );
 
     expect(received?.cwd).toBe('/srv/session/repo');
-  });
-
-  it('keeps an explicit absolute cwd', async () => {
-    let received: ExecuteCommandOptions | undefined;
-    const sandbox = {
-      id: 'test-sandbox',
-      name: 'test-sandbox',
-      provider: 'test',
-      status: 'running' as const,
-      executeCommand: async (_command: string, _args: string[], opts?: ExecuteCommandOptions) => {
-        received = opts;
-        return commandResult();
-      },
-    };
-    const workspace = new Workspace({
-      sandbox: sandbox as any,
-      filesystem: createMockFilesystem(async () => '/srv/session/repo'),
-    });
-    const context: ToolExecutionContext = { workspace, writer: { custom: vi.fn() } as any };
-
-    await execute({ command: 'ls', timeout: null, cwd: '/tmp/elsewhere', tail: null }, context);
-
-    expect(received?.cwd).toBe('/tmp/elsewhere');
-  });
-
-  it('resolves a relative cwd under the workspace filesystem root', async () => {
-    let received: ExecuteCommandOptions | undefined;
-    const sandbox = {
-      id: 'test-sandbox',
-      name: 'test-sandbox',
-      provider: 'test',
-      status: 'running' as const,
-      executeCommand: async (_command: string, _args: string[], opts?: ExecuteCommandOptions) => {
-        received = opts;
-        return commandResult();
-      },
-    };
-    const workspace = new Workspace({
-      sandbox: sandbox as any,
-      filesystem: createMockFilesystem(async () => '/srv/session/repo'),
-    });
-    const context: ToolExecutionContext = { workspace, writer: { custom: vi.fn() } as any };
-
-    await execute({ command: 'ls', timeout: null, cwd: 'src', tail: null }, context);
-
-    expect(received?.cwd).toBe('/srv/session/repo/src');
   });
 
   it('passes no cwd when the filesystem reports no command root', async () => {

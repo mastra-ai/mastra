@@ -1,31 +1,29 @@
-import type {
-  FactoryRuleBoardClosure,
-  FactoryRuleBoardFlow,
-  FactoryRuleIntakeTarget,
-  FactoryRulePhaseContext,
-} from '../rules/types.js';
-import type { Card } from '../storage/domains/work-items/base.js';
-import type { MetricsPhaseOutcomes } from '../storage/domains/work-items/metrics.js';
-import type { WorkItemSourceRow } from '../storage/domains/work-items/work-item-schema.js';
-import { workItemBranch, workItemBranchSource } from '../work-item-branch.js';
 import {
+  DEFAULT_BOARD_ID,
   isOpenPullRequestSource,
   isPullRequestCard,
   pullRequestSourceNumber,
   pullRequestSources,
   reviewedPullRequest,
   trustedPullRequestSource,
-} from '../work-items/change-requests.js';
-import type { SourcedItem } from '../work-items/change-requests.js';
-import { DEFAULT_BOARD_ID } from './default-board.js';
-import { REVIEW_CONTEXT } from './define-board.js';
+  workItemBranch,
+  workItemBranchSource,
+} from '@internal/factory-contract';
 import type {
-  BoardEventIntegration,
-  BoardEventRules,
-  BoardPhase,
   BoardPhaseKind,
-  BoardToolResultRuleHandler,
-} from './define-board.js';
+  FactoryRuleBoardClosure,
+  FactoryRuleBoardFlow,
+  FactoryRuleIntakeTarget,
+  FactoryRulePhaseContext,
+  SourcedItem,
+  WorkItemSourceRow,
+} from '@internal/factory-contract';
+export { sourceExternalId } from '@internal/factory-contract';
+import type { Card } from '../storage/domains/work-items/base.js';
+import type { MetricsPhaseOutcomes } from '../storage/domains/work-items/metrics.js';
+import { REVIEW_CONTEXT } from './define-board.js';
+import type { BoardEventIntegration, BoardEventRules, BoardPhase, BoardToolResultRuleHandler } from './define-board.js';
+import { workStageCarries } from './legacy-plan-role.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
 import { reviewBoard } from './review.js';
 import { workBoard } from './work.js';
@@ -44,6 +42,28 @@ export interface PhaseSemantics {
  */
 export function boardForWorkItem(item: Pick<Card, 'board'>): string {
   return item.board ?? DEFAULT_BOARD_ID;
+}
+
+/**
+ * Whether a run in `role` is the one working the card in `stage`: the phase runs in that context.
+ * A Work card planned before Planning ran in the `work` context still holds its `plan` session.
+ */
+export function roleWorksPhase(board: InstalledBoard | undefined, stage: string, role: string): boolean {
+  const phase = board?.phases[stage];
+  if (phase?.kind !== 'working') return false;
+  return phase.runner.context === role || workStageCarries(board, stage, role, undefined) === true;
+}
+
+/** The phase a run in `role` works the card in; none while the card rests or another context works it. */
+export function phaseWorkedBy(
+  boards: Pick<BoardRegistry, 'get'>,
+  item: Pick<Card, 'board' | 'stages'>,
+  role: string,
+): Extract<BoardPhase<string>, { kind: 'working' }> | undefined {
+  const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
+  const board = boards.get(boardForWorkItem(item));
+  const phase = stage === undefined ? undefined : board?.phases[stage];
+  return phase?.kind === 'working' && roleWorksPhase(board, stage!, role) ? phase : undefined;
 }
 
 const flows = new WeakMap<object, FactoryRuleBoardFlow>();
@@ -496,5 +516,3 @@ function trailingDigits(value: string): string | undefined {
   while (start > 0 && value.charCodeAt(start - 1) >= 48 && value.charCodeAt(start - 1) <= 57) start--;
   return start < value.length ? value.slice(start) : undefined;
 }
-
-export { sourceExternalId } from '../work-items/source-external-id.js';

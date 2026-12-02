@@ -12,6 +12,7 @@ import { createRepoTemplate } from './repo-template.js';
 import type { PlatformRepoTemplateResolver } from './repo-template.js';
 import { PlatformSandbox } from './sandbox.js';
 import type { PlatformSandboxOptions } from './sandbox.js';
+import { getSandboxTemplateBuild } from './template.js';
 import type { SandboxTemplateBuilder, SandboxTemplateBuildResult } from './template.js';
 
 /** User-tunable settings of a platform factory sandbox. Every field is optional; absent means the provider default. */
@@ -26,6 +27,18 @@ export interface PlatformFactorySandboxSettings extends Record<string, unknown> 
   idleTimeoutMinutes?: number;
   /** Let anyone with a port's URL open it without signing in. Fixed when a sandbox is created. */
   publicPorts?: boolean;
+}
+
+/** vCPU counts a sandbox can be created with: one, or an even number up to 8. Any other count fails at creation. */
+const CPU_COUNTS = [1, 2, 4, 6, 8];
+
+/**
+ * The first of `counts` that is offered, else the built-in default. A count saved
+ * before the list existed, or passed as a default, may not be on it; a saved one
+ * falls back to the configured default, the same as once Factory drops it.
+ */
+function offeredCpuCount(...counts: Array<number | undefined>): number {
+  return counts.find(count => count !== undefined && CPU_COUNTS.includes(count)) ?? DEFAULT_SETTINGS.cpuCount;
 }
 
 /** Applied when neither the environment setting nor a host default is set. */
@@ -45,8 +58,7 @@ const SETTINGS_SCHEMA = {
       title: 'CPU',
       description: 'vCPUs for the sandbox template',
       default: DEFAULT_SETTINGS.cpuCount,
-      minimum: 1,
-      maximum: 64,
+      oneOf: CPU_COUNTS.map(count => ({ const: count })),
     },
     memoryMb: {
       type: 'integer',
@@ -99,6 +111,7 @@ function settingsSchema(
   defaults: Partial<PlatformFactorySandboxSettings> | undefined,
 ): PublicSchema<PlatformFactorySandboxSettings> {
   const effective = { ...DEFAULT_SETTINGS, ...defaults };
+  effective.cpuCount = offeredCpuCount(effective.cpuCount);
   const properties = Object.fromEntries(
     Object.entries(SETTINGS_SCHEMA.properties).map(([key, property]) => [
       key,
@@ -138,20 +151,9 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
   readonly #options: PlatformFactorySandboxOptions;
 
-  /**
-   * Builders by template id from this process's `builds.start` calls. Platform
-   * has no build status endpoint; re-calling the same builder's idempotent
-   * `build()` is the status poll. After a restart earlier builds read as
-   * `unknown`.
-   *
-   * TODO: once the platform API exposes build status and build history, read
-   * `get` from the API instead of this in-memory cache and add `builds.list`.
-   */
-  readonly #builders = new Map<string, SandboxTemplateBuilder>();
-
   readonly builds: FactorySandboxBuilds<PlatformFactorySandboxSettings> = {
     start: (ctx, settings) => this.#startBuild(ctx, settings),
-    get: (ctx, settings, buildId) => this.#getBuild(ctx, settings, buildId),
+    get: (_ctx, _settings, buildId) => this.#getBuild(buildId),
   };
 
   constructor(options: PlatformFactorySandboxOptions = {}) {
@@ -176,7 +178,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       ...rest,
       ...(Object.keys(mergedBuildEnv).length > 0 ? { buildEnv: mergedBuildEnv } : {}),
       ...(buildEnvRevision ? { buildEnvRevision } : {}),
-      cpuCount: settings.cpuCount ?? defaults?.cpuCount ?? DEFAULT_SETTINGS.cpuCount,
+      cpuCount: offeredCpuCount(settings.cpuCount, defaults?.cpuCount),
       memoryMB: settings.memoryMb ?? defaults?.memoryMb ?? DEFAULT_SETTINGS.memoryMb,
       docker: settings.docker ?? defaults?.docker ?? DEFAULT_SETTINGS.docker,
     });
@@ -209,27 +211,19 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
   ): Promise<FactorySandboxBuildStart> {
     const builder = await this.#resolveBuilder(ctx, settings);
     const result = await builder.build(this.#buildOptions());
-    this.#builders.set(result.templateId, builder);
     return { buildId: result.templateId, templateId: result.templateId, status: mapStatus(result.status) };
   }
 
-  async #getBuild(
-    _ctx: FactorySandboxContext,
-    _settings: PlatformFactorySandboxSettings,
-    buildId: string,
-  ): Promise<FactorySandboxBuild> {
-    const builder = this.#builders.get(buildId);
-    if (!builder) {
-      // Polling means submitting a build, so a build this process did not
-      // start (e.g. one from before a restart) cannot be read without
-      // starting a new one.
-      return {
-        buildId,
-        status: 'unknown',
-        error: `Build ${buildId} was not started by this process; its status cannot be read.`,
-      };
-    }
-    return toBuild(await builder.build(this.#buildOptions()));
+  /** Reads the build by id; never submits a definition, so a read cannot start a build. */
+  async #getBuild(buildId: string): Promise<FactorySandboxBuild> {
+    const found = await getSandboxTemplateBuild(buildId, this.#buildOptions());
+    if (!found) return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
+    return {
+      buildId,
+      templateId: found.templateId,
+      status: found.status,
+      ...(found.error ? { error: found.error } : {}),
+    };
   }
 
   async #resolveBuilder(
@@ -249,13 +243,4 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
 function mapStatus(status: SandboxTemplateBuildResult['status']): FactorySandboxBuildStatus {
   return status;
-}
-
-function toBuild(result: SandboxTemplateBuildResult): FactorySandboxBuild {
-  return {
-    buildId: result.templateId,
-    templateId: result.templateId,
-    status: mapStatus(result.status),
-    ...(result.error ? { error: result.error } : {}),
-  };
 }

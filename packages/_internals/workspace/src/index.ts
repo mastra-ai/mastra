@@ -9,6 +9,10 @@ export {
   setupMarkerCommand,
   guardedSetupCommand,
   type GuardedSetupCommandOptions,
+  CLONE_FAILED_MARKER_DIR,
+  repoCloneFailedPath,
+  guardedRepoSteps,
+  type GuardedRepoStepsOptions,
 } from './setup-marker';
 export { repoCloneCommand, type RepoCloneCommandOptions } from './repo-clone';
 export {
