@@ -5,7 +5,12 @@ import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
 import type { Processor } from '../../../../processors';
 import { createTool } from '../../../../tools';
-import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+import {
+  runLoopScenario,
+  useLoopScenarioAimock,
+  describeForAllEngines,
+  isDurableEngineVariant,
+} from '../aimock-scenario';
 
 /**
  * Regression class: structured output composed with a tool loop.
@@ -112,6 +117,66 @@ describeForAllEngines(
       expect(await output.text).toBe(JSON.stringify({ city: 'Paris', owner: '[redacted]' }));
       expect(await output.object).toEqual({ city: 'Paris', owner: '[redacted]' });
     });
+
+    // COR-1547: each model attempt builds its own object. An attempt whose stream fails after part of
+    // the answer must leave nothing of that part in the object the retried attempt produces. Only the
+    // durable engines retry the same model after a mid-stream error; plain does not, so it is skipped.
+    const itOnDurableEngines = isDurableEngineVariant(engine) ? it : it.skip;
+    itOnDurableEngines(
+      'builds the object from the retried attempt only after a model stream fails mid-answer',
+      async () => {
+        const answer = { city: 'Paris', forecast: 'sunny' };
+        let calls = 0;
+        const model = new MockLanguageModelV2({
+          doStream: async () => {
+            calls++;
+            const parts: LanguageModelV2StreamPart[] =
+              calls === 1
+                ? [
+                    { type: 'text-start', id: 't' },
+                    { type: 'text-delta', id: 't', delta: '{"city":"Lyon","forecast":"ra' },
+                    { type: 'error', error: new Error('connection reset') },
+                  ]
+                : [
+                    { type: 'text-start', id: 't' },
+                    { type: 'text-delta', id: 't', delta: JSON.stringify(answer) },
+                    { type: 'text-end', id: 't' },
+                    {
+                      type: 'finish',
+                      finishReason: 'stop',
+                      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                    },
+                  ];
+            return {
+              stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+                { type: 'stream-start', warnings: [] },
+                { type: 'response-metadata', id: `r-${calls}`, modelId: 'mock', timestamp: new Date(0) },
+                ...parts,
+              ]),
+              rawCall: { rawPrompt: null, rawSettings: {} },
+            };
+          },
+        }) as LanguageModelV2;
+
+        const { output, chunks } = await runLoopScenario({
+          engine,
+          llm: getMock(),
+          model: () => model,
+          errorProcessors: [],
+          maxRetries: 1,
+          prompt: 'Report the forecast.',
+          structuredOutput: { schema: z.object({ city: z.string(), forecast: z.string() }) },
+          collectChunks: true,
+          fixtures: () => {},
+        });
+
+        expect(calls).toBe(2);
+        expect(await output.object).toEqual(answer);
+        const results = chunks.filter(chunk => chunk.type === 'object-result');
+        expect(results.map(chunk => (chunk as { object?: unknown }).object)).toEqual([answer]);
+        expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+      },
+    );
   },
   {},
 );
