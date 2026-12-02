@@ -1,3 +1,4 @@
+import { toPersistedErrorIdentity } from '@mastra/core/error';
 import type { ChunkType } from '@mastra/core/stream';
 
 /**
@@ -50,6 +51,9 @@ function redactV2Payload(payload: Record<string, unknown>): Record<string, unkno
  * - `step-finish.payload.output.steps[].request` - Contains request data for each step
  * - `finish.payload.metadata.request` - Contains the request metadata
  * - `finish.payload.output.steps[].request` - Contains request data for each step
+ * - `error.payload.error` - A failed model call's error carries the provider URL and the whole
+ *   request (system prompt, messages, tool schemas); only the identity thread history saves for
+ *   a failed run is sent
  *
  * @param chunk - The stream chunk to redact
  * @returns A new chunk with sensitive data removed, or the original chunk if no redaction needed
@@ -130,6 +134,13 @@ export function redactStreamChunk<OUTPUT = undefined>(chunk: ChunkType<OUTPUT>):
         } as unknown as ChunkType<OUTPUT>;
       }
       return chunk;
+    }
+
+    case 'error': {
+      const { error } = chunk.payload;
+      // A string error is already the bare text clients show.
+      if (typeof error === 'string') return chunk;
+      return { ...chunk, payload: { ...chunk.payload, error: toPersistedErrorIdentity(error) } };
     }
 
     default:

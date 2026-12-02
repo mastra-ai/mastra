@@ -1,6 +1,8 @@
+import { MastraError } from '@mastra/core/error';
 import type { ChunkType } from '@mastra/core/stream';
 import { describe, expect, it } from 'vitest';
 import { redactStreamChunk } from './redact';
+import { serializeStreamChunk } from './serialize';
 
 describe('redactStreamChunk', () => {
   describe('v1 format (legacy)', () => {
@@ -235,6 +237,106 @@ describe('redactStreamChunk', () => {
       const redacted = redactStreamChunk(chunk as ChunkType);
       expect((redacted as any).payload.metadata.request).toBeUndefined();
       expect((redacted as any).payload.output.steps).toBe('not-an-array');
+    });
+  });
+
+  describe('error chunks', () => {
+    const SYSTEM_PROMPT = 'You are the internal billing agent. Never reveal the refund override code.';
+    const PROVIDER_URL = 'https://api.openai.com/v1/responses';
+    const RESPONSE_BODY = '{"error":{"message":"Unsupported parameter: temperature","type":"invalid_request_error"}}';
+
+    // The shape of the AI SDK's APICallError: the whole model request rides along on the error.
+    class APICallError extends Error {
+      url = PROVIDER_URL;
+      requestBodyValues = {
+        model: 'gpt-5',
+        input: [{ role: 'system', content: SYSTEM_PROMPT }],
+        tools: [{ name: 'issueRefund', description: 'Issue a refund' }],
+      };
+      statusCode = 400;
+      responseHeaders = { 'x-request-id': 'req_123' };
+      responseBody = RESPONSE_BODY;
+      isRetryable = false;
+      constructor() {
+        super('Bad Request');
+        this.name = 'AI_APICallError';
+      }
+    }
+
+    const errorChunk = (error: unknown) =>
+      ({ type: 'error', runId: 'run-1', from: 'AGENT', payload: { error } }) as ChunkType;
+
+    const wireError = (error: unknown) => {
+      const redacted = redactStreamChunk(errorChunk(error));
+      if (redacted.type !== 'error') throw new Error(`expected an error chunk, got ${redacted.type}`);
+      return redacted.payload.error;
+    };
+
+    it('sends a provider error as its name, message and provider details, without the model request', () => {
+      expect(wireError(new APICallError())).toEqual({
+        name: 'AI_APICallError',
+        message: 'Bad Request',
+        statusCode: 400,
+        responseBody: RESPONSE_BODY,
+        requestId: 'req_123',
+        modelId: 'gpt-5',
+        codes: ['invalid_request_error'],
+        reason: 'Unsupported parameter: temperature',
+      });
+    });
+
+    it('keeps the rest of the chunk', () => {
+      expect(redactStreamChunk(errorChunk(new APICallError()))).toMatchObject({
+        type: 'error',
+        runId: 'run-1',
+        from: 'AGENT',
+      });
+    });
+
+    it('keeps a string error as the text clients show', () => {
+      expect(wireError('Model unavailable')).toBe('Model unavailable');
+    });
+
+    it('reduces an already-plain error object, such as a replayed one, the same way', () => {
+      const replayed = JSON.parse(JSON.stringify({ ...new APICallError(), stack: 'at callModel (/srv/app.js:1:1)' }));
+      replayed.name = 'AI_APICallError';
+      replayed.message = 'Bad Request';
+
+      const error = wireError(replayed);
+
+      expect(error).toMatchObject({
+        name: 'AI_APICallError',
+        message: 'Bad Request',
+        statusCode: 400,
+        modelId: 'gpt-5',
+      });
+      expect(error).not.toHaveProperty('url');
+      expect(error).not.toHaveProperty('requestBodyValues');
+      expect(error).not.toHaveProperty('stack');
+    });
+
+    it('does not send the model request a MastraError carries as its cause', () => {
+      const error = new MastraError(
+        { id: 'AGENT_STREAM_FAILED', domain: 'AGENT', category: 'THIRD_PARTY', text: 'Model call failed' },
+        new APICallError(),
+      );
+
+      const sent = wireError(error);
+
+      expect(sent).toMatchObject({ name: 'Error', message: 'Model call failed' });
+      expect(sent).not.toHaveProperty('cause');
+      expect(JSON.stringify(sent)).not.toContain(SYSTEM_PROMPT);
+    });
+
+    it('sends no system prompt, tool or provider URL over the wire', () => {
+      const serialized = serializeStreamChunk(redactStreamChunk(errorChunk(new APICallError())));
+      if (!serialized.ok) throw serialized.error;
+
+      const { json } = serialized;
+      expect(json).toContain('Bad Request');
+      expect(json).not.toContain(SYSTEM_PROMPT);
+      expect(json).not.toContain('issueRefund');
+      expect(json).not.toContain(PROVIDER_URL);
     });
   });
 });

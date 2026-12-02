@@ -11,7 +11,7 @@ import { MockMemory } from '@mastra/core/memory';
 import { InMemoryStore } from '@mastra/core/storage';
 import type { ChunkType } from '@mastra/core/stream';
 import { createTool } from '@mastra/core/tools';
-import { serializeStreamChunk } from '@mastra/server/server-adapter';
+import { redactStreamChunk, serializeStreamChunk } from '@mastra/server/server-adapter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -245,7 +245,8 @@ export function createDurableDisconnectTestSuite(config: DurableDisconnectTestCo
           const expected: unknown[] = [];
           try {
             for await (const chunk of reference.output.fullStream) {
-              const serialized = serializeStreamChunk(chunk);
+              // The server redacts every chunk it sends (`streamOptions.redact` defaults to on).
+              const serialized = serializeStreamChunk(redactStreamChunk(chunk));
               if (!serialized.ok) throw serialized.error;
               expected.push(JSON.parse(serialized.json));
             }
@@ -331,7 +332,8 @@ export function createDurableDisconnectTestSuite(config: DurableDisconnectTestCo
         const expected: unknown[] = [];
         try {
           for await (const chunk of reference.output.fullStream) {
-            const serialized = serializeStreamChunk(chunk);
+            // The server redacts every chunk it sends (`streamOptions.redact` defaults to on).
+            const serialized = serializeStreamChunk(redactStreamChunk(chunk));
             if (!serialized.ok) throw serialized.error;
             expected.push(JSON.parse(serialized.json));
           }
