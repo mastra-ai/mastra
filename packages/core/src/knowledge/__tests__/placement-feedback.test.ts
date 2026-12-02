@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { setRunAgentScopes } from '../../agent/scopes';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
+import { MAX_KNOWLEDGE_PAGE_DEPTH } from '../../storage/domains/knowledge';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 
@@ -118,6 +119,44 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     expect(created.page).toBeDefined();
     expect(created.warning).toContain('name is only a title, not a path');
     expect(lookups.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it('still names a section one level above the maximum depth, and that move is accepted', async () => {
+    const { page, call } = setup();
+    const keys = Array.from({ length: MAX_KNOWLEDGE_PAGE_DEPTH - 1 }, (_, i) => `d${i}`);
+    let parent: string | undefined;
+    for (const key of keys)
+      parent = (await page({ name: key.toUpperCase(), key, ...(parent ? { parent } : {}) })).page.id;
+    const section = `org:acme#${keys.join('/')}`;
+
+    const created = await page({ name: `${keys.join('/')}/leaf` });
+
+    expect(created.warning).toContain(`Section "${section}" exists`);
+    const moved = await call('knowledge_page', {
+      op: 'move',
+      page: created.page.id,
+      scope: 'org:acme',
+      parent: section,
+    });
+    expect(moved.page.id).toBe(created.page.id);
+  });
+
+  it('gives the generic warning when the section is already at the maximum page depth', async () => {
+    const { page, call } = setup();
+    const keys = Array.from({ length: MAX_KNOWLEDGE_PAGE_DEPTH }, (_, i) => `d${i}`);
+    let parent: string | undefined;
+    for (const key of keys)
+      parent = (await page({ name: key.toUpperCase(), key, ...(parent ? { parent } : {}) })).page.id;
+    const section = `org:acme#${keys.join('/')}`;
+    expect((await call('knowledge_read', { page: section })).page.ref).toBe(section);
+
+    const created = await page({ name: `${keys.join('/')}/leaf` });
+
+    await expect(
+      call('knowledge_page', { op: 'move', page: created.page.id, scope: 'org:acme', parent: section }),
+    ).rejects.toThrow(`more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels`);
+    expect(created.warning).not.toContain('Section');
+    expect(created.warning).toContain('name is only a title, not a path');
   });
 
   it('gives the generic warning when the section ref is the created page itself', async () => {
