@@ -9,8 +9,9 @@ export interface SpanDataPanelViewProps extends TraceToolCallsProps {
   traceId: string;
   spanId: string;
   /** Full span record (`getSpan`). The panel never fetches: the host hands it down (Studio: `useSpanDetail`). */
-  span: SpanRecord | undefined;
-  isLoading?: boolean;
+  span?: SpanRecord;
+  /** Stands in for the tabs without a record: `<SpanDataPanelSkeleton />` while it loads, `<SpanDataPanelError />` when it failed. */
+  fallback?: ReactNode;
   /**
    * Every span of the trace with its payload (`getTrace`). The Output tab pairs each tool call the span
    * requested with the result its tool span recorded; without it, the calls show no result.
@@ -62,7 +63,7 @@ export function SpanDataPanelView({
   traceId,
   spanId,
   span,
-  isLoading,
+  fallback,
   traceSpans,
   registeredTools,
   onPrevious,
@@ -85,7 +86,7 @@ export function SpanDataPanelView({
       traceId={traceId}
       spanId={spanId}
       span={span}
-      isLoading={isLoading}
+      fallback={fallback}
       activeTab={activeTab}
       onTabChange={onTabChange}
       className={className}

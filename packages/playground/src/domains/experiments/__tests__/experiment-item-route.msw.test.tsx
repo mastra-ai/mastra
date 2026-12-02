@@ -33,7 +33,7 @@ import ReviewQueuePage from '@/pages/experiments/review-queue';
 import { legacyTraceCapabilities, traceQueryCapabilities } from '@/pages/traces/__tests__/fixtures/trace-query';
 import { server } from '@/test/msw-server';
 import { TEST_BASE_URL } from '@/test/render';
-import { pickTraceSideView, traceSideViewLabel } from '@/test/trace-side-view';
+import { findTraceSideTab, pickTraceSideView, traceSideColumn, traceSideViewLabel } from '@/test/trace-side-view';
 
 /**
  * Renders the real experiment route tree (parent list page + nested
@@ -417,15 +417,16 @@ describe('experiment item sub-route', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
 
       const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
-      const sideColumn = traceDialog.querySelector('[data-trace-side-column]') as HTMLElement;
-      expect(await within(sideColumn).findByRole('tab', { name: /^feedback \(1\)/i })).toBeDefined();
-      expect(await within(sideColumn).findByRole('tab', { name: /scores \(1\)/i })).toBeDefined();
+      expect(await findTraceSideTab(/^feedback \(1\)/i, traceDialog)).toBeDefined();
+      expect(await findTraceSideTab(/scores \(1\)/i, traceDialog)).toBeDefined();
 
       await pickTraceSideView(/^scores/i, traceDialog);
-      expect(await within(sideColumn).findByText('Experiment relevance')).toBeDefined();
+      expect(await within(traceSideColumn(traceDialog)).findByText('Experiment relevance')).toBeDefined();
 
       await pickTraceSideView(/^feedback/i, traceDialog);
-      expect(await within(sideColumn).findByText('Trace feedback for the experiment run')).toBeDefined();
+      expect(
+        await within(traceSideColumn(traceDialog)).findByText('Trace feedback for the experiment run'),
+      ).toBeDefined();
     });
 
     it('opens the existing experiment score details for a matching trace score', async () => {

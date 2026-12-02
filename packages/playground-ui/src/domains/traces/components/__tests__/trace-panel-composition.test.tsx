@@ -650,7 +650,7 @@ describe('TracePanel, fully composed — an anchored subtrace', () => {
 describe('TracePanel, fully composed — downloading the trace', () => {
   describe('when the reader asks for the JSON', () => {
     it('hands the trace id to the host, which loads and saves it', () => {
-      const onDownloadTrace = vi.fn<(traceId: string) => void>();
+      const onDownloadTrace = vi.fn(() => Promise.resolve());
       render(<FullTracePanel {...baseProps} onDownloadTrace={onDownloadTrace} />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Download trace JSON' }));
@@ -660,13 +660,14 @@ describe('TracePanel, fully composed — downloading the trace', () => {
   });
 
   describe('when the host is still downloading', () => {
-    it('refuses a second download', () => {
-      const onDownloadTrace = vi.fn<(traceId: string) => void>();
-      render(<FullTracePanel {...baseProps} onDownloadTrace={onDownloadTrace} isDownloadingTrace />);
+    it('refuses a second download', async () => {
+      const onDownloadTrace = vi.fn(() => new Promise<never>(() => {}));
+      render(<FullTracePanel {...baseProps} onDownloadTrace={onDownloadTrace} />);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Download trace JSON', busy: true }));
+      fireEvent.click(screen.getByRole('button', { name: 'Download trace JSON' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Download trace JSON', busy: true }));
 
-      expect(onDownloadTrace).not.toHaveBeenCalled();
+      expect(onDownloadTrace).toHaveBeenCalledTimes(1);
     });
   });
 });

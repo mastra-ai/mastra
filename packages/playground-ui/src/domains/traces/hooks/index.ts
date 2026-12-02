@@ -50,6 +50,11 @@ export {
   useTracesFilterSuggestionsQuery,
   type UseTracesFilterSuggestionsQueryArgs,
 } from './use-traces-filter-suggestions-query';
-export { useTracesHistogramQuery, type UseTracesHistogramQueryArgs } from './use-traces-histogram-query';
+export {
+  useTracesHistogramQuery,
+  type TracesHistogramQuery,
+  type UseTracesHistogramQueryArgs,
+} from './use-traces-histogram-query';
 export { useTracesUsageQuery, type UseTracesUsageQueryArgs } from './use-traces-usage-query';
-export { useOpenTraceQuery, type UseOpenTraceQueryArgs } from './use-open-trace-query';
+export { useOpenTraceUsage, type UseOpenTraceUsageArgs } from './use-open-trace-usage';
+export { useColumnsMenuSupport, type UseColumnsMenuSupportArgs } from './use-columns-menu-support';

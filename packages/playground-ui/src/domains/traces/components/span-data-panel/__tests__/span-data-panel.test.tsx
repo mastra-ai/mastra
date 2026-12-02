@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SpanTab } from '../../../types';
 import { spanFixture } from '../../__tests__/fixtures/span-data-panel-view';
 import { toolCallsGenerationSpan, TOOL_CALLS_TRACE_ID } from '../../span-payload/__tests__/fixtures/span-tool-calls';
-import { SpanDataPanel } from '../index';
+import { SpanDataPanel, SpanDataPanelError, SpanDataPanelSkeleton } from '../index';
 import type { SpanDataPanelProps } from '../index';
 
 // jsdom does not provide PointerEvent, which Base UI tabs dispatch.
@@ -192,12 +192,40 @@ describe('SpanDataPanel', () => {
     });
   });
 
-  describe('when the span record is still loading', () => {
-    it('says so instead of the tabs', () => {
-      renderPanel({ ...everyTab, span: undefined, isLoading: true });
+  describe('when the host has no record yet and fills the fallback with the skeleton', () => {
+    it('says the span is loading', () => {
+      renderPanel({ ...everyTab, span: undefined, fallback: <SpanDataPanelSkeleton /> });
 
-      expect(screen.getByText('Loading span details...')).toBeTruthy();
+      expect(screen.getByRole('status', { name: 'Loading span details' })).toBeTruthy();
+    });
+
+    it('shows no tab', () => {
+      renderPanel({ ...everyTab, span: undefined, fallback: <SpanDataPanelSkeleton /> });
+
       expect(screen.queryByRole('tab')).toBeNull();
+    });
+
+    it('keeps the header to close it', () => {
+      renderPanel({ ...everyTab, span: undefined, fallback: <SpanDataPanelSkeleton /> });
+
+      expect(screen.getByRole('button', { name: 'Close span' })).toBeTruthy();
+    });
+  });
+
+  describe('when the host fills the fallback with the load error', () => {
+    it('says the span failed to load', () => {
+      renderPanel({ ...everyTab, span: undefined, fallback: <SpanDataPanelError error={new Error('store down')} /> });
+
+      expect(screen.getByText('Failed to load span')).toBeTruthy();
+    });
+  });
+
+  describe('when the host has a record and a fallback', () => {
+    it('shows the tabs, not the fallback', () => {
+      renderPanel({ ...everyTab, fallback: <SpanDataPanelSkeleton /> });
+
+      expect(screen.queryByRole('status', { name: 'Loading span details' })).toBeNull();
+      expect(screen.getAllByRole('tab').length).toBeGreaterThan(0);
     });
   });
 

@@ -1,18 +1,17 @@
+import { formatSpanToolCallMessages } from '@mastra/playground-ui/domains/traces/components/format-trace-thread-messages';
+import { SpanDataPanel, useSpanDataPanel } from '@mastra/playground-ui/domains/traces/components/span-data-panel';
+import { getSpanTools } from '@mastra/playground-ui/domains/traces/components/span-payload/span-payload-registry';
+import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import type { ThreadTraceTurnMessagesProps } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import { TracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
+import type { TracePanelMessagesProps } from '@mastra/playground-ui/domains/traces/components/trace-panel';
+import { useLiveToolCalls } from '@mastra/playground-ui/domains/traces/hooks/use-live-tool-calls';
 import { useTools } from '@mastra/react/hooks/tools';
 import { useTraceSpans } from '@mastra/react/hooks/traces';
-import { useLiveToolCalls } from '../hooks/use-live-tool-calls';
-import { formatSpanToolCallMessages } from './format-trace-thread-messages';
-import { SpanDataPanel, useSpanDataPanel } from './span-data-panel';
-import { getSpanTools } from './span-payload/span-payload-registry';
-import { ThreadTrace } from './thread-trace';
-import type { ThreadTraceTurnMessagesProps } from './thread-trace';
-import { TracePanel } from './trace-panel';
-import type { TracePanelMessagesProps } from './trace-panel';
 
 /*
  * Studio's parts for the detail panels' slots: each loads, through the Mastra client, the data its view
- * draws, and only once that view shows (a tab opens, the messages column shows). Hosts with their own
- * transport put their own parts in these slots.
+ * draws, and only once that view shows (a tab opens, the messages column shows).
  */
 
 /** The turn's messages, with the chat's live tool cards and the agent's MCP app tools. */

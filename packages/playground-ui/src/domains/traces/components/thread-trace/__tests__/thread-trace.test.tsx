@@ -3,6 +3,7 @@ import { act, fireEvent, render as renderUI, screen, waitFor, within } from '@te
 import { useState } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { SpanDataPanelSkeleton } from '../../span-data-panel';
 import type { TraceNavigation } from '../../trace-navigation';
 import { ThreadTrace, useThreadTrace, useThreadTraceRow } from '../index';
 import type { ThreadTraceRootProps, ThreadTraceRowProps, ThreadTraceSelectedSpan } from '../index';
@@ -304,15 +305,45 @@ describe('ThreadTrace', () => {
     });
   });
 
-  describe('when the selected span record is still loading', () => {
-    it('says so in the span column', async () => {
+  describe('when the host has no record of the selected span yet', () => {
+    it('shows the fallback it was given in the span column', async () => {
       renderThread({
         traceIds: ['trace-a'],
         selectedSpan: { traceId: 'trace-a', spanId: 'span-a' },
-        spanDetail: <ThreadTrace.SpanDetail isLoading />,
+        spanDetail: <ThreadTrace.SpanDetail fallback={<SpanDataPanelSkeleton />} />,
       });
 
-      expect(await screen.findByText('Loading span details...')).toBeTruthy();
+      expect(await screen.findByRole('status', { name: 'Loading span details' })).toBeTruthy();
+    });
+  });
+
+  describe('when the host is still loading a turn', () => {
+    const loadingRow = () => ({
+      messages: <ThreadTrace.TurnMessagesSkeleton />,
+      spans: <ThreadTrace.SpansSkeleton />,
+    });
+
+    it('shows the skeleton of its messages', async () => {
+      renderThread({ traceIds: ['trace-a'], rowProps: loadingRow });
+
+      expect(await within(getRow('trace-a')).findByRole('status', { name: 'Loading messages' })).toBeTruthy();
+    });
+
+    it('shows the skeleton of its spans', async () => {
+      renderThread({ traceIds: ['trace-a'], rowProps: loadingRow });
+
+      expect(await within(getRow('trace-a')).findByRole('status', { name: 'Loading spans' })).toBeTruthy();
+    });
+  });
+
+  describe('when a turn failed to load', () => {
+    it('says so in its messages column', async () => {
+      renderThread({
+        traceIds: ['trace-a'],
+        rowProps: () => ({ messages: <ThreadTrace.TurnMessagesError error={new Error('store unavailable')} /> }),
+      });
+
+      expect(await within(getRow('trace-a')).findByText('Failed to load partial thread')).toBeTruthy();
     });
   });
 
@@ -446,7 +477,7 @@ describe('ThreadTrace', () => {
 
   describe('when the thread is not ready to draw', () => {
     it('shows the loading skeleton', () => {
-      renderUI(<ThreadTrace.Loading />);
+      renderUI(<ThreadTrace.Skeleton />);
 
       expect(screen.getByRole('status', { name: 'Loading thread' })).toBeTruthy();
     });

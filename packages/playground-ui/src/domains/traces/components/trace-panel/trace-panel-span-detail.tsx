@@ -6,13 +6,24 @@ export type TracePanelSpanDetailProps = Omit<SpanDataPanelViewProps, 'traceId' |
 
 /**
  * The open span's standard detail, closed back through the root's selection. It draws the record it is
- * given (`getSpan`); with `traceSpans` (`getTrace`), its tool calls show their results. For another
+ * given (`getSpan`); with `traceSpans` (`getTrace`), its tool calls show their results. It opens on the root's
+ * `spanTab` when the host holds it. For another
  * layout, put your own `SpanDataPanel` composition in the body's span slot, reading `useTracePanel()`.
  */
-export function TracePanelSpanDetail(props: TracePanelSpanDetailProps) {
-  const { traceId, selectedSpanId, selectSpan } = useTracePanel();
+export function TracePanelSpanDetail({ activeTab, onTabChange, ...props }: TracePanelSpanDetailProps) {
+  const { traceId, selectedSpanId, selectSpan, spanTab, onSpanTabChange } = useTracePanel();
   if (!selectedSpanId) return null;
   return (
-    <SpanDataPanelView {...props} traceId={traceId} spanId={selectedSpanId} onClose={() => selectSpan(undefined)} />
+    <SpanDataPanelView
+      {...props}
+      traceId={traceId}
+      spanId={selectedSpanId}
+      activeTab={activeTab ?? spanTab}
+      onTabChange={tab => {
+        onTabChange?.(tab);
+        onSpanTabChange?.(tab);
+      }}
+      onClose={() => selectSpan(undefined)}
+    />
   );
 }

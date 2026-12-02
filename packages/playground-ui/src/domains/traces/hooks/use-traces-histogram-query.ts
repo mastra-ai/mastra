@@ -1,13 +1,10 @@
-import type { AggregateTracesResponse } from '@mastra/client-js';
+import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useTraceAggregate } from '@mastra/react/hooks/traces';
 import { keepPreviousData } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { selectsRunningStatus } from '../components/traces-explorer/traces-explorer-actions';
 import type { TracesFilters } from '../components/traces-explorer/traces-explorer-actions';
-import type {
-  TracesExplorerCapabilities,
-  TracesExplorerHistogram,
-} from '../components/traces-explorer/traces-explorer-data';
+import type { TracesExplorerHistogram } from '../components/traces-explorer/traces-explorer-data';
 import {
   buildTracesHistogramRequest,
   buildTracesListQuery,
@@ -20,26 +17,34 @@ import { useTracesDateWindow } from '../components/traces-explorer/use-traces-da
 
 /** Compares selections, not instants: only filter or date changes move the chart's `now`. */
 const SELECTION_CLOCK = new Date(0);
-const NO_ROWS: AggregateTracesResponse['rows'] = [];
 
 export type UseTracesHistogramQueryArgs = {
   filters: TracesFilters;
-  capabilities: TracesExplorerCapabilities;
+  /** The store's capabilities; `undefined` while they load, so nothing is asked yet. */
+  capabilities?: GetObservabilityCapabilitiesResponse;
   features?: TracesExplorerFeatures;
   rootSource?: TracesRootSource;
+};
+
+/** The histogram counts, as the host renders them: the chart, its skeleton or its error. */
+export type TracesHistogramQuery = {
+  /** The counts; `undefined` until they first arrive. Later windows keep the previous counts until theirs land. */
+  data?: TracesExplorerHistogram;
+  error?: Error;
 };
 
 /**
  * Studio's histogram counts, through the Mastra client: `aggregateTraces()` over the list's window with
  * the list's filters. `undefined` when the chart can't show (see `canShowTracesHistogram`), so it never
- * asks. Pass the result as `TracesExplorer.Histogram`'s `data`.
+ * asks. Render `TracesExplorer.HistogramError` on `error`, `TracesExplorer.HistogramSkeleton` until
+ * `data`, then `TracesExplorer.Histogram` with it.
  */
 export function useTracesHistogramQuery({
   filters: rawFilters,
   capabilities,
   features,
   rootSource,
-}: UseTracesHistogramQueryArgs): TracesExplorerHistogram | undefined {
+}: UseTracesHistogramQueryArgs): TracesHistogramQuery | undefined {
   const {
     withQueryTrace,
     withTraceAggregate,
@@ -94,7 +99,7 @@ export function useTracesHistogramQuery({
     rootSource,
     timeRange: request.timeRange,
   });
-  const { data, isLoading, isError, isPlaceholderData } = useTraceAggregate({
+  const { data, error } = useTraceAggregate({
     request,
     enabled: shown,
     queryOptions: { placeholderData: keepPreviousData },
@@ -102,10 +107,7 @@ export function useTracesHistogramQuery({
 
   if (!shown) return undefined;
   return {
-    timeRange: request.timeRange,
-    rows: data?.rows ?? NO_ROWS,
-    isLoading,
-    isError,
-    isUpdating: isPlaceholderData,
+    data: data && { timeRange: request.timeRange, rows: data.rows },
+    error: error ?? undefined,
   };
 }

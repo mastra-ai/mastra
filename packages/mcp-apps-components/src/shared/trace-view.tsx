@@ -2,6 +2,10 @@ import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { formatHierarchicalSpans } from '@mastra/playground-ui/domains/traces/components/format-hierarchical-spans';
+import {
+  SpanDataPanelNotFound,
+  SpanDataPanelSkeleton,
+} from '@mastra/playground-ui/domains/traces/components/span-data-panel';
 import { SpanDataPanelView } from '@mastra/playground-ui/domains/traces/components/span-data-panel-view';
 import { TraceSpanTimeline } from '@mastra/playground-ui/domains/traces/components/trace-span-timeline';
 import { TraceSummaryDescription } from '@mastra/playground-ui/domains/traces/components/trace-summary-description';
@@ -79,7 +83,7 @@ function SpanPanel({
         traceId={traceId}
         spanId={spanId}
         span={state.span}
-        isLoading={state.loading}
+        fallback={state.loading ? <SpanDataPanelSkeleton /> : <SpanDataPanelNotFound />}
         onClose={onClose}
       />
     </DataPanel>

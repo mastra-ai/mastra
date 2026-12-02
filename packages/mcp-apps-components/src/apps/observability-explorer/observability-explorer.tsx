@@ -1,10 +1,22 @@
+import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Tabs, TabList, Tab, TabContent } from '@mastra/playground-ui/components/Tabs';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { useObservabilityListFilters } from '@mastra/playground-ui/domains/observability/hooks/use-observability-list-filters';
 import { useObservabilityViews } from '@mastra/playground-ui/domains/observability/hooks/use-observability-views';
-import { SpansExplorerBody } from '@mastra/playground-ui/domains/spans/components/spans-explorer-body';
+import { SPAN_LIST_SORT_FIELDS } from '@mastra/playground-ui/domains/observability/observability-list-url-state';
+import { SpansExplorer } from '@mastra/playground-ui/domains/spans/components/spans-explorer';
+import { useSpansFilterBarFields } from '@mastra/playground-ui/domains/spans/hooks/use-spans-filter-bar-fields';
+import { useSpansHistogramQuery } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
+import type { SpansHistogramQuery } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
+import {
+  resolveSpansSupport,
+  useSpansListRequest,
+} from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-request';
+import { useSpansListSource } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-source';
 import { ThreadsExplorerBody } from '@mastra/playground-ui/domains/threads/components/threads-explorer-body';
+import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
 import {
   DEFAULT_TRACES_FILTERS,
   DEFAULT_TRACES_SORT,
@@ -14,17 +26,18 @@ import {
   useTraceUsageColumns,
 } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import type {
-  TracesExplorerCapabilities,
   TracesExplorerState,
-  TracesExplorerTraces,
   TracesFilters,
   TracesSort,
 } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
+import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
+import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
 import { useTracesDiscoveryQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-query';
 import { useTracesFilterSuggestionsQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-filter-suggestions-query';
 import { useTracesHistogramQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-histogram-query';
 import { useTracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
+import type { TracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
 import { useTracesUsageQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-usage-query';
 import { MastraReactProvider } from '@mastra/react';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
@@ -47,6 +60,7 @@ import {
   metricsArgsToFilters,
   whereToTraceFilters,
 } from './opened-filters';
+import { ThreadDrawer } from './thread-drawer';
 
 type Args = Record<string, unknown>;
 type View = 'traces' | 'spans' | 'threads' | 'logs' | 'metrics';
@@ -92,7 +106,7 @@ function toOpenedLogs(args: Args | undefined, opened: Opened): Opened {
   return opened;
 }
 
-const NO_METRICS = { supported: false, isLoading: false };
+const NO_METRICS = { supported: false };
 const FEATURES = { spanQuery: true, threadQuery: true, feedback: false };
 
 /**
@@ -200,7 +214,8 @@ function TracesTab({
 
 /**
  * The traces explorer, fed through the built-in MCP server's tools: the app's client calls them through
- * `createMcpFetch`, and the explorer's parts draw the records the Studio data hooks load with it.
+ * `createMcpFetch`, the Studio data hooks load the records with it, and the explorer's parts draw them. The
+ * parts never fetch: this app picks each one's skeleton or error until its records arrive.
  */
 function TracesList({
   state,
@@ -213,10 +228,9 @@ function TracesList({
   sort: TracesSort;
   onSortChange: (next: TracesSort) => void;
 }) {
-  const { data, isLoading } = useObservabilityCapabilities();
-  const capabilities = { data, isLoading };
+  const { data: capabilities } = useObservabilityCapabilities();
   const columns = useTraceColumnPreferences();
-  const traces = useTracesListQuery({
+  const list = useTracesListQuery({
     filters: state.filters,
     sort,
     columns: columns.preferences,
@@ -224,6 +238,8 @@ function TracesList({
     features: FEATURES,
   });
   const discovery = useTracesDiscoveryQuery({ filters: state.filters, capabilities, features: FEATURES });
+  if (!capabilities) return <TracesPageSkeleton columnPreferences={columns.preferences} />;
+
   return (
     <TracesExplorer
       metricsSupport={NO_METRICS}
@@ -235,26 +251,32 @@ function TracesList({
       columns={columns.preferences}
       onColumnsChange={columns.setPreferences}
       capabilities={capabilities}
-      traces={traces}
+      rows={list.rows}
       discovery={discovery}
       features={FEATURES}
     >
-      <TracesExplorer.Body
-        toolbar={
-          <div className="flex items-center justify-between gap-2">
-            <TracesFilterBar filters={state.filters} capabilities={capabilities} />
-            <TracesExplorer.ColumnsMenu />
-          </div>
-        }
-        chart={<TracesHistogram filters={state.filters} capabilities={capabilities} />}
-      >
-        <TracesRows rows={traces.rows} />
-      </TracesExplorer.Body>
+      {/* The toolbar waits for the filter fields, so the filter bar never shows without the fields it offers. */}
+      {discovery ? (
+        <TracesExplorer.Body
+          toolbar={
+            <div className="flex items-center justify-between gap-2">
+              <TracesFilterBar filters={state.filters} capabilities={capabilities} />
+              <TracesExplorer.ColumnsMenu />
+            </div>
+          }
+          chart={<TracesHistogram filters={state.filters} capabilities={capabilities} />}
+          fallback={list.error && <TracesExplorer.ListError error={list.error} />}
+        >
+          <TracesRows list={list} />
+        </TracesExplorer.Body>
+      ) : (
+        <TracesExplorer.Skeleton />
+      )}
     </TracesExplorer>
   );
 }
 
-type TracesQueryProps = { filters: TracesFilters; capabilities: TracesExplorerCapabilities };
+type TracesQueryProps = { filters: TracesFilters; capabilities: GetObservabilityCapabilitiesResponse };
 
 function TracesFilterBar({ filters, capabilities }: TracesQueryProps) {
   const suggestions = useTracesFilterSuggestionsQuery({ filters, capabilities, features: FEATURES });
@@ -262,32 +284,110 @@ function TracesFilterBar({ filters, capabilities }: TracesQueryProps) {
 }
 
 function TracesHistogram({ filters, capabilities }: TracesQueryProps) {
-  return <TracesExplorer.Histogram data={useTracesHistogramQuery({ filters, capabilities, features: FEATURES })} />;
+  const histogram = useTracesHistogramQuery({ filters, capabilities, features: FEATURES });
+  if (!histogram) return null;
+  if (histogram.error) return <TracesExplorer.HistogramError />;
+  if (!histogram.data) return <TracesExplorer.HistogramSkeleton />;
+  return <TracesExplorer.Histogram data={histogram.data} />;
 }
 
-function TracesRows({ rows }: { rows: TracesExplorerTraces['rows'] }) {
+function TracesRows({ list }: { list: TracesListQuery }) {
   const { usageEnabled } = useTraceUsageColumns();
-  const usage = useTracesUsageQuery({ traceIds: rows.map(row => row.traceId), enabled: usageEnabled });
-  return <TracesExplorer.List usage={usage} />;
+  const traceIds = (list.rows ?? []).map(row => row.traceId);
+  const usage = useTracesUsageQuery({ traceIds, enabled: usageEnabled && !!list.rows });
+  if (!list.rows) return <TracesExplorer.ListSkeleton />;
+  return <TracesExplorer.List usage={usage} footer={<TracesFooter list={list} />} />;
+}
+
+function TracesFooter({ list }: { list: TracesListQuery }) {
+  if (list.isFetchingNextPage) return <TracesExplorer.LoadingMore />;
+  // A failed page waits for the reader's retry, instead of asking again on every scroll.
+  if (list.hasNextPage && !list.error) return <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />;
+  return null;
 }
 
 function SpansTab({ app }: { app: App }) {
+  const { data: capabilities } = useObservabilityCapabilities();
   const [open, setOpen] = useState<{ traceId: string; spanId: string }>();
   if (open)
     return <TraceView app={app} traceId={open.traceId} spanId={open.spanId} onBack={() => setOpen(undefined)} />;
+  if (!capabilities) return <TracesPageSkeleton />;
   return (
-    <SpansExplorerBody
-      selection={undefined}
-      onSelectionChange={selection => selection && setOpen({ traceId: selection.traceId, spanId: selection.spanId })}
-      renderPanel={() => null}
+    <SpansList
+      capabilities={capabilities}
+      onOpen={selection => selection && setOpen({ traceId: selection.traceId, spanId: selection.spanId })}
     />
   );
+}
+
+/** The spans explorer, its records loaded through the MCP tools; opening a span draws it in its trace. */
+function SpansList({
+  capabilities,
+  onOpen,
+}: {
+  capabilities: GetObservabilityCapabilitiesResponse;
+  onOpen: (selection: { traceId: string; spanId: string } | undefined) => void;
+}) {
+  const { withTokenSearch } = resolveSpansSupport(capabilities);
+  const filters = useObservabilityListFilters(undefined, { sortFields: SPAN_LIST_SORT_FIELDS, withTokenSearch });
+  const columns = useTraceColumnPreferences({ scope: 'spans' });
+  const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
+  const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
+  const fields = useSpansFilterBarFields({ timeRange: filters.timeRange, withTokenSearch });
+  const histogram = useSpansHistogramQuery({ timeRange: filters.timeRange, where });
+  const columnsMenu = useColumnsMenuSupport({ scope: 'spans' });
+
+  return (
+    <SpansExplorer
+      capabilities={capabilities}
+      filters={filters}
+      columns={columns.preferences}
+      onColumnsChange={columns.setPreferences}
+      selection={undefined}
+      onSelectionChange={onOpen}
+      spans={list.spans}
+    >
+      <SpansExplorer.Body
+        toolbar={
+          <div className="flex items-center justify-between gap-2">
+            <SpansExplorer.FilterBar fields={fields} />
+            {columnsMenu ? <SpansExplorer.ColumnsMenu support={columnsMenu} /> : <ColumnsMenuSkeleton />}
+          </div>
+        }
+        chart={histogram && <SpansChart histogram={histogram} />}
+        fallback={list.isError && <SpansExplorer.ListError error={list.error} />}
+      >
+        {list.spans ? (
+          <SpansExplorer.List
+            footer={
+              list.isFetchingNextPage ? (
+                <SpansExplorer.LoadingMore />
+              ) : (
+                list.hasNextPage && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+              )
+            }
+          />
+        ) : (
+          <SpansExplorer.ListSkeleton />
+        )}
+      </SpansExplorer.Body>
+    </SpansExplorer>
+  );
+}
+
+function SpansChart({ histogram }: { histogram: SpansHistogramQuery }) {
+  if (histogram.error) return <SpansExplorer.HistogramError />;
+  if (!histogram.data) return <SpansExplorer.HistogramSkeleton />;
+  return <SpansExplorer.Histogram data={histogram.data} />;
 }
 
 function ThreadsTab() {
   const [threadId, setThreadId] = useState<string>();
   return (
-    <ThreadsExplorerBody selectedThreadId={threadId} onSelectedThreadChange={setThreadId} onOpenScore={() => {}} />
+    <>
+      <ThreadsExplorerBody selectedThreadId={threadId} onSelectedThreadChange={setThreadId} />
+      <ThreadDrawer threadId={threadId} onClose={() => setThreadId(undefined)} />
+    </>
   );
 }
 

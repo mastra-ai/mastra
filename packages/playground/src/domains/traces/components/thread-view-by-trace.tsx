@@ -1,16 +1,18 @@
+import { TraceScoresTab } from '@mastra/playground-ui/domains/scores/components/trace-scores-tab';
+import type { FeedbackOptions } from '@mastra/playground-ui/domains/traces/components/feedback-options';
+import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import { getTraceRootSpan } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
+import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/hooks/use-studio-trace-navigation';
+import { useThreadTraceSpans } from '@mastra/playground-ui/domains/traces/hooks/use-thread-trace-spans';
+import type { ThreadTurnSpans } from '@mastra/playground-ui/domains/traces/hooks/use-thread-trace-spans';
+import { useTracesListSource } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-source';
+import type { UseTracesListSourceArgs } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-source';
 import { useSpanDetail, useTraceSpans } from '@mastra/react/hooks/traces';
 import { useMemo, useState } from 'react';
-import { useStudioTraceNavigation } from '../hooks/use-studio-trace-navigation';
-import { useThreadTraceSpans } from '../hooks/use-thread-trace-spans';
-import type { FeedbackOptions } from './feedback-options';
 import { LiveSpanInput, LiveSpanOutput, LiveTurnMessages } from './live-parts';
-import { TraceScoresTab } from '@/domains/scores/components/trace-scores-tab';
-import { ThreadTrace } from '@/domains/traces/components/thread-trace';
-import type { ThreadTraceSelectedSpan } from '@/domains/traces/components/thread-trace';
-import { TraceFeedbackTab } from '@/domains/traces/components/trace-feedback-tab';
-import { getTraceRootSpan } from '@/domains/traces/components/trace-thread-context';
-import { useTracesListSource } from '@/domains/traces/hooks/use-traces-list-source';
-import type { UseTracesListSourceArgs } from '@/domains/traces/hooks/use-traces-list-source';
+import { SpanDetailFallback } from './span-detail-fallback';
+import { TraceFeedbackTab } from './trace-feedback-tab';
 
 // `queryTraces` requires a time range; start at the epoch so it covers the whole thread, like the legacy endpoint.
 const THREAD_WINDOW_FROM = new Date(0).toISOString();
@@ -63,7 +65,7 @@ export function ThreadViewByTrace({
 
   if (error) return <ThreadTrace.Error error={error} />;
   // Placeholder rows belong to the previous thread: they never reach the view.
-  if (isLoading || isPlaceholderData) return <ThreadTrace.Loading withFeedback={withFeedback} />;
+  if (isLoading || isPlaceholderData) return <ThreadTrace.Skeleton withFeedback={withFeedback} />;
 
   return (
     <LoadedThread
@@ -117,7 +119,7 @@ function LoadedThread({
   // Studio opens each turn's trace, tools and delegated agents through its router.
   const navigation = useStudioTraceNavigation();
 
-  if (!isReady) return <ThreadTrace.Loading withFeedback={withFeedback} />;
+  if (!isReady) return <ThreadTrace.Skeleton withFeedback={withFeedback} />;
   if (turns.length === 0) return <ThreadTrace.Empty />;
 
   return (
@@ -134,7 +136,7 @@ function LoadedThread({
       spanDetail={
         <ThreadTrace.SpanDetail
           span={spanDetail.data?.span}
-          isLoading={spanDetail.isLoading}
+          fallback={<SpanDetailFallback error={spanDetail.error} isLoading={spanDetail.isLoading} />}
           // Each tab loads what it draws when it opens: the tool registry, the turn's spans, the live tool cards.
           input={<LiveSpanInput />}
           output={<LiveSpanOutput />}
@@ -149,7 +151,7 @@ function LoadedThread({
             traceId={turn.traceId}
             label={`Turn ${index + 1}`}
             link={<ThreadTrace.TraceLink />}
-            messages={<LiveTurnMessages spans={turn.spans} isLoading={turn.isLoading} error={turn.error} />}
+            messages={<TurnMessages turn={turn} />}
             feedback={
               withFeedback && (
                 <TraceFeedbackTab
@@ -170,7 +172,7 @@ function LoadedThread({
                 />
               )
             }
-            spans={<ThreadTrace.Spans spans={turn.spans} isLoading={turn.isLoading} />}
+            spans={turn.spans ? <ThreadTrace.Spans spans={turn.spans} /> : <ThreadTrace.SpansSkeleton />}
           />
         );
       })}
@@ -178,4 +180,9 @@ function LoadedThread({
   );
 }
 
-export type { FeedbackOptions } from './feedback-options';
+/** A turn's messages: its skeleton while its spans load, why they failed, or the turn with live tool cards. */
+function TurnMessages({ turn }: { turn: ThreadTurnSpans }) {
+  if (turn.error) return <ThreadTrace.TurnMessagesError error={turn.error} />;
+  if (!turn.spans) return <ThreadTrace.TurnMessagesSkeleton />;
+  return <LiveTurnMessages spans={turn.spans} />;
+}

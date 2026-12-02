@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
 import type { ListScoresResponse } from '@mastra/client-js';
+import { ActivatedSkillsProvider } from '@mastra/playground-ui/domains/agents/context/activated-skills-context';
+import { BrowserToolCallsProvider } from '@mastra/playground-ui/domains/agents/context/browser-tool-calls-context';
 import { focusManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+
 import type { ComponentProps } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-
-import { feedbackRecord, listFeedbackResponse } from '../../hooks/__tests__/fixtures/trace-feedback';
 import { ThreadViewByTrace } from '../thread-view-by-trace';
 import {
   queryPageFromList,
@@ -20,8 +21,7 @@ import {
   emptyMcpServers,
   emptyTraceSpanScores,
 } from './fixtures/thread-traces';
-import { ActivatedSkillsProvider } from '@/domains/agents/context/activated-skills-context';
-import { BrowserToolCallsProvider } from '@/domains/agents/context/browser-tool-calls-context';
+import { feedbackRecord, listFeedbackResponse } from './fixtures/trace-feedback';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -405,7 +405,7 @@ describe('ThreadViewByTrace', () => {
         <TestLinkProvider>
           <BrowserToolCallsProvider>
             <ActivatedSkillsProvider>
-              <ThreadViewByTrace threadId={threadId} withQueryTrace />
+              <ThreadViewByTrace threadId={threadId} withQueryTrace withFeedback={false} onOpenScore={vi.fn()} />
             </ActivatedSkillsProvider>
           </BrowserToolCallsProvider>
         </TestLinkProvider>
@@ -800,8 +800,11 @@ describe('ThreadViewByTrace', () => {
       await screen.findByText('Chef agent run');
       fireEvent.click((await screen.findAllByRole('tab', { name: /Feedback/ }))[0]);
 
-      const input = await screen.findByPlaceholderText('Leave feedback');
-      fireEvent.change(input, { target: { value: 'great turn' } });
+      // The composer takes input once the turn's feedback has loaded.
+      await waitFor(() =>
+        expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Leave feedback' }).disabled).toBe(false),
+      );
+      fireEvent.change(screen.getByRole('textbox', { name: 'Leave feedback' }), { target: { value: 'great turn' } });
       fireEvent.click(screen.getByRole('button', { name: 'Send feedback' }));
 
       await waitFor(() => expect(onPost).toHaveBeenCalled());

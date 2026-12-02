@@ -7,6 +7,8 @@ import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { SpanFeedbackTab } from '../span-feedback-tab';
+import { TraceFeedbackTab } from '../trace-feedback-tab';
 import {
   authoredFeedbackResponse,
   feedbackRecord,
@@ -15,9 +17,7 @@ import {
   SPAN_ID,
   spanFeedbackResponse,
   TRACE_ID,
-} from '../../hooks/__tests__/fixtures/trace-feedback';
-import { SpanFeedbackTab } from '../span-feedback-tab';
-import { TraceFeedbackTab } from '../trace-feedback-tab';
+} from './fixtures/trace-feedback';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
@@ -53,6 +53,7 @@ describe('feedback tabs composer', () => {
       ),
       { wrapper },
     );
+    await screen.findByText('No feedback yet');
     submit('Keep this draft');
     expect((await screen.findByRole('alert')).textContent).toContain('Could not save feedback');
     expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Leave feedback' }).value).toBe('Keep this draft');
@@ -464,6 +465,40 @@ describe('feedback tabs queued delete', () => {
       await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Could not delete feedback'));
       expect(within(rowOf('delete me')).queryByText('Deleting…')).toBeNull();
       expect(within(rowOf('delete me')).getByRole('button', { name: 'Feedback actions' })).toBeTruthy();
+    });
+  });
+});
+
+describe('feedback tabs loading', () => {
+  describe('when the feedback is still loading', () => {
+    it.each(['trace', 'span'])('shows the %s thread skeleton', async scope => {
+      server.use(http.get(FEEDBACK_URL, () => new Promise<never>(() => {})));
+      render(
+        scope === 'span' ? (
+          <SpanFeedbackTab traceId={TRACE_ID} spanId={SPAN_ID} />
+        ) : (
+          <TraceFeedbackTab traceId={TRACE_ID} />
+        ),
+        { wrapper },
+      );
+
+      expect(await screen.findByRole('status', { name: 'Loading feedback' })).toBeTruthy();
+    });
+  });
+
+  describe('when the feedback fails to load', () => {
+    it.each(['trace', 'span'])('says the %s feedback could not be loaded', async scope => {
+      server.use(http.get(FEEDBACK_URL, () => HttpResponse.json({ error: 'Forbidden' }, { status: 403 })));
+      render(
+        scope === 'span' ? (
+          <SpanFeedbackTab traceId={TRACE_ID} spanId={SPAN_ID} />
+        ) : (
+          <TraceFeedbackTab traceId={TRACE_ID} />
+        ),
+        { wrapper },
+      );
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not load feedback.');
     });
   });
 });

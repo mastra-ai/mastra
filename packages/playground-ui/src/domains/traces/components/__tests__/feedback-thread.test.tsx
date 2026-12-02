@@ -1,42 +1,47 @@
 // @vitest-environment jsdom
-import type { ListFeedbackResponse } from '@mastra/core/storage';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { FeedbackThread } from '../feedback-thread';
+import { feedbackRecord, listFeedbackResponse } from '../../hooks/__tests__/fixtures/trace-feedback';
+import { FeedbackThread, FeedbackThreadError, FeedbackThreadSkeleton } from '../feedback-thread';
 
 afterEach(() => cleanup());
 
-const getInput = () => screen.getByPlaceholderText('Leave feedback') as HTMLInputElement;
-const getSubmit = () => screen.getByRole('button', { name: 'Send feedback' }) as HTMLButtonElement;
+const getInput = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Leave feedback' });
+const getSubmit = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Send feedback' });
 const type = (value: string) => fireEvent.change(getInput(), { target: { value } });
 const openActions = async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Feedback actions' }));
   return screen.findByRole('menu');
 };
+const requestDelete = async () => {
+  await openActions();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Delete feedback' }));
+};
 
-const feedbackData = {
-  feedback: [
-    {
-      feedbackId: 'fb-1',
-      traceId: 'trace-1',
-      feedbackType: 'comment',
-      feedbackSource: 'user',
-      value: 'this span looks wrong',
-      timestamp: new Date('2026-08-26T09:00:00Z'),
-      reviewStatus: 'needs-review',
-    },
-  ],
-  pagination: { page: 0, perPage: 10, total: 1, hasMore: false },
-} as unknown as ListFeedbackResponse;
+/** A promise the test settles by hand, to hold an action in flight. */
+function deferred() {
+  let resolve: () => void = () => {};
+  let reject: (error: Error) => void = () => {};
+  const promise = new Promise<void>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
 
-const withAuthor = (author: { id: string; name?: string; email?: string; avatarUrl?: string }) =>
-  ({ ...feedbackData, feedback: [{ ...feedbackData.feedback[0], author }] }) as unknown as ListFeedbackResponse;
-
-const withReviewStatus = (reviewStatus: 'needs-review' | 'reviewed') => ({
-  ...feedbackData,
-  feedback: [{ ...feedbackData.feedback[0], reviewStatus }],
+const comment = feedbackRecord({
+  feedbackId: 'fb-1',
+  feedbackType: 'comment',
+  feedbackSource: 'user',
+  value: 'this span looks wrong',
+  timestamp: new Date('2026-08-26T09:00:00Z'),
 });
+const feedbackData = listFeedbackResponse([comment]);
+const withAuthor = (author: { id: string; name?: string; email?: string; avatarUrl?: string }) =>
+  listFeedbackResponse([{ ...comment, author }]);
+const withReviewStatus = (reviewStatus: 'needs-review' | 'reviewed') =>
+  listFeedbackResponse([{ ...comment, reviewStatus }]);
 
 describe('FeedbackThread', () => {
   it('renders existing feedback as comments', () => {
@@ -58,7 +63,7 @@ describe('FeedbackThread', () => {
     );
 
     expect(screen.getByText('Marvin Frachet').getAttribute('data-slot')).toBe('comment-item-author');
-    const img = screen.getByAltText('Marvin Frachet') as HTMLImageElement;
+    const img = screen.getByAltText<HTMLImageElement>('Marvin Frachet');
     expect(img.closest('[data-slot="comment-item-avatar"]')).toBeTruthy();
     expect(img.src).toBe('https://example.com/a.png');
   });
@@ -90,7 +95,7 @@ describe('FeedbackThread', () => {
   });
 
   it('shows an empty state when there is no feedback', () => {
-    render(<FeedbackThread onSubmit={vi.fn()} />);
+    render(<FeedbackThread feedbackData={listFeedbackResponse([])} onSubmit={vi.fn()} />);
 
     expect(screen.getByText('No feedback yet')).toBeTruthy();
   });
@@ -104,43 +109,97 @@ describe('FeedbackThread', () => {
   });
 
   it('disables the send button while the input is empty or whitespace-only', () => {
-    render(<FeedbackThread onSubmit={vi.fn()} />);
+    render(<FeedbackThread feedbackData={feedbackData} onSubmit={vi.fn()} />);
 
     expect(getSubmit().disabled).toBe(true);
     type('   ');
     expect(getSubmit().disabled).toBe(true);
   });
 
-  it('submits the typed text and clears the input', async () => {
-    const onSubmit = vi.fn();
-    render(<FeedbackThread onSubmit={onSubmit} />);
+  it('pages through feedback when there is more than one page', () => {
+    const onPageChange = vi.fn();
+    render(
+      <FeedbackThread
+        feedbackData={{ ...feedbackData, pagination: { page: 0, perPage: 10, total: 20, hasMore: true } }}
+        onPageChange={onPageChange}
+        onSubmit={vi.fn()}
+      />,
+    );
 
-    type('looks good');
-    fireEvent.click(getSubmit());
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
 
-    expect(onSubmit).toHaveBeenCalledWith('looks good');
-    await waitFor(() => expect(getInput().value).toBe(''));
+    expect(onPageChange).toHaveBeenCalledWith(1);
   });
 
-  it('keeps the draft when submitting fails', async () => {
-    const onSubmit = vi.fn().mockRejectedValue(new Error('nope'));
-    render(<FeedbackThread onSubmit={onSubmit} />);
+  describe('when a submission succeeds', () => {
+    it('sends the typed text', () => {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      render(<FeedbackThread feedbackData={feedbackData} onSubmit={onSubmit} />);
 
-    type('looks good');
-    fireEvent.click(getSubmit());
+      type('looks good');
+      fireEvent.click(getSubmit());
 
-    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
-    expect(getInput().value).toBe('looks good');
+      expect(onSubmit).toHaveBeenCalledWith('looks good');
+    });
+
+    it('clears the composer', async () => {
+      render(<FeedbackThread feedbackData={feedbackData} onSubmit={vi.fn().mockResolvedValue(undefined)} />);
+
+      type('looks good');
+      fireEvent.click(getSubmit());
+
+      await waitFor(() => expect(getInput().value).toBe(''));
+    });
   });
 
-  it('disables the send button while submitting', () => {
-    const { rerender } = render(<FeedbackThread onSubmit={vi.fn()} />);
+  describe('when a submission is in flight', () => {
+    it('disables the send button until it settles', async () => {
+      const submission = deferred();
+      render(<FeedbackThread feedbackData={feedbackData} onSubmit={() => submission.promise} />);
 
-    type('hello');
-    expect(getSubmit().disabled).toBe(false);
+      type('hello');
+      fireEvent.click(getSubmit());
+      await waitFor(() => expect(getSubmit().disabled).toBe(true));
 
-    rerender(<FeedbackThread onSubmit={vi.fn()} isSubmitting />);
-    expect(getSubmit().disabled).toBe(true);
+      submission.resolve();
+      await waitFor(() => expect(getInput().value).toBe(''));
+      type('again');
+      expect(getSubmit().disabled).toBe(false);
+    });
+  });
+
+  describe('when a submission fails', () => {
+    it('keeps the draft', async () => {
+      const onSubmit = vi.fn().mockRejectedValue(new Error('nope'));
+      render(<FeedbackThread feedbackData={feedbackData} onSubmit={onSubmit} />);
+
+      type('looks good');
+      fireEvent.click(getSubmit());
+
+      await screen.findByRole('alert');
+      expect(getInput().value).toBe('looks good');
+    });
+
+    it('says the feedback could not be saved', async () => {
+      render(<FeedbackThread feedbackData={feedbackData} onSubmit={vi.fn().mockRejectedValue(new Error('nope'))} />);
+
+      type('looks good');
+      fireEvent.click(getSubmit());
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not save feedback. Please try again.');
+    });
+
+    it('drops the error once a retry is sent', async () => {
+      const onSubmit = vi.fn().mockRejectedValueOnce(new Error('nope')).mockResolvedValue(undefined);
+      render(<FeedbackThread feedbackData={feedbackData} onSubmit={onSubmit} />);
+
+      type('looks good');
+      fireEvent.click(getSubmit());
+      await screen.findByRole('alert');
+      fireEvent.click(getSubmit());
+
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    });
   });
 
   describe('review status', () => {
@@ -160,7 +219,7 @@ describe('FeedbackThread', () => {
     });
 
     it('offers "Mark reviewed" in the actions menu on unreviewed feedback and calls onMarkReviewed with the feedbackId', async () => {
-      const onMarkReviewed = vi.fn();
+      const onMarkReviewed = vi.fn().mockResolvedValue(undefined);
       render(
         <FeedbackThread
           feedbackData={withReviewStatus('needs-review')}
@@ -182,33 +241,124 @@ describe('FeedbackThread', () => {
       expect(screen.queryByRole('button', { name: 'Feedback actions' })).toBeNull();
     });
 
-    it('disables "Mark reviewed" for the feedback currently being updated', async () => {
+    describe('when a review update is in flight', () => {
+      it('disables "Mark reviewed" for that feedback', async () => {
+        const update = deferred();
+        render(
+          <FeedbackThread
+            feedbackData={withReviewStatus('needs-review')}
+            onMarkReviewed={() => update.promise}
+            onSubmit={vi.fn()}
+          />,
+        );
+
+        await openActions();
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Mark reviewed' }));
+        await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+        await openActions();
+
+        expect(screen.getByRole('menuitem', { name: 'Mark reviewed' }).getAttribute('aria-disabled')).toBe('true');
+      });
+    });
+  });
+
+  describe('when a deletion is confirmed', () => {
+    it('deletes the feedback by id', async () => {
+      const onDelete = vi.fn().mockResolvedValue(undefined);
+      render(<FeedbackThread feedbackData={feedbackData} onDelete={onDelete} onSubmit={vi.fn()} />);
+
+      await requestDelete();
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+      expect(onDelete).toHaveBeenCalledWith('fb-1');
+    });
+
+    it('closes the confirmation once it settles', async () => {
       render(
         <FeedbackThread
-          feedbackData={withReviewStatus('needs-review')}
-          onMarkReviewed={vi.fn()}
-          pendingFeedbackId="fb-1"
+          feedbackData={feedbackData}
+          onDelete={vi.fn().mockResolvedValue(undefined)}
           onSubmit={vi.fn()}
         />,
       );
 
-      await openActions();
-      expect(screen.getByRole('menuitem', { name: 'Mark reviewed' }).getAttribute('aria-disabled')).toBe('true');
+      await requestDelete();
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+      await waitFor(() => expect(screen.queryByRole('heading', { name: 'Delete feedback?' })).toBeNull());
     });
   });
 
-  it('pages through feedback when there is more than one page', () => {
-    const onPageChange = vi.fn();
-    render(
-      <FeedbackThread
-        feedbackData={{ ...feedbackData, pagination: { page: 0, perPage: 10, total: 20, hasMore: true } }}
-        onPageChange={onPageChange}
-        onSubmit={vi.fn()}
-      />,
-    );
+  describe('when a deletion is in flight', () => {
+    it('shows the delete button as busy', async () => {
+      const deletion = deferred();
+      render(<FeedbackThread feedbackData={feedbackData} onDelete={() => deletion.promise} onSubmit={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await requestDelete();
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
-    expect(onPageChange).toHaveBeenCalledWith(1);
+      expect(await screen.findByRole('button', { name: 'Delete', busy: true })).toBeTruthy();
+    });
+  });
+
+  describe('when a deletion fails', () => {
+    it('keeps the confirmation open with the error', async () => {
+      render(
+        <FeedbackThread
+          feedbackData={feedbackData}
+          onDelete={vi.fn().mockRejectedValue(new Error('nope'))}
+          onSubmit={vi.fn()}
+        />,
+      );
+
+      await requestDelete();
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not delete feedback. Please try again.');
+      expect(screen.getByRole('heading', { name: 'Delete feedback?' })).toBeTruthy();
+    });
+
+    it('drops the error when the confirmation is opened again', async () => {
+      render(
+        <FeedbackThread
+          feedbackData={feedbackData}
+          onDelete={vi.fn().mockRejectedValue(new Error('nope'))}
+          onSubmit={vi.fn()}
+        />,
+      );
+
+      await requestDelete();
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      await screen.findByRole('alert');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('heading', { name: 'Delete feedback?' })).toBeNull());
+      await requestDelete();
+
+      expect(await screen.findByRole('heading', { name: 'Delete feedback?' })).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+  });
+});
+
+describe('FeedbackThreadSkeleton', () => {
+  it('announces that the feedback is loading', () => {
+    render(<FeedbackThreadSkeleton />);
+
+    expect(screen.getByRole('status', { name: 'Loading feedback' })).toBeTruthy();
+  });
+
+  it('holds the composer in place without letting it send', () => {
+    render(<FeedbackThreadSkeleton />);
+
+    expect(getInput().disabled).toBe(true);
+    expect(getSubmit().disabled).toBe(true);
+  });
+});
+
+describe('FeedbackThreadError', () => {
+  it('says the feedback could not be loaded', () => {
+    render(<FeedbackThreadError />);
+
+    expect(screen.getByRole('alert').textContent).toContain('Could not load feedback.');
   });
 });

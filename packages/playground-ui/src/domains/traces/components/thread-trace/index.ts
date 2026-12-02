@@ -1,16 +1,23 @@
 import { ThreadTraceRoot } from './thread-trace-root';
 import { ThreadTraceRow } from './thread-trace-row';
 import { ThreadTraceSpanDetail } from './thread-trace-span-detail';
-import { ThreadTraceSpans } from './thread-trace-spans';
-import { ThreadTraceEmpty, ThreadTraceError, ThreadTraceLoading } from './thread-trace-states';
-import { ThreadTraceTraceLink, ThreadTraceTurnMessages } from './thread-trace-turn';
+import { ThreadTraceSpans, ThreadTraceSpansSkeleton } from './thread-trace-spans';
+import { ThreadTraceEmpty, ThreadTraceError, ThreadTraceSkeleton } from './thread-trace-states';
+import {
+  ThreadTraceTraceLink,
+  ThreadTraceTurnMessages,
+  ThreadTraceTurnMessagesError,
+  ThreadTraceTurnMessagesSkeleton,
+} from './thread-trace-turn';
 
 /**
  * A memory thread rendered as its traces: one row per agent turn (oldest first), with the active view on
  * the left and the span tree on the right. Clicking a span opens the root's `spanDetail` slot beside the
  * turns so the conversation stays readable. Layout parts (`ThreadTrace`, `ThreadTrace.Row`) place named
- * slots; leaf parts draw the data they are given. Nothing fetches, so any transport can feed it. Before
- * the turns are known, render `ThreadTrace.Loading`, `ThreadTrace.Empty` or `ThreadTrace.Error` instead.
+ * slots; leaf parts draw the data they are given. Nothing fetches, so any transport can feed it, and no part
+ * takes a loading or error flag: before the turns are known, render `ThreadTrace.Skeleton`, `ThreadTrace.Empty`
+ * or `ThreadTrace.Error` instead; while a turn loads, fill its slots with `ThreadTrace.TurnMessagesSkeleton` and
+ * `ThreadTrace.SpansSkeleton` (or `ThreadTrace.TurnMessagesError` when it failed).
  *
  * @example
  * <ThreadTrace
@@ -18,7 +25,7 @@ import { ThreadTraceTraceLink, ThreadTraceTurnMessages } from './thread-trace-tu
  *   onLoadOlder={fetchOlderPage}
  *   selectedSpan={selected}
  *   onSelectedSpanChange={setSelected}
- *   spanDetail={<ThreadTrace.SpanDetail span={selectedSpanRecord} />}
+ *   spanDetail={<ThreadTrace.SpanDetail span={selectedSpanRecord} fallback={<SpanDataPanelSkeleton />} />}
  * >
  *   {turns.map((turn, i) => (
  *     <ThreadTrace.Row
@@ -26,9 +33,9 @@ import { ThreadTraceTraceLink, ThreadTraceTurnMessages } from './thread-trace-tu
  *       traceId={turn.traceId}
  *       label={`Turn ${i + 1}`}
  *       link={<ThreadTrace.TraceLink />}
- *       messages={<ThreadTrace.TurnMessages spans={turn.spans} />}
+ *       messages={turn.spans ? <ThreadTrace.TurnMessages spans={turn.spans} /> : <ThreadTrace.TurnMessagesSkeleton />}
  *       feedback={<FeedbackThread feedbackData={feedbackByTraceId[turn.traceId]} onSubmit={submit} />}
- *       spans={<ThreadTrace.Spans spans={turn.spans} />}
+ *       spans={turn.spans ? <ThreadTrace.Spans spans={turn.spans} /> : <ThreadTrace.SpansSkeleton />}
  *     />
  *   ))}
  * </ThreadTrace>
@@ -36,10 +43,13 @@ import { ThreadTraceTraceLink, ThreadTraceTurnMessages } from './thread-trace-tu
 export const ThreadTrace = Object.assign(ThreadTraceRoot, {
   Row: ThreadTraceRow,
   Spans: ThreadTraceSpans,
+  SpansSkeleton: ThreadTraceSpansSkeleton,
   SpanDetail: ThreadTraceSpanDetail,
   TurnMessages: ThreadTraceTurnMessages,
+  TurnMessagesSkeleton: ThreadTraceTurnMessagesSkeleton,
+  TurnMessagesError: ThreadTraceTurnMessagesError,
   TraceLink: ThreadTraceTraceLink,
-  Loading: ThreadTraceLoading,
+  Skeleton: ThreadTraceSkeleton,
   Empty: ThreadTraceEmpty,
   Error: ThreadTraceError,
 });
@@ -54,4 +64,8 @@ export type { ThreadTraceRowProps } from './thread-trace-row';
 export type { ThreadTraceSpansProps } from './thread-trace-spans';
 export type { ThreadTraceSpanDetailProps } from './thread-trace-span-detail';
 export type { ThreadTraceErrorProps } from './thread-trace-states';
-export type { ThreadTraceTraceLinkProps, ThreadTraceTurnMessagesProps } from './thread-trace-turn';
+export type {
+  ThreadTraceTraceLinkProps,
+  ThreadTraceTurnMessagesErrorProps,
+  ThreadTraceTurnMessagesProps,
+} from './thread-trace-turn';

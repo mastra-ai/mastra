@@ -7,6 +7,10 @@ import { Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TracesPage from '..';
 import {
+  errorPreview,
+  failedSpanDetail,
+  failedTraceQueryPage,
+  fullErrorMessage,
   emptyTraceQueryFields,
   legacyTraceCapabilities,
   noFeedbackCapabilities,
@@ -764,10 +768,12 @@ describe('Traces side panel scores tab', () => {
   });
 });
 
-describe('Traces page columns menu', () => {
-  // jsdom has no layout, so the list virtualizer sees a zero-height scroll container and
-  // renders no rows. Report a fixed viewport so rows (and their cells) materialize, and
-  // stub the Web Animations API that Base UI menus call on close.
+/**
+ * jsdom has no layout, so the list virtualizer sees a zero-height scroll container and renders no rows.
+ * Reports a fixed viewport so rows (and their cells) materialize, and stubs the Web Animations API that
+ * Base UI menus call on close.
+ */
+function withListLayout() {
   let layoutStubs: { rects: ReturnType<typeof vi.spyOn>[]; resizeObserver: typeof ResizeObserver };
   beforeEach(() => {
     const originalResizeObserver = globalThis.ResizeObserver;
@@ -809,6 +815,10 @@ describe('Traces page columns menu', () => {
     layoutStubs.rects.forEach(stub => stub.mockRestore());
     globalThis.ResizeObserver = layoutStubs.resizeObserver;
   });
+}
+
+describe('Traces page columns menu', () => {
+  withListLayout();
 
   describe('when the page has loaded', () => {
     it('puts the Columns button after the filters', async () => {
@@ -943,6 +953,76 @@ describe('Traces page columns menu', () => {
 
       expect(await screen.findAllByRole('option', { name: 'tenant' })).toHaveLength(1);
       expect(screen.queryByRole('option', { name: 'tenant.id' })).toBeNull();
+    });
+  });
+});
+
+/**
+ * Rests the mouse on an element, as a reader does to open its hover card. Like a real pointer, it enters the
+ * element and each of its ancestors: enter events don't bubble, and the card's trigger may wrap the text.
+ */
+const hover = (element: HTMLElement) => {
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    fireEvent.pointerEnter(node, { pointerType: 'mouse' });
+    fireEvent.mouseEnter(node);
+  }
+  fireEvent.pointerMove(element, { pointerType: 'mouse' });
+  fireEvent.mouseMove(element);
+};
+
+describe('Traces page failed rows', () => {
+  withListLayout();
+
+  const renderFailedTrace = (span: (traceId: string, spanId: string) => Response) => {
+    setTracePageHandlers(traceQueryCapabilities);
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () => HttpResponse.json(failedTraceQueryPage)),
+      http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/spans/:spanId`, ({ params }) =>
+        span(String(params.traceId), String(params.spanId)),
+      ),
+    );
+    window.localStorage.setItem(
+      TRACE_COLUMN_STORAGE_KEY,
+      serializeTraceColumnPreferences({ visibleColumns: ['output'], customColumns: [], metadataKeys: [] }),
+    );
+    renderPage();
+  };
+
+  describe('when the reader hovers the error preview of a failed trace', () => {
+    it("loads the trace's root span and shows its full error", async () => {
+      const onSpan = vi.fn<(traceId: string, spanId: string) => void>();
+      renderFailedTrace((traceId, spanId) => {
+        onSpan(traceId, spanId);
+        return HttpResponse.json(failedSpanDetail);
+      });
+
+      hover(await screen.findByText(errorPreview));
+
+      expect(await screen.findByText(fullErrorMessage)).not.toBeNull();
+      expect(screen.getByText('AI_APICallError')).not.toBeNull();
+      expect(onSpan).toHaveBeenCalledWith('trace-failed', 'span-failed');
+    });
+
+    it('keeps the preview and says the full error could not be loaded when the span request fails', async () => {
+      renderFailedTrace(() => HttpResponse.json({ error: 'boom' }, { status: 500 }));
+
+      hover(await screen.findByText(errorPreview));
+
+      expect(await screen.findByText("Couldn't load the full error.")).not.toBeNull();
+    });
+  });
+
+  describe('before the reader hovers a failed trace', () => {
+    it('does not load its span', async () => {
+      const onSpan = vi.fn<() => void>();
+      renderFailedTrace(() => {
+        onSpan();
+        return HttpResponse.json(failedSpanDetail);
+      });
+
+      await screen.findByText(errorPreview);
+
+      expect(onSpan).not.toHaveBeenCalled();
     });
   });
 });

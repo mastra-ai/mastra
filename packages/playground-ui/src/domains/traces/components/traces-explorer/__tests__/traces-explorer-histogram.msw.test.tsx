@@ -90,7 +90,7 @@ const setHandlers = ({
   );
 };
 
-const METRICS_SUPPORTED = { supported: true, isLoading: false };
+const METRICS_SUPPORTED = { supported: true };
 
 // Plain React state stands in for the host; the button is a host control that narrows the filters.
 function Harness({

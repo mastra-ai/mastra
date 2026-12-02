@@ -11,7 +11,13 @@ export { TraceSpanTimeline, type TraceSpanTimelineProps } from './trace-span-tim
 export { SpanDataPanelView, type SpanDataPanelViewProps } from './span-data-panel-view';
 export { TraceThreadPanelView, type TraceThreadPanelViewProps } from './trace-thread-panel-view';
 export { TraceThreadItemView, type TraceThreadItemViewProps } from './trace-thread-item-view';
-export { FeedbackThread, type FeedbackThreadProps } from './feedback-thread';
+export {
+  FeedbackThread,
+  FeedbackThreadError,
+  FeedbackThreadSkeleton,
+  type FeedbackThreadProps,
+  type FeedbackThreadSkeletonProps,
+} from './feedback-thread';
 export { TracesListView, type TracesListViewProps, type TracesListViewTrace } from './traces-list-view';
 export { TracesPageSkeleton, type TracesPageSkeletonProps } from './traces-page-skeleton';
 export { TracesErrorContent, type TracesErrorContentProps } from './traces-error-content';
@@ -28,4 +34,3 @@ export * from './span-payload';
 export * from './span-data-panel';
 export { useTraceNavigation, type TraceNavigation } from './trace-navigation';
 export { type TraceToolCallsProps } from './trace-tool-calls';
-export { LiveSpanInput, LiveSpanOutput, LiveTraceMessages, LiveTurnMessages } from './live-parts';

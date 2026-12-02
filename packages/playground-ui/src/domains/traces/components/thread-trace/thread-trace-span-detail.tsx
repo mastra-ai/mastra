@@ -8,7 +8,8 @@ import { useThreadTrace } from './thread-trace-context';
 export interface ThreadTraceSpanDetailProps extends TraceToolCallsProps {
   /** Full record of the selected span (`getSpan`); the host loads it for `useThreadTrace().selected`. */
   span?: SpanRecord;
-  isLoading?: boolean;
+  /** Stands in for the tabs without a record: `<SpanDataPanelSkeleton />` while it loads, `<SpanDataPanelError />` when it failed. */
+  fallback?: ReactNode;
   /** Every span of the selected span's trace (`getTrace`), so its tool calls show their results. */
   traceSpans?: TraceSpanRecord[];
   /** The tool registry (`listTools`), so offered tools link to their pages. */
@@ -26,7 +27,7 @@ export interface ThreadTraceSpanDetailProps extends TraceToolCallsProps {
  */
 export function ThreadTraceSpanDetail({
   span,
-  isLoading,
+  fallback,
   traceSpans,
   registeredTools,
   mcpAppTools,
@@ -45,7 +46,7 @@ export function ThreadTraceSpanDetail({
       traceId={selected.traceId}
       spanId={selected.spanId}
       span={span}
-      isLoading={isLoading}
+      fallback={fallback}
       traceSpans={traceSpans}
       registeredTools={registeredTools}
       mcpAppTools={mcpAppTools}

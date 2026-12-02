@@ -8,7 +8,12 @@ import {
   SpanDataPanelOutput,
   SpanDataPanelShowTraceButton,
 } from './span-data-panel-parts';
-import { SpanDataPanelRoot } from './span-data-panel-root';
+import {
+  SpanDataPanelError,
+  SpanDataPanelNotFound,
+  SpanDataPanelRoot,
+  SpanDataPanelSkeleton,
+} from './span-data-panel-root';
 
 /**
  * One span, composed from parts: a header (identity and actions) and its tabs (Details, Input, Output,
@@ -19,6 +24,7 @@ import { SpanDataPanelRoot } from './span-data-panel-root';
  *   traceId={traceId}
  *   spanId={spanId}
  *   span={span}
+ *   fallback={isLoading ? <SpanDataPanelSkeleton /> : undefined}
  *   header={
  *     <SpanDataPanel.Header
  *       identity={<SpanDataPanel.Identity />}
@@ -44,7 +50,8 @@ export const SpanDataPanel = Object.assign(SpanDataPanelRoot, {
 
 export { useSpanDataPanel } from './span-data-panel-context';
 export type { PayloadView, SpanDataPanelContextValue } from './span-data-panel-context';
-export type { SpanDataPanelProps } from './span-data-panel-root';
+export { SpanDataPanelError, SpanDataPanelNotFound, SpanDataPanelSkeleton };
+export type { SpanDataPanelErrorProps, SpanDataPanelProps } from './span-data-panel-root';
 export type {
   SpanDataPanelHeaderProps,
   SpanDataPanelInputProps,

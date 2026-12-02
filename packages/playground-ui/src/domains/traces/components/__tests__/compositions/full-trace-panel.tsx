@@ -16,9 +16,9 @@ export type FullTracePanelPlacement = 'traces-list' | 'trace-page';
 export interface FullTracePanelProps {
   traceId?: string;
   spans: TracePanelSpan[] | undefined;
+  /** The host is still loading the trace: it fills the slots that draw the spans with their skeletons. */
   isLoading?: boolean;
-  onDownloadTrace?: (traceId: string) => void;
-  isDownloadingTrace?: boolean;
+  onDownloadTrace?: (traceId: string) => Promise<unknown>;
   searchQuery?: string;
   onSearchQueryChange?: (query: string) => void;
   searchResult?: TraceSearchResult<TracePanelSpan>;
@@ -65,7 +65,6 @@ export function FullTracePanel({
   spans,
   isLoading,
   onDownloadTrace,
-  isDownloadingTrace = false,
   searchQuery,
   onSearchQueryChange,
   searchResult,
@@ -106,9 +105,7 @@ export function FullTracePanel({
   const rootSpanId = getTraceRootSpan(spans, anchorSpanId)?.spanId;
   const showUnavailableNotice =
     !isOnTracePage && !onEvaluateTrace && !onSaveAsDatasetItem && showUnavailableFeaturesMsg;
-  const download = onDownloadTrace && (
-    <TracePanel.DownloadButton onDownload={onDownloadTrace} isPending={isDownloadingTrace} />
-  );
+  const download = onDownloadTrace && <TracePanel.DownloadButton onDownload={onDownloadTrace} />;
   const score = onEvaluateTrace && <TracePanel.ScoreButton onClick={onEvaluateTrace} />;
   const hasSide = !!(messagesPanelSlot || feedbackTabSlot || scoresTabSlot);
 
@@ -116,7 +113,6 @@ export function FullTracePanel({
     <TracePanel
       traceId={traceId}
       spans={spans}
-      isLoading={isLoading}
       anchorSpanId={anchorSpanId}
       entityType={entityType}
       selectedSpanId={initialSpanId}
@@ -168,18 +164,24 @@ export function FullTracePanel({
           )
         }
         summary={
-          !isOnTracePage && (
+          !isOnTracePage &&
+          (isLoading ? (
+            <TracePanel.SummarySkeleton />
+          ) : (
             <TracePanel.Summary
               entity={<TracePanel.Entity />}
               status={<TracePanel.Status />}
               stats={<TracePanel.Stats usage={usage} />}
             />
-          )
+          ))
         }
         body={
           <TracePanel.Body
             side={
-              hasSide && (
+              hasSide &&
+              (isLoading ? (
+                <TracePanel.SideSkeleton />
+              ) : (
                 <TracePanel.Side
                   messages={messagesPanelSlot}
                   feedback={feedbackTabSlot && traceId ? feedbackTabSlot({ traceId }) : undefined}
@@ -188,7 +190,7 @@ export function FullTracePanel({
                   scoresCount={scoresTabBadge}
                   actions={sideHeaderActions && <SideHeaderActions render={sideHeaderActions} />}
                 />
-              )
+              ))
             }
             main={
               <TracePanel.Main
@@ -202,11 +204,15 @@ export function FullTracePanel({
                   </>
                 }
                 spans={
-                  <TracePanel.Spans
-                    featuredSpanIds={featuredSpanIds}
-                    streamingTimings={rootStreamingTimings}
-                    results={searchResult}
-                  />
+                  isLoading ? (
+                    <TracePanel.SpansSkeleton />
+                  ) : (
+                    <TracePanel.Spans
+                      featuredSpanIds={featuredSpanIds}
+                      streamingTimings={rootStreamingTimings}
+                      results={searchResult}
+                    />
+                  )
                 }
               />
             }

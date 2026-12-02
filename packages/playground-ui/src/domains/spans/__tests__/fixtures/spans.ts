@@ -7,7 +7,7 @@ import type {
 import { SpanType } from '@mastra/core/observability';
 import { TraceStatus } from '@mastra/core/storage';
 import type { TraceFilterGroup, TraceFilterToken } from '../../../traces/trace-query-filters';
-import type { SpanSelection } from '../../components/span-detail-panel';
+import type { SpanSelection } from '../../span-selection';
 
 export const spanQueryCapabilities: GetObservabilityCapabilitiesResponse = {
   observabilityStorageType: 'ObservabilityStorageDuckDB',

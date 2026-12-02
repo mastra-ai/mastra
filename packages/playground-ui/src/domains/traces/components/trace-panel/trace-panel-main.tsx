@@ -12,6 +12,7 @@ import { TraceSpanTimeline } from '../trace-span-timeline';
 import type { TraceStreamingTimings } from '../trace-span-timeline';
 import { TraceSpanTree } from '../trace-span-tree';
 import type { TraceSpanTreeProps } from '../trace-span-tree';
+import { TraceSpanTreeSkeleton } from '../trace-span-tree-skeleton';
 import { useTracePanel } from './trace-panel-context';
 import type { TracePanelSpan } from './trace-panel-context';
 import { Button } from '@/ds/components/Button';
@@ -174,7 +175,7 @@ export function TracePanelSpans({
   leading,
   renderRowTrailing,
 }: TracePanelSpansProps) {
-  const { spans, isLoading, anchorSpanId, rootSpan, selectedSpanId, selectSpan, query, spanView } = useTracePanel();
+  const { spans, anchorSpanId, rootSpan, selectedSpanId, selectSpan, query, spanView } = useTracePanel();
 
   const labels = useMemo(() => getSignalLabels(traceSpans), [traceSpans]);
   // Kept stable: the rows re-expand whenever the spans change identity.
@@ -212,10 +213,9 @@ export function TracePanelSpans({
     setExpandedSpanIds,
     featuredSpanIds,
     revealSpanId: featuredSpanIds?.at(-1),
-    isLoading,
     leadingSlot: leading,
   };
-  if (!isLoading && !spans?.length) return <DataPanel.NoData>No spans found for this trace.</DataPanel.NoData>;
+  if (!spans?.length) return <DataPanel.NoData>No spans found for this trace.</DataPanel.NoData>;
 
   const rootTimings =
     streamingTimings && rootSpan && !anchorSpanId ? { ...streamingTimings, startedAt: rootSpan.startedAt } : undefined;
@@ -227,9 +227,14 @@ export function TracePanelSpans({
       ) : (
         <TraceSpanTree {...viewProps} renderTrailing={renderRowTrailing} />
       )}
-      {!isLoading && hierarchicalSpans.length === 0 && <DataPanel.NoData>No spans match your search.</DataPanel.NoData>}
+      {hierarchicalSpans.length === 0 && <DataPanel.NoData>No spans match your search.</DataPanel.NoData>}
     </>
   );
+}
+
+/** The spans while the host loads the trace: render it in the main column's `spans` slot. */
+export function TracePanelSpansSkeleton() {
+  return <TraceSpanTreeSkeleton />;
 }
 
 /** Why the trace failed, from its root span, with a way to open that span. Renders nothing for a trace that succeeded. */

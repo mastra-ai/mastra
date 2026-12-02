@@ -6,10 +6,10 @@ import { useState } from 'react';
 import type { ComponentProps } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { panelScorers } from '../trace-panel/__tests__/fixtures/trace-panel';
 import { TraceSpanPanel } from '../trace-span-panel';
 import type { TraceSpanPanelProps } from '../trace-span-panel';
 import { queryPageFromList } from './fixtures/thread-traces';
+import { panelScorers } from './fixtures/trace-panel';
 import {
   TRACE_ID,
   panelTraceSpans,
@@ -152,16 +152,6 @@ describe('TraceSpanPanel', () => {
       expect(requests).not.toContain(MCP_APP_TOOLS);
     });
 
-    it('loads the MCP app tools once the turn’s messages show', async () => {
-      installHandlers();
-      const requests = recordRequests();
-      renderPanel({ showPartialThread: true });
-
-      await screen.findByTestId('messages-panel');
-
-      await waitFor(() => expect(requests).toContain(MCP_APP_TOOLS));
-    });
-
     /** The opened span offered the model a tool, as a model span records it. */
     const offeringTools = () =>
       server.use(
@@ -200,131 +190,6 @@ describe('TraceSpanPanel', () => {
       await settle(queryClient);
 
       expect(requests).not.toContain(TOOL_REGISTRY);
-    });
-  });
-
-  describe('given partial thread is enabled for an agent trace with a thread id', () => {
-    it('when rendered, then the Messages column shows the chat turn without any tab click', async () => {
-      installHandlers();
-      const { queryClient } = renderPanel({ showPartialThread: true });
-
-      expect(await screen.findByTestId('messages-panel')).not.toBeNull();
-      expect(screen.queryByRole('tab', { name: 'Spans' })).toBeNull();
-      expect(await screen.findByText('Will it rain?')).not.toBeNull();
-      expect(screen.getByText('No rain is expected.')).not.toBeNull();
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    });
-
-    it('reports the spans behind each message when the highlight action is clicked', async () => {
-      installHandlers();
-      const onHighlightSpans = vi.fn();
-      const { queryClient } = renderPanel({ showPartialThread: true, onHighlightSpans });
-
-      await screen.findByText('No rain is expected.');
-
-      // One action per message: user, the two tool calls, and the assistant reply.
-      const actions = screen.getAllByRole('button', { name: 'Highlight spans' });
-      expect(actions).toHaveLength(4);
-      const [userAction, , , assistantAction] = actions;
-      if (!userAction || !assistantAction) throw new Error('expected one highlight action per message');
-
-      fireEvent.click(assistantAction);
-      expect(onHighlightSpans).toHaveBeenCalledWith(['root01']);
-
-      fireEvent.click(userAction);
-      expect(onHighlightSpans).toHaveBeenLastCalledWith(['root01']);
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    });
-
-    describe('when the thread has other traces and the host can show it', () => {
-      it('hands the thread id to the host from "Open full thread"', async () => {
-        installHandlers({ threadTraceCount: 2 });
-        const onOpenFullThread = vi.fn<(threadId: string) => void>();
-        const { queryClient } = renderPanel({ showPartialThread: true, onOpenFullThread });
-
-        const button = await screen.findByRole('button', { name: 'Open full thread' });
-        // The action sits in the side column's tab row, not inside the conversation.
-        expect(screen.getByTestId('messages-panel').contains(button)).toBe(false);
-        expect(button.closest('[data-trace-side-column]')).not.toBeNull();
-
-        fireEvent.click(button);
-        expect(onOpenFullThread).toHaveBeenCalledWith('weather-thread');
-        await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      });
-
-      it('renders no thread drawer of its own: the host decides where the thread shows', async () => {
-        installHandlers({ threadTraceCount: 2 });
-        const { queryClient } = renderPanel({ showPartialThread: true, onOpenFullThread: vi.fn() });
-
-        fireEvent.click(await screen.findByRole('button', { name: 'Open full thread' }));
-        await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-
-        expect(screen.queryByRole('dialog', { name: /^Thread / })).toBeNull();
-      });
-    });
-
-    describe('when the thread has other traces but the host cannot show it', () => {
-      it('offers no "Open full thread"', async () => {
-        installHandlers({ threadTraceCount: 2 });
-        const { queryClient } = renderPanel({ showPartialThread: true });
-
-        await screen.findByText('No rain is expected.');
-        await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-
-        expect(screen.queryByRole('button', { name: 'Open full thread' })).toBeNull();
-      });
-    });
-
-    describe('when this trace is the only one in its thread', () => {
-      it('offers no "Open full thread"', async () => {
-        installHandlers({ threadTraceCount: 1 });
-        const { queryClient } = renderPanel({ showPartialThread: true, onOpenFullThread: vi.fn() });
-
-        await screen.findByText('No rain is expected.');
-        await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-
-        expect(screen.queryByRole('button', { name: 'Open full thread' })).toBeNull();
-      });
-    });
-
-    it('does not render the highlight action when no handler is provided', async () => {
-      installHandlers();
-      const { queryClient } = renderPanel({ showPartialThread: true });
-
-      await screen.findByText('No rain is expected.');
-
-      expect(screen.queryByRole('button', { name: 'Highlight spans' })).toBeNull();
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    });
-  });
-
-  it('fades timeline spans that are not featured', async () => {
-    installHandlers();
-    const { queryClient } = renderPanel({ featuredSpanIds: ['root01'] });
-
-    await screen.findByLabelText('View details for span Root agent run');
-    expect(screen.getByLabelText('View details for span Root agent run').className).not.toContain('opacity-30');
-    expect(screen.getByLabelText('View details for span First tool call').className).toContain('opacity-30');
-    expect(screen.getByLabelText('View details for span Second tool call').className).toContain('opacity-30');
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-  });
-
-  describe('given partial thread is enabled without a complete agent thread context', () => {
-    it('when the trace has no thread id, then the Messages column is absent', () => {
-      installHandlers();
-      renderPanel({
-        showPartialThread: true,
-        spans: panelTraceSpans.spans.map(span => (span.parentSpanId == null ? { ...span, threadId: null } : span)),
-      });
-
-      expect(screen.queryByRole('heading', { name: 'Messages' })).toBeNull();
-    });
-
-    it('when viewing a branch, then the Messages column is absent', () => {
-      installHandlers();
-      renderPanel({ showPartialThread: true, anchorSpanId: 'root01' });
-
-      expect(screen.queryByRole('heading', { name: 'Messages' })).toBeNull();
     });
   });
 
@@ -528,7 +393,8 @@ describe('TraceSpanPanel', () => {
 
       fireEvent.click(await screen.findByRole('button', { name: 'Score trace' }));
       const dialog = await screen.findByRole('dialog', { name: 'Score trace' });
-      fireEvent.click(within(dialog).getByRole('combobox', { name: 'Select scorer' }));
+      // The dialog holds its skeleton until the scorers load.
+      fireEvent.click(await within(dialog).findByRole('combobox', { name: 'Select scorer' }));
       fireEvent.click(await screen.findByRole('option', { name: 'Helpfulness' }));
       fireEvent.click(within(dialog).getByRole('button', { name: 'Start scoring' }));
 
@@ -550,11 +416,11 @@ describe('TraceSpanPanel', () => {
     };
     const columns = () => Array.from(document.querySelectorAll('[data-trace-columns] [data-panel]'));
 
-    it('when the trace has a thread, then one resize handle splits Messages and trace', async () => {
+    it('when the panel shows a side column, then one resize handle splits it from the trace', async () => {
       installHandlers();
-      const { queryClient } = renderPanel({ showPartialThread: true });
+      const { queryClient } = renderPanel({ withFeedback: true });
 
-      await screen.findByTestId('messages-panel');
+      await screen.findByText('No feedback yet');
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(screen.getAllByRole('separator')).toHaveLength(1);
       expect(resizeHandles()).toHaveLength(1);
@@ -563,9 +429,9 @@ describe('TraceSpanPanel', () => {
 
     it('when a span is selected, then a third column appears behind a second resize handle', async () => {
       installHandlers();
-      const { queryClient } = renderPanel({ showPartialThread: true, initialSpanId: 'root01' });
+      const { queryClient } = renderPanel({ withFeedback: true, initialSpanId: 'root01' });
 
-      await screen.findByTestId('messages-panel');
+      await screen.findByText('No feedback yet');
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       await waitFor(() => expect(screen.getAllByRole('separator')).toHaveLength(2));
       expect(resizeHandles()).toHaveLength(2);

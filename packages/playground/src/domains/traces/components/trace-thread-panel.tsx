@@ -1,9 +1,8 @@
+import type { FeedbackOptions } from '@mastra/playground-ui/domains/traces/components/feedback-options';
+import { TraceThreadPanelView } from '@mastra/playground-ui/domains/traces/components/trace-thread-panel-view';
+import type { TraceThreadPanelViewProps } from '@mastra/playground-ui/domains/traces/components/trace-thread-panel-view';
 import { useState } from 'react';
-import type { FeedbackOptions } from './feedback-options';
-
-import { ThreadViewByTrace } from '@/domains/traces/components/thread-view-by-trace';
-import { TraceThreadPanelView } from '@/domains/traces/components/trace-thread-panel-view';
-import type { TraceThreadPanelViewProps } from '@/domains/traces/components/trace-thread-panel-view';
+import { ThreadViewByTrace } from './thread-view-by-trace';
 
 export interface TraceThreadPanelProps extends Omit<TraceThreadPanelViewProps, 'hasSelectedSpan' | 'children'> {
   withQueryTrace: boolean;

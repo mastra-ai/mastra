@@ -46,11 +46,7 @@ const setHandlers = (
 const renderBody = () => {
   const onSelectedThreadChange = vi.fn<(threadId: string | undefined) => void>();
   const { unmount } = renderWithProviders(
-    <ThreadsExplorerBody
-      selectedThreadId={undefined}
-      onSelectedThreadChange={onSelectedThreadChange}
-      onOpenScore={() => {}}
-    />,
+    <ThreadsExplorerBody selectedThreadId={undefined} onSelectedThreadChange={onSelectedThreadChange} />,
   );
   return { onSelectedThreadChange, unmount };
 };
@@ -73,7 +69,7 @@ const renderBodyAtUrl = (initial: string, savedViews?: SavedViewsSource) => {
         <ThreadsExplorerBody
           selectedThreadId={undefined}
           onSelectedThreadChange={() => {}}
-          onOpenScore={() => {}}
+
           urlState={urlState}
         />
       )}
@@ -97,7 +93,7 @@ function BodyWithOtherListsColumns() {
   const spans = useTraceColumnPreferences({ scope: 'spans' });
   return (
     <>
-      <ThreadsExplorerBody selectedThreadId={undefined} onSelectedThreadChange={() => {}} onOpenScore={() => {}} />
+      <ThreadsExplorerBody selectedThreadId={undefined} onSelectedThreadChange={() => {}} />
       <output data-testid="traces-columns">{traces.preferences.visibleColumns.join(',')}</output>
       <output data-testid="spans-columns">{spans.preferences.visibleColumns.join(',')}</output>
     </>
@@ -105,9 +101,9 @@ function BodyWithOtherListsColumns() {
 }
 
 const turnOnStreamingColumns = async () => {
-  const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Columns' });
-  await waitFor(() => expect(button.disabled).toBe(false));
-  fireEvent.click(button);
+  // The host holds the picker's place with a disabled button until it knows what the store offers.
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Columns' }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
   fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'Time to first chunk' }));
   fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Time to first token' }));
   fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });

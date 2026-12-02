@@ -3,15 +3,9 @@ import { SpanType } from '@mastra/core/observability';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import {
-  firstListedSpan,
-  lastListedSpan,
-  listedSpans,
-  middleListedSpan,
-  spanDetailById,
-} from '../../__tests__/fixtures/spans';
 import { SpanDetailPanel } from '../span-detail-panel';
 import type { SpanSelection } from '../span-detail-panel';
+import { firstListedSpan, lastListedSpan, listedSpans, middleListedSpan, spanDetailById } from './fixtures/spans';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';

@@ -40,14 +40,7 @@ const metadataKeysOf = (fields: TracesExplorerDiscovery['fields']) => {
 export function TracesExplorerColumnsMenu() {
   const { preferences, setPreferences, resetColumns } = useTracesColumns();
   const { usageDisabledReason } = useTraceUsageColumns();
-  const {
-    withQueryTrace,
-    withDiscovery,
-    withTimeToFirstChunk,
-    withTimeToFirstToken,
-    isCapabilitiesLoading,
-    discovery,
-  } = useTracesConfig();
+  const { withQueryTrace, withDiscovery, withTimeToFirstChunk, withTimeToFirstToken, discovery } = useTracesConfig();
 
   // Memoized for correctness: the keys become the metadata Combobox's items, which loop on a new array every render.
   const availableMetadataKeys = useMemo(
@@ -62,7 +55,6 @@ export function TracesExplorerColumnsMenu() {
       availableMetadataKeys={availableMetadataKeys}
       usageDisabledReason={usageDisabledReason}
       withQueryTrace={withQueryTrace}
-      disabled={isCapabilitiesLoading}
       onToggleColumn={column => setPreferences(toggleTraceColumn(preferences, column))}
       onAddCustomColumn={column => setPreferences(addTraceCustomColumn(preferences, column))}
       onRemoveCustomColumn={column => setPreferences(removeTraceCustomColumn(preferences, column))}

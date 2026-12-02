@@ -19,13 +19,7 @@ import {
   useTracesFilterBarFields,
   useTracesFilters,
 } from '../index';
-import type {
-  FeedbackOptions,
-  TracesExplorerFeatures,
-  TracesExplorerLayoutProps,
-  TracesExplorerPanelProps,
-  TracesExplorerRootProps,
-} from '../index';
+import type { FeedbackOptions, TracesExplorerFeatures, TracesExplorerRootProps } from '../index';
 import { DEFAULT_TRACES_FILTERS, DEFAULT_TRACES_SORT, EMPTY_TRACES_SELECTION } from '../traces-explorer-actions';
 import type { TracesExplorerState, TracesFilters, TracesSelection, TracesSort } from '../traces-explorer-actions';
 import {
@@ -62,8 +56,15 @@ import {
   weatherThreadLightTraces,
   weatherThreadTraceSpans,
 } from './fixtures/traces-explorer';
-import { StudioFilterBar, StudioList, StudioPanel, StudioTracesExplorer } from './studio-traces-explorer';
-import type { StudioTracesExplorerProps } from './studio-traces-explorer';
+import {
+  StudioFilterBar,
+  StudioLayout,
+  StudioList,
+  StudioPanel,
+  StudioSavedViews,
+  StudioTracesExplorer,
+} from './studio-traces-explorer';
+import type { StudioLayoutProps, StudioPanelProps, StudioTracesExplorerProps } from './studio-traces-explorer';
 import {
   OBSERVABILITY_LIST_POLL_INTERVAL_MS,
   OBSERVABILITY_LIST_REFETCH_INTERVAL_MS,
@@ -119,9 +120,9 @@ function HostFilterBar() {
 const onFeedbackRequest = vi.fn<() => void>();
 const onLightListRequest = vi.fn<() => void>();
 
-type MetricsSupport = { supported: boolean; isLoading: boolean };
+type MetricsSupport = { supported: boolean };
 // Stable like the host's memoized value; an inline default would re-notify Config consumers on every harness render.
-const METRICS_SUPPORTED: MetricsSupport = { supported: true, isLoading: false };
+const METRICS_SUPPORTED: MetricsSupport = { supported: true };
 
 const setExplorerHandlers = (
   capabilities: GetObservabilityCapabilitiesResponse = traceQueryCapabilities,
@@ -181,8 +182,8 @@ type HarnessProps = {
   initialSort?: TracesSort;
   onSortChange?: (next: TracesSort) => void;
   traceHref?: StudioTracesExplorerProps['traceHref'];
-  renderError?: TracesExplorerLayoutProps['renderError'];
-  panelProps?: Partial<TracesExplorerPanelProps>;
+  renderError?: StudioLayoutProps['renderError'];
+  panelProps?: StudioPanelProps;
 };
 
 // Stands in for the host's view switch, which offers each view only when its query API is on.
@@ -241,7 +242,7 @@ function Harness({
       initialFilters={baselineFilters}
       traceHref={traceHref}
     >
-      <TracesExplorer.Layout
+      <StudioLayout
         renderError={renderError}
         tabs={
           <>
@@ -258,7 +259,7 @@ function Harness({
       >
         <StudioList />
         <StudioPanel {...panelProps} />
-      </TracesExplorer.Layout>
+      </StudioLayout>
     </StudioTracesExplorer>
   );
 }
@@ -382,7 +383,7 @@ describe('TracesExplorer', () => {
       return { release, listRequests: () => calls };
     };
 
-    const hostError: TracesExplorerLayoutProps['renderError'] = ({ error, refetch, isFetching }) => (
+    const hostError: StudioLayoutProps['renderError'] = ({ error, refetch, isFetching }) => (
       <div role="alert">
         <p>Host error: {error.message}</p>
         <button type="button" disabled={isFetching} onClick={() => refetch()}>
@@ -1000,7 +1001,7 @@ describe('TracesExplorer', () => {
   describe('when metricsSupport is unsupported', () => {
     const renderUnsupported = async () => {
       setExplorerHandlers();
-      const result = renderExplorer({ metricsSupport: { supported: false, isLoading: false } });
+      const result = renderExplorer({ metricsSupport: { supported: false } });
       await settle(result.queryClient);
       return result;
     };
@@ -1023,29 +1024,6 @@ describe('TracesExplorer', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 
       expect(await screen.findByText('This observability store does not support token and cost metrics.')).toBeTruthy();
-    });
-  });
-
-  describe('when metricsSupport is loading', () => {
-    const renderLoading = async () => {
-      setExplorerHandlers();
-      const result = renderExplorer({ metricsSupport: { supported: false, isLoading: true } });
-      await settle(result.queryClient);
-      return result;
-    };
-
-    it('tells the columns menu that usage support is being checked', async () => {
-      await renderLoading();
-
-      fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
-
-      expect(await screen.findByText('Checking whether this storage supports usage data.')).toBeTruthy();
-    });
-
-    it('does not request usage', async () => {
-      await renderLoading();
-
-      expect(onUsageRequest).not.toHaveBeenCalled();
     });
   });
 
@@ -1367,7 +1345,8 @@ describe('TracesExplorer', () => {
     });
     const panel = within(await screen.findByRole('dialog', { name: 'Trace details' }));
     fireEvent.click(await panel.findByRole('tab', { name: /Feedback/ }));
-    fireEvent.change(await panel.findByPlaceholderText('Leave feedback'), { target: { value: 'Explorer note' } });
+    await panel.findByText('No feedback yet');
+    fireEvent.change(panel.getByPlaceholderText('Leave feedback'), { target: { value: 'Explorer note' } });
     fireEvent.click(panel.getByRole('button', { name: 'Send feedback' }));
     await waitFor(() =>
       expect(onPost).toHaveBeenCalledWith({
@@ -1540,7 +1519,7 @@ describe('TracesExplorer', () => {
   });
 
   describe('the trace header actions', () => {
-    const openTracePanel = async (panelProps?: Partial<TracesExplorerPanelProps>) => {
+    const openTracePanel = async (panelProps?: StudioPanelProps) => {
       setExplorerHandlers();
       const { queryClient } = renderExplorer({
         panelProps,
@@ -1558,7 +1537,7 @@ describe('TracesExplorer', () => {
     });
 
     it('hides "Add to dataset" when the host renders no dataset dialog', async () => {
-      const dialog = await openTracePanel({ renderDatasetDialog: undefined });
+      const dialog = await openTracePanel({ withDatasetDialog: false });
 
       expect(within(dialog).queryByRole('button', { name: 'Add to dataset' })).toBeNull();
       expect(within(dialog).getByRole('button', { name: 'Download trace JSON' })).toBeTruthy();
@@ -1802,7 +1781,7 @@ describe('TracesExplorer.Layout', () => {
           onSortChange={() => {}}
           metricsSupport={METRICS_SUPPORTED}
         >
-          <TracesExplorer.Layout
+          <StudioLayout
             breadcrumbs={<span>Traces</span>}
             tabs={<nav aria-label="Views">Tabs</nav>}
             toolbar={
@@ -1812,7 +1791,7 @@ describe('TracesExplorer.Layout', () => {
             }
           >
             <StudioList />
-          </TracesExplorer.Layout>
+          </StudioLayout>
         </StudioTracesExplorer>
       </TestLinkProvider>,
     );
@@ -1855,8 +1834,8 @@ describe('TracesExplorer.Layout', () => {
 
       renderLayout();
 
-      expect(await screen.findByTestId('traces-page-skeleton')).toBeTruthy();
-      expect(screen.getByRole('navigation', { name: 'Views' })).toBeTruthy();
+      expect(await screen.findByRole('navigation', { name: 'Views' })).toBeTruthy();
+      expect(screen.getByTestId('traces-page-skeleton')).toBeTruthy();
       expect(screen.queryByRole('toolbar', { name: 'Trace filters' })).toBeNull();
     });
   });
@@ -1892,7 +1871,7 @@ describe('TracesExplorer.Layout', () => {
         <SavedViewsProvider source={source} queryKeyScope={['test']}>
           <TestLinkProvider>
             <SearchParamsHost initial="">
-              {urlState => <Harness tabs={<TracesExplorer.SavedViews {...urlState} />} />}
+              {urlState => <Harness tabs={<StudioSavedViews {...urlState} />} />}
             </SearchParamsHost>
           </TestLinkProvider>
         </SavedViewsProvider>,
@@ -1915,7 +1894,7 @@ describe('TracesExplorer.Layout', () => {
       renderWithProviders(
         <TestLinkProvider>
           <SearchParamsHost initial="">
-            {urlState => <Harness tabs={<TracesExplorer.SavedViews {...urlState} />} />}
+            {urlState => <Harness tabs={<StudioSavedViews {...urlState} />} />}
           </SearchParamsHost>
         </TestLinkProvider>,
       );

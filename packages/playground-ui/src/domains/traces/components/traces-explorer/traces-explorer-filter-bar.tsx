@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { TRACE_FILTER_BAR_OPERATORS } from '../../trace-filters';
 import type { TraceDatePreset } from '../../types';
 import { DEFAULT_TRACES_FILTERS } from './traces-explorer-actions';
-import { useTracesConfig, useTracesFilters, useTracesList } from './traces-explorer-context';
+import { useTracesConfig, useTracesFilters } from './traces-explorer-context';
 import type { TracesExplorerFilterSuggestions } from './traces-explorer-data';
 import { useTracesFilterBar, useTracesFilterBarFields } from './use-traces-filter-bar';
 import { FilterBar } from '@/ds/components/FilterBar';
@@ -90,14 +90,13 @@ export type TracesExplorerTimeRangeChipProps = Partial<
   Pick<FilterBarTimeRangeProps, 'presets' | 'minDate' | 'maxRangeMs'>
 >;
 
-/** Its own component so a list loading flip only re-renders the chip, not the whole bar. */
+/** The time range chip of the explorer's filter bar, with its zoom memory. */
 export function TracesExplorerTimeRangeChip({
   presets = TIME_RANGE_PRESETS,
   minDate,
   maxRangeMs,
 }: TracesExplorerTimeRangeChipProps) {
   const { filters, dateFrom, dateTo, setDatePreset, setDate, setDateRange, resetDateRange } = useTracesFilters();
-  const { isLoading } = useTracesList();
 
   return (
     <FilterBar.TimeRange
@@ -107,7 +106,6 @@ export function TracesExplorerTimeRangeChip({
       dateTo={dateTo}
       onDateChange={setDate}
       onDateRangeChange={setDateRange}
-      disabled={isLoading}
       presets={presets}
       defaultPreset={DEFAULT_TRACES_FILTERS.datePreset}
       onReset={() => resetDateRange(DEFAULT_TRACES_FILTERS.datePreset)}

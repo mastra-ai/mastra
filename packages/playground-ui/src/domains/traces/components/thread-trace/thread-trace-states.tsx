@@ -6,7 +6,7 @@ import { TracesErrorContent } from '../traces-error-content';
 import { Txt } from '@/ds/components/Txt';
 
 /** The thread while its turns load: same geometry as the rows, so nothing reflows once they arrive. */
-export function ThreadTraceLoading(props: ThreadViewSkeletonProps) {
+export function ThreadTraceSkeleton(props: ThreadViewSkeletonProps) {
   return <ThreadViewSkeleton {...props} />;
 }
 

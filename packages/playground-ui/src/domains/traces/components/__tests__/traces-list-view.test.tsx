@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
 import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { TracesListView } from '../traces-list-view';
+import { TraceErrorDetails, TraceErrorDetailsError } from '../trace-error-details';
+import { TracesListLoadMore, TracesListLoadingMore, TracesListView, TracesListViewSkeleton } from '../traces-list-view';
 import type { TracesListViewTrace } from '../traces-list-view';
 import {
   FAILED_SPAN_ID,
@@ -13,8 +13,6 @@ import {
   failedSpanDetail,
   fullErrorMessage,
 } from './fixtures/trace-error-cell';
-import { server } from '@/test/msw-server';
-import { TEST_BASE_URL, renderWithProviders } from '@/test/render';
 
 // jsdom implements neither ResizeObserver nor element layout; without both the
 // virtualizer sees a zero-height scroll container and renders no rows. The stub
@@ -414,50 +412,67 @@ describe('TracesListView — failed row error', () => {
     errorPreview,
   });
 
-  beforeEach(() => {
-    server.use(
-      http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/spans/:spanId`, () =>
-        HttpResponse.json(failedSpanDetail),
-      ),
-    );
+  describe('when the host draws the full error', () => {
+    const withFullError = (onTraceClick = vi.fn()) =>
+      render(
+        <TracesListView
+          traces={[failedRow]}
+          onTraceClick={onTraceClick}
+          errorDetails={row => <TraceErrorDetails span={failedSpanDetail.span} errorPreview={row.errorPreview} />}
+        />,
+      );
+
+    it('shows it when hovering the cut-off preview', async () => {
+      const user = userEvent.setup();
+      withFullError();
+
+      await user.hover(screen.getByText(errorPreview));
+
+      expect(await screen.findByText(fullErrorMessage)).not.toBeNull();
+      expect(screen.getByText('AI_APICallError')).not.toBeNull();
+    });
+
+    it('copies the error from the card without opening the trace', async () => {
+      const user = userEvent.setup();
+      const onTraceClick = vi.fn();
+      withFullError(onTraceClick);
+
+      await user.hover(screen.getByText(errorPreview));
+      await screen.findByText(fullErrorMessage);
+      await user.click(screen.getByRole('button', { name: 'Copy error' }));
+
+      expect(await navigator.clipboard.readText()).toBe(fullErrorMessage);
+      expect(onTraceClick).not.toHaveBeenCalled();
+    });
   });
 
-  it('shows the full error from the span when hovering the cut-off preview', async () => {
-    const user = userEvent.setup();
-    renderWithProviders(<TracesListView traces={[failedRow]} onTraceClick={vi.fn()} />);
+  describe('when the host could not load the full error', () => {
+    it('keeps the preview and says so', async () => {
+      const user = userEvent.setup();
+      render(
+        <TracesListView
+          traces={[failedRow]}
+          onTraceClick={vi.fn()}
+          errorDetails={row => <TraceErrorDetailsError errorPreview={row.errorPreview} />}
+        />,
+      );
 
-    await user.hover(screen.getByText(errorPreview));
+      await user.hover(screen.getByText(errorPreview));
 
-    expect(await screen.findByText(fullErrorMessage)).not.toBeNull();
-    expect(screen.getByText('AI_APICallError')).not.toBeNull();
+      expect(await screen.findByText("Couldn't load the full error.")).not.toBeNull();
+      expect(screen.getAllByText(errorPreview)).toHaveLength(2);
+    });
   });
 
-  it('keeps the preview and says so when the full error fails to load', async () => {
-    server.use(
-      http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/spans/:spanId`, () =>
-        HttpResponse.json({ error: 'Internal Server Error' }, { status: 500 }),
-      ),
-    );
-    const user = userEvent.setup();
-    renderWithProviders(<TracesListView traces={[failedRow]} onTraceClick={vi.fn()} />);
+  describe('when the host draws no full error', () => {
+    it('shows the stored preview in the card', async () => {
+      const user = userEvent.setup();
+      render(<TracesListView traces={[failedRow]} onTraceClick={vi.fn()} />);
 
-    await user.hover(screen.getByText(errorPreview));
+      await user.hover(screen.getByText(errorPreview));
 
-    expect(await screen.findByText("Couldn't load the full error.")).not.toBeNull();
-    expect(screen.getAllByText(errorPreview)).toHaveLength(2);
-  });
-
-  it('copies the error from the card without opening the trace', async () => {
-    const user = userEvent.setup();
-    const onTraceClick = vi.fn();
-    renderWithProviders(<TracesListView traces={[failedRow]} onTraceClick={onTraceClick} />);
-
-    await user.hover(screen.getByText(errorPreview));
-    await screen.findByText(fullErrorMessage);
-    await user.click(screen.getByRole('button', { name: 'Copy error' }));
-
-    expect(await navigator.clipboard.readText()).toBe(fullErrorMessage);
-    expect(onTraceClick).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.getAllByText(errorPreview)).toHaveLength(2));
+    });
   });
 });
 
@@ -601,15 +616,76 @@ describe('TracesListView — rows', () => {
   });
 });
 
-describe('TracesListView — empty and loading', () => {
-  it('shows a skeleton while the first page is loading', () => {
-    render(<TracesListView traces={[]} isLoading onTraceClick={vi.fn()} />);
+describe('TracesListViewSkeleton', () => {
+  it('announces the list is loading', () => {
+    render(<TracesListViewSkeleton />);
 
-    // The skeleton stands in for the list — no empty-state copy yet.
+    expect(screen.getByRole('status', { name: 'Loading traces' })).toBeTruthy();
+  });
+
+  it('keeps the headers of the columns the list will show', () => {
+    const { container } = render(<TracesListViewSkeleton />);
+
+    expect(headerTexts(container)).toEqual(
+      headerTexts(render(<TracesListView traces={[]} onTraceClick={vi.fn()} />).container),
+    );
+  });
+
+  it('offers no row to open and no empty-state copy', () => {
+    render(<TracesListViewSkeleton />);
+
     expect(screen.queryByText('No traces found yet')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
   });
+});
 
+describe('TracesListView — pagination footer', () => {
+  describe('when the host has another page', () => {
+    it('asks for it once the end of the list scrolls into view', async () => {
+      const observed: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) {
+            observed.push(callback);
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      const onLoadMore = vi.fn();
+      render(
+        <TracesListView
+          traces={[makeTrace({ traceId: 'a' })]}
+          onTraceClick={vi.fn()}
+          footer={<TracesListLoadMore onLoadMore={onLoadMore} />}
+        />,
+      );
+
+      await waitFor(() => expect(observed.length).toBeGreaterThan(0));
+      act(() => observed.forEach(callback => callback([{ isIntersecting: true }])));
+
+      expect(onLoadMore).toHaveBeenCalledTimes(1);
+      vi.unstubAllGlobals();
+    });
+  });
+
+  describe('when the host is loading the next page', () => {
+    it('says so under the rows', () => {
+      render(
+        <TracesListView
+          traces={[makeTrace({ traceId: 'a' })]}
+          onTraceClick={vi.fn()}
+          footer={<TracesListLoadingMore />}
+        />,
+      );
+
+      expect(screen.getByRole('status', { name: 'Loading more traces' })).toBeTruthy();
+    });
+  });
+});
+
+describe('TracesListView — empty', () => {
   it('distinguishes an empty result from an empty filter result', () => {
     const unfiltered = render(<TracesListView traces={[]} onTraceClick={vi.fn()} />);
     expect(screen.getByText('No traces found yet')).toBeTruthy();

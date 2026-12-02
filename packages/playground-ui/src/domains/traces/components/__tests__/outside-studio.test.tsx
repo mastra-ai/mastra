@@ -87,7 +87,7 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
                 <TracePanel.ScoreButton />
                 <TracePanel.DatasetButton onSaveAsDatasetItem={() => {}} />
                 <TracePanel.OpenPageButton />
-                <TracePanel.DownloadButton onDownload={() => {}} />
+                <TracePanel.DownloadButton onDownload={async () => {}} />
               </>
             }
           />
@@ -104,7 +104,7 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
             side={
               <TracePanel.Side
                 messages={<TracePanel.Messages spans={turnSpans} onHighlightSpans={() => {}} />}
-                feedback={<FeedbackThread feedbackData={traceFeedback} onSubmit={() => {}} />}
+                feedback={<FeedbackThread feedbackData={traceFeedback} onSubmit={async () => {}} />}
                 feedbackCount={traceFeedback.pagination.total}
                 scores={<TraceScoresTabView scores={traceScores} onScoreSelect={() => {}} onPageChange={() => {}} />}
                 actions={<TracePanel.OpenFullThreadButton onClick={() => {}} />}
@@ -122,7 +122,11 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
             span={<TracePanel.SpanDetail span={rootRecord} traceSpans={turnSpans} onShowTrace={() => {}} />}
           />
         }
-        dialogs={<TracePanel.ScoreDialog scorers={listedScorers} onTriggerScorer={async () => {}} />}
+        dialogs={
+          <TracePanel.ScoreDialog>
+            <TracePanel.ScorerPicker scorers={listedScorers} onTriggerScorer={async () => {}} />
+          </TracePanel.ScoreDialog>
+        }
       />
     </TracePanel>
   );
@@ -148,7 +152,7 @@ function AppThread({ navigation = appNavigation() }: { navigation?: TraceNavigat
           label={`Turn ${index + 1}`}
           link={<ThreadTrace.TraceLink />}
           messages={<ThreadTrace.TurnMessages spans={turn.spans} />}
-          feedback={<FeedbackThread feedbackData={traceFeedback} onSubmit={() => {}} variant="thread" />}
+          feedback={<FeedbackThread feedbackData={traceFeedback} onSubmit={async () => {}} variant="thread" />}
           scores={<TraceScoresListView scores={traceScores} onScoreSelect={() => {}} onPageChange={() => {}} />}
           spans={<ThreadTrace.Spans spans={turn.spans} />}
         />
