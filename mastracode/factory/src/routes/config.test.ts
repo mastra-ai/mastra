@@ -648,10 +648,40 @@ describe('provider key routes with a tenant', () => {
       expect(JSON.stringify(accounts)).not.toMatch(/a-work|r-work/);
     });
 
+    it('reads the keys and the subscriptions in one read, so they come from the same write', async () => {
+      const keysOnly = vi.spyOn(seed.credentials, 'listCredentials');
+      const combined = vi.spyOn(seed.credentials, 'listCredentialsWithAccounts');
+
+      await listedAccounts(userA);
+
+      expect(keysOnly).not.toHaveBeenCalled();
+      expect(combined).toHaveBeenCalledTimes(1);
+    });
+
     it("shows another member only the org's subscription, by the name an admin gave it", async () => {
       isOrganizationAdmin.mockResolvedValue(false);
 
       expect(await listedAccounts(userB)).toEqual([{ id: expect.any(String), scope: 'org', label: 'Team' }]);
+    });
+
+    it("answers a write with the org subscription's owner for an admin, and without it for a member", async () => {
+      const writtenAccounts = async (user: typeof userA) =>
+        (await (await putKey(buildApp(user), { key: 'sk-mine' })).json()).provider.accounts;
+
+      expect(await writtenAccounts(userA)).toEqual([
+        { id: expect.any(String), scope: 'org', label: 'Team', owner: 'lead@example.com' },
+      ]);
+
+      isOrganizationAdmin.mockResolvedValue(false);
+      expect(await writtenAccounts(userB)).toEqual([{ id: expect.any(String), scope: 'org', label: 'Team' }]);
+    });
+
+    it('still saves a personal key when the admin check fails, and hides the org owner', async () => {
+      isOrganizationAdmin.mockRejectedValue(new Error('identity provider unavailable'));
+      const res = await putKey(buildApp(userA), { key: 'sk-mine' });
+
+      expect(res.status).toBe(200);
+      expect((await res.json()).provider.accounts).toEqual([{ id: expect.any(String), scope: 'org', label: 'Team' }]);
     });
   });
 
