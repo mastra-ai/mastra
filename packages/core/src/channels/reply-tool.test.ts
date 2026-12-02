@@ -378,6 +378,45 @@ describe('streaming reply_in_thread into the thread', () => {
     expect(thread.deleted).toEqual([]);
   });
 
+  it('deletes its preview at the end of the step when the call ran on another process', async () => {
+    const thread = streamingThread();
+    const { requestContext } = channelRun({ post: thread.post });
+    const processor = new ChannelReplyStreamProcessor(stashed, () => true);
+    const state: Record<string, unknown> = {};
+    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+
+    await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
+    await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' }));
+    await tick();
+    await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, args: { text: 'On it' } }));
+    await run(chunk('step-finish', { stepResult: { reason: 'tool-calls' } }));
+
+    expect(thread.deleted).toEqual(['On it']);
+  });
+
+  it.each(['abort', 'error', 'tripwire'])(
+    'deletes the preview of a call that ran elsewhere when the run ends with %s, and keeps one the model never finished',
+    async type => {
+      const thread = streamingThread();
+      const { requestContext } = channelRun({ post: thread.post });
+      const processor = new ChannelReplyStreamProcessor(stashed, () => true);
+      const state: Record<string, unknown> = {};
+      const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+
+      await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
+      await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"Ran' }));
+      await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, args: { text: 'Ran' } }));
+      await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c2', toolName: REPLY_TOOL_NAME }));
+      await run(chunk('tool-call-delta', { toolCallId: 'c2', argsTextDelta: '{"text":"Cut' }));
+      await tick();
+      await run(chunk(type, {}));
+
+      expect(thread.deleted).toEqual(['Ran']);
+      expect(thread.streamed.join('')).toContain('Cut');
+      expect(state.called).toEqual({});
+    },
+  );
+
   it('posts the answer when a streamed call is rejected before showing any text', async () => {
     const thread = streamingThread();
     const { requestContext } = channelRun({ post: thread.post });

@@ -601,6 +601,30 @@ describe('TracesExplorer', () => {
     });
   });
 
+  describe('when the host keeps the span column open, a trace opens at its open-span width with no span open', () => {
+    const openKeptDrawer = async (tracesPage: typeof twoTracesPage) => {
+      setExplorerHandlers(traceQueryCapabilities, tracesPage);
+      const { queryClient } = renderExplorer({ panelProps: { keepSpan: true } });
+      await settle(queryClient);
+
+      fireEvent.click(traceRow('What is the weather in Paris'));
+
+      const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
+      return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]');
+    };
+
+    it('opens an agent trace full width', async () => {
+      expect((await openKeptDrawer(twoTracesPage))?.getAttribute('data-size')).toBe('full');
+    });
+
+    it('opens a workflow trace wide, with the span column mounted beside the spans', async () => {
+      const drawer = await openKeptDrawer(workflowTracesPage);
+      expect(drawer?.getAttribute('data-size')).toBe('wide');
+      await waitFor(() => expect(drawer?.querySelector('#trace-span')).toBeTruthy());
+      expect(drawer?.querySelector('#trace-main')).toBeTruthy();
+    });
+  });
+
   describe('when the host draws its own span view and the open trace has no spans yet', () => {
     /** A host's own span view, e.g. one that pages the spans in: it is drawn whatever spans the trace holds so far. */
     function PagedSpansView() {
