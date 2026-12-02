@@ -55,9 +55,10 @@ export function ThreadViewByTrace({
       }),
     });
 
-  // A failed older page keeps the turns already shown: the next scroll to the top asks for it again.
+  // A failed older page keeps the turns already shown and says so above them, with a retry.
   const firstPageFailed = !!error && rows.length === 0;
   if (firstPageFailed) return <ThreadTrace.Error error={error} />;
+  const olderTurnsFailed = !!error && !isFetchingNextPage;
   // Placeholder rows belong to the previous thread: they never reach the view.
   if (isLoading || isPlaceholderData) return <ThreadTrace.Skeleton withFeedback={withFeedback} />;
 
@@ -70,6 +71,7 @@ export function ThreadViewByTrace({
       onLoadOlder={() => {
         if (hasNextPage && !isFetchingNextPage) fetchNextPage();
       }}
+      olderTurns={olderTurnsFailed && <ThreadTrace.OlderTurnsError onRetry={fetchNextPage} />}
       onSelectedSpanChange={onSelectedSpanChange}
       withFeedback={withFeedback}
       feedbackOptions={feedbackOptions}

@@ -13,10 +13,9 @@ export { TraceThreadPanelView, type TraceThreadPanelViewProps } from './trace-th
 export { TraceThreadItemView, type TraceThreadItemViewProps } from './trace-thread-item-view';
 export {
   FeedbackThread,
-  FeedbackThreadError,
-  FeedbackThreadSkeleton,
   type FeedbackThreadProps,
-  type FeedbackThreadSkeletonProps,
+  type FeedbackThreadListProps,
+  type FeedbackThreadListErrorProps,
 } from './feedback-thread';
 export { TracesListView, type TracesListViewProps, type TracesListViewTrace } from './traces-list-view';
 export { TracesPageSkeleton, type TracesPageSkeletonProps } from './traces-page-skeleton';

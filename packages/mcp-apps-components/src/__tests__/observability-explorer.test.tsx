@@ -4,7 +4,7 @@
 import type { Client, Transport } from '@modelcontextprotocol/client';
 import type { McpUiHostCapabilities } from '@modelcontextprotocol/ext-apps';
 import { AppBridge } from '@modelcontextprotocol/ext-apps/app-bridge';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ObservabilityExplorer } from '../apps/observability-explorer/observability-explorer';
 import { serveAndConnect } from './greeting-server';
@@ -116,6 +116,40 @@ it('opens a picked trace on the timeline through get_trace', async () => {
   expect(await screen.findByLabelText("View details for span agent run: 'weather-agent'")).toBeTruthy();
   expect(mcp.calls.at(-1)).toEqual({ tool: 'get_trace', args: { traceId: 'trace-1' } });
   expect(screen.getByRole('button', { name: 'Back to the list' })).toBeTruthy();
+});
+
+/** Opens the Threads tab, then the weather run's thread, and waits for its turn's spans. */
+async function openWeatherThread() {
+  fireEvent.click(await screen.findByRole('tab', { name: 'Threads' }));
+  fireEvent.click(await screen.findByText('what is the weather?'));
+  const drawer = await screen.findByRole('dialog', { name: 'Thread thread-weather' });
+  await within(drawer).findByLabelText("View details for span tool: 'get-weather'");
+  return drawer;
+}
+
+it('opens a thread from the Threads tab, and a span of its turn beside it through get_span', async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+
+  const drawer = await openWeatherThread();
+  fireEvent.click(within(drawer).getByLabelText("View details for span tool: 'get-weather'"));
+
+  expect(await within(drawer).findByRole('region', { name: "tool: 'get-weather'" })).toBeTruthy();
+  expect(mcp.calls.at(-1)).toEqual({ tool: 'get_span', args: { traceId: 'trace-1', spanId: 'tool' } });
+});
+
+it('reopens a thread without the span that was open when it closed', async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  const drawer = await openWeatherThread();
+  fireEvent.click(within(drawer).getByLabelText("View details for span tool: 'get-weather'"));
+  await within(drawer).findByRole('region', { name: "tool: 'get-weather'" });
+
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Thread thread-weather' })).toBeNull());
+  const reopened = await openWeatherThread();
+
+  expect(within(reopened).queryByRole('region', { name: "tool: 'get-weather'" })).toBeNull();
 });
 
 // Studio sends list paging as query-string text; the tool only takes integers.

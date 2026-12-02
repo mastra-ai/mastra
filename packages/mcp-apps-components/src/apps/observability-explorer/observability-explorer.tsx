@@ -5,6 +5,7 @@ import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useObservabilityViews } from '@mastra/playground-ui/domains/observability/hooks/use-observability-views';
 import { ThreadsExplorerBody } from '@mastra/playground-ui/domains/threads/components/threads-explorer-body';
+import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import {
   DEFAULT_TRACES_FILTERS,
   DEFAULT_TRACES_SORT,
@@ -313,10 +314,21 @@ function SpansTab({ app }: { app: App }) {
 
 function ThreadsTab() {
   const [threadId, setThreadId] = useState<string>();
+  const [selectedSpan, setSelectedSpan] = useState<ThreadTraceSelectedSpan | null>(null);
+  // A span belongs to the thread it was opened in: opening, switching or closing a thread drops it.
+  const showThread = (next: string | undefined) => {
+    setThreadId(next);
+    setSelectedSpan(null);
+  };
   return (
     <>
-      <ThreadsExplorerBody selectedThreadId={threadId} onSelectedThreadChange={setThreadId} />
-      <ThreadDrawer threadId={threadId} onClose={() => setThreadId(undefined)} />
+      <ThreadsExplorerBody selectedThreadId={threadId} onSelectedThreadChange={showThread} />
+      <ThreadDrawer
+        threadId={threadId}
+        selectedSpan={selectedSpan}
+        onSelectedSpanChange={setSelectedSpan}
+        onClose={() => showThread(undefined)}
+      />
     </>
   );
 }

@@ -2,7 +2,12 @@ import { ThreadTraceRoot } from './thread-trace-root';
 import { ThreadTraceRow } from './thread-trace-row';
 import { ThreadTraceSpanDetail } from './thread-trace-span-detail';
 import { ThreadTraceSpans, ThreadTraceSpansSkeleton } from './thread-trace-spans';
-import { ThreadTraceEmpty, ThreadTraceError, ThreadTraceSkeleton } from './thread-trace-states';
+import {
+  ThreadTraceEmpty,
+  ThreadTraceError,
+  ThreadTraceOlderTurnsError,
+  ThreadTraceSkeleton,
+} from './thread-trace-states';
 import {
   ThreadTraceTraceLink,
   ThreadTraceTurnMessages,
@@ -59,6 +64,7 @@ export const ThreadTrace = Object.assign(ThreadTraceRoot, {
   Skeleton: ThreadTraceSkeleton,
   Empty: ThreadTraceEmpty,
   Error: ThreadTraceError,
+  OlderTurnsError: ThreadTraceOlderTurnsError,
 });
 
 export { useThreadTrace } from './thread-trace-context';
@@ -70,7 +76,7 @@ export type { ThreadTraceRootProps } from './thread-trace-root';
 export type { ThreadTraceRowProps } from './thread-trace-row';
 export type { ThreadTraceSpansProps } from './thread-trace-spans';
 export type { ThreadTraceSpanDetailProps } from './thread-trace-span-detail';
-export type { ThreadTraceErrorProps } from './thread-trace-states';
+export type { ThreadTraceErrorProps, ThreadTraceOlderTurnsErrorProps } from './thread-trace-states';
 export type {
   ThreadTraceTraceLinkProps,
   ThreadTraceTurnMessagesErrorProps,

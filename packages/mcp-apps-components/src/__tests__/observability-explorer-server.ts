@@ -1,6 +1,7 @@
 import {
   listLogsArgsSchema,
   listLogsResponseSchema,
+  threadQueryResponseSchema,
   traceQueryRequestSchema,
   traceQueryResponseSchema,
 } from '@mastra/core/storage';
@@ -15,9 +16,52 @@ const at = (seconds: number) => new Date(Date.now() - 60_000 + seconds * 1000).t
 
 /** Root spans of two runs, one per agent, as the built-in server's trace tools return them. */
 const traces = [
-  { traceId: 'trace-1', entityName: 'weather-agent', input: 'what is the weather?', startedAt: at(0), endedAt: at(6) },
-  { traceId: 'trace-2', entityName: 'support-agent', input: 'refund order 42', startedAt: at(10), endedAt: at(12) },
+  {
+    traceId: 'trace-1',
+    threadId: 'thread-weather',
+    entityName: 'weather-agent',
+    input: 'what is the weather?',
+    startedAt: at(0),
+    endedAt: at(6),
+  },
+  {
+    traceId: 'trace-2',
+    threadId: 'thread-support',
+    entityName: 'support-agent',
+    input: 'refund order 42',
+    startedAt: at(10),
+    endedAt: at(12),
+  },
 ];
+
+/** One memory thread per run, as `query_threads` lists them. */
+const threadRow = (trace: (typeof traces)[number]) => ({
+  organizationId: null,
+  threadId: trace.threadId,
+  firstTraceId: trace.traceId,
+  lastTraceId: trace.traceId,
+  resourceId: null,
+  userId: null,
+  entityType: 'agent',
+  entityId: trace.entityName,
+  entityName: trace.entityName,
+  entityVersionId: null,
+  runId: null,
+  sessionId: null,
+  requestId: null,
+  serviceName: null,
+  experimentId: null,
+  environment: null,
+  executionSource: null,
+  status: 'success' as const,
+  startedAt: trace.startedAt,
+  endedAt: trace.endedAt,
+  timeToFirstChunkMs: null,
+  inputPreview: trace.input,
+  outputPreview: 'done',
+  errorPreview: null,
+  traceCount: 1,
+});
 
 const queryRow = (trace: (typeof traces)[number]) => ({
   traceId: trace.traceId,
@@ -72,6 +116,7 @@ function matches(where: unknown, trace: (typeof traces)[number]): boolean {
   if (predicate.op === 'and') return predicate.args!.every(arg => matches(arg, trace));
   if (predicate.op === 'eq' && predicate.left?.path === 'entityName')
     return trace.entityName === predicate.right?.literal;
+  if (predicate.op === 'eq' && predicate.left?.path === 'threadId') return trace.threadId === predicate.right?.literal;
   throw new Error(`Unsupported predicate in test server: ${JSON.stringify(where)}`);
 }
 
@@ -79,7 +124,7 @@ function matches(where: unknown, trace: (typeof traces)[number]): boolean {
  * What `get_observability_capabilities` reports for a store that runs trace queries (the shape DuckDB reports),
  * less the aggregates, discovery and span/thread queries this server doesn't serve; or for one that only lists.
  */
-function capabilities(traceQuery: boolean, logs: boolean) {
+function capabilities(traceQuery: boolean, logs: boolean, threads = false) {
   const queries = {
     traceQuery,
     traceQueryTextSearch: false,
@@ -110,8 +155,8 @@ function capabilities(traceQuery: boolean, logs: boolean) {
     ...queries,
     traceQueryDiscovery: false,
     traceAggregate: false,
-    threadQuery: false,
-    threadQueryRows: false,
+    threadQuery: threads,
+    threadQueryRows: threads,
     spanQuery: false,
     spanQueryTextSearch: false,
     spanQueryContextFields: false,
@@ -130,14 +175,14 @@ function capabilities(traceQuery: boolean, logs: boolean) {
  * them: `query_traces` with core's request schema, `list_traces` with integer paging. With `logs`, the store
  * also keeps logs and the caller can read them through `list_logs`, filtered by `level`.
  */
-function capabilitiesTool(traceQuery: boolean, logs: boolean) {
+function capabilitiesTool(traceQuery: boolean, logs: boolean, threads: boolean) {
   return createTool({
     id: 'get_observability_capabilities',
     description: 'Store capabilities',
     inputSchema: z.object({}),
     execute: async () => ({
       observabilityStorageType: 'Test',
-      capabilities: capabilities(traceQuery, logs),
+      capabilities: capabilities(traceQuery, logs, threads),
       tools: { logs, metrics: false },
     }),
   });
@@ -157,10 +202,13 @@ function failingCapabilitiesTool() {
 export function observabilityExplorerServer({
   traceQuery,
   logs = false,
+  threads = false,
   withCapabilities = true,
 }: {
   traceQuery: boolean;
   logs?: boolean;
+  /** The store also runs thread queries: `query_threads` lists one thread per run, and `get_span` reads a span. */
+  threads?: boolean;
   /** `false` plays a server that can't report its store's capabilities: the tool fails. */
   withCapabilities?: boolean;
 }) {
@@ -212,6 +260,29 @@ export function observabilityExplorerServer({
     }),
   };
 
+  const threadTools = {
+    query_threads: createTool({
+      id: 'query_threads',
+      description: 'Queries threads',
+      inputSchema: z.object({}).passthrough(),
+      execute: async args => {
+        record('query_threads', args);
+        return threadQueryResponseSchema.parse({ threads: traces.map(threadRow), page: { next: null } });
+      },
+    }),
+    get_span: createTool({
+      id: 'get_span',
+      description: 'Reads a span',
+      inputSchema: z.object({ traceId: z.string(), spanId: z.string() }),
+      execute: async args => {
+        record('get_span', args);
+        const span = traceSpans.find(candidate => candidate.spanId === args.spanId);
+        if (!span) throw new Error(`Span ${args.spanId} not found`);
+        return { span: { ...span, traceId: args.traceId, input: { city: 'Lisbon' }, output: { forecast: 'Sunny' } } };
+      },
+    }),
+  };
+
   const server = new MCPServer({
     id: 'traces',
     name: 'Traces',
@@ -219,7 +290,10 @@ export function observabilityExplorerServer({
     tools: {
       ...(traceQuery ? queryTools : listTools),
       ...(logs ? logTools : {}),
-      get_observability_capabilities: withCapabilities ? capabilitiesTool(traceQuery, logs) : failingCapabilitiesTool(),
+      ...(threads ? threadTools : {}),
+      get_observability_capabilities: withCapabilities
+        ? capabilitiesTool(traceQuery, logs, threads)
+        : failingCapabilitiesTool(),
       get_trace: createTool({
         id: 'get_trace',
         description: 'Reads a trace',

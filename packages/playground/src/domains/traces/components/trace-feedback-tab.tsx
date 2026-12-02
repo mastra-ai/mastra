@@ -1,15 +1,8 @@
 import type { CommentVariant } from '@mastra/playground-ui/components/Comment';
 import type { FeedbackOptions } from '@mastra/playground-ui/domains/traces/components/feedback-options';
-import {
-  FeedbackThread,
-  FeedbackThreadError,
-  FeedbackThreadSkeleton,
-} from '@mastra/playground-ui/domains/traces/components/feedback-thread';
-
-import { useUpdateFeedbackReviewStatus } from '@mastra/react/hooks/feedback';
-import { useCreateFeedback, useDeleteFeedback, useTraceFeedback } from '@mastra/react/hooks/traces';
-import { keepPreviousData } from '@tanstack/react-query';
-import { useState } from 'react';
+import { FeedbackThread } from '@mastra/playground-ui/domains/traces/components/feedback-thread';
+import { useCreateFeedback } from '@mastra/react/hooks/traces';
+import { TraceFeedbackList } from './trace-feedback-list';
 
 type TraceFeedbackTabProps = {
   traceId: string;
@@ -19,41 +12,18 @@ type TraceFeedbackTabProps = {
 };
 
 /**
- * Trace-level feedback (no span). Owns its own pagination: mount it with a `key`
- * on the trace id so a page index never leaks across traces.
+ * Trace-level feedback (no span): the composer, and the trace's page of feedback below it. Mount it with
+ * a `key` on the trace id so a page index never leaks across traces.
  */
 export function TraceFeedbackTab({ traceId, variant, feedbackOptions }: TraceFeedbackTabProps) {
-  const [page, setPage] = useState(0);
-  // Holds the shown page, and the composer's draft with it, while the next page loads.
-  const feedback = useTraceFeedback({
-    traceId,
-    page,
-    queryOptions: { enabled: !!traceId, placeholderData: keepPreviousData },
-  });
   const create = useCreateFeedback({
     traceId,
     contextMode: feedbackOptions?.contextMode,
     feedbackUserId: feedbackOptions?.feedbackUserId,
   });
-  const remove = useDeleteFeedback({ traceId });
-  const updateReviewStatus = useUpdateFeedbackReviewStatus();
-
-  if (feedback.isLoading) return <FeedbackThreadSkeleton variant={variant} />;
-  if (feedback.error) return <FeedbackThreadError />;
-  if (!feedback.data) return null;
-
   return (
-    <FeedbackThread
-      feedbackData={feedback.data}
-      onPageChange={setPage}
-      onSubmit={text => create.mutateAsync({ text })}
-      onDelete={feedbackOptions?.allowDelete === false ? undefined : feedbackId => remove.mutateAsync({ feedbackId })}
-      variant={variant}
-      onMarkReviewed={
-        feedbackOptions?.allowReview === false
-          ? undefined
-          : feedbackId => updateReviewStatus.mutateAsync({ feedbackId, reviewStatus: 'reviewed' })
-      }
-    />
+    <FeedbackThread onSubmit={text => create.mutateAsync({ text })} variant={variant}>
+      <TraceFeedbackList traceId={traceId} feedbackOptions={feedbackOptions} />
+    </FeedbackThread>
   );
 }

@@ -28,9 +28,10 @@ export function ThreadTurns({ threadId, selectedSpan, onSelectedSpanChange }: Th
   });
 
   if (isLoading) return <ThreadTrace.Skeleton withFeedback={false} />;
-  // A failed older page keeps the turns already shown: the next scroll to the top asks for it again.
+  // A failed older page keeps the turns already shown and says so above them, with a retry.
   const firstPageFailed = !!error && rows.length === 0;
   if (firstPageFailed) return <ThreadTrace.Error error={error} />;
+  const olderTurnsFailed = !!error && !isFetchingNextPage;
   if (rows.length === 0) return <ThreadTrace.Empty />;
 
   return (
@@ -40,6 +41,7 @@ export function ThreadTurns({ threadId, selectedSpan, onSelectedSpanChange }: Th
       onLoadOlder={() => {
         if (hasNextPage && !isFetchingNextPage) fetchNextPage();
       }}
+      olderTurns={olderTurnsFailed && <ThreadTrace.OlderTurnsError onRetry={fetchNextPage} />}
       selectedSpan={selectedSpan}
       onSelectedSpanChange={onSelectedSpanChange}
     />

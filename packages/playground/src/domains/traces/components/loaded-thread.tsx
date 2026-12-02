@@ -6,6 +6,7 @@ import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/h
 import { useThreadTraceSpans } from '@mastra/playground-ui/domains/traces/hooks/use-thread-trace-spans';
 import { useTraceSpans } from '@mastra/react/hooks/traces';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 import { ThreadSpanDetail } from './thread-span-detail';
 import { ThreadTurnMessages } from './thread-turn-messages';
 import { ThreadTurnSpans } from './thread-turn-spans';
@@ -19,12 +20,15 @@ export interface LoadedThreadProps extends Pick<
   /** The thread's turns loaded so far, oldest first. */
   traceIds: string[];
   onLoadOlder: () => void;
+  /** Above the turns: `ThreadTrace.OlderTurnsError` when the host's last older page failed. */
+  olderTurns?: ReactNode;
 }
 
 /** A thread whose list has loaded: loads each turn's spans and the record of the span the reader opens. */
 export function LoadedThread({
   traceIds,
   onLoadOlder,
+  olderTurns,
   onSelectedSpanChange,
   withFeedback,
   feedbackOptions,
@@ -58,6 +62,7 @@ export function LoadedThread({
       onLoadOlder={onLoadOlder}
       spanDetail={<ThreadSpanDetail />}
     >
+      {olderTurns}
       {turns.map((turn, index) => {
         const rootSpanId = getTraceRootSpan(turn.spans)?.spanId;
         return (

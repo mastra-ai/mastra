@@ -22,7 +22,7 @@ import { useTracesHistogramQuery } from '../../../hooks/use-traces-histogram-que
 import { useTracesListQuery } from '../../../hooks/use-traces-list-query';
 import { useTracesUsageQuery } from '../../../hooks/use-traces-usage-query';
 import type { TraceUsageSummary } from '../../../trace-list-columns';
-import { FeedbackThread, FeedbackThreadError, FeedbackThreadSkeleton } from '../../feedback-thread';
+import { FeedbackThread } from '../../feedback-thread';
 import { SpanDataPanelError, SpanDataPanelNotFound, SpanDataPanelSkeleton } from '../../span-data-panel';
 import { TracePanel, useTracePanel } from '../../trace-panel';
 import { getTraceThreadId } from '../../trace-thread-context';
@@ -377,16 +377,26 @@ function StudioSide({ withFeedback }: { withFeedback: boolean }) {
 function StudioFeedback() {
   const { traceId } = useTracePanel();
   const { feedbackOptions } = useTracesConfig();
-  const feedback = useTraceFeedback({ traceId, queryOptions: { enabled: !!traceId } });
   const create = useCreateFeedback({
     traceId,
     contextMode: feedbackOptions?.contextMode,
     feedbackUserId: feedbackOptions?.feedbackUserId,
   });
-  if (feedback.isLoading) return <FeedbackThreadSkeleton />;
-  if (feedback.error) return <FeedbackThreadError />;
+  return (
+    <FeedbackThread onSubmit={text => create.mutateAsync({ text })}>
+      <StudioFeedbackList />
+    </FeedbackThread>
+  );
+}
+
+/** The trace's page of feedback under the composer: it loads the page, so it picks the state. */
+function StudioFeedbackList() {
+  const { traceId } = useTracePanel();
+  const feedback = useTraceFeedback({ traceId, queryOptions: { enabled: !!traceId } });
+  if (feedback.isLoading) return <FeedbackThread.ListSkeleton />;
+  if (feedback.error) return <FeedbackThread.ListError onRetry={() => void feedback.refetch()} />;
   if (!feedback.data) return null;
-  return <FeedbackThread feedbackData={feedback.data} onSubmit={text => create.mutateAsync({ text })} />;
+  return <FeedbackThread.List feedbackData={feedback.data} />;
 }
 
 /** The record of the span open in the panel. */

@@ -248,7 +248,7 @@ describe('ThreadViewByTrace', () => {
       expect(screen.getByText('Chef agent follow-up')).toBeTruthy();
     });
 
-    it('keeps the loaded turns when an older page fails, and asks again on the next scroll to the top', async () => {
+    it('keeps the loaded turns when an older page fails, says so, and loads it on "Try again"', async () => {
       stubScrollLayout();
       installHandlers();
       const requested = vi.fn();
@@ -275,12 +275,11 @@ describe('ThreadViewByTrace', () => {
 
       expect(screen.getByText('Chef agent follow-up')).toBeTruthy();
       expect(screen.queryByText('Failed to load traces')).toBeNull();
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not load older turns.');
 
-      // The reader scrolls down, then back up to the top.
-      const viewport = viewportOf();
-      act(() => scrollReaderTo(viewport, 400));
-      act(() => scrollReaderTo(viewport, 0));
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       expect(await screen.findByText('Chef agent run')).toBeTruthy();
+      expect(screen.queryByText('Could not load older turns.')).toBeNull();
       expect(screen.getByText('Chef agent follow-up')).toBeTruthy();
     });
 

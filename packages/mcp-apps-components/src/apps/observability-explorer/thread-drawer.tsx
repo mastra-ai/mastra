@@ -1,18 +1,20 @@
 import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { TraceThreadPanelView } from '@mastra/playground-ui/domains/traces/components/trace-thread-panel-view';
-import { useState } from 'react';
 import { ThreadTurns } from './thread-turns';
+
+export type ThreadDrawerProps = {
+  threadId: string | undefined;
+  /** The span open beside the turns (`null`: none). The host clears it whenever the open thread changes or closes. */
+  selectedSpan: ThreadTraceSelectedSpan | null;
+  onSelectedSpanChange: (selected: ThreadTraceSelectedSpan | null) => void;
+  onClose: () => void;
+};
 
 /**
  * The open thread, in a drawer next to the thread list: its turns as traces, latest page first, loaded
  * through the built-in MCP server's tools. The thread parts never fetch; this app loads what they draw.
  */
-export function ThreadDrawer({ threadId, onClose }: { threadId: string | undefined; onClose: () => void }) {
-  // The open span, with the thread it was opened in: another thread shows none, so the drawer's width and
-  // its span detail both follow the thread on screen.
-  const [openSpan, setOpenSpan] = useState<{ threadId: string; span: ThreadTraceSelectedSpan }>();
-  const selectedSpan = openSpan && openSpan.threadId === threadId ? openSpan.span : null;
-
+export function ThreadDrawer({ threadId, selectedSpan, onSelectedSpanChange, onClose }: ThreadDrawerProps) {
   return (
     <TraceThreadPanelView
       open={!!threadId}
@@ -29,7 +31,7 @@ export function ThreadDrawer({ threadId, onClose }: { threadId: string | undefin
           key={threadId}
           threadId={threadId}
           selectedSpan={selectedSpan}
-          onSelectedSpanChange={span => setOpenSpan(span ? { threadId, span } : undefined)}
+          onSelectedSpanChange={onSelectedSpanChange}
         />
       )}
     </TraceThreadPanelView>

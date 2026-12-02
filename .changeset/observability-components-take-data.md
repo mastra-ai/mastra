@@ -51,9 +51,9 @@ function TracesChart() {
 
 - `TracePanel` takes no `isLoading`. Render `SummarySkeleton`, `SideSkeleton`, `SpansSkeleton` (or the new `SpansError`) and `MessagesSkeleton` (or `MessagesError`) in its slots instead. `TracePanel.DownloadButton` takes `onDownload`, which returns a promise. `TracePanel.ScoreDialog` frames a `TracePanel.ScorerPicker` (or `ScorerPickerSkeleton`, or `ScorerPickerError`).
 - `SpanDataPanel` and `SpanDataPanelView` take a `fallback` instead of `isLoading`. Use `SpanDataPanelSkeleton`, `SpanDataPanelError` or `SpanDataPanelNotFound`. Render the same part in each state (`<TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />} />` while loading) so the column and its open tab stay mounted.
-- `ThreadTrace.Loading` is now `ThreadTrace.Skeleton`. New parts: `ThreadTrace.SpansSkeleton`, `TurnMessagesSkeleton` and `TurnMessagesError`. `ThreadTrace.SpanDetail` takes a `fallback`.
+- `ThreadTrace.Loading` is now `ThreadTrace.Skeleton`. New parts: `ThreadTrace.SpansSkeleton`, `TurnMessagesSkeleton`, `TurnMessagesError` and `OlderTurnsError` (put it before the rows when an older page failed; its "Try again" calls `onRetry`). `ThreadTrace.SpanDetail` takes a `fallback`.
 - `TraceSpanTree` and `TraceSpanTimeline` take no `isLoading`.
-- `FeedbackThread` takes the loaded `feedbackData`. `onSubmit`, `onDelete` and `onMarkReviewed` return promises, and the thread shows its own pending and failure states. Text typed while a comment sends is kept. Use `FeedbackThreadSkeleton` and `FeedbackThreadError` around it.
+- `FeedbackThread` is a compound: the root holds the composer and takes `onSubmit` (a promise; text typed while a comment sends is kept), and its children are the list area. Put `FeedbackThread.ListSkeleton` there while the page loads, `FeedbackThread.ListError` (with `onRetry`) when it failed, then `FeedbackThread.List` with the loaded `feedbackData`, `onPageChange`, `onDelete` and `onMarkReviewed`. The composer and its draft stay mounted whichever shows. `FeedbackThreadSkeleton` and `FeedbackThreadError` are removed.
 
 **Observability pages**
 
