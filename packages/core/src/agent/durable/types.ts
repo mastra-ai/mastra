@@ -287,6 +287,12 @@ export interface SerializableDurableOptions {
    * rebuilds the pipeline honor that override.
    */
   emptyErrorProcessorOverride?: boolean;
+  /**
+   * The call passed `outputProcessors`, replacing the agent's own. Those instances are not
+   * serializable, so a worker that did not prepare the run cannot run them; this marker tells it
+   * that the text it publishes is not final (see `RunRegistryEntry.holdsCallOutputProcessors`).
+   */
+  callOutputProcessors?: boolean;
   /** Provider-specific options passed to the language model */
   providerOptions?: SharedProviderOptions;
   /** Structured output configuration */
@@ -1207,6 +1213,12 @@ export interface RunRegistryEntry {
    * the persisted JSON schema instead, without Zod refinements and transforms.
    */
   structuredOutput?: StructuredOutputOptions;
+  /**
+   * Set by preparation when the call passed `outputProcessors`: this process holds those
+   * processors. `outputProcessors` alone cannot tell, because an entry rebuilt on a worker holds
+   * the agent's own list there.
+   */
+  holdsCallOutputProcessors?: boolean;
   /**
    * Call-time `returnScorerData` flag. Also serialized into
    * `SerializableDurableOptions`, but parked here too so warm resume() and

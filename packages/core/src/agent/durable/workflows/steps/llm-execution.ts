@@ -2055,11 +2055,17 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // The live schema keeps Zod refinements and transforms; a remote worker has only the
             // persisted one, like finalize.
             const liveStructuredOutput = registryEntry?.structuredOutput;
+            // A call that passed its own outputProcessors runs them only where the run was prepared.
+            // Elsewhere this process publishes text those processors still rewrite in the reader, so
+            // the reader builds the object from the processed text, as before.
+            const lacksCallOutputProcessors =
+              execOptions.callOutputProcessors === true && !registryEntry?.holdsCallOutputProcessors;
             const objectAccumulator =
               pubsub &&
               structuredOutputConfig?.schema &&
               !structuredOutputConfig.structuringModelConfig &&
               !structuredOutputConfig.hasStructuringModel &&
+              !lacksCallOutputProcessors &&
               (effectiveOutputProcessors.length === 0 || registryEntry?.processorStates)
                 ? new StructuredOutputAccumulator<unknown>({
                     structuredOutput: {
