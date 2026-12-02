@@ -166,7 +166,7 @@ import { usesOpenAIStrictJsonSchema } from '../stream/aisdk/v5/execute';
 import type { FullOutput, MastraModelOutput } from '../stream/base/output';
 import type { ToolCallChunk, DelegatedPauseIdentity, MastraStreamTransformOptions } from '../stream/types';
 import { createTool } from '../tools';
-import { createWebSearchProviderTool, isWebSearchTool, normalizeWebSearchProvider } from '../tools/builtin/web-search';
+import { isWebSearchTool, resolveWebSearchProviderTool } from '../tools/builtin/web-search';
 import { normalizeToolPayloadTransformPolicy } from '../tools/payload-transform';
 import type { ToolToConvert } from '../tools/tool-builder/builder';
 import {
@@ -4274,7 +4274,7 @@ export class Agent<
       return Object.fromEntries(
         Object.entries(ensuredTools).map(([key, tool]) => [
           key,
-          isWebSearchTool(tool) ? createWebSearchProviderTool(normalizeWebSearchProvider(model)) : tool,
+          isWebSearchTool(tool) ? resolveWebSearchProviderTool(model) : tool,
         ]),
       ) as TTools;
     };
@@ -6161,9 +6161,7 @@ export class Agent<
           return;
         }
 
-        const toolToConvert = isWebSearchTool(tool)
-          ? createWebSearchProviderTool(normalizeWebSearchProvider(model))
-          : tool;
+        const toolToConvert = isWebSearchTool(tool) ? resolveWebSearchProviderTool(model) : tool;
 
         const options: ToolOptions = {
           name: k,
@@ -6326,7 +6324,7 @@ export class Agent<
         const model = activeModel ?? (await getModel());
         let toolToConvert: ToolToConvert;
         if (isWebSearchTool(tool)) {
-          toolToConvert = createWebSearchProviderTool(normalizeWebSearchProvider(model));
+          toolToConvert = resolveWebSearchProviderTool(model);
         } else if (isProviderTool(tool)) {
           toolToConvert = tool;
         } else {

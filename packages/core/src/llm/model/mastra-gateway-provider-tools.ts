@@ -1,7 +1,7 @@
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import type { WebSearchProviderToolId } from '../../tools/builtin/web-search';
 
-const OPENROUTER_WEB_SEARCH_TOOL_ID = 'openrouter.web_search';
+export const OPENROUTER_WEB_SEARCH_TOOL_ID = 'openrouter.web_search';
 
 // Keyed by the union so a new webSearchTool provider fails to compile until it is listed here.
 const NATIVE_WEB_SEARCH_TOOL_IDS: Record<WebSearchProviderToolId, true> = {
