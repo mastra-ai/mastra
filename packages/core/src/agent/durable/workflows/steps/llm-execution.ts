@@ -80,6 +80,7 @@ import { isDownloadAssetsError } from '../../../message-list/prompt/download-ass
 import { startRunStep } from '../../../run-lease-fence';
 import { createSignal } from '../../../signals';
 import type { AgentSignalInput } from '../../../signals';
+import type { ChunkEventStructuredOutputMarks } from '../../../streams/events';
 import { TripWire } from '../../../trip-wire';
 import { isSupportedLanguageModel } from '../../../utils';
 import { ensureRemoteAbortListener, publishSignalAvailable, readRunDeadline } from '../../abort-transport';
@@ -2062,12 +2063,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             /**
              * Publishes the partial object a text delta completes. Call it before publishing the delta:
              * the plain engine's transformer enqueues the object ahead of the text that completed it.
+             * @returns The marks to publish the delta with, so readers do not build the object again
              */
-            const publishObjectFor = async (chunk: ChunkType) => {
-              if (!pubsub || !objectAccumulator || chunk.type !== 'text-delta') return;
+            const publishObjectFor = async (chunk: ChunkType): Promise<ChunkEventStructuredOutputMarks | undefined> => {
+              if (!pubsub || !objectAccumulator || chunk.type !== 'text-delta') return undefined;
               const objectChunk = await objectAccumulator.appendText(chunk);
               // Marked processed: the plain step forwards object chunks past the output processors.
               if (objectChunk) await emitChunkEvent(pubsub, runId, { ...objectChunk, runId } as ChunkType, true);
+              return { structuredOutputBuilt: true };
             };
 
             const releaseStreamActivity = markRunActive(runId);
@@ -2435,8 +2438,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           trackOpenReasoning(chunk, openReasoningIds);
                           try {
                             // Processors may release held text here too, so build from what they emit.
-                            await publishObjectFor(chunk);
-                            await emitChunkEvent(pubsub, runId, chunk, true);
+                            const marks = await publishObjectFor(chunk);
+                            await emitChunkEvent(pubsub, runId, chunk, true, marks);
                           } catch (error) {
                             ownership?.throwIfLost();
                             throw new DurableChunkPublishError(error);
@@ -2470,8 +2473,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     // none are configured; another worker may own those processors.
                     if (effectiveOutputProcessors.length === 0) recordProcessedChunk(clientChunk);
                     trackOpenReasoning(clientChunk, openReasoningIds);
-                    await publishObjectFor(clientChunk);
-                    await emitChunkEvent(pubsub, runId, clientChunk);
+                    const marks = await publishObjectFor(clientChunk);
+                    await emitChunkEvent(pubsub, runId, clientChunk, undefined, marks);
                   }
                 }
 
@@ -2786,8 +2789,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   if (r.part == null) continue;
                   trackOpenReasoning(r.part, openReasoningIds);
                   // Released text never passed through processAndEmitChunk, but it is part of the answer.
-                  await publishObjectFor(r.part);
-                  await emitChunkEvent(pubsub, runId, r.part, true);
+                  const marks = await publishObjectFor(r.part);
+                  await emitChunkEvent(pubsub, runId, r.part, true, marks);
                   if (r.part.type === 'tool-result') releasedToolResultIds.push(r.part.payload.toolCallId);
                   collectedChunks.push({
                     type: r.part.type,
@@ -2829,8 +2832,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 const kept = await getToolResultRunner().discardHeldParts(registryEntry.processorStates);
                 if (pubsub) {
                   for (const part of kept) {
-                    await publishObjectFor(part);
-                    await emitChunkEvent(pubsub, runId, part, true);
+                    const marks = await publishObjectFor(part);
+                    await emitChunkEvent(pubsub, runId, part, true, marks);
                   }
                 }
               }

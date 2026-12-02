@@ -44,6 +44,11 @@ export interface AgentStreamEvent<T = unknown> {
    * before it was published, so the stream consumer must not run them again.
    */
   outputProcessed?: boolean;
+  /**
+   * The producer built structured output from this `text-delta` chunk and publishes the object
+   * itself, so the stream consumer must not accumulate the text into an object again.
+   */
+  structuredOutputBuilt?: boolean;
 }
 
 /**

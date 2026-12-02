@@ -676,6 +676,24 @@ export function isStructuredOutputError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && structuredOutputErrors.has(error);
 }
 
+/** Text chunks whose producer already built the structured output from them. */
+const structuredOutputBuiltChunks = new WeakSet<object>();
+
+/**
+ * Marks a text chunk the producer already turned into `object`/`object-result` chunks, so the
+ * object transformer does not accumulate it and build the object a second time. The stream
+ * adapter sets it from the event; identity survives the reader's processor pass only for chunks
+ * published marked processed, which pass through unchanged.
+ */
+export function markStructuredOutputBuilt(chunk: object): void {
+  structuredOutputBuiltChunks.add(chunk);
+}
+
+/** Whether the producer already built the structured output from this text chunk. */
+export function isStructuredOutputBuilt(chunk: unknown): boolean {
+  return typeof chunk === 'object' && chunk !== null && structuredOutputBuiltChunks.has(chunk);
+}
+
 /**
  * Transforms raw text-delta chunks into structured object chunks for JSON mode streaming.
  *
@@ -700,7 +718,9 @@ export function createObjectStreamTransformer<OUTPUT = undefined>({
     async transform(chunk, controller) {
       accumulator.observe(chunk);
 
-      if (chunk.type === 'text-delta') {
+      // A producer that built the object from this text publishes the object chunks itself. Without
+      // its text the step finalizes nothing here, so object-result is not emitted twice.
+      if (chunk.type === 'text-delta' && !isStructuredOutputBuilt(chunk)) {
         const objectChunk = await accumulator.appendText(chunk);
         if (objectChunk) controller.enqueue(objectChunk);
       }
