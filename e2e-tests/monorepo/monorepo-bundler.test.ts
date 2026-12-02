@@ -694,6 +694,89 @@ assert.equal(subpathOnlyValue, 'c');`,
     );
   });
 
+  describe('JSON Schema validation runtime', { concurrent: false }, () => {
+    // @mastra/server reaches the validator through `@mastra/schema-compat/validation-runtime`, which the app
+    // does not depend on. With `externals: false` the build has to find and bundle it on its own.
+    it(
+      'should validate JSON Schema tool input in a build that bundles every dependency',
+      async () => {
+        const isolatedFixturePath = await mkdtemp(join(tmpdir(), `mastra-monorepo-validation-runtime-${pkgManager}-`));
+        let controller: AbortController | undefined;
+        try {
+          await setupMonorepo(isolatedFixturePath, pkgManager);
+
+          const appDir = join(isolatedFixturePath, 'apps', 'custom');
+          await writeFile(
+            join(appDir, 'src', 'mastra', 'index.ts'),
+            `import { Mastra } from '@mastra/core/mastra';
+import { createTool } from '@mastra/core/tools';
+
+const add = createTool({
+  id: 'add',
+  description: 'Adds two integers',
+  inputSchema: {
+    type: 'object',
+    properties: { a: { type: 'integer' }, b: { type: 'integer' } },
+    required: ['a', 'b'],
+    additionalProperties: false,
+  } as any,
+  execute: async (input: any) => ({ sum: input.a + input.b }),
+});
+
+export const mastra = new Mastra({
+  tools: { add },
+  server: { port: process.env.MASTRA_PORT ? parseInt(process.env.MASTRA_PORT) : 3000 },
+  bundler: { externals: false, pnpmWorkspaceSettings: { blockExoticSubdeps: false } },
+});
+`,
+          );
+
+          const buildResult = await execa(pkgManager, ['build'], { cwd: appDir, reject: false, env: process.env });
+          expect(buildResult.exitCode, `${buildResult.stdout}\n${buildResult.stderr}`).toBe(0);
+
+          const outputDir = join(appDir, '.mastra', 'output');
+          const outputPackageJson = JSON.parse(await readFile(join(outputDir, 'package.json'), 'utf-8'));
+          expect(outputPackageJson.dependencies).not.toHaveProperty('@mastra/schema-compat');
+
+          const port = await getPort();
+          controller = new AbortController();
+          let serverOutput = '';
+          const proc = execaNode(join(outputDir, 'index.mjs'), [], {
+            cwd: outputDir,
+            cancelSignal: controller.signal,
+            reject: false,
+            env: { MASTRA_PORT: port.toString() },
+          });
+          activeProcesses.push({ controller, proc });
+          proc.stdout?.on('data', data => (serverOutput += data.toString()));
+          proc.stderr?.on('data', data => (serverOutput += data.toString()));
+          await waitForServer(port).catch(error => {
+            throw new Error(`${error.message}\n${serverOutput}`);
+          });
+
+          const execute = async (data: unknown) => {
+            const res = await fetch(`http://localhost:${port}/api/tools/add/execute`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ data }),
+            });
+            return res.json();
+          };
+
+          expect(await execute({ a: 2, b: 3 })).toEqual({ sum: 5 });
+
+          const rejected = await execute({ a: 2.5, b: 3 });
+          expect(rejected.error).toBe(true);
+          expect(rejected.message).toContain('a: must be integer');
+        } finally {
+          controller?.abort();
+          await rm(isolatedFixturePath, { recursive: true, force: true });
+        }
+      },
+      timeout,
+    );
+  });
+
   describe('lazily loaded externals', { concurrent: false }, () => {
     it(
       'should declare @libsql/client when @mastra/libsql is bundled (#28201)',
