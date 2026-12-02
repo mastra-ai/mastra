@@ -11,7 +11,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import type { FactorySandbox, FactorySandboxContext } from '@mastra/core/workspace';
 import type { VersionControl } from '../capabilities/version-control.js';
-import { maskSandboxEnvValues, resolveSandboxEnv, sandboxBuildContext } from '../sandbox/sandbox-env.js';
+import { maskSandboxEnvValues, resolveInheritedSandboxEnv, sandboxBuildContext } from '../sandbox/sandbox-env.js';
 import type { FactoryProject, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SandboxEnvStore } from '../storage/domains/sandbox-envs/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
@@ -19,7 +19,7 @@ import { headsChanged, recordedHeadResolver, resolveCurrentHeads } from './heads
 import type { EnvironmentHeads } from './heads.js';
 import { groupedRepositoryAccess } from './repository-access.js';
 import { environmentSandboxContext, resolveProjectEnvironment } from './session-environment.js';
-import type { SessionEnvironment } from './session-environment.js';
+import type { ProjectsLookup, SessionEnvironment } from './session-environment.js';
 
 /** `settings`: a saved change to the environment; builds only when the template inputs changed. */
 export const ENVIRONMENT_BUILD_TRIGGERS = ['manual', 'schedule', 'push', 'session', 'settings'] as const;
@@ -112,7 +112,7 @@ export function environmentBuildContext(
  * status read, poll) goes through this so all of them name the same template.
  */
 export async function environmentBuildContextWithEnv(
-  project: Pick<FactoryProject, 'id' | 'orgId' | 'name'>,
+  project: Pick<FactoryProject, 'id' | 'orgId' | 'name' | 'parentId'>,
   environment: SessionEnvironment,
   heads: EnvironmentHeads,
   versionControl: Pick<VersionControl, 'getRepositoryAccess' | 'getRepositoriesAccess'>,
@@ -121,13 +121,20 @@ export async function environmentBuildContextWithEnv(
   return withBuildEnv(project, environment, heads, versionControl, await environmentBuildEnv(project, sandboxEnvs));
 }
 
-/** The Factory's Build variables as a build context hands them to the provider. */
+/**
+ * The Factory's Build variables as a build context hands them to the provider: a project
+ * that inherits its environment builds with the parent's variables under its own.
+ */
 async function environmentBuildEnv(
-  project: Pick<FactoryProject, 'id' | 'orgId'>,
+  project: Pick<FactoryProject, 'id' | 'orgId' | 'parentId'>,
   sandboxEnvs: Pick<SandboxEnvStore, 'resolve'> | undefined,
 ): Promise<ReturnType<typeof sandboxBuildContext>> {
   const env = sandboxEnvs
-    ? await resolveSandboxEnv(sandboxEnvs, { orgId: project.orgId, projectId: project.id })
+    ? await resolveInheritedSandboxEnv(sandboxEnvs, {
+        orgId: project.orgId,
+        projectId: project.id,
+        parentProjectId: project.parentId ?? undefined,
+      })
     : undefined;
   return sandboxBuildContext(env);
 }
@@ -150,8 +157,9 @@ export async function readEnvironmentBuildInputs(
   project: FactoryProject,
   sourceControl: Pick<EnvironmentBuildSourceControl, 'storage'>,
   sandboxEnvs: Pick<SandboxEnvStore, 'resolve'> | undefined,
+  projects?: ProjectsLookup,
 ) {
-  const environment = await resolveProjectEnvironment(sourceControl.storage, project);
+  const environment = await resolveProjectEnvironment(sourceControl.storage, project, projects);
   const buildEnv = await environmentBuildEnv(project, sandboxEnvs);
   return { environment, buildEnv, buildInputs: environmentBuildInputs(environment, buildEnv.buildEnvRevision) };
 }
@@ -283,7 +291,8 @@ export async function runEnvironmentBuild(
   const debounces = input.trigger === 'push' || input.trigger === 'session';
   if (debounces && environmentBuildDebounced(initial, now())) return { outcome: 'skipped', reason: 'debounced' };
 
-  const readInputs = (project: FactoryProject) => readEnvironmentBuildInputs(project, sourceControl, deps.sandboxEnvs);
+  const readInputs = (project: FactoryProject) =>
+    readEnvironmentBuildInputs(project, sourceControl, deps.sandboxEnvs, deps.projects);
   // A `settings` run builds only for a project with a template whose inputs
   // moved; checked before any head lookup, so a save that changed nothing the
   // template bakes never calls GitHub or the provider.

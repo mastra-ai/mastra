@@ -93,9 +93,26 @@ export class EnvironmentHandlers {
     return (await this.deps.environment.projects()).get({ orgId: scope.orgId, id: scope.projectId });
   }
 
+  /**
+   * A linked repository as a caller sees it: the link's own columns plus the repository's
+   * identity. The rest of the mirror row stays out of the answer, because `installationId`
+   * names the installation the repository was mirrored from — the deployment's to know, and
+   * what made callers think they had to supply numeric ids in the first place — and the
+   * provider metadata and timestamps are bookkeeping no caller reads.
+   */
   async repositoryPayload(handle: SourceControlStorageHandle, orgId: string, projectRepository: ProjectRepository) {
     const repository = await handle.repositories.get({ orgId, id: projectRepository.repositoryId });
-    return { ...projectRepository, repository };
+    return {
+      ...projectRepository,
+      repository: repository
+        ? {
+            id: repository.id,
+            externalId: repository.externalId,
+            slug: repository.slug,
+            defaultBranch: repository.defaultBranch,
+          }
+        : repository,
+    };
   }
 
   async environmentPayload(orgId: string, project: FactoryProject) {

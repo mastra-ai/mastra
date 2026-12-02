@@ -226,7 +226,12 @@ export class EnvironmentBuildRunner {
     const sourceControl = this.#deps.sourceControl;
     if (!project.activeTemplateInputs || !sourceControl) return false;
     try {
-      const { buildInputs } = await readEnvironmentBuildInputs(project, sourceControl, this.#deps.sandboxEnvs);
+      const { buildInputs } = await readEnvironmentBuildInputs(
+        project,
+        sourceControl,
+        this.#deps.sandboxEnvs,
+        this.#deps.projects,
+      );
       return buildInputs !== project.activeTemplateInputs;
     } catch (error) {
       this.#logger?.info('environment inputs could not be read; booting the active build', {

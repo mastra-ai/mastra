@@ -1,7 +1,7 @@
 import type { FactorySandboxContext } from '@mastra/core/workspace';
 import type { RepositoryAccess } from '../capabilities/version-control.js';
 import { repositoryDirectoryName } from '../sandbox/workdir.js';
-import type { FactoryProject } from '../storage/domains/projects/base.js';
+import type { FactoryProject, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 
 export interface SessionEnvironmentRepo {
@@ -30,11 +30,75 @@ export interface SessionEnvironment {
 }
 
 /**
+ * The lookup an inheriting project needs: enough of the projects store to load the row it
+ * names as its parent. Passed in rather than reached for, because the stores a resolver gets
+ * are the ones its caller already holds.
+ */
+export type ProjectsLookup = Pick<FactoryProjectsStorage, 'getById'>;
+
+/**
  * The project's environment as a session (or an environment build) sees it:
  * every `inEnvironment` link under this source-control integration in
  * position order, plus the project's settings, setup command and workdir.
+ *
+ * A project that names a parent resolves as the parent's environment with its
+ * own on top: its repositories when it has any, otherwise the parent's; its
+ * settings merged over the parent's; its setup command and workdir where it
+ * set them. One hop only, and a parent that is missing, is the project itself,
+ * or belongs to another organization is refused rather than quietly resolved
+ * as if there were no parent.
  */
 export async function resolveProjectEnvironment(
+  storage: Pick<SourceControlStorageHandle, 'projectRepositories' | 'repositories'>,
+  project: FactoryProject,
+  projects?: ProjectsLookup,
+): Promise<SessionEnvironment> {
+  const parent = await resolveEnvironmentParent(projects, project);
+  const environment = await collectEnvironment(storage, project);
+  if (!parent) return environment;
+  return inheritEnvironment(environment, await collectEnvironment(storage, parent));
+}
+
+/** The row a project inherits its environment from, or undefined when it stands alone. */
+async function resolveEnvironmentParent(
+  projects: ProjectsLookup | undefined,
+  project: FactoryProject,
+): Promise<FactoryProject | undefined> {
+  const parentId = project.parentId;
+  if (!parentId) return undefined;
+  if (parentId === project.id) {
+    throw new Error(`[Mastra Factory] Project ${project.id} names itself as its environment parent`);
+  }
+  if (!projects) {
+    throw new Error(
+      `[Mastra Factory] Project ${project.id} inherits its environment from ${parentId}, but no project store was given to load it`,
+    );
+  }
+  const parent = await projects.getById({ id: parentId });
+  if (!parent) {
+    throw new Error(
+      `[Mastra Factory] Project ${project.id} inherits its environment from ${parentId}, which no longer exists`,
+    );
+  }
+  if (parent.orgId !== project.orgId) {
+    throw new Error(
+      `[Mastra Factory] Project ${project.id} inherits its environment from ${parentId}, which belongs to another organization`,
+    );
+  }
+  if (parent.parentId) {
+    // Inheritance is one hop: a chain would make what a session boots depend on rows the
+    // caller never named. Said out loud rather than silently stopping at the parent.
+    console.warn('[Mastra Factory] Environment parent names a parent of its own; only one hop is followed', {
+      orgId: project.orgId,
+      factoryProjectId: project.id,
+      parentProjectId: parent.id,
+    });
+  }
+  return parent;
+}
+
+/** One project row's own environment: its links, settings, setup command and workdir. */
+async function collectEnvironment(
   storage: Pick<SourceControlStorageHandle, 'projectRepositories' | 'repositories'>,
   project: FactoryProject,
 ): Promise<SessionEnvironment> {
@@ -90,6 +154,23 @@ export async function resolveProjectEnvironment(
     workspaceSetupCommand: project.workspaceSetupCommand?.trim() || undefined,
     workingDirectory: workdir?.startsWith('/') ? workdir : undefined,
     settings: project.sandboxSettings ?? {},
+  };
+}
+
+/**
+ * What an inheriting project boots with: the parent's environment under the child's own.
+ * A child holding repositories of its own replaces the parent's set rather than adding to
+ * it, so a session always checks out one whole environment and never half of two. Settings
+ * merge key by key with the child winning; a child that has a key unset takes the parent's,
+ * since nothing in a stored settings document distinguishes "never set" from "cleared".
+ */
+function inheritEnvironment(child: SessionEnvironment, parent: SessionEnvironment): SessionEnvironment {
+  return {
+    factoryName: child.factoryName,
+    repos: child.repos.length > 0 ? child.repos : parent.repos,
+    workspaceSetupCommand: child.workspaceSetupCommand ?? parent.workspaceSetupCommand,
+    workingDirectory: child.workingDirectory ?? parent.workingDirectory,
+    settings: { ...parent.settings, ...child.settings },
   };
 }
 

@@ -10,7 +10,14 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { runSetupCommand, runTeardownCommand, SetupCommandError } from '../integrations/github/sandbox.js';
 import { createFactorySecretEncryption } from '../secret-encryption.js';
 import { SandboxEnvsStorage } from '../storage/domains/sandbox-envs/base.js';
-import { attachSandboxEnvRefresh, resolveSandboxEnv, sandboxBuildContext } from './sandbox-env.js';
+import {
+  attachSandboxEnvRefresh,
+  inheritedSandboxEnvRevision,
+  resolveInheritedSandboxEnv,
+  resolveInheritedSandboxEnvOrEmpty,
+  resolveSandboxEnv,
+  sandboxBuildContext,
+} from './sandbox-env.js';
 import { createSessionSetupHook } from './session-sandbox.js';
 
 const ORG = 'org-1';
@@ -332,5 +339,80 @@ describe('sandboxBuildContext', () => {
       buildEnv: { B: 'b' },
       buildEnvRevision: 'rev-b',
     });
+  });
+});
+
+describe('variables a project inherits from its environment parent', () => {
+  const PARENT = 'proj-parent';
+
+  it('takes the parent’s variables under the project’s own, each keeping its own applicability', async () => {
+    const store = await makeStore();
+    await store.set(ORG, PARENT, { name: 'NPM_TOKEN', value: 'parent-token', appliesTo: 'build' }, 'u');
+    await store.set(ORG, PARENT, { name: 'SHARED', value: 'parent', appliesTo: 'runtime' }, 'u');
+    await store.set(ORG, PROJECT, { name: 'SHARED', value: 'child', appliesTo: 'runtime' }, 'u');
+    await store.set(ORG, PROJECT, { name: 'CHILD_TOKEN', value: 'child-token', appliesTo: 'build' }, 'u');
+
+    const env = await resolveInheritedSandboxEnv(store, { orgId: ORG, projectId: PROJECT, parentProjectId: PARENT });
+
+    expect(env.build).toEqual({ NPM_TOKEN: 'parent-token', CHILD_TOKEN: 'child-token' });
+    expect(env.runtime).toEqual({ SHARED: 'child' });
+  });
+
+  it('reads exactly as a lone project does when there is no parent to inherit from', async () => {
+    const store = await makeStore();
+    await store.set(ORG, PROJECT, { name: 'OWN', value: 'own', appliesTo: 'both' }, 'u');
+
+    const lone = await resolveSandboxEnv(store, SCOPE);
+    const childless = await resolveInheritedSandboxEnv(store, { orgId: ORG, projectId: PROJECT });
+    const selfNamed = await resolveInheritedSandboxEnv(store, {
+      orgId: ORG,
+      projectId: PROJECT,
+      parentProjectId: PROJECT,
+    });
+
+    expect(childless).toEqual(lone);
+    expect(selfNamed).toEqual(lone);
+  });
+
+  it('answers empty, not loudly, when a parent row cannot be read', async () => {
+    const store = await makeStore();
+    await store.set(ORG, PROJECT, { name: 'OWN', value: 'own', appliesTo: 'runtime' }, 'u');
+    const failing = {
+      resolve: async () => {
+        throw new Error('decryption failed');
+      },
+    };
+
+    const env = await resolveInheritedSandboxEnvOrEmpty(failing, {
+      orgId: ORG,
+      projectId: PROJECT,
+      parentProjectId: PARENT,
+    });
+
+    expect(env).toEqual({ runtime: {}, build: {}, revision: '', buildRevision: '' });
+  });
+
+  it('composes the child’s revision with the parent’s, so an edit to either row shows up', async () => {
+    const store = await makeStore();
+    await store.set(ORG, PARENT, { name: 'PARENT_VAR', value: 'one', appliesTo: 'runtime' }, 'u');
+    await store.set(ORG, PROJECT, { name: 'OWN_VAR', value: 'one', appliesTo: 'runtime' }, 'u');
+    const scope = { orgId: ORG, projectId: PROJECT, parentProjectId: PARENT };
+
+    const initial = await resolveInheritedSandboxEnv(store, scope);
+    expect(initial.revision).not.toBe('');
+
+    await store.set(ORG, PARENT, { name: 'PARENT_VAR', value: 'two', appliesTo: 'runtime' }, 'u');
+    const afterParentEdit = await resolveInheritedSandboxEnv(store, scope);
+    expect(afterParentEdit.revision).not.toBe(initial.revision);
+    expect(afterParentEdit.runtime.PARENT_VAR).toBe('two');
+    expect(await inheritedSandboxEnvRevision(store, scope)).toBe(afterParentEdit.revision);
+
+    await store.set(ORG, PROJECT, { name: 'OWN_VAR', value: 'two', appliesTo: 'runtime' }, 'u');
+    const afterChildEdit = await resolveInheritedSandboxEnv(store, scope);
+    expect(afterChildEdit.revision).not.toBe(afterParentEdit.revision);
+    expect(await inheritedSandboxEnvRevision(store, scope)).toBe(afterChildEdit.revision);
+    expect(await inheritedSandboxEnvRevision(store, { orgId: ORG, projectId: PROJECT })).not.toBe(
+      afterChildEdit.revision,
+    );
   });
 });

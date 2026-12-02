@@ -51,8 +51,9 @@ import { requireExec } from './sandbox/materialization.js';
 import type { ExecutableSandbox } from './sandbox/materialization.js';
 import {
   attachSandboxEnvRefresh,
-  resolveSandboxEnv,
-  resolveSandboxEnvOrEmpty,
+  inheritedSandboxEnvRevision,
+  resolveInheritedSandboxEnv,
+  resolveInheritedSandboxEnvOrEmpty,
   sandboxBuildContext,
 } from './sandbox/sandbox-env.js';
 import {
@@ -612,7 +613,7 @@ export interface CreateWorkspaceFactoryOptions {
    * without it every session uses the default (worker) PAT. */
   workItems?: Pick<WorkItemsStorage, 'findActiveRunBindingForSession' | 'hasRunBindingForSession'>;
   /** Projects storage used to resolve a session's project environment. */
-  projects?: Pick<FactoryProjectsStorage, 'get'>;
+  projects?: Pick<FactoryProjectsStorage, 'get' | 'getById'>;
   /**
    * Called when a new sandbox is created from the project's built template
    * (not when an existing one is reattached), so the host can rebuild a
@@ -733,7 +734,7 @@ export type { SessionEnvironment, SessionEnvironmentRepo } from './environment/s
  * debounced rebuild through `onSandboxCreated`, so the template keeps up.
  */
 async function resolveSessionEnvironment(
-  projects: Pick<FactoryProjectsStorage, 'get'> | undefined,
+  projects: Pick<FactoryProjectsStorage, 'get' | 'getById'> | undefined,
   storage: SourceControlStorageHandle,
   session: SourceControlSession,
 ): Promise<
@@ -743,7 +744,7 @@ async function resolveSessionEnvironment(
   const project = await projects.get({ orgId: session.orgId, id: session.factoryProjectId });
   if (!project) return undefined;
   return {
-    environment: await resolveProjectEnvironment(storage, project),
+    environment: await resolveProjectEnvironment(storage, project, projects),
     templateHeads: project.activeTemplateHeads ?? undefined,
     project,
   };
@@ -871,14 +872,20 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     // The Factory's variables, read before construction (which is synchronous).
     const envScope =
       sandboxEnvs && session.factoryProjectId
-        ? { orgId: session.orgId, projectId: session.factoryProjectId }
+        ? {
+            orgId: session.orgId,
+            projectId: session.factoryProjectId,
+            // A project that inherits its environment reads the parent's variables too,
+            // under its own: the child's values win by name.
+            parentProjectId: sessionEnvironment?.project.parentId ?? undefined,
+          }
         : undefined;
-    const sandboxEnv = envScope ? await resolveSandboxEnvOrEmpty(sandboxEnvs!, envScope) : undefined;
+    const sandboxEnv = envScope ? await resolveInheritedSandboxEnvOrEmpty(sandboxEnvs!, envScope) : undefined;
     // Re-read when setup actually runs, which can be long after this request.
     // Runtime values ride along only so a failed setup can mask them.
     const setupEnv = async (): Promise<[Record<string, string>?, Record<string, string>?]> => {
       if (!envScope) return [];
-      const env = await resolveSandboxEnvOrEmpty(sandboxEnvs!, envScope);
+      const env = await resolveInheritedSandboxEnvOrEmpty(sandboxEnvs!, envScope);
       return [env.build, env.runtime];
     };
     // The session's own link must be part of the environment: it is the
@@ -1174,8 +1181,8 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           if (envScope && sandboxEnv) {
             attachSandboxEnvRefresh(sandbox, {
               initial: sandboxEnv,
-              revision: async () => (await sandboxEnvs!.revisions(envScope.orgId, envScope.projectId))?.revision ?? '',
-              load: () => resolveSandboxEnv(sandboxEnvs!, envScope),
+              revision: () => inheritedSandboxEnvRevision(sandboxEnvs!, envScope),
+              load: () => resolveInheritedSandboxEnv(sandboxEnvs!, envScope),
             });
           }
           // A turn can outlive the token installed when the workspace was

@@ -55,6 +55,71 @@ export async function resolveSandboxEnvOrEmpty(
   }
 }
 
+/** A project and the row whose variables it inherits, when it has one. */
+export interface InheritedSandboxEnvScope {
+  orgId: string;
+  projectId: string;
+  /** The parent's row id; absent, or the same row, means this project stands alone. */
+  parentProjectId?: string | undefined;
+}
+
+/**
+ * The variables of a project that inherits from a parent: the project's own values win by
+ * name, the rest come from the parent, and the two revisions compose so an edit to either
+ * row makes an inheriting session or build read them again. One hop only, matching the
+ * environment the variables belong to. Reads both rows in one go, so a caller that has to
+ * fail loudly still fails on either row.
+ */
+export async function resolveInheritedSandboxEnv(
+  store: Pick<SandboxEnvStore, 'resolve'>,
+  scope: InheritedSandboxEnvScope,
+): Promise<SandboxEnv> {
+  const own = await resolveSandboxEnv(store, { orgId: scope.orgId, projectId: scope.projectId });
+  const parentProjectId = scope.parentProjectId;
+  if (!parentProjectId || parentProjectId === scope.projectId) return own;
+  const parent = await resolveSandboxEnv(store, { orgId: scope.orgId, projectId: parentProjectId });
+  return {
+    runtime: { ...parent.runtime, ...own.runtime },
+    build: { ...parent.build, ...own.build },
+    revision: composeRevisions(own.revision, parent.revision),
+    buildRevision: composeRevisions(own.buildRevision, parent.buildRevision),
+  };
+}
+
+/** `resolveInheritedSandboxEnv` with `resolveSandboxEnvOrEmpty`'s tolerance of a failed read. */
+export async function resolveInheritedSandboxEnvOrEmpty(
+  store: Pick<SandboxEnvStore, 'resolve'>,
+  scope: InheritedSandboxEnvScope,
+): Promise<SandboxEnv> {
+  try {
+    return await resolveInheritedSandboxEnv(store, scope);
+  } catch (error) {
+    warnReadFailed('Could not read sandbox environment variables; starting without them', error);
+    return { runtime: {}, build: {}, revision: '', buildRevision: '' };
+  }
+}
+
+/**
+ * The revision a session watches to notice its variables changed, composed across the
+ * parent so an edit to either row refreshes an inheriting session. Reads the revisions
+ * row only, which is what a watch wants: values are re-read when this reports a change.
+ */
+export async function inheritedSandboxEnvRevision(
+  store: Pick<SandboxEnvStore, 'revisions'>,
+  scope: InheritedSandboxEnvScope,
+): Promise<string> {
+  const own = (await store.revisions(scope.orgId, scope.projectId))?.revision ?? '';
+  const parentProjectId = scope.parentProjectId;
+  if (!parentProjectId || parentProjectId === scope.projectId) return own;
+  const parent = (await store.revisions(scope.orgId, parentProjectId))?.revision ?? '';
+  return composeRevisions(own, parent);
+}
+
+/** Reads as "the child's revision on top of the parent's": a change to either one changes it. */
+function composeRevisions(child: string, parent: string): string {
+  return child && parent ? `${child}+${parent}` : child || parent;
+}
+
 /**
  * The template-build fields of a sandbox context. Omitted when the Factory has
  * no Build variables, so the template identity matches one built without them.

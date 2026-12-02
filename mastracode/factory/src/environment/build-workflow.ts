@@ -140,7 +140,7 @@ export async function checkEnvironmentBuild(
   const builds = deps.sandbox?.builds;
   const project = await deps.projects.getById({ id: projectId });
   if (!builds || !deps.sourceControl || !project) return { ...started, status: 'unknown' };
-  const environment = await resolveProjectEnvironment(deps.sourceControl.storage, project);
+  const environment = await resolveProjectEnvironment(deps.sourceControl.storage, project, deps.projects);
   const { ctx } = await environmentBuildContextWithEnv(
     project,
     environment,

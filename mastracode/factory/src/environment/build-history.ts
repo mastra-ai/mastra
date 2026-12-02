@@ -23,7 +23,7 @@ export async function readEnvironmentBuildContext(
   if (!sourceControl) return undefined;
   const project = await deps.projects.getById({ id: projectId });
   if (!project) return undefined;
-  const environment = await resolveProjectEnvironment(sourceControl.storage, project);
+  const environment = await resolveProjectEnvironment(sourceControl.storage, project, deps.projects);
   const heads =
     project.lastBuildHeads ??
     project.activeTemplateHeads ??

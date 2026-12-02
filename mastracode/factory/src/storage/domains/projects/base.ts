@@ -62,6 +62,13 @@ export interface FactoryProject {
   createdBy: string;
   name: string;
   description: string | null;
+  /**
+   * The project this one inherits its environment from: its repositories, settings and
+   * variables resolve as the parent's, with this row's own taking precedence. One hop only —
+   * a parent that itself names a parent is not followed. Null for a project that stands
+   * alone, which is every project that has not been given a parent.
+   */
+  parentId: string | null;
   /** Default model for sessions/runs started under this Factory (null = harness default). */
   defaultModelId: string | null;
   /**
@@ -130,11 +137,15 @@ export interface CreateFactoryProjectInput {
   description?: string | null;
   defaultModelId?: string | null;
   modelScope?: FactoryModelScope;
+  /** The project whose environment this one inherits, when it starts out inheriting. */
+  parentId?: string | null;
 }
 
 export interface UpdateFactoryProjectInput {
   name?: string;
   description?: string | null;
+  /** The project to inherit this one's environment from, or null to stand alone again. */
+  parentId?: string | null;
   defaultModelId?: string;
   modelScope?: FactoryModelScope;
   modelPackSet?: ModelPackSet;
@@ -160,6 +171,7 @@ export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
     created_by: { type: 'text' },
     name: { type: 'text' },
     description: { type: 'text', nullable: true },
+    parent_id: { type: 'text', nullable: true },
     default_model_id: { type: 'text', nullable: true },
     model_scope: { type: 'text', default: 'hybrid' },
     default_thinking_level: { type: 'text', default: DEFAULT_THINKING_LEVEL },
@@ -194,7 +206,10 @@ export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
     created_at: { type: 'timestamp' },
     updated_at: { type: 'timestamp' },
   },
-  indexes: [{ name: 'factory_projects_org_updated_at_idx', columns: ['org_id', 'updated_at'] }],
+  indexes: [
+    { name: 'factory_projects_org_updated_at_idx', columns: ['org_id', 'updated_at'] },
+    { name: 'factory_projects_parent_idx', columns: ['parent_id'] },
+  ],
 };
 
 interface FactoryProjectDbRow extends Record<string, unknown> {
@@ -203,6 +218,7 @@ interface FactoryProjectDbRow extends Record<string, unknown> {
   created_by: string;
   name: string;
   description: string | null;
+  parent_id: string | null;
   default_model_id: string | null;
   model_scope: string;
   default_thinking_level: string | null;
@@ -265,6 +281,7 @@ function toFactoryProject(row: FactoryProjectDbRow): FactoryProject {
     createdBy: row.created_by,
     name: row.name,
     description: row.description,
+    parentId: row.parent_id ?? null,
     defaultModelId: first?.modelId ?? null,
     modelScope: row.model_scope === 'factory' || row.model_scope === 'user' ? row.model_scope : 'hybrid',
     defaultThinkingLevel: first?.thinkingLevel ?? columnThinkingLevel,
@@ -334,6 +351,7 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
         created_by: userId,
         name: input.name,
         description: input.description ?? null,
+        parent_id: input.parentId ?? null,
         default_model_id: input.defaultModelId ?? null,
         model_scope: input.modelScope ?? 'hybrid',
         // Written here because a database created earlier keeps its old column default.
@@ -420,6 +438,7 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
         return {
           ...(changes.name !== undefined ? { name: changes.name } : {}),
           ...(changes.description !== undefined ? { description: changes.description } : {}),
+          ...(changes.parentId !== undefined ? { parent_id: changes.parentId } : {}),
           ...(changes.modelScope !== undefined ? { model_scope: changes.modelScope } : {}),
           ...(touchesModelPacks ? nextModelPackColumns(project, changes) : {}),
           ...(changes.sandboxWorkingDirectory !== undefined
