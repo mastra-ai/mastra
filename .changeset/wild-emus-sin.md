@@ -2,4 +2,7 @@
 '@mastra/core': patch
 ---
 
-Fixed a race when resuming a durable agent run on a thread. The resume now registers the run on the thread before it starts executing, so output a worker in another process produces right away is no longer published before the thread knows about the resumed run. A resumed run also takes over the thread lease under its own claim before it starts.
+Changed how a durable agent resumes a run on a thread.
+
+- If the resume cannot register the run on the thread, the resume now fails with that error and the error appears on the run's stream, as it already did when starting a run. Before, the run continued without the registration. The run stays suspended, so you can resume it again.
+- Resuming a suspended run now checks the thread lease with your pubsub's lease backend before the run continues. If the backend fails, or another run holds the thread, the resume is refused and the run stays suspended.
