@@ -421,6 +421,7 @@ async function checkLinks(
   run: KnowledgeRun,
   refs: Iterable<string>,
   limit = MAX_FEEDBACK_LINKS,
+  homeScopeId?: string,
 ): Promise<{ ids: string[]; unresolved: UnresolvedLink[]; unchecked: number }> {
   const ids = new Set<string>();
   const unresolved: UnresolvedLink[] = [];
@@ -437,8 +438,14 @@ async function checkLinks(
     try {
       ids.add((await run.page(ref)).id);
     } catch (error) {
-      if (error instanceof KnowledgeAmbiguousNameError) unresolved.push({ ref, candidates: error.candidates });
-      else if (error instanceof KnowledgeNotFoundError) unresolved.push({ ref });
+      if (error instanceof KnowledgeAmbiguousNameError) {
+        // The stored body-link index resolves a name to the one page in the linking page's home scope first.
+        const inHome = homeScopeId
+          ? await run.storage.findPagesByName({ name: ref, read: run.read, scopeId: homeScopeId, limit: 2 })
+          : [];
+        if (inHome.length === 1) ids.add(inHome[0]!.id);
+        else unresolved.push({ ref, candidates: error.candidates });
+      } else if (error instanceof KnowledgeNotFoundError) unresolved.push({ ref });
       else throw error;
     }
   }
@@ -518,11 +525,13 @@ async function rootPathNameWarning(
     if (found.id === created.id) continue;
     const rest = segments.slice(depth);
     const leaf = rest[rest.length - 1]!;
-    if (rest.length === 1) {
-      return `"${name}" was created at the root of ${scope.address} with that literal title. Section "${section}" exists: move this page there (op "move", parent "${section}") with key "${leaf}", and give it a plain title.`;
-    }
     const missing = rest.slice(0, -1);
-    return `"${name}" was created at the root of ${scope.address} with that literal title. Section "${section}" exists, but ${missing.map(key => `"${key}"`).join(', then ')} under it ${missing.length === 1 ? 'does' : 'do'} not: create ${missing.length === 1 ? 'that page' : 'those pages'} there with parent and a one-segment key each, then move this page under the last one with key "${leaf}" and a plain title.`;
+    const target = missing.length ? `${section}/${missing.join('/')}` : section;
+    const prepare = missing.length
+      ? ` but ${missing.map(key => `"${key}"`).join(', then ')} under it ${missing.length === 1 ? 'does' : 'do'} not; create ${missing.length === 1 ? 'that page' : 'those pages'} first with parent and a one-segment key each, then`
+      : '';
+    // A move keeps the page's key and title, so the recovery says so instead of promising either.
+    return `"${name}" was created at the root of ${scope.address} with that literal title${created.key ? ` and key "${created.key}"` : ' and no key'}. Section "${section}" exists;${prepare} move this page with op "move", scope "${scope.address}", parent "${target}". A move keeps its title and ${created.key ? 'key' : 'lack of a key'}: edit its name to a plain title afterwards, or, for path "${target}/${leaf}", delete it and create it again with parent "${target}" and key "${leaf}".`;
   }
   if (!PATH_LIKE_NAME.test(name)) return undefined;
   return `"${name}" was created at the root of ${scope.address} with that literal title; name is only a title, not a path. To nest, pass parent (the section's ref from a Knowledge result or pinned page) and a one-segment key.`;
@@ -1861,8 +1870,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
       const run = await start(host, context, true);
       const { storage, provenance } = run;
-      const bodyLinks = (body: string | undefined) =>
-        bestEffort(host, 'link', () => checkLinks(run, knowledgeBodyLinkRefs(body).keys()));
+      // Checks the body as saved, so a range edit's links are read in the context around them (a code fence, say).
+      const bodyLinks = (page: KnowledgePage) =>
+        bestEffort(host, 'link', () =>
+          checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
+        );
       const done = async (
         page: KnowledgePage,
         feedback?: { warning?: string; links?: Awaited<ReturnType<typeof checkLinks>> },
@@ -1901,7 +1913,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             // Only the name can change a page's ref keys here; its id, path and address stay.
             if (updated.name !== page.name) await refreshKnowledgeLinksTo(storage, [updated]);
           });
-          return done(updated, { links: await bodyLinks(args.body) });
+          return done(updated, { links: args.body === undefined ? undefined : await bodyLinks(updated) });
         }
         if (!args.scope || !args.name) throw new Error('Creating a page needs scope and name.');
         const scope = await run.targetScope(args.scope, 'contributor', 'Creating a page');
@@ -1948,7 +1960,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             parent.id === scope.id
               ? await bestEffort(host, 'placement', () => rootPathNameWarning(run, scope, created))
               : undefined,
-          links: await bodyLinks(created.body),
+          links: await bodyLinks(created),
         });
       }
 
