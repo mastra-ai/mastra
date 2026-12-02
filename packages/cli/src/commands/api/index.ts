@@ -599,10 +599,6 @@ export function registerApiCommand(program: CommanderCommand): void {
     input: 'required',
     routePlacement: 'origin',
   });
-  addAction(factoryProject, 'apply-default-model', FACTORY_API_ROUTE_CATALOG.projectApplyDefaultModel, {
-    description: 'Apply the project default model to running sessions',
-    routePlacement: 'origin',
-  });
   addAction(factoryProject, 'delete', FACTORY_API_ROUTE_CATALOG.projectDelete, {
     description: 'Delete a Factory project',
     routePlacement: 'origin',
@@ -745,6 +741,10 @@ export function registerApiCommand(program: CommanderCommand): void {
         command: `mastra api factory work-item transition <project-id> <work-item-id> '{"board":"work","stage":"planning","requestId":"00000000-0000-4000-8000-000000000000","cause":"manual","expectedRevision":1}'`,
       },
     ],
+  });
+  addAction(factoryWorkItem, 'run-state', FACTORY_API_ROUTE_CATALOG.workItemRunState, {
+    description: "Show what a card's board run records it doing, and why it needs attention when it does",
+    routePlacement: 'origin',
   });
   addAction(factoryWorkItem, 'session-repository', FACTORY_API_ROUTE_CATALOG.workItemSessionRepository, {
     description: "Show which repository a card's session starts in, or why none can",
