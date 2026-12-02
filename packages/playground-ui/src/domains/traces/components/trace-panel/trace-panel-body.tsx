@@ -153,6 +153,10 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
       !!b && ids.every(id => Math.abs((a[id] ?? 0) - (b[id] ?? Infinity)) < tolerance);
     if (matches(layout, target) || matches(layout, settledLayout.current)) return;
     queueMicrotask(() => {
+      // A column may have mounted or unmounted since (the kept span column drops as the drawer narrows);
+      // the library throws on a layout for other panels, and the new set reports its own layout.
+      const mounted = panelElements().map(panel => panel.id);
+      if (mounted.length !== ids.length || !ids.every(id => mounted.includes(id))) return;
       applyingLayout.current = true;
       try {
         settledLayout.current = group.setLayout(target);

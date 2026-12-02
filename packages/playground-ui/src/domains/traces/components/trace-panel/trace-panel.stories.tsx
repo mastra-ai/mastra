@@ -290,3 +290,42 @@ export const KeptSpanColumnWide: Story = {
     await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
   },
 };
+
+/**
+ * Resizing the drawer across the width the kept column needs: it drops and returns with no errors. A
+ * layout the library queued for three columns must not be applied once the span column has gone.
+ */
+export const KeptSpanColumnResize: Story = {
+  ...KeptSpanColumnNarrow,
+  render: args => (
+    <div data-resize-host className="h-screen" style={{ width: 1400 }}>
+      <FullComposition {...args} />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const errors: string[] = [];
+    // The browser reports a ResizeObserver loop as an error event while the drawer resizes; it is benign.
+    const onError = (event: ErrorEvent) => {
+      if (!event.message.startsWith('ResizeObserver loop')) errors.push(event.message);
+    };
+    window.addEventListener('error', onError);
+    try {
+      const host = canvasElement.querySelector<HTMLElement>('[data-resize-host]');
+      if (!host) throw new Error('resize host not rendered');
+      await waitFor(() => expect(columnWidth(canvasElement, 'trace-span')).toBeGreaterThan(0));
+      for (const width of [768, 1400, 960, 1400]) {
+        host.style.width = `${width}px`;
+        await waitFor(() =>
+          width >= 1400
+            ? expect(columnWidth(canvasElement, 'trace-span')).toBeGreaterThan(0)
+            : expect(columnWidth(canvasElement, 'trace-span')).toBeUndefined(),
+        );
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
+      await expect(errors).toEqual([]);
+    } finally {
+      window.removeEventListener('error', onError);
+    }
+  },
+};
