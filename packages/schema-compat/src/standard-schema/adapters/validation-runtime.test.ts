@@ -171,6 +171,21 @@ describe('validation runtimes: Ajv (default) and the interpreter (workerd)', () 
       expect(verdict(ajvRuntime, schema, 'a@b').valid).toBe(false);
       expect(verdict(workerdRuntime, schema, 'a@b').valid).toBe(true);
     });
+
+    // Ajv only knows the drafts it was built with: draft-07, and 2020-12 through its own class. A schema
+    // that declares any other draft fails to compile there. The interpreter validates it instead, as the
+    // declared draft for 2019-09 and draft-04, and as draft-07 otherwise.
+    it.each([
+      ['2019-09', 'https://json-schema.org/draft/2019-09/schema'],
+      ['draft-04', 'http://json-schema.org/draft-04/schema#'],
+      ['draft-06', 'http://json-schema.org/draft-06/schema#'],
+    ])('the interpreter validates a schema that declares %s, Ajv cannot compile it', (_draft, $schema) => {
+      const schema: JSONSchema7 = { $schema, type: 'object', properties: { n: { type: 'integer' } }, required: ['n'] };
+      expect(() => ajvRuntime.compile(schema)).toThrow(`no schema with key or ref "${$schema}"`);
+      expect(verdict(workerdRuntime, schema, { n: 1 })).toEqual({ valid: true, paths: [] });
+      expect(verdict(workerdRuntime, schema, { n: 1.5 })).toEqual({ valid: false, paths: ['/n'] });
+      expect(verdict(workerdRuntime, schema, {})).toEqual({ valid: false, paths: [''] });
+    });
   });
 
   describe('Ajv customization on Workers', () => {

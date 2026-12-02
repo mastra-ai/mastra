@@ -128,7 +128,11 @@ Ajv isn't available on Workers, so two Ajv-specific options throw there instead 
 - Passing `ajvOptions` to `toStandardSchema()`, for example to add custom formats or keywords.
 - Calling `getAjv()` on a wrapped schema.
 
-The interpreter accepts and rejects the same input as Ajv, except in two known cases: it accepts `0.3` as a multiple of `0.1`, and it accepts `a@b` as an `email`.
+The interpreter accepts and rejects the same input as Ajv, except in three known cases:
+
+- It accepts `0.3` as a multiple of `0.1`.
+- It accepts `a@b` as an `email`.
+- It validates schemas that declare a `$schema` other than draft-07 or 2020-12, such as 2019-09 or draft-04. Outside Workers, these schemas fail validation with a `no schema with key or ref` error.
 
 AI SDK v4 tools that define `parameters` as plain JSON Schema still fail on Workers ([#32132](https://github.com/mastra-ai/mastra/issues/32132)). Use `createTool()` for these tools instead.
 
