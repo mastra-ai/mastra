@@ -92,10 +92,10 @@ export const Failed: Story = {
       descriptionSlot="The Postgres database for this project didn’t start. Your project and its agents aren’t affected. Try again, or contact support if it keeps failing."
       iconSlot={<EmptyStateArt name="knowledge" state="failed" />}
       actionSlot={
-        <div className="flex flex-wrap items-center gap-3">
+        <>
           <Button variant="primary">Try again</Button>
           <Button>Contact support</Button>
-        </div>
+        </>
       }
       statusSlot={
         <>
@@ -120,12 +120,12 @@ export const FailedYouCanFix: Story = {
       descriptionSlot="Your organization has reached its limit of 5 environments. Delete one you no longer use, or upgrade your plan to add more."
       iconSlot={<EmptyStateArt name="environments" state="failed" />}
       actionSlot={
-        <div className="flex flex-wrap items-center gap-3">
+        <>
           <Button variant="primary">Manage environments</Button>
           <Button variant="link" iconEnd={<IconArrowUpRight />}>
             Environment limits
           </Button>
-        </div>
+        </>
       }
     />
   ),
@@ -140,12 +140,12 @@ export const Importing: Story = {
       descriptionSlot="Pages show up here as they land."
       iconSlot={<EmptyStateArt name="knowledge" state="working" />}
       actionSlot={
-        <div className="flex items-center gap-3">
+        <>
           <Button>View importer</Button>
           <Button variant="link" iconEnd={<IconArrowUpRight />}>
             How it works
           </Button>
-        </div>
+        </>
       }
       statusSlot={
         <>
@@ -170,14 +170,14 @@ export const Upgrade: Story = {
       descriptionSlot="Alerts check your traces, metrics, and scores on a schedule and notify your team when one crosses a threshold you set."
       iconSlot={<EmptyStateArt name="alerts" />}
       actionSlot={
-        <div className="flex items-center gap-3">
+        <>
           <Button variant="primary" iconEnd={<IconArrowRight />}>
             Upgrade
           </Button>
           <Button variant="link" iconEnd={<IconArrowUpRight />}>
             Learn about alerts
           </Button>
-        </div>
+        </>
       }
     />
   ),
