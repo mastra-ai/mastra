@@ -279,28 +279,17 @@ async function persistOAuthCredential({
     await authStorage.addAccount(authProviderId, credentials);
     return {};
   }
-  // Another instance may have written the file since this one read it: decide from what it holds now.
   authStorage.reload();
-  const accounts = authStorage.listAccounts(authProviderId);
+  const heldIds = new Set(authStorage.listAccounts(authProviderId).map(account => account.id));
   const replaceAccountId = 'accountId' in target ? target.accountId : undefined;
-  // As in tenant mode, a subscription already held under another account renews that one:
-  // writing it over the account aimed at would drop the aimed account and hold this one twice.
-  const heldElsewhereId = replaceAccountId
-    ? authStorage.heldAccountId(authProviderId, credentials, replaceAccountId)
-    : undefined;
-  const heldElsewhere = accounts.find(account => account.id === heldElsewhereId);
-  if (heldElsewhere) {
-    await authStorage.addAccount(authProviderId, credentials, { activate: false });
-    return { alreadySignedIn: heldElsewhere.label ? { label: heldElsewhere.label } : {} };
-  }
-  const stillHeld = accounts.some(account => account.id === replaceAccountId);
-  // A subscription removed while the flow ran becomes a new one, as in tenant mode.
-  const stored = await authStorage.addAccount(
-    authProviderId,
-    credentials,
-    stillHeld ? { replaceAccountId } : { activate: false },
-  );
-  if (stillHeld || !accounts.some(account => account.id === stored.id)) return {};
+  // As in tenant mode, a subscription already held under another account renews that one, and one
+  // whose aimed account was removed while the flow ran becomes a new one. The store decides both
+  // from the read it writes, so another instance's write can't make this overwrite the aimed account.
+  const stored = await authStorage.addAccount(authProviderId, credentials, {
+    activate: false,
+    ...(replaceAccountId ? { replaceAccountId, renewHeld: true } : {}),
+  });
+  if (stored.id === replaceAccountId || !heldIds.has(stored.id)) return {};
   return { alreadySignedIn: stored.label ? { label: stored.label } : {} };
 }
 
