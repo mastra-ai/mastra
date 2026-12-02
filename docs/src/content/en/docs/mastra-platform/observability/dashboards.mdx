@@ -5,7 +5,7 @@ description: "Build custom dashboards on Mastra platform to chart the traces, sp
 
 # Dashboards
 
-Dashboards show your [Observability](/docs/mastra-platform/observability/overview) data on the **"Metrics"** page. Your organization has a Metrics page, and so does each project, and each of these pages shows a default dashboard with a general overview of your application's health.
+Dashboards chart your [Observability](/docs/mastra-platform/observability/overview) data on the **"Dashboards"** page. Your organization has a Dashboards page, and so does each project, and each of these pages shows a default dashboard with a general overview of your application's health.
 
 In addition to the default dashboard, you can create custom dashboards for the views your team needs, such as a debugging dashboard with latency and tool errors or a cost dashboard with model spend and token usage.
 
@@ -18,7 +18,7 @@ Dashboards are shared with your whole organization. Everyone sees the same dashb
 
 ## Organization and project dashboards
 
-The organization's Metrics page and each project's Metrics page have their own dashboards:
+The organization's Dashboards page and each project's Dashboards page have their own dashboards:
 
 - Dashboards on the organization's page show data from all projects.
 - Dashboards on a project's page show data from that project only.
@@ -29,7 +29,7 @@ To see an organization dashboard for a single project, choose the project in the
 
 ## Build a widget
 
-To add a widget, start with an empty widget or pick a template, and then adjust it to fit your needs. You can show your data as a chart, KPIs, a table, or a scores card, and the editor previews the widget as you change it.
+To add a widget, start with an empty widget or pick a template, and then adjust it to fit your needs. You can show your data as a chart, KPIs, or a scores card, and the editor previews the widget as you change it.
 
 The editor is organized into views at the top, the **Data** and **Card metadata & actions** sections on the left, and the settings of whatever you select on the right.
 
@@ -39,7 +39,7 @@ A widget can hold several views, which appear as tabs on the dashboard. Select *
 
 ### Data
 
-The **Data** section lists the queries that fetch the widget's data and, under each query, what the widget draws from it, such as a chart series, a KPI, or a table column. Add a query with the **+** next to **Data**, and add something to draw from it with the **+** on the query.
+The **Data** section lists the queries that fetch the widget's data and, under each query, what the widget draws from it, such as a chart series or a KPI. Add a query with the **+** next to **Data**, and add something to draw from it with the **+** on the query.
 
 Each query reads from one source. In its settings, you pick what to measure, such as a count or a duration, add conditions to filter the data, and group the results, for example by agent, tool, or model.
 
@@ -54,17 +54,17 @@ Custom metrics and scores queries also have a **Request** setting that decides w
 
 Traces and spans can disagree on errors. When an agent recovers from a failed tool call, for example, the span for that tool call fails while the trace as a whole succeeds. See [Choose what to watch](/docs/mastra-platform/observability/alerts#choose-what-to-watch) for when to use each.
 
-A series, KPI, or column can show a query's value directly, or combine several values in a formula. An error rate, for example, is the ratio of a query that counts failed runs to a query that counts all runs. Formulas refer to queries by their **Id**, and they can add, subtract, and divide values or pick the largest value or the first one that's available.
+A series or KPI can show a query's value directly, or combine several values in a formula. An error rate, for example, is the ratio of a query that counts failed runs to a query that counts all runs. Formulas refer to queries by their **Id**, and they can add, subtract, and divide values or pick the largest value or the first one that's available.
 
 ### Card metadata & actions
 
 This section holds settings for the widget as a whole. For a chart, **Total** adds a single number for the whole time range next to the chart, such as the sum of every series.
 
-Under **Actions**, you can let a widget open the **Traces**, **Spans**, **Logs**, or **Threads** page, filtered to the data the widget shows. You can add an "Open in…" button to the widget, or open the page when someone selects a bar, point, or row, which also filters it to that group and time. Set this up when you build the widget, because whoever spots a spike later can then go straight to its cause.
+Under **Actions**, you can let a widget open the **Traces**, **Spans**, **Logs**, or **Threads** page, filtered to the data the widget shows. You can add an "Open in…" button to the widget, or open the page when someone selects a bar or point, which also filters it to that group and time. Set this up when you build the widget, because whoever spots a spike later can then go straight to its cause.
 
 ### Compare with the previous period
 
-For KPIs and tables, the **"Compare with the previous period"** switch above the preview compares the selected time range with the period of the same length right before it. If you select the last 7 days, for example, the widget compares them with the 7 days before that and shows the change next to each value, which helps a sudden drop or jump stand out.
+For KPIs, the **"Compare with the previous period"** switch above the preview compares the selected time range with the period of the same length right before it. If you select the last 7 days, for example, the widget compares them with the 7 days before that and shows the change next to each value, which helps a sudden drop or jump stand out.
 
 ## Filters and time range
 
@@ -72,7 +72,7 @@ The time range, project, and filters at the top of the page apply to every widge
 
 Filters aren't saved with the dashboard, which means each person picks their own. Your browser remembers your filters for your next visit, and because they're also part of the page's URL, you can send a teammate the link to show them exactly what you're seeing.
 
-On the organization's Metrics page, widgets that read spans can show at most 14 days. To chart a longer range, choose a project or read traces instead of spans. This is also why the cost and token templates read traces.
+On the organization's Dashboards page, widgets that read spans can show at most 14 days. To chart a longer range, choose a project or read traces instead of spans. This is also why the cost and token templates read traces.
 
 ## Edit with your team
 
