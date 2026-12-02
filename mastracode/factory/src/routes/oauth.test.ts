@@ -730,6 +730,19 @@ describe('several subscriptions of one provider', () => {
     expect((await claudeAccounts()).map(a => a.label)).toEqual(['Work', 'Home']);
   });
 
+  it('takes any name the rename dialog accepts, counting as the dialog does', async () => {
+    const app = buildApp(userA);
+    await signInClaude(app, WORK);
+    await signInClaude(app, HOME, { addAccount: true });
+    const [work, home] = await claudeAccounts();
+
+    expect((await rename(app, work!.id, '🔑'.repeat(80))).status).toBe(200);
+    expect((await rename(app, home!.id, `a${' '.repeat(80)}b`)).status).toBe(200);
+    expect((await rename(app, home!.id, '🔑'.repeat(81))).status).toBe(400);
+
+    expect((await claudeAccounts()).map(a => a.label)).toEqual(['🔑'.repeat(80), 'a b']);
+  });
+
   it("never removes another member's subscription", async () => {
     await signInClaude(buildApp(userA), WORK);
     const [work] = await claudeAccounts();

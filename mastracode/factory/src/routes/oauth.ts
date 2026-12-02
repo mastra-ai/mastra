@@ -636,8 +636,10 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
           if ('response' in ctx) return ctx.response;
 
           const body = await readJsonBody(c);
-          const label = typeof body.label === 'string' ? body.label.trim() : '';
-          if (!label || label.length > ACCOUNT_LABEL_MAX) {
+          // Same shape as a session title, whose rename dialog this shares: runs of whitespace
+          // collapse, and the cap counts code points, so an emoji is one character.
+          const label = typeof body.label === 'string' ? body.label.replace(/\s+/g, ' ').trim() : '';
+          if (!label || [...label].length > ACCOUNT_LABEL_MAX) {
             return c.json(
               { error: 'invalid_label', message: `label must be 1 to ${ACCOUNT_LABEL_MAX} characters` },
               400,
