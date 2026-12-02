@@ -135,12 +135,22 @@ export class Dispatcher {
 
   /**
    * Queues `handle` behind the connection's earlier events. Waits while too
-   * many events are pending. When `handle` resolves `false`, the event stays
-   * unhandled, so the cursor is never saved past it.
+   * many events are pending, and gives up without queueing it once `signal`
+   * aborts. When `handle` resolves `false`, the event stays unhandled, so the
+   * cursor is never saved past it.
    */
-  async dispatch(connectionId: string, handle: () => Promise<boolean | void>): Promise<void> {
+  async dispatch(connectionId: string, handle: () => Promise<boolean | void>, signal?: AbortSignal): Promise<void> {
     while (this.#pending.size >= MAX_PENDING_EVENTS) {
-      await new Promise<void>(resolve => this.#waiters.push(resolve));
+      // Events left unhandled by a stop stay pending, so only the abort can end this wait.
+      if (signal?.aborted) return;
+      await new Promise<void>(resolve => {
+        const wake = () => {
+          signal?.removeEventListener('abort', wake);
+          resolve();
+        };
+        this.#waiters.push(wake);
+        signal?.addEventListener('abort', wake, { once: true });
+      });
     }
     const order = this.#read++;
     this.#pending.add(order);
@@ -314,6 +324,8 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
   ): Promise<boolean> {
     const handler = this.#handler(event);
     if (!handler) return true;
+    // Queued behind an event a stop left unhandled: leave this one unhandled too.
+    if (signal.aborted) return false;
     const connect = event.resourceId ? context.connect.withResource(event.resourceId) : context.connect;
     const attempts = this.#options.retry?.attempts ?? DEFAULT_RETRY_ATTEMPTS;
     const delayMs = this.#options.retry?.delayMs ?? DEFAULT_RETRY_DELAY_MS;
@@ -360,19 +372,20 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
         });
         for await (const event of subscription as AsyncIterable<ConnectEvent>) {
           read = true;
-          await dispatcher.dispatch(event.connectionId, () => this.#handle(event, context, signal));
+          await dispatcher.dispatch(event.connectionId, () => this.#handle(event, context, signal), signal);
         }
       } catch (error) {
         if (!signal.aborted) {
-          if (error instanceof MastraConnectError && error.code === 'invalid_cursor') {
-            // Nothing to resume from: start at the newest event. Events since the rejected cursor are missed.
-            this.#cursor = undefined;
-            this.#atTail = true;
-          }
           if (read) failures = 0;
           const retryInMs = Math.min(max, base * 2 ** Math.min(failures++, 20));
           logger.error('Connect event worker subscription ended; subscribing again', { error, retryInMs });
           await dispatcher.drain();
+          if (error instanceof MastraConnectError && error.code === 'invalid_cursor') {
+            // Nothing to resume from: start at the newest event. Events since the rejected cursor are missed.
+            // Cleared after the drain, since a save it releases can be the rejected cursor.
+            this.#cursor = undefined;
+            this.#atTail = true;
+          }
           await sleep(retryInMs, signal);
           continue;
         }
