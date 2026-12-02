@@ -2,4 +2,4 @@
 '@mastra/playground-ui': patch
 ---
 
-Only a `reorderable` sidebar always ends with a More row for Customize sidebar. Other sidebars show More again only when it holds folded links.
+`Sidebar.Sections` takes a `customizable` prop, off by default. With it (or with `reorderable`), the sidebar always ends with a More row that opens Customize sidebar, and applies the layout saved there. Without it, the sidebar keeps its default layout and shows More only when it holds folded links, with no Customize sidebar.
