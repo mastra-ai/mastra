@@ -66,6 +66,12 @@ export interface PlatformAlertRulesIngress {
    * already holds, but files none (a raise on an incident filed elsewhere). Default true.
    */
   createCards?: boolean;
+  /**
+   * True for an incident that opened and resolved while the project was unbound: a fire lands only
+   * on a card that already holds the incident and files nothing (no new card, re-fire or reopen).
+   * Resolves and thread links are unaffected.
+   */
+  filedIncidentsOnly?: boolean;
 }
 
 export interface AlertCardRef {
@@ -313,6 +319,14 @@ export class PlatformAlertRules {
     });
 
     if (plan.kind === 'create' && input.createCards === false) return { status: 'missing' };
+    if (
+      input.filedIncidentsOnly &&
+      (event.type === 'alert.opened' || event.type === 'alert.severity_raised') &&
+      plan.kind !== 'noop' &&
+      !view?.state.incidents[event.incident.id]?.openedAt
+    ) {
+      return { status: 'missing' };
+    }
     if (plan.kind === 'noop') {
       if (plan.reason !== 'replayed' || !latest) return { status: 'missing' };
       await this.#applyHeldResolve(input, latest.card);
