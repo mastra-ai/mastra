@@ -6,19 +6,7 @@
     "oathbreaker-glm-5.3-flash"
   ],
   "reasoning": {
-    "oathbreaker-deepseek-v4.1-flash-fast": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "oathbreaker-deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "oathbreaker-glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -31,6 +19,18 @@
       }
     ],
     "oathbreaker-glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "oathbreaker-deepseek-v4.1-flash-fast": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
