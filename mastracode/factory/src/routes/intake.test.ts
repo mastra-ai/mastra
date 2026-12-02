@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Intake } from '../capabilities/intake.js';
+import { PlatformAlertsIntegration } from '../integrations/platform/alerts/integration.js';
 import { PlatformGithubIntegration } from '../integrations/platform/github/integration.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
@@ -282,6 +283,38 @@ describe('intake configuration', () => {
       expect(response.status).toBe(404);
       expect(await seed.intake.listBindings({ orgId: 'org1' })).toEqual([]);
     });
+  });
+
+  it('keeps one Mastra Alerts binding per factory when each takes its own labels', async () => {
+    const alerts = new PlatformAlertsIntegration({
+      connect: { baseUrl: 'https://api.example', accessToken: 'sk_org' },
+    });
+    const app = buildApp(orgUser, [...integrations, { id: alerts.id, intake: alerts.intake }]);
+    const put = (body: unknown) =>
+      app.request('/web/intake/bindings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const create = (name: string) => seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name } });
+    const [api, web] = [await create('api'), await create('web')];
+    const source = { integrationId: alerts.id, sourceId: 'alerts' };
+    expect((await put({ ...source, factoryProjectId: api.id, labels: ['api'] })).status).toBe(200);
+    expect((await put({ ...source, factoryProjectId: web.id, labels: ['web'] })).status).toBe(200);
+
+    const { bindings } = (await (await app.request('/web/intake/bindings')).json()) as {
+      bindings: Array<{ integrationId: string; factoryProjectId: string; labels: string[] | null }>;
+    };
+    expect(
+      bindings
+        .filter(b => b.integrationId === alerts.id)
+        .map(({ factoryProjectId, labels }) => ({ factoryProjectId, labels })),
+    ).toEqual(
+      expect.arrayContaining([
+        { factoryProjectId: api.id, labels: ['api'] },
+        { factoryProjectId: web.id, labels: ['web'] },
+      ]),
+    );
   });
 
   describe('Jira bindings shared by label', () => {

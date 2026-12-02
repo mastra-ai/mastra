@@ -19,7 +19,7 @@ Use only the `alert_*` tools. Each takes the `incidentId` from the card. They re
 - `alert_list_traces` with `{ "status": "error", "perPage": "20" }` for failing traces, then `alert_get_trace` on two or three of them for spans, inputs, errors and timing.
 - `alert_metric_aggregate` to confirm the rule's condition (rate, count or latency over the rule's window) and to compare with the hour before.
 
-Every read returns `dashboardUrl` links: one for the filtered list you read, and one on each trace, span and log row that names a trace. Keep the ones you rely on; they are your evidence.
+Reads return `dashboardUrl` links when the project has a dashboard: one for the filtered list you read, and one on each trace, span and log row that names a trace. Keep the ones you rely on; they are your evidence. When a read comes back without them, say in your diagnosis that dashboard links weren't available and carry on with your own summary; never build a URL yourself.
 
 If reads fail (a token error, "resolved too long ago", a read-token limit), say so in the diagnosis, mark the cause _unsure_, and say what you could not check. Never present a cause as confirmed without data that shows it.
 
