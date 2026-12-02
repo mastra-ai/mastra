@@ -1449,7 +1449,8 @@ function getRouteSpecificPathDefaults(route: ServerRoute): {
 }
 
 export function buildRouteRequest(route: ServerRoute, overrides: RouteRequestOverrides = {}): RouteRequestPayload {
-  const method = route.method;
+  // No HTTP request carries the method ALL; exercise such routes with GET.
+  const method = route.method === 'ALL' ? 'GET' : route.method;
   const prefix = normalizeRoutePath(overrides.prefix ?? '/api');
   let path = `${prefix}${route.path}`;
 

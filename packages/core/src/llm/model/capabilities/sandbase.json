@@ -31,6 +31,24 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "openai/gpt-5.6-terra": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "openai/gpt-5.6-sol": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "openai/gpt-5.6-luna": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
     "deepseek/deepseek-v4-flash": [
       {
         "type": "toggle"
@@ -58,25 +76,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "openai/gpt-5.6-sol": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "openai/gpt-5.6-terra": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "openai/gpt-5.6-luna": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "alibaba/qwen3.7-max": [
+    "alibaba/qwen3.7-plus": [
       {
         "type": "toggle"
       },
@@ -84,7 +84,7 @@
         "type": "budget_tokens"
       }
     ],
-    "alibaba/qwen3.7-plus": [
+    "alibaba/qwen3.7-max": [
       {
         "type": "toggle"
       },

@@ -662,6 +662,34 @@ describe('built-in board and integration handlers', () => {
       expect((decision as { message: string }).message).toContain('#pullrequestreview-99');
     });
 
+    it("sends a card resting in review back to Building once no run is in flight, for its reviewer's review or a person's", async () => {
+      const rule = defaultGithubRules.pullRequestReviewSubmitted;
+      const base = reviewContext();
+      const factoryReview = (stage: string) =>
+        reviewContext({
+          item: ruleItem({ ...item, stages: [stage] }),
+          actor: { type: 'github', login: 'factory[bot]', trusted: false, factoryAuthored: true, human: false },
+          pullRequest: { ...base.pullRequest!, factoryAuthored: true },
+          review: { id: 99, state: 'commented', url: 'https://github.test/r', body: '## Verdict: request changes' },
+        });
+      const backToBuilding = {
+        type: 'transition',
+        idempotencyKey: 'delivery-1:address-review-feedback',
+        board: 'work',
+        stage: 'execute',
+        afterRun: true,
+      };
+      // The move waits out the review run that posted it, so its verdict still lands.
+      expect(await rule?.(factoryReview('pr-review'))).toMatchObject(backToBuilding);
+      // Off review there is no verdict to move it, so the builder is woken in place.
+      expect(await rule?.(factoryReview('execute'))).toMatchObject({ type: 'sendMessage', role: 'work' });
+      // A person's change request sends it back the same way.
+      expect(await rule?.(reviewContext({ item: ruleItem({ ...item, stages: ['pr-review'] }) }))).toMatchObject({
+        ...backToBuilding,
+        message: { role: 'work', text: expect.stringContaining('#pullrequestreview-99') },
+      });
+    });
+
     it('stays quiet for reviews that are not asking for changes', async () => {
       const rule = defaultGithubRules.pullRequestReviewSubmitted;
       for (const state of ['approved', 'commented', 'dismissed']) {

@@ -32,15 +32,9 @@
         "values": ["high", "max"]
       }
     ],
-    "qwen3.8-27b": [
+    "gemma4-31b": [
       {
         "type": "toggle"
-      }
-    ],
-    "gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
       }
     ],
     "gpt-oss-20b": [
@@ -49,7 +43,13 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "gemma4-31b": [
+    "gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "qwen3.8-27b": [
       {
         "type": "toggle"
       }

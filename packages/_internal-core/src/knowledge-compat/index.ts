@@ -347,11 +347,67 @@ export function knowledgeSearchWords(query: string): string[] {
 
 /**
  * Points one matched search word earns on a page, by the best field it appears in: name, then
- * description, then body. A page whose name contains the whole query ranks first; below that, pages
- * rank by how many query words they match, and these points only break ties between pages that
- * match the same number of words.
+ * description, then body; a note's text counts like a body. They break ties between hits with the
+ * same {@link knowledgeSearchTermWeights} score and word count.
  */
 export const KNOWLEDGE_SEARCH_WEIGHTS = { name: 3, description: 2, body: 1 } as const;
+
+/**
+ * How much one matched search word counts, by how rare it is (r506): the BM25 inverse document
+ * frequency `ln(1 + (total - df + 0.5) / (df + 0.5))`, scaled by 1000 and rounded, at least 1.
+ * `total` is how many documents the search could return (readable pages and visible notes in its
+ * scope) and `df[i]` how many of them contain `words[i]`. Integers so every store sums and orders
+ * scores the same way, whether in SQL, MongoDB or JavaScript.
+ */
+export function knowledgeSearchTermWeights(df: readonly number[], total: number): number[] {
+  return df.map(count => Math.max(1, Math.round(1000 * Math.log(1 + (total - count + 0.5) / (count + 0.5)))));
+}
+
+/** One page or note hit with the keys {@link compareKnowledgeSearchHits} orders by. */
+export interface KnowledgeSearchRank {
+  /** 0 for a page whose canonical name contains the whole query, else 1 (always 1 for a note). */
+  tier: number;
+  /** Sum of the matched words' {@link knowledgeSearchTermWeights}. */
+  score: number;
+  /** How many query words matched. */
+  matched: number;
+  /** Sum of the matched words' {@link KNOWLEDGE_SEARCH_WEIGHTS} by field. */
+  points: number;
+  updatedAt: Date;
+  type: 'page' | 'note';
+  id: string;
+}
+
+/** Compares strings by code point, the order of UTF-8 bytes and of the stores' binary `ORDER BY id`. */
+function compareCodePoints(a: string, b: string): number {
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const x = a.codePointAt(i)!;
+    const y = b.codePointAt(j)!;
+    if (x !== y) return x - y;
+    i += x > 0xffff ? 2 : 1;
+    j += y > 0xffff ? 2 : 1;
+  }
+  return a.length - i - (b.length - j);
+}
+
+/**
+ * Keyword-search order, the same for pages and notes so they share one list: whole query in the name
+ * first, then highest score (rarer words count more), then most words matched, then most points, then
+ * newest, then pages before notes, then id in code point order.
+ */
+export function compareKnowledgeSearchHits(a: KnowledgeSearchRank, b: KnowledgeSearchRank): number {
+  return (
+    a.tier - b.tier ||
+    b.score - a.score ||
+    b.matched - a.matched ||
+    b.points - a.points ||
+    b.updatedAt.getTime() - a.updatedAt.getTime() ||
+    (a.type === b.type ? 0 : a.type === 'page' ? -1 : 1) ||
+    compareCodePoints(a.id, b.id)
+  );
+}
 
 /**
  * Why `key` can't be a Knowledge page key, or undefined when it can. Keys are one path segment:
