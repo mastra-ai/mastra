@@ -12,3 +12,5 @@ export type { AgentSettingsType, ChatProps, ModelSettings } from './types';
 export { AgentChatFeaturesProvider, useAgentThreadInput } from './features';
 export { ThreadsPanelContext } from './use-threads-panel';
 export type { AgentChatFeatures, AgentChatSlots, AgentChatThreadInput } from './features';
+export { ComposerModelNotices, ComposerModelPicker } from './composer-model';
+export type { AgentChatModel } from './composer-model';

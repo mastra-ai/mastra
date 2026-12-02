@@ -1,0 +1,19 @@
+---
+'@mastra/playground-ui': minor
+---
+
+The agent chat composer now renders its own model picker, and the notice under it, from model data the app passes as `model` in `AgentChatFeaturesProvider`: providers, the pick, `onValueChange`, the agent's default model, `reset`, and optionally `loading`, `lockedLabel` and `warning`. Without `model`, the composer shows no picker.
+
+The `modelSwitcher` and `modelWarning` slots are removed: pass `model` instead.
+
+```tsx
+<AgentChatFeaturesProvider
+  value={{
+    model: {
+      providers,
+      value: { provider: 'openai', model: 'gpt-5-mini' },
+      onValueChange: next => setModel(next),
+    },
+  }}
+>
+```

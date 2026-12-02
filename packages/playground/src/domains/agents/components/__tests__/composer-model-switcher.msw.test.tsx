@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 import type { ListAgentsModelProvidersResponse } from '@mastra/client-js';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
+import { ComposerModelNotices, ComposerModelPicker } from '@mastra/playground-ui/domains/agents/chat';
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
-import { afterEach, describe, expect, it } from 'vitest';
 
+import { afterEach, describe, expect, it } from 'vitest';
 import { PlaygroundModelProvider } from '../../context/playground-model-context';
-import { ComposerModelSwitcher, ComposerModelWarning } from '../composer-model-switcher';
+import { useComposerModel } from '../../hooks/use-composer-model';
 import {
   gatewayProviders,
   missingKeyProviders,
@@ -19,6 +20,18 @@ import {
 import { ModelSetupGuide } from '@/domains/llm/components/model-setup-guide';
 import { closeModelSetupGuide } from '@/domains/llm/model-setup';
 import { server } from '@/test/msw-server';
+
+/** The composer's model picker and the notice under it, on Studio's model data, as the chat renders them. */
+function ComposerModel() {
+  const model = useComposerModel();
+  if (!model) return null;
+  return (
+    <>
+      <ComposerModelPicker model={model} />
+      <ComposerModelNotices model={model} />
+    </>
+  );
+}
 
 const BASE_URL = 'http://localhost:4111';
 
@@ -59,8 +72,7 @@ const renderSwitcher = (agentModel?: { provider: string; model: string }) => {
         <MemoryRouter>
           <TooltipProvider>
             <PlaygroundModelProvider defaultProvider={agentModel?.provider} defaultModel={agentModel?.model}>
-              <ComposerModelSwitcher />
-              <ComposerModelWarning />
+              <ComposerModel />
             </PlaygroundModelProvider>
             {/* Studio's layout mounts the guide once for every picker. */}
             <ModelSetupGuide />
@@ -79,7 +91,7 @@ afterEach(() => {
   window.MASTRA_PLATFORM_PROJECT_ID = undefined;
 });
 
-describe('ComposerModelSwitcher', () => {
+describe("the composer's model picker", () => {
   describe('when the providers request is still in flight', () => {
     it('reserves the picker footprint with a skeleton until providers resolve', async () => {
       const providersGate = createGate();

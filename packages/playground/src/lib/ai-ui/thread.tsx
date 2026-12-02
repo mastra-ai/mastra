@@ -15,7 +15,7 @@ import { toast } from 'sonner';
 import { BrowserThumbnail, useBrowserSession } from '@/domains/agents';
 import { AgentChannelsCard } from '@/domains/agents/components/agent-channels/agent-channels-card';
 import { ComposerModelSettings } from '@/domains/agents/components/composer-model-settings';
-import { ComposerModelSwitcher, ComposerModelWarning } from '@/domains/agents/components/composer-model-switcher';
+import { useComposerModel } from '@/domains/agents/hooks/use-composer-model';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 import { useVoiceCall, VoiceCallButton, VoiceCallPanel } from '@/domains/voice';
 
@@ -23,7 +23,7 @@ export type { ThreadProps };
 
 /**
  * Studio chat surface. The thread and composer live in playground-ui; this
- * wrapper supplies the Studio-only slots (voice, browser, model switcher).
+ * wrapper supplies the Studio-only slots (voice, browser) and the model the composer's picker shows.
  */
 export function Thread(props: ThreadProps) {
   const threadInput = useAgentThreadInput(props.threadId);
@@ -62,6 +62,8 @@ function StudioThreadFeatures({
     onCallStarted: props.refreshThreadList,
   });
 
+  const model = useComposerModel();
+
   return (
     <AgentChatFeaturesProvider
       value={{
@@ -70,12 +72,11 @@ function StudioThreadFeatures({
         mcpAppTools,
         readAloud,
         browser: { hasSession: browser.hasSession, viewMode: browser.viewMode },
+        model,
         slots: {
           LoadingSkeleton: ChatMessagesLoadingSkeleton,
           channelsCard: agentId => <AgentChannelsCard agentId={agentId} />,
           browserThumbnail: agentName => <BrowserThumbnail agentName={agentName} />,
-          modelWarning: <ComposerModelWarning />,
-          modelSwitcher: <ComposerModelSwitcher />,
           modelSettings: agentId => <ComposerModelSettings agentId={agentId} />,
           speechInput: speechProps => <SpeechInput {...speechProps} />,
           voiceCallPanel: <VoiceCallPanel voiceCall={voiceCall} />,

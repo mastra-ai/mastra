@@ -3,7 +3,7 @@ export * from './components/agent-chat';
 export * from './context';
 export * from './components/agent-metadata';
 export * from './components/chat-threads';
-export * from './components/composer-model-switcher';
+export { useComposerModel } from './hooks/use-composer-model';
 export * from '@mastra/playground-ui/domains/agents/extract-prompt';
 export * from './components/memory-sidebar/agent-memory';
 export * from './components/agent-layout';

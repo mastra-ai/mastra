@@ -2,6 +2,7 @@
 import { createContext, useContext, useMemo, useState } from 'react';
 import type { ComponentType, Dispatch, ReactNode, SetStateAction } from 'react';
 import type { ComposerAttachment } from './attachments/composer-attachments';
+import type { AgentChatModel } from './composer-model';
 import { ThreadInputContext } from './drafts/thread-input-context';
 import type { ThreadProps } from './thread';
 import type { AgentSettingsType } from './types';
@@ -44,8 +45,7 @@ export interface AgentChatSlots {
   LoadingSkeleton?: ComponentType;
   channelsCard?: (agentId: string) => ReactNode;
   browserThumbnail?: (agentName?: string) => ReactNode;
-  modelWarning?: ReactNode;
-  modelSwitcher?: ReactNode;
+  /** Beside the composer's model picker, such as temperature and how the chat runs. */
   modelSettings?: (agentId: string) => ReactNode;
   speechInput?: (props: { agentId?: string; onTranscript: (text: string) => void }) => ReactNode;
   voiceCallPanel?: ReactNode;
@@ -75,6 +75,8 @@ export interface AgentChatFeatures {
   observationalMemory?: AgentChatObservationalMemory;
   refreshWorkingMemory?: () => void | Promise<unknown>;
   modelOverride?: string;
+  /** The composer's model picker and the notice under it. Without it, the composer shows no picker. */
+  model?: AgentChatModel;
   settings?: AgentSettingsType;
   mcpAppTools?: ThreadProps['mcpAppTools'];
   /**

@@ -1,4 +1,5 @@
 import type { BuilderModelPolicy } from '@mastra/client-js';
+import { ComposerModelNotices, ComposerModelPicker } from '@mastra/playground-ui/domains/agents/chat';
 import { useChatSend } from '@mastra/playground-ui/domains/chat/context/chat-context';
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -20,9 +21,21 @@ import {
   workingMemory,
 } from './fixtures/thread-preferences';
 import { buildBuilderSettings } from '@/domains/agent-builder/hooks/__tests__/fixtures/builder-settings';
-import { ComposerModelSwitcher, ComposerModelWarning } from '@/domains/agents/components/composer-model-switcher';
+import { useComposerModel } from '@/domains/agents/hooks/use-composer-model';
 import { ChatProvider } from '@/lib/ai-ui/chat/chat-provider';
 import { server } from '@/test/msw-server';
+
+/** The composer's model picker and the notice under it, on Studio's model data, as the chat renders them. */
+function ComposerModel() {
+  const model = useComposerModel();
+  if (!model) return null;
+  return (
+    <>
+      <ComposerModelPicker model={model} />
+      <ComposerModelNotices model={model} />
+    </>
+  );
+}
 
 const BASE_URL = 'http://localhost:4111';
 const defaults = { modelSettings: { temperature: 0.9, maxSteps: 5, chatWithLegacyStream: true } };
@@ -34,8 +47,7 @@ function Controls() {
   const send = useChatSend();
   return (
     <>
-      <ComposerModelSwitcher />
-      <ComposerModelWarning />
+      <ComposerModel />
       <output>
         {model}:{settings?.modelSettings.temperature}
       </output>
