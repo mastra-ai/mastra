@@ -344,7 +344,7 @@ export const AgentCMSBlock = ({
   }
 
   return (
-    <ContentBlock index={index} draggableId={block.id} className={cn('group/block', className)}>
+    <ContentBlock index={index} draggableId={block.id} className={cn('group/block mb-2', className)}>
       {(dragHandleProps: DraggableProvidedDragHandleProps | null) => (
         <InlineBlockContent
           index={index}

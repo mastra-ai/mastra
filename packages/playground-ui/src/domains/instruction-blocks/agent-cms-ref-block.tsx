@@ -236,7 +236,7 @@ export const AgentCMSRefBlock = ({
   readOnly = false,
 }: AgentCMSRefBlockProps) => {
   return (
-    <ContentBlock index={index} draggableId={block.id} className={cn('group/block', className)}>
+    <ContentBlock index={index} draggableId={block.id} className={cn('group/block mb-2', className)}>
       {(dragHandleProps: DraggableProvidedDragHandleProps | null) => (
         <RefBlockContent
           index={index}
