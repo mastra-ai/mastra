@@ -8,9 +8,9 @@ import type { Activity, ActivityPeriod, RunsState } from './activity-model';
 import { ActivityPeriodMenu } from './activity-period-menu';
 import { ActivityReveal } from './activity-reveal';
 import { ActivityTotals } from './activity-totals';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Metadata } from '@/ds/components/Metadata';
 import { Txt } from '@/ds/components/Txt';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconScript } from '@/ds/icons/central/IconScript';
 import { textStyle } from '@/ds/primitives/text';
 import { focusRing } from '@/ds/primitives/transitions';
@@ -94,12 +94,9 @@ export function ActivityBand({ period, onPeriodChange, activity, runs, live, rec
           </div>
           <div className="flex items-center gap-4">
             {activity.totals.shipped > 0 && recap && <div className="relative z-10">{recap}</div>}
-            <IconChevronDownMedium
-              aria-hidden
-              className={cn(
-                'size-icon-sm text-muted-foreground transition-[rotate,color] duration-slow ease-out-custom group-has-[[aria-controls]:hover]/band:text-foreground motion-reduce:transition-none',
-                open && 'rotate-180',
-              )}
+            <DisclosureChevron
+              open={open}
+              className="size-icon-sm text-muted-foreground group-has-[[aria-controls]:hover]/band:text-foreground"
             />
           </div>
         </div>
