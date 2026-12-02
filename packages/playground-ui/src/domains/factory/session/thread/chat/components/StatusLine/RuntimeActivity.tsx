@@ -3,7 +3,7 @@ import type { OMWorkByBudget } from '../../services/om';
 
 import { omWork } from '../../services/om';
 import { agentGlyph } from '@/ds/components/AgentIndicator';
-import { ProgressStatus } from '@/ds/components/ProgressStatus';
+import { RollingText } from '@/ds/components/RollingText';
 
 const MemoryGlyph = agentGlyph('memory');
 
@@ -22,7 +22,9 @@ export function RuntimeActivity() {
   return (
     <>
       {label && (
-        <ProgressStatus appearance="inline" messages={label} icon={<MemoryGlyph size={13} />} className={statusItem} />
+        <span className={statusItem}>
+          <MemoryGlyph size={13} /> <RollingText shimmer>{label}</RollingText>
+        </span>
       )}
       {runtime.tokensPerSec > 0 && <span className={statusItem}>{runtime.tokensPerSec} tok/s</span>}
     </>

@@ -2,20 +2,16 @@
 '@mastra/playground-ui': minor
 ---
 
-Added `ProgressStatus`, a status for long waits such as provisioning, deploying or running an experiment, to use in place of a disabled busy button. It says what is happening in one or more sentences that roll from one to the next with a blur, shimmers while the work runs, and is announced to screen readers as it changes. By default it is a compact, non-interactive pill the size of a button; `appearance="inline"` takes the typography of where it is placed, for a status line, a card row or a description.
+Added `ProgressStatus` for setup screens that wait on a long setup (provisioning a database, creating storage), to use in place of a disabled busy button. It is a compact, non-interactive pill the size of a button, with a spinner and a few words that roll from one step to the next with a blur and shimmer. Screen readers hear each step.
 
 ```tsx
 import { ProgressStatus } from '@mastra/playground-ui/components/ProgressStatus';
 
-// Sentences shown in order, every 3 seconds, holding on the last (or `order="loop"` / `order="shuffle"`)
-<ProgressStatus messages={['Creating a database…', 'Applying migrations…', 'Almost there…']} />
+// Steps shown in order, every 3 seconds, staying on the last
+<ProgressStatus messages={['Setting up', 'Creating storage', 'Almost ready']} />
 
-// One sentence from real progress: it rolls whenever it changes
-<ProgressStatus messages={deploy.statusText} />
+// One step from real progress: it rolls whenever it changes
+<ProgressStatus messages={deploy.step} />
 ```
 
-`RollingText` is the motion on its own: text that rolls to its new words whenever they change. Factory's activity lines, status line and board card status, and the experiment run screen, now use it.
-
-**Removed**
-
-- `RotatingText`: use `<ProgressStatus appearance="inline" messages={messages} order="shuffle" icon={false} />`.
+Added `RollingText`, the motion on its own: text that rolls to its new words with a blur whenever they change, with an optional shimmer. `RotatingText` now rolls between its messages too, and Factory's activity lines and memory status use the same motion.
