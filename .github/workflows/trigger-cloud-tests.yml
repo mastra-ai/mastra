@@ -21,10 +21,19 @@ jobs:
     if: ${{ github.repository == 'mastra-ai/mastra' }}
     runs-on: starsling-ubuntu-26.04
     steps:
+      # The branch tip, not the event's commit: if runs arrive out of order and an older one survives,
+      # it still sends the newest commit.
+      - name: Resolve branch tip
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)" >> "$GITHUB_OUTPUT"
+
       - name: Trigger mastra-cloud integration tests
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
         with:
           token: ${{ secrets.MASTRA_CLOUD_PAT }}
           repository: mastra-ai/mastra-cloud
           event-type: test-mastra-branch
-          client-payload: '{"branch": "${{ github.ref_name }}", "sha": "${{ github.sha }}"}'
+          client-payload: '{"branch": "${{ github.ref_name }}", "sha": "${{ steps.tip.outputs.sha }}"}'
