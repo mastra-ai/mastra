@@ -256,7 +256,7 @@ describe('Mastra — workflow scheduler integration', () => {
       }
     });
 
-    it.each(['colocated', 'copied payload', 'local fan-out', 'split'] as const)(
+    it.each(['colocated', 'copied payload', 'local fan-out', 'unnumbered retry', 'split'] as const)(
       'runs the scheduled fire once with %s workers',
       async topology => {
         vi.stubEnv('MASTRA_WORKERS', undefined);
@@ -267,7 +267,38 @@ describe('Mastra — workflow scheduler integration', () => {
             return super.subscribe(topic, cb, topic === 'workflows' ? { ...options, group: undefined } : options);
           }
         }
-        const pubsub = topology === 'local fan-out' ? new LocalFanoutPubSub() : new EventEmitterPubSub();
+        let unnumberedNacks = 0;
+        class UnnumberedPubSub extends EventEmitterPubSub {
+          #wrappers = new WeakMap<EventCallback, EventCallback>();
+
+          override subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions): Promise<void> {
+            if (topic !== 'workflows') return super.subscribe(topic, cb, options);
+            const wrapper: EventCallback = (event, ack, nack, extend) => {
+              if (event.type !== 'workflow.start') return cb(event, ack, nack, extend);
+              return cb(
+                { ...event, deliveryAttempt: undefined },
+                ack,
+                async () => {
+                  if (++unnumberedNacks === 1) await nack?.();
+                  else await ack?.();
+                },
+                extend,
+              );
+            };
+            this.#wrappers.set(cb, wrapper);
+            return super.subscribe(topic, wrapper, options);
+          }
+
+          override unsubscribe(topic: string, cb: EventCallback): Promise<void> {
+            return super.unsubscribe(topic, this.#wrappers.get(cb) ?? cb);
+          }
+        }
+        const pubsub =
+          topology === 'local fan-out'
+            ? new LocalFanoutPubSub()
+            : topology === 'unnumbered retry'
+              ? new UnnumberedPubSub()
+              : new EventEmitterPubSub();
         const deliver = pubsub.publish.bind(pubsub);
         const publish = vi.spyOn(pubsub, 'publish');
         if (topology === 'copied payload') {
@@ -298,6 +329,18 @@ describe('Mastra — workflow scheduler integration', () => {
           await owner.mastra.startWorkers();
           await waitForScheduler(owner.mastra);
           const { runId } = await makeDue(storage, owner.wf.id);
+          let injectedFailure = false;
+          const workflowsStore = (await storage.getStore('workflows'))!;
+          const load = workflowsStore.loadWorkflowSnapshot.bind(workflowsStore);
+          if (topology === 'unnumbered retry') {
+            vi.spyOn(workflowsStore, 'loadWorkflowSnapshot').mockImplementation(args => {
+              if (args.runId === runId && !injectedFailure) {
+                injectedFailure = true;
+                return Promise.reject(new Error('Temporary snapshot read failure'));
+              }
+              return load(args);
+            });
+          }
           await owner.mastra.scheduler!.tick();
 
           const [expected, unexpected] = topology === 'split' ? [sibling, owner] : [owner, sibling];

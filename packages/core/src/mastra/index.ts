@@ -882,7 +882,7 @@ const attachedLoggerOwners = new WeakMap<object, unknown>();
 // Retain claimant and dedup state across local redeliveries without keeping it for the lifetime of the process.
 const localScheduledStarts = new TTLCache<
   string,
-  { claimant: Mastra; deliveries: Map<number, Promise<WorkflowEventResult>> }
+  { claimant: Mastra; deliveries: Map<number | undefined, Promise<WorkflowEventResult>> }
 >({ ttl: 60 * 60 * 1000 });
 
 /**
@@ -8122,12 +8122,22 @@ export class Mastra<
       const localStart = localScheduledStarts.get(event.data.localScheduleDispatchId);
       if (localStart && localStart.claimant.#pubsub.__rawBus() === this.#pubsub.__rawBus()) {
         // Some adapters fan local publishes out to every callback, even in the same group.
-        const attempt = event.deliveryAttempt ?? 1;
+        const attempt = event.deliveryAttempt;
         const existing = localStart.deliveries.get(attempt);
         if (existing) return existing;
         const delivery = localStart.claimant.#consumeDelegatedWorkflowEvent(event);
-        if (delivery) localStart.deliveries.set(attempt, delivery);
-        return delivery;
+        if (!delivery) return undefined;
+        // Without an attempt number, the next redelivery uses the same key. Share the
+        // in-flight result, but evict a retryable failure before the worker nacks it.
+        const result =
+          attempt === undefined
+            ? delivery.then(outcome => {
+                if (!outcome.ok && outcome.retry) localStart.deliveries.delete(attempt);
+                return outcome;
+              })
+            : delivery;
+        localStart.deliveries.set(attempt, result);
+        return result;
       }
     }
     if (!event.runId) return undefined;
