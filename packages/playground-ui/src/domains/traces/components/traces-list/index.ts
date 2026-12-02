@@ -1,6 +1,7 @@
 import { TracesListEmpty } from './traces-list-empty';
 import { TracesListHeader } from './traces-list-header';
 import { TracesListLoadMore } from './traces-list-load-more';
+import { TracesListLoadMoreError } from './traces-list-load-more-error';
 import { TracesListLoadingMore } from './traces-list-loading-more';
 import { TracesListRoot } from './traces-list-root';
 import { TracesListRows } from './traces-list-rows';
@@ -27,6 +28,7 @@ export const TracesList = Object.assign(TracesListRoot, {
   Rows: TracesListRows,
   Skeleton: TracesListSkeleton,
   LoadMore: TracesListLoadMore,
+  LoadMoreError: TracesListLoadMoreError,
   LoadingMore: TracesListLoadingMore,
 });
 
@@ -36,6 +38,7 @@ export type { TracesListEmptyProps } from './traces-list-empty';
 export type { TracesListRowsProps } from './traces-list-rows';
 export type { TracesListSkeletonProps } from './traces-list-skeleton';
 export type { TracesListLoadMoreProps } from './traces-list-load-more';
+export type { TracesListLoadMoreErrorProps } from './traces-list-load-more-error';
 export type { TracesListLoadingMoreProps } from './traces-list-loading-more';
 export type { TracesListColumn } from './traces-list-column';
 export { spanListColumns, threadListColumns, traceListColumns } from './trace-list-column-sets';

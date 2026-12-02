@@ -57,11 +57,15 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
   );
 
   // A refresh in flight waits: a next-page request would cancel it. The sentinel mounts again once it lands.
-  const canLoadMore = list.hasNextPage && !list.isFetching;
-  const footer = list.isFetchingNextPage ? (
-    <SpansExplorer.LoadingMore />
-  ) : (
-    canLoadMore && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+  const canLoadMore = list.hasNextPage && !list.isFetchNextPageError && !list.isFetching;
+  // The rows loaded before a failed page stay above its retry.
+  const pageFailed = list.isFetchNextPageError && !list.isFetching;
+  const footer = (
+    <>
+      {list.isFetchingNextPage && <SpansExplorer.LoadingMore />}
+      {pageFailed && <SpansExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
+      {canLoadMore && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
+    </>
   );
 
   const spansList = (
@@ -100,7 +104,7 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
             </ActionRow>
           }
           chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
-          fallback={list.isError && <SpansExplorer.ListError error={list.error} />}
+          fallback={list.isError && !list.isFetchNextPageError && <SpansExplorer.ListError error={list.error} />}
         >
           {list.isLoading ? <SpansExplorer.ListSkeleton /> : spansList}
         </SpansExplorer.Body>

@@ -204,8 +204,14 @@ export function observabilityExplorerServer({
   logs = false,
   threads = false,
   withCapabilities = true,
+  tracePages,
 }: {
   traceQuery: boolean;
+  /**
+   * `query_traces` lists one trace per page; a later page fails while `failLaterPages` returns true.
+   * Omitted: every matching trace on one page.
+   */
+  tracePages?: { failLaterPages: () => boolean };
   logs?: boolean;
   /** The store also runs thread queries: `query_threads` lists one thread per run, and `get_span` reads a span. */
   threads?: boolean;
@@ -224,7 +230,11 @@ export function observabilityExplorerServer({
         record('query_traces', args);
         const request = traceQueryRequestSchema.parse(args);
         const rows = traces.filter(trace => matches(request.where, trace)).map(queryRow);
-        return traceQueryResponseSchema.parse({ traces: rows, page: { next: null } });
+        if (!tracePages) return traceQueryResponseSchema.parse({ traces: rows, page: { next: null } });
+        const index = Number(request.page?.after ?? 0);
+        if (index > 0 && tracePages.failLaterPages()) throw new Error('Storage timed out');
+        const next = index + 1 < rows.length ? String(index + 1) : null;
+        return traceQueryResponseSchema.parse({ traces: rows.slice(index, index + 1), page: { next } });
       },
     }),
   };
@@ -265,9 +275,10 @@ export function observabilityExplorerServer({
       id: 'query_threads',
       description: 'Queries threads',
       inputSchema: z.object({}).passthrough(),
+      outputSchema: threadQueryResponseSchema,
       execute: async args => {
         record('query_threads', args);
-        return threadQueryResponseSchema.parse({ threads: traces.map(threadRow), page: { next: null } });
+        return { threads: traces.map(threadRow), page: { next: null } };
       },
     }),
     get_span: createTool({

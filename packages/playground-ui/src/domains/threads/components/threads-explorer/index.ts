@@ -8,6 +8,7 @@ import { ThreadsExplorerListHeader } from './threads-explorer-list-header';
 import { ThreadsExplorerListRows } from './threads-explorer-list-rows';
 import { ThreadsExplorerListSkeleton } from './threads-explorer-list-skeleton';
 import { ThreadsExplorerLoadMore } from './threads-explorer-load-more';
+import { ThreadsExplorerLoadMoreError } from './threads-explorer-load-more-error';
 import { ThreadsExplorerLoadingMore } from './threads-explorer-loading-more';
 import { ThreadsExplorerRoot } from './threads-explorer-root';
 
@@ -15,7 +16,8 @@ import { ThreadsExplorerRoot } from './threads-explorer-root';
  * The threads page as a compound component that never fetches and takes no loading or error flag. The host
  * loads the store's capabilities, the threads (`useThreadsListSource` with `useThreadsListRequest(…).query`),
  * the filter fields (`useThreadsFilterBarFields`) and the columns picker's support (`useColumnsMenuSupport`),
- * and renders each part's skeleton or error until its records arrive. The open thread shows in the host's
+ * and renders each part's skeleton or error until its records arrive (`ListError` when the list failed,
+ * `LoadMoreError` under the loaded rows when a later page failed). The open thread shows in the host's
  * own drawer (e.g. a `TraceThreadPanelView` around a `ThreadTrace` composition).
  *
  * @example
@@ -49,6 +51,7 @@ export const ThreadsExplorer = Object.assign(ThreadsExplorerRoot, {
   ListSkeleton: ThreadsExplorerListSkeleton,
   ListError: ThreadsExplorerListError,
   LoadMore: ThreadsExplorerLoadMore,
+  LoadMoreError: ThreadsExplorerLoadMoreError,
   LoadingMore: ThreadsExplorerLoadingMore,
 });
 

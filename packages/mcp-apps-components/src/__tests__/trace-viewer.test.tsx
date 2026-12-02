@@ -263,6 +263,21 @@ it('keeps the loaded rows while a later delivery of the same trace reloads its p
   expect(await spanRow("tool: 'get-weather'")).toBeTruthy();
 });
 
+it('drops the spans a later delivery no longer holds when it arrives as one complete page', async () => {
+  const mcp = traceServer({ pageSize: 1 });
+  const bridge = await openTrace(mcp, 'trace-1');
+  expect(await spanRow("tool: 'get-weather'")).toBeTruthy();
+
+  // The host hands the same trace again, whole on one page and without its tool span.
+  const [root, llm] = traceSpans;
+  await bridge.sendToolResult({
+    content: [{ type: 'text', text: JSON.stringify({ traceId: 'trace-1', spanCount: 2, spans: [root, llm] }) }],
+  });
+
+  await waitFor(() => expect(screen.queryByLabelText("View details for span tool: 'get-weather'")).toBeNull());
+  expect(await spanRow("llm: 'gpt-5'")).toBeTruthy();
+});
+
 it('reloads the open span when the same trace is handed again', async () => {
   const mcp = traceServer();
   const bridge = await openTrace(mcp, 'trace-1');

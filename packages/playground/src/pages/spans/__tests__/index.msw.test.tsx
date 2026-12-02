@@ -632,6 +632,36 @@ describe('Spans page', () => {
     });
   });
 
+  describe('when the next page fails', () => {
+    const { intersect } = useMockIntersectionObserver();
+
+    it('keeps the loaded spans, and loads the page on "Try again"', async () => {
+      let failNextPage = true;
+      setSpansHandlers(spanQueryCapabilities, { first: spansFirstPage });
+      server.use(
+        http.post(SPANS_QUERY_URL, async ({ request }) => {
+          const body: QuerySpansInput = await request.clone().json();
+          if (body.page?.after !== SPANS_PAGE_TWO_CURSOR) return;
+          if (failNextPage) return HttpResponse.json({ error: 'Storage timed out' }, { status: 500 });
+          return HttpResponse.json(spansLastPage);
+        }),
+      );
+
+      renderPage();
+      await screen.findByText('agent run: weather');
+      act(() => intersect(true));
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not load more spans.');
+      expect(screen.getByText('agent run: weather')).toBeTruthy();
+
+      failNextPage = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('workflow run: onboarding')).toBeTruthy();
+      expect(screen.getByText('agent run: weather')).toBeTruthy();
+    });
+  });
+
   describe('when the end of the list scrolls into view while the list refreshes', () => {
     const { intersect } = useMockIntersectionObserver();
 

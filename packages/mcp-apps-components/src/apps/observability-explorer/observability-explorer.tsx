@@ -233,10 +233,14 @@ function TracesList({
   // A failed page waits for the reader's retry, instead of asking again on every scroll.
   // A refresh in flight waits too: a next-page request would cancel it. The sentinel mounts again once it lands.
   const canLoadMore = list.hasNextPage && !list.error && !list.isFetching;
-  const footer = list.isFetchingNextPage ? (
-    <TracesExplorer.LoadingMore />
-  ) : (
-    canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+  // The rows loaded before a failed page stay above its retry.
+  const pageFailed = list.isFetchNextPageError && !list.isFetching;
+  const footer = (
+    <>
+      {list.isFetchingNextPage && <TracesExplorer.LoadingMore />}
+      {pageFailed && <TracesExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
+      {canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
+    </>
   );
 
   // No usage columns here: the app's tools serve no metrics.
@@ -277,7 +281,10 @@ function TracesList({
             </div>
           }
           chart={<TracesHistogram filters={state.filters} capabilities={capabilities.data} />}
-          fallback={list.error && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />}
+          fallback={
+            list.error &&
+            !list.isFetchNextPageError && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />
+          }
         >
           {listSlot}
         </TracesExplorer.Body>

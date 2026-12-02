@@ -1,18 +1,32 @@
 // @vitest-environment jsdom
+import type { FeedbackListResponse } from '@mastra/react/hooks/feedback';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { feedbackRecord, listFeedbackResponse } from '../../hooks/__tests__/fixtures/trace-feedback';
 import { FeedbackThread } from '../feedback-thread';
-import type { FeedbackThreadListProps, FeedbackThreadProps } from '../feedback-thread';
+import type { FeedbackThreadComposerProps, FeedbackThreadItemsProps, FeedbackThreadProps } from '../feedback-thread';
 
 afterEach(() => cleanup());
 
-/** The thread with a loaded page: the composer and its list, as a host composes them. */
-function Thread({ onSubmit, variant, ...list }: Omit<FeedbackThreadProps, 'children'> & FeedbackThreadListProps) {
+type ThreadProps = Pick<FeedbackThreadProps, 'variant'> &
+  FeedbackThreadComposerProps &
+  Omit<FeedbackThreadItemsProps, 'items'> & {
+    feedbackData: FeedbackListResponse;
+    onPageChange?: (page: number) => void;
+  };
+
+/** The thread with a loaded page: the composer, the page's feedback and its paging, as a host composes them. */
+function Thread({ variant, onSubmit, feedbackData, onPageChange = () => {}, onDelete, onMarkReviewed }: ThreadProps) {
   return (
-    <FeedbackThread onSubmit={onSubmit} variant={variant}>
-      <FeedbackThread.List {...list} />
+    <FeedbackThread variant={variant}>
+      <FeedbackThread.Composer onSubmit={onSubmit} />
+      <FeedbackThread.Items items={feedbackData.feedback} onDelete={onDelete} onMarkReviewed={onMarkReviewed} />
+      <FeedbackThread.Pagination
+        page={feedbackData.pagination.page}
+        hasMore={feedbackData.pagination.hasMore}
+        onPageChange={onPageChange}
+      />
     </FeedbackThread>
   );
 }
@@ -20,9 +34,16 @@ function Thread({ onSubmit, variant, ...list }: Omit<FeedbackThreadProps, 'child
 const getInput = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Leave feedback' });
 const getSubmit = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Send feedback' });
 const type = (value: string) => fireEvent.change(getInput(), { target: { value } });
-const openActions = async () => {
-  fireEvent.click(screen.getByRole('button', { name: 'Feedback actions' }));
+const openActions = async (row = 0) => {
+  const trigger = screen.getAllByRole('button', { name: 'Feedback actions' }).at(row);
+  if (!trigger) throw new Error(`No feedback actions on row ${row}`);
+  fireEvent.click(trigger);
   return screen.findByRole('menu');
+};
+const markReviewedItem = () => screen.getByRole('menuitem', { name: 'Mark reviewed' });
+const closeMenu = async () => {
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 };
 const requestDelete = async () => {
   await openActions();
@@ -288,6 +309,61 @@ describe('FeedbackThread', () => {
         expect(screen.getByRole('menuitem', { name: 'Mark reviewed' }).getAttribute('aria-disabled')).toBe('true');
       });
     });
+
+    describe('when two rows are marked reviewed at once', () => {
+      it("keeps each row's action disabled until its own update settles", async () => {
+        const updates = new Map([
+          ['fb-1', deferred()],
+          ['fb-2', deferred()],
+        ]);
+        const second = { ...comment, feedbackId: 'fb-2', value: 'another note', reviewStatus: 'needs-review' as const };
+        render(
+          <Thread
+            feedbackData={listFeedbackResponse([{ ...comment, reviewStatus: 'needs-review' }, second])}
+            onMarkReviewed={feedbackId => updates.get(feedbackId)?.promise ?? Promise.resolve()}
+            onSubmit={vi.fn()}
+          />,
+        );
+
+        await openActions(0);
+        fireEvent.click(markReviewedItem());
+        await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+        await openActions(1);
+        fireEvent.click(markReviewedItem());
+        await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+        updates.get('fb-2')?.resolve();
+        await openActions(1);
+        await waitFor(() => expect(markReviewedItem().getAttribute('aria-disabled')).toBeNull());
+        await closeMenu();
+
+        await openActions(0);
+        expect(markReviewedItem().getAttribute('aria-disabled')).toBe('true');
+      });
+    });
+
+    describe('when a review update fails', () => {
+      it('says so on that feedback, and drops the message once it is tried again', async () => {
+        const retry = deferred();
+        const onMarkReviewed = vi
+          .fn<(feedbackId: string) => Promise<unknown>>()
+          .mockRejectedValueOnce(new Error('nope'))
+          .mockReturnValueOnce(retry.promise);
+        render(
+          <Thread feedbackData={withReviewStatus('needs-review')} onMarkReviewed={onMarkReviewed} onSubmit={vi.fn()} />,
+        );
+
+        await openActions();
+        fireEvent.click(markReviewedItem());
+
+        const alert = await screen.findByRole('alert');
+        expect(alert.textContent).toContain('Could not mark this feedback reviewed.');
+        expect(alert.closest('[data-slot="comment-item"]')?.textContent).toContain('this span looks wrong');
+
+        await openActions();
+        fireEvent.click(markReviewedItem());
+        await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      });
+    });
   });
 
   describe('when a deletion is confirmed', () => {
@@ -365,7 +441,8 @@ describe('FeedbackThread', () => {
 describe('FeedbackThread list states', () => {
   it('announces that the feedback is loading, with the composer already usable', () => {
     render(
-      <FeedbackThread onSubmit={vi.fn()}>
+      <FeedbackThread>
+        <FeedbackThread.Composer onSubmit={vi.fn()} />
         <FeedbackThread.ListSkeleton />
       </FeedbackThread>,
     );
@@ -378,7 +455,8 @@ describe('FeedbackThread list states', () => {
   it('says the feedback could not be loaded and asks again on "Try again"', () => {
     const onRetry = vi.fn();
     render(
-      <FeedbackThread onSubmit={vi.fn()}>
+      <FeedbackThread>
+        <FeedbackThread.Composer onSubmit={vi.fn()} />
         <FeedbackThread.ListError onRetry={onRetry} />
       </FeedbackThread>,
     );
@@ -390,14 +468,16 @@ describe('FeedbackThread list states', () => {
 
   it('keeps the draft when the list under it changes state', () => {
     const { rerender } = render(
-      <FeedbackThread onSubmit={vi.fn()}>
-        <FeedbackThread.List feedbackData={feedbackData} />
+      <FeedbackThread>
+        <FeedbackThread.Composer onSubmit={vi.fn()} />
+        <FeedbackThread.Items items={feedbackData.feedback} />
       </FeedbackThread>,
     );
     type('half-written');
 
     rerender(
-      <FeedbackThread onSubmit={vi.fn()}>
+      <FeedbackThread>
+        <FeedbackThread.Composer onSubmit={vi.fn()} />
         <FeedbackThread.ListError />
       </FeedbackThread>,
     );

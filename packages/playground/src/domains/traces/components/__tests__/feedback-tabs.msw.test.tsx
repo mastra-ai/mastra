@@ -514,7 +514,7 @@ describe('feedback tabs paging', () => {
 
 describe('feedback tabs failed paging', () => {
   it.each(['trace', 'span'])(
-    'keeps the %s draft when the next page fails, and loads it on "Try again"',
+    'keeps the %s draft and the page already shown when the next page fails, and loads it on "Try again"',
     async scope => {
       let failNextPage = true;
       server.use(
@@ -546,6 +546,7 @@ describe('feedback tabs failed paging', () => {
 
       expect((await screen.findByRole('alert')).textContent).toContain('Could not load feedback.');
       expect(draft().value).toBe('Half-written note');
+      expect(screen.getByText('on the first page')).toBeTruthy();
 
       failNextPage = false;
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));

@@ -22,7 +22,8 @@ export function TraceFeedbackTab({ traceId, variant, feedbackOptions }: TraceFee
     feedbackUserId: feedbackOptions?.feedbackUserId,
   });
   return (
-    <FeedbackThread onSubmit={text => create.mutateAsync({ text })} variant={variant}>
+    <FeedbackThread variant={variant}>
+      <FeedbackThread.Composer onSubmit={text => create.mutateAsync({ text })} />
       <TraceFeedbackList traceId={traceId} feedbackOptions={feedbackOptions} />
     </FeedbackThread>
   );

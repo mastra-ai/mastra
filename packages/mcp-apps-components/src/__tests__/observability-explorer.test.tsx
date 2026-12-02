@@ -25,6 +25,7 @@ beforeEach(() => {
 const hosts: Awaited<ReturnType<typeof serveAndConnect>>[] = [];
 afterEach(async () => {
   restoreViewport.splice(0).forEach(restore => restore());
+  vi.unstubAllGlobals();
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   await Promise.all(hosts.splice(0).map(host => host.close()));
 });
@@ -116,6 +117,52 @@ it('opens a picked trace on the timeline through get_trace', async () => {
   expect(await screen.findByLabelText("View details for span agent run: 'weather-agent'")).toBeTruthy();
   expect(mcp.calls.at(-1)).toEqual({ tool: 'get_trace', args: { traceId: 'trace-1' } });
   expect(screen.getByRole('button', { name: 'Back to the list' })).toBeTruthy();
+});
+
+/** An observer that sees its targets in view as soon as it observes them: the list's end is always reached. */
+class InViewObserver implements IntersectionObserver {
+  readonly root = null;
+  readonly rootMargin = '';
+  readonly scrollMargin = '';
+  readonly thresholds: ReadonlyArray<number> = [];
+  constructor(private readonly callback: IntersectionObserverCallback) {}
+  observe(target: Element) {
+    const rect = target.getBoundingClientRect();
+    const entry: IntersectionObserverEntry = {
+      isIntersecting: true,
+      target,
+      boundingClientRect: rect,
+      intersectionRect: rect,
+      intersectionRatio: 1,
+      rootBounds: null,
+      time: 0,
+    };
+    this.callback([entry], this);
+  }
+  unobserve() {}
+  disconnect() {}
+  takeRecords() {
+    return [];
+  }
+}
+
+it('keeps the listed traces when a later page fails, and loads it on "Try again"', async () => {
+  vi.stubGlobal('IntersectionObserver', InViewObserver);
+  let failLaterPages = true;
+  const mcp = observabilityExplorerServer({ traceQuery: true, tracePages: { failLaterPages: () => failLaterPages } });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  expect(await screen.findByText('weather-agent')).toBeTruthy();
+
+  expect((await screen.findByRole('alert', {}, { timeout: 3000 })).textContent).toContain(
+    'Could not load more traces.',
+  );
+  expect(screen.getByText('weather-agent')).toBeTruthy();
+
+  failLaterPages = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+  expect(await screen.findByText('support-agent')).toBeTruthy();
+  expect(screen.getByText('weather-agent')).toBeTruthy();
 });
 
 /** Opens the Threads tab, then the weather run's thread, and waits for its turn's spans. */

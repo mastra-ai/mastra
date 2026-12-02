@@ -163,14 +163,19 @@ export function StudioTracesExplorer({
     traceHref,
   };
   // A failed page waits for the reader's retry, instead of asking again on every scroll.
-  const canLoadMore = list.hasNextPage && !list.error;
-  const footer = list.isFetchingNextPage ? (
-    <TracesExplorer.LoadingMore />
-  ) : (
-    canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+  const canLoadMore = list.hasNextPage && !list.error && !list.isFetching;
+  // The rows loaded before a failed page stay above its retry.
+  const pageFailed = list.isFetchNextPageError && !list.isFetching;
+  const footer = (
+    <>
+      {list.isFetchingNextPage && <TracesExplorer.LoadingMore />}
+      {pageFailed && <TracesExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
+      {canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
+    </>
   );
   const listError =
     list.error &&
+    !list.isFetchNextPageError &&
     (renderError ? (
       renderError({ error: list.error, refetch: list.refetch, isFetching: list.isFetching })
     ) : (
@@ -388,7 +393,8 @@ function StudioFeedback() {
   });
   return (
     // Keyed by trace, so a draft typed for one trace never carries into the next.
-    <FeedbackThread key={traceId} onSubmit={text => create.mutateAsync({ text })}>
+    <FeedbackThread key={traceId}>
+      <FeedbackThread.Composer onSubmit={text => create.mutateAsync({ text })} />
       <StudioFeedbackList />
     </FeedbackThread>
   );
@@ -401,7 +407,7 @@ function StudioFeedbackList() {
   if (feedback.isLoading) return <FeedbackThread.ListSkeleton />;
   if (feedback.error) return <FeedbackThread.ListError onRetry={() => void feedback.refetch()} />;
   if (!feedback.data) return null;
-  return <FeedbackThread.List feedbackData={feedback.data} />;
+  return <FeedbackThread.Items items={feedback.data.feedback} />;
 }
 
 /** The record of the span open in the panel. */

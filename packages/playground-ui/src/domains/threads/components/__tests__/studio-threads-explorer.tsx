@@ -48,11 +48,15 @@ function LoadedThreadsExplorer({
   const fields = useThreadsFilterBarFields();
   const columnsMenu = useColumnsMenuSupport({ scope: 'threads' });
 
-  const canLoadMore = list.hasNextPage && !list.isFetching;
-  const footer = list.isFetchingNextPage ? (
-    <ThreadsExplorer.LoadingMore />
-  ) : (
-    canLoadMore && <ThreadsExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+  const canLoadMore = list.hasNextPage && !list.isFetchNextPageError && !list.isFetching;
+  // The rows loaded before a failed page stay above its retry.
+  const pageFailed = list.isFetchNextPageError && !list.isFetching;
+  const footer = (
+    <>
+      {list.isFetchingNextPage && <ThreadsExplorer.LoadingMore />}
+      {pageFailed && <ThreadsExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
+      {canLoadMore && <ThreadsExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
+    </>
   );
 
   const threadsList = (
@@ -92,7 +96,7 @@ function LoadedThreadsExplorer({
             </ActionRow>
           </>
         }
-        fallback={list.isError && <ThreadsExplorer.ListError error={list.error} />}
+        fallback={list.isError && !list.isFetchNextPageError && <ThreadsExplorer.ListError error={list.error} />}
       >
         {list.isLoading ? <ThreadsExplorer.ListSkeleton /> : threadsList}
       </ThreadsExplorer.Body>

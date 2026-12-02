@@ -2,6 +2,7 @@ import { TracesErrorContent } from '../traces-error-content';
 import { traceListColumns } from '../traces-list/trace-list-column-sets';
 import { TracesListLoadMore } from '../traces-list/traces-list-load-more';
 import type { TracesListLoadMoreProps } from '../traces-list/traces-list-load-more';
+import { TracesListLoadMoreError } from '../traces-list/traces-list-load-more-error';
 import { TracesListLoadingMore } from '../traces-list/traces-list-loading-more';
 import { TracesListSkeleton } from '../traces-list/traces-list-skeleton';
 import { TracesPageSkeleton } from '../traces-page-skeleton';
@@ -55,6 +56,11 @@ export function TracesExplorerListError({ error, onRetry }: TracesExplorerListEr
 /** The end of the list while the host has another page: asks for it once scrolled into view. */
 export function TracesExplorerLoadMore(props: TracesListLoadMoreProps) {
   return <TracesListLoadMore {...props} />;
+}
+
+/** Under the rows when the next page failed: the loaded traces stay, and "Try again" asks for the page again. */
+export function TracesExplorerLoadMoreError({ onRetry }: { onRetry: () => void }) {
+  return <TracesListLoadMoreError label="Could not load more traces." onRetry={onRetry} />;
 }
 
 /** Under the rows while the host loads the next page. */

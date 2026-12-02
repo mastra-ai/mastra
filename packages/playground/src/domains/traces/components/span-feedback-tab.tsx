@@ -21,7 +21,8 @@ export function SpanFeedbackTab({ traceId, spanId, feedbackOptions }: SpanFeedba
     feedbackUserId: feedbackOptions?.feedbackUserId,
   });
   return (
-    <FeedbackThread onSubmit={text => create.mutateAsync({ text })}>
+    <FeedbackThread>
+      <FeedbackThread.Composer onSubmit={text => create.mutateAsync({ text })} />
       <SpanFeedbackList traceId={traceId} spanId={spanId} feedbackOptions={feedbackOptions} />
     </FeedbackThread>
   );

@@ -2,6 +2,7 @@ import { SpansExplorerList } from './spans-explorer-list';
 import { SpansExplorerListEmpty } from './spans-explorer-list-empty';
 import { SpansExplorerListHeader } from './spans-explorer-list-header';
 import { SpansExplorerListRows } from './spans-explorer-list-rows';
+import { SpansExplorerLoadMoreError } from './spans-explorer-load-more-error';
 import {
   SpansExplorerBody,
   SpansExplorerColumnsMenu,
@@ -67,6 +68,7 @@ export const SpansExplorer = Object.assign(SpansExplorerRoot, {
   ListSkeleton: SpansExplorerListSkeleton,
   ListError: SpansExplorerListError,
   LoadMore: SpansExplorerLoadMore,
+  LoadMoreError: SpansExplorerLoadMoreError,
   LoadingMore: SpansExplorerLoadingMore,
 });
 

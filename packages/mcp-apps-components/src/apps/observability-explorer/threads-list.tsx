@@ -23,11 +23,15 @@ export function ThreadsList({ capabilities, selectedThreadId, onSelectedThreadCh
   const fields = useThreadsFilterBarFields();
   const columnsMenu = useColumnsMenuSupport({ scope: 'threads' });
   // A refresh in flight waits: a next-page request would cancel it. The sentinel mounts again once it lands.
-  const canLoadMore = list.hasNextPage && !list.isFetching;
-  const footer = list.isFetchingNextPage ? (
-    <ThreadsExplorer.LoadingMore />
-  ) : (
-    canLoadMore && <ThreadsExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+  const canLoadMore = list.hasNextPage && !list.isFetchNextPageError && !list.isFetching;
+  // The rows loaded before a failed page stay above its retry.
+  const pageFailed = list.isFetchNextPageError && !list.isFetching;
+  const footer = (
+    <>
+      {list.isFetchingNextPage && <ThreadsExplorer.LoadingMore />}
+      {pageFailed && <ThreadsExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
+      {canLoadMore && <ThreadsExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
+    </>
   );
   const threadsList = (
     <ThreadsExplorer.List>
@@ -60,7 +64,7 @@ export function ThreadsList({ capabilities, selectedThreadId, onSelectedThreadCh
             )}
           </div>
         }
-        fallback={list.isError && <ThreadsExplorer.ListError error={list.error} />}
+        fallback={list.isError && !list.isFetchNextPageError && <ThreadsExplorer.ListError error={list.error} />}
       >
         {listSlot}
       </ThreadsExplorer.Body>

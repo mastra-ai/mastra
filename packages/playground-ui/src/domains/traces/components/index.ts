@@ -14,7 +14,9 @@ export { TraceThreadItemView, type TraceThreadItemViewProps } from './trace-thre
 export {
   FeedbackThread,
   type FeedbackThreadProps,
-  type FeedbackThreadListProps,
+  type FeedbackThreadComposerProps,
+  type FeedbackThreadItemsProps,
+  type FeedbackThreadPaginationProps,
   type FeedbackThreadListErrorProps,
 } from './feedback-thread';
 export {

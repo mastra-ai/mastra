@@ -386,6 +386,36 @@ describe('Threads page', () => {
     });
   });
 
+  describe('when the next page fails', () => {
+    const { intersect } = useMockIntersectionObserver();
+
+    it('keeps the loaded threads, and loads the page on "Try again"', async () => {
+      let failNextPage = true;
+      setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
+      server.use(
+        http.post(THREADS_QUERY_URL, async ({ request }) => {
+          const body: ThreadQueryRequest = await request.clone().json();
+          if (body.page?.after !== THREADS_PAGE_TWO_CURSOR) return;
+          if (failNextPage) return HttpResponse.json({ error: 'Storage timed out' }, { status: 500 });
+          return HttpResponse.json(threadsLastPage);
+        }),
+      );
+
+      renderPage();
+      await screen.findByText('Weather Agent');
+      act(() => intersect(true));
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not load more threads.');
+      expect(screen.getByText('Weather Agent')).toBeTruthy();
+
+      failNextPage = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('Onboarding Workflow')).toBeTruthy();
+      expect(screen.getByText('Weather Agent')).toBeTruthy();
+    });
+  });
+
   describe('when the end of the list scrolls into view while the list refreshes', () => {
     const { intersect } = useMockIntersectionObserver();
 

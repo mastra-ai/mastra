@@ -609,6 +609,40 @@ describe('Traces page paging', () => {
   });
 });
 
+describe('Traces page failed paging', () => {
+  withListLayout();
+  const { intersect } = useMockIntersectionObserver();
+
+  describe('when the next page fails', () => {
+    it('keeps the loaded traces, and loads the page on "Try again"', async () => {
+      let failNextPage = true;
+      setTracePageHandlers(traceQueryCapabilities);
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, async ({ request }) => {
+          const body: { page?: { after?: string | null } } = await request.json();
+          if (body.page?.after !== TRACES_PAGE_TWO_CURSOR) return HttpResponse.json(traceQueryFirstOfTwoPages);
+          if (failNextPage) return HttpResponse.json({ error: 'Storage timed out' }, { status: 500 });
+          return HttpResponse.json(traceQuerySecondPage);
+        }),
+      );
+
+      renderPage();
+      expect(await screen.findByText('Studio preview agent')).toBeTruthy();
+      act(() => intersect(true));
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not load more traces.');
+      expect(screen.getByText('Studio preview agent')).toBeTruthy();
+
+      failNextPage = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('Second page agent')).toBeTruthy();
+      expect(screen.getByText('Studio preview agent')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+  });
+});
+
 describe('Traces page view switch', () => {
   describe('when the store supports span queries', () => {
     it('keeps the Traces breadcrumb in the header, with the Traces/Spans switch below it', async () => {
