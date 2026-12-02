@@ -136,7 +136,7 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     expect(await thread()).toBeDefined();
   });
 
-  it('rejects an unknown create value and create on a concrete address', () => {
+  it('rejects an unknown create value in config, and create on a concrete address', () => {
     expect(
       () =>
         new KnowledgeScopeRuntime(
@@ -153,5 +153,126 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
           () => {},
         ),
     ).toThrow(/declare create on "x:\$id"/);
+  });
+
+  describe('an existing thread scope', () => {
+    const toolsFor = (config: KnowledgeScopeDeclarations, warn: (m: string) => void = () => {}) =>
+      buildKnowledgePageTools(
+        { runtime: new KnowledgeScopeRuntime(config, async () => store, warn), getStorage: async () => store },
+        { read: true, write: true, pins: true },
+      );
+    const as = async (t: typeof tools, principals: string[], tool: string, input: Record<string, unknown>) =>
+      (await t[tool]!.execute!(input as never, agentRunContext('a', principals) as never)) as Record<string, any>;
+
+    it('is late-linked under the resource by a later write run that holds both (#29775)', async () => {
+      await as(toolsFor(scopes), ['thread:t-1'], 'knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Plan' });
+      expect((await thread())?.parentId ?? null).toBeNull();
+
+      await as(toolsFor(scopes), ['resource:u-1', 'thread:t-1'], 'knowledge_page', {
+        op: 'write',
+        scope: 'resource:u-1',
+        name: 'Prefs',
+      });
+
+      const [resource] = await store.getScopesByAddress(['resource:u-1']);
+      expect((await thread())?.parentId).toBe(resource!.id);
+    });
+
+    it('is topped up at write start when its declaration gains children and pages', async () => {
+      await call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Plan' });
+      const grown = {
+        ...scopes,
+        'thread:$threadId': {
+          ...scopes['thread:$threadId']!,
+          children: [{ name: 'scratch' }],
+          pages: [{ key: 'goals', name: 'Goals' }],
+        },
+      };
+
+      await as(toolsFor(grown), held, 'knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+
+      const scope = await thread();
+      expect(await store.getScopesByAddress(['thread:t-1/scratch'])).toHaveLength(1);
+      expect(await store.getPageByPath({ scopeId: scope!.id, path: ['goals'], read: 'all' })).toMatchObject({
+        name: 'Goals',
+      });
+    });
+  });
+
+  it('a store-served create value it does not know degrades to created at start, with one warning', async () => {
+    const served = JSON.parse(JSON.stringify(scopes)) as KnowledgeScopeDeclarations;
+    served['thread:$threadId'] = { ...served['thread:$threadId']!, create: 'on-first-read' as never };
+    store.getScopeDeclarations = async () => served;
+    const warnings: string[] = [];
+    const runtime = new KnowledgeScopeRuntime(
+      {},
+      async () => store,
+      m => warnings.push(m),
+    );
+    tools = buildKnowledgePageTools(
+      { runtime, getStorage: async () => store },
+      { read: true, write: true, pins: false },
+    );
+
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Rota' });
+
+    expect(await thread()).toBeDefined();
+    expect(warnings).toEqual([
+      expect.stringMatching(/ignored the store's create value "on-first-read" on "thread:\$threadId"/),
+    ]);
+  });
+
+  it('a held custom scope placed under the thread creates the thread with it at write start', async () => {
+    const withTask = {
+      ...scopes,
+      'task:$threadId': { access: [{ principal: 'self', role: 'editor' }], belongsTo: 'thread:$threadId' },
+    } satisfies KnowledgeScopeDeclarations;
+    const runtime = new KnowledgeScopeRuntime(
+      withTask,
+      async () => store,
+      () => {},
+    );
+    tools = buildKnowledgePageTools(
+      { runtime, getStorage: async () => store },
+      { read: true, write: true, pins: false },
+    );
+    const principals = [...held, 'task:t-1'];
+
+    await tools.knowledge_page!.execute!(
+      { op: 'write', scope: 'org:acme', name: 'Holidays' } as never,
+      agentRunContext('a', principals) as never,
+    );
+
+    const [task] = await store.getScopesByAddress(['task:t-1']);
+    expect(task?.parentId).toBe((await thread())?.id);
+  });
+
+  describe('pins', () => {
+    beforeEach(() => {
+      const runtime = new KnowledgeScopeRuntime(
+        scopes,
+        async () => store,
+        () => {},
+      );
+      tools = buildKnowledgePageTools(
+        { runtime, getStorage: async () => store },
+        { read: true, write: true, pins: true },
+      );
+    });
+
+    it('a pin aimed at the thread audience does not create the thread', async () => {
+      const { page } = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Tone' });
+
+      await call('knowledge_pin', { op: 'pin', page: page.id, audience: ['thread:t-1'] });
+
+      expect(await thread()).toBeUndefined();
+    });
+
+    it('pinning the thread scope page creates the thread when the pin lands', async () => {
+      await call('knowledge_pin', { op: 'pin', page: 'thread:t-1', audience: ['thread:t-1'] });
+
+      expect(await thread()).toBeDefined();
+    });
   });
 });
