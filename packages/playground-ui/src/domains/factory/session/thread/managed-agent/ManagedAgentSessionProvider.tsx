@@ -193,6 +193,17 @@ export function ManagedAgentSessionProvider({
   const latestDraftPicks = useRef(NO_DRAFT_PICKS);
   // The thread a draft's first message is storing its picks on: picks made while it is on its way go there too.
   const handoff = useRef<{ thread: ManagedAgentThread; stored: Promise<unknown> }>(undefined);
+  // The picks belong to one draft. Once the route moves, to the thread the first message opened or
+  // anywhere else, the next draft starts from the defaults. Resetting on the move, not when the send
+  // returns, keeps the composer from showing the defaults before the route has left the draft.
+  const [picksFor, setPicksFor] = useState(threadId);
+  if (picksFor !== threadId) {
+    setPicksFor(threadId);
+    setDraftPicks(NO_DRAFT_PICKS);
+  }
+  useEffect(() => {
+    latestDraftPicks.current = NO_DRAFT_PICKS;
+  }, [threadId]);
   const threadModel = threadId ? readThreadModel(threadQuery.data?.metadata ?? undefined) : draftPicks.model;
   const modelId = threadModel.modelId ?? activeModelId;
   /** Applies a change to the model a thread holds, writing only when it differs, and returns the result. */

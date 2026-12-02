@@ -736,6 +736,41 @@ describe('ManagedAgentSessionProvider', () => {
         { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'low' },
       ]);
     });
+
+    it('starts the next draft on the default model and thinking level, not the ones picked on the last', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      serveStoredThread(hostThread);
+      const nextThread: StoredThread = { ...hostThread, id: 'factory-thread-2' };
+      const { patches } = serveStoredThread(nextThread);
+      const createThread = vi
+        .fn<() => Promise<{ id: string; resourceId: string }>>()
+        .mockResolvedValueOnce({ id: hostThread.id, resourceId: hostThread.resourceId })
+        .mockResolvedValueOnce({ id: nextThread.id, resourceId: nextThread.resourceId });
+      const draft = { sessionHost: draftHost, threadSource: { createThread } };
+      const { rerender } = renderSession(undefined, draft);
+
+      await user.type(await draftComposer(), '/model anthropic/claude-sonnet-4-5{Enter}');
+      await user.type(await draftComposer(), '/think high{Enter}');
+      await user.type(await draftComposer(), 'Start the notes{Enter}');
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(1));
+      // The route opens the thread the draft created, then the user starts another draft.
+      rerender(
+        sessionTree(undefined, {
+          sessionHost: { ...host, threadId: hostThread.id },
+          threadSource: { threadId: hostThread.id, resourceId: hostThread.resourceId },
+        }),
+      );
+      rerender(sessionTree(undefined, draft));
+      await user.type(await draftComposer(), 'Start the plan{Enter}');
+
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(2));
+      expect(sentMessages(thread)[1]?.body).toMatchObject({ threadId: nextThread.id });
+      const sent = JSON.stringify(sentMessages(thread)[1]?.body);
+      expect(sent).not.toContain('claude-sonnet-4-5');
+      expect(sent).not.toContain('"providerOptions":{"anthropic"');
+      expect(patches).toEqual([]);
+    });
   });
 
   it('stops loading and shows the failure when the thread history cannot be read', async () => {
