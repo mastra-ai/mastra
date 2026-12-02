@@ -978,13 +978,13 @@ Overrides for the [MCP Server Card](/docs/server/mcp#server-card) served at `<en
 
 | Property | Type | Default | Description |
 | - | - | - | - |
-| `name` | `string` | The endpoint host in reverse-DNS order, then `/mastra` | Reverse-DNS name with exactly one `/`, for example `com.example/assistant`. |
-| `title` | `string` | `serverInfo.title`, then `serverInfo.name` | Display name, 1 to 100 characters. |
+| `name` | `string` | `serverInfo.name` when it's already a valid card name, otherwise the endpoint host in reverse-DNS order, then `/mastra` | Reverse-DNS name with exactly one `/`, for example `com.example/assistant`. |
+| `title` | `string` | `serverInfo.title`, then `serverInfo.name`, skipping blank values | Display name, 1 to 100 characters. |
 | `description` | `string` | `'Mastra server exposing agents, workflows, and tools over MCP'` | 1 to 100 characters. |
 | `websiteUrl` | `string` | `undefined` | Homepage or documentation URL. |
 | `repository` | `{ url: string; source: string; subfolder?: string; id?: string }` | `undefined` | Where the server's source code lives. |
 | `icons` | `{ src: string; mimeType?: string; sizes?: string[]; theme?: 'light' \| 'dark' }[]` | `undefined` | Icons clients can show for the server. |
-| `url` | `string` | `oauth.resource`, then the URL the card was requested under | Public URL of the MCP endpoint. Set it behind a proxy so the card names the public URL. |
+| `url` | `string` | `oauth.resource`, then the URL the card was requested under | Public URL of the MCP endpoint, as an absolute `http` or `https` URL. Templates such as `{baseUrl}/mcp` aren't accepted. Set it behind a proxy so the card names the public URL. |
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
