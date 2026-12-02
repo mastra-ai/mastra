@@ -694,6 +694,18 @@ export function isStructuredOutputBuilt(chunk: unknown): boolean {
   return typeof chunk === 'object' && chunk !== null && structuredOutputBuiltChunks.has(chunk);
 }
 
+/** The parsed value before validation, for `object-result` chunks another process built. */
+const producedObjectResults = new WeakMap<object, { value?: unknown }>();
+
+/**
+ * Records that another process built this `object-result` chunk, with the value it parsed before
+ * validation (absent when the text did not parse). The object transformer then validates that
+ * value with its own live schema instead of trusting the producer's `object`.
+ */
+export function markProducedObjectResult(chunk: object, raw: { value?: unknown }): void {
+  producedObjectResults.set(chunk, raw);
+}
+
 /**
  * Transforms raw text-delta chunks into structured object chunks for JSON mode streaming.
  *
@@ -723,6 +735,17 @@ export function createObjectStreamTransformer<OUTPUT = undefined>({
       if (chunk.type === 'text-delta' && !isStructuredOutputBuilt(chunk)) {
         const objectChunk = await accumulator.appendText(chunk);
         if (objectChunk) controller.enqueue(objectChunk);
+      }
+
+      // An object-result another process built is validated again here with this reader's live
+      // schema and errorStrategy. The producer may hold only the persisted JSON schema, and a
+      // transformed value would not survive the pubsub, so the reader's transform runs on the raw value.
+      if (chunk.type === 'object-result') {
+        const raw = producedObjectResults.get(chunk);
+        if (raw) {
+          for (const resolved of await accumulator.revalidate(chunk, raw)) controller.enqueue(resolved);
+          return;
+        }
       }
 
       // Resolve structured output before finish: thread subscribers stop reading at that boundary.
@@ -879,6 +902,29 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
       ...this.#settle(await this.#handler.validateParsed(parsed.value, parsed.diagnosticValue)),
       raw,
     };
+  }
+
+  /**
+   * Resolves an `object-result` another process built, from the value it parsed before validation.
+   * Validates that value with this instance's schema and applies this instance's `errorStrategy`.
+   * @param chunk - The producer's `object-result`
+   * @param raw - The producer's parsed value; without `value` the text did not parse, and only a
+   * fallback result is possible
+   * @returns The chunks to emit in place of the producer's
+   */
+  async revalidate(
+    chunk: Extract<ChunkType<OUTPUT>, { type: 'object-result' }>,
+    raw: { value?: unknown },
+  ): Promise<ChunkType<OUTPUT>[]> {
+    if ('value' in raw) {
+      return this.#settle(await this.#handler.validateParsed(raw.value)).chunks;
+    }
+    // The producer's text never parsed (a truncated answer), so it published its fallback. Use this
+    // reader's fallbackValue: the persisted one is dropped when it is not JSON-safe.
+    if (chunk.metadata?.fallback && this.#structuredOutput?.errorStrategy === 'fallback') {
+      return [{ ...chunk, object: this.#structuredOutput.fallbackValue as OUTPUT }];
+    }
+    return [chunk];
   }
 
   /** Turns a validation result into the chunks `errorStrategy` asks for. */

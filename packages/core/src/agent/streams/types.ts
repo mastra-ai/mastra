@@ -49,6 +49,13 @@ export interface AgentStreamEvent<T = unknown> {
    * itself, so the stream consumer must not accumulate the text into an object again.
    */
   structuredOutputBuilt?: boolean;
+  /**
+   * Set on an `object-result` chunk the producer built. `value` is the parsed answer before schema
+   * validation, absent when the text did not parse. A consumer that holds the live schema validates
+   * `value` itself, so Zod transforms run once, in the consumer, on a value that crossed the pubsub
+   * as JSON.
+   */
+  objectResultRaw?: { value?: unknown };
 }
 
 /**

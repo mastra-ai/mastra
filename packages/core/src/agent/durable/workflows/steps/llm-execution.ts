@@ -2815,7 +2815,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 for (const chunk of finalization?.chunks ?? []) {
                   if (chunk.type === 'error') continue;
                   // Marked processed: the plain step forwards object chunks past the output processors.
-                  await emitChunkEvent(pubsub, runId, { ...chunk, runId } as ChunkType, true);
+                  // The raw value lets a reader with the live schema validate it again (see objectResultRaw).
+                  await emitChunkEvent(pubsub, runId, { ...chunk, runId } as ChunkType, true, {
+                    objectResultRaw: finalization?.raw ?? {},
+                  });
                 }
               }
               interruptible = false;

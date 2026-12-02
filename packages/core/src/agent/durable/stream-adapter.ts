@@ -10,7 +10,7 @@ import type { OutputProcessorOrWorkflow, ProcessorState } from '../../processors
 import type { RequestContext } from '../../request-context';
 import { safeClose, safeEnqueue, safeError } from '../../stream/base';
 import { createDestructurableOutput, MastraModelOutput } from '../../stream/base/output';
-import { markStructuredOutputBuilt } from '../../stream/base/output-format-handlers';
+import { markProducedObjectResult, markStructuredOutputBuilt } from '../../stream/base/output-format-handlers';
 import { markChunkOutputProcessed } from '../../stream/base/output-processed';
 import { stampChunkProducedAt } from '../../stream/base/produced-at';
 import { ChunkFrom } from '../../stream/types';
@@ -855,6 +855,9 @@ export function createDurableAgentStream<OUTPUT = undefined>(
           if (typeof streamEvent.producedAt === 'number') stampChunkProducedAt(chunk, streamEvent.producedAt);
           if (streamEvent.outputProcessed) markChunkOutputProcessed(chunk);
           if (streamEvent.structuredOutputBuilt) markStructuredOutputBuilt(chunk);
+          if (streamEvent.objectResultRaw && chunk.type === 'object-result') {
+            markProducedObjectResult(chunk, streamEvent.objectResultRaw);
+          }
           // Track error chunks for onError callback
           if ((chunk as any).type === 'error') {
             const errPayload = (chunk as any).payload;
