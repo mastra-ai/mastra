@@ -18,8 +18,18 @@ import type {
   RunApprovalScenarioOptions,
   RunLoopScenarioOptions,
   ScenarioEngineHost,
+  SplitTrace,
 } from './types';
-import { ALL_ENGINE_VARIANTS, isDurableEngineVariant, nativeExecutionEngine, SCENARIO_MODEL_ID } from './types';
+import {
+  ALL_ENGINE_VARIANTS,
+  isDurableEngineVariant,
+  isSplitEngineVariant,
+  nativeExecutionEngine,
+  SCENARIO_MODEL_ID,
+  SPLIT_ENGINE_VARIANTS,
+} from './types';
+import { createSplitCoordinator, SPLIT_LAYOUTS } from './split-instances';
+import type { SplitHost } from './split-instances';
 
 export { isDurableEngineVariant } from './types';
 
@@ -135,7 +145,7 @@ export async function createSharedAgent(
     | 'engine'
     | 'inputProcessors'
   > = {},
-): Promise<{ agent: Agent; mastra: any }> {
+): Promise<{ agent: Agent; mastra: any; split?: SplitTrace }> {
   // Shared agents are resumed across calls, and a resumed run only sees
   // processors registered on the agent, so always put inputProcessors there.
   return buildScenarioAgent({ llm, ...opts, inputProcessorsOnAgent: true });
@@ -168,8 +178,33 @@ export async function createSharedAgentInAnotherProcess(
  *
  * When `engine === 'durable'`, wraps the agent with `createDurableAgent` and
  * moves stream-level inputProcessors onto the agent constructor.
+ *
+ * For the `split*` variants, builds one instance per {@link SPLIT_LAYOUTS} entry on the same storage, pubsub
+ * and agent id, and returns instance `A` (which starts the run) plus the {@link SplitTrace}.
  */
-async function buildScenarioAgent({
+async function buildScenarioAgent(
+  args: Parameters<typeof buildOneScenarioAgent>[0],
+): Promise<{ agent: any; mastra: any; split?: SplitTrace }> {
+  if (!isSplitEngineVariant(args.engine)) return buildOneScenarioAgent(args);
+  const shape = args.engine;
+  const pubsub = args.pubsub ?? new EventEmitterPubSub();
+  const coordinator = createSplitCoordinator(shape, pubsub);
+  const shared = {
+    ...args,
+    agentId: args.agentId ?? `aimock-loop-scenario-agent-${++scenarioAgentCounter}`,
+    storage: args.storage ?? new InMemoryStore(),
+    pubsub,
+  };
+  let starter: { agent: any; mastra: any } | undefined;
+  for (const [name, workers] of SPLIT_LAYOUTS[shape]) {
+    const built = await buildOneScenarioAgent({ ...shared, splitHost: coordinator.host(name, workers) });
+    coordinator.attach(name, built.mastra);
+    starter ??= built;
+  }
+  return { ...starter!, split: coordinator.trace };
+}
+
+async function buildOneScenarioAgent({
   llm,
   tools,
   signals,
@@ -199,8 +234,11 @@ async function buildScenarioAgent({
   tracingPolicy,
   agentId: sharedAgentId,
   storage,
+  splitHost,
 }: {
   inputProcessorsOnAgent?: boolean;
+  /** One instance of a `split*` scenario. */
+  splitHost?: SplitHost;
   /** Reuse an existing agent's id, for a second instance that resumes its runs. */
   agentId?: string;
   /** Reuse an existing instance's storage, for a second instance that resumes its runs. */
@@ -244,7 +282,9 @@ async function buildScenarioAgent({
   const agentId = sharedAgentId ?? `aimock-loop-scenario-agent-${++scenarioAgentCounter}`;
 
   // Use dynamic model function if provided, otherwise use default AIMock-backed model
-  const modelConfig = model ?? openai(SCENARIO_MODEL_ID);
+  const baseModel = model ?? openai(SCENARIO_MODEL_ID);
+  const modelConfig = splitHost ? splitHost.wrapModel(baseModel) : baseModel;
+  const agentTools = splitHost && tools ? splitHost.wrapTools(tools as Record<string, any>) : tools;
 
   const defaultInstructions = 'You are a test agent driven by scripted AIMock responses.';
 
@@ -298,7 +338,7 @@ async function buildScenarioAgent({
       name: 'AIMock Loop Scenario Agent',
       instructions: instructions ?? defaultInstructions,
       model: modelConfig,
-      ...(tools ? { tools } : {}),
+      ...(agentTools ? { tools: agentTools } : {}),
       ...(signals ? { signals } : {}),
       ...(memory ? { memory } : {}),
       ...(workspace ? { workspace } : {}),
@@ -365,6 +405,7 @@ async function buildScenarioAgent({
     ...(cache ? { cache } : {}),
     ...(observability ? { observability } : {}),
     ...(server ? { server } : {}),
+    ...(splitHost?.workers === false ? { workers: false as const } : {}),
   });
 
   if (isFs) {
@@ -376,6 +417,7 @@ async function buildScenarioAgent({
   if (backgroundTasks?.enabled && startWorkers !== false) {
     await mastra.startWorkers();
   }
+  if (splitHost?.workers === 'now') await mastra.startWorkers();
 
   return { agent: mastra.getAgent(agentId), mastra };
 }
@@ -467,7 +509,9 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
   // otherwise build a fresh one.
   let agent: any;
   let mastra: any;
+  let split: SplitTrace | undefined;
   if (sharedAgent) {
+    split = sharedAgent.split;
     // Wrapper variants may need to wrap a shared plain agent on the first call.
     const sharedIsRealDurableWrapper =
       isDurableAgentLike(sharedAgent.agent) && (sharedAgent.agent as any).agent !== sharedAgent.agent;
@@ -525,6 +569,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     });
     agent = built.agent;
     mastra = built.mastra;
+    split = built.split;
   }
 
   // Set objective before streaming if provided (for goal scenarios)
@@ -667,6 +712,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     ...(streamErrored ? { streamError } : {}),
     agent,
     mastra,
+    ...(split ? { split } : {}),
   };
 }
 
@@ -676,6 +722,11 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
 export interface EngineSkipOptions {
   /** Engine variants to skip for this test file. */
   skip?: EngineVariant[];
+  /**
+   * Also run on the `split*` variants (steps on another `Mastra` instance). `AIMOCK_SPLIT=1` turns this
+   * on for every scenario, for a one-off triage run.
+   */
+  split?: boolean;
 }
 
 /**
@@ -701,10 +752,16 @@ export function describeForAllEngines(
 ): void {
   const skip = options?.skip ?? [];
   const isSkipped = (engine: EngineVariant) =>
-    skip.includes(engine) || (engine === 'inngest' && skip.includes('durable'));
+    skip.includes(engine) ||
+    (engine === 'inngest' && skip.includes('durable')) ||
+    (isSplitEngineVariant(engine) && (skip.includes('evented') || skip.includes('native-evented')));
+  const withSplit = options?.split === true || process.env.AIMOCK_SPLIT === '1';
+  const engines = engineHost
+    ? [engineHost.engine]
+    : [...ALL_ENGINE_VARIANTS, ...(withSplit ? SPLIT_ENGINE_VARIANTS : [])];
   // Skipped engines are still registered (as skipped) so the report shows them and a file
   // skipped on an external host's engine isn't reported as having no tests.
-  for (const engine of engineHost ? [engineHost.engine] : ALL_ENGINE_VARIANTS) {
+  for (const engine of engines) {
     (isSkipped(engine) ? describe.skip : describe)(`${name} [${engine}]`, () => {
       factory(engine);
     });
@@ -744,7 +801,7 @@ export async function runApprovalScenario({
 }: RunApprovalScenarioOptions): Promise<LoopScenarioResult & { chunks: ChunkType[]; approvals: string[] }> {
   fixtures(llm);
 
-  const { agent } = await buildScenarioAgent({
+  const { agent, split } = await buildScenarioAgent({
     llm,
     tools,
     instructions,
@@ -811,5 +868,6 @@ export async function runApprovalScenario({
     approvals,
     llm,
     requests: llm.getRequests(),
+    ...(split ? { split } : {}),
   };
 }
