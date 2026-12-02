@@ -6,7 +6,7 @@ import type { Mastra } from '../../mastra';
 import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
-import { warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
+import { warnProcessLocalServerCache, warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
 import type { ShouldPersistSnapshotFn, WorkflowRunState, WorkflowRunStatus } from '../../workflows/types';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
@@ -659,6 +659,7 @@ export class DefaultAgentExecutionEngine {
         // events local would strand runs started in a process without workers.
         if (this.resolveWorkflowEngine(options.workflowEngine, options.logger) === 'evented') {
           this.mastra.__registerInternalWorkflow(this.#workflow, undefined, { distributed: true });
+          warnProcessLocalServerCache(this.mastra);
         }
       }
     }
