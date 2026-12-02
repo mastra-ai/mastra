@@ -175,7 +175,7 @@ const results = await storage.client.queryAll(
 )
 ```
 
-Here `queryEmbedding` is the embedding of the search text, and `documents` is a table you define with an HNSW index on `embedding`.
+Here `queryEmbedding` is the embedding of the search text, and `documents` is a table you define with an HNSW index on `embedding`. The `<|5,40|>` operator finds the 5 nearest neighbors with a search size of 40, and `vector::distance::knn()` returns the distance it computed for each row. Don't swap in `vector::distance::cosine()`. SurrealDB added it in v4, and SurrealDB v3 rejects it with a parse error.
 
 ## Usage example
 
