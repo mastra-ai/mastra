@@ -29,7 +29,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.ref }}
         run: |
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)
+          # Encode the ref so characters like # or ? in a branch name stay part of the path.
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$(jq -rn --arg ref "$REF" '$ref | @uri')" --jq .sha)
           if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Could not resolve the tip of $REF (got '$sha')"
             exit 1
