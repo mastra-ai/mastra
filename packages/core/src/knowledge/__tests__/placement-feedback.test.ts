@@ -31,7 +31,8 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
 
     expect(created.page.name).toBe('platform/areas/x');
     expect(created.warning).toContain('Section "org:acme#platform/areas" exists');
-    expect(created.warning).toContain('key "x"');
+    expect(created.warning).toContain('then edit its name to a plain title');
+    expect(created.warning).not.toMatch(/delete|create it again/);
   });
 
   it('says which pages to create when only a shallower section exists', async () => {
@@ -39,7 +40,7 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     await page({ name: 'Platform', key: 'platform' });
     const created = await page({ name: 'platform/areas/x' });
     expect(created.warning).toContain('Section "org:acme#platform" exists; but "areas" under it does not');
-    expect(created.warning).toContain('key "x"');
+    expect(created.warning).toContain('parent "org:acme#platform/areas"');
   });
 
   it('does not suggest recreating a page with a key that keys cannot hold', async () => {
@@ -49,6 +50,18 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     expect(created.warning).toContain('parent "org:acme#platform"');
     expect(created.warning).not.toContain('key "C#"');
     expect(created.warning).not.toContain('create it again');
+  });
+
+  it('gives only the generic warning when the name is deeper than the sections it checks', async () => {
+    const { page } = setup();
+    let parent: string | undefined;
+    for (const key of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']) {
+      parent = (await page({ name: key.toUpperCase(), key, ...(parent ? { parent } : {}) })).page.id;
+    }
+    const created = await page({ name: 'a/b/c/d/e/f/g/h/i/leaf' });
+    expect(created.warning).not.toContain('exists');
+    expect(created.warning).not.toContain('does not');
+    expect(created.warning).toContain('name is only a title, not a path');
   });
 
   it('looks up at most 8 sections for a long path name', async () => {
@@ -194,8 +207,8 @@ describe('Knowledge write feedback on unresolved links', () => {
       parent: 'org:acme#platform/areas',
     });
     expect(moved.page.id).toBe(created.page.id);
-    expect(created.warning).toContain('A move keeps its title and lack of a key');
-    expect(created.warning).toContain('key "x"');
+    expect(created.warning).toContain('its lack of a key');
+    expect(created.warning).not.toMatch(/delete|create it again/);
     const parentAfter = await call('knowledge_read', { page: 'org:acme#platform/areas' });
     expect(JSON.stringify(parentAfter)).toContain(created.page.id);
   });
