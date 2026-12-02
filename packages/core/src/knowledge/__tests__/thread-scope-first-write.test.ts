@@ -316,4 +316,87 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     const [child] = await store.getScopesByAddress(['thread:t-1/scratch']);
     expect(child?.parentId).toBe((await thread())?.id);
   });
+
+  describe('a custom on-write scope defers only when deferring matches creating at start', () => {
+    const base = {
+      'org:$orgId': { access: [{ principal: 'self', role: 'editor' }] },
+    } satisfies KnowledgeScopeDeclarations;
+    const withProj = (proj: KnowledgeScopeDeclarations[string]) => ({ ...base, 'proj:$projId': proj });
+    const as = (config: KnowledgeScopeDeclarations, principals: string[], input: Record<string, unknown>) => {
+      const runtime = new KnowledgeScopeRuntime(
+        config,
+        async () => store,
+        () => {},
+      );
+      const t = buildKnowledgePageTools(
+        { runtime, getStorage: async () => store },
+        { read: true, write: true, pins: false },
+      );
+      return t.knowledge_page!.execute!(input as never, agentRunContext('a', principals) as never) as Promise<any>;
+    };
+    const proj = async () => (await store.getScopesByAddress(['proj:p1']))[0];
+
+    it('with template pages: an edit by a name both a template and a stored page have is ambiguous, as when created at start', async () => {
+      const templated = withProj({
+        access: [{ principal: 'self', role: 'owner' }],
+        pages: [{ key: 'readme', name: 'Readme' }],
+        create: 'on-write',
+      });
+      await as(templated, ['org:acme'], { op: 'write', scope: 'org:acme', name: 'Readme' });
+
+      await expect(
+        as(templated, ['org:acme', 'proj:p1'], { op: 'write', page: 'Readme', body: 'Edited' }),
+      ).rejects.toThrow(/more than one|ambiguous/i);
+      expect(await proj()).toBeDefined();
+    });
+
+    it('with write only through a parent grant: the first edit succeeds, as when created at start', async () => {
+      const viaParent = withProj({
+        belongsTo: 'org:$orgId',
+        access: [
+          { principal: 'self', role: 'viewer' },
+          { principal: 'org:$orgId', role: 'editor' },
+        ],
+        create: 'on-write',
+      });
+
+      await as(viaParent, ['org:acme', 'proj:p1'], { op: 'write', scope: 'proj:p1', name: 'Plan' });
+
+      expect(await proj()).toBeDefined();
+    });
+
+    it('a caller holding only the parent still cannot create a missing scope under it', async () => {
+      const viaParent = withProj({
+        belongsTo: 'org:$orgId',
+        access: [
+          { principal: 'self', role: 'viewer' },
+          { principal: 'org:$orgId', role: 'editor' },
+        ],
+        create: 'on-write',
+      });
+
+      await expect(as(viaParent, ['org:acme'], { op: 'write', scope: 'proj:p1', name: 'Plan' })).rejects.toThrow();
+      expect(await proj()).toBeUndefined();
+    });
+
+    it('with children: the children exist after a write elsewhere, as when created at start', async () => {
+      const withChildren = withProj({
+        access: [{ principal: 'self', role: 'owner' }],
+        children: [{ name: 'notes' }],
+        create: 'on-write',
+      });
+
+      await as(withChildren, ['org:acme', 'proj:p1'], { op: 'write', scope: 'org:acme', name: 'Holidays' });
+
+      expect(await store.getScopesByAddress(['proj:p1/notes'])).toHaveLength(1);
+    });
+
+    it('a self owner without templates still defers', async () => {
+      const lazy = withProj({ access: [{ principal: 'self', role: 'owner' }], create: 'on-write' });
+
+      await as(lazy, ['org:acme', 'proj:p1'], { op: 'write', scope: 'org:acme', name: 'Holidays' });
+
+      expect(await proj()).toBeUndefined();
+    });
+  });
 });

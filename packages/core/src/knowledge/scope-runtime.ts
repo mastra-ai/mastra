@@ -450,13 +450,20 @@ export class KnowledgeScopeRuntime {
       known.byId.set(row.id, row);
     }
     const run = { held: this.#held(principals), known };
-    // An absent `create: 'on-write'` scope waits for its first write; an existing one is late-linked and
-    // topped up like any other.
+    // An absent `create: 'on-write'` scope waits for its first write when that reads and authorizes the
+    // same as creating it now: no template pages or children for name lookup to miss, and `self` already
+    // owner, so no parent grant could add a role. Any other scope, and an existing one, goes ahead as usual.
+    const defers = (address: string) => {
+      const declaration = this.compiled.match(address)?.compiled.declaration;
+      return (
+        declaration?.create === 'on-write' &&
+        !declaration.pages?.length &&
+        !declaration.children?.length &&
+        !!declaration.access?.some(rule => rule.principal === 'self' && rule.role === 'owner')
+      );
+    };
     const now = options.deferOnWrite
-      ? addresses.filter(
-          address =>
-            known.byAddress.has(address) || this.compiled.match(address)?.compiled.declaration.create !== 'on-write',
-        )
+      ? addresses.filter(address => known.byAddress.has(address) || !defers(address))
       : addresses;
     for (const address of now) await this.#materialize(address, principals, provenance, [], run);
   }
