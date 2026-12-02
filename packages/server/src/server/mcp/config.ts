@@ -210,15 +210,28 @@ export function getBuiltinMCPTransportOptions(mastra: Mastra) {
 const CARD_NAME_PATTERN = /^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/;
 const CARD_MAX_TEXT = 100;
 
-/** Whether `url` is a concrete MCP endpoint URL for a Server Card: absolute http(s), with a host, not a template. */
-export function isCardEndpointUrl(url: string): boolean {
-  if (/[{}\s]/.test(url)) return false;
+const CARD_URI_PATH_QUERY_FRAGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?#]|%[0-9A-Fa-f]{2})*$/;
+
+/**
+ * The normalized form of a concrete MCP endpoint URL for a Server Card, or `undefined` when `url` isn't one: absolute
+ * http(s) with a host, no credentials, no template, and a valid RFC 3986 URI once normalized.
+ */
+export function toCardEndpointUrl(url: string): string | undefined {
+  if (/[{}\s]/.test(url)) return undefined;
+  let parsed: URL;
   try {
-    const { protocol, hostname } = new URL(url);
-    return (protocol === 'https:' || protocol === 'http:') && hostname.length > 0;
+    parsed = new URL(url);
   } catch {
-    return false;
+    return undefined;
   }
+  const { protocol, hostname, username, password, pathname, search, hash } = parsed;
+  if ((protocol !== 'https:' && protocol !== 'http:') || !hostname || username || password) return undefined;
+  return CARD_URI_PATH_QUERY_FRAGMENT.test(pathname + search + hash) ? parsed.href : undefined;
+}
+
+/** Whether `url` is a concrete MCP endpoint URL for a Server Card; see {@link toCardEndpointUrl}. */
+export function isCardEndpointUrl(url: string): boolean {
+  return toCardEndpointUrl(url) !== undefined;
 }
 
 /** Whether the built-in MCP Server Card is served: the MCP endpoint is enabled and `server.mcp.card` isn't `false`. */
@@ -251,6 +264,10 @@ export function validateBuiltinMCPCard(mastra: Mastra): void {
     }
   }
   if (card.url !== undefined && !isCardEndpointUrl(card.url)) {
-    fail('url', card.url, 'it must be the absolute http(s) URL of the MCP endpoint, with a host and no template');
+    fail(
+      'url',
+      card.url,
+      'it must be the absolute http(s) URL of the MCP endpoint, with a host, no credentials and no template, that is a valid RFC 3986 URI',
+    );
   }
 }

@@ -111,6 +111,7 @@ import {
   isServerCardName,
   renderServerCard,
   serverCardProtocolVersions,
+  toServerCardEndpointUrl,
   toServerCardText,
   validateServerCardOptions,
 } from './server-card';
@@ -2615,7 +2616,8 @@ export class MCPServer extends MCPServerBase {
    */
   getServerCard({ url }: { url: string }): ServerCard {
     const overrides = this.serverCardOptions ?? {};
-    const endpoint = overrides.url ?? url;
+    const requested = overrides.url ?? url;
+    const endpoint = toServerCardEndpointUrl(requested) ?? requested;
     const repository =
       overrides.repository ??
       (this.repository && { url: this.repository.url, source: this.repository.source, id: this.repository.id });

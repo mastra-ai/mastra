@@ -175,6 +175,11 @@ const INVALID_CARDS: [NonNullable<ServerMCPCardConfig>, string][] = [
   [{ url: '{baseUrl}/mcp' }, 'url'],
   [{ url: 'https://{tenant}.example.com/mcp' }, 'url'],
   [{ url: 'https://?' }, 'url'],
+  // Parsed by WHATWG URL, but not RFC 3986 URIs as the schema's `uri` format checks them.
+  [{ url: 'https://example.com/a|b' }, 'url'],
+  [{ url: 'https://example.com/%zz' }, 'url'],
+  [{ url: 'https://example.com/mcp?q=a^b' }, 'url'],
+  [{ url: 'https://user:secret@example.com/mcp' }, 'url'],
   [{ title: `${'a'.repeat(100)}😀` }, 'title'],
 ];
 
@@ -206,6 +211,8 @@ describe('server.mcp.card validation', () => {
       // 100 code points, 101 UTF-16 code units.
       { title: `${'a'.repeat(99)}😀` },
       { url: 'https://example.com/mcp' },
+      { url: 'https://bücher.example/mcp' },
+      { url: 'http:example.com/mcp' },
     ];
     for (const card of [...valid, ...INVALID_CARDS.map(([c]) => c)]) {
       const mcpRejects = (() => {

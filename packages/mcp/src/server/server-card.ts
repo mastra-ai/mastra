@@ -19,6 +19,7 @@ export const SERVER_CARD_CACHE_CONTROL = 'public, max-age=3600';
 
 const NAME_PATTERN = /^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/;
 const MAX_TEXT = 100;
+const MAX_NAME = 200;
 
 /** Repository metadata for the server's source code. */
 export interface ServerCardRepository {
@@ -144,23 +145,36 @@ function assertText(field: string, value: string | undefined): void {
   }
 }
 
+// RFC 3986 characters allowed after the authority, as the schema's `format: uri` checks them.
+const URI_PATH_QUERY_FRAGMENT = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?#]|%[0-9A-Fa-f]{2})*$/;
+
 /**
- * Whether `url` is a concrete endpoint URL: absolute `http:`/`https:` with a host. URL templates such as
- * `{baseUrl}/mcp` aren't, since a card built from options has no `variables` to resolve them.
+ * The normalized form of a concrete endpoint URL for a Server Card, or `undefined` when `url` isn't one. A concrete
+ * endpoint URL is absolute `http:`/`https:` with a host, carries no credentials, and is a valid RFC 3986 URI once
+ * normalized. URL templates such as `{baseUrl}/mcp` aren't concrete: a card built from options has no `variables`
+ * to resolve them.
  */
-export function isServerCardEndpointUrl(url: string): boolean {
-  if (/[{}\s]/.test(url)) return false;
+export function toServerCardEndpointUrl(url: string): string | undefined {
+  if (/[{}\s]/.test(url)) return undefined;
+  let parsed: URL;
   try {
-    const { protocol, hostname } = new URL(url);
-    return (protocol === 'https:' || protocol === 'http:') && hostname.length > 0;
+    parsed = new URL(url);
   } catch {
-    return false;
+    return undefined;
   }
+  const { protocol, hostname, username, password, pathname, search, hash } = parsed;
+  if ((protocol !== 'https:' && protocol !== 'http:') || !hostname || username || password) return undefined;
+  return URI_PATH_QUERY_FRAGMENT.test(pathname + search + hash) ? parsed.href : undefined;
+}
+
+/** Whether `url` is a concrete endpoint URL for a Server Card; see {@link toServerCardEndpointUrl}. */
+export function isServerCardEndpointUrl(url: string): boolean {
+  return toServerCardEndpointUrl(url) !== undefined;
 }
 
 /** Whether `name` is a valid Server Card name: reverse-DNS with exactly one slash, 3–200 characters. */
 export function isServerCardName(name: string): boolean {
-  return name.length >= 3 && name.length <= 200 && NAME_PATTERN.test(name);
+  return name.length >= 3 && name.length <= MAX_NAME && NAME_PATTERN.test(name);
 }
 
 /** Throws when `name` isn't a valid Server Card name. */
@@ -178,22 +192,34 @@ export function validateServerCardOptions(options: MCPServerCardOptions): void {
   assertText('title', options.title);
   assertText('description', options.description);
   if (options.url !== undefined && !isServerCardEndpointUrl(options.url)) {
-    throw new Error(`Server Card url "${options.url}" must be an absolute http(s) URL with a host, not a template`);
+    throw new Error(
+      `Server Card url "${options.url}" must be an absolute http(s) URL with a host, no credentials and no template, that is a valid RFC 3986 URI`,
+    );
   }
+}
+
+// FNV-1a, so a shortened default name stays distinct per server id.
+function shortHash(value: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 /**
  * Default Server Card name for a server without a reverse-DNS name: the endpoint host in reverse-DNS order, then the
- * server id. IP addresses and single-label hosts such as `localhost` are kept as they are.
+ * server id. IP addresses and single-label hosts such as `localhost` are kept as they are. A name over the schema's
+ * 200 characters is shortened, the namespace to 100 and the id to the rest with a hash of the full id.
  */
 export function defaultServerCardName(endpointUrl: string, id: string): string {
   const { hostname } = new URL(endpointUrl);
   const isIP = /^[\d.]+$/.test(hostname) || hostname.startsWith('[');
-  const namespace = (
-    isIP ? (hostname.startsWith('[') ? 'localhost' : hostname) : hostname.split('.').reverse().join('.')
-  ).replace(/[^a-zA-Z0-9.-]/g, '-');
+  const namespace =
+    (isIP ? (hostname.startsWith('[') ? 'localhost' : hostname) : hostname.split('.').reverse().join('.'))
+      .replace(/[^a-zA-Z0-9.-]/g, '-')
+      .slice(0, 100) || 'localhost';
   const slug = id.replace(/[^a-zA-Z0-9._-]/g, '-') || 'server';
-  return `${namespace || 'localhost'}/${slug}`;
+  const room = MAX_NAME - namespace.length - 1;
+  return `${namespace}/${slug.length <= room ? slug : `${slug.slice(0, room - 9)}-${shortHash(id)}`}`;
 }
 
 /**

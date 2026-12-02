@@ -178,7 +178,7 @@ The constructor accepts an `MCPServerConfig` object with the following propertie
     type: 'boolean | MCPServerCardOptions',
     isOptional: true,
     description:
-      'Serves an experimental [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) from `startHTTP()` at `<httpPath>/server-card`: public metadata clients and registries read before connecting. `true` derives every field from the server. An object overrides `name`, `title`, `description`, `websiteUrl`, `repository`, `icons`, or `url` (the public endpoint as an absolute `http` or `https` URL, not a template, which also lets shared caches store the card). An invalid override, such as a `title` or `description` over 100 characters, throws when the server is constructed. Off by default.',
+      'Serves an experimental [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) from `startHTTP()` at `<httpPath>/server-card`: public metadata clients and registries read before connecting. `true` derives every field from the server. An object overrides `name`, `title`, `description`, `websiteUrl`, `repository`, `icons`, or `url` (the public endpoint as an absolute `http` or `https` URL without credentials and not a template, listed in normalized form, which also lets shared caches store the card). An invalid override, such as a `title` or `description` over 100 characters, throws when the server is constructed. Off by default.',
   },
   {
     name: 'legacy',

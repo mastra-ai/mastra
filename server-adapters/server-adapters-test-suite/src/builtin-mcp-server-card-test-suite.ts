@@ -244,8 +244,21 @@ export function createBuiltinMCPServerCardTestSuite(config: BuiltinMCPServerCard
       });
     });
 
-    it('fails to start with a templated or hostless card.url', async () => {
-      for (const cardUrl of ['{baseUrl}/mcp', 'https://{tenant}.example.com/mcp', 'https://?']) {
+    it('emits a pinned card.url normalized, as a schema-valid uri', async () => {
+      const url = await serve({ auth: auth(), mcp: { card: { url: 'https://bücher.example/api/mcp' } } });
+      const card = await (await fetch(`${url}/api/mcp/server-card`)).json();
+      expect(validateCard(card), JSON.stringify(validateCard.errors)).toBe(true);
+      expect(card).toMatchObject({ remotes: [{ url: 'https://xn--bcher-kva.example/api/mcp' }] });
+    });
+
+    it('fails to start with a templated, hostless or non-RFC 3986 card.url', async () => {
+      for (const cardUrl of [
+        '{baseUrl}/mcp',
+        'https://{tenant}.example.com/mcp',
+        'https://?',
+        'https://example.com/a|b',
+        'https://example.com/%zz',
+      ]) {
         await expect(serve({ auth: auth(), mcp: { card: { url: cardUrl } } }), cardUrl).rejects.toThrow(
           /server\.mcp\.card\.url/,
         );

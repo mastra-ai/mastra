@@ -100,6 +100,64 @@ describe('createServerCard', () => {
     }
   });
 
+  it('emits every accepted pinned url as a schema-valid uri, and rejects what the schema would', () => {
+    // WHATWG URL parses all of these; the schema's RFC 3986 `uri` format would reject them once emitted.
+    for (const url of [
+      'https://example.com/a|b',
+      'https://example.com/a^b',
+      'https://example.com/%zz',
+      'https://example.com/a[b]',
+      'https://example.com/mcp?q=a|b',
+      'https://user:secret@example.com/mcp',
+    ]) {
+      expect(isServerCardEndpointUrl(url), url).toBe(false);
+      expect(() => validateServerCardOptions({ url }), url).toThrow(/absolute http\(s\) URL/);
+    }
+    // Accepted, and emitted normalized: these raw strings aren't schema-valid URIs, their normalized forms are.
+    const normalized: Record<string, string> = {
+      'https://bücher.example/mcp': 'https://xn--bcher-kva.example/mcp',
+      'https://example.com/é/mcp': 'https://example.com/%C3%A9/mcp',
+      'https://example.com/a"b': 'https://example.com/a%22b',
+      'http:example.com/mcp': 'http://example.com/mcp',
+      'HTTPS://EXAMPLE.COM/mcp': 'https://example.com/mcp',
+      'https://mcp.example.com/mcp': 'https://mcp.example.com/mcp',
+    };
+    for (const [url, expected] of Object.entries(normalized)) {
+      const card = new MCPServer({
+        id: 'weather',
+        name: 'Weather',
+        version: '1.0.0',
+        tools: {},
+        serverCard: { url },
+      }).getServerCard({ url: 'http://localhost/mcp' });
+      expect(card.remotes?.[0]?.url, url).toBe(expected);
+      expectValidCard(card);
+    }
+  });
+
+  it('keeps a default name within the schema limit for long ids and hosts', () => {
+    const longId = 'tool-server-'.repeat(30);
+    const name = defaultServerCardName('https://mcp.example.com/mcp', longId);
+    expect(name.length).toBeLessThanOrEqual(200);
+    expect(name.startsWith('com.example.mcp/tool-server-')).toBe(true);
+    // Two long ids sharing a 180-character prefix still get different names.
+    expect(defaultServerCardName('https://mcp.example.com/mcp', `${longId}a`)).not.toBe(name);
+    const longHost = `https://${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.example/mcp`;
+    expect(defaultServerCardName(longHost, longId).length).toBeLessThanOrEqual(200);
+    expect(defaultServerCardName('https://mcp.example.com/mcp', 'weather')).toBe('com.example.mcp/weather');
+  });
+
+  it('serves a schema-valid card for an MCPServer with a long id and no reverse-DNS name', () => {
+    const card = new MCPServer({
+      id: 'x'.repeat(250),
+      name: 'Weather',
+      version: '1.0.0',
+      tools: {},
+      serverCard: true,
+    }).getServerCard({ url: 'https://mcp.example.com/mcp' });
+    expectValidCard(card);
+  });
+
   it('derives a reverse-DNS name from the endpoint host', () => {
     expect(defaultServerCardName('https://mcp.example.com/mcp', 'weather')).toBe('com.example.mcp/weather');
     expect(defaultServerCardName('http://localhost:4111/api/mcp', 'mastra')).toBe('localhost/mastra');

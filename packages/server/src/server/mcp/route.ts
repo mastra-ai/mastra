@@ -10,7 +10,7 @@ import {
   getBuiltinMCPTransportOptions,
   isBuiltinMCPEnabled,
   isBuiltinMCPServerCardServed,
-  isCardEndpointUrl,
+  toCardEndpointUrl,
   resolveBuiltinMCPConfig,
   resolveBuiltinMCPPath,
   validateBuiltinMCPCard,
@@ -289,7 +289,8 @@ export const BUILTIN_MCP_SERVER_CARD_ROUTE: ServerRoute = createRoute({
     const requestUrl = request?.url ?? `http://localhost${routePrefix ?? ''}${BUILTIN_MCP_SERVER_CARD_ROUTE.path}`;
     // An invalid `oauth.resource` is only logged at startup, so it can't be trusted as the card's endpoint.
     const resource = mcpConfig?.oauth?.resource;
-    const pinnedUrl = cardUrl ?? (resource && isCardEndpointUrl(resource) ? resource : undefined);
+    // Validated at startup (`card.url`) or here (`oauth.resource`); emitted normalized, as the schema's `uri` expects.
+    const pinnedUrl = toCardEndpointUrl(cardUrl ?? resource ?? '');
     const url = pinnedUrl ?? `${new URL(requestUrl).origin}${routePrefix ?? ''}${getBuiltinMCPMountedPath(mastra)}`;
     const card = mcp.createServerCard({
       ...overrides,
