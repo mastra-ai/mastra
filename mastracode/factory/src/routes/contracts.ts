@@ -23,6 +23,7 @@ import {
   CLOSE_REASONS,
   INTAKE_ROUTE_RULE_FIELDS,
   intakeRouteTargetSchema,
+  MODEL_PACK_ID_PATTERN,
   PULL_REQUEST_STATUSES,
   ROUTE_EVENTS,
   routeEventsProblem,
@@ -599,8 +600,6 @@ const intakeTestResponseSchema = z.object({
 });
 const workItemPathSchema = z.object({ id: uuidSchema });
 const transitionPathSchema = z.object({ id: uuidSchema, workItemId: uuidSchema });
-
-const MODEL_PACK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 const modelPackSchema = z
   .object({

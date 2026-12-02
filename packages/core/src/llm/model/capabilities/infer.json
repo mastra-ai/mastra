@@ -19,30 +19,6 @@
     "infer/grok-4.7:low-cost"
   ],
   "reasoning": {
-    "infer/claude-sonnet-5-5:low-cost": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "infer/grok-4.7:low-cost": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
-      }
-    ],
-    "infer/claude-opus-5-5:low-cost": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "infer/gemini-3.1-pro-preview:official": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
     "infer/gpt-6-astra:low-cost": [
       {
         "type": "effort",
@@ -55,10 +31,10 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "infer/gemini-3.8-flash:low-cost": [
+    "infer/gpt-5.6-sol:official": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "infer/gpt-6-astra:official": [
@@ -67,16 +43,40 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "infer/gpt-5.6-sol:official": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
     "infer/claude-fable-5-1:low-cost": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "infer/claude-opus-5-5:low-cost": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "infer/grok-4.7:low-cost": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
+      }
+    ],
+    "infer/gemini-3.1-pro-preview:official": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "infer/claude-sonnet-5-5:low-cost": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "infer/gemini-3.8-flash:low-cost": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
       }
     ]
   }

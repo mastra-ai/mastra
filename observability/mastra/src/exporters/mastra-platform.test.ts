@@ -909,6 +909,41 @@ describe('MastraPlatformExporter', () => {
       await authExporter.shutdown();
     });
 
+    it('calls an access token getter before each upload', async () => {
+      let token = 'first-token';
+      const getter = vi.fn(async () => token);
+      const authExporter = new MastraPlatformExporter({ accessToken: getter, endpoint: 'http://localhost:3000' });
+      const authorizationOf = (call: number) =>
+        ((mockFetchWithRetry.mock.calls[call][1] as RequestInit).headers as Record<string, string>).Authorization;
+
+      await authExporter.exportTracingEvent({ type: TracingEventType.SPAN_ENDED, exportedSpan: mockSpan });
+      await authExporter.flush();
+      token = 'rotated-token';
+      await authExporter.exportTracingEvent({ type: TracingEventType.SPAN_ENDED, exportedSpan: mockSpan });
+      await authExporter.flush();
+
+      expect(authorizationOf(0)).toBe('Bearer first-token');
+      expect(authorizationOf(1)).toBe('Bearer rotated-token');
+      expect(getter).toHaveBeenCalledTimes(2);
+      await authExporter.shutdown();
+    });
+
+    it('drops a batch whose token getter fails and still sends the next one', async () => {
+      const getter = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error('signer down'));
+      getter.mockResolvedValue('later-token');
+      const authExporter = new MastraPlatformExporter({ accessToken: getter, endpoint: 'http://localhost:3000' });
+
+      await authExporter.exportTracingEvent({ type: TracingEventType.SPAN_ENDED, exportedSpan: mockSpan });
+      await authExporter.flush();
+      expect(mockFetchWithRetry).not.toHaveBeenCalled();
+
+      await authExporter.exportTracingEvent({ type: TracingEventType.SPAN_ENDED, exportedSpan: mockSpan });
+      await authExporter.flush();
+      const headers = (mockFetchWithRetry.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
+      expect(headers.Authorization).toBe('Bearer later-token');
+      await authExporter.shutdown();
+    });
+
     it('should use MASTRA_CLOUD_ACCESS_TOKEN from the environment', async () => {
       const envToken = createTestJWT({ teamId: 'cloud-env-token', projectId: 'auth-project' });
       vi.stubEnv('MASTRA_CLOUD_ACCESS_TOKEN', envToken);

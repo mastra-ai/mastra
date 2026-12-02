@@ -65,6 +65,7 @@ import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
 import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
 import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
+import { projectModelPacksOf } from './boards/board-model-packs.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
 import type { BoardWriter } from './boards/board-writes.js';
 import { isDefinedBoard } from './boards/define-board.js';
@@ -832,9 +833,11 @@ export class MastraFactory {
    * so the definition is checked as an edit is; a new key gets none (no tool, source-closed or
    * event rules). The board is validated as the boards API validates it; a runner may name a skill a
    * project created in Settings › Skills only when `projects` lists the projects, and each listed
-   * project must have it, while a board for `'all'` projects may only run the app's skills. Each write is audited
-   * as `factory.board.created` or `factory.board.updated` by `system:factory`. Refusals throw a
-   * `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
+   * project must have it, while a board for `'all'` projects may only run the app's skills. A board written
+   * here names no model pack and no model (`runner.model`): a phase's model is the project's own, picked
+   * in its board editor or through the boards API. Each write is audited as `factory.board.created` or `factory.board.updated` by `system:factory`.
+   * Refusals throw a `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_model_pack`,
+   * `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
    * sit in a phase it removes, `board_in_use` when the key is `review` and the retired Review board
    * still has an open card in the project, `project_not_found`). Projects are written one at a
    * time and the call stops at the first one that refuses: the projects before it keep the board,
@@ -1237,6 +1240,8 @@ export class MastraFactory {
         storage: storedBoardsStorage,
         projects: factoryProjectsStorage,
         codeSkills: this.#skills,
+        // A phase runs on a pack of the set the project's work-item runs route on, or on a single model.
+        projectModelPacks: projectModelPacksOf(factoryProjectsStorage),
         // Runners may also name the skills a project created in Settings › Skills.
         ...(storage.isDomainReady('skill-overrides')
           ? { projectSkills: projectSkillNamesOf(skillOverridesStorage) }
@@ -1937,6 +1942,7 @@ export class MastraFactory {
       sourceControl: sourceControlSessions,
       workItems: workItemsStorage,
       modelDefaults: modelDefaultsStorage,
+      boards,
     };
     const resolveRoutedDefaults = (requestContext: RequestContext | undefined) =>
       resolveRoutedModelDefaults(requestContext, routedDefaultsDeps);

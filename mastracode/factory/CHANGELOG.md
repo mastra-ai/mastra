@@ -1,5 +1,12 @@
 # @mastra/factory
 
+## 0.32.0-alpha.20
+
+### Patch Changes
+
+- Updated dependencies:
+  - @mastra/connect@1.6.0-alpha.5
+
 ## 0.32.0-alpha.19
 
 ### Minor Changes
