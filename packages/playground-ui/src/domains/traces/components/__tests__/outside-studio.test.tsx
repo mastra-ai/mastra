@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { FeedbackThread } from '../feedback-thread';
-import { SpanDataPanelView } from '../span-data-panel-view';
+import { SpanDataPanel } from '../span-data-panel';
 import {
   toolCallsGenerationSpan,
   toolCallsTrace,
@@ -124,7 +124,19 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
                 spans={<TracePanel.Spans traceSpans={turnSpans} />}
               />
             }
-            span={<TracePanel.SpanDetail span={rootRecord} traceSpans={turnSpans} onShowTrace={() => {}} />}
+            span={
+              <TracePanel.SpanDetail span={rootRecord}>
+                <SpanDataPanel.Tab value="details">
+                  <SpanDataPanel.Details />
+                </SpanDataPanel.Tab>
+                <SpanDataPanel.Tab value="input">
+                  <SpanDataPanel.Input />
+                </SpanDataPanel.Tab>
+                <SpanDataPanel.Tab value="output">
+                  <SpanDataPanel.Output traceSpans={turnSpans} />
+                </SpanDataPanel.Tab>
+              </TracePanel.SpanDetail>
+            }
           />
         }
         dialogs={
@@ -148,7 +160,16 @@ function AppThread({ navigation = appNavigation() }: { navigation?: TraceNavigat
       selectedSpan={selected}
       onSelectedSpanChange={setSelected}
       onLoadOlder={() => {}}
-      spanDetail={<ThreadTrace.SpanDetail span={spanADetail.span} traceSpans={traceASpans.spans} />}
+      spanDetail={
+        <ThreadTrace.SpanDetail span={spanADetail.span}>
+          <SpanDataPanel.Tab value="details">
+            <SpanDataPanel.Details />
+          </SpanDataPanel.Tab>
+          <SpanDataPanel.Tab value="output">
+            <SpanDataPanel.Output traceSpans={traceASpans.spans} />
+          </SpanDataPanel.Tab>
+        </ThreadTrace.SpanDetail>
+      }
     >
       {turns.map((turn, index) => (
         <ThreadTrace.Row
@@ -315,13 +336,16 @@ describe('The trace and thread panels in an app other than Studio', () => {
   describe('when the app opens a generation that called tools', () => {
     const renderGeneration = () =>
       render(
-        <SpanDataPanelView
+        <SpanDataPanel
           traceId={TOOL_CALLS_TRACE_ID}
           spanId={toolCallsGenerationSpan.spanId}
           span={toolCallsGenerationSpan}
-          traceSpans={toolCallsTrace.spans}
           activeTab="output"
-        />,
+        >
+          <SpanDataPanel.Tab value="output">
+            <SpanDataPanel.Output traceSpans={toolCallsTrace.spans} />
+          </SpanDataPanel.Tab>
+        </SpanDataPanel>,
       );
 
     it('pairs each tool call with the result its tool span recorded', async () => {

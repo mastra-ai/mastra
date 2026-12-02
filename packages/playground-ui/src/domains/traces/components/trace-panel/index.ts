@@ -72,7 +72,7 @@ import { TracePanelSpanDetail } from './trace-panel-span-detail';
  *         side={
  *           <TracePanel.Side
  *             messages={<TracePanel.Messages spans={fullSpans} />}
- *             feedback={<FeedbackThread feedbackData={feedback} onSubmit={submit} />}
+ *             feedback={<TraceFeedback />}
  *             feedbackCount={feedback.pagination.total}
  *           />
  *         }
@@ -83,7 +83,16 @@ import { TracePanelSpanDetail } from './trace-panel-span-detail';
  *             spans={<TracePanel.Spans traceSpans={fullSpans} />}
  *           />
  *         }
- *         span={<TracePanel.SpanDetail span={selectedSpan} traceSpans={fullSpans} />}
+ *         span={
+ *           <TracePanel.SpanDetail span={selectedSpan}>
+ *             <SpanDataPanel.Tab value="details">
+ *               <SpanDataPanel.Details />
+ *             </SpanDataPanel.Tab>
+ *             <SpanDataPanel.Tab value="output">
+ *               <SpanDataPanel.Output traceSpans={fullSpans} />
+ *             </SpanDataPanel.Tab>
+ *           </TracePanel.SpanDetail>
+ *         }
  *       />
  *     }
  *     dialogs={

@@ -4,9 +4,10 @@ import { cleanup, fireEvent, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { SpanDataPanelView } from '../span-data-panel-view';
-import type { SpanDataPanelViewProps } from '../span-data-panel-view';
-import { spanFixture, traceFixture } from './fixtures/span-data-panel-view';
+import { SpanDataPanel } from '../span-data-panel';
+import { ComposedSpanPanel } from './composed-span-panel';
+import type { ComposedSpanPanelProps } from './composed-span-panel';
+import { spanFixture, traceFixture } from './fixtures/span-data-panel';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
@@ -18,7 +19,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const baseProps: SpanDataPanelViewProps = {
+const baseProps: ComposedSpanPanelProps = {
   traceId: 'trace-1',
   spanId: 'span-1',
   span: spanFixture,
@@ -26,10 +27,10 @@ const baseProps: SpanDataPanelViewProps = {
 
 const valueOf = (label: string) => screen.getByText(label, { selector: 'dt' }).nextElementSibling?.textContent;
 
-describe('SpanDataPanelView', () => {
+describe('A span panel composed from its parts', () => {
   describe('header', () => {
     it('names the span and shows how long it took', () => {
-      renderWithProviders(<SpanDataPanelView {...baseProps} />);
+      renderWithProviders(<ComposedSpanPanel {...baseProps} />);
 
       expect(screen.getByRole('heading', { name: 'agent run' })).toBeTruthy();
       expect(screen.getByText('1s')).toBeTruthy();
@@ -37,7 +38,7 @@ describe('SpanDataPanelView', () => {
 
     describe('when the span belongs to an entity', () => {
       it('names it after the entity', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} span={{ ...spanFixture, entityName: 'chef-agent' }} />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} span={{ ...spanFixture, entityName: 'chef-agent' }} />);
 
         expect(screen.getByRole('heading', { name: 'chef-agent' })).toBeTruthy();
       });
@@ -45,7 +46,7 @@ describe('SpanDataPanelView', () => {
 
     describe('when the span failed', () => {
       it('says so next to the name', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} span={{ ...spanFixture, error: { message: 'boom' } }} />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} span={{ ...spanFixture, error: { message: 'boom' } }} />);
 
         expect(screen.getByText('Failed')).toBeTruthy();
       });
@@ -53,7 +54,7 @@ describe('SpanDataPanelView', () => {
 
     describe('when the span succeeded', () => {
       it('adds no status badge', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} />);
 
         expect(screen.queryByText('Failed')).toBeNull();
         expect(screen.queryByText(/^Retried/)).toBeNull();
@@ -63,7 +64,7 @@ describe('SpanDataPanelView', () => {
 
   describe('tabs', () => {
     it('offers Details, Input and Output, with Details open by default', () => {
-      renderWithProviders(<SpanDataPanelView {...baseProps} />);
+      renderWithProviders(<ComposedSpanPanel {...baseProps} />);
 
       expect(screen.getByRole('tab', { name: /details/i }).getAttribute('aria-selected')).toBe('true');
       expect(screen.getByRole('tab', { name: /input/i })).toBeTruthy();
@@ -73,7 +74,7 @@ describe('SpanDataPanelView', () => {
 
     describe('when a feedback slot is provided', () => {
       it('adds a Feedback tab that renders the slot when opened', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} feedbackTabSlot={() => <div>feedback here</div>} />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} feedback={<div>feedback here</div>} />);
 
         expect(screen.queryByText('feedback here')).toBeNull();
         fireEvent.click(screen.getByRole('tab', { name: /feedback/i }));
@@ -83,7 +84,7 @@ describe('SpanDataPanelView', () => {
 
     describe('when the caller asks for the feedback tab but offers no feedback', () => {
       it('falls back to Details', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} activeTab="feedback" />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} activeTab="feedback" />);
 
         expect(screen.getByRole('tab', { name: /details/i }).getAttribute('aria-selected')).toBe('true');
       });
@@ -91,7 +92,7 @@ describe('SpanDataPanelView', () => {
 
     it('reports the tab the user opens', () => {
       const onTabChange = vi.fn();
-      renderWithProviders(<SpanDataPanelView {...baseProps} onTabChange={onTabChange} />);
+      renderWithProviders(<ComposedSpanPanel {...baseProps} onTabChange={onTabChange} />);
 
       fireEvent.click(screen.getByRole('tab', { name: /output/i }));
 
@@ -99,10 +100,10 @@ describe('SpanDataPanelView', () => {
     });
 
     it('keeps the open tab when another span is selected', () => {
-      const { rerender } = renderWithProviders(<SpanDataPanelView {...baseProps} />);
+      const { rerender } = renderWithProviders(<ComposedSpanPanel {...baseProps} />);
       fireEvent.click(screen.getByRole('tab', { name: /input/i }));
 
-      rerender(<SpanDataPanelView {...baseProps} spanId="span-2" span={{ ...spanFixture, spanId: 'span-2' }} />);
+      rerender(<ComposedSpanPanel {...baseProps} spanId="span-2" span={{ ...spanFixture, spanId: 'span-2' }} />);
 
       expect(screen.getByRole('tab', { name: /input/i }).getAttribute('aria-selected')).toBe('true');
     });
@@ -111,11 +112,11 @@ describe('SpanDataPanelView', () => {
   describe('input and output tabs', () => {
     describe('when the span recorded no payload', () => {
       it('says so', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} activeTab="input" />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} activeTab="input" />);
         expect(screen.getByText('No input recorded.')).toBeTruthy();
 
         cleanup();
-        renderWithProviders(<SpanDataPanelView {...baseProps} activeTab="output" />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} activeTab="output" />);
         expect(screen.getByText('No output recorded.')).toBeTruthy();
       });
     });
@@ -123,7 +124,7 @@ describe('SpanDataPanelView', () => {
     describe('when the span failed', () => {
       it('flags the Output tab and explains the failure in it', () => {
         renderWithProviders(
-          <SpanDataPanelView {...baseProps} activeTab="output" span={{ ...spanFixture, error: { message: 'boom' } }} />,
+          <ComposedSpanPanel {...baseProps} activeTab="output" span={{ ...spanFixture, error: { message: 'boom' } }} />,
         );
 
         expect(screen.getByText('boom')).toBeTruthy();
@@ -133,7 +134,7 @@ describe('SpanDataPanelView', () => {
 
   describe('details tab', () => {
     it('lists when the span started and ended, and its precise duration', () => {
-      renderWithProviders(<SpanDataPanelView {...baseProps} />);
+      renderWithProviders(<ComposedSpanPanel {...baseProps} />);
 
       expect(screen.getByText('Started', { selector: 'dt' })).toBeTruthy();
       expect(screen.getByText('Ended', { selector: 'dt' })).toBeTruthy();
@@ -143,7 +144,7 @@ describe('SpanDataPanelView', () => {
     describe('when the span streamed', () => {
       it('lists how long it took to stream its first chunk and first token', () => {
         renderWithProviders(
-          <SpanDataPanelView
+          <ComposedSpanPanel
             {...baseProps}
             span={{ ...spanFixture, timeToFirstChunkMs: 412, timeToFirstTokenMs: 538 }}
           />,
@@ -157,7 +158,7 @@ describe('SpanDataPanelView', () => {
     describe('when the span did not stream', () => {
       it('lists neither timing', () => {
         renderWithProviders(
-          <SpanDataPanelView
+          <ComposedSpanPanel
             {...baseProps}
             span={{ ...spanFixture, timeToFirstChunkMs: null, timeToFirstTokenMs: null }}
           />,
@@ -170,7 +171,7 @@ describe('SpanDataPanelView', () => {
 
     it('lists the ids the span has, each copyable, and skips the ones it does not', () => {
       renderWithProviders(
-        <SpanDataPanelView {...baseProps} span={{ ...spanFixture, runId: 'run-1', sessionId: 'session-1' }} />,
+        <ComposedSpanPanel {...baseProps} span={{ ...spanFixture, runId: 'run-1', sessionId: 'session-1' }} />,
       );
 
       const identifiers = screen.getByText('Identifiers').closest('section');
@@ -204,13 +205,13 @@ describe('SpanDataPanelView', () => {
       };
 
       it('names the span after the model', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} span={modelSpan} />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} span={modelSpan} />);
 
         expect(screen.getByRole('heading', { name: 'gpt-5-mini' })).toBeTruthy();
       });
 
       it('lists the model, how it finished and its timings', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} span={modelSpan} />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} span={modelSpan} />);
 
         expect(valueOf('Model')).toBe('gpt-5-mini');
         expect(screen.getByRole('img', { name: 'openai logo' })).toBeTruthy();
@@ -221,7 +222,7 @@ describe('SpanDataPanelView', () => {
       });
 
       it('lists its tokens with their breakdown, without the zero counts', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} span={modelSpan} />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} span={modelSpan} />);
 
         expect(valueOf('Input tokens')).toBe('6,606 (5,632 cached, 974 text)');
         expect(valueOf('Output tokens')).toBe('365 (256 reasoning, 109 text)');
@@ -231,7 +232,7 @@ describe('SpanDataPanelView', () => {
 
     describe('when the span is not a model call', () => {
       it('shows no Model or Token usage section', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} />);
+        renderWithProviders(<ComposedSpanPanel {...baseProps} />);
 
         expect(screen.queryByText('Model')).toBeNull();
         expect(screen.queryByText('Token usage')).toBeNull();
@@ -241,7 +242,7 @@ describe('SpanDataPanelView', () => {
         const agentRunSpan = { ...spanFixture, model: 'claude-sonnet-4-5', provider: 'anthropic' };
 
         it('lists the model and provider, keeping the span named after its entity', () => {
-          renderWithProviders(<SpanDataPanelView {...baseProps} span={agentRunSpan} />);
+          renderWithProviders(<ComposedSpanPanel {...baseProps} span={agentRunSpan} />);
 
           expect(valueOf('Model')).toBe('claude-sonnet-4-5');
           expect(screen.getByRole('img', { name: 'anthropic logo' })).toBeTruthy();
@@ -253,35 +254,28 @@ describe('SpanDataPanelView', () => {
   });
 
   describe('close', () => {
-    it('renders a close button only when onClose is provided, and calls it', () => {
-      const { rerender } = renderWithProviders(<SpanDataPanelView {...baseProps} />);
-      expect(screen.queryByRole('button', { name: 'Close span' })).toBeNull();
-
+    it('closes the span through its close button', () => {
       const onClose = vi.fn();
-      rerender(<SpanDataPanelView {...baseProps} onClose={onClose} />);
+      renderWithProviders(
+        <ComposedSpanPanel {...baseProps} actions={<SpanDataPanel.CloseButton onClose={onClose} />} />,
+      );
+
       fireEvent.click(screen.getByRole('button', { name: 'Close span' }));
+
       expect(onClose).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('go to trace', () => {
-    describe('when no onShowTrace callback is provided', () => {
-      it('does not offer to go to the trace', () => {
-        renderWithProviders(<SpanDataPanelView {...baseProps} />);
+    it('calls back with the trace and span ids', () => {
+      const onShowTrace = vi.fn();
+      renderWithProviders(
+        <ComposedSpanPanel {...baseProps} actions={<SpanDataPanel.ShowTraceButton onShowTrace={onShowTrace} />} />,
+      );
 
-        expect(screen.queryByRole('button', { name: 'Go to trace' })).toBeNull();
-      });
-    });
+      fireEvent.click(screen.getByRole('button', { name: 'Go to trace' }));
 
-    describe('when an onShowTrace callback is provided', () => {
-      it('calls it with the trace and span ids', () => {
-        const onShowTrace = vi.fn();
-        renderWithProviders(<SpanDataPanelView {...baseProps} onShowTrace={onShowTrace} />);
-
-        fireEvent.click(screen.getByRole('button', { name: 'Go to trace' }));
-
-        expect(onShowTrace).toHaveBeenCalledWith({ traceId: 'trace-1', spanId: 'span-1' });
-      });
+      expect(onShowTrace).toHaveBeenCalledWith({ traceId: 'trace-1', spanId: 'span-1' });
     });
   });
 });

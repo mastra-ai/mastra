@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TRACE_COLUMN_CATALOGS } from '../../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../../trace-list-columns';
 import type { FeedbackOptions } from '../../feedback-options';
+import { SpanDataPanel } from '../../span-data-panel';
 import type { TraceNavigation } from '../../trace-navigation';
 import { TracePanel, useTracePanel } from '../../trace-panel';
 import type { TracePanelSpan } from '../../trace-panel';
@@ -259,14 +260,26 @@ function AppTracePanel({ openTrace, options }: { openTrace: AppData['openTrace']
               />
             }
             span={
-              <TracePanel.SpanDetail
-                span={openTrace.selectedSpan}
-                traceSpans={openTrace.fullTraceSpans}
-                feedbackTabSlot={
-                  options.renderSpanFeedback &&
-                  (({ traceId, spanId }) => options.renderSpanFeedback?.({ traceId, spanId, feedbackOptions }))
-                }
-              />
+              <TracePanel.SpanDetail span={openTrace.selectedSpan}>
+                <SpanDataPanel.Tab value="details">
+                  <SpanDataPanel.Details />
+                </SpanDataPanel.Tab>
+                <SpanDataPanel.Tab value="input">
+                  <SpanDataPanel.Input />
+                </SpanDataPanel.Tab>
+                <SpanDataPanel.Tab value="output">
+                  <SpanDataPanel.Output traceSpans={openTrace.fullTraceSpans} />
+                </SpanDataPanel.Tab>
+                {options.renderSpanFeedback && selection.traceId && selection.spanId && (
+                  <SpanDataPanel.Tab value="feedback">
+                    {options.renderSpanFeedback({
+                      traceId: selection.traceId,
+                      spanId: selection.spanId,
+                      feedbackOptions,
+                    })}
+                  </SpanDataPanel.Tab>
+                )}
+              </TracePanel.SpanDetail>
             }
           />
         }

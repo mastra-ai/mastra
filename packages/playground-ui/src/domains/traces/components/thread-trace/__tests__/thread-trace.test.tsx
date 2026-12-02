@@ -3,7 +3,7 @@ import { act, fireEvent, render as renderUI, screen, waitFor, within } from '@te
 import { useState } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { SpanDataPanelSkeleton } from '../../span-data-panel';
+import { SpanDataPanel, SpanDataPanelSkeleton } from '../../span-data-panel';
 import type { TraceNavigation } from '../../trace-navigation';
 import { ThreadTrace, useThreadTrace, useThreadTraceRow } from '../index';
 import type { ThreadTraceRootProps, ThreadTraceRowProps, ThreadTraceSelectedSpan } from '../index';
@@ -89,10 +89,22 @@ type ThreadProps = Partial<ThreadTraceRootProps> & {
   rowProps?: (traceId: string) => Partial<ThreadTraceRowProps>;
 };
 
+/** The open span as a host composes it: its record, with Details and Output. */
+const spanDetail = (
+  <ThreadTrace.SpanDetail span={spanADetail.span}>
+    <SpanDataPanel.Tab value="details">
+      <SpanDataPanel.Details />
+    </SpanDataPanel.Tab>
+    <SpanDataPanel.Tab value="output">
+      <SpanDataPanel.Output />
+    </SpanDataPanel.Tab>
+  </ThreadTrace.SpanDetail>
+);
+
 /** A host filling the slots of each turn; rendered without any Mastra client or React Query provider. */
 function Thread({ traceIds = TRACE_IDS, rowProps, ...props }: ThreadProps) {
   return (
-    <ThreadTrace traceIds={traceIds} spanDetail={<ThreadTrace.SpanDetail span={spanADetail.span} />} {...props}>
+    <ThreadTrace traceIds={traceIds} spanDetail={spanDetail} {...props}>
       {traceIds.map((traceId, index) => (
         <ThreadTrace.Row
           key={traceId}
@@ -310,7 +322,13 @@ describe('ThreadTrace', () => {
       renderThread({
         traceIds: ['trace-a'],
         selectedSpan: { traceId: 'trace-a', spanId: 'span-a' },
-        spanDetail: <ThreadTrace.SpanDetail fallback={<SpanDataPanelSkeleton />} />,
+        spanDetail: (
+          <ThreadTrace.SpanDetail fallback={<SpanDataPanelSkeleton />}>
+            <SpanDataPanel.Tab value="details">
+              <SpanDataPanel.Details />
+            </SpanDataPanel.Tab>
+          </ThreadTrace.SpanDetail>
+        ),
       });
 
       expect(await screen.findByRole('status', { name: 'Loading span details' })).toBeTruthy();

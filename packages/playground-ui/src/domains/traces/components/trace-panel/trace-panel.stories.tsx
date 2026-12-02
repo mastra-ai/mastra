@@ -3,6 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 
 import type { LightSpanRecord } from '../../types';
+import { SpanDataPanel } from '../span-data-panel';
 import { TracePanel } from './index';
 import type { TracePanelFrameProps, TraceSpanView } from './index';
 import { Button } from '@/ds/components/Button';
@@ -124,7 +125,13 @@ function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps
                 }
               />
             }
-            span={<TracePanel.SpanDetail span={undefined} />}
+            span={
+              <TracePanel.SpanDetail span={undefined}>
+                <SpanDataPanel.Tab value="details">
+                  <SpanDataPanel.Details />
+                </SpanDataPanel.Tab>
+              </TracePanel.SpanDetail>
+            }
           />
         }
         dialogs={

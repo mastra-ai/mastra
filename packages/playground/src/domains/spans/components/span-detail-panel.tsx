@@ -1,5 +1,5 @@
 import type { SpanSelection } from '@mastra/playground-ui/domains/spans/span-selection';
-import { SpanDataPanelView } from '@mastra/playground-ui/domains/traces/components/span-data-panel-view';
+import { SpanDataPanel } from '@mastra/playground-ui/domains/traces/components/span-data-panel';
 import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/hooks/use-studio-trace-navigation';
 import { useSpanDetail } from '@mastra/react/hooks/traces';
 import { SpanDetailPanelState } from './span-detail-panel-state';
@@ -27,20 +27,39 @@ export function SpanDetailPanel({ selection, spans, onSelect, onClose, onShowTra
   const next = index >= 0 && index < spans.length - 1 ? spans[index + 1] : undefined;
 
   return (
-    <SpanDataPanelView
+    <SpanDataPanel
       traceId={selection.traceId}
       spanId={selection.spanId}
       span={data?.span}
       // Stands in for the tabs until the record lands: it reads the same request and picks its state.
       fallback={<SpanDetailPanelState selection={selection} />}
-      // Each tab loads what it draws when it opens: the tool registry, the trace's spans, the live tool cards.
-      input={<LiveSpanInput />}
-      output={<LiveSpanOutput />}
       navigation={navigation}
-      onPrevious={previous ? () => onSelect(previous) : undefined}
-      onNext={next ? () => onSelect(next) : undefined}
-      onClose={onClose}
-      onShowTrace={onShowTrace}
-    />
+      header={
+        <SpanDataPanel.Header
+          identity={<SpanDataPanel.Identity />}
+          actions={
+            <>
+              {onShowTrace && <SpanDataPanel.ShowTraceButton onShowTrace={onShowTrace} />}
+              <SpanDataPanel.Navigation
+                onPrevious={previous ? () => onSelect(previous) : undefined}
+                onNext={next ? () => onSelect(next) : undefined}
+              />
+              {onClose && <SpanDataPanel.CloseButton onClose={onClose} />}
+            </>
+          }
+        />
+      }
+    >
+      <SpanDataPanel.Tab value="details">
+        <SpanDataPanel.Details />
+      </SpanDataPanel.Tab>
+      {/* Each tab loads what it draws when it opens: the tool registry, the trace's spans, the live tool cards. */}
+      <SpanDataPanel.Tab value="input">
+        <LiveSpanInput />
+      </SpanDataPanel.Tab>
+      <SpanDataPanel.Tab value="output">
+        <LiveSpanOutput />
+      </SpanDataPanel.Tab>
+    </SpanDataPanel>
   );
 }

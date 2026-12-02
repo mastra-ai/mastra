@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { TRACE_ID, panelTraceSpans, spanDetailById } from '../../__tests__/fixtures/trace-span-panel';
+import { SpanDataPanel } from '../../span-data-panel';
 import { TracePanel } from '../index';
 import type { TracePanelFrameProps, TracePanelRootProps } from '../index';
 import { panelScorers, skillSignalTraceSpans } from './fixtures/trace-panel';
@@ -118,7 +119,16 @@ describe('TracePanel', () => {
                 />
               }
               main={spanTree({ traceSpans: panelTraceSpans.spans })}
-              span={<TracePanel.SpanDetail span={spanDetailById.child1?.span} traceSpans={panelTraceSpans.spans} />}
+              span={
+                <TracePanel.SpanDetail span={spanDetailById.child1?.span}>
+                  <SpanDataPanel.Tab value="details">
+                    <SpanDataPanel.Details />
+                  </SpanDataPanel.Tab>
+                  <SpanDataPanel.Tab value="output">
+                    <SpanDataPanel.Output traceSpans={panelTraceSpans.spans} />
+                  </SpanDataPanel.Tab>
+                </TracePanel.SpanDetail>
+              }
             />
           }
         />,
@@ -435,7 +445,16 @@ describe('TracePanel', () => {
           initialSpanId="child1"
           onSpanSelect={onSpanSelect}
           body={
-            <TracePanel.Body main={spanTree()} span={<TracePanel.SpanDetail span={spanDetailById.child1?.span} />} />
+            <TracePanel.Body
+              main={spanTree()}
+              span={
+                <TracePanel.SpanDetail span={spanDetailById.child1?.span}>
+                  <SpanDataPanel.Tab value="details">
+                    <SpanDataPanel.Details />
+                  </SpanDataPanel.Tab>
+                </TracePanel.SpanDetail>
+              }
+            />
           }
         />,
       );
@@ -457,11 +476,17 @@ describe('TracePanel', () => {
             <TracePanel.Body
               main={spanTree()}
               span={
-                <TracePanel.SpanDetail
-                  span={spanDetailById.child1?.span}
-                  input={<p>Host input</p>}
-                  output={<p>Host output</p>}
-                />
+                <TracePanel.SpanDetail span={spanDetailById.child1?.span}>
+                  <SpanDataPanel.Tab value="details">
+                    <SpanDataPanel.Details />
+                  </SpanDataPanel.Tab>
+                  <SpanDataPanel.Tab value="input">
+                    <p>Host input</p>
+                  </SpanDataPanel.Tab>
+                  <SpanDataPanel.Tab value="output">
+                    <p>Host output</p>
+                  </SpanDataPanel.Tab>
+                </TracePanel.SpanDetail>
               }
             />
           }

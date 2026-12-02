@@ -23,7 +23,7 @@ import { useTracesListQuery } from '../../../hooks/use-traces-list-query';
 import { useTracesUsageQuery } from '../../../hooks/use-traces-usage-query';
 import type { TraceUsageSummary } from '../../../trace-list-columns';
 import { FeedbackThread } from '../../feedback-thread';
-import { SpanDataPanelError, SpanDataPanelNotFound, SpanDataPanelSkeleton } from '../../span-data-panel';
+import { SpanDataPanel, SpanDataPanelError, SpanDataPanelNotFound, SpanDataPanelSkeleton } from '../../span-data-panel';
 import { TracePanel, useTracePanel } from '../../trace-panel';
 import { getTraceThreadId } from '../../trace-thread-context';
 import { TraceThreadPanelView } from '../../trace-thread-panel-view';
@@ -423,7 +423,19 @@ function useOpenSpanDetail() {
 function StudioSpanDetail() {
   const { data } = useOpenSpanDetail();
   const traceSpans = useFullTrace().data?.spans;
-  return <TracePanel.SpanDetail span={data?.span} fallback={<StudioSpanDetailState />} traceSpans={traceSpans} />;
+  return (
+    <TracePanel.SpanDetail span={data?.span} fallback={<StudioSpanDetailState />}>
+      <SpanDataPanel.Tab value="details">
+        <SpanDataPanel.Details />
+      </SpanDataPanel.Tab>
+      <SpanDataPanel.Tab value="input">
+        <SpanDataPanel.Input />
+      </SpanDataPanel.Tab>
+      <SpanDataPanel.Tab value="output">
+        <SpanDataPanel.Output traceSpans={traceSpans} />
+      </SpanDataPanel.Tab>
+    </TracePanel.SpanDetail>
+  );
 }
 
 /** Where the open span's tabs go before its record lands: loading, failed, or unknown to the store. */

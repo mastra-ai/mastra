@@ -30,7 +30,13 @@ import {
  *   onLoadOlder={fetchOlderPage}
  *   selectedSpan={selected}
  *   onSelectedSpanChange={setSelected}
- *   spanDetail={<ThreadTrace.SpanDetail span={selectedSpanRecord} fallback={<SpanRecordState />} />}
+ *   spanDetail={
+ *     <ThreadTrace.SpanDetail span={selectedSpanRecord} fallback={<SpanRecordState />}>
+ *       <SpanDataPanel.Tab value="details">
+ *         <SpanDataPanel.Details />
+ *       </SpanDataPanel.Tab>
+ *     </ThreadTrace.SpanDetail>
+ *   }
  * >
  *   {turns.map((turn, i) => (
  *     <ThreadTrace.Row

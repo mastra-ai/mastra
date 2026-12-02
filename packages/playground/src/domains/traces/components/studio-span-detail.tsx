@@ -1,7 +1,7 @@
 import type { FeedbackOptions } from '@mastra/playground-ui/domains/traces/components/feedback-options';
+import { SpanDataPanel } from '@mastra/playground-ui/domains/traces/components/span-data-panel';
 import { TracePanel, useTracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
 import { useSpanFeedback } from '@mastra/react/hooks/traces';
-import { useFullTraceSpans } from '../hooks/use-full-trace-spans';
 import { useOpenSpanDetail } from '../hooks/use-open-span-detail';
 import { LiveSpanInput, LiveSpanOutput } from './live-parts';
 import { SpanFeedbackTab } from './span-feedback-tab';
@@ -18,7 +18,6 @@ export function StudioSpanDetail({ withFeedback = false, feedbackOptions }: Stud
   const { traceId, selectedSpanId } = useTracePanel();
   const isOpen = !!traceId && !!selectedSpanId;
   const detail = useOpenSpanDetail();
-  const traceSpans = useFullTraceSpans();
   const { data: feedback } = useSpanFeedback({
     traceId,
     spanId: selectedSpanId,
@@ -26,22 +25,28 @@ export function StudioSpanDetail({ withFeedback = false, feedbackOptions }: Stud
   });
 
   return (
-    <TracePanel.SpanDetail
-      span={detail.data?.span}
-      // Stands in for the tabs until the record lands: it reads the same request and picks its state.
-      fallback={<StudioSpanDetailState />}
-      traceSpans={traceSpans}
-      // Each tab loads what it draws when it opens: the tool registry, the live tool cards.
-      input={<LiveSpanInput />}
-      output={<LiveSpanOutput />}
-      feedbackTabBadge={withFeedback ? feedback?.pagination?.total : undefined}
-      feedbackTabSlot={
-        withFeedback
-          ? ({ traceId: id, spanId }) => (
-              <SpanFeedbackTab key={`${id}:${spanId}`} traceId={id} spanId={spanId} feedbackOptions={feedbackOptions} />
-            )
-          : undefined
-      }
-    />
+    // Until the record lands, its state stands in for the tabs: it reads the same request and picks its state.
+    <TracePanel.SpanDetail span={detail.data?.span} fallback={<StudioSpanDetailState />}>
+      <SpanDataPanel.Tab value="details">
+        <SpanDataPanel.Details />
+      </SpanDataPanel.Tab>
+      {/* Each tab loads what it draws when it opens: the tool registry, the trace's spans, the live tool cards. */}
+      <SpanDataPanel.Tab value="input">
+        <LiveSpanInput />
+      </SpanDataPanel.Tab>
+      <SpanDataPanel.Tab value="output">
+        <LiveSpanOutput />
+      </SpanDataPanel.Tab>
+      {withFeedback && selectedSpanId && (
+        <SpanDataPanel.Tab value="feedback" count={feedback?.pagination?.total}>
+          <SpanFeedbackTab
+            key={`${traceId}:${selectedSpanId}`}
+            traceId={traceId}
+            spanId={selectedSpanId}
+            feedbackOptions={feedbackOptions}
+          />
+        </SpanDataPanel.Tab>
+      )}
+    </TracePanel.SpanDetail>
   );
 }

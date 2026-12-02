@@ -1,3 +1,4 @@
+import { SpanDataPanel } from '@mastra/playground-ui/domains/traces/components/span-data-panel';
 import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { useThreadSpanDetail } from '../hooks/use-thread-span-detail';
 import { LiveSpanInput, LiveSpanOutput } from './live-parts';
@@ -7,13 +8,18 @@ import { ThreadSpanDetailState } from './thread-span-detail-state';
 export function ThreadSpanDetail() {
   const { data } = useThreadSpanDetail();
   return (
-    <ThreadTrace.SpanDetail
-      span={data?.span}
-      // Stands in for the tabs until the record lands: it reads the same request and picks its state.
-      fallback={<ThreadSpanDetailState />}
-      // Each tab loads what it draws when it opens: the tool registry, the turn's spans, the live tool cards.
-      input={<LiveSpanInput />}
-      output={<LiveSpanOutput />}
-    />
+    // Until the record lands, its state stands in for the tabs: it reads the same request and picks its state.
+    <ThreadTrace.SpanDetail span={data?.span} fallback={<ThreadSpanDetailState />}>
+      <SpanDataPanel.Tab value="details">
+        <SpanDataPanel.Details />
+      </SpanDataPanel.Tab>
+      {/* Each tab loads what it draws when it opens: the tool registry, the turn's spans, the live tool cards. */}
+      <SpanDataPanel.Tab value="input">
+        <LiveSpanInput />
+      </SpanDataPanel.Tab>
+      <SpanDataPanel.Tab value="output">
+        <LiveSpanOutput />
+      </SpanDataPanel.Tab>
+    </ThreadTrace.SpanDetail>
   );
 }
