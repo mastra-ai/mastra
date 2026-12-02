@@ -2066,6 +2066,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               !structuredOutputConfig.structuringModelConfig &&
               !structuredOutputConfig.hasStructuringModel &&
               !lacksCallOutputProcessors &&
+              // An input processor or prepareStep may give this step its own schema. Plain validates
+              // the step with it, but the producer only knows the run-level schema and must not fail
+              // the run with the wrong one, so the reader builds, as before this phase.
+              structuredOutput?.schema === structuredOutputConfig.schema &&
               (effectiveOutputProcessors.length === 0 || registryEntry?.processorStates)
                 ? new StructuredOutputAccumulator<unknown>({
                     structuredOutput: {
