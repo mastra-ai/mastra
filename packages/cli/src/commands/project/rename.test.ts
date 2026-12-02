@@ -186,7 +186,7 @@ describe('mastra project rename', () => {
       projectId: 'proj-3',
       configFile: 'staging.json',
     });
-    expect(hint).toContain('mastra project rename "local-name" --project proj-3 --config staging.json');
+    expect(hint).toContain('mastra project rename local-name --project proj-3 --config staging.json');
 
     await projectRenameAction('local-name', { project: 'proj-3', config: 'staging.json' });
 

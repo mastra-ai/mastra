@@ -9,7 +9,7 @@ describe('projectNameMismatchWarning', () => {
     const warning = projectNameMismatchWarning('local-name', 'platform-name', { projectId: 'proj-1' });
     expect(warning).toContain('"local-name"');
     expect(warning).toContain('"platform-name"');
-    expect(warning).toContain('mastra project rename "local-name" --project proj-1');
+    expect(warning).toContain('mastra project rename local-name --project proj-1');
     expect(warning).not.toContain('--config');
   });
 
@@ -27,6 +27,20 @@ describe('projectNameMismatchWarning', () => {
       configFile: "configs/staging project's.json",
     });
     expect(warning).toContain(`--config 'configs/staging project'\\''s.json'`);
+  });
+
+  it('quotes a committed name with shell metacharacters as data', () => {
+    const hostile = "x\"; $(touch pwned) `id` 'q'";
+    const warning = projectNameMismatchWarning(hostile, 'platform-name', { projectId: 'proj-1' });
+    expect(warning).toContain("mastra project rename 'x\"; $(touch pwned) `id` '\\''q'\\''' --project proj-1");
+  });
+
+  it('strips control characters and suggests no command for such a name', () => {
+    const warning = projectNameMismatchWarning('evil\u001b[2Jname', 'platform\u0007-name', { projectId: 'proj-1' });
+    expect(warning).toContain('names the project "evil[2Jname", but on the platform it\'s "platform-name"');
+    // oxlint-disable-next-line no-control-regex
+    expect(warning).not.toMatch(/[\u0000-\u001f]/);
+    expect(warning).not.toContain('mastra project rename');
   });
 
   it('is null when the names match or there is no local name', () => {
@@ -50,7 +64,7 @@ describe('warnOnProjectNameMismatch', () => {
     });
 
     expect(name).toBe('platform-name');
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('mastra project rename "local-name" --project proj-1'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('mastra project rename local-name --project proj-1'));
   });
 
   it('says nothing when the names match', async () => {

@@ -14,14 +14,26 @@ export function projectNameMismatchWarning(
   target: { projectId: string; configFile?: string },
 ): string | null {
   if (!localName || localName === platformName) return null;
+  // The local name comes from a committed config, so it's untrusted: strip
+  // control characters before printing it, and shell-quote every value in the
+  // suggested command so pasting it can't run anything.
+  const shownLocal = withoutControlChars(localName);
+  const shownPlatform = withoutControlChars(platformName);
+  const message =
+    `This directory's project config names the project "${shownLocal}", but on the platform it's "${shownPlatform}". ` +
+    `Deploys don't rename projects, so this deploy keeps "${shownPlatform}".`;
+  // A name that needed stripping can't be suggested as-is; fix it in the config.
+  if (shownLocal !== localName) return message;
   // Name the project, and the config the deploy read, so the command renames
   // this project and updates that config, wherever it's run from.
-  const selectors = `--project ${target.projectId}${target.configFile ? ` --config ${shellArg(target.configFile)}` : ''}`;
-  return (
-    `This directory's project config names the project "${localName}", but on the platform it's "${platformName}". ` +
-    `Deploys don't rename projects, so this deploy keeps "${platformName}". ` +
-    `To rename it, run from this directory: mastra project rename "${localName}" ${selectors}`
-  );
+  const selectors = `--project ${shellArg(target.projectId)}${target.configFile ? ` --config ${shellArg(target.configFile)}` : ''}`;
+  return `${message} To rename it, run from this directory: mastra project rename ${shellArg(localName)} ${selectors}`;
+}
+
+/** Remove C0 and C1 control characters, so terminal escape sequences print inert. */
+function withoutControlChars(value: string): string {
+  // oxlint-disable-next-line no-control-regex
+  return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
 }
 
 /**
