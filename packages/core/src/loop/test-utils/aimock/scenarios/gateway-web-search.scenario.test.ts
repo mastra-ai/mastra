@@ -145,6 +145,28 @@ describeForAllEngines('AIMock loop scenario: web search through the Mastra gatew
     });
   }
 
+  // Technical: a model built by MastraGateway.resolveLanguageModel and passed to the agent directly
+  // reports `openrouter` as its provider, so webSearchTool could not tell it was on the gateway.
+  for (const [providerId, modelId] of [
+    ['deepseek', 'deepseek-v4-flash-latest'],
+    ['openai', 'gpt-6.1-sol'],
+  ] as const) {
+    it(`an agent with webSearchTool on a ${providerId} model from MastraGateway.resolveLanguageModel asks the gateway for its web search`, async () => {
+      const model = () =>
+        new MastraGateway({ apiKey: 'test-key', baseUrl: getMock().url }).resolveLanguageModel({
+          providerId,
+          modelId,
+          apiKey: 'test-key',
+        });
+      const { text, errors } = await runWithTools(model, { web_search: webSearchTool });
+
+      expect(errors).toBe('');
+      expect(text).toBe('Mostly clear, 4°C.');
+      expect(sentBodies[0]?.model).toBe(`${providerId}/${modelId}`);
+      expect(sentToolTypes()).toEqual(['openrouter:web_search']);
+    });
+  }
+
   it('web search is swapped without disturbing function tools or an explicit gateway search tool', async () => {
     const lookup = createTool({
       id: 'lookup',

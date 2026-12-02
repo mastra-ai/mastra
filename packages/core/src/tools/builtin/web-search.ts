@@ -1,6 +1,6 @@
 import type { ProviderDefinedTool } from '@internal/external-types';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
-import { OPENROUTER_WEB_SEARCH_TOOL_ID } from '../../llm/model/mastra-gateway-provider-tools';
+import { OPENROUTER_WEB_SEARCH_TOOL_ID, isMastraGatewayChatModel } from '../../llm/model/mastra-gateway-provider-tools';
 
 const WEB_SEARCH_TOOL_MARKER = Symbol.for('mastra.tools.webSearchTool');
 
@@ -91,14 +91,15 @@ function findSupportedProvider(provider: string): WebSearchProvider | undefined 
 
 /**
  * A router model reports the Mastra gateway as its gateway. Behind a host gateway that forwards
- * `mastra/...` ids, the gateway is the model's provider instead.
+ * `mastra/...` ids, the gateway is the model's provider instead. A model built by the Mastra
+ * gateway itself and passed in directly reports `openrouter` and carries the gateway's mark.
  */
 function isMastraGatewayModel(model: unknown): boolean {
   if (typeof model !== 'object' || model === null) {
     return false;
   }
   const { gatewayId, provider } = model as { gatewayId?: unknown; provider?: unknown };
-  return gatewayId === 'mastra' || provider === 'mastra';
+  return gatewayId === 'mastra' || provider === 'mastra' || isMastraGatewayChatModel(model);
 }
 
 function getProviderString(providerOrModel: unknown): string {
