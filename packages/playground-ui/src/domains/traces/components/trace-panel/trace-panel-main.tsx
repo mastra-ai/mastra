@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { Panel } from 'react-resizable-panels';
-import { getAllSpanIds } from '../../hooks/get-all-span-ids';
 
+import { useExpandedSpanIds } from '../../hooks/use-expanded-span-ids';
 import { useTraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSpanRecord } from '../../types';
@@ -201,10 +201,7 @@ export function TracePanelSpans({
     [matches, payloadOnlyMatchIds, anchorSpanId],
   );
 
-  const [expandedSpanIds, setExpandedSpanIds] = useState<string[]>([]);
-  useEffect(() => {
-    if (hierarchicalSpans.length > 0) setExpandedSpanIds(getAllSpanIds(hierarchicalSpans));
-  }, [hierarchicalSpans]);
+  const { expandedSpanIds, setExpandedSpanIds } = useExpandedSpanIds(hierarchicalSpans);
 
   const viewProps = {
     hierarchicalSpans,
