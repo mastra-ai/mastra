@@ -22,6 +22,7 @@ import {
   knowledgeSequenceTypeFilter,
   knowledgeSequenceTypeMatches,
   KnowledgeUnsupportedCapabilityError,
+  MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
   MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
@@ -515,10 +516,14 @@ async function rootPathNameWarning(
   const segments = name.split('/');
   const section = `${scope.address}#${segments.slice(0, -1).join('/')}`;
   let found: KnowledgePage | undefined;
-  try {
-    found = await run.page(section);
-  } catch (error) {
-    if (!(error instanceof KnowledgeNotFoundError)) throw error;
+  // The section is found by key path, so it sits segments.length - 1 levels deep; a page moved under it
+  // would be one deeper, which create and move refuse past the max. Skip the lookup instead of suggesting that move.
+  if (segments.length <= MAX_KNOWLEDGE_PAGE_DEPTH) {
+    try {
+      found = await run.page(section);
+    } catch (error) {
+      if (!(error instanceof KnowledgeNotFoundError)) throw error;
+    }
   }
   if (found && found.id !== created.id) {
     return `"${name}" was created at the root of ${scope.address}. Section "${section}" exists: move this page there with op "move", scope "${scope.address}", parent "${section}", then edit its name to a plain title. Links that use its old name may need updating.`;
