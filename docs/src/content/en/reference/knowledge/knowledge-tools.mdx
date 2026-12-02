@@ -290,7 +290,13 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     description: 'Create: the home scope. Move: the destination scope.',
     isOptional: true,
   },
-  { name: 'parent', type: 'string', description: 'Create or move: a parent page in that scope.', isOptional: true },
+  {
+    name: 'parent',
+    type: 'string',
+    description:
+      'Create or move: the parent page in that scope; pass its `ref` from a Knowledge result or pinned page. A page id, a scope address (org:acme), a key path (<scope>#<key>/<child key>, e.g. policy:acme#policies/refund), or an exact page name.',
+    isOptional: true,
+  },
   {
     name: 'into',
     type: 'string',
@@ -304,7 +310,13 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
       'Create: one path segment, unique among the page\'s siblings, with no "/", "#" or "%". `parent` supplies the rest of the path.',
     isOptional: true,
   },
-  { name: 'name', type: 'string', description: 'The page name. Required on create.', isOptional: true },
+  {
+    name: 'name',
+    type: 'string',
+    description:
+      "The page's title, not a path; no '/'. On create, nest with `parent` and a one-segment `key`; relocate with op \"move\".",
+    isOptional: true,
+  },
   {
     name: 'description',
     type: 'string',
@@ -384,7 +396,7 @@ Knowledge record version conflict: 37c1e879-b328-47a9-9d3c-5788ad35ca2d
 
 ## `knowledge_note`
 
-Adds, restamps and removes notes. A note is one durable fact on a page. Link other pages with `[[Page Name]]`. Its stamp scopes say who can see it: a run reads a note when it can read the page and at least one stamp scope.
+Adds, restamps and removes notes. A note is one durable fact on a page. Link other pages with `[[ref]]`, using the ref a Knowledge result or pinned page shows (for example `[[org:acme#policies/refund]]`). Its stamp scopes say who can see it: a run reads a note when it can read the page and at least one stamp scope.
 
 <PropertiesTable
   content={[
