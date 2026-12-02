@@ -103,13 +103,30 @@ export function toPersistedErrorIdentity(error: unknown): MastraErrorPart['error
     return { name: FALLBACK_ERROR_NAME, message: FALLBACK_ERROR_MESSAGE };
   }
 
-  return {
+  const fields: MastraErrorPart['error'] = {
     name: readErrorField(error, 'name') ?? FALLBACK_ERROR_NAME,
     message: readErrorField(error, 'message') ?? FALLBACK_ERROR_MESSAGE,
     ...readPublicCodes(error),
     ...readSavedFacts(error),
     ...readProviderErrorDetails(error),
     ...providerErrorFacts(error),
+  };
+  // Written in one fixed order: the same failure is reduced more than once (history saves it from the raw error, a
+  // server reduces the broadcast copy again), and clients compare the parts by their JSON.
+  return {
+    name: fields.name,
+    message: fields.message,
+    ...(fields.id !== undefined && { id: fields.id }),
+    ...(fields.domain !== undefined && { domain: fields.domain }),
+    ...(fields.category !== undefined && { category: fields.category }),
+    ...(fields.code !== undefined && { code: fields.code }),
+    ...(fields.isRetryable !== undefined && { isRetryable: fields.isRetryable }),
+    ...(fields.statusCode !== undefined && { statusCode: fields.statusCode }),
+    ...(fields.responseBody !== undefined && { responseBody: fields.responseBody }),
+    ...(fields.requestId !== undefined && { requestId: fields.requestId }),
+    ...(fields.modelId !== undefined && { modelId: fields.modelId }),
+    ...(fields.codes !== undefined && { codes: fields.codes }),
+    ...(fields.reason !== undefined && { reason: fields.reason }),
   };
 }
 

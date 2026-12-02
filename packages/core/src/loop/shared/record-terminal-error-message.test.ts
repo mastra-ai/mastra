@@ -217,6 +217,15 @@ describe('the public form of an error, shared by history, subscribers and the wi
     expectNothingPrivate(identity);
   });
 
+  // History saves the form from the raw error; a server reduces the broadcast copy again. Clients compare the two
+  // parts by their JSON, so the second pass must write the same fields in the same order.
+  it('reads back as the same JSON, so a failure sent again equals the saved one', () => {
+    const saved = toPersistedErrorIdentity(failedModelCall());
+    const sentAgain = toPersistedErrorIdentity(JSON.parse(JSON.stringify(saved)));
+
+    expect(JSON.stringify(sentAgain)).toBe(JSON.stringify(saved));
+  });
+
   it("keeps a Mastra error's id, domain and category, but not its details or the model call it wraps", () => {
     const error = new MastraError(
       {
