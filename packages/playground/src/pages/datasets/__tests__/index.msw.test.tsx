@@ -166,6 +166,48 @@ describe('Datasets page', () => {
   });
 });
 
+describe('Datasets page states', () => {
+  describe('when the datasets are still loading', () => {
+    it('shows the list skeleton under the filters', async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, async () => {
+          await held;
+          return HttpResponse.json(buildListDatasetsResponse());
+        }),
+        http.get(`${TEST_BASE_URL}/api/experiments`, () => HttpResponse.json(buildListExperimentsResponse([]))),
+      );
+      try {
+        renderPage();
+
+        expect(await screen.findByRole('status', { name: 'Loading datasets' })).not.toBeNull();
+        expect(screen.getByRole('group', { name: 'Datasets filters' })).not.toBeNull();
+      } finally {
+        release();
+      }
+    });
+  });
+
+  describe('when the datasets fail to load', () => {
+    it('says so with the reason', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, () =>
+          HttpResponse.json({ error: 'Storage offline' }, { status: 500 }),
+        ),
+        http.get(`${TEST_BASE_URL}/api/experiments`, () => HttpResponse.json(buildListExperimentsResponse([]))),
+      );
+
+      renderPage();
+
+      expect(await screen.findByText('Failed to load datasets')).not.toBeNull();
+      expect(screen.queryByRole('group', { name: 'Datasets filters' })).toBeNull();
+    });
+  });
+});
+
 describe('Datasets page query loading', () => {
   describe('when datasets are still loading', () => {
     it('starts the experiment request before the dataset response arrives', async () => {

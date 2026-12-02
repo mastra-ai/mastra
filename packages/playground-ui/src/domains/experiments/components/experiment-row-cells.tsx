@@ -1,36 +1,33 @@
 import type { DatasetExperiment } from '@mastra/client-js';
-import type { ExperimentListMetrics } from '@mastra/react/hooks/experiments';
-import { formatCostValue, totalTokens } from './comparison/comparison-metric-format';
+import type { ReactNode } from 'react';
 import type { sideVariant } from './comparison/constants';
 import { STATUS_LABEL, STATUS_VARIANT } from './experiment-columns';
 import { ExperimentDescriptionLabel, ExperimentNameLabel } from './experiment-name-label';
+import { ExperimentReviewCell } from './experiment-review-cell';
+import { MetricCell } from './experiment-usage-cells';
 import { resolveTargetName, TARGET_ICON, TARGET_LABEL } from '@/domains/experiments/utils/target-name';
 import type { TargetRegistries } from '@/domains/experiments/utils/target-name';
 import { Badge } from '@/ds/components/Badge';
 import { DataList } from '@/ds/components/DataList';
-import { formatCompactNumber } from '@/utils/cost';
 import { formatDate } from '@/utils/date-format';
 import { formatDuration } from '@/utils/duration';
 
 const NO_REGISTRIES: TargetRegistries = {};
 
-export interface ExperimentReviewSummary {
-  needsReview: number;
-  complete: number;
-  total: number;
-}
-
 export interface ExperimentRowCellsProps {
   experiment: DatasetExperiment;
   datasetName?: string;
-  review?: ExperimentReviewSummary;
   /** Comparison role badge shown before the name (e.g. "Baseline", "Contender 1"). */
   selectionRole?: ExperimentSelectionRole;
-  /** Renders the avg duration, tokens and cost cells; leave off when the store cannot serve metrics. */
-  showUsage?: boolean;
-  metrics?: ExperimentListMetrics;
   /** Agents, workflows, scorers and processors used to name the target; unknown targets show their id. */
   targetRegistries?: TargetRegistries;
+  /**
+   * The avg duration, tokens and cost cells (`ExperimentUsageCells`, or their skeleton or error while the
+   * host loads the metrics). Leave it off when the store cannot serve metrics.
+   */
+  usage?: ReactNode;
+  /** The Review cell (`ExperimentReviewCell`, or its skeleton or error). Defaults to an empty review. */
+  review?: ReactNode;
 }
 
 export interface ExperimentSelectionRole {
@@ -41,11 +38,10 @@ export interface ExperimentSelectionRole {
 export function ExperimentRowCells({
   experiment: exp,
   datasetName,
-  review,
   selectionRole,
-  showUsage = false,
-  metrics,
   targetRegistries = NO_REGISTRIES,
+  usage,
+  review = <ExperimentReviewCell />,
 }: ExperimentRowCellsProps) {
   const status = exp.status ?? 'pending';
   const succeeded = exp.succeededCount ?? 0;
@@ -84,10 +80,8 @@ export function ExperimentRowCells({
         <span className={failed > 0 ? 'text-destructive-foreground' : ''}>{failed}</span>
       </DataList.TextCell>
       <MetricCell value={runDurationMs(exp)} format={formatDuration} />
-      {showUsage && <ExperimentUsageCells metrics={metrics} />}
-      <DataList.Cell className="text-center">
-        <ExperimentReviewCell review={review} />
-      </DataList.Cell>
+      {usage}
+      {review}
       <DataList.TextCell>{formatDate(exp.createdAt, 'date') ?? '—'}</DataList.TextCell>
     </>
   );
@@ -96,26 +90,6 @@ export function ExperimentRowCells({
 function runDurationMs(experiment: DatasetExperiment): number | undefined {
   if (!experiment.startedAt || !experiment.completedAt) return undefined;
   return new Date(experiment.completedAt).getTime() - new Date(experiment.startedAt).getTime();
-}
-
-function ExperimentUsageCells({ metrics }: { metrics?: ExperimentListMetrics }) {
-  const avgDurationMs = metrics?.avgDurationMs === undefined ? undefined : Math.round(metrics.avgDurationMs);
-  return (
-    <>
-      <MetricCell value={avgDurationMs} format={formatDuration} />
-      <MetricCell value={totalTokens(metrics)} format={formatCompactNumber} />
-      <MetricCell value={metrics?.estimatedCost} format={value => formatCostValue(value, metrics?.costUnit)} />
-    </>
-  );
-}
-
-function MetricCell({ value, format }: { value?: number; format: (value: number) => string | undefined }) {
-  const formatted = value === undefined ? undefined : format(value);
-  return (
-    <DataList.TextCell className="text-center tabular-nums">
-      {formatted ?? <span className="text-subtle-foreground">—</span>}
-    </DataList.TextCell>
-  );
 }
 
 function ExperimentTargetCell({
@@ -138,23 +112,5 @@ function ExperimentTargetCell({
       )}
       <span className={targetType ? 'truncate' : 'truncate text-subtle-foreground'}>{name}</span>
     </span>
-  );
-}
-
-function ExperimentReviewCell({ review }: { review?: ExperimentReviewSummary }) {
-  if (!review) return <span className="text-subtle-foreground">—</span>;
-  const inPipeline = review.needsReview + review.complete;
-  if (inPipeline === 0) return <span className="text-subtle-foreground">—</span>;
-  if (review.needsReview > 0) {
-    return (
-      <Badge size="xs" variant="warning">
-        {review.needsReview} pending
-      </Badge>
-    );
-  }
-  return (
-    <Badge size="xs" variant="success">
-      {review.complete}/{inPipeline} reviewed
-    </Badge>
   );
 }

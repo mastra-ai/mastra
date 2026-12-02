@@ -10,7 +10,8 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AddDatasetItemDialog } from '../add-dataset-item-dialog';
-import type { AddDatasetItemDialogProps, CreateDatasetDialogRenderProps } from '../add-dataset-item-dialog';
+import type { AddDatasetItemDialogProps } from '../add-dataset-item-dialog';
+import type { CreateDatasetDialogRenderProps } from '../save-as-dataset-item-dialog';
 import {
   addItemAgents,
   createdDatasetItem,
@@ -23,8 +24,11 @@ import {
   weatherAgentDataset,
 } from './fixtures/add-dataset-item';
 import { buildListDatasetsResponse } from './fixtures/datasets';
+import { StudioAddDatasetItemDialog } from './studio-add-dataset-item-dialog';
+import type { StudioAddDatasetItemDialogProps } from './studio-add-dataset-item-dialog';
 import { Toaster, toast } from '@/lib/toast';
 import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
 
 const BASE_URL = 'http://localhost:4111';
 
@@ -87,7 +91,7 @@ function setupHandlers({
   return { posted, postedTo, agentsRequested };
 }
 
-type DialogProps = Partial<Omit<AddDatasetItemDialogProps, 'open' | 'onOpenChange'>>;
+type DialogProps = Partial<Omit<StudioAddDatasetItemDialogProps, 'open' | 'onOpenChange'>>;
 
 function ReopenableDialog(props: DialogProps) {
   const [open, setOpen] = useState(true);
@@ -97,16 +101,18 @@ function ReopenableDialog(props: DialogProps) {
       <button type="button" onClick={() => setOpen(true)}>
         Reopen dialog
       </button>
-      <AddDatasetItemDialog datasetId="dataset-1" {...props} open={open} onOpenChange={setOpen} />
+      <StudioAddDatasetItemDialog datasetId="dataset-1" {...props} open={open} onOpenChange={setOpen} />
     </>
   );
 }
 
 /** The dataset picker stays disabled until the datasets have loaded. */
 async function pickerReady() {
-  const picker = await screen.findByRole('combobox', { name: 'Dataset' });
-  await waitFor(() => expect(picker.getAttribute('data-disabled')).toBeNull());
-  return picker;
+  // The host shows a skeleton picker until they have, then the picker itself.
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'Dataset' }).getAttribute('data-disabled')).toBeNull(),
+  );
+  return screen.getByRole('combobox', { name: 'Dataset' });
 }
 
 function Providers({ children }: { children: ReactNode }) {
@@ -177,6 +183,29 @@ const addItem = async (posted: ReturnType<typeof setupHandlers>['posted']) => {
 };
 
 describe('AddDatasetItemDialog', () => {
+  describe('when the host hands it the target dataset', () => {
+    it('adds the item through the host without a request of its own', async () => {
+      const requests = recordRequests();
+      const onAdd = vi.fn<AddDatasetItemDialogProps['onAdd']>(async () => {});
+      render(
+        <AddDatasetItemDialog
+          open
+          onOpenChange={vi.fn()}
+          target={{ toolNames: [] }}
+          onAdd={onAdd}
+          initialValues={{ initialInput: '{"q":"hi"}' }}
+        />,
+        { wrapper: Providers },
+      );
+
+      goToStep(3);
+      click('Add item');
+
+      await waitFor(() => expect(onAdd).toHaveBeenCalledWith({ input: { q: 'hi' } }));
+      expect(requests).toEqual([]);
+    });
+  });
+
   describe('when opened', () => {
     it('starts on the first of three steps with the input and ground truth editors', () => {
       setupHandlers();
@@ -743,6 +772,65 @@ describe('AddDatasetItemDialog', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Create dataset' }));
 
       await waitFor(() => expect(picker.textContent).toContain(freshDataset.name));
+      await waitFor(() => expect(isDisabled('Next')).toBe(false));
+      goToStep(3);
+      click('Add item');
+
+      await waitFor(() => expect(postedTo).toHaveBeenCalledWith(freshDataset.id));
+    });
+  });
+
+  describe('when the datasets to pick from fail to load', () => {
+    /** Fails the datasets list until the test flips `fail`; then lists them, with the one created meanwhile. */
+    const failDatasets = () => {
+      const state = { fail: true, created: false };
+      server.use(
+        http.get(`${BASE_URL}/api/datasets`, () =>
+          state.fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(
+                buildListDatasetsResponse(state.created ? [freshDataset, ...pickableDatasets] : pickableDatasets),
+              ),
+        ),
+        http.post(`${BASE_URL}/api/datasets`, () => {
+          state.created = true;
+          return HttpResponse.json(freshDataset);
+        }),
+      );
+      return state;
+    };
+
+    it('says so instead of waiting, and loads them again from "Try again"', async () => {
+      setupHandlers();
+      const datasets = failDatasets();
+      renderDialog({ datasetId: undefined });
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText('Could not load the datasets.')).toBeTruthy();
+      expect(screen.queryByText('Loading datasets…')).toBeNull();
+
+      datasets.fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      await pickerReady();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('still offers to create a dataset and picks it once created', async () => {
+      const { postedTo } = setupHandlers();
+      const datasets = failDatasets();
+      renderDialog({
+        datasetId: undefined,
+        renderCreateDatasetDialog: props => <StubCreateDatasetDialog {...props} />,
+      });
+
+      const alert = await screen.findByRole('alert');
+      fireEvent.click(within(alert).getByRole('button', { name: 'Create dataset' }));
+      datasets.fail = false;
+      const [, stubCreate] = await screen.findAllByRole('button', { name: 'Create dataset' });
+      if (!stubCreate) throw new Error('Expected the create-dataset dialog');
+      fireEvent.click(stubCreate);
+
       await waitFor(() => expect(isDisabled('Next')).toBe(false));
       goToStep(3);
       click('Add item');

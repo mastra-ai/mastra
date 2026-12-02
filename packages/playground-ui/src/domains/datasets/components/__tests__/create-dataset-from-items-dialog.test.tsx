@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { MastraReactProvider } from '@mastra/react';
+import { useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -49,6 +50,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** The dialog as a host renders it: the host creates the dataset and adds the items through its own client. */
+function StudioCreateDatasetFromItemsDialog() {
+  const { createDataset, addItem } = useDatasetMutations();
+  return (
+    <CreateDatasetFromItemsDialog
+      open
+      onOpenChange={vi.fn()}
+      items={[sourceItemWithMocks]}
+      onCreateDataset={params => createDataset.mutateAsync(params)}
+      onAddItem={params => addItem.mutateAsync(params)}
+    />
+  );
+}
+
 function renderDialog() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -57,7 +72,7 @@ function renderDialog() {
   return render(
     <MastraReactProvider baseUrl={BASE_URL}>
       <QueryClientProvider client={queryClient}>
-        <CreateDatasetFromItemsDialog open onOpenChange={vi.fn()} items={[sourceItemWithMocks]} />
+        <StudioCreateDatasetFromItemsDialog />
       </QueryClientProvider>
     </MastraReactProvider>,
   );
@@ -70,7 +85,8 @@ describe('CreateDatasetFromItemsDialog', () => {
     server.use(
       http.post(`${BASE_URL}/api/datasets`, () => HttpResponse.json(createdDataset)),
       http.post(`${BASE_URL}/api/datasets/:datasetId/items`, async ({ request }) => {
-        addItemBodies.push((await request.json()) as Record<string, unknown>);
+        const body: unknown = await request.json();
+        if (typeof body === 'object' && body !== null && !Array.isArray(body)) addItemBodies.push({ ...body });
         return HttpResponse.json(createdItem);
       }),
     );
@@ -98,7 +114,7 @@ describe('CreateDatasetFromItemsDialog', () => {
     server.use(
       http.post(`${BASE_URL}/api/datasets`, () => HttpResponse.json(createdDataset)),
       http.post(`${BASE_URL}/api/datasets/:datasetId/items`, ({ params }) => {
-        itemDatasetIds.push(params.datasetId as string);
+        itemDatasetIds.push(String(params.datasetId));
         return HttpResponse.json(createdItem);
       }),
     );

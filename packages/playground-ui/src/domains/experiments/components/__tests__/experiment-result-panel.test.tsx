@@ -3,7 +3,7 @@ import type { DatasetExperimentResult } from '@mastra/client-js';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ExperimentResultPanel } from '../experiment-result-panel';
+import { ExperimentResultPanel, ExperimentResultPanelUsageSkeleton } from '../experiment-result-panel';
 import { agentTraceUsage } from './fixtures/experiment-item-usage';
 import {
   agentFailedResult,
@@ -271,17 +271,21 @@ describe('ExperimentResultPanel trace usage', () => {
     });
   });
 
-  describe('when the usage of an agent result is still loading', () => {
+  describe('when the host still loads the usage of an agent result', () => {
     it('reserves the cost and tokens rows', () => {
-      renderPanel(makeResult({ targetType: 'agent', traceId: 'trace-a' }), { isUsageLoading: true });
+      renderPanel(makeResult({ targetType: 'agent', traceId: 'trace-a' }), {
+        usageFallback: <ExperimentResultPanelUsageSkeleton />,
+      });
 
       expect(termLabels().slice(0, 2)).toEqual(['Cost', 'Tokens']);
     });
   });
 
-  describe('when the usage of a workflow result is still loading', () => {
+  describe('when the host still loads the usage of a workflow result', () => {
     it('does not reserve usage rows', () => {
-      renderPanel(makeResult({ targetType: 'workflow', traceId: 'trace-a' }), { isUsageLoading: true });
+      renderPanel(makeResult({ targetType: 'workflow', traceId: 'trace-a' }), {
+        usageFallback: <ExperimentResultPanelUsageSkeleton />,
+      });
 
       expect(termLabels()).not.toContain('Cost');
     });

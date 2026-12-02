@@ -131,8 +131,13 @@ const findItemRow = (itemId: string) => screen.findByRole('row', { name: itemId 
 const sideOf = (itemId: string, side: SideName) => within(itemRow(itemId)).getByRole('cell', { name: side });
 const summaryOf = (side: SideName) =>
   within(screen.getByRole('row', { name: 'Summary' })).getByRole('cell', { name: side });
-const findSummaryOf = async (side: SideName) =>
-  within(await screen.findByRole('row', { name: 'Summary' })).getByRole('cell', { name: side });
+/** The summary of a side once the results it is computed from have loaded. */
+const findSummaryOf = (side: SideName) =>
+  waitFor(() => {
+    const cell = summaryOf(side);
+    expect(within(cell).queryByRole('status', { name: 'Loading summary' })).toBeNull();
+    return cell;
+  });
 
 const findOutputOf = (itemId: string, side: SideName) =>
   waitFor(() => within(sideOf(itemId, side)).getByRole('region', { name: 'Output' }));
@@ -462,7 +467,20 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       expect(await findItemRow('item-a')).toBeTruthy();
-      expect(within(sideOf('item-a', 'Baseline')).getByRole('status')).toBeTruthy();
+      expect(within(sideOf('item-a', 'Baseline')).getByRole('status', { name: 'Loading result' })).toBeTruthy();
+    });
+
+    it('marks the summary as loading instead of showing figures without results', async () => {
+      server.use(
+        http.get(`${experimentsBase}/${BASELINE_ID}/results`, () => new Promise(() => {})),
+        http.get(`${experimentsBase}/${CONTENDER_ID}/results`, () => new Promise(() => {})),
+      );
+
+      renderComparison();
+
+      await findItemRow('item-a');
+      expect(within(summaryOf('Contender 1')).getByRole('status', { name: 'Loading summary' })).toBeTruthy();
+      expect(within(summaryOf('Contender 1')).queryByText('Errors')).toBeNull();
     });
   });
 

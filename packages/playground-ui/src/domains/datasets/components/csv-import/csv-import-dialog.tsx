@@ -1,5 +1,5 @@
 'use client';
-import { useDatasetMutations, useDataset } from '@mastra/react/hooks/datasets';
+import type { BatchInsertDatasetItemsParams, DatasetRecord } from '@mastra/client-js';
 import { useCallback, useState } from 'react';
 import type { ColumnMapping, FieldType } from '../../hooks/use-column-mapping';
 import { useColumnMapping } from '../../hooks/use-column-mapping';
@@ -31,7 +31,10 @@ import { Txt } from '@/ds/components/Txt';
 import { toast } from '@/utils/toast';
 
 export interface CSVImportDialogProps {
-  datasetId: string;
+  /** The dataset's schemas: the rows are validated against them before the import. */
+  dataset: Pick<DatasetRecord, 'inputSchema' | 'groundTruthSchema'>;
+  /** Adds the valid rows to the dataset; the dialog reports how many made it. */
+  onImport: (items: BatchInsertDatasetItemsParams['items']) => Promise<void>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess?: () => void;
@@ -48,7 +51,7 @@ interface ImportResult {
  * Multi-step dialog for importing CSV data into a dataset.
  * Flow: upload -> preview -> mapping -> import -> complete
  */
-export function CSVImportDialog({ datasetId, open, onOpenChange, onSuccess }: CSVImportDialogProps) {
+export function CSVImportDialog({ dataset, onImport, open, onOpenChange, onSuccess }: CSVImportDialogProps) {
   const [step, setStep] = useState<ImportStep>('upload');
 
   const [parsedCSV, setParsedCSV] = useState<ParsedCSV | null>(null);
@@ -62,8 +65,6 @@ export function CSVImportDialog({ datasetId, open, onOpenChange, onSuccess }: CS
   const [schemaValidation, setSchemaValidation] = useState<CsvValidationResult | null>(null);
 
   const { parseFile, isParsing, error: parseError } = useCSVParser();
-  const { batchInsertItems } = useDatasetMutations();
-  const { data: dataset } = useDataset({ datasetId: datasetId, queryOptions: { enabled: Boolean(datasetId) } });
 
   const columnMapping = useColumnMapping(parsedCSV?.headers ?? []);
 
@@ -163,10 +164,10 @@ export function CSVImportDialog({ datasetId, open, onOpenChange, onSuccess }: CS
 
     const mappedRows = data.map((row: Record<string, unknown>) => buildItemFromRow(row, mapping, headers));
 
-    const hasSchemas = dataset?.inputSchema || dataset?.groundTruthSchema;
+    const hasSchemas = dataset.inputSchema || dataset.groundTruthSchema;
 
     if (hasSchemas) {
-      const result = validateCsvRows(mappedRows, dataset?.inputSchema, dataset?.groundTruthSchema, 10);
+      const result = validateCsvRows(mappedRows, dataset.inputSchema, dataset.groundTruthSchema, 10);
       setSchemaValidation(result);
 
       if (result.validCount === 0) {
@@ -232,7 +233,7 @@ export function CSVImportDialog({ datasetId, open, onOpenChange, onSuccess }: CS
     });
 
     try {
-      await batchInsertItems.mutateAsync({ datasetId, items });
+      await onImport(items);
       setImportResult({ success: items.length, errors: 0 });
     } catch {
       setImportResult({ success: 0, errors: items.length });
@@ -241,7 +242,7 @@ export function CSVImportDialog({ datasetId, open, onOpenChange, onSuccess }: CS
     setImportProgress({ current: rowsToImport.length, total: rowsToImport.length });
     setIsImporting(false);
     setStep('complete');
-  }, [schemaValidation, batchInsertItems, datasetId, parsedCSV, columnMapping]);
+  }, [schemaValidation, onImport, parsedCSV, columnMapping]);
 
   const handleDone = useCallback(() => {
     if (importResult) {
@@ -292,7 +293,7 @@ export function CSVImportDialog({ datasetId, open, onOpenChange, onSuccess }: CS
   const renderStepContent = () => {
     switch (step) {
       case 'upload':
-        return <CSVUploadStep onFileSelect={handleFileSelect} isParsing={isParsing} error={parseError?.message} />;
+        return <CSVUploadStep onFileSelect={handleFileSelect} isParsing={isParsing} parseError={parseError?.message} />;
 
       case 'preview':
         return parsedCSV ? (
@@ -328,7 +329,7 @@ export function CSVImportDialog({ datasetId, open, onOpenChange, onSuccess }: CS
         return schemaValidation ? (
           <>
             <Txt as="p" variant="body" tone="muted">
-              {dataset?.inputSchema || dataset?.groundTruthSchema
+              {dataset.inputSchema || dataset.groundTruthSchema
                 ? 'Rows have been validated against the dataset schema.'
                 : 'Ready to import. No schema validation required.'}
             </Txt>
@@ -430,7 +431,7 @@ export function CSVImportDialog({ datasetId, open, onOpenChange, onSuccess }: CS
           <>
             <Button onClick={() => setStep('preview')}>Back</Button>
             <DialogAction onConfirm={handleValidateMapping} disabled={!columnMapping.isInputMapped}>
-              {dataset?.inputSchema || dataset?.groundTruthSchema ? 'Validate' : 'Next'}
+              {dataset.inputSchema || dataset.groundTruthSchema ? 'Validate' : 'Next'}
             </DialogAction>
           </>
         );

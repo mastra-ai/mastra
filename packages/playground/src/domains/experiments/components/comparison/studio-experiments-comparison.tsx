@@ -1,5 +1,5 @@
 import { useTraceQueryAvailable } from '@mastra/playground-ui/domains/capabilities';
-import { ExperimentsComparison } from '@mastra/playground-ui/domains/experiments';
+import { buildComparisonRows, ExperimentsComparison } from '@mastra/playground-ui/domains/experiments';
 import {
   useAllDatasetExperimentResultsQueries,
   useCompareExperiments,
@@ -66,23 +66,21 @@ export function StudioExperimentsComparison({
     supportsMetrics,
   });
 
+  if (isLoading || isExperimentsLoading || isCapabilitiesLoading || isUsageLoading) {
+    return <ExperimentsComparison.Skeleton />;
+  }
+  if (error) return <ExperimentsComparison.Error error={error} />;
+  if (!comparison || comparison.items.length === 0) return <ExperimentsComparison.Empty />;
+
   // The route answers `null` for a missing experiment; the table takes `undefined`.
   const comparedExperimentsById = Object.fromEntries(experimentIds.map(id => [id, experimentsById[id] ?? undefined]));
+  const rows = buildComparisonRows({ comparison, experimentIds, resultsById, scoresById, usageById });
 
   return (
     <ExperimentsComparison
       experimentIds={experimentIds}
-      comparison={comparison}
       experimentsById={comparedExperimentsById}
-      resultsById={resultsById}
-      scoresById={scoresById}
-      usageById={usageById}
-      isLoading={isLoading || isExperimentsLoading || isCapabilitiesLoading || isUsageLoading}
-      isResultsLoading={isResultsLoading}
-      error={error ?? undefined}
-      supportsMetrics={supportsMetrics}
-      onSetBaseline={onSetBaseline}
-      onRenameExperiment={(experiment, patch) => renameHandlerFor(experiment)?.(patch) ?? Promise.resolve()}
+      rows={rows}
       itemPanel={({ itemId, onClose }) => (
         <ComparisonDatasetItemPanel datasetId={datasetId} itemId={itemId} onClose={onClose} />
       )}
@@ -90,6 +88,25 @@ export function StudioExperimentsComparison({
       tracePanel={({ traceId, onClose }) => (
         <ComparisonTracePanel traceId={traceId} onClose={onClose} withFeedback={traceQuery.enabled} />
       )}
-    />
+    >
+      <ExperimentsComparison.Titles
+        onSetBaseline={onSetBaseline}
+        onRenameExperiment={(experiment, patch) => renameHandlerFor(experiment)?.(patch) ?? Promise.resolve()}
+      />
+      {isResultsLoading ? (
+        <ExperimentsComparison.SummarySkeleton />
+      ) : (
+        <ExperimentsComparison.Summary showUsage={supportsMetrics} usageById={usageById} />
+      )}
+      <ExperimentsComparison.Rows
+        side={(column, controls) =>
+          isResultsLoading ? (
+            <ExperimentsComparison.SideCellSkeleton />
+          ) : (
+            <ExperimentsComparison.SideCell column={column} showUsage={supportsMetrics} {...controls} />
+          )
+        }
+      />
+    </ExperimentsComparison>
   );
 }

@@ -3,8 +3,10 @@ import type { ClientScoreRowData, DatasetExperimentResult } from '@mastra/client
 import type { ExperimentItemUsage } from '@mastra/react/hooks/experiments';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExperimentItemPanelProvider } from '../../context/experiment-item-panel-context';
+import { ExperimentResultsList } from '../experiment-results-list';
 import { ExperimentResultsSection } from '../experiment-results-section';
 import { tracedItemUsage } from './fixtures/experiment-item-usage';
 import {
@@ -25,14 +27,14 @@ function renderSection(
   results: DatasetExperimentResult[],
   {
     supportsMetrics = false,
-    usageByTraceId,
+    usage,
     scoresByItemId,
     currentItemId,
     onOpenItem = () => {},
     onClose = () => {},
   }: {
     supportsMetrics?: boolean;
-    usageByTraceId?: Record<string, ExperimentItemUsage>;
+    usage?: (result: DatasetExperimentResult) => ReactNode;
     scoresByItemId?: typeof itemScores;
     currentItemId?: string;
     onOpenItem?: (itemId: string) => void;
@@ -45,7 +47,6 @@ function renderSection(
         experimentId="exp-1"
         datasetId="ds-1"
         results={results}
-        isLoadingResults={false}
         currentItemId={currentItemId}
         onOpenItem={onOpenItem}
         onClose={onClose}
@@ -53,11 +54,10 @@ function renderSection(
         <ExperimentResultsSection
           supportsMetrics={supportsMetrics}
           results={results}
-          isLoading={false}
           selectedIds={new Set()}
           onToggleSelect={() => {}}
           onToggleSelectAll={() => {}}
-          usageByTraceId={usageByTraceId}
+          usage={usage}
           scoresByItemId={scoresByItemId}
         />
       </ExperimentItemPanelProvider>
@@ -118,7 +118,13 @@ describe('ExperimentResultsSection', () => {
   });
 
   describe('when metrics are supported', () => {
-    const usageByTraceId = { 'trace-res-agent-traced': tracedItemUsage };
+    const usageByTraceId: Record<string, ExperimentItemUsage> = { 'trace-res-agent-traced': tracedItemUsage };
+    const usage = (result: DatasetExperimentResult) => (
+      <ExperimentResultsList.Usage
+        resultId={result.id}
+        usage={result.traceId ? usageByTraceId[result.traceId] : undefined}
+      />
+    );
 
     it('shows the Cost and Tokens columns', () => {
       renderSection([agentTracedResult], { supportsMetrics: true });
@@ -127,17 +133,27 @@ describe('ExperimentResultsSection', () => {
     });
 
     it('shows the cost of each traced item', () => {
-      renderSection([agentTracedResult], { supportsMetrics: true, usageByTraceId });
+      renderSection([agentTracedResult], { supportsMetrics: true, usage });
       expect(screen.getByTestId('result-cost-res-agent-traced').textContent).toBe('$0.002');
     });
 
     it('shows the input plus output tokens of each traced item', () => {
-      renderSection([agentTracedResult], { supportsMetrics: true, usageByTraceId });
+      renderSection([agentTracedResult], { supportsMetrics: true, usage });
       expect(screen.getByTestId('result-tokens-res-agent-traced').textContent).toBe('1,500');
     });
 
+    it('marks the usage of each row as loading while the host loads it', () => {
+      renderSection([agentTracedResult], {
+        supportsMetrics: true,
+        usage: result => <ExperimentResultsList.UsageSkeleton resultId={result.id} />,
+      });
+      expect(
+        screen.getByTestId('result-cost-res-agent-traced').querySelector('[role="status"][aria-label="Loading usage"]'),
+      ).not.toBeNull();
+    });
+
     it('leaves usage empty for items without a trace', () => {
-      renderSection([agentTracedResult, workflowResult], { supportsMetrics: true, usageByTraceId });
+      renderSection([agentTracedResult, workflowResult], { supportsMetrics: true, usage });
       expect(screen.getByTestId('result-cost-res-workflow').textContent).toBe('-');
       expect(screen.getByTestId('result-tokens-res-workflow').textContent).toBe('-');
     });

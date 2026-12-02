@@ -4,7 +4,7 @@ import { useExperimentResultDetailData } from '../hooks/use-experiment-result-de
 
 export type StudioExperimentResultDetailProps = Omit<
   ExperimentResultDetailProps,
-  'tracePanel' | 'feedbackTabSlot' | 'feedbackCount' | 'usage' | 'isUsageLoading'
+  'tracePanel' | 'feedbackTabSlot' | 'feedbackCount' | 'usage' | 'usageFallback'
 > & {
   /** Shows the Feedback tabs and fetches their feedback. */
   withFeedback: boolean;

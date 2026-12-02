@@ -701,17 +701,18 @@ export function DatasetReview({
           ) : (
             <ExperimentResultsList
               results={displayItems}
-              isLoading={false}
               featuredResultId={featuredItemId}
               onResultClick={handleRowClick}
               columns={REVIEW_LIST_COLUMNS}
               selectedIds={showCompleted ? undefined : selectedItemIds}
               onToggleSelect={showCompleted ? undefined : toggleSelect}
               onToggleSelectAll={showCompleted ? undefined : toggleSelectAll}
-              setEndOfListElement={displayQuery.setEndOfListElement}
-              hasNextPage={displayQuery.hasNextPage}
-              isFetchingNextPage={displayQuery.isFetchingNextPage}
-            />
+            >
+              {displayQuery.isFetchingNextPage && <ExperimentResultsList.LoadingMore />}
+              {displayQuery.hasNextPage && !displayQuery.isFetchingNextPage && (
+                <ExperimentResultsList.NextPage setEndOfListElement={displayQuery.setEndOfListElement} />
+              )}
+            </ExperimentResultsList>
           )}
         </div>
 

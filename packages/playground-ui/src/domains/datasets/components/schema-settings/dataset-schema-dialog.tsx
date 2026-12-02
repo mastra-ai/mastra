@@ -1,5 +1,5 @@
 import type { DatasetRecord } from '@mastra/client-js';
-import { useDatasetMutations } from '@mastra/react/hooks/datasets';
+import { useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { SchemaEditorPane } from './schema-editor-pane';
 import {
@@ -20,12 +20,15 @@ import { toast } from '@/utils/toast';
 export interface DatasetSchemaDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  dataset: DatasetRecord;
+  /** The schemas the form starts from. */
+  dataset: Pick<DatasetRecord, 'inputSchema' | 'groundTruthSchema' | 'requestContextSchema'>;
+  /** Saves the schemas. The dialog stays pending until it settles; a rejection listing failing items is shown inline. */
+  onSave: (schemas: DatasetSchemaFormValues) => Promise<void>;
 }
 
 type SchemaKey = 'inputSchema' | 'groundTruthSchema' | 'requestContextSchema';
 type SchemaValue = Record<string, unknown> | null;
-type DatasetSchemaFormValues = Record<SchemaKey, SchemaValue>;
+export type DatasetSchemaFormValues = Record<SchemaKey, SchemaValue>;
 
 const SCHEMA_TABS = [
   { key: 'inputSchema', label: 'Input' },
@@ -33,11 +36,19 @@ const SCHEMA_TABS = [
   { key: 'requestContextSchema', label: 'Request context' },
 ] as const satisfies ReadonlyArray<{ key: SchemaKey; label: string }>;
 
-export function DatasetSchemaDialog({ open, onOpenChange, dataset }: DatasetSchemaDialogProps) {
-  const { updateDataset } = useDatasetMutations();
+export function DatasetSchemaDialog({ open, onOpenChange, dataset, onSave }: DatasetSchemaDialogProps) {
+  const [isSaving, setIsSaving] = useState(false);
+  const save = async (schemas: DatasetSchemaFormValues) => {
+    setIsSaving(true);
+    try {
+      await onSave(schemas);
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} pending={updateDataset.isPending}>
+    <Dialog open={open} onOpenChange={onOpenChange} pending={isSaving}>
       <DialogContent size="full">
         <DialogHeader>
           <DialogTitle>Dataset schema</DialogTitle>
@@ -46,15 +57,15 @@ export function DatasetSchemaDialog({ open, onOpenChange, dataset }: DatasetSche
           </DialogDescription>
         </DialogHeader>
         {/* Mounted only while open, so every opening starts from the dataset's current schemas. */}
-        <DatasetSchemaForm dataset={dataset} updateDataset={updateDataset} onSaved={() => onOpenChange(false)} />
+        <DatasetSchemaForm dataset={dataset} onSave={save} onSaved={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
   );
 }
 
 interface DatasetSchemaFormProps {
-  dataset: DatasetRecord;
-  updateDataset: ReturnType<typeof useDatasetMutations>['updateDataset'];
+  dataset: DatasetSchemaDialogProps['dataset'];
+  onSave: DatasetSchemaDialogProps['onSave'];
   onSaved: () => void;
 }
 
@@ -63,7 +74,7 @@ function getFailingItemsCount(error: unknown): number {
   return Array.isArray(failingItems) ? failingItems.length : 0;
 }
 
-function DatasetSchemaForm({ dataset, updateDataset, onSaved }: DatasetSchemaFormProps) {
+function DatasetSchemaForm({ dataset, onSave, onSaved }: DatasetSchemaFormProps) {
   const {
     control,
     handleSubmit,
@@ -84,9 +95,9 @@ function DatasetSchemaForm({ dataset, updateDataset, onSaved }: DatasetSchemaFor
     else setError(key, { type: 'invalid' });
   };
 
-  const onSave = handleSubmit(async schemas => {
+  const submit = handleSubmit(async schemas => {
     try {
-      await updateDataset.mutateAsync({ datasetId: dataset.id, ...schemas });
+      await onSave(schemas);
       toast.success('Dataset schema saved');
       onSaved();
     } catch (error) {
@@ -141,7 +152,7 @@ function DatasetSchemaForm({ dataset, updateDataset, onSaved }: DatasetSchemaFor
       </DialogBody>
       <DialogFooter>
         <DialogCancel>Cancel</DialogCancel>
-        <DialogAction onConfirm={onSave} disabled={hasInvalidSchema}>
+        <DialogAction onConfirm={submit} disabled={hasInvalidSchema}>
           Save schema
         </DialogAction>
       </DialogFooter>

@@ -1,27 +1,36 @@
 // @vitest-environment jsdom
-import { MastraReactProvider } from '@mastra/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ComponentProps } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DatasetVersions } from '../dataset-versions';
+import { describe, expect, it, vi } from 'vitest';
+import { DatasetVersions, DatasetVersionsSkeleton } from '../dataset-versions';
 import { datasetVersionsResponse } from './fixtures/dataset-versions';
+import { useAllDatasetVersions } from '@/domains/datasets/hooks/use-all-dataset-versions';
 import { server } from '@/test/msw-server';
-
-const BASE_URL = 'http://localhost:4111';
+import { recordRequests } from '@/test/record-requests';
+import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
 vi.mock('@/ds/components/Combobox', () => ({
   Combobox: ({
     options,
     value,
     onValueChange,
+    placeholder,
+    disabled,
   }: {
     options: Array<{ label: string; value: string }>;
     value?: string;
     onValueChange?: (value: string) => void;
+    placeholder?: string;
+    disabled?: boolean;
   }) => (
-    <select value={value} onChange={event => onValueChange?.(event.target.value)}>
+    <select
+      aria-label="Version"
+      value={value}
+      disabled={disabled}
+      onChange={event => onValueChange?.(event.target.value)}
+    >
+      <option value="">{placeholder}</option>
       {options.map(option => (
         <option key={option.value} value={option.value}>
           {option.label}
@@ -31,52 +40,76 @@ vi.mock('@/ds/components/Combobox', () => ({
   ),
 }));
 
-afterEach(cleanup);
+type Props = Omit<ComponentProps<typeof DatasetVersions>, 'versions'>;
 
-function renderVersions(props: Partial<ComponentProps<typeof DatasetVersions>> = {}) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const onValueChange = vi.fn();
-
-  render(
-    <MastraReactProvider baseUrl={BASE_URL}>
-      <QueryClientProvider client={queryClient}>
-        <DatasetVersions
-          datasetId="dataset-1"
-          value={null}
-          onValueChange={onValueChange}
-          currentVersion={12}
-          {...props}
-        />
-      </QueryClientProvider>
-    </MastraReactProvider>,
-  );
-
-  return { onValueChange };
+/** The picker as a host renders it: the host loads the versions, then hands them over. */
+function StudioDatasetVersions(props: Props) {
+  const { data, isLoading } = useAllDatasetVersions({ datasetId: 'dataset-1' });
+  if (isLoading || !data) return <DatasetVersionsSkeleton />;
+  return <DatasetVersions {...props} versions={data} />;
 }
 
+const renderVersions = (props: Partial<Props> = {}) => {
+  const onValueChange = vi.fn<Props['onValueChange']>();
+  renderWithProviders(<StudioDatasetVersions onValueChange={onValueChange} currentVersion={12} {...props} />);
+  return { onValueChange };
+};
+
 describe('DatasetVersions', () => {
-  it('labels the current version as Latest and selects an older dataset version', async () => {
-    server.use(
-      http.get(`${BASE_URL}/api/datasets/dataset-1/versions`, () => HttpResponse.json(datasetVersionsResponse)),
-    );
-    const { onValueChange } = renderVersions();
+  describe('when the host has the versions', () => {
+    it('sends no request of its own', () => {
+      const requests = recordRequests();
 
-    expect(await screen.findByRole('option', { name: 'Latest (v12)' })).toBeDefined();
-    await waitFor(() => expect(screen.getByRole('option', { name: 'v11' })).toBeDefined());
+      renderWithProviders(
+        <DatasetVersions versions={[{ version: 3, isCurrent: true }]} onValueChange={vi.fn()} currentVersion={3} />,
+      );
 
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '11' } });
-    expect(onValueChange).toHaveBeenCalledWith(11);
+      expect(screen.getByRole('option', { name: 'Latest (v3)' })).toBeTruthy();
+      expect(requests).toEqual([]);
+    });
   });
 
-  it('clears the explicit version when Latest is selected', async () => {
-    server.use(
-      http.get(`${BASE_URL}/api/datasets/dataset-1/versions`, () => HttpResponse.json(datasetVersionsResponse)),
-    );
-    const { onValueChange } = renderVersions({ value: 11 });
+  describe('when the versions load', () => {
+    it('labels the current version as Latest and selects an older dataset version', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets/dataset-1/versions`, () => HttpResponse.json(datasetVersionsResponse)),
+      );
+      const { onValueChange } = renderVersions();
 
-    await screen.findByRole('option', { name: 'Latest (v12)' });
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '12' } });
+      expect(await screen.findByRole('option', { name: 'Latest (v12)' })).toBeTruthy();
+      fireEvent.change(screen.getByRole('combobox', { name: 'Version' }), { target: { value: '11' } });
 
-    expect(onValueChange).toHaveBeenCalledWith(null);
+      expect(onValueChange).toHaveBeenCalledWith(11);
+    });
+
+    it('reports the latest version as no pinned version', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets/dataset-1/versions`, () => HttpResponse.json(datasetVersionsResponse)),
+      );
+      const { onValueChange } = renderVersions({ value: 11 });
+
+      await screen.findByRole('option', { name: 'Latest (v12)' });
+      fireEvent.change(screen.getByRole('combobox', { name: 'Version' }), { target: { value: '12' } });
+
+      await waitFor(() => expect(onValueChange).toHaveBeenCalledWith(undefined));
+    });
+  });
+
+  describe('when the dataset has no version record yet', () => {
+    it('offers its current version as Latest', () => {
+      renderWithProviders(<DatasetVersions versions={[]} onValueChange={vi.fn()} currentVersion={0} />);
+
+      expect(screen.getByRole('option', { name: 'Latest (v0)' })).toBeTruthy();
+    });
+  });
+
+  describe('when the host is still loading the versions', () => {
+    it('shows a disabled picker that says so', () => {
+      renderWithProviders(<DatasetVersionsSkeleton />);
+
+      const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Version' });
+      expect(picker.disabled).toBe(true);
+      expect(screen.getByRole('option', { name: 'Loading versions...' })).toBeTruthy();
+    });
   });
 });

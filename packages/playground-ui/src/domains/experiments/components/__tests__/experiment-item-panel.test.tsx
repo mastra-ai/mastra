@@ -24,7 +24,6 @@ const renderPanel = (
         experimentId="exp-1"
         datasetId="ds-1"
         results={results}
-        isLoadingResults={false}
         currentItemId={currentItemId}
         onOpenItem={() => {}}
         onClose={() => {}}
@@ -36,10 +35,10 @@ const renderPanel = (
 
 describe('ExperimentItemPanel', () => {
   describe('when the open item is not among the loaded results', () => {
-    it('says no result is loaded for it', () => {
-      renderPanel({ currentItemId: 'item-missing' });
+    it('shows what the host renders in its place', () => {
+      renderPanel({ currentItemId: 'item-missing' }, { fallback: <p>Still loading results</p> });
 
-      expect(screen.getByText('No loaded result for item "item-missing".')).toBeDefined();
+      expect(screen.getByText('Still loading results')).toBeDefined();
     });
   });
 

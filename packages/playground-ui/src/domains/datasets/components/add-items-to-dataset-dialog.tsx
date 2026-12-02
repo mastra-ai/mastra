@@ -1,8 +1,8 @@
 'use client';
 
-import type { DatasetItem } from '@mastra/client-js';
-import { useDatasetMutations, useDatasets } from '@mastra/react/hooks/datasets';
+import type { AddDatasetItemParams, DatasetItem, DatasetRecord } from '@mastra/client-js';
 import { useState } from 'react';
+import { isRecord } from '../utils/item-payload-guards';
 import {
   Dialog,
   DialogAction,
@@ -22,8 +22,12 @@ import { toast } from '@/utils/toast';
 export interface AddItemsToDatasetDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The items to copy. */
   items: DatasetItem[];
-  currentDatasetId: string;
+  /** The datasets the items can be copied to, as the host loaded them (leave the current one out). */
+  datasets: DatasetRecord[];
+  /** Adds one copied item; the dialog copies them one by one and shows its progress. */
+  onAddItem: (params: AddDatasetItemParams) => Promise<unknown>;
   onSuccess?: (datasetId: string) => void;
 }
 
@@ -31,19 +35,13 @@ export function AddItemsToDatasetDialog({
   open,
   onOpenChange,
   items,
-  currentDatasetId,
+  datasets,
+  onAddItem,
   onSuccess,
 }: AddItemsToDatasetDialogProps) {
   const [selectedDatasetId, setSelectedDatasetId] = useState<string>('');
   const [isAdding, setIsAdding] = useState(false);
   const [progress, setProgress] = useState(0);
-
-  const { data, isLoading: isDatasetsLoading } = useDatasets();
-  const { addItem } = useDatasetMutations();
-
-  const datasets = data?.datasets ?? [];
-
-  const availableDatasets = datasets.filter(dataset => dataset.id !== currentDatasetId);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,11 +56,11 @@ export function AddItemsToDatasetDialog({
 
     try {
       for (const [i, item] of items.entries()) {
-        await addItem.mutateAsync({
+        await onAddItem({
           datasetId: selectedDatasetId,
           input: item.input,
           groundTruth: item.groundTruth,
-          metadata: item.metadata as Record<string, unknown> | undefined,
+          metadata: isRecord(item.metadata) ? item.metadata : undefined,
         });
         setProgress(i + 1);
       }
@@ -95,21 +93,17 @@ export function AddItemsToDatasetDialog({
           <DialogBody>
             <Field>
               <FieldLabel required>Target Dataset</FieldLabel>
-              <Select
-                value={selectedDatasetId}
-                onValueChange={setSelectedDatasetId}
-                disabled={isAdding || isDatasetsLoading}
-              >
+              <Select value={selectedDatasetId} onValueChange={setSelectedDatasetId} disabled={isAdding}>
                 <SelectTrigger>
-                  <SelectValue placeholder={isDatasetsLoading ? 'Loading datasets...' : 'Select a dataset'} />
+                  <SelectValue placeholder="Select a dataset" />
                 </SelectTrigger>
                 <SelectContent>
-                  {availableDatasets.length === 0 ? (
+                  {datasets.length === 0 ? (
                     <Txt as="p" variant="body" tone="muted" className="px-2 py-4 text-center">
                       No other datasets available
                     </Txt>
                   ) : (
-                    availableDatasets.map(dataset => (
+                    datasets.map(dataset => (
                       <SelectItem key={dataset.id} value={dataset.id}>
                         {dataset.name}
                       </SelectItem>
@@ -139,11 +133,43 @@ export function AddItemsToDatasetDialog({
           </DialogBody>
           <DialogFooter>
             <DialogCancel onClick={() => setSelectedDatasetId('')}>Cancel</DialogCancel>
-            <DialogAction type="submit" disabled={!selectedDatasetId || availableDatasets.length === 0}>
+            <DialogAction type="submit" disabled={!selectedDatasetId || datasets.length === 0}>
               Add items
             </DialogAction>
           </DialogFooter>
         </Form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** The copy dialog while the host loads the datasets the items can go to. */
+export function AddItemsToDatasetDialogSkeleton({
+  open,
+  onOpenChange,
+}: Pick<AddItemsToDatasetDialogProps, 'open' | 'onOpenChange'>) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Add Items to Dataset</DialogTitle>
+        </DialogHeader>
+        <DialogBody>
+          <Field>
+            <FieldLabel required>Target Dataset</FieldLabel>
+            <Select disabled>
+              <SelectTrigger>
+                <SelectValue placeholder="Loading datasets..." />
+              </SelectTrigger>
+            </Select>
+          </Field>
+        </DialogBody>
+        <DialogFooter>
+          <DialogCancel>Cancel</DialogCancel>
+          <DialogAction type="submit" disabled>
+            Add items
+          </DialogAction>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

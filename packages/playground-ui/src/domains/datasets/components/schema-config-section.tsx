@@ -1,10 +1,9 @@
 'use client';
-import { useWorkflowSchema } from '@mastra/react/hooks/datasets';
-import { useWorkflows } from '@mastra/react/hooks/workflows';
+import type { GetWorkflowResponse } from '@mastra/client-js';
 import type { JSONSchema7 } from 'json-schema';
-import { useState, useEffect, useRef } from 'react';
-import { useAgentSchema } from '../hooks/use-agent-schema';
-import { useScorerSchema } from '../hooks/use-scorer-schema';
+import { useState } from 'react';
+import { AGENT_INPUT_SCHEMA, AGENT_OUTPUT_SCHEMA } from '../utils/agent-schemas';
+import { SCORER_AGENT_INPUT_SCHEMA, SCORER_CUSTOM_INPUT_SCHEMA, SCORER_OUTPUT_SCHEMA } from '../utils/scorer-schemas';
 import { SchemaField } from './schema-settings/schema-field';
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/ds/components/Collapsible';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
@@ -13,173 +12,130 @@ import { Notice } from '@/ds/components/Notice';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
 import { Txt } from '@/ds/components/Txt';
 import { quietTextHover } from '@/ds/primitives/typography';
+import { usePendingAction } from '@/hooks/use-pending-action';
 import { cn } from '@/utils/cn';
 
 type SourceType = 'custom' | 'agent' | 'workflow' | 'scorer';
 type ScorerTargetType = 'agent' | 'custom';
+type SchemaValue = Record<string, unknown> | null;
 
-interface SchemaConfigSectionProps {
-  inputSchema: Record<string, unknown> | null | undefined;
-  outputSchema: Record<string, unknown> | null | undefined;
-  requestContextSchema: Record<string, unknown> | null | undefined;
-  onChange: (schemas: {
-    inputSchema: Record<string, unknown> | null;
-    outputSchema: Record<string, unknown> | null;
-    requestContextSchema: Record<string, unknown> | null;
-  }) => void;
+/** A dataset's schemas; `null` turns a schema off (the API clears it). */
+export interface DatasetSchemas {
+  inputSchema: SchemaValue;
+  outputSchema: SchemaValue;
+  requestContextSchema: SchemaValue;
+}
+
+/** The input and output schemas a source offers to import. */
+export interface SourceSchemas {
+  inputSchema?: JSONSchema7 | Record<string, unknown> | null;
+  outputSchema?: JSONSchema7 | Record<string, unknown> | null;
+}
+
+export interface SchemaConfigSectionProps {
+  value: DatasetSchemas;
+  onChange: (schemas: DatasetSchemas) => void;
+  /** The workflows the host loaded, offered as an import source. */
+  workflows: Record<string, Pick<GetWorkflowResponse, 'name'>>;
+  /** Loads a workflow's schemas once the user picks it; the section shows its progress and failure. */
+  onLoadWorkflowSchema: (workflowId: string) => Promise<SourceSchemas>;
   disabled?: boolean;
   defaultOpen?: boolean;
 }
 
+const SECTION_TITLE = 'Schema Configuration (Optional)';
+
+const isEmptyObjectSchema = (schema: SchemaValue) =>
+  schema !== null && schema.type === 'object' && Object.keys(schema.properties ?? {}).length === 0;
+
+const toSchemaValue = (schema: SourceSchemas['inputSchema']): SchemaValue => {
+  if (!schema || typeof schema !== 'object') return null;
+  return { ...schema };
+};
+
+const scorerSchemas = (target: ScorerTargetType): SourceSchemas => ({
+  inputSchema: target === 'agent' ? SCORER_AGENT_INPUT_SCHEMA : SCORER_CUSTOM_INPUT_SCHEMA,
+  outputSchema: SCORER_OUTPUT_SCHEMA,
+});
+
+const AGENT_SCHEMAS: SourceSchemas = { inputSchema: AGENT_INPUT_SCHEMA, outputSchema: AGENT_OUTPUT_SCHEMA };
+
+function SectionTrigger({ disabled }: { disabled?: boolean }) {
+  return (
+    <CollapsibleTrigger
+      disabled={disabled}
+      className={cn(quietTextHover, 'flex w-full items-center gap-2 py-2', 'text-subheading')}
+    >
+      <DisclosureChevron direction="right" className="size-4" />
+      {SECTION_TITLE}
+    </CollapsibleTrigger>
+  );
+}
+
 /**
- * Collapsible section for configuring dataset schemas.
- * Supports source-based auto-population from Agent, Workflow, or Scorer schemas.
+ * Collapsible section for configuring dataset schemas. Importing from an agent or a scorer fills the enabled
+ * schemas right away; importing from a workflow asks the host for that workflow's schemas.
  */
 export function SchemaConfigSection({
-  inputSchema,
-  outputSchema,
-  requestContextSchema,
+  value,
   onChange,
+  workflows,
+  onLoadWorkflowSchema,
   disabled = false,
   defaultOpen = false,
 }: SchemaConfigSectionProps) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const [sourceType, setSourceType] = useState<SourceType>('custom');
-  const [selectedWorkflow, setSelectedWorkflow] = useState<string | null>(null);
+  const [selectedWorkflow, setSelectedWorkflow] = useState<string>();
   const [scorerTargetType, setScorerTargetType] = useState<ScorerTargetType>('agent');
+  const [sourceSchemas, setSourceSchemas] = useState<SourceSchemas>({});
+  // The source imported last: picking another one overwrites the enabled schemas, the first one only fills empty ones.
+  const [importedSourceKey, setImportedSourceKey] = useState<string>();
 
-  // Fetch workflows for workflow source selection
-  const { data: workflows, isLoading: workflowsLoading } = useWorkflows({});
-  const workflowOptions = workflows ? Object.entries(workflows) : [];
+  const importSchemas = (sourceKey: string, schemas: SourceSchemas) => {
+    const overwrite = importedSourceKey !== undefined && importedSourceKey !== sourceKey;
+    setImportedSourceKey(sourceKey);
+    setSourceSchemas(schemas);
+    const fills = (current: SchemaValue, next: SourceSchemas['inputSchema']) =>
+      Boolean(next) && current !== null && (overwrite || isEmptyObjectSchema(current));
+    const fillInput = fills(value.inputSchema, schemas.inputSchema);
+    const fillOutput = fills(value.outputSchema, schemas.outputSchema);
+    if (!fillInput && !fillOutput) return;
+    onChange({
+      ...value,
+      inputSchema: fillInput ? toSchemaValue(schemas.inputSchema) : value.inputSchema,
+      outputSchema: fillOutput ? toSchemaValue(schemas.outputSchema) : value.outputSchema,
+    });
+  };
 
-  // Fetch workflow schema when workflow selected
-  const { data: workflowSchema, isLoading: workflowSchemaLoading } = useWorkflowSchema({
-    workflowId: sourceType === 'workflow' ? selectedWorkflow : null,
-    queryOptions: { enabled: !!(sourceType === 'workflow' ? selectedWorkflow : null) },
+  const workflowImport = usePendingAction(async (workflowId: string) => {
+    importSchemas(`workflow:${workflowId}`, await onLoadWorkflowSchema(workflowId));
   });
 
-  // Static schemas for agent and scorer
-  const agentSchema = useAgentSchema();
-  const scorerSchema = useScorerSchema();
-
-  // Get source schemas based on source type
-  const getSourceSchemas = (): { inputSchema: JSONSchema7 | null; outputSchema: JSONSchema7 | null } => {
-    switch (sourceType) {
-      case 'agent':
-        return {
-          inputSchema: agentSchema.inputSchema,
-          outputSchema: agentSchema.outputSchema,
-        };
-      case 'workflow':
-        if (!workflowSchema) return { inputSchema: null, outputSchema: null };
-        return {
-          inputSchema: workflowSchema.inputSchema ?? null,
-          outputSchema: workflowSchema.outputSchema ?? null,
-        };
-      case 'scorer':
-        return {
-          inputSchema: scorerTargetType === 'agent' ? scorerSchema.agentInputSchema : scorerSchema.customInputSchema,
-          outputSchema: scorerSchema.outputSchema,
-        };
-      default:
-        return { inputSchema: null, outputSchema: null };
-    }
+  const handleSourceChange = (next: SourceType) => {
+    setSourceType(next);
+    setSelectedWorkflow(undefined);
+    if (next === 'agent') importSchemas('agent', AGENT_SCHEMAS);
+    else if (next === 'scorer') importSchemas(`scorer:${scorerTargetType}`, scorerSchemas(scorerTargetType));
+    else setSourceSchemas({});
   };
 
-  const sourceSchemas = getSourceSchemas();
-  // Auto-populate when not custom (scorer always auto-populates with agent or custom schema)
+  const handleWorkflowChange = (workflowId: string) => {
+    setSelectedWorkflow(workflowId);
+    void workflowImport.run(workflowId);
+  };
+
+  const handleScorerTargetChange = (next: ScorerTargetType) => {
+    setScorerTargetType(next);
+    importSchemas(`scorer:${next}`, scorerSchemas(next));
+  };
+
   const isAutoPopulate = sourceType !== 'custom';
-
-  // Track previous source key to detect source changes
-  const prevSourceKeyRef = useRef<string | null>(null);
-
-  // Auto-populate when source changes
-  // - When source/workflow changes: re-populate all ENABLED schemas (even if not empty)
-  // - When toggling on a schema: populate if empty (handled by SchemaField)
-  useEffect(() => {
-    if (sourceType === 'custom') return;
-    if (!sourceSchemas.inputSchema && !sourceSchemas.outputSchema) return;
-
-    // Create a key representing the current source selection
-    const currentSourceKey =
-      sourceType === 'workflow'
-        ? `workflow:${selectedWorkflow}`
-        : sourceType === 'scorer'
-          ? `scorer:${scorerTargetType}`
-          : sourceType;
-
-    // Check if source changed (not just initial render)
-    const sourceChanged = prevSourceKeyRef.current !== null && prevSourceKeyRef.current !== currentSourceKey;
-    prevSourceKeyRef.current = currentSourceKey;
-
-    // For workflow, also need to wait for schema to load
-    if (sourceType === 'workflow' && !workflowSchema) return;
-
-    const isInputEnabled = inputSchema !== null && inputSchema !== undefined;
-    const isOutputEnabled = outputSchema !== null && outputSchema !== undefined;
-
-    // Check if schemas are empty (for initial population when toggling on)
-    const isInputEmpty =
-      inputSchema && inputSchema.type === 'object' && Object.keys(inputSchema.properties || {}).length === 0;
-    const isOutputEmpty =
-      outputSchema && outputSchema.type === 'object' && Object.keys(outputSchema.properties || {}).length === 0;
-
-    // Populate if: source changed and schema is enabled, OR schema is enabled but empty
-    const shouldPopulateInput = sourceSchemas.inputSchema && isInputEnabled && (sourceChanged || isInputEmpty);
-    const shouldPopulateOutput = sourceSchemas.outputSchema && isOutputEnabled && (sourceChanged || isOutputEmpty);
-
-    if (shouldPopulateInput || shouldPopulateOutput) {
-      onChange({
-        inputSchema: shouldPopulateInput
-          ? (sourceSchemas.inputSchema as Record<string, unknown>)
-          : (inputSchema ?? null),
-        outputSchema: shouldPopulateOutput
-          ? (sourceSchemas.outputSchema as Record<string, unknown>)
-          : (outputSchema ?? null),
-        requestContextSchema: requestContextSchema ?? null,
-      });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceType, selectedWorkflow, workflowSchema, scorerTargetType]);
-
-  const handleInputSchemaChange = (schema: Record<string, unknown> | null) => {
-    onChange({
-      inputSchema: schema,
-      outputSchema: outputSchema ?? null,
-      requestContextSchema: requestContextSchema ?? null,
-    });
-  };
-
-  const handleOutputSchemaChange = (schema: Record<string, unknown> | null) => {
-    onChange({
-      inputSchema: inputSchema ?? null,
-      outputSchema: schema,
-      requestContextSchema: requestContextSchema ?? null,
-    });
-  };
-
-  const handleRequestContextSchemaChange = (schema: Record<string, unknown> | null) => {
-    onChange({
-      inputSchema: inputSchema ?? null,
-      outputSchema: outputSchema ?? null,
-      requestContextSchema: schema,
-    });
-  };
-
-  const handleSourceChange = (value: SourceType) => {
-    setSourceType(value);
-    // Reset workflow selection when switching away from workflow
-    if (value !== 'workflow') {
-      setSelectedWorkflow(null);
-    }
-  };
+  const workflowOptions = Object.entries(workflows);
 
   return (
     <Collapsible open={isOpen} onOpenChange={setIsOpen}>
-      <CollapsibleTrigger className={cn(quietTextHover, 'flex w-full items-center gap-2 py-2', 'text-subheading')}>
-        <DisclosureChevron direction="right" className="size-4" />
-        Schema Configuration (Optional)
-      </CollapsibleTrigger>
+      <SectionTrigger />
 
       <CollapsibleContent className="space-y-4 pt-4">
         <Notice variant="info" title="JSON Schema Format">
@@ -201,8 +157,8 @@ export function SchemaConfigSection({
           <div className="flex flex-wrap items-end gap-2">
             <Field className="w-40">
               <FieldLabel size="bigger">Import From</FieldLabel>
-              <Select value={sourceType} onValueChange={v => handleSourceChange(v)} disabled={disabled}>
-                <SelectTrigger size="sm" className="w-40">
+              <Select value={sourceType} onValueChange={handleSourceChange} disabled={disabled}>
+                <SelectTrigger aria-label="Import from" size="sm" className="w-40">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -215,16 +171,12 @@ export function SchemaConfigSection({
             </Field>
 
             {sourceType === 'workflow' && (
-              <Select value={selectedWorkflow ?? ''} onValueChange={setSelectedWorkflow} disabled={disabled}>
+              <Select value={selectedWorkflow ?? ''} onValueChange={handleWorkflowChange} disabled={disabled}>
                 <SelectTrigger aria-label="Workflow" size="sm" className="w-48">
                   <SelectValue placeholder="Select workflow" />
                 </SelectTrigger>
                 <SelectContent>
-                  {workflowsLoading ? (
-                    <SelectItem value="__loading__" disabled>
-                      Loading...
-                    </SelectItem>
-                  ) : workflowOptions.length === 0 ? (
+                  {workflowOptions.length === 0 ? (
                     <SelectItem value="__empty__" disabled>
                       No workflows
                     </SelectItem>
@@ -239,14 +191,14 @@ export function SchemaConfigSection({
               </Select>
             )}
 
-            {sourceType === 'workflow' && selectedWorkflow && workflowSchemaLoading && (
+            {sourceType === 'workflow' && workflowImport.isRunning && (
               <Txt as="span" variant="caption" tone="muted">
                 Loading schema...
               </Txt>
             )}
 
             {sourceType === 'scorer' && (
-              <Select value={scorerTargetType} onValueChange={v => setScorerTargetType(v)} disabled={disabled}>
+              <Select value={scorerTargetType} onValueChange={handleScorerTargetChange} disabled={disabled}>
                 <SelectTrigger aria-label="Scorer target type" size="sm" className="w-32">
                   <SelectValue />
                 </SelectTrigger>
@@ -257,6 +209,12 @@ export function SchemaConfigSection({
               </Select>
             )}
           </div>
+
+          {sourceType === 'workflow' && workflowImport.failed && (
+            <Notice variant="destructive" role="alert">
+              <Notice.Message>Could not load the workflow schema.</Notice.Message>
+            </Notice>
+          )}
 
           {sourceType === 'scorer' && (
             <Txt variant="caption" tone="muted">
@@ -269,27 +227,36 @@ export function SchemaConfigSection({
 
         <SchemaField
           label="Input Schema"
-          value={inputSchema}
-          onChange={handleInputSchemaChange}
-          sourceSchema={isAutoPopulate ? sourceSchemas.inputSchema : undefined}
+          value={value.inputSchema}
+          onChange={inputSchema => onChange({ ...value, inputSchema })}
+          sourceSchema={isAutoPopulate ? toSchemaValue(sourceSchemas.inputSchema) : undefined}
           autoPopulate={isAutoPopulate}
         />
 
         <SchemaField
           label="Ground Truth Schema"
-          value={outputSchema}
-          onChange={handleOutputSchemaChange}
-          sourceSchema={isAutoPopulate ? sourceSchemas.outputSchema : undefined}
+          value={value.outputSchema}
+          onChange={outputSchema => onChange({ ...value, outputSchema })}
+          sourceSchema={isAutoPopulate ? toSchemaValue(sourceSchemas.outputSchema) : undefined}
           autoPopulate={isAutoPopulate}
         />
 
         <SchemaField
           label="Request Context Schema"
-          value={requestContextSchema}
-          onChange={handleRequestContextSchemaChange}
+          value={value.requestContextSchema}
+          onChange={requestContextSchema => onChange({ ...value, requestContextSchema })}
           autoPopulate={false}
         />
       </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/** The schema section while the host loads the workflows it can import from: collapsed and disabled. */
+export function SchemaConfigSectionSkeleton() {
+  return (
+    <Collapsible open={false}>
+      <SectionTrigger disabled />
     </Collapsible>
   );
 }
