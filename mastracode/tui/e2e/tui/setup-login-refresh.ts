@@ -72,8 +72,8 @@ export const setupLoginRefreshScenario = {
 
     terminal.submit('/memory');
     await runtime.waitForScreenText(/Observational Memory Settings/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Observer model\s+Auto \(claude-haiku-4-5\)/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Reflector model\s+Auto \(claude-haiku-4-5\)/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Observer model\s+Auto \(claude-haiku-5-5\)/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Reflector model\s+Auto \(claude-haiku-5-5\)/i, terminal, 8_000);
     terminal.write('\x1b');
     await runtime.waitForScreenTextAbsent(/Observational Memory Settings/i, terminal, 8_000);
 

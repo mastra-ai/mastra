@@ -369,9 +369,9 @@ describe('resolveTenantProviderDefaultModel', () => {
     await seed.credentials.setCredential(USER_TENANT, 'openai-codex', FRESH_OAUTH);
 
     await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'anthropic/claude-opus-5')).resolves.toBe(
-      'openai/gpt-5.6-sol',
+      'openai/gpt-6.1-sol',
     );
-    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('openai/gpt-5.6-sol');
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('openai/gpt-6.1-sol');
   });
 
   it('falls back to the Gateway build model for a tenant connected only to the Gateway', async () => {
@@ -397,7 +397,7 @@ describe('resolveTenantProviderDefaultModel', () => {
 
     await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'anthropic/claude-opus-5')).resolves.toBeUndefined();
     await expect(resolveTenantProviderDefaultModel(FACTORY_SCOPE, 'anthropic/claude-opus-5')).resolves.toBe(
-      'xai/grok-4.5',
+      'xai/grok-4.7',
     );
   });
 
@@ -407,7 +407,7 @@ describe('resolveTenantProviderDefaultModel', () => {
     await seed.credentials.setCredential(USER_TENANT, 'anthropic', FRESH_OAUTH);
 
     await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'google/gemini')).resolves.toBe(
-      'anthropic/claude-fable-5',
+      'anthropic/claude-fable-5-2',
     );
   });
 

@@ -41,10 +41,10 @@ const openaiModels = [{ id: 'openai/gpt-5.6-sol', provider: 'openai', modelName:
 
 describe('Model provider onboarding', () => {
   it.each([
-    ['OpenAI', 'openai', 'openai/gpt-5.6-sol'],
-    ['Anthropic', 'anthropic', 'anthropic/claude-fable-5'],
+    ['OpenAI', 'openai', 'openai/gpt-6.1-sol'],
+    ['Anthropic', 'anthropic', 'anthropic/claude-fable-5-2'],
     ['Mastra Gateway', 'mastra', 'mastra/anthropic/claude-opus-5.5'],
-    ['xAI', 'xai', 'xai/grok-4.5'],
+    ['xAI', 'xai', 'xai/grok-4.7'],
     ['OpenAI', 'openai', undefined],
   ])('submits the available build recommendation for %s (%s, %s)', async (name, provider, buildModelId) => {
     registerAuthHandler();
@@ -73,6 +73,32 @@ describe('Model provider onboarding', () => {
         model: { providerId: provider, modelId: buildModelId ?? alternative, method: 'api_key' },
       }),
     );
+  });
+
+  it('keeps a saved OpenAI model when the newer recommendation is available', async () => {
+    registerAuthHandler();
+    const savedModel = { providerId: 'openai', modelId: 'openai/gpt-5.6-sol', method: 'api_key' as const };
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+        HttpResponse.json({
+          providers: [{ provider: 'openai', source: 'stored-org', orgCredential: 'api_key', orgKey: true }],
+        }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+        HttpResponse.json({
+          models: [
+            { id: 'openai/gpt-6.1-sol', provider: 'openai', modelName: 'gpt-6.1-sol', hasApiKey: true },
+            ...openaiModels,
+          ],
+        }),
+      ),
+    );
+    const user = userEvent.setup();
+    const { onCreate } = renderModelSection({ draft: { modelScope: 'factory', model: savedModel } });
+    const create = screen.getByRole('button', { name: 'Create factory' });
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.click(create);
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ model: savedModel }));
   });
 
   describe('when the provider catalog cannot be loaded', () => {

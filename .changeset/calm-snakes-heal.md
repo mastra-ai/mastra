@@ -2,4 +2,4 @@
 '@mastra/code-sdk': patch
 ---
 
-Keep built-in mode packs, post-login model selection and observational memory defaults in sync.
+Refresh built-in mode, OAuth sign-in, and observational memory models from one shared policy, replacing deprecated Gemini and DeepSeek memory defaults.
