@@ -258,6 +258,42 @@ describe('streaming reply_in_thread into the thread', () => {
     expect(thread.whole).toEqual([]);
   });
 
+  it('keeps working after the run moves to another process, which rebuilds its context and state from JSON', async () => {
+    const thread = streamingThread();
+    const { requestContext } = channelRun({ post: thread.post });
+    const processor = new ChannelReplyStreamProcessor(stashed, () => true);
+    const state: Record<string, unknown> = {};
+    const run = (part: unknown, rc: RequestContext, s: Record<string, unknown>) =>
+      processor.processOutputStream({ part, state: s, requestContext: rc } as any);
+    await run(
+      chunk('tool-call-input-streaming-start', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME }),
+      requestContext,
+      state,
+    );
+    await run(
+      chunk('tool-call-delta', { toolCallId: 'call-1', argsTextDelta: '{"text": "Hi"}' }),
+      requestContext,
+      state,
+    );
+    await tick();
+
+    // The next step lands on a worker: everything it carries was serialized.
+    const hopped = new RequestContext(Object.entries(JSON.parse(JSON.stringify(requestContext.toJSON()))));
+    for (const [key, value] of requestContext.entries()) {
+      if (key === CHAT_CHANNEL_RENDER_CONTEXT_KEY) hopped.set(key, value);
+    }
+    const hoppedState = JSON.parse(JSON.stringify(state));
+    const tool = createChannelReplyTool(hopped, { link, resolveRender: stashed })[
+      REPLY_TOOL_NAME
+    ] as unknown as ReplyTool;
+
+    await expect(tool.execute({ text: 'Hi' }, { agent: { toolCallId: 'call-1' } })).resolves.toEqual({ posted: true });
+    await expect(
+      run(chunk('tool-result', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME }), hopped, hoppedState),
+    ).resolves.toBeDefined();
+    await expect(run(chunk('finish', {}), hopped, hoppedState)).resolves.toBeDefined();
+  });
+
   for (const [ending, chunks] of [
     ['its arguments fail validation', [chunk('tool-error', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME })]],
     ['the run is aborted', [chunk('abort', {})]],

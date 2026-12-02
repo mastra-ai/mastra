@@ -56,8 +56,8 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
         // ChannelReplyStreamProcessor may already be streaming this call's text
         // into the thread; finish that post rather than posting it again.
         const toolCallId = context?.agent?.toolCallId;
-        const streamed = toolCallId ? replyStreams(requestContext).get(toolCallId) : undefined;
-        if (toolCallId) replyStreams(requestContext).delete(toolCallId);
+        const streamed = toolCallId ? liveStreams.get(toolCallId) : undefined;
+        if (toolCallId) liveStreams.delete(toolCallId);
         try {
           if (!streamed || !(await streamed.finish(input.text, suffix))) {
             const render = await resolveRender(requestContext);
@@ -93,8 +93,12 @@ function claimFirstReplyLink(
   return url;
 }
 
-/** Live posts of `reply_in_thread` calls whose text is still streaming in, by tool call id. */
-const STREAMS_KEY = 'mastra__channelReplyStreams';
+/**
+ * Live posts of `reply_in_thread` calls whose text is still streaming in, by tool call id.
+ * Held by the process, not the request context: a durable run serializes its context between
+ * steps, and a step on another process has no live post to finish, so it posts whole.
+ */
+const liveStreams = new Map<string, ReplyStream>();
 
 interface ReplyStream {
   /** Show the text decoded from the args so far. */
@@ -103,15 +107,6 @@ interface ReplyStream {
   finish(text: string, suffix: string): Promise<boolean>;
   /** End the post with whatever has been shown, for a call that never ran. */
   close(): Promise<boolean>;
-}
-
-function replyStreams(requestContext: RequestContext): Map<string, ReplyStream> {
-  let streams = requestContext.get(STREAMS_KEY) as Map<string, ReplyStream> | undefined;
-  if (!streams) {
-    streams = new Map();
-    requestContext.set(STREAMS_KEY, streams);
-  }
-  return streams;
 }
 
 /**
@@ -203,17 +198,17 @@ export class ChannelReplyStreamProcessor implements Processor {
       // A static adapter (`streaming: false`) posts each reply whole, so the tool does too.
       if (render?.textDisplay !== 'hidden' || !render.streaming?.enabled) return part;
       args[part.payload.toolCallId] = '';
-      replyStreams(requestContext).set(part.payload.toolCallId, openReplyStream(render));
+      liveStreams.set(part.payload.toolCallId, openReplyStream(render));
     } else if (part.type === 'tool-call-delta' && part.payload.toolCallId in args) {
       const json = (args[part.payload.toolCallId] += part.payload.argsTextDelta);
       const text = partialStringField(json, 'text');
-      if (text !== undefined) replyStreams(requestContext).get(part.payload.toolCallId)?.update(text);
+      if (text !== undefined) liveStreams.get(part.payload.toolCallId)?.update(text);
     } else if ((part.type === 'tool-error' || part.type === 'tool-result') && part.payload.toolCallId in args) {
       // A call that failed validation never reaches `execute`; a successful one already finished its post.
       delete args[part.payload.toolCallId];
-      await closeStream(requestContext, part.payload.toolCallId);
+      await closeStream(part.payload.toolCallId);
     } else if (RUN_END.has(part.type)) {
-      for (const toolCallId of Object.keys(args)) await closeStream(requestContext, toolCallId);
+      for (const toolCallId of Object.keys(args)) await closeStream(toolCallId);
       state.args = {};
     }
     return part;
@@ -227,22 +222,23 @@ export class ChannelReplyStreamProcessor implements Processor {
    * its streamed post already left text in the thread.
    */
   async #postUnsentAnswer(part: ChunkType, state: Record<string, unknown>, requestContext: RequestContext) {
-    const answer = (state.answer ??= { replied: false, held: false, tail: '', calls: new Set<string>() }) as {
+    // Plain data only: processor state is serialized when a durable run's next step moves process.
+    const answer = (state.answer ??= { replied: false, held: false, tail: '', calls: [] }) as {
       replied: boolean;
       held: boolean;
       tail: string;
-      calls: Set<string>;
+      calls: string[];
     };
     if (part.type === 'text-delta') {
       answer.tail += part.payload.text;
     } else if (part.type === 'tool-call' || part.type === 'tool-call-input-streaming-start') {
       answer.tail = '';
-      if (part.payload.toolName === REPLY_TOOL_NAME) answer.calls.add(part.payload.toolCallId);
-    } else if (part.type === 'tool-result' && answer.calls.has(part.payload.toolCallId)) {
+      if (part.payload.toolName === REPLY_TOOL_NAME) answer.calls.push(part.payload.toolCallId);
+    } else if (part.type === 'tool-result' && answer.calls.includes(part.payload.toolCallId)) {
       answer.replied = true;
-    } else if (part.type === 'tool-error' && answer.calls.has(part.payload.toolCallId)) {
+    } else if (part.type === 'tool-error' && answer.calls.includes(part.payload.toolCallId)) {
       // A stream registers at the call's start but posts only once text shows; `close()` says whether it did.
-      const stream = replyStreams(requestContext).get(part.payload.toolCallId);
+      const stream = liveStreams.get(part.payload.toolCallId);
       if (stream && (await stream.close())) answer.replied = true;
     } else if (part.type === 'tool-call-approval' || part.type === 'tool-call-suspended') {
       answer.held = true;
@@ -271,11 +267,10 @@ const RUN_END = new Set<string>(['finish', 'abort', 'error', 'tripwire']);
  * Ends a streamed post whose call will never reach `execute`, keeping the text
  * shown so far, so the platform isn't left with a message that never finishes.
  */
-async function closeStream(requestContext: RequestContext, toolCallId: string): Promise<void> {
-  const streams = replyStreams(requestContext);
-  const stream = streams.get(toolCallId);
+async function closeStream(toolCallId: string): Promise<void> {
+  const stream = liveStreams.get(toolCallId);
   if (!stream) return;
-  streams.delete(toolCallId);
+  liveStreams.delete(toolCallId);
   await stream.close();
 }
 
