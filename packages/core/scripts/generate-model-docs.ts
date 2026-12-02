@@ -33,6 +33,7 @@ function formatProviderName(name: string): string {
     deepinfra: 'Deep Infra',
     fastrouter: 'FastRouter',
     'merge-gateway': 'Merge Gateway',
+    'cloudflare-ai-gateway': 'Cloudflare AI Gateway',
     baseten: 'Baseten',
     lmstudio: 'LMStudio',
     modelscope: 'ModelScope',
@@ -107,6 +108,7 @@ function getEnvVarPlaceholder(envVar: string): string {
   if (/_ACCOUNT_ID$|_PROJECT_ID$|_SITE_ID$|_WORKSPACE_ID$|_ORG_ID$|_ORGANIZATION_ID$/.test(envVar)) {
     return 'your-account-id';
   }
+  if (/_GATEWAY_ID$/.test(envVar)) return 'your-gateway-id';
   return 'your-value';
 }
 
@@ -117,7 +119,16 @@ const __dirname = path.dirname(__filename);
 const POPULAR_PROVIDERS = ['openai', 'anthropic', 'google', 'deepseek', 'groq', 'mistral', 'xai'];
 
 // Providers that are actually gateways (aggregate multiple model providers)
-const GATEWAY_PROVIDERS = ['netlify', 'neon', 'openrouter', 'vercel', 'azure-openai', 'merge-gateway', 'requesty'];
+const GATEWAY_PROVIDERS = [
+  'netlify',
+  'neon',
+  'openrouter',
+  'vercel',
+  'azure-openai',
+  'merge-gateway',
+  'requesty',
+  'cloudflare-ai-gateway',
+];
 
 const MANUALLY_DOCUMENTED_PROVIDERS = ['azure-openai'];
 const MANUALLY_DOCUMENTED_GATEWAYS = ['azure-openai', 'mastra'];
@@ -613,7 +624,7 @@ ${(() => {
   // `openai/gpt-4o`) can be called with that provider's own key. Gateways with
   // bare model ids authenticate with the gateway credential alone.
   const exposesUpstreamProviders = allModels.some(m => m.includes('/'));
-  if (!exposesUpstreamProviders) {
+  if (gatewayName === 'cloudflare-ai-gateway' || !exposesUpstreamProviders) {
     return gatewayKeySection;
   }
 
