@@ -1111,23 +1111,24 @@ describe('a follow-up a peer forwards while the run ends', () => {
 });
 
 /**
- * Work queued for after a run (`queueMessage`, `queueSignal`) starts a new run once the thread's run has ended. A run parked on a tool's suspend() has not ended, even with auto-resume on: only input for
- * the run itself (a sent message or a continuation) answers it. (#30190)
+ * Work queued for after a run (`queueMessage`, `queueSignal`) starts a new run once the thread's run has ended (#32093).
+ * A run parked on a tool's suspend() with auto-resume on counts as ended: it waits for the next message and nothing
+ * else, so queued work is that message, whether it was queued while the run still worked or after it parked. (#30190)
  */
 describe('work queued for after a run that parks with auto-resume on', () => {
-  // Technical: the #30190 release checked `#hasPendingThreadWork`, which counts the idle queue too. A message queued
-  // with `queueSignal` while the run still worked started a turn once the run parked, while the same message queued a
-  // moment later stayed queued. (#30190)
-  it('stays queued when the run parks on a suspended tool, like work queued after it parked (#30190)', async () => {
+  // Technical: the parked-run release counts the idle queue as input for the parked run, and `queueSignal` checks the
+  // parked run. Before, a message queued here stayed on the parked run while one forwarded to an evented run as a
+  // queued row started the turn. (#30190, #32093)
+  it('starts the next turn with work queued while the run worked or after it parked (#30190, #32093)', async () => {
     const h = setup();
     const threadId = 'continuation-thread';
     const resourceId = 'continuation-user';
-    const turns: unknown[] = [];
+    const turnInputs: unknown[] = [];
     const agent = {
       id: 'continuation-agent',
       getDefaultOptions: async () => ({ autoResumeSuspendedTools: true }),
-      stream: vi.fn(async (_signal: unknown, options: { runId: string }) => {
-        turns.push(options);
+      stream: vi.fn(async (signal: unknown, options: { runId: string }) => {
+        turnInputs.push(signal);
         return { runId: options.runId };
       }),
     } as unknown as Agent<any, any, any, any>;
@@ -1137,7 +1138,7 @@ describe('work queued for after a run that parks with auto-resume on', () => {
       await h.runtime.registerRun(agent, first.output, h.options, h.pubsub, { continuation: 'across-suspension' });
       await vi.waitFor(() => expect(h.registrations()).toHaveLength(1));
 
-      // Queued while the run still works: it waits for the run to end.
+      // Queued while the run still works: it waits for the run to park.
       const queuedWhileRunning = h.runtime.queueSignal(
         agent,
         { type: 'user-message', contents: 'after this run' },
@@ -1145,23 +1146,15 @@ describe('work queued for after a run that parks with auto-resume on', () => {
         h.pubsub,
       );
       expect((await queuedWhileRunning.accepted).action).toBe('deliver');
+      // Long enough for a turn the queued work started to begin.
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(turnInputs).toHaveLength(0);
 
       await h.chunk('tool-call-suspended', { toolCallId: 'call-1', toolName: 'ask', suspendPayload: {} });
       await vi.waitFor(() => expect(first.output.status).toBe('suspended'));
-      await vi.waitFor(() => expect(h.suspensions()).toHaveLength(1));
-
-      // Queued after the run parked, the same way.
-      const queuedAfterPark = h.runtime.queueSignal(
-        agent,
-        { type: 'user-message', contents: 'after this run too' },
-        { resourceId, threadId },
-        h.pubsub,
-      );
-      expect((await queuedAfterPark.accepted).action).toBe('deliver');
-      // Long enough for a turn the queued work started to begin.
-      await new Promise(resolve => setTimeout(resolve, 300));
-      expect(turns).toHaveLength(0);
-      expect(h.runtime.getActiveThreadRunId({ threadId, resourceId }, h.pubsub)).toBe(h.runId);
+      await vi.waitFor(() => expect(turnInputs).toHaveLength(1));
+      expect(JSON.stringify(turnInputs[0])).toContain('after this run');
+      expect(h.runtime.getActiveThreadRunId({ threadId, resourceId }, h.pubsub)).not.toBe(h.runId);
     } finally {
       first.cleanup();
       await h.pubsub.close();

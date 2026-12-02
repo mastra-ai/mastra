@@ -2374,12 +2374,11 @@ export class AgentThreadStreamRuntime {
    * queued idle signals.
    */
   #hasPendingThreadWork(state: AgentThreadRuntimeState, key: string): boolean {
-    return this.#hasPendingRunInput(state, key) || (state.pendingIdleSignalsByThread.get(key)?.length ?? 0) > 0;
-  }
-
-  /** Queued input for the thread's current run: sent signals and continuations, not work queued for after it. */
-  #hasPendingRunInput(state: AgentThreadRuntimeState, key: string): boolean {
-    return state.signalQueues.hasSignals(key) || (state.pendingContinuationsByThread.get(key)?.length ?? 0) > 0;
+    return (
+      state.signalQueues.hasSignals(key) ||
+      (state.pendingContinuationsByThread.get(key)?.length ?? 0) > 0 ||
+      (state.pendingIdleSignalsByThread.get(key)?.length ?? 0) > 0
+    );
   }
 
   #ensureThreadControlSubscription(
@@ -2430,8 +2429,9 @@ export class AgentThreadStreamRuntime {
         // copy queues it again once it reads that end. (#30190)
         if (data.senderKeepsCopy && !state.activeThreadRunIds.has(key)) return;
         // Queued input waits for the run in flight here, as `queueSignal` on this process would, even when it was
-        // addressed to another run of the thread (one parked on an approval while a later run took the thread). With
-        // no run in flight, it takes the path below for the thread's next turn.
+        // addressed to another run of the thread (one parked on an approval while a later run took the thread). A run
+        // parked here with auto-resume on takes it as its next message, as it does from `queueSignal`. With no run in
+        // flight, it takes the path below for the thread's next turn.
         const activeRunId = data.queued ? state.activeThreadRunIds.get(key) : undefined;
         const live = activeRunId ? state.threadRunsById.get(activeRunId) : undefined;
         if (live && this.#isThreadBlockingRun(state, live)) {
@@ -2448,6 +2448,8 @@ export class AgentThreadStreamRuntime {
           const admitStored = () => {
             this.#publishPendingUserMessage(pubsub, key, live.runId, signal, 'queued');
             admit();
+            // A run parked with auto-resume on has ended for queued work: the queued row is its next message. (#30190)
+            this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, live);
           };
           // A sender that stored a queued row left it to the store, which hands it to the thread's next run.
           if (data.stored) return admitStored();
@@ -3693,6 +3695,8 @@ export class AgentThreadStreamRuntime {
         this.#publishPendingUserMessage(pubsub, key, activeRunId, signal, 'queued');
         if (activeRecord) {
           this.#watchThreadRunCompletion(state, pubsub, key, activeRecord);
+          // A run parked with auto-resume on has ended for queued work: this is its next message. (#30190)
+          this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, activeRecord);
         }
         // No run starts here. The thread is held by another agent's run, or by a
         // reservation this process is not admitting, so the signal waits and starts
@@ -4862,9 +4866,13 @@ export class AgentThreadStreamRuntime {
    * AgentController prompt waits for its answer), and a run parked on a tool
    * approval keeps holding the thread: consent arrives through the approval APIs.
    *
-   * Only input for the run starts the turn: a sent message or a continuation.
-   * Work queued for after the run (`queueMessage`, `queueSignal`) waits for the
-   * run to end, as it does when queued after the run parked.
+   * Any input starts the turn: a sent message, a continuation, or work queued
+   * for after the run (`queueMessage`, `queueSignal`, here or forwarded from
+   * another process). Queued work waits for the thread's run to end (#32093), and
+   * a run parked with auto-resume on counts as ended: it waits for the next
+   * message and nothing else, so queued work is that message. Every other run
+   * still holds queued work: one in flight, one parked without auto-resume, and
+   * one parked on an approval.
    */
   async #startQueuedTurnAfterParkedRun(
     state: AgentThreadRuntimeState,
@@ -4890,8 +4898,8 @@ export class AgentThreadStreamRuntime {
       !this.#isApprovalSuspendedRun(state, record.runId) &&
       // Shutdown hands parked runs back as they are; it starts no new turns.
       !state.shutdownStreams.has(record.streamId) &&
-      // A storage-backed run's input is a pending row of its thread, read below.
-      (storageBacked || this.#hasPendingRunInput(state, key));
+      // A storage-backed run's input is a pending or queued row of its thread, read below.
+      (storageBacked || this.#hasPendingThreadWork(state, key));
     if (!canStart()) return;
     // A call's own option wins over the agent's default, as when the run was started.
     const autoResume =
@@ -4910,13 +4918,16 @@ export class AgentThreadStreamRuntime {
     else this.#releaseSupersededParkedRun(state, this.#getPubSub(pubsub), key, record.runId);
   }
 
-  /** Whether the thread of a storage-backed run has input for it: a pending row, or a continuation queued here. */
+  /**
+   * Whether the thread of a storage-backed run has input for it: a pending or queued row (`listPendingSignals` returns
+   * both), or a continuation or queued work held here.
+   */
   async #hasStoredRunInput(
     state: AgentThreadRuntimeState,
     key: string,
     record: AgentThreadRunRecord<any>,
   ): Promise<boolean> {
-    if (this.#hasPendingRunInput(state, key)) return true;
+    if (this.#hasPendingThreadWork(state, key)) return true;
     const store = await this.#signalsStoreOf(record);
     if (!store) return false;
     return (await store.store.listPendingSignals({ threadId: store.threadId })).length > 0;
@@ -7508,6 +7519,94 @@ export class AgentThreadStreamRuntime {
     return { accepted: true, runId };
   }
 
+  /**
+   * Hands an accepted idle message to the run `owner` names, another process's run holding the thread. Answers `kept`
+   * when nothing holds it for that run, so it is back at the front of the thread's idle queue.
+   */
+  async #forwardIdleSignalToOwner(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    pendingIdle: PendingIdleSignal<any>,
+    owner: string,
+  ): Promise<'handed' | 'kept'> {
+    const ownerRunId = threadLeaseRunId(owner);
+    // Only user messages have an admission the owner announces (`user-message-admitted`), so only
+    // they can be held until admitted without risking a second delivery. Known limit: if the owner admits it
+    // but that admission's publish fails, the held copy is queued again when the run ends and the message runs twice.
+    // If the owner dies after admitting it but before running it, the held copy is already settled and the message is lost.
+    // A forward to a run this runtime registered and then lost to a takeover is kept by the lost-segment guard in
+    // the control subscription's terminal handler; that narrow window has no in-process test.
+    if (ownerRunId && this.#pendingUserMessageChunk(ownerRunId, pendingIdle.signal, 'pending')) {
+      const forwarded = state.forwardedIdleSignalsByThread.get(key) ?? new Map();
+      // The owner presents it under the run ID it resolves the address to, which drops a legacy retake marker.
+      forwarded.set(pendingIdle.signal.id, { pendingIdle, runId: forwardedSignalRunId(owner) });
+      state.forwardedIdleSignalsByThread.set(key, forwarded);
+      this.#ensureThreadControlSubscription(state, pubsub, key);
+      this.#watchForwardedIdleLease(state, pubsub, key);
+    }
+    // Only now is a held forward tracked, so the count never dips while the message moves to it.
+    this.#notifyThreadEvents(state);
+    if (!ownerRunId) return 'handed';
+    // A run that closed first takes nothing, as an owner whose run ended drops a forward; a held user message
+    // is queued again here once the lease stops naming that run.
+    const handed = await this.#forwardToOwner(
+      state,
+      pubsub,
+      key,
+      pendingIdle.agent,
+      ownerRunId,
+      pendingIdle.signal,
+      pendingIdle.queued === true,
+    ).catch(error => {
+      pendingIdle.agent.__getLogger?.()?.warn?.('Could not forward a queued message to the run holding its thread', {
+        runId: ownerRunId,
+        signalId: pendingIdle.signal.id,
+        error,
+      });
+      return false;
+    });
+    if (handed || state.forwardedIdleSignalsByThread.get(key)?.has(pendingIdle.signal.id)) return 'handed';
+    // Nothing holds it for the run, so it waits at the front of the queue for the next drain trigger, as a
+    // retake does.
+    const queue = state.pendingIdleSignalsByThread.get(key) ?? [];
+    state.pendingIdleSignalsByThread.set(key, [pendingIdle, ...queue]);
+    this.#notifyThreadEvents(state);
+    return 'kept';
+  }
+
+  /**
+   * Queued work waits for the thread's run to end (#32093), and a run parked with auto-resume on counts as ended: the
+   * next message is its answer (#30190). Only the process holding a run knows how it parked, so queued work this
+   * runtime holds for `runId`, parked in another process, goes to that process as queued input, as from a sender
+   * that cannot see the run. The holder starts the reply turn with it, or keeps it until the run ends.
+   */
+  async #forwardQueuedWorkToParkedRemoteRun(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    runId: string,
+  ): Promise<void> {
+    const parkedElsewhere = () =>
+      state.activeThreadRunIds.get(key) === runId &&
+      !state.threadRunsById.has(runId) &&
+      state.suspendedRunIds.has(runId) &&
+      state.pendingIdleSignalsByThread.get(key)?.[0]?.queued === true;
+    if (!parkedElsewhere()) return;
+    const owner = await this.#readLeaseOwnerInTime(this.#resolveLeaseProvider(pubsub).provider, key).catch(
+      () => undefined,
+    );
+    if (owner === undefined || isRetakeLeaseOwner(owner) || forwardedSignalRunId(owner) !== runId) return;
+    // In order, and only queued input: a wake waiting here for the thread to go idle is not queued input, and work
+    // behind it stays behind it.
+    while (parkedElsewhere()) {
+      const queue = state.pendingIdleSignalsByThread.get(key)!;
+      const pendingIdle = queue.shift()!;
+      if (queue.length === 0) state.pendingIdleSignalsByThread.delete(key);
+      if ((await this.#forwardIdleSignalToOwner(state, pubsub, key, pendingIdle, owner)) === 'kept') return;
+    }
+  }
+
   async #drainPendingIdleSignals(
     state: AgentThreadRuntimeState,
     pubsub: PubSub | undefined,
@@ -7620,53 +7719,9 @@ export class AgentThreadStreamRuntime {
         this.#notifyThreadEvents(state);
         return true;
       }
-      const ownerRunId = owns.owner ? threadLeaseRunId(owns.owner) : undefined;
-      // Only user messages have an admission the owner announces (`user-message-admitted`), so only
-      // they can be held until admitted without risking a second delivery. Known limit: if the owner admits it
-      // but that admission's publish fails, the held copy is queued again when the run ends and the message runs twice.
-      // If the owner dies after admitting it but before running it, the held copy is already settled and the message is lost.
-      // A forward to a run this runtime registered and then lost to a takeover is kept by the lost-segment guard in
-      // the control subscription's terminal handler; that narrow window has no in-process test.
-      if (owns.owner && ownerRunId && this.#pendingUserMessageChunk(ownerRunId, pendingIdle.signal, 'pending')) {
-        const forwarded = state.forwardedIdleSignalsByThread.get(key) ?? new Map();
-        // The owner presents it under the run ID it resolves the address to, which drops a legacy retake marker.
-        forwarded.set(pendingIdle.signal.id, { pendingIdle, runId: forwardedSignalRunId(owns.owner) });
-        state.forwardedIdleSignalsByThread.set(key, forwarded);
-        this.#ensureThreadControlSubscription(state, pubsub, key);
-        this.#watchForwardedIdleLease(state, pubsub, key);
-      }
-      // Only now is a held forward tracked, so the count never dips while the message moves to it.
-      this.#notifyThreadEvents(state);
-      if (ownerRunId) {
-        // A run that closed first takes nothing, as an owner whose run ended drops a forward; a held user message
-        // is queued again here once the lease stops naming that run.
-        const handed = await this.#forwardToOwner(
-          state,
-          pubsub,
-          key,
-          pendingIdle.agent,
-          ownerRunId,
-          pendingIdle.signal,
-          pendingIdle.queued === true,
-        ).catch(error => {
-          pendingIdle.agent
-            .__getLogger?.()
-            ?.warn?.('Could not forward a queued message to the run holding its thread', {
-              runId: ownerRunId,
-              signalId: pendingIdle.signal.id,
-              error,
-            });
-          return false;
-        });
-        if (!handed && !state.forwardedIdleSignalsByThread.get(key)?.has(pendingIdle.signal.id)) {
-          // Nothing holds it for the run, so it waits at the front of the queue for the next drain trigger, as a
-          // retake does.
-          const queue = state.pendingIdleSignalsByThread.get(key) ?? [];
-          state.pendingIdleSignalsByThread.set(key, [pendingIdle, ...queue]);
-          this.#notifyThreadEvents(state);
-          return true;
-        }
-      }
+      if (!owns.owner) this.#notifyThreadEvents(state);
+      else if ((await this.#forwardIdleSignalToOwner(state, pubsub, key, pendingIdle, owns.owner)) === 'kept')
+        return true;
       const drained = await this.#drainPendingIdleSignals(
         state,
         pubsub,
@@ -8859,6 +8914,9 @@ export class AgentThreadStreamRuntime {
           state.suspendedRunIds.add(data.runId);
           const record = state.threadRunsByStreamId.get(eventStreamId) ?? state.threadRunsById.get(data.runId);
           if (record) record.lifecycle = 'suspended';
+          // Queued work held here for a run parked in another process goes to that process, which knows whether the
+          // run counts as ended for it. (#30190, #32093)
+          else void this.#forwardQueuedWorkToParkedRemoteRun(state, resolvedPubSub, key, data.runId);
         } else {
           clearActiveIfCurrent(data.runId, data.streamId);
         }
@@ -9721,6 +9779,11 @@ export class AgentThreadStreamRuntime {
       this.#notifyThreadEvents(state);
       if (activeRecord) {
         this.#watchThreadRunCompletion(state, pubsub, key, activeRecord);
+        // A run parked with auto-resume on has ended for queued work: this is its next message. (#30190)
+        this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, activeRecord);
+      } else {
+        const remoteRunId = state.activeThreadRunIds.get(key);
+        if (remoteRunId) void this.#forwardQueuedWorkToParkedRemoteRun(state, pubsub, key, remoteRunId);
       }
       return {
         signal: queuedSignal,
