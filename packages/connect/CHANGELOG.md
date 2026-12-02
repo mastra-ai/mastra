@@ -1,5 +1,12 @@
 # @mastra/connect
 
+## 1.6.0-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`c18b1d2`](https://github.com/mastra-ai/mastra/commit/c18b1d2f9216d0c347d6c497288270e89267d248)]:
+  - @mastra/teams@0.1.7-alpha.0
+
 ## 1.6.0-alpha.4
 
 ### Minor Changes

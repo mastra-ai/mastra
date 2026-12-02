@@ -7,7 +7,7 @@ description: "Browse EmpirioLabs AI model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/empiriolabs.svg" alt="EmpirioLabs AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />EmpirioLabs AI
 
-Access 63 EmpirioLabs AI models through Mastra's model router. Authentication is handled automatically using the `EMPIRIOLABS_API_KEY` environment variable.
+Access 65 EmpirioLabs AI models through Mastra's model router. Authentication is handled automatically using the `EMPIRIOLABS_API_KEY` environment variable.
 
 Learn more in the [EmpirioLabs AI documentation](https://docs.empiriolabs.ai).
 
@@ -502,6 +502,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.368
   },
   {
+    "model": "empiriolabs/qwen3-5-omni-flash",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 196608,
+    "maxOutput": 32768,
+    "inputCost": 0.8,
+    "outputCost": 4.4
+  },
+  {
+    "model": "empiriolabs/qwen3-5-omni-plus",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 196608,
+    "maxOutput": 32768,
+    "inputCost": 2.8,
+    "outputCost": 16.6
+  },
+  {
     "model": "empiriolabs/qwen3-6-27b",
     "imageInput": true,
     "audioInput": false,
@@ -773,7 +797,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1024000,
-    "maxOutput": 131072,
+    "maxOutput": 64000,
     "inputCost": 1,
     "outputCost": 2.7
   }

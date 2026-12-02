@@ -10,16 +10,16 @@
     "sensenova-6.8-flash-lite"
   ],
   "reasoning": {
+    "deepseek-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "glm-5.2": [
       {
         "type": "effort",
         "values": ["none", "high"]
-      }
-    ],
-    "sensenova-6.8-flash-lite": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
       }
     ],
     "kimi-k3": [
@@ -34,12 +34,6 @@
         "values": ["none", "high"]
       }
     ],
-    "deepseek-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "deepseek-v4-pro": [
       {
         "type": "toggle"
@@ -47,6 +41,12 @@
       {
         "type": "effort",
         "values": ["high", "max"]
+      }
+    ],
+    "sensenova-6.8-flash-lite": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
       }
     ]
   }

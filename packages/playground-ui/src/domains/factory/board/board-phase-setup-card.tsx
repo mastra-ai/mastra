@@ -1,5 +1,5 @@
 import type { BoardCatalogResponse, InstalledBoardInfo, InstalledPhaseInfo, IntakeRouteInfo } from '@mastra/client-js';
-import { approvalText, phaseAgentName, toolLabel } from '../rules/phase-summary';
+import { approvalText, phaseAgentName, phaseModelName, toolLabel } from '../rules/phase-summary';
 import { AutoStartSwitch } from './auto-start-switch';
 import { useBoardNavigation } from './board-navigation';
 import { Muted, PhaseSetupCard } from './phase-walkthrough';
@@ -45,6 +45,7 @@ export function BoardPhaseSetupCard({
   rulesLoading,
   boards,
   agents,
+  modelPacks,
 }: {
   factoryId: string;
   boardId: string;
@@ -57,9 +58,12 @@ export function BoardPhaseSetupCard({
   boards: readonly InstalledBoardInfo[] | undefined;
   /** The catalog's agents. Without them the card names no agent. */
   agents?: BoardCatalogResponse['agents'];
+  /** The catalog's model packs. Without them the card names no model. */
+  modelPacks?: Pick<BoardCatalogResponse, 'modelPacks' | 'defaultModelPackId'>;
 }) {
   const { LinkComponent: Link, boardConfigHref } = useBoardNavigation();
   const agent = phaseAgentName(phase, agents);
+  const model = phaseModelName(phase, modelPacks && { ...modelPacks, agents });
   return (
     <PhaseSetupCard
       boardId={boardId}
@@ -117,6 +121,7 @@ export function BoardPhaseSetupCard({
               {phase.skill}
             </Txt>
           )}
+          {model && <Muted>{model}</Muted>}
         </>
       }
     />

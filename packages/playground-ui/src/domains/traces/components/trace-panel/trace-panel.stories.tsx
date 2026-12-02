@@ -3,6 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 
 import type { LightSpanRecord } from '../../types';
+import { SpanDataPanel } from '../span-data-panel';
 import { TracePanel } from './index';
 import type { TracePanelFrameProps, TraceSpanView } from './index';
 import { Button } from '@/ds/components/Button';
@@ -89,7 +90,7 @@ function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps
                 <TracePanel.ScoreButton />
                 <TracePanel.DatasetButton onSaveAsDatasetItem={() => {}} />
                 <TracePanel.OpenPageButton />
-                <TracePanel.DownloadButton onDownload={() => {}} />
+                <TracePanel.DownloadButton onDownload={async () => {}} />
                 {variant !== 'inline' && <TracePanel.CloseButton />}
               </>
             }
@@ -105,11 +106,14 @@ function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps
         body={
           <TracePanel.Body
             side={
-              <TracePanel.Side
-                feedback={<p className="text-label text-muted-foreground">The host renders its feedback here.</p>}
-                feedbackCount={2}
-                scores={<p className="text-label text-muted-foreground">The host renders its scores here.</p>}
-              />
+              <TracePanel.Side>
+                <TracePanel.SideView value="feedback" count={2}>
+                  <p className="text-label text-muted-foreground">The host renders its feedback here.</p>
+                </TracePanel.SideView>
+                <TracePanel.SideView value="scores">
+                  <p className="text-label text-muted-foreground">The host renders its scores here.</p>
+                </TracePanel.SideView>
+              </TracePanel.Side>
             }
             main={
               <TracePanel.Main
@@ -124,10 +128,20 @@ function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps
                 }
               />
             }
-            span={<TracePanel.SpanDetail span={undefined} />}
+            span={
+              <TracePanel.SpanDetail span={undefined}>
+                <SpanDataPanel.Tab value="details">
+                  <SpanDataPanel.Details />
+                </SpanDataPanel.Tab>
+              </TracePanel.SpanDetail>
+            }
           />
         }
-        dialogs={<TracePanel.ScoreDialog scorers={{}} onTriggerScorer={async () => {}} />}
+        dialogs={
+          <TracePanel.ScoreDialog>
+            <TracePanel.ScorerPicker scorers={{}} onTriggerScorer={async () => {}} />
+          </TracePanel.ScoreDialog>
+        }
       />
     </TracePanel>
   );
