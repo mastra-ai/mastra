@@ -24,6 +24,24 @@ export const emptyAggregateFixture: AggregateResponse = {
   changePercent: null,
 };
 
+/** Token totals by metric name, for the Tokens KPI against the previous range. */
+type TokenAggregates = Record<
+  'mastra_model_total_input_tokens' | 'mastra_model_total_output_tokens',
+  AggregateResponse
+>;
+
+/** Tokens only the previous range had: no input or output tokens now. */
+export const previousOnlyTokensFixture: TokenAggregates = {
+  mastra_model_total_input_tokens: { value: null, previousValue: 400, changePercent: null },
+  mastra_model_total_output_tokens: { value: null, previousValue: null, changePercent: null },
+};
+
+/** Output tokens now, input tokens only before: the totals count different series. */
+export const unlikeTokensFixture: TokenAggregates = {
+  mastra_model_total_input_tokens: { value: null, previousValue: 400, changePercent: null },
+  mastra_model_total_output_tokens: { value: 800, previousValue: null, changePercent: null },
+};
+
 /** Trace volume: Chef Agent ran 12 times, 2 of them failed. */
 export const agentVolumeBreakdownFixture: BreakdownResponse = {
   groups: [
