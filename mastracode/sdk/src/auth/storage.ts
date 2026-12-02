@@ -119,7 +119,10 @@ function providerIdentity(provider: OAuthProviderInterface | undefined, creds: O
   }
 }
 
-/** The entry, other than `exceptId`, holding the subscription behind `creds`. */
+/**
+ * The entry, other than `exceptId`, holding the subscription behind `creds`:
+ * a matching identity first, then the pre-A13 id of these tokens, then the same refresh token.
+ */
 function findSameSubscription(
   entries: OAuthAccountRecord[],
   providerId: string,
@@ -127,13 +130,12 @@ function findSameSubscription(
   identity: string | undefined,
   exceptId?: string,
 ): OAuthAccountRecord | undefined {
+  const others = entries.filter(entry => entry.id !== exceptId);
   const legacyId = legacyAccountIdFor(providerId, creds.refresh);
-  return entries.find(
-    entry =>
-      entry.id !== exceptId &&
-      ((identity !== undefined && entry.identity === identity) ||
-        entry.id === legacyId ||
-        entry.refresh === creds.refresh),
+  return (
+    (identity !== undefined ? others.find(entry => entry.identity === identity) : undefined) ??
+    others.find(entry => entry.id === legacyId) ??
+    others.find(entry => entry.refresh === creds.refresh)
   );
 }
 
@@ -654,11 +656,7 @@ export class AuthStorage {
     // refresh such an entry's id no longer hashes its current token, and
     // treating that miss as "new account" is exactly how re-adding a
     // subscription used to create a duplicate entry for it.
-    const legacyId = legacyAccountIdFor(providerId, creds.refresh);
-    const existing =
-      (identity ? freshEntries.find(entry => entry.identity === identity) : undefined) ??
-      freshEntries.find(entry => entry.id === legacyId) ??
-      freshEntries.find(entry => entry.refresh === creds.refresh);
+    const existing = findSameSubscription(freshEntries, providerId, creds, identity);
     const id = existing?.id ?? mintAccountId(providerId);
     if (existing) {
       this.data[this.accountKeyFor(id)] = {

@@ -898,6 +898,23 @@ describe('AuthStorage multi-account registry', () => {
     expect(storage.heldAccountId(PROVIDER, { ...signIn, refresh: 'r9' })).toBeUndefined();
   });
 
+  it('names the same account an add would renew when identity and a pre-A13 id point at different ones', async () => {
+    const legacyId = `${CODEX}:${createHash('sha256').update('cr1').digest('hex').slice(0, 8)}`;
+    const { storage } = makeStorage({
+      [CODEX]: oauthCred('cr1-rotated', 'ca1'),
+      [`accounts:${legacyId}`]: { ...accountRecord('cr1-rotated', 'ca1', { active: true }), id: legacyId },
+    });
+    const byIdentity = await storage.addAccount(
+      CODEX,
+      { refresh: 'cr2', access: 'ca2', expires: FUTURE, accountId: 'acct-B' },
+      { activate: false },
+    );
+    const signIn = { refresh: 'cr1', access: 'ca3', expires: FUTURE, accountId: 'acct-B' };
+
+    expect(storage.heldAccountId(CODEX, signIn)).toBe(byIdentity.id);
+    expect((await storage.addAccount(CODEX, signIn)).id).toBe(byIdentity.id);
+  });
+
   it('A13: backfills the subscription identity of a pre-A13 registry without re-keying it', async () => {
     const legacyId = `${CODEX}:${createHash('sha256').update('cr1').digest('hex').slice(0, 8)}`;
     const { storage, authPath } = makeStorage({
