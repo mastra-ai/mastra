@@ -10,6 +10,10 @@ interface Entry<V> {
   nextFetchAt: number;
   inflight: Promise<void> | undefined;
   error: unknown;
+  /** {@link RefreshingCache.version} when this key last stored a new value; 0 before that. */
+  version: number;
+  /** Bumped by {@link RefreshingCache.invalidate}, so a download running across it does not count as fresh. */
+  invalidations: number;
 }
 
 export interface RefreshingCacheOptions {
@@ -46,6 +50,14 @@ export class RefreshingCache<K, V> {
     return this.#version;
   }
 
+  /**
+   * The {@link version} at which `key` last stored a new value, or 0 when it has none. Changes only for
+   * that key, so callers that read a few keys can skip rebuilds caused by others.
+   */
+  versionOf(key: K): number {
+    return this.#entries.get(key)?.version ?? 0;
+  }
+
   /** The last good value, without downloading. */
   peek(key: K): V | undefined {
     return this.#entries.get(key)?.value;
@@ -66,21 +78,26 @@ export class RefreshingCache<K, V> {
     if (entry.inflight) return entry.inflight;
     if (!this.isDue(key)) return Promise.resolve();
 
+    const invalidations = entry.invalidations;
+    // Invalidated while downloading: the result may predate the change, so the next call downloads again.
+    const due = (delayMs: number) => (entry.invalidations === invalidations ? Date.now() + delayMs : 0);
     const inflight = (async () => {
       try {
         entry.value = await load();
         entry.hasValue = true;
         entry.error = undefined;
-        entry.nextFetchAt = Date.now() + this.#options.refreshAfterMs;
+        entry.nextFetchAt = due(this.#options.refreshAfterMs);
         this.#version += 1;
+        entry.version = this.#version;
       } catch (error) {
         entry.error = error;
-        entry.nextFetchAt =
-          Date.now() + (entry.hasValue ? this.#options.retryAfterMs : (this.#options.retryEmptyAfterMs ?? 0));
+        entry.nextFetchAt = due(entry.hasValue ? this.#options.retryAfterMs : (this.#options.retryEmptyAfterMs ?? 0));
         if (!entry.hasValue) throw error;
       } finally {
         entry.inflight = undefined;
-        this.#trim(key);
+        // Keep the most recently used key, not the one that just settled. Pending get() calls hold their
+        // entry, so dropping it here loses nothing.
+        this.#trim([...this.#entries.keys()].at(-1));
       }
     })();
     entry.inflight = inflight;
@@ -100,12 +117,12 @@ export class RefreshingCache<K, V> {
 
   /** Download `key` (or every key) again on its next call, serving the current values meanwhile. */
   invalidate(key?: K): void {
-    if (key === undefined) {
-      for (const entry of this.#entries.values()) entry.nextFetchAt = 0;
-      return;
+    const entries = key === undefined ? [...this.#entries.values()] : [this.#entries.get(key)];
+    for (const entry of entries) {
+      if (!entry) continue;
+      entry.nextFetchAt = 0;
+      entry.invalidations += 1;
     }
-    const entry = this.#entries.get(key);
-    if (entry) entry.nextFetchAt = 0;
   }
 
   clear(): void {
@@ -118,7 +135,15 @@ export class RefreshingCache<K, V> {
       // Re-insert so the map stays ordered from least to most recently used.
       this.#entries.delete(key);
     } else {
-      entry = { value: undefined, hasValue: false, nextFetchAt: 0, inflight: undefined, error: undefined };
+      entry = {
+        value: undefined,
+        hasValue: false,
+        nextFetchAt: 0,
+        inflight: undefined,
+        error: undefined,
+        version: 0,
+        invalidations: 0,
+      };
     }
     this.#entries.set(key, entry);
     this.#trim(key);

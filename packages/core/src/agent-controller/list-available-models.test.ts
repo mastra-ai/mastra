@@ -325,6 +325,21 @@ describe('AgentController.listAvailableModels catalog refresh', () => {
       });
     });
 
+    it('a Gateway list downloaded for another key does not rebuild this catalog', async () => {
+      const gateway = createFakeGateway();
+      const controller = createController(gateway);
+      await controller.listAvailableModels();
+      // The first build sees this key's own list land mid-build, so the next call rebuilds once.
+      await controller.listAvailableModels();
+      expect(gateway.fetchProviders).toHaveBeenCalledTimes(2);
+
+      // Another tenant's key (managed agents serve many) stores its own list.
+      await gatewayChatModelCatalogs.get('https://gateway-api.mastra.ai\nanother-key', async () => ['openai/gpt-6']);
+      await controller.listAvailableModels();
+
+      expect(gateway.fetchProviders).toHaveBeenCalledTimes(2);
+    });
+
     it('after invalidation, downloads the Gateway list again', async () => {
       const controller = createController(createFakeGateway());
       await controller.listAvailableModels();

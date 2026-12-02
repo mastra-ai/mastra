@@ -143,8 +143,24 @@ export class MastraGateway extends MastraModelGateway {
 
   /** Download this gateway's model list again on the next call, serving the current one meanwhile. */
   invalidateModelCatalog(): void {
+    const key = this.sharedCatalogKey();
+    if (key) gatewayChatModelCatalogs.invalidate(key);
+  }
+
+  /**
+   * Changes when a new model list is stored for this gateway's URL and key, and only then, so callers
+   * that derive from {@link fetchProviders} can tell when to rebuild.
+   */
+  modelCatalogVersion(): number {
+    const key = this.sharedCatalogKey();
+    return key ? gatewayChatModelCatalogs.versionOf(key) : 0;
+  }
+
+  /** The shared cache key, or undefined when this gateway has no key or downloads through its own transport. */
+  private sharedCatalogKey(): string | undefined {
     const apiKey = this.config?.apiKey ?? process.env['MASTRA_GATEWAY_API_KEY'];
-    if (apiKey) gatewayChatModelCatalogs.invalidate(this.catalogKey(this.getBaseUrl(), apiKey));
+    if (!apiKey || this.config?.customFetch) return undefined;
+    return this.catalogKey(this.getBaseUrl(), apiKey);
   }
 
   private catalogKey(baseUrl: string, apiKey: string): string {

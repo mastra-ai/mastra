@@ -1,5 +1,5 @@
 import type { GatewayManager, GatewayModel, MastraModelGatewayInterface, ProviderConfig } from '../llm/model/gateways';
-import { gatewayChatModelCatalogs, MastraGateway } from '../llm/model/gateways/mastra';
+import { MastraGateway } from '../llm/model/gateways/mastra';
 import { CATALOG_REFRESH_MS, CATALOG_RETRY_MS, RefreshingCache } from '../llm/model/gateways/refreshing-cache';
 
 /**
@@ -17,8 +17,8 @@ interface BuiltCatalog {
   builtAt: number;
   /** {@link RefreshingCache.version} of the remote catalogs the build read. */
   remoteVersion: number;
-  /** {@link RefreshingCache.version} of the Mastra Gateway lists when the build started reading them. */
-  gatewayVersion: number;
+  /** {@link MastraGateway.modelCatalogVersion} of each Mastra Gateway when the build started reading them. */
+  gatewayVersion: string;
 }
 
 /**
@@ -67,7 +67,7 @@ export class ModelCatalogCache {
     if (
       built &&
       built.remoteVersion === this.#remote.version &&
-      built.gatewayVersion === gatewayChatModelCatalogs.version &&
+      built.gatewayVersion === this.#gatewayVersion() &&
       Date.now() - built.builtAt < MODEL_CATALOG_TTL_MS
     ) {
       return built.models;
@@ -103,7 +103,7 @@ export class ModelCatalogCache {
     const gateways = this.#manager.gateways;
     const local = gateways.filter(gateway => !this.#isRemote(gateway));
     // Read before fetching: a Gateway list that lands mid-build makes the next call rebuild.
-    const gatewayVersion = gatewayChatModelCatalogs.version;
+    const gatewayVersion = this.#gatewayVersion();
 
     const [localProviders] = await Promise.all([
       this.#fetchLocal(local),
@@ -130,6 +130,13 @@ export class ModelCatalogCache {
     // One at a time: a gateway can write credentials the next one reloads (Copilot token refresh, MastraCodeGateway).
     for (const gateway of gateways) providers.set(gateway, await this.#manager.fetchGatewayProviders(gateway));
     return providers;
+  }
+
+  /** Changes only when one of this manager's Mastra Gateways stores a new list, not when another key does. */
+  #gatewayVersion(): string {
+    return this.#manager.gateways
+      .map(gateway => (gateway instanceof MastraGateway ? gateway.modelCatalogVersion() : 0))
+      .join(',');
   }
 
   #remoteGateways(): MastraModelGatewayInterface[] {
