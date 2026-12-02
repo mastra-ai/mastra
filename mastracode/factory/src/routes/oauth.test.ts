@@ -156,6 +156,8 @@ describe('paste-code flow (anthropic)', () => {
       const res = await post(buildApp(userA), '/web/config/providers/anthropic/oauth/start', { accountId });
       expect(res.status).toBe(400);
     }
+    const both = { addAccount: true, accountId: 'acc-1' };
+    expect((await post(buildApp(userA), '/web/config/providers/anthropic/oauth/start', both)).status).toBe(400);
   });
 
   it('complete exchanges the code and stores a user-scoped credential', async () => {

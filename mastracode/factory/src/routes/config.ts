@@ -1165,14 +1165,17 @@ export class ProviderRoutes {
     const onCredentialsChanged = options.onCredentialsChanged ?? (() => {});
     const connectWithMastraAccount = auth.fetchPlatformAsUser !== undefined;
     // The subscriptions ride along, so a write's response reports expiry as the next GET would.
-    const listTenantProviders = async (storage: ModelCredentialsStorage, orgId: string, userId: string) =>
-      listProviders({
+    const listTenantProviders = async (storage: ModelCredentialsStorage, orgId: string, userId: string) => {
+      // One read of the rows, so the source and the subscriptions can't disagree.
+      const records = await storage.listCredentialsWithAccounts(orgId, userId);
+      return listProviders({
         controller,
-        tenantCredentials: await storage.listCredentials(orgId, userId),
-        tenantAccounts: await storage.listAccounts(orgId, userId),
+        tenantCredentials: records,
+        tenantAccounts: records.flatMap(record => record.accounts),
         deploymentProviders,
         connectWithMastraAccount,
       });
+    };
 
     return [
       registerApiRoute('/web/config/providers', {

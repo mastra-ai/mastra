@@ -197,8 +197,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           ? new PgFactoryStorage({ id: 'credentials-test', connectionString: postgresUrl! })
           : new LibSQLFactoryStorage({ id: 'credentials-test', url: ':memory:' });
       const store = storage.registerDomain(new ModelCredentialsStorage());
-      await storage.init();
       onTestFinished(() => storage.close());
+      await storage.init();
       return { store, ops: storage.ops };
     };
     const makeStore = async () => (await makeBackend()).store;
@@ -357,6 +357,23 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       });
 
       expect((await store.listAccounts(org, 'alice')).map(a => a.label)).toEqual(['cat@example.com', 'Work']);
+    });
+
+    it("clears the old owner's email when a different subscription without one lands on the account", async () => {
+      const claude = (who: string, email?: string) => ({
+        ...oauth(who, fresh()),
+        accountId: who,
+        ...(email ? { email } : {}),
+      });
+      const store = await makeStore();
+      await store.addAccount(alice, 'anthropic', claude('ann', 'ann@example.com'), { label: 'ann@example.com' });
+      await store.addAccount(alice, 'anthropic', claude('bob', 'bob@example.com'), { label: 'bob@example.com' });
+      const [ann, bob] = await store.listAccounts(org, 'alice');
+
+      await store.addAccount(alice, 'anthropic', claude('cat'), { replace: { accountId: ann!.id } });
+      await store.addAccount(alice, 'anthropic', claude('dan'), { replace: { accountId: bob!.id } });
+
+      expect((await store.listAccounts(org, 'alice')).map(a => a.label)).toEqual([undefined, undefined]);
     });
 
     it('moves the row past the time it read on a rename too, so a stale last-account removal misses it', async () => {
