@@ -53,6 +53,8 @@ import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
 import { z } from 'zod';
+import type { ProjectBoardSource } from '../boards/project-boards.js';
+import type { BoardRegistry } from '../boards/registry.js';
 import { resolveFactoryModelPolicy, routedPersonalDefaults } from '../session/credential-policy.js';
 import { DEFAULT_OBSERVATION_THRESHOLD, DEFAULT_REFLECTION_THRESHOLD } from '../session/memory-settings-hydration.js';
 import type {
@@ -90,7 +92,7 @@ import { createGatewayKey, getGatewayCredits, MASTRA_SIGN_IN_REQUIRED, MastraGat
 import {
   modelPackRoutes,
   readSessionModelSelection,
-  resolveSessionModelPackSet,
+  resolveSessionModelPacks,
   sessionAddressSchema,
 } from './model-pack-routes.js';
 import type { SessionAddress } from './model-pack-routes.js';
@@ -1052,6 +1054,8 @@ export interface ConfigRoutesDeps extends RouteDependencies {
   sourceControlSessions?: Pick<SourceControlStorageHandle['sessions'], 'getBySessionId'>;
   /** Thread membership used to resolve the same model policy as an invocation. */
   workItems?: WorkItemsStorage;
+  /** Each project's boards, for the pack a run's phase names. Omitted, the code boards serve. */
+  boards?: BoardRegistry | ProjectBoardSource;
   /** Tenant memory-settings domain handle; absent in local (no-DB) mode. */
   memorySettings?: MemorySettingsStorage;
   /** Factory projects domain, used to derive OM fallbacks from a factory's default model. */
@@ -1767,11 +1771,11 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
               if (!address.success) return c.json({ error: 'invalid_session_context' }, 400);
               const context = await resolveSessionModelContext(c, address.data);
               if (context && 'response' in context) return context.response;
-              const modelPackSet = await resolveSessionModelPackSet(options, c, address.data);
+              const packs = await resolveSessionModelPacks(options, c, address.data);
               const packSelection: SessionModelPackSelection = {
-                modelPacks: modelPackSet.modelPacks,
-                defaultModelPackId: modelPackSet.defaultModelPackId,
-                modelSelection: await readSessionModelSelection(controller, address.data, modelPackSet),
+                modelPacks: packs.modelPackSet.modelPacks,
+                defaultModelPackId: packs.modelPackSet.defaultModelPackId,
+                modelSelection: await readSessionModelSelection(controller, address.data, packs),
               };
               sessionPolicy = packSelection;
               if (context) {

@@ -1,7 +1,7 @@
 import {
-  defaultModelPack,
   EMPTY_MODEL_PACK_SET,
   FACTORY_MODEL_SELECTION_SETTING,
+  followedModelRoute,
   modelIdSchema,
   modelSelectionRequestSchema,
   parseStoredModelSelection,
@@ -10,6 +10,7 @@ import {
 import type {
   ModelPackSet,
   ModelSelectionRequest,
+  PhaseModel,
   ResolvedModelSelection,
   StoredModelSelection,
 } from '@internal/factory-contract';
@@ -21,6 +22,7 @@ import type { Context } from 'hono';
 import { z } from 'zod';
 
 import { resolveRoutedModelDefaults } from '../session/routed-model-defaults.js';
+import type { RoutedModelDefaults } from '../session/routed-model-defaults.js';
 import type { ModelDefaultRecord, ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
 import type {
   ConfigRoutesDeps,
@@ -98,7 +100,13 @@ export interface SessionModelTarget {
   modelSelection: ResolvedModelSelection;
 }
 
-function sessionModelTarget(set: ModelPackSet, selection: ModelSelectionRequest): SessionModelTarget | undefined {
+/** The packs a session routes on, and the pack or model its board phase names. */
+type SessionModelPacks = Pick<RoutedModelDefaults, 'modelPackSet' | 'phaseModel'>;
+
+function sessionModelTarget(
+  { modelPackSet: set, phaseModel }: SessionModelPacks,
+  selection: ModelSelectionRequest,
+): SessionModelTarget | undefined {
   if (selection.kind === 'model') {
     return {
       stored: { kind: 'model' },
@@ -107,10 +115,18 @@ function sessionModelTarget(set: ModelPackSet, selection: ModelSelectionRequest)
       modelSelection: { kind: 'model' },
     };
   }
+  const route = selection.kind === 'default' ? followedModelRoute(set, phaseModel) : undefined;
+  // Back to default in a phase on a single model: the session follows that model, still stamped default.
+  if (route?.kind === 'model') {
+    return {
+      stored: selection,
+      modelId: route.model.modelId,
+      thinkingLevel: route.model.thinkingLevel,
+      modelSelection: { kind: 'model', ...route.model },
+    };
+  }
   const pack =
-    selection.kind === 'default'
-      ? defaultModelPack(set)
-      : set.modelPacks.find(candidate => candidate.id === selection.packId);
+    selection.kind === 'default' ? route?.pack : set.modelPacks.find(candidate => candidate.id === selection.packId);
   const head = pack?.models[0];
   if (!pack || !head) return undefined;
   return {
@@ -121,36 +137,41 @@ function sessionModelTarget(set: ModelPackSet, selection: ModelSelectionRequest)
   };
 }
 
-export async function resolveSessionModelPackSet(
+export async function resolveSessionModelPacks(
   options: ConfigRoutesDeps,
   c: Context,
   address: SessionAddress,
-): Promise<ModelPackSet> {
+): Promise<SessionModelPacks> {
   const { factoryProjects, sourceControlSessions, workItems, modelDefaults } = options;
-  if (!factoryProjects || !sourceControlSessions || !workItems || !modelDefaults) return EMPTY_MODEL_PACK_SET;
+  if (!factoryProjects || !sourceControlSessions || !workItems || !modelDefaults) {
+    return { modelPackSet: EMPTY_MODEL_PACK_SET };
+  }
   const requestContext = new RequestContext();
   const tenant = options.auth.tenant(c);
   if (tenant) requestContext.set('user', { id: tenant.userId, organizationId: tenantOrgId(tenant) });
   requestContext.set('controller', address);
-  const routed = await resolveRoutedModelDefaults(requestContext, {
+  return resolveRoutedModelDefaults(requestContext, {
     projects: factoryProjects,
     sourceControl: sourceControlSessions,
     workItems,
     modelDefaults,
+    boards: options.boards,
   });
-  return routed.modelPackSet;
 }
 
 export async function readSessionModelSelection(
   controller: ModelCatalog,
   { sessionId, threadId }: SessionAddress,
-  set: ModelPackSet,
+  { modelPackSet, phaseModel }: SessionModelPacks,
 ): Promise<ResolvedModelSelection> {
   const session = await controller.getSession?.(sessionId);
   const thread = await session?.thread?.getById?.({ threadId });
   const stored = parseStoredModelSelection(thread?.metadata?.[FACTORY_MODEL_SELECTION_SETTING]);
-  const pack = resolveModelSelection(set, stored, session?.model.get() || undefined);
-  return pack ? { kind: 'pack', packId: pack.id } : { kind: 'model' };
+  const route = resolveModelSelection(modelPackSet, stored, session?.model.get() || undefined, phaseModel);
+  if (route?.kind === 'pack') return { kind: 'pack', packId: route.pack.id };
+  // The phase's single model: the session follows it, so the picker shows it rather than the session's own model.
+  if (route?.kind === 'model') return { kind: 'model', ...route.model };
+  return { kind: 'model' };
 }
 
 function personalModelDefaults(record: ModelDefaultRecord | null): PersonalModelDefaultsResponse {
@@ -269,7 +290,8 @@ export function sessionModelRoute({
   write,
 }: {
   resolveContext: SessionModelContextResolver;
-  packSet: (args: { c: Context; address: SessionAddress }) => Promise<ModelPackSet>;
+  /** The packs the session routes on, with the pack or model its board phase names, if any. */
+  packSet: (args: { c: Context; address: SessionAddress }) => Promise<ModelPackSet & { phaseModel?: PhaseModel }>;
   write: SessionModelWriter;
 }): ApiRoute {
   return registerApiRoute('/web/config/session-model', {
@@ -285,7 +307,8 @@ export function sessionModelRoute({
       const { selection, ...address } = parsed.data;
       const context = await resolveContext(c, address);
       if (context && 'response' in context) return context.response;
-      const target = sessionModelTarget(await packSet({ c, address }), selection);
+      const { phaseModel, ...modelPackSet } = await packSet({ c, address });
+      const target = sessionModelTarget({ modelPackSet, phaseModel }, selection);
       if (!target) {
         return c.json(
           {
@@ -351,7 +374,10 @@ export function modelPackRoutes(
     ...modelDefaultsRoutes({ auth: options.auth, modelDefaults: options.modelDefaults }),
     sessionModelRoute({
       resolveContext: resolveSessionModelContext,
-      packSet: ({ c, address }) => resolveSessionModelPackSet(options, c, address),
+      packSet: async ({ c, address }) => {
+        const { modelPackSet, phaseModel } = await resolveSessionModelPacks(options, c, address);
+        return phaseModel ? { ...modelPackSet, phaseModel } : modelPackSet;
+      },
       write: liveSessionModelWriter(options.controller),
     }),
   ];

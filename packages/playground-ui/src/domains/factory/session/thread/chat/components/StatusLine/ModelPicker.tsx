@@ -13,13 +13,18 @@ import { useModelCredential } from '../../hooks/useModelCredential';
 import { sessionDefaultsAnchor } from '../../services/sessionSettings';
 import { ModelCredential } from './ModelCredential';
 import { ModelCredentialSummary } from './ModelCredentialSummary';
-import { ModelPackSection } from './ModelPackSection';
 import { ModelProviderMark } from './ModelProviderMark';
 import { SessionThinkingIcon } from './SessionThinkingIcon';
 import { SessionThinkingSettings } from './SessionThinkingSettings';
 import { useOrganizationScopedFactory } from './useOrganizationScopedFactory';
 import { useSessionThinking } from './useSessionThinking';
-import { catalogModelPickerValue, findPickerModel, modelPickerProviders, ProviderBrandIcon } from '@/domains/factory';
+import {
+  catalogModelPickerValue,
+  findPickerModel,
+  ModelPackSection,
+  modelPickerProviders,
+  ProviderBrandIcon,
+} from '@/domains/factory';
 import { ModelPicker as SharedModelPicker } from '@/domains/llm';
 import { Metadata } from '@/ds/components/Metadata';
 import { Skeleton } from '@/ds/components/Skeleton';
