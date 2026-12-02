@@ -2405,23 +2405,35 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const writer = `agent:${agentId}`;
       const activity = { ...run.provenance, author: writer };
 
-      // Embeds an item, then re-reads it, best effort like the vector write. A remove that committed
-      // before the write has dropped its vector, so drop the one this write put back; a newer edit may
-      // have indexed before this older one finished, so index what is stored now.
+      // Best effort across processes: recheck each write, but bound repairs under continuous edits.
       const embedItem = async (sequenceId: string, item: KnowledgeSequenceItemRecord) => {
         if (!host.semantic) return;
         await embed(host, index => index.indexItems(sequenceId, [item]), itemEmbedFailed(item));
-        await embed(
-          host,
-          async index => {
-            const now = (await sequences.getItemsByExternalId({ sequenceId, externalIds: [item.externalId] })).get(
+        let indexed = item;
+        for (let repairs = 0; repairs <= 3; repairs++) {
+          let now: KnowledgeSequenceItemRecord | undefined;
+          try {
+            now = (await sequences.getItemsByExternalId({ sequenceId, externalIds: [item.externalId] })).get(
               item.externalId,
             );
-            if (!now || now.deletedAt) await index.removeItems(sequenceId, [item.id]);
-            else if (now.version > item.version) await index.indexItems(sequenceId, [now]);
-          },
-          itemEmbedFailed(item),
-        );
+          } catch (error) {
+            host.warn?.(`Knowledge semantic index recheck failed for sequence item ${item.id}: ${String(error)}`);
+            return;
+          }
+          if (!now || now.deletedAt) {
+            await embed(host, index => index.removeItems(sequenceId, [item.id]), UNEMBED_FAILED);
+            return;
+          }
+          if (now.version <= indexed.version) return;
+          if (repairs === 3) {
+            host.warn?.(
+              `Knowledge semantic index reconciliation exhausted 3 repairs for sequence item ${item.id}; search ranking may be stale`,
+            );
+            return;
+          }
+          indexed = now;
+          await embed(host, index => index.indexItems(sequenceId, [indexed]), itemEmbedFailed(indexed));
+        }
       };
 
       // The sequence page a ref names, refusing one that isn't a sequence.

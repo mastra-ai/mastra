@@ -177,6 +177,63 @@ describe('Knowledge semantic search over sequence items', () => {
     expect(axis()).toBe(2);
   });
 
+  it.each(['remove', 'edit', 'exhaust'] as const)(
+    'rechecks storage after a %s during a repair write',
+    async operation => {
+      const inner = conceptEmbedder(embedder);
+      let pause: (() => Promise<void>) | undefined;
+      knowledge = new Knowledge({
+        storage,
+        scopes: knowledgeMemoryScopes(),
+        tools: true,
+        vector,
+        embedder: {
+          ...inner,
+          doEmbed: async (options: never) => {
+            const hook = pause;
+            pause = undefined;
+            await hook?.();
+            return (inner.doEmbed as (o: never) => Promise<unknown>)(options);
+          },
+        } as never,
+      });
+      (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+      const support = await log('Support log');
+      const a = (await append(acme(), support.ref, 'Customer wants money back')).item;
+      pause = async () => {
+        await acme()('knowledge_sequence', { op: 'edit', item: a.ref, version: 2, body: 'Planning a holiday' });
+        // The old edit will now repair to v3. Commit the next change while that repair embeds.
+        let version = 3;
+        const duringRepair = async () => {
+          await acme()('knowledge_sequence', {
+            op: operation === 'remove' ? 'remove' : 'edit',
+            item: a.ref,
+            version: version++,
+            ...(operation !== 'remove' ? { body: `Refund issued ${version}` } : {}),
+          });
+          if (operation === 'exhaust' && version < 6) pause = duringRepair;
+        };
+        pause = duringRepair;
+      };
+      await acme()('knowledge_sequence', { op: 'edit', item: a.ref, version: 1, body: 'Lost in shipping' });
+      const rows = [...vector.indexes.values()].flatMap(index =>
+        [...index.rows].filter(([id]) => id.startsWith('item:')).map(([, v]) => v),
+      );
+      if (operation === 'exhaust') {
+        expect(
+          warnings.some(warning =>
+            warning.includes(`exhausted 3 repairs for sequence item ${a.ref.split('@').at(-1)}`),
+          ),
+        ).toBe(true);
+        expect(embedder.calls).toBeLessThanOrEqual(10);
+      } else if (operation === 'remove') expect(rows).toEqual([]);
+      else {
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.indexOf(Math.max(...rows[0]!))).toBe(0);
+      }
+    },
+  );
+
   it('keeps a committed edit when the read after its vector write fails', async () => {
     const support = await log('Support log');
     const a = (await append(acme(), support.ref, 'Customer wants money back')).item;
@@ -188,7 +245,11 @@ describe('Knowledge semantic search over sequence items', () => {
     };
     const edited = await acme()('knowledge_sequence', { op: 'edit', item: a.ref, version: 1, body: 'Refund issued' });
     expect(edited.item).toMatchObject({ body: 'Refund issued', version: 2 });
-    expect(warnings.some(warning => warning.includes('Connection terminated'))).toBe(true);
+    expect(
+      warnings.some(
+        warning => warning.includes('semantic index recheck failed') && warning.includes('Connection terminated'),
+      ),
+    ).toBe(true);
   });
 
   it("hides a deleted sequence page's items with no reindex", async () => {
