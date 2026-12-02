@@ -731,7 +731,8 @@ export function encodeKnowledgeSequenceCursor(item: {
 }
 
 export type KnowledgeSequenceCursor =
-  { orderBy: 'timeline'; occurredAt: number; id: string } | { orderBy: 'position'; position: string; id: string };
+  | { orderBy: 'timeline'; occurredAt: number; id: string }
+  | { orderBy: 'position'; position: string; id: string };
 
 /** Refuses (TypeError) a malformed cursor or one of the other order mode. */
 export function decodeKnowledgeSequenceCursor(
