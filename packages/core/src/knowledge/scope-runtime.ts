@@ -13,7 +13,12 @@ import {
   knowledgeRunScopes,
   strongerKnowledgeRole,
 } from './declarations';
-import type { CompiledKnowledgeScopes, KnowledgeRole, KnowledgeScopeDeclarations } from './declarations';
+import type {
+  CompiledKnowledgeScopes,
+  KnowledgeRole,
+  KnowledgeScopeDeclaration,
+  KnowledgeScopeDeclarations,
+} from './declarations';
 import { refreshKnowledgeLinksTo, updateKnowledgeLinks } from './links';
 
 /** Why a run can or can't reach a scope or page. See {@link Knowledge.explainAccess}. @experimental */
@@ -91,7 +96,18 @@ export class KnowledgeScopeRuntime {
     // first. When that fails, ones that compile on their own are added until a pass adds none, then
     // the rest without each one in turn, which keeps a group that only compiles together next to one
     // that doesn't compile.
-    let pending = Object.entries(stored).filter(([name]) => !Object.hasOwn(this.#config, name));
+    let pending = Object.entries(stored)
+      .filter(([name]) => !Object.hasOwn(this.#config, name))
+      .map(([name, declaration]): [string, KnowledgeScopeDeclaration] => {
+        // A value from a newer core degrades to the default (created at write start) instead of
+        // skipping the declaration.
+        if (declaration.create === undefined || declaration.create === 'on-write') return [name, declaration];
+        this.warn(
+          `Knowledge ignored the store's create value ${JSON.stringify(declaration.create)} on "${name}"; its scopes are created when a write run starts.`,
+        );
+        const { create: _create, ...rest } = declaration;
+        return [name, rest];
+      });
     const failures = new Map<string, unknown>();
     const skippedReasons = new Map<string, string>();
     const add = (entries: typeof pending, failed?: string) => {
@@ -415,6 +431,7 @@ export class KnowledgeScopeRuntime {
     addresses: readonly string[],
     principals: readonly string[],
     provenance: KnowledgeProvenance,
+    options: { deferOnWrite?: boolean } = {},
   ): Promise<void> {
     this.validatePrincipals(principals);
     await this.checkDeclarations();
@@ -432,7 +449,15 @@ export class KnowledgeScopeRuntime {
       known.byId.set(row.id, row);
     }
     const run = { held: this.#held(principals), known };
-    for (const address of addresses) await this.#materialize(address, principals, provenance, [], run);
+    // An absent `create: 'on-write'` scope waits for its first write; an existing one is late-linked and
+    // topped up like any other.
+    const now = options.deferOnWrite
+      ? addresses.filter(
+          address =>
+            known.byAddress.has(address) || this.compiled.match(address)?.compiled.declaration.create !== 'on-write',
+        )
+      : addresses;
+    for (const address of now) await this.#materialize(address, principals, provenance, [], run);
   }
 
   /**

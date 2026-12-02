@@ -81,13 +81,8 @@ export class KnowledgeRun {
     };
     // Held scopes are host-vouched, so a writing run materializes (and late-links) them. Reads create
     // nothing: a scope with no pages yet reads the same as one that doesn't exist. A `create: 'on-write'`
-    // scope is left to `targetScope`/`page(ref, createAt)` when a write lands there.
-    if (options.write) {
-      const atStart = principals.filter(
-        principal => runtime.compiled.match(principal)?.compiled.declaration.create !== 'on-write',
-      );
-      await runtime.materializeScopes(atStart, principals, provenance);
-    }
+    // scope that doesn't exist yet is left to `targetScope`/`page(ref, createAt)` when a write lands there.
+    if (options.write) await runtime.materializeScopes(principals, principals, provenance, { deferOnWrite: true });
     const read = (await runtime.readScopeFor(principals)) as Exclude<KnowledgeReadScope, 'all'>;
     return new KnowledgeRun(runtime, storage, principals, read, provenance);
   }

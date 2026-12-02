@@ -35,4 +35,20 @@ describe('Knowledge Memory thread scope on Postgres', () => {
     expect(thread?.parentId).toBe(resource!.id);
     expect((await store.getPageByPath({ scopeId: thread!.id, path: ['plan'], read: 'all' }))?.id).toBe(plan.id);
   });
+
+  it('late-links an existing unlinked thread under the resource on a later write run holding both (#29775)', async () => {
+    const storage = new PostgresStore({ id: 'thread-late-link', pool, schemaName });
+    const knowledge = new Knowledge({ storage, tools: { write: true }, scopes: knowledgeMemoryScopes() });
+    const store = await knowledge.getStorage();
+    const write = (principals: string[], input: Record<string, unknown>) =>
+      knowledge.createTools({ principals }).knowledge_page!.execute!(input as never, {} as never) as Promise<any>;
+
+    await write(['thread:t-late'], { op: 'write', scope: 'thread:t-late', name: 'Plan' });
+    expect((await store.getScopesByAddress(['thread:t-late']))[0]?.parentId ?? null).toBeNull();
+
+    await write(['resource:u-late', 'thread:t-late'], { op: 'write', scope: 'resource:u-late', name: 'Prefs' });
+    const [thread] = await store.getScopesByAddress(['thread:t-late']);
+    const [resource] = await store.getScopesByAddress(['resource:u-late']);
+    expect(thread?.parentId).toBe(resource!.id);
+  });
 });
