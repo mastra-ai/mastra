@@ -15,6 +15,9 @@ type SubscribeBranch = 'replay' | 'latest' | 'offset';
 function createFailingSubscribePubSub(branch: SubscribeBranch) {
   let failSubscribe!: () => void;
   const subscribeFailure = new Promise<void>(resolve => (failSubscribe = resolve));
+  // One instance per harness, handed to callers so they can assert the callback
+  // and the stream see this exact error rather than a look-alike.
+  const subscribeError = new Error('subscribe failed');
   class FailingSubscribePubSub extends EventEmitterPubSub {
     override get supportsOffsets(): boolean {
       return branch === 'offset';
@@ -23,25 +26,25 @@ function createFailingSubscribePubSub(branch: SubscribeBranch) {
       await super.subscribeWithReplay(...args);
       if (branch === 'replay') {
         await subscribeFailure;
-        throw new Error('subscribe failed');
+        throw subscribeError;
       }
     }
     override async subscribe(...args: Parameters<EventEmitterPubSub['subscribe']>) {
       await super.subscribe(...args);
       if (branch === 'latest') {
         await subscribeFailure;
-        throw new Error('subscribe failed');
+        throw subscribeError;
       }
     }
     override async subscribeFromOffset(...args: Parameters<EventEmitterPubSub['subscribeFromOffset']>) {
       await super.subscribeFromOffset(...args);
       if (branch === 'offset') {
         await subscribeFailure;
-        throw new Error('subscribe failed');
+        throw subscribeError;
       }
     }
   }
-  return { pubsub: new FailingSubscribePubSub(), failSubscribe };
+  return { pubsub: new FailingSubscribePubSub(), failSubscribe, subscribeError };
 }
 
 describe('durable stream adapter rejection', () => {
@@ -139,7 +142,7 @@ describe('durable stream adapter rejection', () => {
   ] as const)(
     'invokes onError once and no finish/abort when the %s subscription fails',
     async (_label, branch, offset) => {
-      const { pubsub, failSubscribe } = createFailingSubscribePubSub(branch);
+      const { pubsub, failSubscribe, subscribeError } = createFailingSubscribePubSub(branch);
       const runId = `failed-subscribe-${branch}`;
       const onError = vi.fn();
       const onFinish = vi.fn();
@@ -178,10 +181,10 @@ describe('durable stream adapter rejection', () => {
 
       // Queued chunks are still delivered, then the original subscription error.
       expect(types).toEqual(['start', 'step-start']);
-      expect((error as Error)?.message).toBe('subscribe failed');
+      expect(error).toBe(subscribeError);
       // The failure is a terminal error only: onError once, no finish/abort.
       expect(onError).toHaveBeenCalledTimes(1);
-      expect((onError.mock.calls[0]![0] as { error: Error }).error.message).toBe('subscribe failed');
+      expect((onError.mock.calls[0]![0] as { error: Error }).error).toBe(subscribeError);
       expect(onFinish).not.toHaveBeenCalled();
       expect(onAbort).not.toHaveBeenCalled();
       await pubsub.close();
@@ -197,7 +200,7 @@ describe('durable stream adapter rejection', () => {
     ],
     ['returns a rejected promise', () => Promise.reject(new Error('callback failed'))],
   ] as const)('keeps the subscription error when onError %s', async (_label, onErrorImpl) => {
-    const { pubsub, failSubscribe } = createFailingSubscribePubSub('replay');
+    const { pubsub, failSubscribe, subscribeError } = createFailingSubscribePubSub('replay');
     const runId = 'failed-subscribe-callback-containment';
     const logger = { error: vi.fn(), warn: vi.fn() };
 
@@ -226,7 +229,7 @@ describe('durable stream adapter rejection', () => {
     // The callback failure is contained: it is logged, and the original
     // subscription error still rejects ready and the output stream.
     expect(types).toEqual(['start']);
-    expect((error as Error)?.message).toBe('subscribe failed');
+    expect(error).toBe(subscribeError);
     expect(logger.error).toHaveBeenCalledWith('[DurableAgentStream] onError callback error:', expect.any(Error));
     await pubsub.close();
   });
