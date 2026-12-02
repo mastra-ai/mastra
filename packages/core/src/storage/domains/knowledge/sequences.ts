@@ -1070,13 +1070,17 @@ export async function planKnowledgeSequenceItemUpserts(
     }
     const stored = now.get(input.externalId);
     // A reply whose parent the call can't see waits at root when the caller holds missing parents. One
-    // already waiting for this parent that has children of its own stays waiting, as reparenting leaves it.
+    // already waiting for this parent stays waiting when reparenting would nest: it has children of its
+    // own, or the parent arrived as a reply.
     const named = input.externalParentId || null;
     const hold =
       options.parents === 'hold' &&
       named &&
       (!now.has(named) ||
-        (stored && !stored.deletedAt && stored.pendingParentId === named && hasChildren(input.externalId)));
+        (stored &&
+          !stored.deletedAt &&
+          stored.pendingParentId === named &&
+          (hasChildren(input.externalId) || !!now.get(named)?.externalParentId)));
     const pendingParentId = hold ? named : null;
     if (pendingParentId) input = { ...input, externalParentId: undefined };
     let position: string | null;

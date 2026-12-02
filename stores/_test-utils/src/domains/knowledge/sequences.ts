@@ -872,6 +872,31 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           ]);
         });
 
+        it('replays a held item as unchanged once its parent lands as a reply', async () => {
+          const { page, sequences } = await setup();
+          const x = body('x', 0, { externalParentId: 'p' });
+          await sequences.upsertItems({ sequenceId: page.id, parents: 'hold', items: [body('q', 1), x] });
+          await sequences.upsertItems({
+            sequenceId: page.id,
+            parents: 'hold',
+            items: [body('p', 4, { externalParentId: 'q' })],
+          });
+          // A retried flush sends x again: p is a reply, so x stays held at root rather than nest.
+          const replay = await sequences.upsertItems({ sequenceId: page.id, parents: 'hold', items: [x] });
+          expect(replay).toMatchObject([
+            { status: 'unchanged', item: { externalParentId: null, pendingParentId: 'p' } },
+          ]);
+          expect(await tree(sequences, page.id)).toEqual([
+            ['x', null, 'p'],
+            ['q', null, null],
+            ['p', 'q', null],
+          ]);
+          // Without hold, naming a reply as parent is still refused.
+          await expect(
+            sequences.upsertItems({ sequenceId: page.id, items: [body('z', 5, { externalParentId: 'p' })] }),
+          ).rejects.toThrow(/nest/i);
+        });
+
         it('reports each slot of an item sent twice as written by that slot when its parent lands', async () => {
           const { page, sequences } = await setup();
           const results = await sequences.upsertItems({
