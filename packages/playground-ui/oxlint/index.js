@@ -378,6 +378,8 @@ function buttonLoading(context) {
     }
   }
 
+  // Whitespace between tokens, not inside strings: `'in progress'` and `'inprogress'` stay different.
+  const stringOrSpace = /(["'`])(?:\\.|(?!\1)[^\\])*\1|\s+/g;
   const isNot = node => node.type === 'UnaryExpression' && node.operator === '!';
   const isEquality = node => node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator);
   // `a === b` and `b === a` read the same.
@@ -388,7 +390,10 @@ function buttonLoading(context) {
   function textOf(node) {
     const value = unwrap(node);
     if (isEquality(value)) return equalityText(value.left, value.operator, value.right);
-    return sourceCode.getText(value).replace(/\s+/g, '').replaceAll('?.', '.');
+    return sourceCode
+      .getText(value)
+      .replace(stringOrSpace, token => (/^\s/.test(token) ? '' : token))
+      .replaceAll('?.', '.');
   }
 
   function opposite(value) {
