@@ -9,7 +9,7 @@ export type TracePanelSpan = LightSpanRecord & { signalLabel?: string };
 export type TraceSpanView = 'tree' | 'timeline';
 
 /** The standard views of the side column; a host may add its own under any other value. */
-export type TraceSideView = 'messages' | 'feedback' | 'scores';
+export type TraceSideView = 'messages' | 'review' | 'feedback' | 'scores';
 
 export interface TracePanelContextValue {
   traceId: string;

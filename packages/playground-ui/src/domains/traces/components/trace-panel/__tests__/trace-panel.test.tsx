@@ -273,6 +273,31 @@ describe('TracePanel', () => {
       expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Scores']);
     });
 
+    it("offers a Review view for the host's own review", async () => {
+      render(
+        <Panel
+          body={
+            <TracePanel.Body
+              side={
+                <TracePanel.Side defaultView="review">
+                  <TracePanel.SideView value="review" count={1}>
+                    <p>Host review</p>
+                  </TracePanel.SideView>
+                  <TracePanel.SideView value="scores">
+                    <p>Host scores</p>
+                  </TracePanel.SideView>
+                </TracePanel.Side>
+              }
+              main={spanTree()}
+            />
+          }
+        />,
+      );
+
+      expect(await screen.findByText('Host review')).toBeTruthy();
+      expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Review (1)', 'Scores']);
+    });
+
     it('draws no header without the header slot', async () => {
       render(<Panel />);
 
