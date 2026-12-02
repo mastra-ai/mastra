@@ -64,10 +64,12 @@ export const knowledge = new Knowledge({
 
 The tenant row uses the `org` and `orgRole` options. Stored pins aimed at a scope with a higher `pinnedContextPriority` come first. A run gets its thread pins, then its resource pins, then tenant pins.
 
+The thread declaration also sets `create: 'on-write'`, so a thread's scope is created by its first write into it rather than whenever a write run starts.
+
 ```typescript oxfmt:false
 knowledgeMemoryScopes({ org: 'workspace:$workspaceId', orgRole: 'contributor' })
 // {
-//   'thread:$threadId': { access: [{ principal: 'self', role: 'owner' }], belongsTo: 'resource:$resourceId', pinnedContextPriority: 2 },
+//   'thread:$threadId': { access: [{ principal: 'self', role: 'owner' }], belongsTo: 'resource:$resourceId', pinnedContextPriority: 2, create: 'on-write' },
 //   'resource:$resourceId': { access: [{ principal: 'self', role: 'owner' }], belongsTo: 'workspace:$workspaceId', pinnedContextPriority: 1 },
 //   'workspace:$workspaceId': { access: [{ principal: 'self', role: 'contributor' }], pinnedContextPriority: 0 },
 // }

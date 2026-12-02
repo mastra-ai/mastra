@@ -60,6 +60,13 @@ export const knowledge = new Knowledge({
     isOptional: true,
   },
   {
+    name: 'create',
+    type: "'on-write'",
+    description:
+      "When a held scope of this type gets its scope page. By default a write run creates every scope it holds when it starts. `'on-write'` waits for the first write into the scope. Reads never create scopes. Patterns only.",
+    isOptional: true,
+  },
+  {
     name: 'belongsTo',
     type: 'string',
     description:
@@ -275,7 +282,7 @@ Declare the pattern first. A concrete address with no matching pattern fails at 
 Knowledge scope "feature:acme:a" doesn't match a declared pattern; declare its pattern first.
 ```
 
-A concrete address can add `description`, `displayLabel`, `access`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
+A concrete address can add `description`, `displayLabel`, `access`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children`, `pages` and `create` on the pattern.
 
 ## Run scopes
 
