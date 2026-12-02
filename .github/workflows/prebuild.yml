@@ -507,6 +507,69 @@ jobs:
           NODE_OPTIONS: '--max_old_space_size=8192'
           DB_URL: 'postgresql://postgres:postgres@localhost:5432/mastra'
 
+  # Runs after Build so its build is served from the Turbo cache that Build just wrote.
+  check-bundle:
+    name: Validate build outputs
+    needs: [changes, prebuild]
+    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && needs.changes.outputs.has_code != 'false' && needs.prebuild.result == 'success' }}
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+      # Read-only: Build fills the cache. Forks have no Turbo secret, so they read Build's local cache instead.
+      TURBO_CACHE: ${{ secrets.TURBO_TOKEN == '' && 'local:r' || 'remote:r' }}
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        # No ref: on PRs this validates the merge with the base branch. Build caches the PR head, so only packages
+        # affected by newer base-branch commits rebuild here.
+
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
+
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Restore turbo build cache
+        if: ${{ env.TURBO_TOKEN == '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-
+
+      - name: Build
+        run: pnpm turbo --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*" build
+
+      # The build transpiles without type checking, so a type error here would
+      # otherwise reach main unnoticed: nothing else in CI runs this package's
+      # `check` script, because the root `typecheck` task only visits packages
+      # that define a `typecheck` script and this one is named `check`.
+      - name: Validate Mastra Code types
+        run: pnpm --filter ./mastracode/sdk check
+
+      - name: Validate generated files are committed
+        run: bash .github/scripts/check-clean-worktree.bash
+
+      - name: Install test dependencies
+        working-directory: ./e2e-tests/pkg-outputs
+        run: pnpm install
+
+      - name: Check bundles
+        working-directory: ./e2e-tests/pkg-outputs
+        run: pnpm test
+
   # The Changesets release PR gates every release, so a red suite there should not wait for
   # someone to open the PR. It alerts once when the suite goes red and once when it is green
   # again, not on every push in between. Calls (e.g. the alpha cron) send their own alert.
@@ -523,6 +586,7 @@ jobs:
         combined-stores-tests,
         workspace-tests,
         memory-test,
+        check-bundle,
       ]
     if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'changeset-release/')
     runs-on: starsling-ubuntu-26.04

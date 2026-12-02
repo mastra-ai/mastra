@@ -585,6 +585,12 @@ type ThreadControlSubscription = {
   ownedRunIds: Set<string>;
   admittedSignalIds: Set<string>;
   /**
+   * Ids a `signals-cancelled` event named. A forward whose insert failed is
+   * reopened to redelivery in `admittedSignalIds` only when it is not one of
+   * these: a cancel handled while that insert waited deleted nothing.
+   */
+  cancelledSignalIds: Set<string>;
+  /**
    * Runs this process lost to an execution elsewhere while idle messages or
    * continuations stayed queued here, keyed to the lost execution's stream.
    * The successor's terminal event drains those queues; the lost stream's own
@@ -618,6 +624,8 @@ type PendingIdleSignal<OUTPUT = unknown> = {
   streamOptions?: AgentExecutionOptions<OUTPUT>;
   queueOwnerId?: string;
   cancelled?: boolean;
+  /** Queued with `queueSignal`: it waits for the thread to be idle, so a run in flight elsewhere must not take it. */
+  queued?: boolean;
 };
 
 type PendingContinuation<OUTPUT = unknown> = {
@@ -1006,6 +1014,11 @@ type AgentThreadStreamRuntimeEvent =
       preRun?: boolean;
       /** The sender stored the signal for the run itself, so the run's holder must not store it again. */
       stored?: boolean;
+      /**
+       * Queued input (`queueSignal`, `queueMessage`): the run's holder queues it for after that run instead of
+       * joining it. Absent from senders before this field, whose forwards join the run as before.
+       */
+      queued?: boolean;
     }
   | {
       type: 'idle-signal-enqueued';
@@ -2342,6 +2355,67 @@ export class AgentThreadStreamRuntime {
         if (!answersTo(runId)) {
           return;
         }
+        // Queued input waits for the run in flight here, as `queueSignal` on this process would, even when it was
+        // addressed to another run of the thread (one parked on an approval while a later run took the thread). With
+        // no run in flight, it takes the path below for the thread's next turn.
+        const activeRunId = data.queued ? state.activeThreadRunIds.get(key) : undefined;
+        const live = activeRunId ? state.threadRunsById.get(activeRunId) : undefined;
+        if (live && this.#isThreadBlockingRun(state, live)) {
+          const signal = createSignal(data.signal);
+          subscription.admittedSignalIds.add(signal.id);
+          // Under the addressed run: the sender holds its copy until the run it forwarded to admits it.
+          const admit = () => {
+            if (this.#pendingUserMessageChunk(runId, signal, 'pending')) {
+              this.#publish(pubsub, key, { type: 'user-message-admitted', signalId: signal.id, admittedRunId: runId });
+            }
+          };
+          // Shown queued to the thread's subscribers as `queueSignal` shows it for a plain run, since a sender that
+          // forwards from its drain never showed it. A queued row is never claimed, so no run is told it committed.
+          const admitStored = () => {
+            this.#publishPendingUserMessage(pubsub, key, live.runId, signal, 'queued');
+            admit();
+          };
+          // A sender that stored a queued row left it to the store, which hands it to the thread's next run.
+          if (data.stored) return admitStored();
+          const liveStore = this.#signalsStoreOf(live);
+          if (!liveStore) {
+            this.queueSignal(live.agent, signal, { runId: live.runId }, pubsub);
+            return admit();
+          }
+          // A sender that did not know the run keeps its signals in storage sent the input only in this event. On the
+          // evented engine it becomes a queued row here, so a crash of this process does not lose it. The insert joins
+          // the thread's writes now, so a cancel handled after this event deletes the row.
+          const to = { runId: live.runId, agent: live.agent };
+          // A run that ended before the write leaves the input for the thread's next turn as a pending row, like an
+          // unmarked forward that arrives too late.
+          const written = this.#enqueueStoredSignal(state, key, liveStore, signal, to, true, true);
+          return {
+            settled: (async () => {
+              try {
+                if ((await written) === 'run-closed') {
+                  // A cancel handled meanwhile deletes the row after it is inserted, and announces that and settles
+                  // the sender itself.
+                  if (subscription.cancelledSignalIds.has(signal.id)) return;
+                  this.#announceLeftoverSignal(state, pubsub, key, live, signal);
+                  // The leftover is presented under the run that closed, which settles the sender only when it is
+                  // the run the sender forwarded to.
+                  if (live.runId !== runId) admit();
+                  return;
+                }
+              } catch (error) {
+                // No row was stored, so a redelivery of the event may store it, unless a cancel named it meanwhile.
+                if (!subscription.cancelledSignalIds.has(signal.id)) subscription.admittedSignalIds.delete(signal.id);
+                live.agent.__getLogger?.()?.warn?.('Could not store a queued signal forwarded to a running run', {
+                  runId,
+                  signalId: signal.id,
+                  error,
+                });
+                throw error;
+              }
+              admitStored();
+            })(),
+          };
+        }
         // A storage-backed run that ended here, last on the thread, keeps a late signal for the thread's next turn.
         const ended = state.storedSignals.endedRun(key)?.run;
         const run = state.threadRunsById.get(runId) ?? (ended?.runId === runId ? ended : undefined);
@@ -2373,7 +2447,10 @@ export class AgentThreadStreamRuntime {
       } else if (data?.type === 'signals-cancelled') {
         for (const id of data.signalIds) this.#settleForwardedIdleSignal(state, key, id);
         // A backend retry can deliver the original enqueue after its cancellation.
-        for (const id of data.signalIds) subscription.admittedSignalIds.add(id);
+        for (const id of data.signalIds) {
+          subscription.admittedSignalIds.add(id);
+          subscription.cancelledSignalIds.add(id);
+        }
         // Cancelled in the store here even when the canceller shares it: a canceller whose agent keeps its signals
         // in memory only cancelled its own queues. The store returns only the rows this call deleted, so nothing
         // is announced twice.
@@ -2520,6 +2597,7 @@ export class AgentThreadStreamRuntime {
       observers: 0,
       ownedRunIds,
       admittedSignalIds: new Set(),
+      cancelledSignalIds: new Set(),
       successorRunIds: new Map(),
       supersedingRunIds: new Map(),
       unsubscribe: () => {
@@ -2555,6 +2633,7 @@ export class AgentThreadStreamRuntime {
       return;
     subscription.ownedRunIds.clear();
     subscription.admittedSignalIds.clear();
+    subscription.cancelledSignalIds.clear();
     state.locallyQueuedSignalIdsByThread.delete(key);
     if (subscription.observers) return;
     state.threadControlSubscriptions.delete(key);
@@ -3515,6 +3594,7 @@ export class AgentThreadStreamRuntime {
           resourceId: owner.resourceId,
           threadId: owner.threadId,
           streamOptions,
+          ...(waitForIdle ? { queued: true } : {}),
         });
         state.pendingIdleSignalsByThread.set(key, idleQueue);
         this.#publishPendingUserMessage(pubsub, key, activeRunId, signal, 'queued');
@@ -3613,25 +3693,22 @@ export class AgentThreadStreamRuntime {
         }
         if (ownerRunId) {
           settleThreadAdmission({ action: 'remote', runId: ownerRunId });
-          if (this.#mayStoreForRunHeldElsewhere(state, owner.agent, forwardedSignalRunId(ownerRunId))) {
-            const forwarded = await this.#forwardSignal(state, pubsub, key, owner.agent, ownerRunId, signal).catch(
-              error => {
-                releaseMessageIdentity(getErrorFromUnknown(error));
-                throw error;
-              },
-            );
-            if (!forwarded) {
-              const error = `Thread ${describeThreadKey(key)} is held by run ${ownerRunId}, which ended before it took the message`;
-              releaseMessageIdentity(error);
-              return { runId: ownerRunId, error, blocked: true };
-            }
-          } else {
-            this.#publish(pubsub, key, {
-              type: 'signal-enqueued',
-              runId: ownerRunId,
-              signal: this.#serializeSignal(signal),
-              sourceId: this.#getSourceId(),
-            });
+          const forwarded = await this.#forwardToOwner(
+            state,
+            pubsub,
+            key,
+            owner.agent,
+            ownerRunId,
+            signal,
+            waitForIdle,
+          ).catch(error => {
+            releaseMessageIdentity(getErrorFromUnknown(error));
+            throw error;
+          });
+          if (!forwarded) {
+            const error = `Thread ${describeThreadKey(key)} is held by run ${ownerRunId}, which ended before it took the message`;
+            releaseMessageIdentity(error);
+            return { runId: ownerRunId, error, blocked: true };
           }
           // Another live lease owner took the wake, so this attempt delivered it
           // without running it here. Report that to a duplicate instead of leaving
@@ -5008,13 +5085,13 @@ export class AgentThreadStreamRuntime {
     this.#recordLocallyQueuedSignal(state, key, signal.id);
     let written: 'accepted' | 'run-closed';
     try {
-      written = await this.#enqueueStoredSignal(state, key, store, signal, record);
+      written = await this.#enqueueStoredSignal(state, key, store, signal, record, false, true);
     } catch (error) {
       this.#forgetLocallyQueuedSignal(state, key, signal.id);
       throw error;
     }
     if (written === 'run-closed') {
-      await this.#storeLeftoverSignal(state, pubsub, key, record, signal, store);
+      this.#announceLeftoverSignal(state, pubsub, key, record, signal);
       return;
     }
     this.#publishSignalAvailable(record.agent, record.runId, signal.id);
@@ -5050,13 +5127,16 @@ export class AgentThreadStreamRuntime {
     const signal = createSignal(data.signal);
     if (!data.stored) {
       try {
-        if ((await this.#enqueueStoredSignal(state, key, store, signal, run)) === 'run-closed') {
-          await this.#storeLeftoverSignal(state, pubsub, key, run, signal, store);
+        if ((await this.#enqueueStoredSignal(state, key, store, signal, run, false, true)) === 'run-closed') {
+          // A cancel handled meanwhile deletes the row after it is inserted and announces that itself.
+          if (!subscription.cancelledSignalIds.has(signal.id)) {
+            this.#announceLeftoverSignal(state, pubsub, key, run, signal);
+          }
           return;
         }
       } catch (error) {
-        // No row was stored, so a redelivery of the event may store it.
-        subscription.admittedSignalIds.delete(data.signal.id);
+        // No row was stored, so a redelivery of the event may store it, unless a cancel named it meanwhile.
+        if (!subscription.cancelledSignalIds.has(data.signal.id)) subscription.admittedSignalIds.delete(data.signal.id);
         run.agent
           .__getLogger?.()
           ?.warn?.('Could not store a signal forwarded to a running run', { runId, signalId: signal.id, error });
@@ -5102,11 +5182,9 @@ export class AgentThreadStreamRuntime {
     let leftForNextRun = false;
     const inserts = signals.map(signal => {
       const waiter = waiters.take(signal.id);
-      return this.#enqueueStoredSignal(state, key, store, signal, { runId, agent })
+      return this.#enqueueStoredSignal(state, key, store, signal, { runId, agent }, false, true)
         .then(written => {
-          if (written !== 'run-closed') return;
-          leftForNextRun = true;
-          return this.#enqueueStoredSignal(state, key, store, signal);
+          if (written === 'run-closed') leftForNextRun = true;
         })
         .then(
           () => waiter?.resolve(),
@@ -5286,24 +5364,18 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
-   * Keep a signal whose run closed before it was stored, in the process that
-   * started that run: as a pending row of the thread, then run the end-of-run
-   * check again, since the run's own check may have found nothing.
+   * After a signal whose run closed first was kept as a pending row of the
+   * thread (`#enqueueStoredSignal` with `keepWhenClosed`), in the process that
+   * started that run: present it, then run the end-of-run check again, since
+   * the run's own check may have found nothing.
    */
-  async #storeLeftoverSignal(
+  #announceLeftoverSignal(
     state: AgentThreadRuntimeState,
     pubsub: PubSub | undefined,
     key: string,
     endedRun: EndedThreadRun,
     signal: CreatedAgentSignal,
-    store: SignalsStoreRef,
-  ): Promise<void> {
-    try {
-      await this.#enqueueStoredSignal(state, key, store, signal);
-    } catch (error) {
-      this.#forgetLocallyQueuedSignal(state, key, signal.id);
-      throw error;
-    }
+  ): void {
     this.#publishPendingUserMessage(pubsub, key, endedRun.runId, signal, 'pending');
     void this.#drainPendingSignals(state, pubsub, key, endedRun, { freshLease: true });
   }
@@ -5322,14 +5394,19 @@ export class AgentThreadStreamRuntime {
     agent: Agent<any, any, any, any>,
     runId: string,
     signal: CreatedAgentSignal,
+    queued = false,
   ): Promise<boolean> {
     const target = forwardedSignalRunId(runId);
     const store = await this.#runSignalsStore(state, agent, target, key);
     if (store) {
-      if ((await this.#enqueueStoredSignal(state, key, store, signal, { runId: target, agent })) === 'run-closed') {
+      if (
+        (await this.#enqueueStoredSignal(state, key, store, signal, { runId: target, agent }, queued)) === 'run-closed'
+      ) {
         return false;
       }
-      this.#publishSignalAvailable(agent, target, signal.id);
+      // The hint makes the run's model request step claim again, cutting a reasoning-only request short, and a
+      // queued row is one that claim never returns.
+      if (!queued) this.#publishSignalAvailable(agent, target, signal.id);
       this.#recordLocallyQueuedSignal(state, key, signal.id);
       state.locallyQueuedSignalIdsByThread.get(key)?.set(signal.id, target);
     }
@@ -5339,7 +5416,11 @@ export class AgentThreadStreamRuntime {
       signal: this.#serializeSignal(signal),
       sourceId: this.#getSourceId(),
       ...(store ? { stored: true } : {}),
-    }).catch(() => {});
+      ...(queued ? { queued: true } : {}),
+    }).catch(error => {
+      // A queued row is durable, but a queued signal the owner never stored is only in this event.
+      if (queued && !store) throw error;
+    });
     return true;
   }
 
@@ -5362,6 +5443,39 @@ export class AgentThreadStreamRuntime {
       maySignalsBeStored(agent) &&
       agent.__hasFixedMemory?.() === true
     );
+  }
+
+  /**
+   * Hand `signal` to `ownerRunId`, a run another process holds. Queued input must wait for that run to end, so it is
+   * never a row the run would claim: for a storage-backed run it is stored as a queued row, otherwise it travels as a
+   * marked event its holder queues, and a failed publish of that event rejects. Other input is stored for a
+   * storage-backed run and published otherwise, ignoring publish failure. Answers false only when the storage-backed
+   * run ended before it took the row.
+   */
+  async #forwardToOwner(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    agent: Agent<any, any, any, any>,
+    ownerRunId: string,
+    signal: CreatedAgentSignal,
+    queued: boolean,
+  ): Promise<boolean> {
+    const target = forwardedSignalRunId(ownerRunId);
+    if (this.#mayStoreForRunHeldElsewhere(state, agent, target)) {
+      // The evented engine keeps queued input durable: a queued row the owner's run never claims and the store
+      // makes pending when that run ends, so a crash of the owner does not lose it.
+      return this.#forwardSignal(state, pubsub, key, agent, ownerRunId, signal, queued);
+    }
+    const published = this.#publishAndWait(pubsub, key, {
+      type: 'signal-enqueued',
+      runId: ownerRunId,
+      signal: this.#serializeSignal(signal),
+      sourceId: this.#getSourceId(),
+      ...(queued ? { queued: true } : {}),
+    });
+    await (queued ? published : published.catch(() => {}));
+    return true;
   }
 
   /**
@@ -5418,7 +5532,11 @@ export class AgentThreadStreamRuntime {
   /**
    * Insert a signal as a pending row of the thread, behind this process's
    * earlier writes for it. With `to` the row is only inserted while that run
-   * is the thread's signal run, and a thread without a row rejects.
+   * is the thread's signal run, and a thread without a row rejects. With
+   * `keepWhenClosed`, a run that closed first leaves the signal as a pending
+   * row for the thread's next turn, inserted in the same write: a cancel
+   * handled after this call is ordered after that insert too, so it deletes
+   * the row. The answer is still `run-closed`.
    */
   #enqueueStoredSignal(
     state: AgentThreadRuntimeState,
@@ -5426,6 +5544,8 @@ export class AgentThreadStreamRuntime {
     storeRef: SignalsStoreRef,
     signal: CreatedAgentSignal,
     to?: { runId: string; agent: Agent<any, any, any, any> },
+    queued = false,
+    keepWhenClosed = false,
   ): Promise<'accepted' | 'run-closed'> {
     return state.storedSignals.runWrite(key, async () => {
       const store = storeRef instanceof Promise ? await storeRef : storeRef;
@@ -5434,7 +5554,9 @@ export class AgentThreadStreamRuntime {
           `The memory storage that keeps the signals of ${describeThreadKey(key)} could not be resolved, so the signal was not stored`,
         );
       }
-      return this.#insertStoredSignal(state, key, store, signal, to);
+      const written = await this.#insertStoredSignal(state, key, store, signal, to, queued);
+      if (written === 'run-closed' && keepWhenClosed) await this.#insertStoredSignal(state, key, store, signal);
+      return written;
     });
   }
 
@@ -5445,10 +5567,15 @@ export class AgentThreadStreamRuntime {
     store: ThreadSignalsStore,
     signal: CreatedAgentSignal,
     to?: { runId: string; agent: Agent<any, any, any, any> },
+    queued = false,
   ): Promise<'accepted' | 'run-closed'> {
     const message = signal.toDBMessage({ threadId: store.threadId, resourceId: store.resourceId });
     const recordAccepted = state.storedSignals.stampNewRow(key, message);
-    const written = await store.store.enqueuePendingSignal({ message, ...(to ? { toRunId: to.runId } : {}) });
+    const written = await store.store.enqueuePendingSignal({
+      message,
+      ...(to ? { toRunId: to.runId } : {}),
+      ...(queued ? { queued: true } : {}),
+    });
     if (written === 'thread-not-found') {
       throw new Error(
         `Thread ${store.threadId} of resource ${store.resourceId} was not found in the memory storage of agent ${to?.agent.id}, so the signal was not stored`,
@@ -6654,7 +6781,11 @@ export class AgentThreadStreamRuntime {
    * with its oldest pending row as input, else a queued continuation, else a
    * queued message, else release the lease. Rows are neither moved nor
    * deleted here: the follow-up's first model request claims every pending
-   * row of the thread.
+   * row of the thread. A row still queued at this read, because the ended
+   * run's close has not landed, is not delivered twice: saving the
+   * follow-up's input under the row's id moves the row into the thread in
+   * every store, and a follow-up that keeps its signals in storage counts the
+   * id as consumed, so its claims never return it.
    *
    * `freshLease` is for a check that a late send triggered after the run's own
    * check: the ended run's lease may be gone, so it is acquired fresh, and
@@ -7082,25 +7213,28 @@ export class AgentThreadStreamRuntime {
       }
       // Only now is a held forward tracked, so the count never dips while the message moves to it.
       this.#notifyThreadEvents(state);
-      if (ownerRunId && this.#mayStoreForRunHeldElsewhere(state, pendingIdle.agent, forwardedSignalRunId(ownerRunId))) {
+      if (ownerRunId) {
         // A run that closed first takes nothing, as an owner whose run ended drops a forward; a held user message
         // is queued again here once the lease stops naming that run.
-        const stored = await this.#forwardSignal(
+        const handed = await this.#forwardToOwner(
           state,
           pubsub,
           key,
           pendingIdle.agent,
           ownerRunId,
           pendingIdle.signal,
+          pendingIdle.queued === true,
         ).catch(error => {
-          pendingIdle.agent.__getLogger?.()?.warn?.('Could not store a queued message for the run holding its thread', {
-            runId: ownerRunId,
-            signalId: pendingIdle.signal.id,
-            error,
-          });
+          pendingIdle.agent
+            .__getLogger?.()
+            ?.warn?.('Could not forward a queued message to the run holding its thread', {
+              runId: ownerRunId,
+              signalId: pendingIdle.signal.id,
+              error,
+            });
           return false;
         });
-        if (!stored && !state.forwardedIdleSignalsByThread.get(key)?.has(pendingIdle.signal.id)) {
+        if (!handed && !state.forwardedIdleSignalsByThread.get(key)?.has(pendingIdle.signal.id)) {
           // Nothing holds it for the run, so it waits at the front of the queue for the next drain trigger, as a
           // retake does.
           const queue = state.pendingIdleSignalsByThread.get(key) ?? [];
@@ -7108,13 +7242,6 @@ export class AgentThreadStreamRuntime {
           this.#notifyThreadEvents(state);
           return true;
         }
-      } else if (ownerRunId) {
-        await this.#publishAndWait(pubsub, key, {
-          type: 'signal-enqueued',
-          runId: ownerRunId,
-          signal: this.#serializeSignal(pendingIdle.signal),
-          sourceId: this.#getSourceId(),
-        }).catch(() => {});
       }
       const drained = await this.#drainPendingIdleSignals(
         state,
@@ -9160,6 +9287,7 @@ export class AgentThreadStreamRuntime {
         threadId,
         streamOptions: queuedStreamOptions,
         queueOwnerId: target.queueOwnerId,
+        queued: true,
       });
       state.pendingIdleSignalsByThread.set(key, idleQueue);
       const control = this.#ensureThreadControlSubscription(state, pubsub, key);
@@ -9613,7 +9741,15 @@ export class AgentThreadStreamRuntime {
       // Another run owns the thread. Queue this idle-start request and let the watcher
       // launch it only after the active run clears the thread reservation.
       const idleQueue = state.pendingIdleSignalsByThread.get(key) ?? [];
-      idleQueue.push({ agent, signal, runId, resourceId, threadId, streamOptions: target.ifIdle?.streamOptions });
+      idleQueue.push({
+        agent,
+        signal,
+        runId,
+        resourceId,
+        threadId,
+        streamOptions: target.ifIdle?.streamOptions,
+        ...(waitForIdle ? { queued: true } : {}),
+      });
       state.pendingIdleSignalsByThread.set(key, idleQueue);
       if (activeRecord) {
         this.#watchThreadRunCompletion(state, pubsub, key, activeRecord);
@@ -9812,17 +9948,11 @@ export class AgentThreadStreamRuntime {
         // Await the publish so that callers using `accepted` resolution as their
         // "safe to exit" boundary (e.g. a serverless Lambda holding the request open
         // via waitUntil) don't tear down before the enqueue lands on the broker.
-        if (winnerRunId && this.#mayStoreForRunHeldElsewhere(state, agent, forwardedSignalRunId(winnerRunId))) {
-          if (!(await this.#forwardSignal(state, pubsub, reservedKey, agent, winnerRunId, signal))) {
-            return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
-          }
-        } else if (winnerRunId) {
-          await this.#publishAndWait(pubsub, reservedKey, {
-            type: 'signal-enqueued',
-            runId: winnerRunId,
-            signal: this.#serializeSignal(signal),
-            sourceId: this.#getSourceId(),
-          }).catch(() => {});
+        if (
+          winnerRunId &&
+          !(await this.#forwardToOwner(state, pubsub, reservedKey, agent, winnerRunId, signal, waitForIdle))
+        ) {
+          return { action: 'blocked' as const, reason: 'thread-blocked' as const, runId: winnerRunId };
         }
         return { action: 'deliver' as const, runId: winnerRunId ?? reservedRunId };
       }
