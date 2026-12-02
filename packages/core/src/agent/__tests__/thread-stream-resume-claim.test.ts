@@ -24,6 +24,7 @@ import type { Event } from '../../events/types';
 import { killableProcess } from '../../mastra/test-utils/killable-process';
 import { LeasingBrokerConnection } from '../../mastra/test-utils/shared-broker';
 import { InMemoryStore } from '../../storage/mock';
+import { DurableStepIds } from '../durable/constants';
 import type { DurableExecutionClaim } from '../durable/execution-fence';
 import { MASTRA_DURABLE_EXECUTIONS_KEY, getExecutionClaim } from '../durable/execution-fence';
 import { agentThreadStreamKey, agentThreadStreamTopic } from '../thread-stream-topic';
@@ -44,14 +45,22 @@ function ownerGeneration(owner: string | undefined): number | undefined {
 
 type Published = { process: string; topic: string; type: string; data: any };
 
-/** One process's broker connection. It records what it publishes and the lease owners it renews. */
+/** One process's broker connection. It records what it publishes and the lease calls it makes. */
 class ProcessConnection extends LeasingBrokerConnection {
   /** Owners this process asked to renew, in order. */
   readonly renewals: string[] = [];
+  /** Renewals the lease table answered, in order of their answers. */
+  readonly renewAnswers: Array<{ owner: string; renewed: boolean }> = [];
+  /** Acquisitions the lease table answered, in order of their answers. */
+  readonly acquireAnswers: Array<{ owner: string; acquired: boolean }> = [];
   /** Answers each renewal of an owner it returns a promise for only once that promise settles. */
   holdRenewal: ((owner: string) => Promise<void> | undefined) | undefined;
   /** Holds each thread event of this type that this process publishes until the promise settles. */
   holdThreadEvent: { type: string; entered: () => void; until: Promise<void> } | undefined;
+  /** Makes the publish of each thread event of this type that this process sends reject with `error`. */
+  failThreadEvent: { type: string; error: Error } | undefined;
+  /** Runs in place of each lease transfer this process asks for; `transfer` performs the real one. */
+  onTransfer: ((fromOwner: string, toOwner: string, transfer: () => Promise<boolean>) => Promise<boolean>) | undefined;
 
   constructor(
     readonly name: string,
@@ -62,23 +71,52 @@ class ProcessConnection extends LeasingBrokerConnection {
     super(emitter, false, leases);
   }
 
+  /**
+   * Record a publish that reaches other processes, after any hold or failure the test set for it, so the record's
+   * order is the order the broker received them in.
+   */
   override async publish(topic: string, event: Omit<Event, 'id' | 'createdAt'>, options?: { localOnly?: boolean }) {
     const type = (event.data as { type?: string } | undefined)?.type ?? event.type;
+    const isThreadEvent = topic.startsWith('agent.thread-stream.');
     const held = this.holdThreadEvent;
-    if (held && topic.startsWith('agent.thread-stream.') && type === held.type) {
+    if (held && isThreadEvent && type === held.type) {
       held.entered();
       await held.until;
     }
+    const failure = this.failThreadEvent;
+    if (failure && isThreadEvent && type === failure.type) throw failure.error;
     if (!options?.localOnly) this.published.push({ process: this.name, topic, type, data: event.data });
     return super.publish(topic, event, options);
   }
 
+  /** Record the renewal, hold it if the test asked to, then record the lease table's answer. */
   override async renewLease(key: string, owner: string, ttlMs: number) {
     this.renewals.push(owner);
     const held = this.holdRenewal?.(owner);
     if (held) await held;
-    return super.renewLease(key, owner, ttlMs);
+    const renewed = await super.renewLease(key, owner, ttlMs);
+    this.renewAnswers.push({ owner, renewed });
+    return renewed;
   }
+
+  /** Record the lease table's answer to an acquisition. */
+  override async acquireLease(key: string, owner: string, ttlMs: number) {
+    const lease = await super.acquireLease(key, owner, ttlMs);
+    this.acquireAnswers.push({ owner, acquired: lease.acquired });
+    return lease;
+  }
+
+  /** Let the test's `onTransfer` stand in for the transfer, if it set one. */
+  override transferLease(key: string, fromOwner: string, toOwner: string, ttlMs: number) {
+    const transfer = () => super.transferLease(key, fromOwner, toOwner, ttlMs);
+    return this.onTransfer ? this.onTransfer(fromOwner, toOwner, transfer) : transfer();
+  }
+}
+
+/** Whether a thread lease owner is a retake's temporary token, in the owner format every process writes. */
+function isRetakeOwner(owner: string): boolean {
+  const prefix = 'mastra:thread-lease:';
+  return owner.startsWith(prefix) && (JSON.parse(owner.slice(prefix.length)) as unknown[])[1] === 'retake';
 }
 
 /**
@@ -203,6 +241,17 @@ async function cluster({ approval = false, hangIn = [] as string[] } = {}) {
     published,
     /** The thread lease's owner, as any process reads it from the broker. */
     leaseOwner: () => leases.getLeaseOwner(threadKey),
+    /** The broker's lease table, for a test that plays another holder of the thread lease. */
+    leases,
+    threadKey,
+    /** The run's status in the shared storage. */
+    runStatus: async (runId: string) =>
+      (
+        await (await storage.getStore('workflows'))!.loadWorkflowSnapshot({
+          workflowName: DurableStepIds.AGENTIC_EXECUTION,
+          runId,
+        })
+      )?.status,
   };
 }
 
@@ -219,9 +268,23 @@ function drain(output: { fullStream: AsyncIterable<any> }) {
   return { parts, done, text: () => parts.filter(part => part.type === 'text-delta').map(part => part.payload.text) };
 }
 
+/** Start a run of the agent on the thread and read it in the background. */
 async function startRun(agent: any, threadId: string) {
   const output = await agent.stream(PROMPT, { memory: { thread: threadId, resource: RESOURCE } });
   return { runId: output.runId as string, reader: drain(output) };
+}
+
+/**
+ * Start a run of the agent with the tools open and wait until it is parked on the `step` approval. Returns the run and
+ * the owner its parked thread lease is held under.
+ */
+async function parkRun(c: Awaited<ReturnType<typeof cluster>>, agent: any) {
+  c.openTools();
+  const { runId, reader } = await startRun(agent, c.threadId);
+  await vi.waitFor(() => expect(reader.parts.map(part => part.type)).toContain('tool-call-approval'), {
+    timeout: 10_000,
+  });
+  return { runId, reader, parkedOwner: (await c.leaseOwner())! };
 }
 
 describe('thread identity on durable execution claims', () => {
@@ -297,19 +360,14 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
-  // A renewal under the parked owner that the broker answers after the lease moved is refused. Were the parked renewal
-  // still the run's, the refusal would abort the resumed run as having lost its lease.
-  it('a renewal under the parked owner answered after the lease moved does not abort the resumed run', async () => {
+  // A renewal of the parked owner sent before the resume moved the lease is answered no once the lease is under the
+  // resume's owner. By then the run renews under a new timer, which ignores answers to the old one, so the resumed run
+  // keeps the stream it continued and the lease the resume moved to its claim.
+  it('a parked renewal in flight across the lease move leaves the resumed run its stream and lease', async () => {
     const c = await cluster({ approval: true });
     const api = await c.boot('api', { workers: false });
     await c.boot('worker', { workers: true });
-    c.openTools();
-
-    const { runId, reader } = await startRun(api.agent, c.threadId);
-    await vi.waitFor(() => expect(reader.parts.map(part => part.type)).toContain('tool-call-approval'), {
-      timeout: 10_000,
-    });
-    const parkedOwner = (await c.leaseOwner())!;
+    const { runId, parkedOwner } = await parkRun(c, api.agent);
     // Hold every renewal of the parked owner until the lease has moved away from it.
     const moved = Promise.withResolvers<void>();
     const heldRenewal = Promise.withResolvers<void>();
@@ -320,13 +378,63 @@ describe('thread identity on durable execution claims', () => {
     };
     await heldRenewal.promise;
 
+    c.closeTools();
     const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
-    await vi.waitFor(async () => expect(await c.leaseOwner()).not.toBe(parkedOwner), { timeout: 5_000 });
+    await vi.waitFor(() => expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']), {
+      timeout: 10_000,
+    });
+    const owner = await c.leaseOwner();
+    expect(ownerGeneration(owner)).toBe(c.executions[1]!.claim!.generation);
     moved.resolve();
+    await vi.waitFor(() => expect(api.connection.renewAnswers).toContainEqual({ owner: parkedOwner, renewed: false }));
 
+    c.openTools();
     await resumed.done;
     expect(resumed.text()).toEqual([ANSWER]);
     expect(resumed.parts.filter(part => part.type === 'error' || part.type === 'abort')).toEqual([]);
+    // One registration: the resume continued the parked stream, so the refused renewal dropped nothing.
+    expect(c.registrations()).toHaveLength(1);
+  }, 30_000);
+
+  // The parked renewal is stopped before the lease moves. Otherwise a renewal of the parked owner answered no between
+  // the transfer and the new renewal's start still counts for the parked record, which drops the continuation the
+  // resume keeps its stream with, and the resume registers a second stream. The transfer below is held until such a
+  // renewal is answered, or for two renewal intervals: once the renewal is stopped none is answered, so only a bound
+  // can end the wait.
+  it('a parked renewal refused while the lease moves does not cost the resume its stream', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const { runId, parkedOwner } = await parkRun(c, api.agent);
+    const renewIntervalMs = LEASE_TTL_MS / 3;
+    let sentDuringMove: string[] | undefined;
+    api.connection.onTransfer = async (fromOwner, _toOwner, transfer) => {
+      if (fromOwner !== parkedOwner) return transfer();
+      const sentBefore = api.connection.renewals.length;
+      const answeredBefore = api.connection.renewAnswers.length;
+      const transferred = await transfer();
+      await vi
+        .waitFor(
+          () =>
+            expect(api.connection.renewAnswers.slice(answeredBefore)).toContainEqual({
+              owner: parkedOwner,
+              renewed: false,
+            }),
+          { timeout: 2 * renewIntervalMs, interval: 5 },
+        )
+        .catch(() => {});
+      // Let the refused renewal's handler run before the transfer's answer arrives, as with a slow reply.
+      await new Promise(resolve => setImmediate(resolve));
+      sentDuringMove = api.connection.renewals.slice(sentBefore).filter(owner => owner === parkedOwner);
+      return transferred;
+    };
+
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await resumed.done;
+    expect(sentDuringMove).toEqual([]);
+    expect(resumed.text()).toEqual([ANSWER]);
+    expect(resumed.parts.filter(part => part.type === 'error' || part.type === 'abort')).toEqual([]);
+    expect(c.registrations()).toHaveLength(1);
   }, 30_000);
 
   // The resuming process registers a new stream. A worker may publish the resumed segment's output as soon as the
