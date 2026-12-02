@@ -457,7 +457,8 @@ export class LangSmithExporter extends TrackingExporter<
             ? this.#generationOf(span.id, tree)
             : undefined;
       if (generationId) {
-        const ended = [...open].filter(([id, hasEnded]) => hasEnded && this.#isUnder(id, generationId, tree));
+        // Not the spans of a sub-agent's generation: they belong to another conversation.
+        const ended = [...open].filter(([id, hasEnded]) => hasEnded && this.#generationOf(id, tree) === generationId);
         if (ended.length > 0)
           this.#waitsFor(traceData).set(
             span.id,
@@ -475,13 +476,6 @@ export class LangSmithExporter extends TrackingExporter<
     let tree = traceData.getExtraValue(SPAN_TREE) as Map<string, { parentSpanId?: string; type: SpanType }> | undefined;
     if (!tree) traceData.setExtraValue(SPAN_TREE, (tree = new Map()));
     return tree;
-  }
-
-  #isUnder(spanId: string, ancestorId: string, tree: Map<string, { parentSpanId?: string }>): boolean {
-    for (let id = tree.get(spanId)?.parentSpanId; id; id = tree.get(id)?.parentSpanId) {
-      if (id === ancestorId) return true;
-    }
-    return false;
   }
 
   #generationOf(spanId: string, tree: Map<string, { parentSpanId?: string; type: SpanType }>): string | undefined {
