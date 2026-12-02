@@ -1,5 +1,35 @@
 # @mastra/factory
 
+## 0.32.0-alpha.21
+
+### Minor Changes
+
+- A board phase can now set what the code agent runs it on, with `runner.model`: one of the project's model packs, or one model at a thinking level, the same choice a person makes in a session. A card switches model when it moves to the next phase. A model picked in the session still wins, and a phase without one runs on the default pack. ([#32184](https://github.com/mastra-ai/mastra/pull/32184))
+
+  ```ts
+  runner: { context: 'work', model: { kind: 'pack', packId: 'cheap' } }
+  ```
+
+  A host that serves boards from Factory storage enables it by passing `projectModelPacks: projectModelPacksOf(projectsStorage)` to `ProjectBoardCache`.
+
+  `resolveModelSelection()` from `@mastra/factory/model-packs` now takes the phase's model and returns the route a run follows instead of a pack. Read its models in order with `modelRouteModels(route)`, which returns `[]` for no route.
+
+  ```ts
+  // Before
+  const models = resolveModelSelection(set, stored, sessionModelId)?.models ?? [];
+  // After
+  const models = modelRouteModels(resolveModelSelection(set, stored, sessionModelId, phaseModel));
+  ```
+
+### Patch Changes
+
+- Fixed GitHub pull requests opened by Factory attaching to their existing cards on stored boards instead of creating duplicate intake cards. ([#32237](https://github.com/mastra-ai/mastra/pull/32237))
+
+- Updated dependencies [[`3f5abf5`](https://github.com/mastra-ai/mastra/commit/3f5abf5a32d7eb95af6fa0dfbd48061c746e572c), [`f01e583`](https://github.com/mastra-ai/mastra/commit/f01e583f76a4e28d6fe617d34c5f044d436b6dd4), [`39f336e`](https://github.com/mastra-ai/mastra/commit/39f336e13077788f919734a9ff5044e1943cdb9a)]:
+  - @mastra/core@1.87.0-alpha.20
+  - @mastra/auth-studio@1.5.0-alpha.2
+  - @mastra/code-sdk@1.22.0-alpha.20
+
 ## 0.32.0-alpha.20
 
 ### Patch Changes
