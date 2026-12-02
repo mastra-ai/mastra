@@ -188,7 +188,8 @@ async function resolveThreadRecallScope(
   readMetadata: ReadThreadMetadata,
 ): Promise<RecallScope | undefined> {
   // A startup thread whose row couldn't be read gets its scope first, also when it's a clone's source.
-  await recallScopes.startupRetries.get(threadId)?.();
+  const startupRetry = recallScopes.startupRetries.get(threadId);
+  if (startupRetry) await startupRetry();
   const known = recallScopes.scopes.get(threadId);
   if (known !== undefined) {
     const scope = await Promise.resolve(known).catch(() => undefined);
@@ -210,7 +211,8 @@ async function resolveStoredRecallScope(
   visited.add(threadId);
   const sourceThreadId = sourceThreadIdOf(metadata);
   if (!sourceThreadId || visited.has(sourceThreadId)) return 'resource';
-  await recallScopes.startupRetries.get(sourceThreadId)?.();
+  const startupRetry = recallScopes.startupRetries.get(sourceThreadId);
+  if (startupRetry) await startupRetry();
   const known = recallScopes.scopes.get(sourceThreadId);
   const knownScope = known === undefined ? undefined : await Promise.resolve(known).catch(() => undefined);
   if (knownScope) return knownScope;
@@ -336,7 +338,8 @@ export function withThreadRecallScope<T>(
       // A startup thread whose row couldn't be read gets its scope first. Rejects while storage
       // still can't be read, like a scope read below.
       const ownerBeforeStartup = recallScopes.owners.get(threadId);
-      await recallScopes.startupRetries.get(threadId)?.();
+      const startupRetry = recallScopes.startupRetries.get(threadId);
+      if (startupRetry) await startupRetry();
       // Start over when the thread was deleted or its id reused while its scope was read or saved,
       // so memory never resolves with an earlier thread's scope.
       let replaced = ownerBeforeStartup !== undefined && recallScopes.owners.get(threadId) !== ownerBeforeStartup;
