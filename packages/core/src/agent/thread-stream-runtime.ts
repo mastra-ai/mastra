@@ -828,9 +828,11 @@ type AgentThreadRuntimeState = {
   /**
    * Per thread key: the one waiting run that a parked run released and that is
    * now preparing to take the thread over. Other waiters keep waiting until it
-   * registers or gives up, so the parked run has a single successor.
+   * registers or gives up, so the parked run has a single successor. The claim
+   * holds even if the parked run finishes or is aborted meanwhile: the claimant
+   * still registers, and a run reserving the then-idle thread would race it.
    */
-  parkedSuccessors: Map<string, { runId: string; parkedRunId: string }>;
+  parkedSuccessors: Map<string, string>;
   /** Run ids an idle `persist` signal holds while its storage write is pending. */
   persistingIdleRunIds: Set<string>;
   /**
@@ -7313,6 +7315,10 @@ export class AgentThreadStreamRuntime {
       while (true) {
         const activeRunId = state.activeThreadRunIds.get(key);
         if (!activeRunId) {
+          if (options.runId && this.#hasPendingParkedSuccessor(state, key, options.runId)) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+            continue;
+          }
           if (options.untilSuspended) {
             // A parked run the sweep dropped keeps its lease until it expires, and the
             // thread stays blocked until then. Nothing announces the expiry.
@@ -7358,17 +7364,11 @@ export class AgentThreadStreamRuntime {
               // a second successor registering while the first runs cannot take the lease, so
               // the thread's active run and lease owner would disagree. The others keep
               // waiting until the claimant registers (then they wait behind it) or gives up.
-              const claim = state.parkedSuccessors.get(key);
-              if (
-                claim &&
-                claim.runId !== options.runId &&
-                claim.parkedRunId === activeRunId &&
-                !state.threadRunsById.has(claim.runId)
-              ) {
+              if (this.#hasPendingParkedSuccessor(state, key, options.runId)) {
                 await new Promise(resolve => setTimeout(resolve, 10));
                 continue;
               }
-              state.parkedSuccessors.set(key, { runId: options.runId, parkedRunId: activeRunId });
+              state.parkedSuccessors.set(key, options.runId);
             }
             return 'suspended';
           }
@@ -7414,9 +7414,15 @@ export class AgentThreadStreamRuntime {
   }
 
   #clearParkedSuccessor(state: AgentThreadRuntimeState, runId: string) {
-    for (const [key, claim] of state.parkedSuccessors) {
-      if (claim.runId === runId) state.parkedSuccessors.delete(key);
+    for (const [key, claimant] of state.parkedSuccessors) {
+      if (claimant === runId) state.parkedSuccessors.delete(key);
     }
+  }
+
+  /** True while another run holds the thread's successor claim and has not registered yet. */
+  #hasPendingParkedSuccessor(state: AgentThreadRuntimeState, key: string, runId: string) {
+    const claimant = state.parkedSuccessors.get(key);
+    return claimant !== undefined && claimant !== runId && !state.threadRunsById.has(claimant);
   }
 
   /**

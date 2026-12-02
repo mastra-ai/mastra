@@ -51,14 +51,18 @@ function createModel() {
   });
 }
 
-function setup({ failPreparationFor }: { failPreparationFor?: string } = {}) {
+function setup({
+  failPreparationFor,
+  preparationDelays = {},
+}: { failPreparationFor?: string; preparationDelays?: Record<string, number> } = {}) {
   const agent = new Agent({
     id: 'parked-successor-agent',
     name: 'parked-successor-agent',
     // Async instructions make preparation yield, so every released waiter leaves the wait before any registers.
     instructions: async ({ requestContext }) => {
-      await sleep(30);
-      if (failPreparationFor && requestContext.get('caller') === failPreparationFor) {
+      const caller = requestContext.get('caller') as string;
+      await sleep(preparationDelays[caller] ?? 30);
+      if (failPreparationFor && caller === failPreparationFor) {
         throw new Error(`preparation failed for ${failPreparationFor}`);
       }
       return 'Write what you are asked to.';
@@ -174,6 +178,40 @@ describe('successor of a parked run (#31494)', () => {
     expect(await resumed.text).toBe('Written.');
   }, 20_000);
 
+  it('keeps a new caller behind the successor when the parked run is aborted while the successor prepares', async () => {
+    const thread = 'parked-successor-aborted-thread';
+    const agent = setup({ preparationDelays: { b: 200 } });
+    const pubsub = agent.getPubSub();
+
+    const a = await start(agent, 'a', thread);
+    await a.parked;
+    const b = start(agent, 'b', thread);
+    // B has claimed the parked run and is still preparing when A is aborted, which leaves the thread idle.
+    await sleep(50);
+    expect(agentThreadStreamRuntime.abortRun(a.runId, pubsub)).toBe(true);
+    const c = start(agent, 'c', thread);
+
+    const startedB = await b;
+    const parkedB = await startedB.parked;
+    const startedC = await c;
+    const parkedC = await startedC.parked;
+    expect(parkedB.toolCallId).toBeTruthy();
+    expect(parkedC.toolCallId).toBeTruthy();
+
+    // C waited for B to register and park instead of reserving the idle thread, so it took the lease from B.
+    expect(startedC.startedAt).toBeGreaterThanOrEqual(parkedB.parkedAt);
+    expect(agentThreadStreamRuntime.getActiveThreadRunId({ threadId: thread, resourceId: RESOURCE }, pubsub)).toBe(
+      startedC.runId,
+    );
+    const resumed = await agent.approveToolCall({
+      runId: startedC.runId,
+      toolCallId: parkedC.toolCallId,
+      memory: { thread, resource: RESOURCE },
+    } as any);
+    await drain(resumed);
+    expect(await resumed.text).toBe('Written.');
+  }, 20_000);
+
   it('releases a parked run to one waiting successor at a time', async () => {
     const thread = 'parked-successor-runtime-thread';
     const agent = setup();
@@ -195,6 +233,35 @@ describe('successor of a parked run (#31494)', () => {
     agentThreadStreamRuntime.releaseThreadRunReservation('first', pubsub);
     await second;
     expect(secondResult).toBe('suspended');
+    agentThreadStreamRuntime.releaseThreadRunReservation('second', pubsub);
+  });
+
+  it('keeps the successor claim after the parked run leaves the thread', async () => {
+    const thread = 'parked-successor-idle-thread';
+    const agent = setup();
+    const pubsub = agent.getPubSub();
+    const a = await start(agent, 'a', thread);
+    await a.parked;
+
+    const memory = { thread, resource: RESOURCE };
+    expect(await agentThreadStreamRuntime.waitForCrossAgentThreadRun(agent, { memory, runId: 'first' }, pubsub)).toBe(
+      'suspended',
+    );
+    expect(agentThreadStreamRuntime.abortRun(a.runId, pubsub)).toBe(true);
+    expect(agentThreadStreamRuntime.getActiveThreadRunId({ threadId: thread, resourceId: RESOURCE }, pubsub)).toBe(
+      undefined,
+    );
+
+    let secondResult: string | undefined;
+    const second = agentThreadStreamRuntime
+      .waitForCrossAgentThreadRun(agent, { memory, runId: 'second' }, pubsub)
+      .then(result => (secondResult = result));
+    await sleep(50);
+    expect(secondResult).toBeUndefined();
+
+    agentThreadStreamRuntime.releaseParkedSuccessorReservation('first', pubsub);
+    await second;
+    expect(secondResult).toBe('reserved');
     agentThreadStreamRuntime.releaseThreadRunReservation('second', pubsub);
   });
 });
