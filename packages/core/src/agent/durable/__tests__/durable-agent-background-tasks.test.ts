@@ -18,8 +18,8 @@ import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
 import { DurableAgent } from '../durable-agent';
-import type { DurableAgentStreamOptions } from '../durable-agent';
 import { globalRunRegistry } from '../run-registry';
+import type { DurableAgentStreamOptions } from '../types';
 
 // ============================================================================
 // Helpers
@@ -312,7 +312,7 @@ describe('DurableAgent background tasks via stream()', () => {
     });
 
     const resultParts = () =>
-      ((globalRunRegistry.get(runId) as any)?.messageList?.get.all.db() ?? []).flatMap((m: any) =>
+      ((globalRunRegistry.get(runId, localMastra) as any)?.messageList?.get.all.db() ?? []).flatMap((m: any) =>
         (m.content?.parts ?? (Array.isArray(m.content) ? m.content : [])).filter(
           (p: any) => p.type === 'tool-invocation' && p.toolInvocation?.state === 'result',
         ),
@@ -326,7 +326,7 @@ describe('DurableAgent background tasks via stream()', () => {
     expect(bgStarted).toBeDefined();
     expect(bgStarted.payload.toolName).toBe('research');
 
-    const entry = globalRunRegistry.get(runId);
+    const entry = globalRunRegistry.get(runId, localMastra);
     expect(entry).toBeDefined();
     const messageList = (entry as any).messageList;
     expect(messageList).toBeDefined();
@@ -425,7 +425,7 @@ describe('DurableAgent background tasks via stream()', () => {
     await vi.waitFor(() => {
       const parts =
         globalRunRegistry
-          .get(runId)
+          .get(runId, localMastra)
           ?.messageList?.get.all.db()
           .flatMap(message => message.content?.parts ?? []) ?? [];
       expect(
@@ -440,7 +440,7 @@ describe('DurableAgent background tasks via stream()', () => {
     expect(sawTerminalResultBeforeMapping).toBe(true);
     const parts =
       globalRunRegistry
-        .get(runId)
+        .get(runId, localMastra)
         ?.messageList?.get.all.db()
         .flatMap(message => message.content?.parts ?? []) ?? [];
     expect(

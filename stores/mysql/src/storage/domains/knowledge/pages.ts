@@ -1,19 +1,25 @@
 import {
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
+  compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
+  knowledgeSearchTermWeights,
   knowledgeSearchWords,
+  KnowledgeInvalidCursorError,
 } from '@internal/core/knowledge-compat';
+import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
   AddKnowledgeNoteInput,
   CreateKnowledgePageInput,
+  KnowledgeListedPin,
   KnowledgeNote,
   KnowledgeNoteListOutput,
   KnowledgePage,
   KnowledgePageActivityAction,
   KnowledgePageActivityEvent,
+  KnowledgePageActivityInput,
   KnowledgePageBodyLink,
   KnowledgePageLinkCounts,
   KnowledgePageLinkEdge,
@@ -21,13 +27,12 @@ import type {
   KnowledgePageListOutput,
   KnowledgePageSearchHit,
   KnowledgePageStore,
-  KnowledgeListedPin,
-  KnowledgeScopeDeclarationCount,
-  KnowledgeScopeDeclarationRename,
   KnowledgePin,
   KnowledgePinKind,
   KnowledgeProvenance,
   KnowledgeReadScope,
+  KnowledgeScopeDeclarationCount,
+  KnowledgeScopeDeclarationRename,
   MaterializeKnowledgeScopeInput,
   MaterializeKnowledgeScopeResult,
   MergeKnowledgePagesInput,
@@ -312,7 +317,7 @@ function decodeCursor(cursor: string | undefined, length: number): string[] | un
   } catch {
     // fall through
   }
-  throw new Error('Invalid Knowledge cursor');
+  throw new KnowledgeInvalidCursorError(cursor);
 }
 
 function isRetryableRace(error: unknown): boolean {
@@ -1547,51 +1552,110 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const limit = Math.max(1, input.limit ?? 20);
     const likes = words.map(word => `%${escapeLike(word)}%`);
     const readable = pagesInReadableScopes('p', input.read);
+    const noteVisible = noteReadable('n', input.read);
     const scopeFilter = input.scopeIds ? ` AND p.scopeId IN ${JV}` : '';
     const scopeArgs: InValue[] = input.scopeIds ? [jsonList(input.scopeIds)] : [];
     const field = (column: string) => `LOWER(COALESCE(${column}, '')) LIKE ? ESCAPE '='`;
-    const pageMatch = words
-      .map(() => `(${field('p.name')} OR ${field('p.description')} OR ${field('p.body')})`)
-      .join(' OR ');
-    const pageScore = words
-      .map(
-        () =>
-          `(CASE WHEN ${field('p.name')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${field('p.body')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
-      )
-      .join(' + ');
-    const pageCount = words
-      .map(() => `(CASE WHEN ${field('p.name')} OR ${field('p.description')} OR ${field('p.body')} THEN 1 ELSE 0 END)`)
-      .join(' + ');
+    const pageHas = () => `(${field('p.name')} OR ${field('p.description')} OR ${field('p.body')})`;
+    const noteHas = () => `LOWER(n.text) LIKE ? ESCAPE '='`;
     const triple = likes.flatMap(like => [like, like, like]);
+    const pagesFrom = `${readable.sql} WHERE p.deletedAt IS NULL AND p.isScope = 0${scopeFilter}`;
+    const notesFrom = `FROM ${T.notes} n JOIN ${T.pages} p ON p.id = n.pageId WHERE n.deletedAt IS NULL AND p.deletedAt IS NULL${scopeFilter} AND ${noteVisible.sql}`;
+
+    // How many searchable documents (pages and notes) there are, and how many contain each word.
+    const count = (has: () => string) =>
+      ['COUNT(*) AS total', ...words.map((_, i) => `SUM(CASE WHEN ${has()} THEN 1 ELSE 0 END) AS df${i}`)].join(', ');
+    const [pageStats] = await this.#query(this.#read, `SELECT ${count(pageHas)} ${pagesFrom}`, [
+      ...triple,
+      ...readable.args,
+      ...scopeArgs,
+    ]);
+    const [noteStats] = await this.#query(this.#read, `SELECT ${count(noteHas)} ${notesFrom}`, [
+      ...likes,
+      ...scopeArgs,
+      ...noteVisible.args,
+    ]);
+    const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
+    const weights = knowledgeSearchTermWeights(
+      words.map((_, i) => stat(pageStats, `df${i}`) + stat(noteStats, `df${i}`)),
+      stat(pageStats, 'total') + stat(noteStats, 'total'),
+    );
+
+    const sum = (term: (i: number) => string) => words.map((_, i) => term(i)).join(' + ');
+    const pageScore = sum(() => `(CASE WHEN ${pageHas()} THEN ? ELSE 0 END)`);
+    const pageScoreArgs = likes.flatMap((like, i) => [like, like, like, weights[i]!]);
+    const pageMatched = sum(() => `(CASE WHEN ${pageHas()} THEN 1 ELSE 0 END)`);
+    const pagePoints = sum(
+      () =>
+        `(CASE WHEN ${field('p.name')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${field('p.body')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
+    );
     const pageRows = await this.#query(
       this.#read,
-      `SELECT p.* ${readable.sql} WHERE p.deletedAt IS NULL AND p.isScope = 0${scopeFilter} AND (${pageMatch}) ORDER BY CASE WHEN LOCATE(?, p.canonicalName) > 0 THEN 0 ELSE 1 END, (${pageCount}) DESC, (${pageScore}) DESC, p.updatedAt DESC, p.id ASC LIMIT ?`,
-      [...readable.args, ...scopeArgs, ...triple, phrase, ...triple, ...triple, limit],
+      `SELECT * FROM (SELECT p.*, CASE WHEN LOCATE(?, p.canonicalName) > 0 THEN 0 ELSE 1 END AS searchTier, (${pageScore}) AS searchScore, (${pageMatched}) AS searchMatched, (${pagePoints}) AS searchPoints ${pagesFrom}) ranked WHERE searchMatched > 0 ORDER BY searchTier, searchScore DESC, searchMatched DESC, searchPoints DESC, updatedAt DESC, id ASC LIMIT ?`,
+      [phrase, ...pageScoreArgs, ...triple, ...triple, ...readable.args, ...scopeArgs, limit],
     );
-    const hits: KnowledgePageSearchHit[] = pageRows.map(row => ({ type: 'page', page: toPage(row) }));
-    if (hits.length >= limit) return hits;
-    const noteVisible = noteReadable('n', input.read);
-    const noteHas = words.map(() => `LOWER(n.text) LIKE ? ESCAPE '='`);
+    const noteScore = sum(() => `(CASE WHEN ${noteHas()} THEN ? ELSE 0 END)`);
+    const noteScoreArgs = likes.flatMap((like, i) => [like, weights[i]!]);
+    const noteMatched = sum(() => `(CASE WHEN ${noteHas()} THEN 1 ELSE 0 END)`);
     const noteRows = await this.#query(
       this.#read,
-      `SELECT n.* FROM ${T.notes} n JOIN ${T.pages} p ON p.id = n.pageId WHERE n.deletedAt IS NULL AND p.deletedAt IS NULL${scopeFilter} AND (${noteHas.join(' OR ')}) AND ${noteVisible.sql} ORDER BY (${noteHas.map(has => `(CASE WHEN ${has} THEN 1 ELSE 0 END)`).join(' + ')}) DESC, n.updatedAt DESC, n.id DESC LIMIT ?`,
-      [...scopeArgs, ...likes, ...noteVisible.args, ...likes, limit - hits.length],
+      `SELECT * FROM (SELECT n.*, (${noteScore}) AS searchScore, (${noteMatched}) AS searchMatched ${notesFrom}) ranked WHERE searchMatched > 0 ORDER BY searchScore DESC, searchMatched DESC, updatedAt DESC, id ASC LIMIT ?`,
+      [...noteScoreArgs, ...likes, ...scopeArgs, ...noteVisible.args, limit],
+    );
+
+    const ranked: (KnowledgeSearchRank & { hit: () => Promise<KnowledgePageSearchHit | null> })[] = pageRows.map(
+      row => {
+        const page = toPage(row);
+        return {
+          tier: Number(row.searchTier),
+          score: Number(row.searchScore),
+          matched: Number(row.searchMatched),
+          points: Number(row.searchPoints),
+          updatedAt: page.updatedAt,
+          type: 'page',
+          id: page.id,
+          hit: async () => ({ type: 'page', page }),
+        };
+      },
     );
     const notes = await this.#hydrateNotes(this.#read, noteRows);
-    for (const note of notes) {
-      const page = await this.#pageRow(this.#read, note.pageId);
-      if (page) hits.push({ type: 'note', note, page: toPage(page) });
+    notes.forEach((note, i) => {
+      const matched = Number(noteRows[i]!.searchMatched);
+      ranked.push({
+        tier: 1,
+        score: Number(noteRows[i]!.searchScore),
+        matched,
+        points: matched * KNOWLEDGE_SEARCH_WEIGHTS.body,
+        updatedAt: note.updatedAt,
+        type: 'note',
+        id: note.id,
+        hit: async () => {
+          // The parent is read again, so check it again: a page moved out of the reader's scopes since
+          // the note query must not come back with the note.
+          const [page] = await this.#query(
+            this.#read,
+            `SELECT p.* ${readable.sql} WHERE p.id = ? AND p.deletedAt IS NULL${scopeFilter}`,
+            [...readable.args, note.pageId, ...scopeArgs],
+          );
+          return page ? { type: 'note', note, page: toPage(page) } : null;
+        },
+      });
+    });
+    const hits: KnowledgePageSearchHit[] = [];
+    for (const rank of ranked.sort(compareKnowledgeSearchHits).slice(0, limit)) {
+      const hit = await rank.hit();
+      if (hit) hits.push(hit);
     }
     return hits;
   }
 
-  async listPageActivity(input: {
-    read: KnowledgeReadScope;
-    scopeId?: string;
-    pageId?: string;
-    cursor?: string;
-    limit?: number;
-  }): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
+  async listPageActivity(
+    input: KnowledgePageActivityInput,
+  ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
+    // This store doesn't report supportsActivityAscending: refuse rather than answer newest first.
+    if (input.order === 'asc' || input.after !== undefined) {
+      throw new RangeError('This Knowledge store does not support oldest-first activity (supportsActivityAscending)');
+    }
     const core = await loadPagesCore();
     const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const cursor = decodeCursor(input.cursor, 1);

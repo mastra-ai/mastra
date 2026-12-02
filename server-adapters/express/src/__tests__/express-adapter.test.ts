@@ -768,8 +768,10 @@ describe('Express Server Adapter', () => {
 
     afterEach(async () => {
       if (server) {
+        const activeServer = server;
         await new Promise<void>(resolve => {
-          server!.close(() => resolve());
+          activeServer.close(() => resolve());
+          activeServer.closeAllConnections();
         });
         server = null;
       }
@@ -895,11 +897,9 @@ describe('Express Server Adapter', () => {
           params.abortSignal?.addEventListener('abort', signalAbort);
           return {
             fullStream: new ReadableStream({
-              async start(controller) {
+              start(controller) {
+                // Leave the response open so only a client disconnect can end it.
                 controller.enqueue({ type: 'text-delta', textDelta: 'one' });
-                await sleep(10);
-                controller.enqueue({ type: 'text-delta', textDelta: 'two' });
-                controller.close();
               },
             }),
           };
@@ -921,7 +921,8 @@ describe('Express Server Adapter', () => {
 
       const response = await fetch(`http://localhost:${port}/test/stream-close`);
       const reader = response.body!.getReader();
-      await reader.read();
+      const { done } = await reader.read();
+      expect(done).toBe(false);
       await reader.cancel();
       await waitFor(() => signalAbort.mock.calls.length > 0);
 

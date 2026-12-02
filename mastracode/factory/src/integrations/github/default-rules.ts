@@ -1,3 +1,5 @@
+import { CLOSES_WORK_ITEM_IDS_KEY } from '@internal/factory-contract';
+import type { FactoryGithubEventName, FactoryGithubRuleContext, FactoryRuleHandler, WorkItemSourceRow } from '@internal/factory-contract';
 import {
   isPullRequestCard,
   isOpenPullRequestSource,
@@ -17,8 +19,6 @@ import {
   routedOnly,
   unreviewedPullRequestCard,
 } from '../../rules/event-rules.js';
-import type { FactoryGithubEventName, FactoryGithubRuleContext, FactoryRuleHandler } from '../../rules/types.js';
-import type { WorkItemSourceRow } from '../../storage/domains/work-items/work-item-schema.js';
 import { isRepositoryPullRequest } from './pull-request-source.js';
 import { isFactoryApproveVerdict } from './stale-reviews.js';
 
@@ -211,6 +211,7 @@ function materializePullRequestIntake(
       ...(context.pullRequest.createdAt ? { sourceCreatedAt: context.pullRequest.createdAt } : {}),
       factoryAuthored: context.pullRequest.factoryAuthored,
       authorTrusted: trustedGithubActor(context),
+      ...(home?.alsoCloses ? { [CLOSES_WORK_ITEM_IDS_KEY]: home.alsoCloses } : {}),
       autoStartCandidate,
       state: context.pullRequest.state,
       draft: context.pullRequest.draft,

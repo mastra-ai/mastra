@@ -311,6 +311,24 @@ describe('Board work-item activity', () => {
     );
   });
 
+  it('tells how long ago each event was as of when the timeline opens, not when the card was drawn', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-08-05T10:05:00.000Z'));
+      stubBoardEndpoints();
+      renderBoard('work');
+      const trigger = await screen.findByRole('button', { name: 'View activity by Ada Lovelace' });
+
+      vi.setSystemTime(new Date('2026-08-05T12:05:00.000Z'));
+      await userEvent.setup().hover(trigger);
+
+      const popup = await screen.findByLabelText('Work item activity');
+      expect(within(popup).getByText('2h', { selector: 'time[datetime="2026-08-05T10:00:00.000Z"]' })).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('loads older audit pages so cards are not limited to the newest project events', async () => {
     stubBoardEndpoints();
     const requestedBefore: Array<string | null> = [];
@@ -573,6 +591,32 @@ describe('Board work-item activity', () => {
     await expectActivity('Ada Lovelace', `Move to Review rejected: ${reason}`);
     const row = within(screen.getByLabelText('Work item activity')).getByText(`Move to Review rejected: ${reason}`);
     expect(row).toHaveAttribute('title', `Move to Review rejected: ${reason}\n\nWhy it was asked: ${rationale}`);
+  });
+
+  it('says when and why a card needed attention, under Factory or the person who stopped it', async () => {
+    stubBoardEndpoints();
+    const flagged = {
+      id: 'event-needs-attention',
+      orgId: 'org-1',
+      actorId: 'user-ada',
+      actorType: 'human',
+      action: 'factory.work_item.needs_attention',
+      targets: [{ type: 'work_item', id: workItem.id, name: workItem.title }],
+      metadata: { phase: 'execute', reason: 'Stopped by a person.', probes: 0 },
+      githubProjectId: FACTORY_ID,
+      context: {},
+      occurredAt: '2026-08-05T11:00:00.000Z',
+    };
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/audit`, () =>
+        HttpResponse.json({ events: [flagged, ...events], actors }),
+      ),
+    );
+    renderBoard('work');
+
+    await expectActivity('Ada Lovelace', 'Needed attention: Stopped by a person.');
+    const row = within(screen.getByLabelText('Work item activity')).getByText('Needed attention: Stopped by a person.');
+    expect(row).toHaveAttribute('title', 'Needed attention: Stopped by a person.');
   });
 
   it("names a rejected move's phase from the card's own board when another board uses the same phase id", async () => {

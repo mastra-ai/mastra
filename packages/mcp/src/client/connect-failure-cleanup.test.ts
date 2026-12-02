@@ -84,10 +84,17 @@ describe.skipIf(process.platform === 'win32')('MCPClient connect failure with a 
     expect(retried.errors.broken).toContain('HTTP 404');
     expect(retried.requests.second).toBeGreaterThan(retried.requests.first);
 
-    // The host refuses only the SIGTERM removal, so SIGHUP is the listener that shows whether
-    // the release carried on past the refusal instead of abandoning the rest of it.
-    const listeners = hostPayload<{ SIGTERM: number; SIGHUP: number }>(stdout, 'listeners');
-    expect(listeners.SIGHUP).toBe(0);
+    // The host refuses only the SIGTERM removal. Every other listener must be gone, so the release
+    // carried on past the refusal instead of abandoning the rest of it, and the refused SIGTERM
+    // listener must be left exactly once (not doubled by the retry's registration).
+    const events = ['beforeExit', 'SIGINT', 'SIGTERM', 'SIGHUP', 'exit', 'message'] as const;
+    const baseline = hostPayload<Record<string, number>>(stdout, 'baseline');
+    const listeners = hostPayload<Record<string, number>>(stdout, 'listeners');
+    for (const event of events) {
+      if (event === 'SIGTERM') continue;
+      expect(listeners[event], event).toBe(baseline[event]);
+    }
+    expect(listeners.SIGTERM).toBe(baseline.SIGTERM + 1);
   }, 20_000);
 
   it('keeps a failed connect out of the cache when the host logger throws while the release is reported', async () => {

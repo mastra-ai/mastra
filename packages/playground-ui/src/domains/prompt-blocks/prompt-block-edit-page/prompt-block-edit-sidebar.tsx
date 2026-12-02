@@ -3,67 +3,19 @@ import { useCallback, useMemo } from 'react';
 import { useWatch } from 'react-hook-form';
 import type { UseFormReturn } from 'react-hook-form';
 import { SectionHeader } from '../section-header';
+import { PromptBlockVariablesEditor } from './prompt-block-variables-editor';
 import type { PromptBlockFormValues } from './utils/form-validation';
 import { Button } from '@/ds/components/Button';
 import { Field, FieldError, FieldLabel } from '@/ds/components/Field';
 import { InlineCode } from '@/ds/components/InlineCode';
 import { Input } from '@/ds/components/Input';
-import { JSONSchemaForm, jsonSchemaToFields } from '@/ds/components/JSONSchemaForm';
-import type { SchemaField } from '@/ds/components/JSONSchemaForm';
 import { ScrollArea } from '@/ds/components/ScrollArea';
-import { Spinner } from '@/ds/components/Spinner';
 
 import { Textarea } from '@/ds/components/Textarea';
 import { Txt } from '@/ds/components/Txt';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
-import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { useLinkComponent } from '@/lib/framework';
-import type { JsonSchema } from '@/utils/json-schema';
-
-function RecursiveFieldRenderer({
-  field,
-  parentPath,
-  depth,
-}: {
-  field: SchemaField;
-  parentPath: string[];
-  depth: number;
-}) {
-  return (
-    <div className="py-2" style={{ paddingLeft: depth * 8 }}>
-      <JSONSchemaForm.Field key={field.id} field={field} parentPath={parentPath} depth={depth}>
-        <div className="space-y-2 px-2">
-          <div className="flex flex-row items-center gap-4">
-            <JSONSchemaForm.FieldName labelIsHidden placeholder="Variable name" size="md" className="w-full" />
-
-            <JSONSchemaForm.FieldType placeholder="Type" />
-            <JSONSchemaForm.FieldOptional />
-            <JSONSchemaForm.FieldNullable />
-            <JSONSchemaForm.FieldRemove />
-          </div>
-        </div>
-
-        <JSONSchemaForm.NestedFields className="pl-2">
-          <JSONSchemaForm.FieldList>
-            {(nestedField, _idx, nestedContext) => (
-              <RecursiveFieldRenderer
-                key={nestedField.id}
-                field={nestedField}
-                parentPath={nestedContext.parentPath}
-                depth={nestedContext.depth}
-              />
-            )}
-          </JSONSchemaForm.FieldList>
-          <JSONSchemaForm.AddField className="mt-2" size="sm">
-            <IconPlusMedium />
-            Add nested variable
-          </JSONSchemaForm.AddField>
-        </JSONSchemaForm.NestedFields>
-      </JSONSchemaForm.Field>
-    </div>
-  );
-}
 
 interface PromptBlockEditSidebarProps {
   form: UseFormReturn<PromptBlockFormValues>;
@@ -97,17 +49,6 @@ export function PromptBlockEditSidebar({
     control,
     formState: { errors },
   } = form;
-
-  const watchedVariables = useWatch({ control, name: 'variables' });
-
-  const handleVariablesChange = useCallback(
-    (newSchema: JsonSchema) => {
-      form.setValue('variables', newSchema, { shouldDirty: true });
-    },
-    [form],
-  );
-
-  const initialFields = useMemo(() => jsonSchemaToFields(watchedVariables), [watchedVariables]);
 
   const { data: storedAgentsData } = useStoredAgents();
   const { navigate, paths } = useLinkComponent();
@@ -151,25 +92,7 @@ export function PromptBlockEditSidebar({
             }
           />
 
-          <JSONSchemaForm.Root
-            key={formResetKey}
-            onChange={handleVariablesChange}
-            defaultValue={initialFields}
-            maxDepth={5}
-          >
-            <JSONSchemaForm.FieldList>
-              {(field, _index, { parentPath, depth }) => (
-                <RecursiveFieldRenderer key={field.id} field={field} parentPath={parentPath} depth={depth} />
-              )}
-            </JSONSchemaForm.FieldList>
-
-            <div className="p-2">
-              <JSONSchemaForm.AddField>
-                <IconPlusMedium />
-                Add variable
-              </JSONSchemaForm.AddField>
-            </div>
-          </JSONSchemaForm.Root>
+          <PromptBlockVariablesEditor form={form} resetKey={formResetKey} />
         </div>
 
         {mode === 'edit' && blockId && (
@@ -202,51 +125,35 @@ export function PromptBlockEditSidebar({
       <div className="shrink-0 p-4">
         {mode === 'edit' && onSaveDraft ? (
           <div className="flex gap-2">
-            <Button onClick={onSaveDraft} disabled={!isDirty || isSavingDraft || isSubmitting} className="flex-1">
-              {isSavingDraft ? (
-                <>
-                  <Spinner className="size-4" />
-                  Saving...
-                </>
-              ) : (
-                <>
-                  <IconFloppyDisk1 />
-                  Save
-                </>
-              )}
+            <Button
+              onClick={onSaveDraft}
+              disabled={!isDirty || isSubmitting}
+              className="flex-1"
+              icon={<IconFloppyDisk1 />}
+              loading={isSavingDraft}
+            >
+              Save
             </Button>
             <Button
               variant="primary"
               onClick={onPublish}
-              disabled={(!hasDraft && !isDirty) || isSubmitting || isSavingDraft}
+              disabled={(!hasDraft && !isDirty) || isSavingDraft}
               className="flex-1"
+              icon={<IconCheckmark2Medium />}
+              loading={isSubmitting}
             >
-              {isSubmitting ? (
-                <>
-                  <Spinner className="size-4" />
-                  Publishing...
-                </>
-              ) : (
-                <>
-                  <IconCheckmark2Medium />
-                  Publish
-                </>
-              )}
+              Publish
             </Button>
           </div>
         ) : (
-          <Button variant="primary" onClick={onPublish} disabled={isSubmitting} className="w-full">
-            {isSubmitting ? (
-              <>
-                <Spinner className="size-4" />
-                Creating...
-              </>
-            ) : (
-              <>
-                <IconCheckmark2Medium />
-                Create prompt block
-              </>
-            )}
+          <Button
+            variant="primary"
+            onClick={onPublish}
+            className="w-full"
+            icon={<IconCheckmark2Medium />}
+            loading={isSubmitting}
+          >
+            Create prompt block
           </Button>
         )}
       </div>

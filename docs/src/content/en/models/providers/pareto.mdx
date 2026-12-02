@@ -7,7 +7,7 @@ description: "Browse Pareto Inference model IDs, capabilities, context windows, 
 
 # <img src="https://models.dev/logos/pareto.svg" alt="Pareto Inference logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Pareto Inference
 
-Access 3 Pareto Inference models through Mastra's model router. Authentication is handled automatically using the `PARETO_API_KEY` environment variable.
+Access 2 Pareto Inference models through Mastra's model router. Authentication is handled automatically using the `PARETO_API_KEY` environment variable.
 
 Learn more in the [Pareto Inference documentation](https://docs.paretoinference.com/).
 
@@ -56,18 +56,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.105,
     "outputCost": 0.42
-  },
-  {
-    "model": "pareto/xiaomi/mimo-v2.6-flash",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": 0.126,
-    "outputCost": 0.252
   },
   {
     "model": "pareto/z-ai/glm-5.3-flash",
