@@ -30,8 +30,8 @@ function useConnectMastraAlertsMutation() {
     mutationFn: async () => {
       const res = await fetch(`${baseUrl}/web/mastra-alerts/connect`, { method: 'POST', credentials: 'include' });
       if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? `Request failed (${res.status})`);
+        const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+        throw new Error(body.message ?? body.error ?? `Request failed (${res.status})`);
       }
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: MASTRA_ALERTS_STATUS_KEY }),

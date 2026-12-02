@@ -74,6 +74,31 @@ describe('IntakeSection Mastra Alerts', () => {
 
       await waitFor(() => expect(saved).toContainEqual({ 'mastra-alerts': { enabled: true, sourceIds: ['alerts'] } }));
     });
+
+    it('tells a member that connecting needs an organization admin', async () => {
+      seedFactories();
+      useIntakeHandlers({ config: { ...baseConfig(), 'mastra-alerts': { enabled: false, sourceIds: null } } });
+      useAlertsStatus(false);
+      server.use(
+        http.post(CONNECT_URL, () =>
+          HttpResponse.json(
+            {
+              error: 'organization_admin_required',
+              message: 'Organization administrator access is required to connect Mastra Alerts.',
+            },
+            { status: 403 },
+          ),
+        ),
+      );
+
+      renderIntakeSection();
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+
+      expect(
+        await screen.findByText('Organization administrator access is required to connect Mastra Alerts.'),
+      ).toBeInTheDocument();
+    });
   });
 
   describe('given organization alerts are selected', () => {
