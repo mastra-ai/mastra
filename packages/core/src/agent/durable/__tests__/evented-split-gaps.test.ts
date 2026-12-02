@@ -161,16 +161,24 @@ describe('evented run state gaps under split mode', () => {
       };
     };
 
-    // Prerequisites are not the pinned gap: if the layout or C's post fails, return so `it.fails` reports it.
+    // Prerequisites are not the pinned gap: if the layout fails, hangs, or C's post fails, return so `it.fails` reports it.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await run(build, [{ id: 'call-0', toolName: REPLY_TOOL_NAME, text: 'reply 0' }], {
-        starter: 'A',
-        first: 'B',
-        rest: 'C',
-      });
+      await Promise.race([
+        run(build, [{ id: 'call-0', toolName: REPLY_TOOL_NAME, text: 'reply 0' }], {
+          starter: 'A',
+          first: 'B',
+          rest: 'C',
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('three-instance layout did not finish in 20s')), 20_000);
+        }),
+      ]);
     } catch (error) {
       console.error('three-instance layout failed', error);
       return;
+    } finally {
+      clearTimeout(timer);
     }
     if (!messages.some(message => message.host === 'C' && !message.deleted && message.text === 'reply 0')) {
       console.error('C did not post the reply', messages);

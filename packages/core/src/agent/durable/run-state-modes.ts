@@ -87,7 +87,13 @@ export const RUN_STATE_MODES = {
   streamedStepText: { mode: 'X', note: DEADLINE_BUFFER },
   settledToolResults: { mode: 'X', note: DEADLINE_BUFFER },
   inputProcessors: { mode: 'R', source: 'rebuildProcessorPipeline' },
-  llmRequestInputProcessors: { mode: 'R', source: 'rebuildProcessorPipeline' },
+  llmRequestInputProcessors: {
+    mode: 'R',
+    source: 'rebuildProcessorPipeline',
+    status: 'dropped',
+    ticket: 'COR-1694',
+    note: 'Includes the request hooks of error processors; those passed to stream() are replaced by the agent defaults.',
+  },
   outputProcessors: {
     mode: 'R',
     source: 'rebuildProcessorPipeline',
