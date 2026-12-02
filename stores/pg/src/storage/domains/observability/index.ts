@@ -236,11 +236,16 @@ export class ObservabilityPG extends ObservabilityStorage {
     }
 
     // Legacy root index on startedAt, superseded by mastra_ai_spans_root_startedatz_idx: it could not
-    // order the trace list. dropIndex is snapshot-aware, so converged inits stay DDL- and probe-free.
+    // order the trace list. Dropped only once the replacement is valid, and concurrently so span
+    // writes never queue behind an exclusive table lock. dropIndex is snapshot-aware, so converged
+    // inits stay DDL- and probe-free.
     const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
-    const [legacyRootIndex] = normalizeDefaultIndexNames([{ name: `${schemaPrefix}mastra_ai_spans_root_spans_idx` }]);
+    const [legacyRootIndex, replacement] = normalizeDefaultIndexNames([
+      { name: `${schemaPrefix}mastra_ai_spans_root_spans_idx` },
+      { name: `${schemaPrefix}mastra_ai_spans_root_startedatz_idx` },
+    ]);
     try {
-      await this.#db.dropIndex(legacyRootIndex!.name);
+      await this.#db.dropIndex(legacyRootIndex!.name, { concurrent: true, replacedBy: replacement!.name });
     } catch (error) {
       this.logger?.warn?.(`Failed to drop legacy index ${legacyRootIndex!.name}:`, error);
     }

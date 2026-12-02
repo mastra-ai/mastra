@@ -2,4 +2,4 @@
 '@mastra/pg': patch
 ---
 
-Improved trace list speed on Postgres. The trace list, and the trace list filtered by thread, now read only the traces they show instead of every stored trace. Existing databases get the new indexes once on startup, and the old root span index that the trace list could not use is removed.
+Improved trace list speed on Postgres. The trace list, with or without a thread filter, now uses an index to find and order traces instead of sorting every stored trace. Existing databases get the new indexes on startup. The old root span index, which the trace list could not use, is then removed without blocking span writes.
