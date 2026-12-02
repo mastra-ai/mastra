@@ -16,7 +16,14 @@ function conflict(fn: () => unknown) {
   try {
     fn();
   } catch (error: any) {
-    return { id: error.id, status: error.details?.status, message: String(error.message) };
+    return {
+      id: error.id,
+      domain: error.domain,
+      category: error.category,
+      status: error.details?.status,
+      field: error.details?.field,
+      message: String(error.message),
+    };
   }
   throw new Error('expected resolveAgentScopes to throw');
 }
@@ -267,6 +274,78 @@ describe('resolveAgentScopes', () => {
       expect(conflict(() => resolveAgentScopes({ snapshot, memory: { thread: 't2' } }))).toMatchObject({
         id: 'AGENT_SCOPES_CONFLICT',
       });
+    });
+  });
+
+  describe('well-formed agent memory IDs (#31726)', () => {
+    const loneHigh = String.fromCharCode(0xd83d);
+    const loneLow = String.fromCharCode(0xde00);
+    const astral = '😀';
+    type ScopeInput = Parameters<typeof resolveAgentScopes>[0];
+
+    const surrogateKinds: Array<[kind: 'high' | 'low', surrogate: string]> = [
+      ['high', loneHigh],
+      ['low', loneLow],
+    ];
+
+    const threadSources: Array<[label: string, input: (value: string) => ScopeInput]> = [
+      ['identity call scope', value => ({ callScopes: [`thread:${value}`] })],
+      ['reserved thread key', value => ({ requestContext: contextWith({ [MASTRA_THREAD_ID_KEY]: value }) })],
+      ['memory.thread string', value => ({ memory: { thread: value } })],
+      ['memory.thread object', value => ({ memory: { thread: { id: value } } })],
+      ['direct threadId', value => ({ threadId: value })],
+      ['suspended-run snapshot thread', value => ({ snapshot: { threadId: value } })],
+    ];
+
+    const resourceSources: Array<[label: string, input: (value: string) => ScopeInput]> = [
+      ['identity call scope', value => ({ callScopes: [`resource:${value}`] })],
+      ['reserved resource key', value => ({ requestContext: contextWith({ [MASTRA_RESOURCE_ID_KEY]: value }) })],
+      ['memory.resource', value => ({ memory: { resource: value } })],
+      ['direct resourceId', value => ({ resourceId: value })],
+      ['suspended-run snapshot resource', value => ({ snapshot: { resourceId: value } })],
+    ];
+
+    it.each(surrogateKinds)('rejects a lone %s surrogate in every threadId source', (kind, surrogate) => {
+      for (const [label, input] of threadSources) {
+        const value = `th${surrogate}read-${kind}`;
+        const error = conflict(() => resolveAgentScopes(input(value)));
+        expect(error, label).toMatchObject({
+          id: 'AGENT_MEMORY_ID_INVALID',
+          domain: 'AGENT',
+          category: 'USER',
+          status: 400,
+          field: 'threadId',
+        });
+        expect(error.message).toContain('threadId');
+        expect(error.message).not.toContain(surrogate);
+      }
+    });
+
+    it.each(surrogateKinds)('rejects a lone %s surrogate in every resourceId source', (kind, surrogate) => {
+      for (const [label, input] of resourceSources) {
+        const value = `re${surrogate}source-${kind}`;
+        const error = conflict(() => resolveAgentScopes(input(value)));
+        expect(error, label).toMatchObject({
+          id: 'AGENT_MEMORY_ID_INVALID',
+          domain: 'AGENT',
+          category: 'USER',
+          status: 400,
+          field: 'resourceId',
+        });
+        expect(error.message).toContain('resourceId');
+        expect(error.message).not.toContain(surrogate);
+      }
+    });
+
+    it('returns valid astral Unicode thread and resource IDs byte-for-byte from every source', () => {
+      const threadValue = `th-${astral}-read`;
+      const resourceValue = `re-${astral}-source`;
+      for (const [label, input] of threadSources) {
+        expect(resolveAgentScopes(input(threadValue)).threadId, label).toBe(threadValue);
+      }
+      for (const [label, input] of resourceSources) {
+        expect(resolveAgentScopes(input(resourceValue)).resourceId, label).toBe(resourceValue);
+      }
     });
   });
 });
