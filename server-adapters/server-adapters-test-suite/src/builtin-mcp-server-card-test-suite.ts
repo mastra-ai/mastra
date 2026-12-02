@@ -258,6 +258,7 @@ export function createBuiltinMCPServerCardTestSuite(config: BuiltinMCPServerCard
         'https://?',
         'https://example.com/a|b',
         'https://example.com/%zz',
+        'https://example.com/mcp#one#two',
       ]) {
         await expect(serve({ auth: auth(), mcp: { card: { url: cardUrl } } }), cardUrl).rejects.toThrow(
           /server\.mcp\.card\.url/,
@@ -277,6 +278,9 @@ export function createBuiltinMCPServerCardTestSuite(config: BuiltinMCPServerCard
     it('fails to start with an invalid card override', async () => {
       await expect(serve({ auth: auth(), mcp: { card: { name: 'Acme' } } })).rejects.toThrow(
         /server\.mcp\.card\.name "Acme"/,
+      );
+      await expect(serve({ auth: auth(), mcp: { card: { websiteUrl: 'not a uri' } } })).rejects.toThrow(
+        /server\.mcp\.card\.websiteUrl/,
       );
     });
   });

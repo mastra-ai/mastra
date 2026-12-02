@@ -165,12 +165,31 @@ export function toServerCardEndpointUrl(url: string): string | undefined {
   }
   const { protocol, hostname, username, password, pathname, search, hash } = parsed;
   if ((protocol !== 'https:' && protocol !== 'http:') || !hostname || username || password) return undefined;
+  // A fragment may not hold a second literal `#`; `%23` is fine.
+  if (hash.includes('#', 1)) return undefined;
   return URI_PATH_QUERY_FRAGMENT.test(pathname + search + hash) ? parsed.href : undefined;
 }
 
 /** Whether `url` is a concrete endpoint URL for a Server Card; see {@link toServerCardEndpointUrl}. */
 export function isServerCardEndpointUrl(url: string): boolean {
   return toServerCardEndpointUrl(url) !== undefined;
+}
+
+const URI_CHARACTERS = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?#]|%[0-9A-Fa-f]{2})+$/;
+
+/**
+ * Whether `url` is a valid `websiteUrl` for a Server Card: an absolute `http:`/`https:` URL with a host that is,
+ * exactly as written, an RFC 3986 URI as the schema's `uri` format checks it. It's published unchanged.
+ */
+export function isServerCardWebsiteUrl(url: string): boolean {
+  if (!/^https?:\/\//i.test(url) || !URI_CHARACTERS.test(url) || url.indexOf('#') !== url.lastIndexOf('#')) {
+    return false;
+  }
+  try {
+    return new URL(url).hostname.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether `name` is a valid Server Card name: reverse-DNS with exactly one slash, 3–200 characters. */
@@ -187,7 +206,10 @@ export function assertServerCardName(name: string): void {
   }
 }
 
-/** Checks the values a caller chose for a Server Card, so a bad override fails at configuration time. */
+/**
+ * Checks the values a caller chose for a Server Card (`name`, `title`, `description`, `url` and `websiteUrl`), so a
+ * bad override fails at configuration time.
+ */
 export function validateServerCardOptions(options: MCPServerCardOptions): void {
   if (options.name !== undefined) assertServerCardName(options.name);
   assertText('title', options.title);
@@ -195,6 +217,11 @@ export function validateServerCardOptions(options: MCPServerCardOptions): void {
   if (options.url !== undefined && !isServerCardEndpointUrl(options.url)) {
     throw new Error(
       `Server Card url "${options.url}" must be an absolute http(s) URL with a host, no credentials and no template, that is a valid RFC 3986 URI`,
+    );
+  }
+  if (options.websiteUrl !== undefined && !isServerCardWebsiteUrl(options.websiteUrl)) {
+    throw new Error(
+      `Server Card websiteUrl "${options.websiteUrl}" must be an absolute http(s) URL with a host that is a valid RFC 3986 URI`,
     );
   }
 }

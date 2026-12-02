@@ -109,6 +109,7 @@ import {
   createServerCard,
   defaultServerCardName,
   isServerCardName,
+  isServerCardWebsiteUrl,
   renderServerCard,
   serverCardProtocolVersions,
   toServerCardEndpointUrl,
@@ -2627,7 +2628,10 @@ export class MCPServer extends MCPServerBase {
       description:
         overrides.description ?? toServerCardText(this.description, `${this.name} MCP server`) ?? 'MCP server',
       title: overrides.title ?? toServerCardText(this.title, this.name),
-      websiteUrl: overrides.websiteUrl ?? this.websiteUrl,
+      // The server's own `websiteUrl` isn't validated, so a card leaves out one the schema would reject.
+      websiteUrl:
+        overrides.websiteUrl ??
+        (this.websiteUrl && isServerCardWebsiteUrl(this.websiteUrl) ? this.websiteUrl : undefined),
       repository,
       icons: overrides.icons ?? this.icons,
       remotes: [

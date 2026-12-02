@@ -12,6 +12,7 @@ import {
   createServerCard,
   defaultServerCardName,
   isServerCardEndpointUrl,
+  isServerCardWebsiteUrl,
   serverCardResponse,
   toServerCardText,
   validateServerCardOptions,
@@ -158,6 +159,66 @@ describe('createServerCard', () => {
     const longHost = `https://${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.example/mcp`;
     expect(defaultServerCardName(longHost, longId).length).toBeLessThanOrEqual(200);
     expect(defaultServerCardName('https://mcp.example.com/mcp', 'weather')).toBe('com.example.mcp/weather');
+  });
+
+  it('rejects a pinned url whose fragment holds a second literal #, but not an encoded one', () => {
+    expect(isServerCardEndpointUrl('https://example.com/mcp#one#two')).toBe(false);
+    expect(() => validateServerCardOptions({ url: 'https://example.com/mcp#one#two' })).toThrow(
+      /absolute http\(s\) URL/,
+    );
+    expect(isServerCardEndpointUrl('https://example.com/mcp#one%23two')).toBe(true);
+    expectValidCard(
+      new MCPServer({
+        id: 'weather',
+        name: 'Weather',
+        version: '1.0.0',
+        tools: {},
+        serverCard: { url: 'https://example.com/mcp#one%23two' },
+      }).getServerCard({ url: 'http://localhost/mcp' }),
+    );
+  });
+
+  it('accepts only websiteUrl values the schema accepts, and rejects bad overrides', () => {
+    const validateUri = ajv.compile({ type: 'string', format: 'uri' });
+    const accepted = ['https://example.com', 'http://example.com/docs?a=1#intro', 'https://example.com/a%20b'];
+    const rejected = [
+      'not a uri',
+      'example.com',
+      '/docs',
+      'https://',
+      'https://example.com/a b',
+      'https://example.com/a|b',
+      'https://example.com/%zz',
+      'https://example.com/#a#b',
+      'https://example.com/é',
+      'mailto:team@example.com',
+    ];
+    for (const url of accepted) {
+      expect(isServerCardWebsiteUrl(url), url).toBe(true);
+      expect(validateUri(url), url).toBe(true);
+      expect(() => validateServerCardOptions({ websiteUrl: url }), url).not.toThrow();
+    }
+    for (const url of rejected) {
+      expect(isServerCardWebsiteUrl(url), url).toBe(false);
+      expect(() => validateServerCardOptions({ websiteUrl: url }), url).toThrow(/websiteUrl/);
+      expect(
+        () => new MCPServer({ name: 'Weather', version: '1.0.0', tools: {}, serverCard: { websiteUrl: url } }),
+        url,
+      ).toThrow(/websiteUrl/);
+    }
+  });
+
+  it("leaves out the server's own websiteUrl when the schema would reject it", () => {
+    const card = new MCPServer({
+      id: 'weather',
+      name: 'Weather',
+      version: '1.0.0',
+      tools: {},
+      websiteUrl: 'not a uri',
+      serverCard: true,
+    }).getServerCard({ url: 'https://mcp.example.com/mcp' });
+    expect(card.websiteUrl).toBeUndefined();
+    expectValidCard(card);
   });
 
   it('keeps the full derived name whenever it fits, even for a host over 100 characters', () => {

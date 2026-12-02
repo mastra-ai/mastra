@@ -226,7 +226,22 @@ export function toCardEndpointUrl(url: string): string | undefined {
   }
   const { protocol, hostname, username, password, pathname, search, hash } = parsed;
   if ((protocol !== 'https:' && protocol !== 'http:') || !hostname || username || password) return undefined;
+  if (hash.includes('#', 1)) return undefined;
   return CARD_URI_PATH_QUERY_FRAGMENT.test(pathname + search + hash) ? parsed.href : undefined;
+}
+
+const CARD_URI_CHARACTERS = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?#]|%[0-9A-Fa-f]{2})+$/;
+
+/** Whether `url` is a valid card `websiteUrl`: absolute http(s) with a host, an RFC 3986 URI exactly as written. */
+export function isCardWebsiteUrl(url: string): boolean {
+  if (!/^https?:\/\//i.test(url) || !CARD_URI_CHARACTERS.test(url) || url.indexOf('#') !== url.lastIndexOf('#')) {
+    return false;
+  }
+  try {
+    return new URL(url).hostname.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether `url` is a concrete MCP endpoint URL for a Server Card; see {@link toCardEndpointUrl}. */
@@ -269,5 +284,8 @@ export function validateBuiltinMCPCard(mastra: Mastra): void {
       card.url,
       'it must be the absolute http(s) URL of the MCP endpoint, with a host, no credentials and no template, that is a valid RFC 3986 URI',
     );
+  }
+  if (card.websiteUrl !== undefined && !isCardWebsiteUrl(card.websiteUrl)) {
+    fail('websiteUrl', card.websiteUrl, 'it must be an absolute http(s) URL with a host that is a valid RFC 3986 URI');
   }
 }
