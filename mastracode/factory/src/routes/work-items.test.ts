@@ -1,16 +1,20 @@
 import { gunzipSync } from 'node:zlib';
 
+import type { FactoryRuleActor } from '@internal/factory-contract';
 import { RequestContext } from '@mastra/core/request-context';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ── Mocks ────────────────────────────────────────────────────────────────
 
+import type { FactoryCardRunState } from '../board-engine/board-workflow.js';
+import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import { boardRegistryOf, createBoardRegistry, defineBoard } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { createTestBoard, createTriageWorkRegistry, triageWorkBoard } from '../boards/test-utils.js';
+import type { FeedMove } from '../feed-events.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
-import type { FactoryRuleActor } from '../rules/types.js';
+import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { AuditEmitter, AuditRecorder } from '../storage/domains/audit/domain.js';
 import {
   FACTORY_PULL_REQUEST_RECONCILIATION_KEY,
@@ -24,6 +28,20 @@ let auditFailure: Error | undefined;
 let acceptedHook: Array<{ workItemId: string }> = [];
 /** Committed stage changes: production reports them and ends the left phase's goal from here. */
 let committedHook: Array<{ workItemId: string; fromStage?: string; toStage: string }> = [];
+/** Every input the routes hand the board engine, in order. */
+let engineInputs: FactoryTransitionRequest[] = [];
+const deletedCards: string[] = [];
+/** When set, the routes' board engine records what cards do, as the workflow engine does; keyed by card id. */
+let describedCards: Map<string, FactoryCardRunState> | undefined;
+/** Whether the routes' board engine takes moves on to settle later, as an engine with `submitMove` does. */
+let submitsMoves = false;
+let announcesMoves = true;
+let settlingFails = false;
+/** When set, a submitted move settles only once this does: a test holds it to look at the gap after the 202. */
+let settlingHeld: Promise<void> | undefined;
+const SUBMITTED_INPUT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+/** What the routes told the project's open boards about moves answered `202`. */
+const announcedMoves: Array<{ scope: { orgId: string; factoryProjectId: string }; move: FeedMove }> = [];
 
 const auditRecorder: AuditRecorder = {
   async record(input) {
@@ -101,18 +119,55 @@ function buildApp(
       // No intake rules to read: the route list, as before intake order.
       intakeEvaluator: 'route-list',
       queueHealth: seed.queueHealth,
-      transitionService: new FactoryTransitionService({
-        configVersion: 'factory-config-v1',
-        storage: seed.workItems,
-        boards: boardRegistry,
-        audit: auditRecorder,
-        onAccepted: async args => {
-          acceptedHook.push({ workItemId: args.workItemId });
+      // Absent when a test turns it off: a host that wired no way to tell the board.
+      get announceMove() {
+        if (!announcesMoves) return undefined;
+        return (scope: { orgId: string; factoryProjectId: string }, move: FeedMove) =>
+          void announcedMoves.push({ scope, move });
+      },
+      boardEngine: {
+        cardDeleted: async card => void deletedCards.push(card.workItemId),
+        // Absent unless a test turns it on: the default engine records nothing about a card.
+        get describe() {
+          const described = describedCards;
+          if (!described) return undefined;
+          return async (card: { workItemId: string }) => described.get(card.workItemId);
         },
-        onTransitionCommitted: async args => {
-          committedHook.push({ workItemId: args.workItemId, fromStage: args.fromStage, toStage: args.toStage });
+        // Absent unless a test turns it on: the default engine has no `submitMove`.
+        get submitMove() {
+          if (!submitsMoves) return undefined;
+          return async (input: FactoryTransitionRequest) => {
+            const card = await seed.workItems.get({ orgId: input.orgId, id: input.workItemId });
+            // The check an engine can make right away; the rest of the move settles later.
+            if (card?.revision !== input.expectedRevision) return { answered: await this.requestMove(input) };
+            if (settlingFails) {
+              return { inputId: SUBMITTED_INPUT_ID, settled: Promise.reject(new Error('The board run is gone.')) };
+            }
+            const held = settlingHeld;
+            if (held) return { inputId: SUBMITTED_INPUT_ID, settled: held.then(() => this.requestMove(input)) };
+            return { inputId: SUBMITTED_INPUT_ID, settled: this.requestMove(input) };
+          };
         },
-      }),
+        requestMove(input: FactoryTransitionRequest) {
+          engineInputs.push(input);
+          return new DispatcherBoardEngine({
+            workItems: seed.workItems,
+            boards: boardRegistry,
+            transitionService: new FactoryTransitionService({
+              configVersion: 'factory-config-v1',
+              storage: seed.workItems,
+              boards: boardRegistry,
+              audit: auditRecorder,
+              onAccepted: async args => {
+                acceptedHook.push({ workItemId: args.workItemId });
+              },
+              onTransitionCommitted: async args => {
+                committedHook.push({ workItemId: args.workItemId, fromStage: args.fromStage, toStage: args.toStage });
+              },
+            }),
+          }).requestMove(input);
+        },
+      },
       startCoordinator,
       sessionRepository,
       liveSessions: { parked: () => undefined, parkedIn: () => [] },
@@ -225,10 +280,13 @@ describe('installed board catalog', () => {
           name: 'Preparing',
           title: 'Preparing',
           kind: 'working',
+          agentId: 'code-agent',
           nextPhases: ['shipped'],
           context: 'release-preparer',
           role: 'release-preparer',
           autoStart: false,
+          // A board that lists no outcomes offers one per next phase.
+          outcomes: [{ key: 'shipped', label: 'Shipped', to: 'shipped' }],
           transitions: [{ outcome: null, to: 'shipped' }],
         },
         { id: 'shipped', name: 'Shipped', title: 'Shipped', kind: 'terminal', nextPhases: [], transitions: [] },
@@ -323,7 +381,8 @@ describe('installed board catalog', () => {
   it('supports an empty installation', async () => {
     const app = buildApp(orgUser, undefined, undefined, boardRegistryOf([]));
     const response = await app.request(`/web/factory/projects/${PROJECT_ID}/boards`);
-    expect(await response.json()).toEqual({ boards: [] });
+    // A project with no agents of its own: the only agent a phase may name is Factory's.
+    expect(await response.json()).toEqual({ boards: [], agents: [{ id: 'code-agent', name: 'Code agent' }] });
   });
 
   it('requires authentication and project membership', async () => {
@@ -876,6 +935,115 @@ describe('POST /web/factory/projects/:id/work-items/:workItemId/transition', () 
         metadata: expect.objectContaining({ ingressType: 'human', configVersion: 'factory-config-v1' }),
       }),
     );
+  });
+
+  describe('with a board engine that settles moves later', () => {
+    beforeEach(() => {
+      submitsMoves = true;
+      announcedMoves.length = 0;
+    });
+    afterEach(() => {
+      submitsMoves = false;
+      announcesMoves = true;
+      settlingFails = false;
+      settlingHeld = undefined;
+    });
+
+    it('answers 202 with an input id, and tells the board when the move landed', async () => {
+      const item = await createItem();
+      const res = await transition(item);
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ inputId: SUBMITTED_INPUT_ID });
+
+      await vi.waitFor(() => expect(announcedMoves).toHaveLength(1));
+      expect(announcedMoves[0]).toEqual({
+        scope: { orgId: 'org1', factoryProjectId: PROJECT_ID },
+        move: { inputId: SUBMITTED_INPUT_ID, status: 'accepted' },
+      });
+      expect((await listItems())[0]?.stages).toEqual(['planning']);
+    });
+
+    it('answers 202 while the move is still settling, and tells the board only once it has', async () => {
+      let settle = () => {};
+      settlingHeld = new Promise<void>(resolve => {
+        settle = resolve;
+      });
+      const item = await createItem();
+      const res = await transition(item);
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ inputId: SUBMITTED_INPUT_ID });
+      // The route answered with the move not made yet, and nothing told.
+      expect(announcedMoves).toEqual([]);
+      expect((await listItems())[0]?.stages).toEqual(['intake']);
+
+      settle();
+      await vi.waitFor(() => expect(announcedMoves).toHaveLength(1));
+      expect(announcedMoves[0]?.move).toEqual({ inputId: SUBMITTED_INPUT_ID, status: 'accepted' });
+      expect((await listItems())[0]?.stages).toEqual(['planning']);
+    });
+
+    it('answers a move its first checks refuse on the spot, as before', async () => {
+      const item = await createItem();
+      const res = await transition({ id: item.id, revision: item.revision + 5 });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ result: { status: 'rejected', code: 'stale' } });
+      expect(announcedMoves).toEqual([]);
+      expect((await listItems())[0]?.stages).toEqual(['intake']);
+    });
+
+    it('tells the board of a refusal that came after the 202, under its input id', async () => {
+      const item = await createItem();
+      const res = await transition(item, { stage: 'missing' });
+      expect(res.status).toBe(202);
+      const { inputId } = await res.json();
+
+      await vi.waitFor(() => expect(announcedMoves).toHaveLength(1));
+      expect(announcedMoves[0]?.move).toEqual({
+        inputId,
+        status: 'rejected',
+        code: 'invalid_transition',
+        reason: expect.stringContaining('does not allow moving from intake to missing'),
+      });
+      expect((await listItems())[0]?.stages).toEqual(['intake']);
+    });
+
+    it('tells the board the move failed when it broke after the 202', async () => {
+      settlingFails = true;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const item = await createItem();
+      const res = await transition(item);
+      expect(res.status).toBe(202);
+
+      await vi.waitFor(() => expect(announcedMoves).toHaveLength(1));
+      expect(announcedMoves[0]?.move).toEqual({
+        inputId: SUBMITTED_INPUT_ID,
+        status: 'rejected',
+        code: 'failed',
+        reason: 'Factory could not move the card. Try again.',
+      });
+      expect((await listItems())[0]?.stages).toEqual(['intake']);
+      warn.mockRestore();
+    });
+
+    it('answers the whole move, as before, when nothing can tell the board how it ended', async () => {
+      announcesMoves = false;
+      const item = await createItem();
+      const res = await transition(item);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ result: { status: 'accepted', stage: 'planning' } });
+      expect((await listItems())[0]?.stages).toEqual(['planning']);
+    });
+  });
+
+  it("hands the card's placement and the person's move to the board engine", async () => {
+    engineInputs = [];
+    const item = await createItem();
+    const res = await transition(item);
+    expect(res.status).toBe(200);
+    expect(engineInputs.map(input => [input.workItemId, input.stage, input.ingress.type])).toEqual([
+      [item.id, 'intake', expect.any(String)],
+      [item.id, 'planning', 'human'],
+    ]);
   });
 
   it('stamps the browser request onto the row a move leaves behind', async () => {
@@ -1483,17 +1651,74 @@ describe('POST /web/factory/projects/:id/runs/start', () => {
 });
 
 // ── Delete ───────────────────────────────────────────────────────────────
+describe('GET /web/factory/projects/:id/work-items/:workItemId/run-state', () => {
+  afterEach(() => {
+    describedCards = undefined;
+  });
+
+  async function createItem() {
+    const res = await json('POST', `/web/factory/projects/${PROJECT_ID}/work-items`, createBody());
+    return (await res.json()).workItem as { id: string };
+  }
+  const runState = (id: string, user: typeof orgUser | null = orgUser) =>
+    json('GET', `/web/factory/projects/${PROJECT_ID}/work-items/${id}/run-state`, undefined, user);
+
+  it("answers what the card's board engine recorded it doing", async () => {
+    const item = await createItem();
+    const recorded: FactoryCardRunState = {
+      state: 'needs_attention',
+      phase: 'planning',
+      probes: 0,
+      attempts: 5,
+      failure: 'run_failed',
+      reason: 'Agent run ended in error',
+    };
+    describedCards = new Map([[item.id, recorded]]);
+
+    const res = await runState(item.id);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toEqual({ runState: recorded });
+    expect(FACTORY_ROUTE_CONTRACTS.workItemRunState.responseSchema.parse(body)).toEqual(body);
+  });
+
+  it('answers no run state on an engine that records none, or for a card it has not recorded', async () => {
+    const item = await createItem();
+    expect(await (await runState(item.id)).json()).toEqual({});
+    describedCards = new Map();
+    expect(await (await runState(item.id)).json()).toEqual({});
+  });
+
+  it('answers 404 for a card of another organization or project, without asking the engine', async () => {
+    const item = await createItem();
+    const asked: string[] = [];
+    describedCards = new Map([[item.id, { state: 'running', phase: 'planning', probes: 0 }]]);
+    const get = describedCards.get.bind(describedCards);
+    describedCards.get = id => (asked.push(id), get(id));
+
+    expect((await runState(item.id, { workosId: 'u9', organizationId: 'org2' })).status).toBe(404);
+    expect((await runState('00000000-0000-4000-8000-000000000000')).status).toBe(404);
+    expect((await runState('not-a-card')).status).toBe(404);
+    expect(asked).toEqual([]);
+  });
+});
+
 describe('DELETE /web/factory/work-items/:id', () => {
   it('removes the item for the org', async () => {
     const created = await json('POST', `/web/factory/projects/${PROJECT_ID}/work-items`, createBody());
     const { workItem } = await created.json();
+    deletedCards.length = 0;
     const res = await json('DELETE', `/web/factory/work-items/${workItem.id}`);
     expect((await res.json()).ok).toBe(true);
     expect(await listItems()).toHaveLength(0);
+    // The board engine hears of the delete, to let go of what it kept for the card.
+    expect(deletedCards).toEqual([workItem.id]);
   });
 
   it('404s for unknown or cross-org items', async () => {
+    deletedCards.length = 0;
     expect((await json('DELETE', `/web/factory/work-items/00000000-0000-4000-8000-000000000099`)).status).toBe(404);
+    expect(deletedCards).toEqual([]);
   });
 });
 

@@ -1687,6 +1687,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async #createReview(input: CreateReviewInput) {
+    // A user OAuth token — a reviewer's PAT — authors the review as that user
+    // directly, so a separate account can approve a pull request the App
+    // opened. Connect signs the request as the installation and names an acting
+    // user, which cannot approve the App's own pull request, so an OAuth
+    // connection goes straight to GitHub with no acting-user header.
+    if (input.connection.type === 'oauth') {
+      return parseReview(await this.#createReviewWithToken(input, input.connection.accessToken));
+    }
     const review = await this.#client.request<GithubReview>(
       'POST',
       `${pullRequestPath(input, input.pullRequestId)}/reviews`,
@@ -1696,6 +1704,31 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       },
     );
     return parseReview(review);
+  }
+
+  /** Create a review as the user the token belongs to, by calling GitHub directly. */
+  async #createReviewWithToken(input: CreateReviewInput, accessToken: string): Promise<GithubReview> {
+    const { owner, repo } = splitRepository(input.sourceId);
+    const octokit = new Octokit({ auth: accessToken, request: { timeout: 15_000 } });
+    const { data } = await octokit.pulls.createReview({
+      owner,
+      repo,
+      pull_number: requirePositiveId(input.pullRequestId, 'pull request'),
+      body: input.body,
+      commit_id: input.commitId,
+      event: input.event ? reviewEvent(input.event) : undefined,
+    });
+    return {
+      id: data.id,
+      htmlUrl: data.html_url,
+      body: data.body ?? null,
+      state: data.state as GithubReview['state'],
+      commitId: data.commit_id ?? null,
+      submittedAt: data.submitted_at ?? null,
+      user: data.user
+        ? { login: data.user.login, avatarUrl: data.user.avatar_url ?? null, htmlUrl: data.user.html_url ?? null }
+        : null,
+    };
   }
 
   async #publishCommitCheck(input: PublishCommitCheckInput): Promise<CommitCheck> {

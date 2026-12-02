@@ -39,6 +39,12 @@ const server = createServer((_request, response) => {
 await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
 const { port } = server.address() as AddressInfo;
 
+// Every event the client takes over, so a refused release is checked against what the client
+// could still have removed rather than against the two listeners it happened to install.
+const countedEvents = ['beforeExit', 'SIGINT', 'SIGTERM', 'SIGHUP', 'exit', 'message'] as const;
+const listenerCounts = () => Object.fromEntries(countedEvents.map(event => [event, process.listenerCount(event)]));
+console.log(`host: baseline ${JSON.stringify(listenerCounts())}`);
+
 const mcp = new MCPClient({
   id: 'connect-cleanup-host',
   timeout: 5000,
@@ -66,12 +72,8 @@ console.log(
   })}`,
 );
 
-// The host refuses only the SIGTERM removal, so SIGHUP is the listener that shows whether the
-// release carried on past the refusal or abandoned what it could still have removed.
-console.log(
-  `host: listeners ${JSON.stringify({
-    SIGTERM: process.listenerCount('SIGTERM'),
-    SIGHUP: process.listenerCount('SIGHUP'),
-  })}`,
-);
+// The host refuses only the SIGTERM removal. The other events are what show whether the release
+// carried on past the refusal instead of abandoning what it could still have removed, and the
+// SIGTERM count shows the refused listener was not duplicated by the retry.
+console.log(`host: listeners ${JSON.stringify(listenerCounts())}`);
 process.exit(0);

@@ -1,3 +1,4 @@
+import { isRestoredWorkerControllerContext } from '../../../agent-controller/worker-run-binding';
 import { MastraFGAPermissions } from '../../../auth/ee';
 import type { IMastraLogger } from '../../../logger';
 import { noopLogger } from '../../../logger/noop-logger';
@@ -15,6 +16,7 @@ import { toStandardSchema } from '../../../schema';
 import {
   clearStepPartIndexes,
   findIterationOffsetInParts,
+  isFeedbackContinuation,
   findStepPartBoundaries,
   persistProcessorDataChunk,
   reconcileBufferedStepTexts,
@@ -35,7 +37,7 @@ import type { StructuredOutputOptions } from '../../types';
 import { isDurableAgentLike } from '../../types';
 import { assertExecutionOwned, isExecutionFenceError } from '../execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../memory-fga';
-import { getRunRegistryEntry } from '../run-registry';
+import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
 import { toLiveStructuredOutputSchema } from '../structured-output-null-transform';
 import type { AgentFinishEventData, DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
 import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
@@ -81,6 +83,8 @@ export interface DurableFinishSideEffectsResult {
   titleForStream?: Promise<string | undefined>;
   /** Chunks from the `structuredOutput.model` structuring pass, to publish before FINISH. */
   structuredOutputChunks?: ChunkType[];
+  /** The validated `structuredOutput` object, when the run asked for one. */
+  object?: unknown;
   /**
    * Chunks output processors wrote with `writer.custom()` in processOutputResult. Publish them
    * marked output-processed, after `structuredOutputChunks` and before the tripwire or FINISH,
@@ -96,16 +100,22 @@ export interface DurableFinishSideEffectsResult {
   };
 }
 
-function restoreRequestContext(
+function mergeRequestContextForFinalization(
   entries: Record<string, unknown> | undefined,
   fallback: RequestContext | undefined,
+  liveRunContext: RequestContext | undefined,
 ): RequestContext {
+  if (liveRunContext) return liveRunContext;
   if (!entries) return fallback ?? new RequestContext();
 
   const restored = new RequestContext<unknown>(fallback?.entries());
   // The snapshot's token and signed-in user belong to whoever started the run;
   // the live ones in `fallback` are kept.
-  for (const [key, value] of Object.entries(withoutLiveRequestKeys(entries))) restored.set(key, value);
+  const controller = fallback?.get('controller');
+  for (const [key, value] of Object.entries(withoutLiveRequestKeys(entries))) {
+    if (key === 'controller' && isRestoredWorkerControllerContext(controller)) continue;
+    restored.set(key, value);
+  }
   restoreRunAgentScopes(restored);
   return restored;
 }
@@ -168,6 +178,7 @@ export async function runDurableFinishSideEffects({
         agentId: initData.agentId,
         // initData read back from a snapshot may keep saved messages as refs.
         input: { ...initData, messageListState },
+        requestContext,
         logger: effectiveLogger,
       });
       rebuiltSaveQueueManager = resolved.saveQueueManager;
@@ -182,7 +193,11 @@ export async function runDurableFinishSideEffects({
     }
   }
 
-  const effectiveRequestContext = restoreRequestContext(initData.requestContextEntries, requestContext);
+  const effectiveRequestContext = mergeRequestContextForFinalization(
+    initData.requestContextEntries,
+    requestContext,
+    getLiveRunRequestContext(registryEntry, runId, requestContext),
+  );
   // Snapshots drop MastraMemory (it holds a live instance), but memory processors read
   // memoryConfig (e.g. readOnly) from it. Restore it from durable state when it's missing.
   if (!effectiveRequestContext.has('MastraMemory') && durableState?.threadId) {
@@ -226,11 +241,13 @@ export async function runDurableFinishSideEffects({
       ? toLiveStructuredOutputSchema(structuredOutput.schema, structuredOutput.nullToUndefined)
       : undefined);
   let structuredOutputChunks: ChunkType[] | undefined;
+  let object: unknown;
   // The structuring model reads tool calls and results too, so a tool-only answer still qualifies.
   const structuringParts = structuredOutput?.hasStructuringModel ? responseStreamParts(messageList) : undefined;
   if (structuredOutputSchema && (structuredOutputText.trim() || structuringParts?.length)) {
     const finishReason = outputResult?.finishReason;
     const truncated = finishReason === 'length' || finishReason === 'content-filter';
+    const failed = finishReason === 'abort' || finishReason === 'error';
     const errorStrategy = liveStructuredOutput ? liveStructuredOutput.errorStrategy : structuredOutput?.errorStrategy;
     const fallbackValue = liveStructuredOutput ? liveStructuredOutput.fallbackValue : structuredOutput?.fallbackValue;
     let value: unknown;
@@ -239,7 +256,6 @@ export async function runDurableFinishSideEffects({
       // separate structuring model turns that answer into the object.
       const structuringModel = liveStructuredOutput?.model ?? structuredOutput.structuringModelConfig?.originalConfig;
       // Never structure partial text from an aborted or failed turn.
-      const failed = finishReason === 'abort' || finishReason === 'error';
       if (structuringModel && !truncated && !failed) {
         structuredOutputChunks = await runStructuringPass({
           options: {
@@ -272,6 +288,8 @@ export async function runDurableFinishSideEffects({
     const lastAssistantMessage = messageList.get.response
       .db()
       .findLast(message => message.role === 'assistant' && !message.content?.metadata?.completionResult);
+    // The caller of a failed or aborted run gets no object.
+    object = failed ? undefined : value;
     if (value !== undefined && lastAssistantMessage) {
       lastAssistantMessage.content.metadata = {
         ...lastAssistantMessage.content.metadata,
@@ -337,16 +355,7 @@ export async function runDurableFinishSideEffects({
       });
       const steps = outputResult?.steps;
       const lastStep = steps?.at(-1);
-      const responses = messageList.get.response.db();
-      const feedbackContinuation =
-        steps &&
-        steps.length > 1 &&
-        responses.some(msg => {
-          const result = msg.content.metadata?.completionResult;
-          return (
-            result && typeof result === 'object' && 'suppressFeedback' in result && result.suppressFeedback === true
-          );
-        });
+      const feedbackContinuation = isFeedbackContinuation(messageList, steps);
       const reply = feedbackContinuation ? resolveOutputMessageSkippingCompletionChecks(messageList) : undefined;
       const parts = reply?.content.parts;
       const offset = parts ? findIterationOffsetInParts(parts, lastStep?.text) : undefined;
@@ -489,14 +498,9 @@ export async function runDurableFinishSideEffects({
   let titleGeneration: Promise<void> | undefined;
   let titleForStream: Promise<string | undefined> | undefined;
 
-  // Same exclusions as the persistence block above: an observational-memory run writes no
-  // messages here, and titling it would create a thread row holding a title and nothing else.
-  if (
-    durableState?.threadId &&
-    durableState?.resourceId &&
-    !durableState.observationalMemory &&
-    !durableState.memoryConfig?.readOnly
-  ) {
+  // Observational-memory runs are titled too, as with the regular Agent: the OM processor persists
+  // the turn itself. The title write is update-only, so a thread deleted meanwhile stays deleted.
+  if (durableState?.threadId && durableState?.resourceId && !durableState.memoryConfig?.readOnly) {
     const titleArgs: GenerateThreadTitleArgs = {
       threadId: durableState.threadId,
       resourceId: durableState.resourceId,
@@ -507,9 +511,15 @@ export async function runDurableFinishSideEffects({
     };
 
     const generateThreadTitle = registryEntry?.generateThreadTitle;
-    await authorizeMemory!(MastraFGAPermissions.MEMORY_READ);
-    await authorizeMemory!(MastraFGAPermissions.MEMORY_WRITE);
+    const authorizeTitle = async () => {
+      await authorizeMemory!(MastraFGAPermissions.MEMORY_READ);
+      await authorizeMemory!(MastraFGAPermissions.MEMORY_WRITE);
+    };
+    // A denial fails a regular run's finalization, as its message save does. An OM run's turn is
+    // already persisted, so a denied title is skipped rather than failing the completed turn.
+    if (!durableState.observationalMemory) await authorizeTitle();
     const savedTitle = (async (): Promise<string | undefined> => {
+      if (durableState.observationalMemory) await authorizeTitle();
       if (generateThreadTitle) {
         return generateThreadTitle(titleArgs);
       } else if (mastra) {
@@ -547,6 +557,7 @@ export async function runDurableFinishSideEffects({
     titleGeneration,
     titleForStream,
     structuredOutputChunks,
+    object,
     outputResultChunks,
   };
 }
@@ -601,6 +612,19 @@ export function deadlineMessageListState(
 }
 
 /**
+ * The ids of the signals a transcript holds: a signal's message id is its signal id. A total deadline closes a run
+ * that stores its signals with the ids of the transcript it saves, so exactly the signals that reach memory are
+ * deleted and the run's other rows are left to the thread's next run.
+ */
+export function transcriptSignalIds(messageListState: SerializedMessageListState): string[] {
+  return new MessageList()
+    .deserialize(messageListState)
+    .get.all.db()
+    .filter(message => message.role === 'signal')
+    .map(message => message.id);
+}
+
+/**
  * Give the output processors (and with them memory) their one pass when a total deadline ends a
  * durable run. The run never reaches its finish step, so this runs over what the deadline saves
  * (see `deadlineMessageListState`), as the default loop's deadline pass does.
@@ -611,6 +635,7 @@ export async function runDurableDeadlineOutputPass({
   messageListState,
   cutOffText,
   entry,
+  executionId,
   mastra,
   tracingContext,
   logger,
@@ -623,13 +648,18 @@ export async function runDurableDeadlineOutputPass({
   messageListState: SerializedMessageListState;
   cutOffText?: string;
   entry: RunRegistryEntry;
+  executionId: string;
   mastra?: Mastra;
   /** The run's agent span, so the deadline pass shows in the run's trace as the finish pass does. */
   tracingContext?: TracingContext;
   logger: IMastraLogger;
 }): Promise<void> {
   const durableState = initData.state;
-  const requestContext = restoreRequestContext(initData.requestContextEntries, entry.requestContext);
+  const requestContext = mergeRequestContextForFinalization(
+    initData.requestContextEntries,
+    undefined,
+    getLiveRunRequestContext(entry, runId, undefined, executionId),
+  );
   if (!requestContext.has('MastraMemory') && durableState?.threadId) {
     requestContext.set('MastraMemory', {
       thread: { id: durableState.threadId },
@@ -921,7 +951,6 @@ export async function generateDurableThreadTitle({
   agent,
   memory,
   threadId,
-  resourceId,
   memoryConfig,
   messageListState,
   requestContext,
@@ -951,25 +980,19 @@ export async function generateDurableThreadTitle({
   );
   if (!title) return undefined;
 
-  // genTitle is a model round trip, so another writer may have created the thread in the
-  // meantime. Re-read before falling back to createThread, which upserts the whole row and
-  // would drop metadata that writer stored.
-  const currentThread = thread ?? (await memory.getThreadById({ threadId }));
-
-  if (currentThread) {
-    await memory.updateThread({
-      id: threadId,
-      title,
-      metadata: currentThread.metadata ?? {},
-      memoryConfig,
-    });
-  } else {
-    await memory.createThread({
-      threadId,
-      resourceId,
-      memoryConfig,
-      title,
-    });
+  // Update-only write, as with the regular Agent (#25203): preparation created the thread, so a
+  // missing row means it was deleted while the title was generating, and an upsert would resurrect
+  // it. Omitting metadata keeps whatever other writers (e.g. the OM cursor) stored meanwhile.
+  if (!thread && !(await memory.getThreadById({ threadId }))) {
+    agent.__getLogger().debug('Skipping generated title save: thread was deleted', { threadId });
+    return undefined;
+  }
+  try {
+    await memory.updateThread({ id: threadId, title, memoryConfig });
+  } catch (error) {
+    // A delete can still land between the check and the update; only swallow that case.
+    if (!(await memory.getThreadById({ threadId }))) return undefined;
+    throw error;
   }
   return title;
 }

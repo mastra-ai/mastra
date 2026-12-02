@@ -1,4 +1,5 @@
 import { Agent } from '@mastra/core/agent';
+import { createScorer } from '@mastra/core/evals';
 import { EventEmitterPubSub } from '@mastra/core/events';
 import type { Event } from '@mastra/core/events';
 import { coreFeatures } from '@mastra/core/features';
@@ -132,6 +133,13 @@ describe('Datasets Handlers', () => {
       }
     }`);
 
+    beforeEach(() => {
+      mastra.addScorer(
+        createScorer({ id: 'my-scorer', description: 'Always 1' }).generateScore(() => 1),
+        'my-scorer',
+      );
+    });
+
     async function triggerAndReadBack(body: unknown) {
       const dataset = await mastra.datasets.create({ name: 'Experiment Trigger DS' });
       await dataset.addItem({ input: { prompt: 'hello' } });
@@ -215,6 +223,20 @@ describe('Datasets Handlers', () => {
         versions: { defaultStatus: 'published' },
       });
       expect(experiment?.datasetVersion).toBe(1);
+    });
+
+    it('returns 400 and creates no experiment when a scorer id is unknown', async () => {
+      const dataset = await mastra.datasets.create({ name: 'Unknown scorer DS' });
+      await dataset.addItem({ input: { prompt: 'hello' } });
+
+      await expect(
+        TRIGGER_EXPERIMENT_ROUTE.handler({
+          ...createTestServerContext({ mastra }),
+          datasetId: dataset.id,
+          ...TRIGGER_EXPERIMENT_ROUTE.bodySchema.parse({ ...issueReproductionBody, scorerIds: ['typo-scorer'] }),
+        } as any),
+      ).rejects.toMatchObject({ status: 400, message: expect.stringContaining('typo-scorer') });
+      expect((await dataset.listExperiments({ page: 0, perPage: 10 })).experiments).toHaveLength(0);
     });
 
     it('converts a live RequestContext before forwarding to the dataset', async () => {
@@ -2389,6 +2411,52 @@ describe('Datasets Handlers', () => {
         input: { q: 'no-ctx' },
       } as any);
       expect(bare.requestContext).toBeUndefined();
+    });
+
+    it('does not persist the signed-in user that auth writes into the request context', async () => {
+      const dataset = await mastra.datasets.create({ name: 'Auth Context DS' });
+      const user = { id: 'user-1', email: 'jane@example.com' };
+
+      // Auth writes the user, permissions and roles under mastra__* keys and
+      // under the legacy `user`, `userPermissions` and `userRoles` aliases.
+      const signedInContext = () => {
+        const serverContext = createTestServerContext({ mastra });
+        serverContext.requestContext.set('mastra__user', user);
+        serverContext.requestContext.set('user', user);
+        serverContext.requestContext.set('mastra__userPermissions', ['*']);
+        serverContext.requestContext.set('userPermissions', ['*']);
+        serverContext.requestContext.set('mastra__userRoles', ['admin']);
+        serverContext.requestContext.set('userRoles', ['admin']);
+        return serverContext;
+      };
+
+      const addContext = signedInContext();
+      addContext.requestContext.set('locale', 'fr-FR');
+      const added = await ADD_ITEM_ROUTE.handler({
+        ...addContext,
+        datasetId: dataset.id,
+        input: { q: 'auth' },
+      } as any);
+      expect(added.requestContext).toEqual({ locale: 'fr-FR' });
+
+      // Editing only the input keeps the item's saved request context.
+      const updated = await UPDATE_ITEM_ROUTE.handler({
+        ...signedInContext(),
+        datasetId: dataset.id,
+        itemId: added.id,
+        input: { q: 'auth edited' },
+      } as any);
+      expect(updated.requestContext).toEqual({ locale: 'fr-FR' });
+
+      // Without auth, a caller's own `user` key is kept.
+      const noAuthContext = createTestServerContext({ mastra });
+      noAuthContext.requestContext.set('user', 'tester');
+      const noAuth = await ADD_ITEM_ROUTE.handler({
+        ...noAuthContext,
+        datasetId: dataset.id,
+        input: { q: 'no auth' },
+      } as any);
+      expect(noAuth.requestContext).toEqual({ user: 'tester' });
     });
 
     it('maps non-plain-object dataset item payloads to HTTP 400', async () => {

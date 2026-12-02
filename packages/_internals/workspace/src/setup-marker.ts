@@ -92,6 +92,83 @@ export function guardedSetupCommand({ repoDir, command, continueOnFailure }: Gua
   );
 }
 
+/**
+ * One file per repository directory the build could not clone, fetch or
+ * check out while told to continue, holding the end of git's error output.
+ * That repository's setup commands and marker are skipped, so consumers
+ * check this before anything else about the repository.
+ */
+export const CLONE_FAILED_MARKER_DIR = '.mastra-sandbox/clone-failed';
+
+/** The clone-failure file of one repository, keyed by the clone directory name. */
+export function repoCloneFailedPath(repoDir: string): string {
+  return `${CLONE_FAILED_MARKER_DIR}/${repoDir}`;
+}
+
+export interface GuardedRepoStepsOptions {
+  /** Clone directory, relative to the build cwd. Shell-safe (`[\w.-]` only). */
+  repoDir: string;
+  /** The clone step. */
+  cloneCommand: string;
+  /** Steps that pin the clone to a commit (fetch, checkout), in order. */
+  pinCommands: string[];
+  /** Setup commands, each run inside `repoDir`. */
+  setupCommands: string[];
+  /** The step that writes this repository's setup marker. */
+  markerCommand: string;
+  /**
+   * When true a clone or pin failure writes {@link repoCloneFailedPath} and
+   * the later steps of this repository are skipped, and a setup failure is
+   * recorded as in {@link guardedSetupCommand}. Every step exits 0, so the
+   * build carries on with the other repositories.
+   */
+  continueOnFailure: boolean;
+  /** Seconds a guarded clone or pin step waits before its one retry. Defaults to 5. */
+  retryDelaySeconds?: number;
+}
+
+/**
+ * Every build step of one repository: clone, pin, setup, marker.
+ *
+ * Without the guard these are the plain steps and any failure fails the
+ * build. With it, a repository that can't be cloned (no access, deleted, a
+ * bad commit) fails on its own. The first pin step clones again when the
+ * cached clone step failed, so access granted later is picked up by the next
+ * build of a new commit; an unpinned repository retries only when the clone
+ * step itself reruns.
+ */
+export function guardedRepoSteps({
+  repoDir,
+  cloneCommand,
+  pinCommands,
+  setupCommands,
+  markerCommand,
+  continueOnFailure,
+  retryDelaySeconds = 5,
+}: GuardedRepoStepsOptions): string[] {
+  if (!REPO_DIR_PATTERN.test(repoDir)) {
+    throw new TypeError(`Repository directory "${repoDir}" must match ${REPO_DIR_PATTERN}.`);
+  }
+  const setup = setupCommands.map(command => guardedSetupCommand({ repoDir, command, continueOnFailure }));
+  if (!continueOnFailure) return [cloneCommand, ...pinCommands, ...setup, markerCommand];
+  const failed = repoCloneFailedPath(repoDir);
+  const errors = `${failed}.err`;
+  // git's stderr lands in a scratch file that becomes the failure file only
+  // when the command fails; the build log still gets it on failure.
+  // A failing clone or pin is tried once more, so a network blip doesn't fail
+  // the repository; the second attempt's error is the one at the end of the file.
+  const recorded = (command: string, cleanup = '') =>
+    `mkdir -p "${CLONE_FAILED_MARKER_DIR}" && { ( ${command} || { sleep ${retryDelaySeconds}; ${cleanup}${command}; } ) 2> "${errors}" && rm -f "${errors}" || { cat "${errors}" >&2; ${cleanup}mv "${errors}" "${failed}"; }; }`;
+  const clone = `rm -f "${failed}" && ${recorded(cloneCommand, `rm -rf "${repoDir}"; `)}`;
+  const skipIfFailed = (step: string) => `[ -e "${failed}" ] || { ${step}; }`;
+  const pins = pinCommands.map((command, index) =>
+    index === 0
+      ? `if [ -e "${failed}" ]; then ${clone}; fi; ${skipIfFailed(recorded(command))}`
+      : skipIfFailed(recorded(command)),
+  );
+  return [clone, ...pins, ...setup.map(skipIfFailed), skipIfFailed(markerCommand)];
+}
+
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
