@@ -101,6 +101,7 @@ export class KnowledgeScopeRuntime {
       .map(([name, declaration]): [string, KnowledgeScopeDeclaration] => {
         // A value from a newer core degrades to the default (created at write start) instead of
         // skipping the declaration.
+        if (!declaration || typeof declaration !== 'object') return [name, declaration];
         if (declaration.create === undefined || declaration.create === 'on-write') return [name, declaration];
         this.warn(
           `Knowledge ignored the store's create value ${JSON.stringify(declaration.create)} on "${name}"; its scopes are created when a write run starts.`,
