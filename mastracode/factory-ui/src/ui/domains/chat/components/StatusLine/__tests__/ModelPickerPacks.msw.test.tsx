@@ -287,6 +287,27 @@ describe('ModelPicker packs', () => {
     expect(requests.map(request => request.selection)).toEqual([{ kind: 'default' }]);
   });
 
+  it('saves no model when the selection cannot be read again before a thinking change', async () => {
+    const user = userEvent.setup();
+    const { client, requests } = renderPicker({
+      modelId: 'openai/gpt-5',
+      modelSelection: { kind: 'pack', packId: quick.id },
+    });
+
+    await openPacks(user);
+    expect(await screen.findByRole('group', { name: 'Thinking: Low (Quick pack)' })).toBeInTheDocument();
+    // The card moved phase and the next read of the selection fails: the cached one names the phase it left.
+    server.use(http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({}, { status: 500 })));
+    const ramp = screen.getByRole('slider', { name: 'Thinking' });
+    await waitFor(() => expect(ramp).toBeEnabled());
+    fireEvent.change(ramp, { target: { value: '3' } });
+    fireEvent.keyUp(ramp);
+    await waitForMutationsIdle(client);
+
+    expect(await screen.findByText('Request failed (500)')).toBeInTheDocument();
+    expect(requests).toEqual([]);
+  });
+
   it("runs the pack's first model exactly when the thinking level changes on a pack", async () => {
     const user = userEvent.setup();
     const { client, requests } = renderPicker({

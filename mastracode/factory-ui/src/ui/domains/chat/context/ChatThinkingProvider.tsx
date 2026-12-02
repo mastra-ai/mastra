@@ -106,7 +106,9 @@ function useLiveThinking(): Omit<ChatThinkingApi, 'sessionLevel'> {
   // The card may have moved phase since the selection was read: a level saved on that stale model would pin it.
   const currentModel = async () => {
     if (switching) return { modelId: activeModelId, carriesLevel: Boolean(selectedPack || followsPhaseModel) };
-    const { data } = await sessionModelsQuery.refetch();
+    const { data, error } = await sessionModelsQuery.refetch();
+    // A failed read still returns the cached selection, which may name the phase the card left.
+    if (error) throw error;
     const fresh = data?.modelSelection;
     if (fresh?.kind === 'pack') {
       const pack = data?.modelPacks?.find(candidate => candidate.id === fresh.packId);
