@@ -803,7 +803,7 @@ Configure the scope through:
 
 By default, a thread can recall observations from your earlier threads in the same project. To start new threads with no memory of earlier ones, run `/settings` and turn on "New threads: isolated memory". The setting applies to every thread created after you turn it on, including `/new` and `mastracode --new`.
 
-Each thread keeps the memory it was created with, so turning the setting off later doesn't change threads that are already isolated, and turning it on doesn't change existing threads. An isolated thread keeps its observations and recall inside itself, even when `omScope` is `resource`. Isolation only limits what the isolated thread reads: threads that share memory can still recall its messages. A cloned thread keeps its source thread's memory. If Mastra Code can't save a new thread's isolated memory, the thread's next run stops with an error instead of using shared memory. Knowledge isn't part of this setting. Turn it off with its own `/settings` toggle.
+Each thread keeps the memory it was created with, so turning the setting off later doesn't change threads that are already isolated, and turning it on doesn't change existing threads. An isolated thread keeps its observations and recall inside itself, even when `omScope` is `resource`. Isolation only limits what the isolated thread reads: threads that share memory can still recall its messages. A cloned thread keeps its source thread's memory. Knowledge isn't part of this setting. Turn it off with its own `/settings` toggle.
 
 ### OM model settings
 

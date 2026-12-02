@@ -106,7 +106,8 @@ const isRecallScope = (value: unknown): value is RecallScope => value === 'threa
 
 /** A write of a thread's isolated scope that hasn't been confirmed in storage yet. */
 interface UnsavedRecallScope {
-  readonly done: Promise<void>;
+  /** Resolves true once the scope is stored (or no longer needs saving), false when this attempt failed. */
+  readonly saved: Promise<boolean>;
   readonly save: () => Promise<void>;
 }
 
@@ -120,7 +121,7 @@ export interface ThreadRecallScopes {
    * A promise stands in while a new clone's source scope is still being read.
    */
   readonly scopes: Map<string, RecallScope | Promise<RecallScope>>;
-  /** Isolated scopes whose write hasn't been confirmed yet. Runs on these threads wait for it. */
+  /** Isolated scopes whose write hasn't been confirmed yet. Memory on these threads waits for it. */
   readonly unsaved: Map<string, UnsavedRecallScope>;
 }
 
@@ -187,69 +188,76 @@ function trackRecallScopeSave(
   recallScopes: ThreadRecallScopes,
   threadId: string,
   save: () => Promise<void>,
-): Promise<void> {
-  const entry: UnsavedRecallScope = { done: save(), save };
+): Promise<boolean> {
+  const entry: UnsavedRecallScope = {
+    save,
+    saved: save().then(
+      () => true,
+      error => {
+        console.warn(
+          `Failed to save the isolated memory scope of thread ${threadId}; retrying before its next run`,
+          error,
+        );
+        return false;
+      },
+    ),
+  };
   recallScopes.unsaved.set(threadId, entry);
-  return entry.done.then(() => {
-    if (recallScopes.unsaved.get(threadId) === entry) recallScopes.unsaved.delete(threadId);
+  void entry.saved.then(saved => {
+    if (saved && recallScopes.unsaved.get(threadId) === entry) recallScopes.unsaved.delete(threadId);
   });
+  return entry.saved;
 }
 
 /**
  * Writes a new thread's scope to its metadata. Core's setSettingOn drops storage errors, so the
- * row is read back. An isolated scope that didn't land stays tracked until a run saves it: without
- * it, the thread would share memory after a restart. A shared scope needs no tracking because a
- * thread with no stored scope already shares memory.
+ * row is read back, and a missing row counts as unsaved. An isolated scope that didn't land stays
+ * tracked and is retried before the thread next resolves memory, so its first run waits for the
+ * write and a later run retries it. A shared scope needs no tracking because a thread with no
+ * stored scope already shares memory.
+ *
+ * Known gap: persisting the scope in the row core writes when it creates the thread would need a
+ * core hook. Without one, if the write fails and the process exits before a retry succeeds, the
+ * thread is stored with no scope and shares memory when it is resumed. Memory waits for the write,
+ * so such a thread has no runs on it yet.
  */
 function saveRecallScope(
   session: Session<Record<string, unknown>>,
   recallScopes: ThreadRecallScopes,
   threadId: string,
   scope: RecallScope,
-): Promise<void> {
+): Promise<unknown> {
   const save = async () => {
+    // The thread was deleted, or replaced by a new thread with the same id and its own scope.
+    if (recallScopes.scopes.get(threadId) !== scope) return;
     await session.thread.setSettingOn({ threadId, key: RECALL_SCOPE_KEY, value: scope });
     const stored = await session.thread.getById({ threadId });
-    // No row means the controller has no storage, so there is nothing to lose on restart.
-    if (stored && stored.metadata?.[RECALL_SCOPE_KEY] !== scope) {
+    if (stored?.metadata?.[RECALL_SCOPE_KEY] !== scope) {
       throw new Error(`Thread ${threadId}'s memory scope was not saved`);
     }
   };
-  return scope === 'thread' ? trackRecallScopeSave(recallScopes, threadId, save) : save();
+  return scope === 'thread' ? trackRecallScopeSave(recallScopes, threadId, save) : save().catch(() => {});
 }
 
 /**
- * Waits for a thread's pending isolated-scope write and retries one that failed. Rejects when the
- * scope still can't be saved, so the run stops instead of leaving a thread that would share
- * memory after a restart.
+ * Waits for a thread's pending isolated-scope write and retries one that failed. The first caller
+ * to see a failed attempt starts the retry and callers waiting on the same attempt join it, so
+ * concurrent callers share one retry. A failure doesn't throw: memory
+ * resolves during thread creation, cloning and deletion too, and those must keep working. The
+ * thread's in-process scope stays isolated meanwhile.
  */
 async function ensureRecallScopeSaved(recallScopes: ThreadRecallScopes, threadId: string): Promise<void> {
   const entry = recallScopes.unsaved.get(threadId);
-  if (!entry) return;
-  const saved = await entry.done.then(
-    () => true,
-    () => false,
-  );
-  // Another run already retried; wait for that attempt instead.
-  if (recallScopes.unsaved.get(threadId) !== entry) return ensureRecallScopeSaved(recallScopes, threadId);
-  if (saved) {
-    recallScopes.unsaved.delete(threadId);
-    return;
-  }
-  try {
-    await trackRecallScopeSave(recallScopes, threadId, entry.save);
-  } catch (error) {
-    throw new Error(
-      "Couldn't save this thread's isolated memory setting, so the run stopped instead of risking shared memory after a restart. Try again once storage is available.",
-      { cause: error },
-    );
-  }
+  if (!entry || (await entry.saved)) return;
+  const current = recallScopes.unsaved.get(threadId);
+  if (current === entry) await trackRecallScopeSave(recallScopes, threadId, entry.save);
+  else await current?.saved;
 }
 
 /**
  * Wraps a memory resolver so the recall scope of the thread a run is bound to is loaded from that
  * thread's stored metadata before memory resolves, and memory reads it with getThreadRecallScope.
- * A run on a new isolated thread also waits until the thread's scope is stored.
+ * Memory on a new isolated thread also waits for, and if needed retries, the thread's scope write.
  */
 export function withThreadRecallScope<T>(
   resolve: (ctx: { requestContext: RequestContext }) => T,
@@ -341,9 +349,14 @@ export function attachOMThreadStatePersistence(
   session.subscribe(event => {
     if (event.type === 'thread_created' && options) {
       void applyCreatedThreadRecallScope(session, event.thread, options).catch(() => {
-        // Don't crash the TUI if storage hiccups. A failed isolated-scope write is retried before
-        // the thread's next run, and that run fails if the scope still can't be saved.
+        // Only a clone's source lookup rejects here. The clone resolves from storage on its next run.
       });
+    }
+    if (event.type === 'thread_deleted' && options) {
+      // Drop the deleted thread's scope so a pending retry can't write it onto a new thread that
+      // reuses the id.
+      options.recallScopes.scopes.delete(event.threadId);
+      options.recallScopes.unsaved.delete(event.threadId);
     }
     if (event.type === 'thread_changed' || event.type === 'thread_created') {
       const threadId = event.type === 'thread_changed' ? event.threadId : event.thread.id;

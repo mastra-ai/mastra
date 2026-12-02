@@ -14,17 +14,21 @@ const PROMPT = 'Reply with the isolated thread phrase.';
 let appDataDir: string | undefined;
 let dbPath: string | undefined;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function readThreadMetadata(sql: string, ...params: string[]): Record<string, unknown> | undefined {
   assert.ok(dbPath, 'prepare records the database path');
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const row = db.prepare(sql).get(...params) as { metadata: string | null } | undefined;
-    if (!row) return undefined;
-    try {
-      return JSON.parse(row.metadata ?? '{}') as Record<string, unknown>;
-    } catch (error) {
-      throw new Error(`Unreadable thread metadata: ${String(row.metadata)}`, { cause: error });
-    }
+    const row: unknown = db.prepare(sql).get(...params);
+    if (row === undefined) return undefined;
+    const raw = isRecord(row) ? row.metadata : undefined;
+    if (raw === null) return {};
+    const metadata: unknown = typeof raw === 'string' ? JSON.parse(raw) : undefined;
+    if (!isRecord(metadata)) throw new Error(`Thread metadata is not an object: ${String(raw)}`);
+    return metadata;
   } finally {
     db.close();
   }

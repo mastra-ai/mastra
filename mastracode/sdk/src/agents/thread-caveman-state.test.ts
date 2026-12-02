@@ -2,6 +2,7 @@ import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
+import { Memory } from '@mastra/memory';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -365,25 +366,34 @@ describe('thread recall scope', () => {
 
 describe('isolated thread scope on a real controller', () => {
   /**
-   * A controller on a real in-memory store whose thread saves fail while `faults.failing` is set.
-   * Core's setSettingOn swallows storage errors, so the only sign of a lost scope write is the
-   * stored row.
+   * A controller on a real in-memory store whose agent memory goes through withThreadRecallScope,
+   * so creating a thread resolves memory the way Mastra Code does. Thread saves that carry a recall
+   * scope fail while `faults.failing` is set. Core's setSettingOn swallows storage errors, so the
+   * only sign of a lost scope write is the stored row.
    */
-  async function createStoredController() {
+  async function createStoredController(newThreadRecallScope: () => RecallScope) {
     const storage = new InMemoryStore();
     const memoryStore = (await storage.getStore('memory'))!;
     const saveThread = memoryStore.saveThread.bind(memoryStore);
-    const faults = { failing: false };
+    const faults = { failing: false, scopeWrites: 0 };
     memoryStore.saveThread = async args => {
-      if (faults.failing && args.thread.metadata?.recallScope !== undefined) throw new Error('disk full');
+      if (args.thread.metadata?.recallScope !== undefined) {
+        faults.scopeWrites++;
+        if (faults.failing) throw new Error('disk full');
+      }
       return saveThread(args);
     };
+    const recallScopes = createThreadRecallScopes();
+    const readMetadata: ReadThreadMetadata = async threadId =>
+      (await controller.queryThreadById({ threadId }))?.metadata;
+    const memory = new Memory({ storage });
     const resourceId = `recall-scope-${Date.now()}`;
     const agent = new Agent({
       id: 'code-agent',
       name: 'recall-scope-test',
       instructions: 'recall scope test',
       model: createMockModel({ mockText: 'ok' }),
+      memory: withThreadRecallScope(() => memory, readMetadata, recallScopes),
     });
     const controller = new AgentController({
       id: 'recall-scope-controller',
@@ -393,9 +403,9 @@ describe('isolated thread scope on a real controller', () => {
     } as never);
     await controller.init();
     const session = await controller.createSession({ id: 'recall-scope-session', ownerId: 'owner', resourceId });
-    const readMetadata: ReadThreadMetadata = async threadId =>
-      (await controller.queryThreadById({ threadId }))?.metadata;
-    return { session, faults, readMetadata };
+    attachOMThreadStatePersistence(session as never, { recallScopes, newThreadRecallScope });
+    const storedThreadIds = async () => (await session.thread.list()).map(thread => thread.id);
+    return { session, faults, readMetadata, recallScopes, storedThreadIds, memoryStore };
   }
 
   /** Resolves memory for a run on the thread and reports the scope memory saw. */
@@ -410,18 +420,14 @@ describe('isolated thread scope on a real controller', () => {
   }
 
   async function createIsolatedThreadWhileStorageFails() {
-    const stored = await createStoredController();
-    const recallScopes = createThreadRecallScopes();
-    attachOMThreadStatePersistence(stored.session as never, {
-      recallScopes,
-      newThreadRecallScope: () => 'thread' satisfies RecallScope,
-    });
+    const stored = await createStoredController(() => 'thread');
+    const before = await stored.storedThreadIds();
     stored.faults.failing = true;
+    // /new during the outage still creates exactly one thread.
     const thread = await stored.session.thread.create();
-    // Let the thread_created write attempt fail.
-    await new Promise(resolve => setTimeout(resolve, 10));
+    expect((await stored.storedThreadIds()).sort()).toEqual([...before, thread.id].sort());
     expect((await stored.readMetadata(thread.id))?.recallScope).toBeUndefined();
-    return { ...stored, recallScopes, threadId: thread.id };
+    return { ...stored, threadId: thread.id };
   }
 
   it('keeps a new isolated thread isolated after a restart when its first scope save fails', async () => {
@@ -434,25 +440,52 @@ describe('isolated thread scope on a real controller', () => {
     expect(await startRun(createThreadRecallScopes(), threadId, readMetadata)).toBe('thread');
   }, 30_000);
 
-  it("stops the run instead of sharing memory while a new isolated thread's scope can't be saved", async () => {
+  it('keeps the thread isolated while storage is down and shares one retry between waiting runs', async () => {
     const { faults, readMetadata, recallScopes, threadId } = await createIsolatedThreadWhileStorageFails();
 
-    await expect(startRun(recallScopes, threadId, readMetadata)).rejects.toThrow(
-      "Couldn't save this thread's isolated memory setting",
-    );
+    const writesBefore = faults.scopeWrites;
+    const scopes = await Promise.all(Array.from({ length: 6 }, () => startRun(recallScopes, threadId, readMetadata)));
+    expect(scopes).toEqual(Array(6).fill('thread'));
+    expect(faults.scopeWrites - writesBefore).toBe(1);
 
     faults.failing = false;
     expect(await startRun(recallScopes, threadId, readMetadata)).toBe('thread');
     expect((await readMetadata(threadId))?.recallScope).toBe('thread');
   }, 30_000);
 
+  it('counts a missing thread row as unsaved and stamps the row once it exists again', async () => {
+    const { faults, readMetadata, recallScopes, threadId, memoryStore } = await createIsolatedThreadWhileStorageFails();
+    const row = (await memoryStore.getThreadById({ threadId }))!;
+    // The row goes missing behind the session's back, then a message save writes it again
+    // without a scope.
+    await memoryStore.deleteThread({ threadId });
+    faults.failing = false;
+    expect(await startRun(recallScopes, threadId, readMetadata)).toBe('thread');
+    expect(await readMetadata(threadId)).toBeUndefined();
+
+    await memoryStore.saveThread({ thread: row });
+    expect(await startRun(recallScopes, threadId, readMetadata)).toBe('thread');
+    expect((await readMetadata(threadId))?.recallScope).toBe('thread');
+  }, 30_000);
+
+  it("doesn't write a deleted thread's isolated scope onto a new thread that reuses its id", async () => {
+    let setting: RecallScope = 'thread';
+    const { session, faults, readMetadata, recallScopes } = await createStoredController(() => setting);
+    faults.failing = true;
+    await session.thread.create({ id: 'reused' });
+    await session.thread.delete({ threadId: 'reused' });
+    faults.failing = false;
+
+    setting = 'resource';
+    await session.thread.create({ id: 'reused' });
+    expect(await startRun(recallScopes, 'reused', readMetadata)).toBe('resource');
+    expect((await readMetadata('reused'))?.recallScope).toBe('resource');
+  }, 30_000);
+
   it('keeps running threads that share memory when their scope save fails', async () => {
-    const { session, faults, readMetadata } = await createStoredController();
-    const recallScopes = createThreadRecallScopes();
-    attachOMThreadStatePersistence(session as never, { recallScopes, newThreadRecallScope: () => 'resource' });
+    const { session, faults, readMetadata, recallScopes } = await createStoredController(() => 'resource');
     faults.failing = true;
     const thread = await session.thread.create();
-    await new Promise(resolve => setTimeout(resolve, 10));
 
     // A thread with no stored scope already shares memory, so a lost write changes nothing.
     expect(await startRun(recallScopes, thread.id, readMetadata)).toBe('resource');
@@ -460,23 +493,13 @@ describe('isolated thread scope on a real controller', () => {
   }, 30_000);
 
   it('keeps the scopes of two controllers apart when their threads share an id', async () => {
-    const isolated = await createStoredController();
-    const shared = await createStoredController();
-    const isolatedScopes = createThreadRecallScopes();
-    const sharedScopes = createThreadRecallScopes();
-    attachOMThreadStatePersistence(isolated.session as never, {
-      recallScopes: isolatedScopes,
-      newThreadRecallScope: () => 'thread',
-    });
-    attachOMThreadStatePersistence(shared.session as never, {
-      recallScopes: sharedScopes,
-      newThreadRecallScope: () => 'resource',
-    });
+    const isolated = await createStoredController(() => 'thread');
+    const shared = await createStoredController(() => 'resource');
 
     await isolated.session.thread.create({ id: 'main' });
     await shared.session.thread.create({ id: 'main' });
 
-    expect(await startRun(isolatedScopes, 'main', isolated.readMetadata)).toBe('thread');
-    expect(await startRun(sharedScopes, 'main', shared.readMetadata)).toBe('resource');
+    expect(await startRun(isolated.recallScopes, 'main', isolated.readMetadata)).toBe('thread');
+    expect(await startRun(shared.recallScopes, 'main', shared.readMetadata)).toBe('resource');
   }, 30_000);
 });
