@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createAnthropic } from '@ai-sdk/anthropic-v6';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider-v6';
 import { MastraError } from '../../../error/index.js';
@@ -6,6 +7,7 @@ import { PROVIDER_REGISTRY } from '../provider-registry.js';
 import { MastraModelGateway } from './base.js';
 import type { ProviderConfig, GatewayLanguageModel } from './base.js';
 import { GATEWAY_AUTH_HEADER, MASTRA_USER_AGENT } from './constants.js';
+import { CATALOG_REFRESH_MS, CATALOG_RETRY_MS, RefreshingCache } from './refreshing-cache.js';
 
 export interface MastraGatewayConfig {
   apiKey?: string;
@@ -61,6 +63,19 @@ function withGatewayProviderTools(
   return markMastraGatewayChatModel(model) as unknown as GatewayLanguageModel;
 }
 
+/**
+ * Each Gateway URL and key's chat models. The Gateway's full catalog is ~3 MB, so it is shared by
+ * every MastraGateway instance: a host that builds one per request (one per agent key) still
+ * downloads it at most once per refresh, and answers from the last good list meanwhile.
+ * Keyed by a hash of the key so the map holds no copy of it.
+ */
+export const gatewayChatModelCatalogs = new RefreshingCache<string, string[]>({
+  refreshAfterMs: CATALOG_REFRESH_MS,
+  retryAfterMs: CATALOG_RETRY_MS,
+  // A list is ~20 kB, so this caps the cache at roughly 10 MB.
+  maxEntries: 500,
+});
+
 export class MastraGateway extends MastraModelGateway {
   readonly id = 'mastra';
   readonly name = 'Gateway';
@@ -101,27 +116,9 @@ export class MastraGateway extends MastraModelGateway {
     let models = openrouterConfig?.models ?? [];
     if (isV2) {
       const apiKey = await this.getApiKey();
-      const response = await (this.config?.customFetch ?? fetch)(`${this.getBaseUrl()}/v1/models`, {
-        headers: this.config?.customFetch ? withGatewayAuthHeader(apiKey) : { Authorization: `Bearer ${apiKey}` },
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok) throw new Error(`Gateway model catalog unavailable (${response.status})`);
-      const body: unknown = await response.json();
-      if (!body || typeof body !== 'object' || !('data' in body) || !Array.isArray(body.data)) {
-        throw new Error('Gateway model catalog has an invalid response');
-      }
-      // The Mastra gateway model uses the OpenAI-compatible chat transport.
-      // Models offered only through another endpoint cannot be selected here.
-      models = body.data
-        .filter(
-          (item): item is { id: string; endpoints: string[] } =>
-            !!item &&
-            typeof item === 'object' &&
-            typeof item.id === 'string' &&
-            Array.isArray(item.endpoints) &&
-            item.endpoints.includes('chat'),
-        )
-        .map(item => item.id);
+      const baseUrl = this.getBaseUrl();
+      const cacheKey = `${baseUrl}\n${createHash('sha256').update(apiKey).digest('hex')}`;
+      models = await gatewayChatModelCatalogs.get(cacheKey, () => this.downloadChatModels(baseUrl, apiKey));
     }
 
     const providers = {
@@ -138,6 +135,30 @@ export class MastraGateway extends MastraModelGateway {
     };
 
     return providers;
+  }
+
+  private async downloadChatModels(baseUrl: string, apiKey: string): Promise<string[]> {
+    const response = await (this.config?.customFetch ?? fetch)(`${baseUrl}/v1/models`, {
+      headers: this.config?.customFetch ? withGatewayAuthHeader(apiKey) : { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`Gateway model catalog unavailable (${response.status})`);
+    const body: unknown = await response.json();
+    if (!body || typeof body !== 'object' || !('data' in body) || !Array.isArray(body.data)) {
+      throw new Error('Gateway model catalog has an invalid response');
+    }
+    // The Mastra gateway model uses the OpenAI-compatible chat transport.
+    // Models offered only through another endpoint cannot be selected here.
+    return body.data
+      .filter(
+        (item): item is { id: string; endpoints: string[] } =>
+          !!item &&
+          typeof item === 'object' &&
+          typeof item.id === 'string' &&
+          Array.isArray(item.endpoints) &&
+          item.endpoints.includes('chat'),
+      )
+      .map(item => item.id);
   }
 
   async buildUrl(_modelId: string): Promise<string> {

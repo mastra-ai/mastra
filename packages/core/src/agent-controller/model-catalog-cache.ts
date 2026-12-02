@@ -1,4 +1,5 @@
 import type { GatewayManager, GatewayModel, MastraModelGatewayInterface, ProviderConfig } from '../llm/model/gateways';
+import { CATALOG_REFRESH_MS, CATALOG_RETRY_MS, RefreshingCache } from '../llm/model/gateways/refreshing-cache';
 
 /**
  * How long a built catalog is served before configured gateways and
@@ -8,19 +9,7 @@ import type { GatewayManager, GatewayModel, MastraModelGatewayInterface, Provide
  */
 const MODEL_CATALOG_TTL_MS = 10_000;
 
-/** How long a downloaded remote catalog (models.dev, Netlify, ...) is served before a call refreshes it in the background. */
-const REMOTE_CATALOG_REFRESH_MS = 5 * 60_000;
-
-/** After a remote catalog fails, how long its last known providers are served before the next try. */
-const REMOTE_CATALOG_RETRY_MS = 60_000;
-
 type Providers = Record<string, ProviderConfig>;
-
-interface RemoteSnapshot {
-  /** Last successful result; `undefined` until the gateway has answered once. */
-  providers: Providers | undefined;
-  nextFetchAt: number;
-}
 
 interface BuiltCatalog {
   models: GatewayModel[];
@@ -31,11 +20,11 @@ interface BuiltCatalog {
 /**
  * Model catalog cache with two refresh speeds.
  *
- * Remote gateways download public catalogs (models.dev's is ~6 MB). Once a
- * downloaded catalog is older than {@link REMOTE_CATALOG_REFRESH_MS}, the next
- * call refreshes it in the background and keeps serving the last good result,
- * including when the refresh fails. A call waits for a remote gateway only
- * while it has nothing to serve: before its first successful download.
+ * Remote gateways download public catalogs (models.dev's is ~6 MB). Each is
+ * kept in a {@link RefreshingCache}: once older than {@link CATALOG_REFRESH_MS},
+ * the next call refreshes it in the background and keeps serving the last good
+ * result, including when the refresh fails. A call waits for a remote gateway
+ * only while it has nothing to serve: before its first successful download.
  *
  * Everything else (configured gateways and per-provider auth) is rebuilt at
  * most every {@link MODEL_CATALOG_TTL_MS}, or on the next call after
@@ -47,10 +36,12 @@ interface BuiltCatalog {
 export class ModelCatalogCache {
   readonly #manager: GatewayManager;
   readonly #isRemote: (gateway: MastraModelGatewayInterface) => boolean;
-  readonly #remote = new Map<MastraModelGatewayInterface, RemoteSnapshot>();
-  #remoteVersion = 0;
-  /** In-flight download per remote gateway, so a stalled gateway never holds back the others. */
-  readonly #remoteRefreshes = new Map<MastraModelGatewayInterface, Promise<void>>();
+  readonly #remote = new RefreshingCache<MastraModelGatewayInterface, Providers>({
+    refreshAfterMs: CATALOG_REFRESH_MS,
+    retryAfterMs: CATALOG_RETRY_MS,
+    // Nothing to fall back on yet: retry at the normal catalog cadence.
+    retryEmptyAfterMs: MODEL_CATALOG_TTL_MS,
+  });
   #built: BuiltCatalog | undefined;
   #build: Promise<GatewayModel[]> | undefined;
   /** Bumped by {@link invalidate} so builds started before it are not kept. */
@@ -63,11 +54,9 @@ export class ModelCatalogCache {
 
   async list(): Promise<GatewayModel[]> {
     if (this.#mustWaitForRemote()) return this.#rebuild();
-    if (this.#dueRemoteGateways().length > 0) {
-      this.#refreshRemote().catch(() => {});
-    }
+    this.#refreshRemote().catch(() => {});
     const built = this.#built;
-    if (built && built.remoteVersion === this.#remoteVersion && Date.now() - built.builtAt < MODEL_CATALOG_TTL_MS) {
+    if (built && built.remoteVersion === this.#remote.version && Date.now() - built.builtAt < MODEL_CATALOG_TTL_MS) {
       return built.models;
     }
     return this.#rebuild();
@@ -82,7 +71,7 @@ export class ModelCatalogCache {
     this.#generation += 1;
     this.#built = undefined;
     this.#build = undefined;
-    for (const snapshot of this.#remote.values()) snapshot.nextFetchAt = 0;
+    this.#remote.invalidate();
   }
 
   #rebuild(): Promise<GatewayModel[]> {
@@ -103,11 +92,11 @@ export class ModelCatalogCache {
       this.#mustWaitForRemote() ? this.#refreshRemote() : undefined,
     ]);
 
-    const remoteVersion = this.#remoteVersion;
+    const remoteVersion = this.#remote.version;
     const registry = this.#manager.mergeProviders(
       gateways.map(gateway => ({
         gateway,
-        providers: (this.#isRemote(gateway) ? this.#remote.get(gateway)?.providers : localProviders.get(gateway)) ?? {},
+        providers: (this.#isRemote(gateway) ? this.#remote.peek(gateway) : localProviders.get(gateway)) ?? {},
       })),
     );
     const models = await this.#manager.listModelsForProviders(registry);
@@ -125,15 +114,12 @@ export class ModelCatalogCache {
     return providers;
   }
 
-  #dueRemoteGateways(): MastraModelGatewayInterface[] {
-    const now = Date.now();
-    return this.#manager.gateways.filter(
-      gateway => this.#isRemote(gateway) && (this.#remote.get(gateway)?.nextFetchAt ?? 0) <= now,
-    );
+  #remoteGateways(): MastraModelGatewayInterface[] {
+    return this.#manager.gateways.filter(gateway => this.#isRemote(gateway));
   }
 
   #mustWaitForRemote(): boolean {
-    return this.#dueRemoteGateways().some(gateway => !this.#remote.get(gateway)?.providers);
+    return this.#remoteGateways().some(gateway => this.#remote.isDue(gateway) && !this.#remote.peek(gateway));
   }
 
   /**
@@ -143,30 +129,17 @@ export class ModelCatalogCache {
    */
   #refreshRemote(): Promise<void> {
     const waits: Promise<void>[] = [];
-    for (const gateway of this.#dueRemoteGateways()) {
-      let refresh = this.#remoteRefreshes.get(gateway);
-      if (!refresh) {
-        refresh = this.#fetchRemote(gateway).finally(() => this.#remoteRefreshes.delete(gateway));
-        this.#remoteRefreshes.set(gateway, refresh);
-      }
-      if (!this.#remote.get(gateway)?.providers) waits.push(refresh);
+    for (const gateway of this.#remoteGateways()) {
+      const refresh = this.#remote.refresh(gateway, () => this.#download(gateway));
+      if (!this.#remote.peek(gateway)) waits.push(refresh.catch(() => {}));
     }
     return Promise.all(waits).then(() => {});
   }
 
-  /** Downloads one remote gateway and publishes its result as soon as it lands. */
-  async #fetchRemote(gateway: MastraModelGatewayInterface): Promise<void> {
+  /** Downloads one remote gateway; a failure (already logged) keeps its last known providers. */
+  async #download(gateway: MastraModelGatewayInterface): Promise<Providers> {
     const providers = await this.#manager.fetchGatewayProviders(gateway);
-    const fetchedAt = Date.now();
-    const previous = this.#remote.get(gateway)?.providers;
-    if (providers) {
-      this.#remote.set(gateway, { providers, nextFetchAt: fetchedAt + REMOTE_CATALOG_REFRESH_MS });
-    } else if (previous) {
-      this.#remote.set(gateway, { providers: previous, nextFetchAt: fetchedAt + REMOTE_CATALOG_RETRY_MS });
-    } else {
-      // Nothing to fall back on yet: retry at the normal catalog cadence.
-      this.#remote.set(gateway, { providers: undefined, nextFetchAt: fetchedAt + MODEL_CATALOG_TTL_MS });
-    }
-    this.#remoteVersion += 1;
+    if (!providers) throw new Error(`Gateway ${gateway.id} catalog unavailable`);
+    return providers;
   }
 }
