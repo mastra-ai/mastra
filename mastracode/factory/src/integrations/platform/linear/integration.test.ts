@@ -1615,6 +1615,97 @@ describe('PlatformLinearIntegration', () => {
     expect(JSON.stringify(integration.diagnostics())).not.toContain('platform-secret');
   });
 
+  it('edits only the selected workspace and returns the issue confirmed by Linear', async () => {
+    fake.connect(linearWorkspace());
+    const uuid = '00000000-0000-4000-8000-000000000042';
+    const target = linearIssue({ id: uuid, url: 'https://linear.app/other/issue/ENG-42' });
+    const other = fake.connect(linearWorkspace('workspace-2', { issues: [target] }));
+    const { integration, seed } = await setup();
+    const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Acme app' } });
+    const requestContext = new RequestContext();
+    requestContext.set('controller', { resourceId: 'board-run', getState: () => ({ factoryProjectId: project.id }) });
+    const tools = await integration.agentTools({ requestContext });
+    const edit = tools.linear_edit_issue!.execute!;
+    const states = tools.linear_list_issue_states!.execute!;
+    const sourceId = encodeSourceId('workspace-2', 'project-1');
+
+    await expect(edit({ issue: 'ENG-42', title: 'Wrong workspace' })).resolves.toMatchObject({
+      error: expect.stringContaining('Use the issue UUID or pass a sourceId'),
+    });
+    await expect(states({ issue: 'ENG-42', sourceId })).resolves.toEqual({
+      states: [
+        { id: 'state-todo', name: 'Todo', type: 'unstarted' },
+        { id: 'state-done', name: 'Done', type: 'completed' },
+      ],
+    });
+    expect(fake.ops('TeamStates')).toEqual([
+      expect.objectContaining({ connectionId: other, variables: { teamId: 'team-1' } }),
+    ]);
+    await expect(edit({ issue: uuid, state: 'missing', title: 'Do not persist' })).resolves.toMatchObject({
+      error: expect.stringContaining('was not found'),
+      availableStates: ['Todo', 'Done'],
+    });
+    expect(fake.ops('EditIssue')).toEqual([]);
+
+    const description = '  **Updated**\n';
+    await expect(edit({ issue: 'ENG-42', sourceId, title: 'Edited', description, state: 'done' })).resolves.toEqual({
+      identifier: 'ENG-42',
+      url: target.url,
+      title: 'Edited',
+      description,
+      state: { id: 'state-done', name: 'Done', type: 'completed' },
+    });
+    await expect(edit({ issue: uuid, description: null })).resolves.toMatchObject({ description: null });
+    expect(fake.ops('EditIssue').map(({ connectionId, variables }) => [connectionId, variables])).toEqual([
+      [other, { id: uuid, input: { title: 'Edited', description, stateId: 'state-done' } }],
+      [other, { id: uuid, input: { description: null } }],
+    ]);
+    await expect(integration.intake.getIssue({ connection: oauth, issueId: uuid })).resolves.toMatchObject({
+      title: 'Edited',
+      description: null,
+      state: 'Done',
+    });
+    await expect(
+      integration.intake.getIssue({ connection: oauth, issueId: 'ENG-42', sourceId: project1SourceId }),
+    ).resolves.toMatchObject({
+      title: 'Fix intake',
+      description: 'Issue body',
+      state: 'Todo',
+    });
+  });
+
+  it('explains a missing OAuth scope without treating an issue access denial as a reconnect', async () => {
+    fake.connect(linearWorkspace());
+    const { integration, seed } = await setup();
+    await integration.migration.refreshStatus();
+    const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Acme app' } });
+    const requestContext = new RequestContext();
+    requestContext.set('controller', { resourceId: project.id, getState: () => ({}) });
+    const edit = (await integration.agentTools({ requestContext })).linear_edit_issue!.execute!;
+    fake.override('workspace-1', 'EditIssue', () => ({
+      status: 400,
+      body: { errors: [{ message: 'Missing required OAuth scope: issues:create' }] },
+    }));
+    await expect(edit({ issue: 'ENG-42', title: 'After reconnect' })).resolves.toEqual({
+      error: 'Reconnect Linear in Settings to grant issue update permissions.',
+    });
+    fake.override('workspace-1', 'EditIssue', () => ({
+      status: 403,
+      body: { errors: [{ message: 'You do not have access to this issue' }] },
+    }));
+    await expect(edit({ issue: 'ENG-42', title: 'After reconnect' })).resolves.toMatchObject({
+      error: expect.stringContaining('You do not have access to this issue'),
+    });
+    fake.dropConnection('conn-workspace-1');
+    const reconnected = fake.connect(linearWorkspace(), { connectionId: 'new-grant' });
+    integration.invalidateConnections();
+    fake.overrides.delete('workspace-1:EditIssue');
+    await expect(edit({ issue: 'ENG-42', title: 'After reconnect' })).resolves.toMatchObject({
+      title: 'After reconnect',
+    });
+    expect(fake.ops('EditIssue').at(-1)?.connectionId).toBe(reconnected);
+  });
+
   it('runs custom Linear rules on Platform issues from the sweep, not from board reads', async () => {
     fake.connect(linearWorkspace());
     const onEvent = vi.fn();

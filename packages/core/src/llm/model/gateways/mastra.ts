@@ -1,7 +1,7 @@
 import { createAnthropic } from '@ai-sdk/anthropic-v6';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider-v6';
 import { MastraError } from '../../../error/index.js';
-import { prepareToolsForMastraGateway } from '../mastra-gateway-provider-tools.js';
+import { markMastraGatewayChatModel, prepareToolsForMastraGateway } from '../mastra-gateway-provider-tools.js';
 import { PROVIDER_REGISTRY } from '../provider-registry.js';
 import { MastraModelGateway } from './base.js';
 import type { ProviderConfig, GatewayLanguageModel } from './base.js';
@@ -58,7 +58,7 @@ function withGatewayProviderTools(
   const doStream = model.doStream.bind(model);
   model.doGenerate = async options => doGenerate(prepareToolsForMastraGateway(options, routerId));
   model.doStream = async options => doStream(prepareToolsForMastraGateway(options, routerId));
-  return model as unknown as GatewayLanguageModel;
+  return markMastraGatewayChatModel(model) as unknown as GatewayLanguageModel;
 }
 
 export class MastraGateway extends MastraModelGateway {

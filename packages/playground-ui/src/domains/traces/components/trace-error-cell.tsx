@@ -1,16 +1,20 @@
-import { TraceErrorDetails } from './trace-error-details';
+import type { ReactNode } from 'react';
+import { TraceErrorPreview } from './trace-error-details';
 import { DataList } from '@/ds/components/DataList';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/ds/components/HoverCard';
 
 export interface TraceErrorCellProps {
-  traceId: string;
-  spanId: string;
-  /** The stored preview, shown in the cell and in the card until the full error loads. */
+  /** The stored preview, shown in the cell. */
   errorPreview: string;
+  /**
+   * The card's content, mounted only while it is open, so a host part that loads the full error
+   * (`TraceErrorDetails`) asks for it on first hover. Defaults to the stored preview.
+   */
+  details?: ReactNode;
 }
 
 /** Output cell of a failed row: the error preview, and the full error in a hover card. */
-export function TraceErrorCell({ traceId, spanId, errorPreview }: TraceErrorCellProps) {
+export function TraceErrorCell({ errorPreview, details }: TraceErrorCellProps) {
   return (
     <HoverCard>
       <HoverCardTrigger
@@ -28,7 +32,7 @@ export function TraceErrorCell({ traceId, spanId, errorPreview }: TraceErrorCell
         // The card is portaled, but React still bubbles its clicks to the row button.
         onClick={event => event.stopPropagation()}
       >
-        <TraceErrorDetails traceId={traceId} spanId={spanId} errorPreview={errorPreview} />
+        {details ?? <TraceErrorPreview errorPreview={errorPreview} />}
       </HoverCardContent>
     </HoverCard>
   );
