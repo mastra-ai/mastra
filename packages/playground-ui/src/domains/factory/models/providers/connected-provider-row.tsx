@@ -164,22 +164,43 @@ export function ConnectedProviderRow({
     />
   ) : undefined;
 
+  const renameDialog = renaming && (
+    <RenameSessionDialog
+      name={renaming.name}
+      heading="Rename account"
+      inputLabel="Account name"
+      description={renaming.account.owner ? `Signed in as ${renaming.account.owner}.` : undefined}
+      onRename={label =>
+        renameAccountMutation.mutateAsync({
+          provider: provider.provider,
+          accountId: renaming.account.id,
+          label,
+          scope: requestScope,
+        })
+      }
+      onClose={() => setRenaming(undefined)}
+    />
+  );
+
   if (variant === 'settings') {
     return (
-      <SettingsItem
-        media={
-          <SettingsItemIcon>
-            {/* The span keeps each brand icon's own optical size. */}
-            <span className="flex">
-              <ProviderIcon provider={provider.provider} />
-            </span>
-          </SettingsItemIcon>
-        }
-        title={displayName}
-        description={<Status presentation={pending ?? status} />}
-      >
-        {menu}
-      </SettingsItem>
+      <>
+        <SettingsItem
+          media={
+            <SettingsItemIcon>
+              {/* The span keeps each brand icon's own optical size. */}
+              <span className="flex">
+                <ProviderIcon provider={provider.provider} />
+              </span>
+            </SettingsItemIcon>
+          }
+          title={displayName}
+          description={<Status presentation={pending ?? status} />}
+        >
+          {menu}
+        </SettingsItem>
+        {renameDialog}
+      </>
     );
   }
 
@@ -215,23 +236,7 @@ export function ConnectedProviderRow({
             onRemove={() => removeAccount(account.id)}
           />
         ))}
-      {renaming && (
-        <RenameSessionDialog
-          name={renaming.name}
-          heading="Rename account"
-          inputLabel="Account name"
-          description={renaming.account.owner ? `Signed in as ${renaming.account.owner}.` : undefined}
-          onRename={label =>
-            renameAccountMutation.mutateAsync({
-              provider: provider.provider,
-              accountId: renaming.account.id,
-              label,
-              scope: requestScope,
-            })
-          }
-          onClose={() => setRenaming(undefined)}
-        />
-      )}
+      {renameDialog}
     </>
   );
 }
