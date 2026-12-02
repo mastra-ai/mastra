@@ -8,7 +8,7 @@ The data hooks in each domain's `hooks` folder return `isLoading` and `error` ne
 
 **Lists and explorers**
 
-- `TracesExplorer` takes the capabilities response itself as `capabilities` (render `TracesPageSkeleton` until it arrives), `rows` instead of `traces`, and `metricsSupport={{ supported }}`. `TracesExplorer.Body` takes a `fallback` (such as `TracesExplorer.ListError`) and the list slot as children. `TracesExplorer.List` takes `usage`, a paging `footer` and `errorDetails`. `TracesExplorer.Histogram` takes `data` only. New parts: `Skeleton`, `ListSkeleton`, `ListError`, `LoadMore`, `LoadingMore`, `HistogramSkeleton` and `HistogramError`.
+- `TracesExplorer` takes the capabilities response itself as `capabilities` (render `TracesPageSkeleton` until it arrives), `rows` instead of `traces`, and `metricsSupport={{ supported }}`. `TracesExplorer.Body` takes a `fallback` (such as `TracesExplorer.ListError`) and the list slot as children. `TracesExplorer.List` takes `usage`, a paging `footer` and `errorDetails`. `TracesExplorer.Histogram` takes `data` only. New parts: `Skeleton`, `ListSkeleton`, `ListError` (with an optional `onRetry`), `LoadMore`, `LoadingMore`, `HistogramSkeleton` and `HistogramError`.
 - `TracesExplorer.Panel` is a compound you build from `PanelFrame`, `PanelNavigation`, `OpenFullThreadButton`, `DatasetButton` and `ScoreDrawer`. `useTracesExplorerPanel()` returns the thread drawer and dataset dialog state for your own parts.
 - `SpansExplorerBody` is replaced by the `SpansExplorer` compound (`Body`, `FilterBar`, `ColumnsMenu`, `Histogram`, `List`, plus their skeleton and error parts). `SpansFilterBar` takes `fields` from `useSpansFilterBarFields`.
 - `ColumnsMenu` takes `support` from `useColumnsMenuSupport`; render `ColumnsMenuSkeleton` until it resolves.
@@ -58,7 +58,7 @@ function TracesChart() {
 **Observability pages**
 
 - `ObservabilityPageLayout` takes `breadcrumbs` as a node and a `viewSwitch` slot: a `TracesSpansSwitch`, a `TracesSpansSwitchSkeleton`, or nothing.
-- `ObservabilityCapabilityGate` takes no `isLoading`. Render `ObservabilityCapabilityGateSkeleton` while the capabilities load, and the new `ObservabilityCapabilityGateError` (with `onRetry`) when the request fails.
+- `ObservabilityCapabilityGate` takes no `isLoading`. Render `ObservabilityCapabilityGateSkeleton` while the capabilities load, and the new `ObservabilityCapabilityGateError` (with `onRetry`) when the request fails. Read that failure (`error`, `refetch`) from `useObservabilityCapabilities`: `useTracesCapabilities` never reports it, since it falls back to legacy capabilities.
 - `ObservabilityHistogram` takes the loaded `buckets`, with `ObservabilityHistogramSkeleton` and `ObservabilityHistogramError`. `ObservabilityListBody` takes a `fallback`.
 - `ObservabilitySavedViews` takes `views` from `useObservabilitySavedViews`. `TraceDatasetItemDialog` takes no `isLoading`: open it once its trace has loaded.
 

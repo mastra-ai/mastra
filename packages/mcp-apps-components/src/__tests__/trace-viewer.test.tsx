@@ -214,6 +214,47 @@ it("keeps a newer trace when the rest of an older one's pages arrive after it", 
   expect(await spanRow("agent run: 'support-agent'")).toBeTruthy();
 });
 
+it('shows a later delivery of the same trace, and loads its later pages again', async () => {
+  const mcp = traceServer({ pageSize: 1 });
+  const bridge = await openTrace(mcp, 'trace-1');
+  expect(await spanRow("tool: 'get-weather'")).toBeTruthy();
+  const callsBefore = mcp.calls.length;
+
+  // The host hands the same trace again, its root renamed since: the cached later pages must not hide it.
+  const renamed = { ...traceSpans[0]!, name: "agent run: 'weather-agent' (retried)" };
+  await bridge.sendToolResult({
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({ traceId: 'trace-1', spanCount: traceSpans.length, spans: [renamed], nextOffset: 1 }),
+      },
+    ],
+  });
+
+  expect(await spanRow("agent run: 'weather-agent' (retried)")).toBeTruthy();
+  expect(screen.queryByLabelText("View details for span agent run: 'weather-agent'")).toBeNull();
+  await waitFor(() => expect(mcp.calls.slice(callsBefore).map(call => call.args.offset)).toEqual([1, 2]));
+  expect(await spanRow("tool: 'get-weather'")).toBeTruthy();
+});
+
+it('tells the model how many spans loaded when a later page of the trace fails', async () => {
+  const contexts: string[] = [];
+  const bridge = await openTrace(
+    traceServer({ pageSize: 1, failAt: 2 }),
+    'trace-1',
+    {},
+    {
+      capabilities: { updateModelContext: { text: {} } },
+    },
+  );
+  bridge.onupdatemodelcontext = async ({ content }) => {
+    contexts.push(content?.map(block => (block.type === 'text' ? block.text : '')).join('') ?? '');
+    return {};
+  };
+
+  await waitFor(() => expect(contexts.at(-1)).toContain('2 of its 3 spans loaded'), { timeout: 3000 });
+});
+
 it("follows the host's theme", async () => {
   await openTrace(traceServer(), 'trace-1', { theme: 'light' });
 

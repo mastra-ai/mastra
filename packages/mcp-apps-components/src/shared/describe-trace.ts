@@ -4,7 +4,8 @@ function errorMessage(span: LightSpanRecord): string | undefined {
   const { error } = span;
   if (error === undefined || error === null) return undefined;
   const message = typeof error === 'object' && 'message' in error ? error.message : error;
-  return typeof message === 'string' ? message.slice(0, 300) : 'unknown error';
+  // An empty message is still a failure.
+  return typeof message === 'string' && message ? message.slice(0, 300) : 'unknown error';
 }
 
 function spanOutcome(span: LightSpanRecord): string {
@@ -28,12 +29,26 @@ function describeSpan(span: LightSpanRecord): string {
     .join(', ');
 }
 
+/** How many spans the trace has, or how many of them loaded when some pages failed. */
+function spanTally(spans: LightSpanRecord[], spanCount: number): string {
+  if (spans.length < spanCount) return `${spans.length} of its ${spanCount} spans loaded`;
+  return `It has ${spans.length} spans`;
+}
+
+export type DescribeTraceArgs = {
+  traceId: string;
+  /** The trace's span count, which `spans` falls short of when a later page failed. */
+  spanCount: number;
+  spans: LightSpanRecord[];
+  selectedSpan: LightSpanRecord | undefined;
+};
+
 /** What the model hears about the open trace, and what "Ask" asks it. */
-export function describeTrace(traceId: string, spans: LightSpanRecord[], selected: LightSpanRecord | undefined) {
+export function describeTrace({ traceId, spanCount, spans, selectedSpan: selected }: DescribeTraceArgs) {
   const root = spans.find(span => span.parentSpanId == null);
   const failed = spans.filter(span => errorMessage(span));
   const context = [
-    `They're viewing trace ${traceId}${root ? `, whose root is ${describeSpan(root)}` : ''}. It has ${spans.length} spans${failed.length ? `, ${failed.length} of them failed` : ''}.`,
+    `They're viewing trace ${traceId}${root ? `, whose root is ${describeSpan(root)}` : ''}. ${spanTally(spans, spanCount)}${failed.length ? `, ${failed.length} of them failed` : ''}.`,
     selected && `The span open beside it is ${describeSpan(selected)}.`,
   ]
     .filter(Boolean)

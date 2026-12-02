@@ -19,7 +19,7 @@ const FETCHING_HOOK_MODULES = [
   '^@tanstack\\/react-query$',
   '^@\\/domains\\/capabilities(\\/|$)',
   '(^|\\/)use-[a-z-]+-(query|list-source|data)$',
-  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|live-tool-calls|download-trace-json|list-head-poll|spans-filter-bar-fields)$',
+  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|columns-menu-support|live-tool-calls|download-trace-json|list-head-poll|spans-filter-bar-fields)$',
 ];
 const LOADING_PROP_NAMES =
   '^(is(Loading|Fetching|FetchingNextPage|Pending|Error|Updating|Refetching|Submitting|Deleting|Downloading|Saving|PlaceholderData)|isLoading[A-Z]\\w*|is[A-Z]\\w*Loading|loading)$';

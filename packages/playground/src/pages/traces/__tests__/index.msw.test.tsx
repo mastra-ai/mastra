@@ -450,6 +450,26 @@ describe('Traces page list source', () => {
     });
   });
 
+  describe('when the trace list fails to load', () => {
+    it('lists the traces once the reader tries again', async () => {
+      setTracePageHandlers(traceQueryCapabilities);
+      let failing = true;
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () =>
+          failing ? HttpResponse.json({ error: 'boom' }, { status: 500 }) : HttpResponse.json(traceQueryPage),
+        ),
+      );
+
+      const { queryClient } = renderPage();
+      expect(await screen.findByText('Failed to load traces')).toBeTruthy();
+      failing = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(screen.queryByText('Failed to load traces')).toBeNull());
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    });
+  });
+
   describe('when the server does not support trace query', () => {
     it('lists traces through the light endpoint without calling trace query', async () => {
       const onTraceQuery = vi.fn<() => void>();

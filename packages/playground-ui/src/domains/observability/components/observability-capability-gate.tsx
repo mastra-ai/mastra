@@ -72,7 +72,7 @@ export function ObservabilityCapabilityGateError({ heading, onRetry }: Observabi
         titleSlot="Could not load storage capabilities"
         descriptionSlot="The server didn't say which features its observability storage supports."
         actionSlot={
-          <Button variant="default" onClick={onRetry}>
+          <Button type="button" variant="default" onClick={onRetry}>
             Try again
           </Button>
         }

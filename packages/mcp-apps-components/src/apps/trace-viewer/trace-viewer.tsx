@@ -16,7 +16,8 @@ import { OpenedTrace } from '../../shared/opened-trace';
  * host's MCP connection, so they run with the caller's own permissions.
  */
 export function TraceViewer() {
-  const [trace, setTrace] = useState<LightTrace>();
+  // Numbered per delivery: the same trace handed again reloads its later pages.
+  const [delivery, setDelivery] = useState<{ trace: LightTrace; id: number }>();
   const [problem, setProblem] = useState<string>();
   const [studioUrl, setStudioUrl] = useState<string>();
   const [queryClient] = useState(
@@ -30,7 +31,7 @@ export function TraceViewer() {
         const value = readResult(result);
         setStudioUrl(readStudioUrl(result));
         if (isLightTrace(value)) {
-          setTrace(value);
+          setDelivery(previous => ({ trace: value, id: (previous?.id ?? 0) + 1 }));
           setProblem(undefined);
         } else setProblem(result.isError ? 'The trace could not be loaded.' : 'The tool returned no trace.');
       };
@@ -49,7 +50,7 @@ export function TraceViewer() {
       </AppFrame>
     );
   }
-  if (!app || !trace) {
+  if (!app || !delivery) {
     return (
       <AppFrame>
         <div className="flex min-h-25 items-center justify-center">
@@ -66,7 +67,7 @@ export function TraceViewer() {
             <div className="flex justify-end px-3 pt-2">
               <AppToolbar />
             </div>
-            <OpenedTrace key={trace.traceId} app={app} trace={trace} />
+            <OpenedTrace key={delivery.trace.traceId} app={app} trace={delivery.trace} deliveryId={delivery.id} />
           </AppFrame>
         </AppHost>
       </TooltipProvider>

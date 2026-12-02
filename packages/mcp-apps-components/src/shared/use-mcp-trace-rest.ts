@@ -3,10 +3,13 @@ import { useQuery } from '@tanstack/react-query';
 import { loadRest } from './light-trace';
 import type { LightTrace } from './light-trace';
 
-/** The spans of `trace` after its first page, through `get_trace`; off when the first page holds them all. */
-export function useMcpTraceRest(app: App, trace: LightTrace) {
+/**
+ * Every span of `trace`, its later pages through `get_trace`; off when the first page holds them all. Keyed by
+ * `deliveryId`, so a trace handed again loads its later pages again instead of showing ones built on an older first page.
+ */
+export function useMcpTraceRest(app: App, trace: LightTrace, deliveryId: number) {
   return useQuery({
-    queryKey: ['mcp-trace-rest', trace.traceId, trace.nextOffset],
+    queryKey: ['mcp-trace-rest', trace.traceId, deliveryId],
     queryFn: () => loadRest(app, trace),
     enabled: trace.nextOffset !== undefined,
   });

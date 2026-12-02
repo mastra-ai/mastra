@@ -270,7 +270,7 @@ function TracesList({
             </div>
           }
           chart={<TracesHistogram filters={state.filters} capabilities={capabilities.data} />}
-          fallback={list.error && <TracesExplorer.ListError error={list.error} />}
+          fallback={list.error && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />}
         >
           {listSlot}
         </TracesExplorer.Body>

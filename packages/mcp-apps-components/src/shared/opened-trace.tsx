@@ -13,20 +13,33 @@ import { SpanPanel } from './span-panel';
 import { useExpandedSpanIds } from './use-expanded-span-ids';
 import { useMcpTraceRest } from './use-mcp-trace-rest';
 
+export type OpenedTraceProps = {
+  app: App;
+  trace: LightTrace;
+  /** Changes with each delivery of the trace, even an identical one, so its later pages load again. */
+  deliveryId: number;
+  spanId?: string;
+};
+
 /**
  * A trace's timeline, with the span the user picks open below it. Render it with `key={trace.traceId}`:
  * a span picked in one trace means nothing in the next one.
  */
-export function OpenedTrace({ app, trace, spanId }: { app: App; trace: LightTrace; spanId?: string }) {
+export function OpenedTrace({ app, trace, deliveryId, spanId }: OpenedTraceProps) {
   // The first page draws at once; the rest replaces it once every page has landed.
-  const { data: rest } = useMcpTraceRest(app, trace);
+  const { data: rest } = useMcpTraceRest(app, trace, deliveryId);
   const spans = rest?.spans ?? trace.spans;
   const [selectedSpanId, setSelectedSpanId] = useState(spanId);
   const hierarchicalSpans = useMemo(() => formatHierarchicalSpans(spans), [spans]);
   const { expandedSpanIds, setExpandedSpanIds } = useExpandedSpanIds(spans.map(span => span.spanId));
   const rootSpan = spans.find(span => span.parentSpanId == null);
   const selectedSpan = spans.find(span => span.spanId === selectedSpanId);
-  const { context, prompt } = describeTrace(trace.traceId, spans, selectedSpan);
+  const { context, prompt } = describeTrace({
+    traceId: trace.traceId,
+    spanCount: trace.spanCount,
+    spans,
+    selectedSpan,
+  });
   const studioPath = `/traces?${new URLSearchParams({ traceId: trace.traceId, ...(selectedSpanId ? { spanId: selectedSpanId } : {}) })}`;
 
   return (

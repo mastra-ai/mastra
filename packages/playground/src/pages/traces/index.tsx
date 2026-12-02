@@ -109,7 +109,7 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
           <TracesExplorer.Body
             toolbar={<TracesToolbar filters={route.filters} capabilities={capabilities.data} />}
             chart={<TracesChart filters={route.filters} capabilities={capabilities.data} />}
-            fallback={list.error && <TracesExplorer.ListError error={list.error} />}
+            fallback={list.error && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />}
           >
             {listSlot}
             <TracesPanel />

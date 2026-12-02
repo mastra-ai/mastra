@@ -7,6 +7,7 @@ import {
   ObservabilityHistogramError,
   ObservabilityHistogramSkeleton,
 } from '@/domains/observability/components/observability-histogram';
+import { Button } from '@/ds/components/Button';
 
 /*
  * What the host renders in a part's place while it loads that part's records, or when they failed. The
@@ -34,11 +35,18 @@ export function TracesExplorerListSkeleton() {
 export interface TracesExplorerListErrorProps {
   /** The error the host's list request failed with. */
   error: unknown;
+  /** Asks for the list again (e.g. the list query's `refetch`); offers a "Try again" button when given. */
+  onRetry?: () => void;
 }
 
 /** The list failed to load: pass it as `TracesExplorer.Body`'s `fallback`. Session and access errors read as such. */
-export function TracesExplorerListError({ error }: TracesExplorerListErrorProps) {
-  return <TracesErrorContent error={error} resource="traces" errorTitle="Failed to load traces" />;
+export function TracesExplorerListError({ error, onRetry }: TracesExplorerListErrorProps) {
+  const retry = onRetry && (
+    <Button type="button" variant="default" onClick={onRetry}>
+      Try again
+    </Button>
+  );
+  return <TracesErrorContent error={error} resource="traces" errorTitle="Failed to load traces" actionSlot={retry} />;
 }
 
 /** The end of the list while the host has another page: asks for it once scrolled into view. */
