@@ -644,7 +644,10 @@ export class DurableRunRuntime {
   async publishError(runId: string, error: Error, generation?: number): Promise<void> {
     // End the root spans on error so the trace exports (mirrors the non-durable map-results-step).
     const bus = this.#mastra?.pubsub ?? this.#agent.getPubSub();
-    endRunSpansWithError(runId, error, { endStep: this.#engine.endsStepOnRunError(bus, this.#logger) });
+    endRunSpansWithError(runId, error, {
+      mastra: this.#mastra,
+      endStep: this.#engine.endsStepOnRunError(bus, this.#logger),
+    });
     await runOutsideRunFenceScope(() =>
       emitErrorEvent(
         this.#executionStreamBus.forRun(this.#agent.__usesSharedRunLog()).pubsub,
@@ -797,6 +800,10 @@ export class DurableRunRuntime {
     entry: RunRegistryEntry,
     abortController: AbortController,
     executionFence: ExecutionFence,
+    // Releases the caller's forwarded listener once this run's total deadline
+    // terminally settles it: the workflow chain can still be pending, for
+    // example on the goal-store read `beginGoalActivity` performs.
+    onTerminalDeadline?: () => void,
   ): void {
     entry.abortController = abortController;
     entry.deadlineErrorRedelivered = false;
@@ -815,7 +822,15 @@ export class DurableRunRuntime {
         .catch(async error => {
           if (!isMastraTimeoutError(error) || error.timeoutType !== 'total' || totalTimeout.signal?.reason !== error)
             return;
-          await this.#hooks.settleExecution(executionFence.runId, executionFence, { status: 'failed', error });
+          // The deadline ends the run here. Its workflow chain can still be
+          // pending, so release the caller's listener at this terminal boundary
+          // too instead of waiting for the chain to settle. `detach` is
+          // idempotent, so a chain that settles later just detaches again.
+          try {
+            await this.#hooks.settleExecution(executionFence.runId, executionFence, { status: 'failed', error });
+          } finally {
+            onTerminalDeadline?.();
+          }
         })
         .catch(error => {
           this.#logger.warn('Failed to settle durable agent at its total deadline', { error });

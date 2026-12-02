@@ -94,13 +94,17 @@ function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 's
       ? packSet.modelPacks.find(pack => pack.id === stored.packId)
       : undefined;
   const pendingModel = pending?.kind === 'model' ? pending : undefined;
-  const activeModelId = selectedPack?.models[0]?.modelId ?? pendingModel?.modelId ?? state?.modelId ?? draftModelId;
+  // The model the session's board phase names, followed until a person picks another.
+  const phaseModel = !pending && stored?.kind === 'model' ? stored : undefined;
+  const activeModelId =
+    selectedPack?.models[0]?.modelId ?? pendingModel?.modelId ?? phaseModel?.modelId ?? state?.modelId ?? draftModelId;
   return {
     activeModelId,
     modelPacks: packSet.modelPacks,
     defaultModelPack: defaultModelPack(packSet),
     selectedPack,
-    selectedThinkingLevel: selectedPack?.models[0]?.thinkingLevel ?? pendingModel?.thinkingLevel,
+    selectedThinkingLevel:
+      selectedPack?.models[0]?.thinkingLevel ?? pendingModel?.thinkingLevel ?? phaseModel?.thinkingLevel,
     switching: pending !== undefined,
     isLoading: sessionModelsQuery.isPending,
     error: sessionModelsQuery.error ?? undefined,

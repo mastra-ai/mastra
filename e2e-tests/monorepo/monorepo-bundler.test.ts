@@ -5,7 +5,7 @@ import { chmod, mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } fro
 import { tmpdir } from 'os';
 import getPort from 'get-port';
 import { execa, execaNode } from 'execa';
-import { timeout, activeProcesses } from './helpers';
+import { timeout, activeProcesses, waitForServer } from './helpers';
 
 describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgManager]) => {
   beforeAll(() => {
@@ -113,6 +113,154 @@ class AliasDeployer extends Deployer {
           const outputPackageJson = JSON.parse(await readFile(join(outputDir, 'package.json'), 'utf-8'));
           expect(outputPackageJson.dependencies ?? {}).not.toHaveProperty('ajv');
         } finally {
+          await rm(isolatedFixturePath, { recursive: true, force: true });
+        }
+      },
+      timeout,
+    );
+  });
+
+  describe('generated server waitUntil', { concurrent: false }, () => {
+    // Serverless entries (Vercel) pass the platform's waitUntil to the generated server so the
+    // background thread title keeps running after the agent route has responded.
+    it(
+      'hands background title generation to the waitUntil passed to the generated server',
+      async () => {
+        const isolatedFixturePath = await mkdtemp(join(tmpdir(), `mastra-monorepo-wait-until-${pkgManager}-`));
+        let controller: AbortController | undefined;
+        try {
+          await setupMonorepo(isolatedFixturePath, pkgManager);
+
+          const appDir = join(isolatedFixturePath, 'apps', 'custom');
+          const mastraDir = join(appDir, 'src', 'mastra');
+          await writeFile(
+            join(mastraDir, 'agents', 'title-agent.ts'),
+            `import { Agent } from '@mastra/core/agent';
+import { MockMemory } from '@mastra/core/memory';
+
+const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+const text = 'E2E Title';
+
+const titleModel = {
+  specificationVersion: 'v2' as const,
+  provider: 'e2e-provider',
+  modelId: 'e2e-title-model',
+  supportedUrls: {},
+  async doGenerate() {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return { content: [{ type: 'text' as const, text }], finishReason: 'stop' as const, usage, warnings: [] };
+  },
+  async doStream() {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const chunks = [
+      { type: 'stream-start', warnings: [] },
+      { type: 'response-metadata', id: 'e2e-title', modelId: 'e2e-title-model', timestamp: new Date() },
+      { type: 'text-start', id: 'text' },
+      { type: 'text-delta', id: 'text', delta: text },
+      { type: 'text-end', id: 'text' },
+      { type: 'finish', finishReason: 'stop', usage },
+    ];
+    return {
+      stream: new ReadableStream({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(chunk);
+          controller.close();
+        },
+      }),
+    };
+  },
+};
+
+export const titleAgent = new Agent({
+  id: 'title-agent',
+  name: 'Title Agent',
+  instructions: 'Reply with the title.',
+  model: titleModel,
+  memory: new MockMemory({ options: { generateTitle: true } }),
+});
+`,
+          );
+
+          const mastraConfigPath = join(mastraDir, 'index.ts');
+          const originalConfig = await readFile(mastraConfigPath, 'utf-8');
+          const deployerSource = `
+import { Deployer } from '@mastra/deployer';
+import { titleAgent } from '@/agents/title-agent';
+
+class WaitUntilDeployer extends Deployer {
+  constructor() { super({ name: 'wait-until-deployer' }); }
+
+  async bundle(entryFile: string, outputDirectory: string, { toolsPaths, projectRoot }: { toolsPaths: (string | string[])[]; projectRoot: string }) {
+    await this._bundle(\`
+      import { mastra } from '#mastra';
+      import { createNodeServer, getToolExports } from '#server';
+      import { tools } from '#tools';
+      const waitUntil = promise => {
+        console.log('e2e-wait-until:registered');
+        promise.then(() => console.log('e2e-wait-until:settled'));
+      };
+      void createNodeServer(mastra, { tools: getToolExports(tools), studio: false, waitUntil });
+    \`, entryFile, { outputDirectory, projectRoot }, toolsPaths);
+  }
+
+  async deploy(_outputDirectory: string) {}
+}
+`;
+          const patchedConfig = `${deployerSource}\n${originalConfig
+            .replace(
+              'export const mastra = new Mastra({',
+              'export const mastra = new Mastra({\n  deployer: new WaitUntilDeployer(),',
+            )
+            .replace('agents: { innerAgent,', "agents: { 'title-agent': titleAgent, innerAgent,")
+            .replace(/externals:\s*\[[^\]]*\]/, 'externals: true')}`;
+          expect(patchedConfig).toContain('deployer: new WaitUntilDeployer(),');
+          expect(patchedConfig).toContain("'title-agent': titleAgent");
+          expect(patchedConfig).toContain('externals: true');
+          await writeFile(mastraConfigPath, patchedConfig);
+
+          const buildResult = await execa(pkgManager, ['build'], {
+            cwd: appDir,
+            reject: false,
+          });
+          expect(buildResult.exitCode, `${buildResult.stdout}\n${buildResult.stderr}`).toBe(0);
+
+          const port = await getPort();
+          controller = new AbortController();
+          let serverOutput = '';
+          const proc = execaNode(join(appDir, '.mastra', 'output', 'index.mjs'), [], {
+            cwd: join(appDir, '.mastra', 'output'),
+            cancelSignal: controller.signal,
+            reject: false,
+            env: { MASTRA_PORT: port.toString() },
+          });
+          activeProcesses.push({ controller, proc });
+          proc.stdout?.on('data', data => (serverOutput += data.toString()));
+          proc.stderr?.on('data', data => (serverOutput += data.toString()));
+          await waitForServer(port).catch(error => {
+            throw new Error(`${error.message}\n${serverOutput}`);
+          });
+
+          const thread = { thread: 'wait-until-thread', resource: 'wait-until-resource' };
+          const res = await fetch(`http://localhost:${port}/api/agents/title-agent/generate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ messages: 'Name this conversation', memory: thread }),
+          });
+          expect(res.status, await res.clone().text()).toBe(200);
+
+          let title = '';
+          for (let i = 0; i < 50 && (title !== 'E2E Title' || !serverOutput.includes('e2e-wait-until:settled')); i++) {
+            await new Promise(resolve => setTimeout(resolve, 200));
+            const threadRes = await fetch(
+              `http://localhost:${port}/api/memory/threads/${thread.thread}?agentId=title-agent`,
+            );
+            if (threadRes.ok) title = (await threadRes.json()).title;
+          }
+          expect(title, serverOutput).toBe('E2E Title');
+          expect(serverOutput).toContain('e2e-wait-until:registered');
+          expect(serverOutput).toContain('e2e-wait-until:settled');
+        } finally {
+          controller?.abort();
           await rm(isolatedFixturePath, { recursive: true, force: true });
         }
       },
@@ -459,7 +607,7 @@ assert.equal(subpathOnlyValue, 'c');`,
               if (errMsg && errMsg.includes('punycode')) {
                 return;
               }
-              if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+              if (errMsg && errMsg.includes('using in-memory storage')) {
                 return;
               }
               reject(new Error('failed to start subpath-only externals build: ' + errMsg));

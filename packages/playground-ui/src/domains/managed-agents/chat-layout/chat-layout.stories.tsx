@@ -4,8 +4,8 @@ import { expect, userEvent, waitFor, within } from 'storybook/test';
 import attio from '../../../../.storybook/fixtures/integration-logos/attio.svg';
 import { AgentEditMenu, AgentTabs } from '../agent-tabs';
 import { DetailsCard } from '../details-card';
-import { ThreadsCard } from '../threads-card';
-import type { ThreadFilterAgent, ThreadVisibilityFilter } from '../threads-card';
+import { ThreadsCard, updatedWithin } from '../threads-card';
+import type { ThreadFilterAgent, ThreadRecencyFilter, ThreadVisibilityFilter } from '../threads-card';
 import { CHAT_LAYOUT_SHORTCUTS, ChatLayout } from './index';
 import { Badge } from '@/ds/components/Badge';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
@@ -51,13 +51,13 @@ const RELEASE: ThreadFilterAgent = {
 const AGENTS = [KIT, TRIAGE, RELEASE];
 
 const THREADS = [
-  { id: 'deals', title: 'Which deals close this week?', updated: '4m', agents: [KIT], private: true },
-  { id: 'desk', title: 'Deal desk', updated: '12m', agents: [KIT, TRIAGE] },
-  { id: 'acme', title: 'Draft a follow-up for Acme', updated: '1h', agents: [KIT], private: true },
-  { id: 'linear', title: 'Sort the new Linear issues', updated: '3h', agents: [TRIAGE] },
-  { id: 'q4', title: 'Q4 launch prep', updated: 'Yesterday', agents: [KIT, RELEASE] },
-  { id: 'globex', title: 'Summarize the Globex renewal', updated: 'Tue', agents: [KIT], private: true },
-  { id: 'bugs', title: 'Close duplicate bugs', updated: 'Mon', agents: [TRIAGE] },
+  { id: 'deals', title: 'Which deals close this week?', updated: '4m', hoursAgo: 4 / 60, agents: [KIT], private: true },
+  { id: 'desk', title: 'Deal desk', updated: '12m', hoursAgo: 12 / 60, agents: [KIT, TRIAGE] },
+  { id: 'acme', title: 'Draft a follow-up for Acme', updated: '1h', hoursAgo: 1, agents: [KIT], private: true },
+  { id: 'linear', title: 'Sort the new Linear issues', updated: '3h', hoursAgo: 3, agents: [TRIAGE] },
+  { id: 'q4', title: 'Q4 launch prep', updated: 'Yesterday', hoursAgo: 30, agents: [KIT, RELEASE] },
+  { id: 'globex', title: 'Summarize the Globex renewal', updated: 'Tue', hoursAgo: 96, agents: [KIT], private: true },
+  { id: 'bugs', title: 'Close duplicate bugs', updated: 'Mon', hoursAgo: 120, agents: [TRIAGE] },
 ];
 
 const REPLY = `Four deals are set to close by Friday:
@@ -125,8 +125,15 @@ function Crumbs() {
 
 function threadMatches(
   thread: (typeof THREADS)[number],
-  { agentIds, query, visibility }: { agentIds: Set<string>; query: string; visibility: ThreadVisibilityFilter },
+  {
+    agentIds,
+    query,
+    visibility,
+    recency,
+  }: { agentIds: Set<string>; query: string; visibility: ThreadVisibilityFilter; recency: ThreadRecencyFilter },
 ) {
+  const updatedAt = new Date(Date.now() - thread.hoursAgo * 60 * 60 * 1000);
+  if (!updatedWithin({ updatedAt, recency })) return false;
   if (agentIds.size > 0 && !thread.agents.some(agent => agentIds.has(agent.id))) return false;
   if (visibility === 'private' && !('private' in thread)) return false;
   if (visibility === 'shared' && 'private' in thread) return false;
@@ -137,8 +144,9 @@ function Threads() {
   const [agentIds, setAgentIds] = useState<string[]>([KIT.id, TRIAGE.id]);
   const [query, setQuery] = useState('');
   const [visibility, setVisibility] = useState<ThreadVisibilityFilter>('all');
+  const [recency, setRecency] = useState<ThreadRecencyFilter>('any');
   const picked = new Set(agentIds);
-  const shown = THREADS.filter(thread => threadMatches(thread, { agentIds: picked, query, visibility }));
+  const shown = THREADS.filter(thread => threadMatches(thread, { agentIds: picked, query, visibility, recency }));
   return (
     <ThreadsCard
       action={
@@ -160,6 +168,8 @@ function Threads() {
               onAgentIdsChange={setAgentIds}
               visibility={visibility}
               onVisibilityChange={setVisibility}
+              recency={recency}
+              onRecencyChange={setRecency}
             />
           }
         />

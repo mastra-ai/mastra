@@ -27,6 +27,7 @@ import {
   boardFlow,
   boardForWorkItem,
   cardBoardFlow,
+  FACTORY_AGENT_ID,
   hasPullRequest,
   isPullRequestCard,
   isTerminalWorkItem,
@@ -232,6 +233,13 @@ function runErrorFailure(label: string, error: unknown): RunEndedInError {
   const cause = (error instanceof Error ? error.message : String(error ?? '')).trim();
   if (!cause) return new RunEndedInError('run_failed', `${label} ended in error.`, { cause: error });
   return new RunEndedInError(runErrorCode(error, cause), `${label} ended in error: ${cause}`, { cause: error });
+}
+
+/** The phase run a decision starts, with the role that runs it. */
+function invokedSkill(decision: unknown): { role: string } | undefined {
+  if (!decision || typeof decision !== 'object') return undefined;
+  const value = decision as { type?: unknown; role?: unknown };
+  return value.type === 'invokeSkill' && typeof value.role === 'string' ? { role: value.role } : undefined;
 }
 
 /** A run in the review seat: a pull request review, unless it is the card's board's self-review. */
@@ -611,6 +619,13 @@ export interface FactoryDecisionDispatcherOptions {
   staleBindingSweepIntervalMs?: number;
   /** Active bindings older than this are revoked by the sweep. Defaults to 24 hours. */
   staleBindingTtlMs?: number;
+  /**
+   * Whether the organization still owns the durable session row a binding names. The
+   * stale-binding sweep treats `false` as the session being gone for good; a throw means
+   * unknown and keeps the binding. Without it, the sweep cannot tell an orphan from an
+   * unloaded session and keeps every binding on a card in its working phase.
+   */
+  durableSessionExists?: (session: { orgId: string; sessionId: string }) => Promise<boolean>;
   /** How often the bound-thread reconcile walk runs. Defaults to 30 seconds. */
   reconcileIntervalMs?: number;
   /**
@@ -862,6 +877,7 @@ export class FactoryDecisionDispatcher {
   readonly #maxInteractiveInFlight: number;
   readonly #staleBindingSweepIntervalMs: number;
   readonly #staleBindingTtlMs: number;
+  readonly #durableSessionExists?: (session: { orgId: string; sessionId: string }) => Promise<boolean>;
   #lastStaleBindingSweepAt?: Date;
   readonly #reconcileIntervalMs: number;
   readonly #skillCompletionObservationTimeoutMs: number;
@@ -924,6 +940,7 @@ export class FactoryDecisionDispatcher {
       STALE_BINDING_SWEEP_INTERVAL_MS,
     );
     this.#staleBindingTtlMs = positiveMs(options.staleBindingTtlMs, STALE_BINDING_TTL_MS);
+    this.#durableSessionExists = options.durableSessionExists;
     this.#reconcileIntervalMs = positiveMs(options.reconcileIntervalMs, RECONCILE_INTERVAL_MS);
     this.#skillCompletionObservationTimeoutMs = positiveMs(
       options.skillCompletionObservationTimeoutMs,
@@ -1214,6 +1231,32 @@ export class FactoryDecisionDispatcher {
         // old its binding is. The session must still be on the binding's thread: its
         // suspension and run state belong to that thread. A failed session lookup revokes.
         keep: async binding => {
+          // A deleted durable session is gone for good: no restart or reload brings its
+          // binding back to work, whatever phase its card sits in or what a loaded copy of
+          // the session still reports. Only a run still live on the binding keeps it.
+          let owned: boolean;
+          try {
+            owned = this.#durableSessionExists
+              ? await this.#durableSessionExists({ orgId: binding.orgId, sessionId: binding.sessionId })
+              : true;
+          } catch (error) {
+            console.warn(
+              `Factory stale-binding sweep kept binding card=${binding.workItemId} session=${binding.sessionId}: could not read its session`,
+              sanitizeDispatchError(error),
+            );
+            return true;
+          }
+          if (!owned) {
+            try {
+              return await this.#orphanStillRuns(binding, now);
+            } catch (error) {
+              console.warn(
+                `Factory stale-binding sweep kept binding card=${binding.workItemId} session=${binding.sessionId}: could not read its runs`,
+                sanitizeDispatchError(error),
+              );
+              return true;
+            }
+          }
           // Age alone says nothing about a card that is still open in the phase this
           // binding works: the session is between turns, not leaked. Revoking it takes
           // the card's tools and updates away, and the card then sits until a person
@@ -1255,6 +1298,25 @@ export class FactoryDecisionDispatcher {
     return phase?.kind === 'working' && phase.runner.context === binding.role;
   }
 
+  /**
+   * Whether a run is still live on a binding whose durable session is gone: running here on
+   * the binding's thread, or heartbeating on another dispatcher under this exact binding.
+   * Reads the shared ledger only, never a session's legacy thread settings.
+   */
+  async #orphanStillRuns(binding: FactoryRunBindingRecord, now: Date): Promise<boolean> {
+    if (this.#controller.listActiveThreadRuns().some(active => active.threadId === binding.threadId)) return true;
+    const session = await this.#controller.getSession(binding.sessionId);
+    if (session?.thread.getId() === binding.threadId && session.run.isRunning()) return true;
+    if (!this.#openRuns) return false;
+    return (await this.#openRuns.listByThread(binding.threadId)).some(
+      run =>
+        run.bindingId === binding.id &&
+        run.orgId === binding.orgId &&
+        run.factoryProjectId === binding.factoryProjectId &&
+        isOpenRunLiveElsewhere(run, this.#ownerId, now.getTime()),
+    );
+  }
+
   #track(pool: Set<Promise<void>>, dispatch: Promise<void>): Promise<void> {
     pool.add(dispatch);
     void dispatch
@@ -1272,6 +1334,14 @@ export class FactoryDecisionDispatcher {
     try {
       const decision = validateFactoryRuleDecision(record.decision, record.causalChain.length);
       if (decision.type === 'reject') throw new Error('Deferred Factory decisions cannot reject.');
+      // Only a board another host stored can queue it. Refused before the approval gate: an
+      // approval would start nothing either.
+      if (decision.type === 'invokeSkill' && decision.agentId !== undefined && decision.agentId !== FACTORY_AGENT_ID) {
+        throw new FactoryDispatchError(
+          'unsupported_agent',
+          `This phase runs on agent '${decision.agentId}', and Factory runs only '${FACTORY_AGENT_ID}'.`,
+        );
+      }
       if (await this.#needsApproval(record, decision)) {
         const proposed = await this.#storage.proposeDeferredDecision(leaseIdentity(record, this.#ownerId), new Date());
         if (!proposed) throw new Error('Factory decision lease was lost before approval could be requested.');
@@ -1334,6 +1404,8 @@ export class FactoryDecisionDispatcher {
         advanceDeliveryGeneration: !executionCompleted,
       });
       if (terminal && failed) await this.#supersedeFailureOnSettledCard(failed);
+      // An attempt whose lease another worker took over failed nothing on record; that worker tells.
+      if (failed) await this.#reportRunFailed(record, error, failureCode, terminal);
       // A re-claim that failed before proving its kickoff never landed may be racing
       // an earlier attempt's live run; only a terminal failure may speak over it.
       if (terminal || this.#reviewQueued.has(record)) {
@@ -1344,6 +1416,45 @@ export class FactoryDecisionDispatcher {
           session: this.#reviewSessions.get(record),
         });
       }
+    }
+  }
+
+  /**
+   * Tells the board engine that an attempt at running a card's phase failed. A run that ended
+   * without completing its phase isn't told again: the engine heard that end as a probe.
+   */
+  async #reportRunFailed(
+    record: FactoryDeferredDecisionRecord,
+    error: unknown,
+    failureCode: FactoryDispatchFailureCode,
+    terminal: boolean,
+  ): Promise<void> {
+    const run = invokedSkill(record.decision);
+    if (!this.#boardEngine.runFailed || !run || !record.workItemId || failureCode === 'run_incomplete') return;
+    try {
+      // The card moved on while the attempt failed: the failure is the old phase's, and a phase the same
+      // role works must not be charged with it.
+      if (await this.#decisionOvertaken(record, run.role)) return;
+      await this.#boardEngine.runFailed(
+        {
+          orgId: record.orgId,
+          factoryProjectId: record.factoryProjectId,
+          workItemId: record.workItemId,
+          role: run.role,
+        },
+        {
+          code: error instanceof FactoryRuleRejectedError ? error.code : failureCode,
+          attempt: record.attempts,
+          terminal,
+          decisionId: record.id,
+          runKey: String(record.decision.idempotencyKey),
+        },
+      );
+    } catch (reportError) {
+      console.error(
+        `Factory could not tell the board engine that decision ${record.id} failed`,
+        sanitizeDispatchError(reportError),
+      );
     }
   }
 

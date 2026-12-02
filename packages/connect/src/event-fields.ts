@@ -4,7 +4,7 @@ import { connectEventFieldTable } from './event-payloads/event-fields.generated.
 export type ConnectEventFieldValue = string | number | boolean;
 
 /**
- * Payload fields an event must have, by path from `connectEventFields`: a value, or a list of
+ * Payload fields an event must have, by path from `eventFields`: a value, or a list of
  * values any of which matches. `issue.labels[].name: 'bug'` matches an issue with any label named
  * `bug`. Strings match exactly.
  */
@@ -17,10 +17,19 @@ export type ConnectEventFieldFilters = {
  * `issue.labels[].name`: plain values up to three objects deep, without link fields. `undefined`
  * when Connect has no payload type for the event.
  */
-export function connectEventFields(provider: string, eventType: string): readonly string[] | undefined {
+export function eventFields(provider: string, eventType: string): readonly string[] | undefined {
   const table = Object.hasOwn(connectEventFieldTable, provider) ? connectEventFieldTable[provider] : undefined;
   const indexes = table && Object.hasOwn(table.events, eventType) ? table.events[eventType] : undefined;
   return indexes?.map(index => table!.fields[index]!);
+}
+
+/**
+ * The event types of a provider that `eventFields` knows the fields of, sorted. Empty for
+ * a provider without payload types.
+ */
+export function eventTypes(provider: string): string[] {
+  const table = Object.hasOwn(connectEventFieldTable, provider) ? connectEventFieldTable[provider] : undefined;
+  return table ? Object.keys(table.events).sort() : [];
 }
 
 /**
@@ -32,7 +41,7 @@ export function unknownConnectEventFields(
   eventType: string,
   filters: ConnectEventFieldFilters,
 ): string[] {
-  const fields = connectEventFields(provider, eventType);
+  const fields = eventFields(provider, eventType);
   if (!fields) return [];
   const known = new Set(fields);
   return Object.keys(filters).filter(path => !known.has(path));

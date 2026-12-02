@@ -1,13 +1,7 @@
 import type { MCPRequestHandlerExtra } from '@mastra/mcp';
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 
-import { prepare } from '../../../scripts/prepare-docs';
 import { migrationPromptMessages } from '../migration';
-
-// Prepare docs once before all tests
-beforeAll(async () => {
-  await prepare();
-}, 60000);
 
 describe('migrationPromptMessages', () => {
   describe('listPrompts', () => {

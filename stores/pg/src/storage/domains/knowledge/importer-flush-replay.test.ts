@@ -11,6 +11,11 @@
  *                                             empty means the committed fixture
  *   KNOWLEDGE_REPLAY_PG_URL=postgres://…      e.g. through a latency proxy; also asserts the time budget
  *   KNOWLEDGE_REPLAY_OUT=results.json         per-flush statements and times
+ *
+ * Each shape is also replayed with its items placed by `path` instead of `parent`: the URL's path
+ * segments, so `/docs/agents/tools` sits at `['docs', 'agents', 'tools']` under a folder the host makes
+ * for `agents`. Those runs must settle with no moves, since every page lands at its place on its first
+ * save.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -90,6 +95,18 @@ async function itemByItem<T>(work: () => Promise<T>): Promise<T> {
       else delete proto[name];
     }
   }
+}
+
+/** The same flushes with every item placed by its URL's path segments instead of by `parent`. */
+function byPath(flushes: CapturedFlush[]): CapturedFlush[] {
+  return flushes.map(flush => ({
+    ...flush,
+    ops: flush.ops.map(op => {
+      if (op.op !== 'upsert') return op;
+      const { parent: _, ...item } = op.item;
+      return { ...op, item: { ...item, path: new URL(item.sourceId).pathname.split('/').filter(Boolean) } };
+    }),
+  }));
 }
 
 /** One run over the captured flushes, with empty settle flushes while a receipt is pending, as the runner sends. */
@@ -245,9 +262,11 @@ describe('importer flush replay (PostgreSQL, frozen crawl corpus)', () => {
         return { ops: group.flatMap(flush => flush.ops), state: group.at(-1)!.state };
       });
 
+    for (const [size, shape] of Object.entries(shapes)) shapes[`${size} by path`] = byPath(shape);
+
     for (const [size, shape] of Object.entries(shapes)) {
       it(`${basename(file)} at ${size} pages a flush: under budget, no fallback, same tables as item by item`, async () => {
-        const tag = `${basename(file, '.json').replace(/\W/g, '_')}_${size}`;
+        const tag = `${basename(file, '.json')}_${size}`.replace(/\W/g, '_');
         const batched = await replay(`replay_batched_${tag}`, shape);
         // On a slow link the item-by-item save can itself run past the flush deadline, which is the
         // failure batching fixes; then there is nothing to compare against, and the direct run does it.
@@ -269,6 +288,11 @@ describe('importer flush replay (PostgreSQL, frozen crawl corpus)', () => {
             .filter(pick)
             .map(({ seq, statements, saveMs }) => ({ seq, statements, saveMs: Math.round(saveMs) }));
         expect(over(flush => flush.statements > MAX_STATEMENTS)).toEqual([]);
+        // By path, every page lands at its place on its first save: nothing waits to be moved.
+        if (size.endsWith('by path')) {
+          expect(batched.results.filter(flush => flush.receipt.moved).map(flush => flush.seq)).toEqual([]);
+          expect(batched.results.flatMap(flush => flush.receipt.refused)).toEqual([]);
+        }
         // Every settle slice, settle-only flushes included, within its statement bound.
         expect(
           batched.results
@@ -286,6 +310,9 @@ describe('importer flush replay (PostgreSQL, frozen crawl corpus)', () => {
         }
         if ('failed' in perItem) return;
         const [a, b] = [await dump(`replay_batched_${tag}`), await dump(`replay_items_${tag}`)];
+        // By path, `agents` is a folder the host made, and its pages sit under it.
+        if (size.endsWith('by path'))
+          expect(a.pages.filter(row => /"id":"[^"]*\/docs\/agents\/tools"/.test(row))).toHaveLength(1);
         // Through the proxy the settle budget can end slices at different nodes, so the two runs split
         // the same work over different flushes: then the per-flush rows and the activity order can
         // differ, and the activity compares as a set. Directly against PostgreSQL every flush settles in
