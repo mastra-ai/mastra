@@ -499,6 +499,18 @@ const invalidMerge = (text: string) =>
     text,
   });
 
+/** Same id and text as the error core storage adapters throw from their observational-memory methods. */
+const observationalMemoryNotSupportedError = (adapter: string) =>
+  new MastraError({
+    id: 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED',
+    domain: ErrorDomain.STORAGE,
+    category: ErrorCategory.USER,
+    text:
+      `Observational memory is enabled, but the storage adapter ${adapter} does not support it. ` +
+      'Use a storage adapter that supports observational memory, or disable observational memory.',
+    details: { adapter },
+  });
+
 type ProcessorGraphEntry = { type: string; step?: unknown; steps?: ProcessorGraphEntry[] };
 
 /**
@@ -603,8 +615,7 @@ export class Memory extends MastraMemory {
 
   /**
    * The engine the observational-memory processor runs on. Not gated on store support:
-   * the store's observational-memory methods throw during the run instead of history
-   * being dropped silently.
+   * `createOMProcessor()` throws for an unsupported store instead of history being dropped silently.
    */
   private getOMEngineForProcessor(): Promise<ObservationalMemory | null> {
     if (!this._omEngine) {
@@ -4113,9 +4124,12 @@ Notes:
 
     // The error phase only calls `processAPIError`, which the runner skips for workflows,
     // so an OM step inside an error workflow cannot stand in for Memory's OM here.
+    // On an unsupported store the input and output phases already refuse the run, unless explicit
+    // processors replace the config one there; the error phase then has no processor to fall back on.
     const om = await this.createOMProcessor(
       configuredProcessors.filter(p => !isProcessorWorkflow(p)),
       context,
+      { skipUnsupportedStore: true },
     );
     if (om) {
       processors.push(om as unknown as ErrorProcessor);
@@ -4126,12 +4140,13 @@ Notes:
 
   /**
    * Creates an ObservationalMemory processor wrapping the shared engine.
-   * Returns null if OM is not configured, not supported, or already present
-   * in the user's configured processors.
+   * Returns null if OM is not configured or already present in the user's configured processors.
+   * Throws when the memory store does not support observational memory, or returns null with `skipUnsupportedStore`.
    */
   private async createOMProcessor(
     configuredProcessors: (InputProcessorOrWorkflow | OutputProcessorOrWorkflow | ErrorProcessorOrWorkflow)[] = [],
     context?: RequestContext,
+    { skipUnsupportedStore = false }: { skipUnsupportedStore?: boolean } = {},
   ): Promise<InputProcessor | null> {
     // The user's OM processor wins wherever they placed it, including inside a processor workflow.
     if (hasConfiguredProcessorId(configuredProcessors, 'observational-memory')) return null;
@@ -4159,6 +4174,13 @@ Notes:
 
     const engine = await this.getOMEngineForProcessor();
     if (!engine) return null;
+
+    // Refuse to build a processor that could never observe, so the agent run fails before the model is called.
+    const omStorage = engine.getStorage();
+    if (!omStorage.supportsObservationalMemory) {
+      if (skipUnsupportedStore) return null;
+      throw observationalMemoryNotSupportedError(omStorage.constructor.name);
+    }
 
     const { ObservationalMemoryProcessor } = await import('./processors/observational-memory');
     return new ObservationalMemoryProcessor(engine, this, {

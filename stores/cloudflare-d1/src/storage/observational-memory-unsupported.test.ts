@@ -1,4 +1,5 @@
 import { Agent } from '@mastra/core/agent';
+import type { AgentConfig } from '@mastra/core/agent';
 import { ProcessorStepSchema } from '@mastra/core/processors';
 import type { Processor, ProcessorWorkflow } from '@mastra/core/processors';
 import { InMemoryStore } from '@mastra/core/storage';
@@ -40,10 +41,23 @@ describe('Observational memory on D1 (unsupported store)', () => {
     });
   }
 
+  const unsupportedError = /Observational memory is enabled, but the storage adapter \w+ does not support it/;
+
+  async function createSupportedOMProcessor() {
+    const supportedMemory = new Memory({
+      storage: new InMemoryStore(),
+      options: { observationalMemory: { model: 'openai/gpt-4o-mini' } },
+    });
+    const omProcessor = (await supportedMemory.getInputProcessors()).find(p => p.id === 'observational-memory');
+    expect(omProcessor).toBeDefined();
+    return omProcessor!;
+  }
+
   function createAgent(
     memory: Memory,
     processors: (Processor | ProcessorWorkflow)[] = [],
-    outputProcessors: (Processor | ProcessorWorkflow)[] = processors,
+    // Defaults to the input processors; pass a value to configure the output phase separately.
+    outputProcessors: AgentConfig['outputProcessors'] = processors,
   ) {
     const prompts: unknown[] = [];
     const agent = new Agent({
@@ -68,22 +82,40 @@ describe('Observational memory on D1 (unsupported store)', () => {
 
     await expect(
       agent.generate('My favourite colour is teal.', { memory: { thread: 'thread-config', resource: 'user-1' } }),
-    ).rejects.toThrow(/Observational memory is enabled, but the storage adapter \w+ does not support it/);
+    ).rejects.toThrow(unsupportedError);
     expect(prompts).toHaveLength(0);
   });
 
-  it('throws when an explicit observational-memory processor stores observations in D1', async () => {
-    const memory = await createMemory('om_processor', { observationalMemory: false });
-    // Observational memory is off in the agent's Memory, so only this processor requests it.
-    const omProcessor = (await (await createMemory('om_processor_engine')).getInputProcessors()).find(
-      p => p.id === 'observational-memory',
-    );
-    expect(omProcessor).toBeDefined();
-    const { agent, prompts } = createAgent(memory, [omProcessor!]);
+  it('refuses to build an observational-memory processor whose engine stores in D1', async () => {
+    // A D1 Memory with observational memory enabled is the only way to get a processor whose engine stores in D1.
+    const d1Memory = await createMemory('om_processor_engine');
+
+    await expect(d1Memory.getOutputProcessors()).rejects.toThrow(unsupportedError);
+    await expect(d1Memory.getInputProcessors()).rejects.toThrow(unsupportedError);
+  });
+
+  it('throws when an output-only observational-memory processor stores observations in D1', async () => {
+    // Observational memory is off in the agent's Memory, so only the output processors request it.
+    const memory = await createMemory('om_output_only', { observationalMemory: false });
+    const d1Memory = await createMemory('om_output_only_engine');
+    // Resolved per run, so the output-only processor is built from the D1 Memory when the agent runs.
+    const { agent, prompts } = createAgent(memory, [], () => d1Memory.getOutputProcessors());
 
     await expect(
-      agent.generate('My favourite colour is teal.', { memory: { thread: 'thread-processor', resource: 'user-1' } }),
-    ).rejects.toThrow(/Observational memory is enabled, but the storage adapter \w+ does not support it/);
+      agent.generate('My favourite colour is teal.', { memory: { thread: 'thread-output-only', resource: 'user-1' } }),
+    ).rejects.toThrow(unsupportedError);
+    expect(prompts).toHaveLength(0);
+  });
+
+  it('throws when an explicit processor covers only the input phase and config enables observational memory', async () => {
+    // The explicit processor replaces the config one in the input phase only; the output phase still
+    // needs the config processor, which would store observations in D1.
+    const memory = await createMemory('om_input_only');
+    const { agent, prompts } = createAgent(memory, [await createSupportedOMProcessor()], []);
+
+    await expect(
+      agent.generate('My favourite colour is teal.', { memory: { thread: 'thread-input-only', resource: 'user-1' } }),
+    ).rejects.toThrow(unsupportedError);
     expect(prompts).toHaveLength(0);
   });
 
