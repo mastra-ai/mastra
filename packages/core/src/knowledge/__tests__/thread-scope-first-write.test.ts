@@ -399,4 +399,74 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
       expect(await proj()).toBeUndefined();
     });
   });
+
+  describe("the thread's address never resolves to a page with that name", () => {
+    let decoy: Record<string, any>;
+    beforeEach(async () => {
+      ({ page: decoy } = await call('knowledge_page', {
+        op: 'write',
+        scope: 'resource:u-1',
+        name: 'thread:t-1',
+        body: 'decoy',
+      }));
+      expect(await thread()).toBeUndefined();
+    });
+    const decoyBody = async () => (await store.getPage({ id: decoy.id, read: 'all' }))?.body;
+
+    it('delete is refused as a scope page, and the named page survives', async () => {
+      await expect(call('knowledge_page', { op: 'delete', page: 'thread:t-1' })).rejects.toThrow(
+        '"thread:t-1" is a scope page; scope pages can\'t be moved, merged or deleted.',
+      );
+      expect(await decoyBody()).toBe('decoy');
+    });
+
+    it('move is refused as a scope page, and the named page stays put', async () => {
+      const home = (await store.getPage({ id: decoy.id, read: 'all' }))?.scopeId;
+      await expect(call('knowledge_page', { op: 'move', page: 'thread:t-1', scope: 'org:acme' })).rejects.toThrow(
+        /is a scope page/,
+      );
+      expect((await store.getPage({ id: decoy.id, read: 'all' }))?.scopeId).toBe(home);
+    });
+
+    it('merge is refused as a scope page', async () => {
+      const { page: other } = await call('knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'Other' });
+      await expect(call('knowledge_page', { op: 'merge', page: 'thread:t-1', into: other.id })).rejects.toThrow(
+        /is a scope page/,
+      );
+      expect(await decoyBody()).toBe('decoy');
+    });
+
+    it('an edit by address writes the thread scope page, not the named page', async () => {
+      await call('knowledge_page', { op: 'write', page: 'thread:t-1', body: 'Working notes' });
+
+      expect((await thread())?.body).toBe('Working notes');
+      expect(await decoyBody()).toBe('decoy');
+    });
+
+    it('a body link to the address points at the named page until the thread exists, then at the thread', async () => {
+      // Body links are a store-wide index, not resolved per run: the thread's creation re-points them.
+      const { page: hub } = await call('knowledge_page', {
+        op: 'write',
+        scope: 'resource:u-1',
+        name: 'Hub',
+        body: 'See [[thread:t-1]].',
+      });
+      expect(await store.listPageBodyLinkSources({ toPageIds: [decoy.id] })).toContain(hub.id);
+
+      await call('knowledge_page', { op: 'write', page: 'thread:t-1', body: 'Working notes' });
+      const scope = await thread();
+      expect(await store.listPageBodyLinkSources({ toPageIds: [scope!.id] })).toContain(hub.id);
+      expect(await store.listPageBodyLinkSources({ toPageIds: [decoy.id] })).not.toContain(hub.id);
+    });
+
+    it("another thread's address the run doesn't hold still resolves by name, as before", async () => {
+      await call('knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'thread:t-2', body: 'other' });
+      expect((await call('knowledge_read', { page: 'thread:t-2' })).page?.body).toBe('other');
+    });
+
+    it('a read by address is not found rather than the named page, and creates nothing', async () => {
+      await expect(call('knowledge_read', { page: 'thread:t-1' })).rejects.toThrow(/not found/);
+      expect(await thread()).toBeUndefined();
+    });
+  });
 });

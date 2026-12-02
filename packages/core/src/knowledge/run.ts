@@ -57,6 +57,7 @@ export class KnowledgeRun {
     readonly principals: string[],
     readonly read: Exclude<KnowledgeReadScope, 'all'>,
     readonly provenance: KnowledgeProvenance,
+    private readonly writes: boolean,
   ) {}
 
   static async start(
@@ -84,7 +85,7 @@ export class KnowledgeRun {
     // scope that doesn't exist yet is left to `targetScope`/`page(ref, createAt)` when a write lands there.
     if (options.write) await runtime.materializeScopes(principals, principals, provenance, { deferOnWrite: true });
     const read = (await runtime.readScopeFor(principals)) as Exclude<KnowledgeReadScope, 'all'>;
-    return new KnowledgeRun(runtime, storage, principals, read, provenance);
+    return new KnowledgeRun(runtime, storage, principals, read, provenance, !!options.write);
   }
 
   /** The strongest role on a scope page, or null. */
@@ -151,9 +152,15 @@ export class KnowledgeRun {
       return page;
     }
 
-    if (this.runtime.compiled.match(ref)) {
-      const scope = await this.#readableScope(ref, createAt);
+    const match = this.runtime.compiled.match(ref);
+    if (match) {
+      // A held `create: 'on-write'` scope may not exist yet where it would have been created at start, so
+      // its address keeps scope precedence: a write run creates it, as a start would have, and a read run
+      // finds nothing; neither falls back to a page with that name.
+      const deferred = match.compiled.declaration.create === 'on-write' && this.principals.includes(ref);
+      const scope = await this.#readableScope(ref, createAt ?? (deferred && this.writes ? 'viewer' : undefined));
       if (scope) return scope;
+      if (deferred) throw new KnowledgeNotFoundError(ref);
     }
 
     const named = await this.storage.findPagesByName({ name: ref, read: this.read, limit: NAME_CANDIDATES });
