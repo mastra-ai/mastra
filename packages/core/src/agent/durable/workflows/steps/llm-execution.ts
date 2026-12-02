@@ -481,12 +481,24 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       const emitFatalErrorBail = async (
         fatalError: Error,
         modelId: string,
-        { signalPreempted = false, modelRejectedBeforeStream = false } = {},
+        {
+          signalPreempted = false,
+          modelRejectedBeforeStream = false,
+          structuredOutputError = false,
+          attemptUsage,
+        }: {
+          signalPreempted?: boolean;
+          modelRejectedBeforeStream?: boolean;
+          /** Marks the error chunk as a structured-output failure for readers. */
+          structuredOutputError?: boolean;
+          /** Usage of a model call that completed before the step failed; plain reports it. */
+          attemptUsage?: any;
+        } = {},
       ): Promise<DurableLLMStepOutput> => {
         ownership?.throwIfLost();
         // Even an empty failing request must replace the previous step's request.
         getRunRegistryEntry(runId, mastra as Mastra | undefined)?.runScope?.set(LOCAL_MODEL_REQUEST_KEY, request);
-        const usage = {
+        const usage = attemptUsage ?? {
           inputTokens: undefined,
           outputTokens: undefined,
           totalTokens: undefined,
@@ -504,16 +516,22 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
         // Emit the deferred error chunk so consumers see it
         if (pubsub) {
-          await emitChunkEvent(pubsub, runId, {
-            type: 'error',
+          await emitChunkEvent(
+            pubsub,
             runId,
-            from: ChunkFrom.AGENT,
-            // Serialize explicitly: a raw Error JSON-stringifies to `{}` on plain
-            // transports, which destroys the producer stack and makes crashes
-            // unattributable on the consumer side. Own fields (statusCode, ...)
-            // are kept so the caller sees the full provider error.
-            payload: { error: serializeError(fatalError) },
-          });
+            {
+              type: 'error',
+              runId,
+              from: ChunkFrom.AGENT,
+              // Serialize explicitly: a raw Error JSON-stringifies to `{}` on plain
+              // transports, which destroys the producer stack and makes crashes
+              // unattributable on the consumer side. Own fields (statusCode, ...)
+              // are kept so the caller sees the full provider error.
+              payload: { error: serializeError(fatalError) },
+            },
+            undefined,
+            structuredOutputError ? { structuredOutputError: true } : undefined,
+          );
 
           if (!signalPreempted) {
             // Emit step-finish so MastraModelOutput resolves finishReason to 'error'.
@@ -544,6 +562,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             warnings: [],
             isContinued: false,
             ...(signalPreempted ? { signalPreempted: true } : {}),
+            ...(attemptUsage ? { totalUsage: attemptUsage } : {}),
           },
           metadata: { modelId },
           state: typedInput.state,
@@ -2801,6 +2820,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 }
               }
               throwIfInterrupted();
+              interruptible = false;
+              stopListening?.();
               // Finalize only now: the held parts released above belong to the answer, and the
               // model's finish became the deferred step-finish the loop predicate publishes later,
               // so object-result reaches readers before it, as on the plain engine.
@@ -2812,8 +2833,64 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 !outputStream.error
               ) {
                 const finalization = await objectAccumulator.finalize(finishReason as MastraFinishReason);
+                // A validation (or truncation) failure under errorStrategy 'strict' fails the step, as on
+                // the plain engine (D1). The accumulator returns the error directly; the WeakSet identity
+                // isStructuredOutputError reads is not something the step could recognize after transport.
+                // Like plain, it goes to processAPIError and nowhere else: model retries and fallback
+                // models would only send the same request again.
+                if (finalization?.error) {
+                  const structuredOutputError = finalization.error;
+                  const errorEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+                  if (errorEntry?.errorProcessors?.length) {
+                    let retry = false;
+                    try {
+                      const runner = new ProcessorRunner({
+                        lateSignalSink,
+                        inputProcessors: errorEntry.inputProcessors ?? [],
+                        outputProcessors: errorEntry.outputProcessors ?? [],
+                        errorProcessors: errorEntry.errorProcessors,
+                        logger: logger as any,
+                        agentName: typedInput.agentName ?? typedInput.agentId,
+                        agent: errorEntry.agent,
+                        processorStates: errorEntry.processorStates,
+                      });
+                      ({ retry } = await runner.runProcessAPIError({
+                        error: structuredOutputError,
+                        messages: messageList.get.all.db(),
+                        messageList,
+                        messageId: currentMessageId,
+                        rotateResponseMessageId,
+                        stepNumber: inputData.stepIndex ?? 0,
+                        steps: expandDurableSteps(previousSteps),
+                        retryCount: processorRetryCount,
+                        requestContext,
+                      }));
+                      ownership?.throwIfLost();
+                    } catch (processorError) {
+                      ownership?.throwIfLost();
+                      logger?.debug?.(`processAPIError handler failed: ${processorError}`, { runId });
+                    }
+                    if (retry && maxProcessorRetries !== undefined && processorRetryCount < maxProcessorRetries) {
+                      // The retry starts a new attempt with its own step-start, which drops this
+                      // attempt's text on the reader side. It does not consume a model retry.
+                      cleanupToolObservabilitySpans(true);
+                      failInference?.(structuredOutputError);
+                      processorRetryCount++;
+                      attempt--;
+                      continue;
+                    }
+                  }
+                  // Published before the step-finish emitFatalErrorBail publishes, so the reader fails
+                  // the step before it ends, and marked so it drops the step's pending tool calls. The
+                  // terminal error record keeps the streamed answer and appends the error, as plain does.
+                  cleanupToolObservabilitySpans(true);
+                  terminalAttemptContext?.recordTerminalError(structuredOutputError);
+                  return emitFatalErrorBail(structuredOutputError, currentModel.modelId, {
+                    structuredOutputError: true,
+                    attemptUsage: usage,
+                  });
+                }
                 for (const chunk of finalization?.chunks ?? []) {
-                  if (chunk.type === 'error') continue;
                   // Marked processed: the plain step forwards object chunks past the output processors.
                   // The raw value lets a reader with the live schema validate it again (see objectResultRaw).
                   await emitChunkEvent(pubsub, runId, { ...chunk, runId } as ChunkType, true, {
@@ -2821,8 +2898,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   });
                 }
               }
-              interruptible = false;
-              stopListening?.();
               // Clean up any unclosed observability spans after successful stream completion.
               // Pending provider tool calls are only flushed on terminal steps — when the loop
               // continues, the deferred result creates the real span in a later invocation.

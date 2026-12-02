@@ -30,7 +30,10 @@ function generationTag(runId: string, generation?: number): { generation?: numbe
  * What the producer of a chunk tells its readers about structured output, as fields of the
  * chunk's event. Marks on the chunk object itself would not survive a pubsub that serializes.
  */
-export type ChunkEventStructuredOutputMarks = Pick<AgentStreamEvent, 'structuredOutputBuilt' | 'objectResultRaw'>;
+export type ChunkEventStructuredOutputMarks = Pick<
+  AgentStreamEvent,
+  'structuredOutputBuilt' | 'objectResultRaw' | 'structuredOutputError'
+>;
 
 /**
  * Helper to emit a chunk event to pubsub

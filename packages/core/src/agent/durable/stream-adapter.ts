@@ -10,7 +10,11 @@ import type { OutputProcessorOrWorkflow, ProcessorState } from '../../processors
 import type { RequestContext } from '../../request-context';
 import { safeClose, safeEnqueue, safeError } from '../../stream/base';
 import { createDestructurableOutput, MastraModelOutput } from '../../stream/base/output';
-import { markProducedObjectResult, markStructuredOutputBuilt } from '../../stream/base/output-format-handlers';
+import {
+  markProducedObjectResult,
+  markStructuredOutputBuilt,
+  markStructuredOutputError,
+} from '../../stream/base/output-format-handlers';
 import { markChunkOutputProcessed } from '../../stream/base/output-processed';
 import { stampChunkProducedAt } from '../../stream/base/produced-at';
 import { ChunkFrom } from '../../stream/types';
@@ -857,6 +861,10 @@ export function createDurableAgentStream<OUTPUT = undefined>(
           if (streamEvent.structuredOutputBuilt) markStructuredOutputBuilt(chunk);
           if (streamEvent.objectResultRaw && chunk.type === 'object-result') {
             markProducedObjectResult(chunk, streamEvent.objectResultRaw);
+          }
+          // The error identity the reader checks does not survive the pubsub; register the copy again.
+          if (streamEvent.structuredOutputError && chunk.type === 'error') {
+            markStructuredOutputError(chunk.payload?.error);
           }
           // Track error chunks for onError callback
           if ((chunk as any).type === 'error') {

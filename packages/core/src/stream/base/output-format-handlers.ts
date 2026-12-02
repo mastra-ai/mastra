@@ -707,6 +707,15 @@ export function markProducedObjectResult(chunk: object, raw: { value?: unknown }
 }
 
 /**
+ * Registers an error a producer in another process published as a structured-output failure.
+ * The `WeakSet` identity is lost when the error crosses the pubsub, and the reader relies on it
+ * to drop the failed step's pending tool calls.
+ */
+export function markStructuredOutputError(error: unknown): void {
+  if (typeof error === 'object' && error !== null) structuredOutputErrors.add(error);
+}
+
+/**
  * Transforms raw text-delta chunks into structured object chunks for JSON mode streaming.
  *
  * For JSON response formats, this transformer:

@@ -56,6 +56,11 @@ export interface AgentStreamEvent<T = unknown> {
    * as JSON.
    */
   objectResultRaw?: { value?: unknown };
+  /**
+   * Set on an `error` chunk that reports a structured-output validation or truncation failure, so
+   * the consumer treats it as the plain engine treats its own: it drops the step's pending tool calls.
+   */
+  structuredOutputError?: boolean;
 }
 
 /**
