@@ -176,6 +176,31 @@ describe('workflow recovery rule (#28712)', () => {
     expect(listed).toBe(restarted || scheduled);
   });
 
+  // restart() on evented is deprecated (COR-1673). The warning says the pubsub redelivers, so it
+  // must not fire where the boot restart calls restart() for every evented run.
+  it.each([
+    { engine: 'evented', redelivers: true, warns: true },
+    { engine: 'evented', redelivers: false, warns: false },
+    { engine: 'default', redelivers: true, warns: false },
+  ] as const)(
+    'restart() of a $engine run, broker redelivers: $redelivers, warns: $warns',
+    async ({ engine, redelivers, warns }) => {
+      const storage = new InMemoryStore();
+      const executions: string[] = [];
+      const pubsub = sharedBroker({ redeliversUnacked: redelivers }).connect();
+      const mastra = startReplica(storage, engine, 'B', executions, { pubsub });
+      await mastra.startWorkers();
+      await persistActiveRun(storage, 'stopped');
+      const warn = vi.spyOn(mastra.getLogger(), 'warn');
+
+      await (await mastra.getWorkflow('recovered-wf').createRun({ runId: 'stopped' })).restart();
+
+      expect(executions).toEqual(['B:work']);
+      const deprecations = warn.mock.calls.filter(([message]) => String(message).startsWith('restart() is deprecated'));
+      expect(deprecations).toHaveLength(warns ? 1 : 0);
+    },
+  );
+
   it('anchors the grace period on the last expiry of a lapsed run lease when it is later than the run', async () => {
     const storage = new InMemoryStore();
     const store = (await storage.getStore('workflows'))!;

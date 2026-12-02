@@ -87,7 +87,8 @@ export const claudeCodeMiddleware: LanguageModelMiddleware = {
  * 1. Last system message before observational memory's context, when memory adds one
  * 2. Last system message (end of static instructions + dynamic memory)
  * 3. Most recent user/assistant message (conversation context), `conversation` scope only
- * 4. Last observation chunk of memory's context, only while the request has fewer than four marks
+ * 4. Last observation chunk of memory's context (the one memory hints with `providerOptions.mastra.cacheBoundary`),
+ *    only while the request has fewer than four marks
  *
  * This allows Anthropic to cache:
  * - System prompts and instructions (rarely change), even after memory rewrites its observations
@@ -124,6 +125,9 @@ const isObservationChunk = (message: { role: string; content: unknown }) =>
   typeof message.content === 'string' &&
   message.content.startsWith('<observations>\n') &&
   message.content.endsWith('\n</observations>');
+
+const isCacheBoundary = (message: { role: string; providerOptions?: any }) =>
+  message.role === 'system' && message.providerOptions?.mastra?.cacheBoundary === true;
 
 const MAX_ANTHROPIC_CACHE_MARKS = 4;
 
@@ -203,14 +207,20 @@ export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): L
     // Memory renders each observation chunk as its own closed block and adds new chunks after
     // the older ones, then date hints and the current task, which change more often. A mark on
     // the last chunk lets a memory update that only adds chunks still read the older ones back.
-    // It is the one optional mark, so it is left out when it would be the fifth.
-    // Request-level `cacheControl` (automatic caching) takes a slot too.
+    // It is the one optional mark, so it is left out when it would be the fifth. Memory names that chunk
+    // with `providerOptions.mastra.cacheBoundary`; without the hint (older memory) the last chunk is found by
+    // its text. Request-level `cacheControl` (automatic caching) takes a slot too.
     const automaticMarks = hasCacheMark(params.providerOptions) ? 1 : 0;
     if (memoryContextIdx >= 0 && countCacheMarks(prompt, params.tools) + automaticMarks < MAX_ANTHROPIC_CACHE_MARKS) {
-      for (let i = lastSystemIdx; i > memoryContextIdx; i--) {
-        if (!isObservationChunk(prompt[i] as any)) continue;
-        if (!hasCacheMark((prompt[i] as any).providerOptions)) prompt[i] = addCacheToMessage(prompt[i]);
-        break;
+      let boundary = -1;
+      for (let i = lastSystemIdx; i > memoryContextIdx && boundary < 0; i--) {
+        if (isCacheBoundary(prompt[i] as any)) boundary = i;
+      }
+      for (let i = lastSystemIdx; i > memoryContextIdx && boundary < 0; i--) {
+        if (isObservationChunk(prompt[i] as any)) boundary = i;
+      }
+      if (boundary >= 0 && !hasCacheMark((prompt[boundary] as any).providerOptions)) {
+        prompt[boundary] = addCacheToMessage(prompt[boundary]);
       }
     }
 

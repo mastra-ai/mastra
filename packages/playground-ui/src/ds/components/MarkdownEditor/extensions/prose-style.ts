@@ -24,6 +24,8 @@ const proseTheme = EditorView.theme({
   '&.cm-editor': { fontSize: 'var(--text-body)' },
   '.cm-content': { lineHeight: 'var(--markdown-leading)' },
   '.cm-placeholder': { color: 'var(--placeholder)' },
+  '.cm-md-slash-cue': { color: 'var(--placeholder)', cursor: 'pointer' },
+  '.cm-line:has(.cm-md-slash-cue) .cm-placeholder': { display: 'none' },
   '.cm-md-link.cm-md-url, .cm-md-link.cm-md-mark': { color: 'var(--placeholder)', textDecoration: 'none' },
   '.cm-md-mark': { color: 'var(--placeholder)' },
   '.cm-md-bullet': { color: 'var(--muted-foreground)' },
@@ -47,19 +49,7 @@ const proseTheme = EditorView.theme({
   '.cm-line.cm-md-rule-line': {
     background: 'linear-gradient(var(--border), var(--border)) no-repeat center / 100% 1px',
   },
-  '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul': {
-    maxHeight: 'none',
-    padding: '4px',
-    fontFamily: 'var(--font-body)',
-  },
-  '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li': {
-    display: 'flex',
-    alignItems: 'baseline',
-    borderRadius: '4px',
-    padding: '4px 8px',
-    lineHeight: '1.5',
-  },
-  '&.cm-editor .cm-completionDetail': { fontFamily: 'var(--font-mono)', fontStyle: 'normal' },
+  '&.cm-editor .cm-completionDetail': { fontFamily: 'var(--font-mono)' },
 });
 
 export const proseStyle = [

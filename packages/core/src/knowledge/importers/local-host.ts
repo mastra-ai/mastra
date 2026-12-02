@@ -345,6 +345,9 @@ export function createLocalKnowledgeImporterHost(
   const listBindings = async () =>
     typeof options.bindings === 'function' ? await options.bindings() : options.bindings;
 
+  // Runs already told their store can't place items by path; cleared when the run ends.
+  const pathWarned = new Set<string>();
+
   const storageAndImporters = async (): Promise<{
     storage: KnowledgeStorage;
     importers: KnowledgeImportersStorage;
@@ -395,7 +398,10 @@ export function createLocalKnowledgeImporterHost(
    * flushes and finish are refused as `run_not_active`; exact replays still return receipts.
    */
   const staleAfter = leaseMs ?? options.staleRunAfterMs ?? DEFAULT_STALE_RUN_AFTER_MS;
-  /** Ends `run` if it isn't live; the caller holds the guard and the run's lock. */
+  /**
+   * Ends `run` if it isn't live; the caller holds the guard and the run's lock. The caller clears the
+   * run's path-warning marker once its transaction commits: a rollback brings the run back.
+   */
   const expireLocked = async (importers: KnowledgeImportersStorage, run: KnowledgeImporterRunRecord) => {
     const why = lapsed(run, await clock(importers), staleAfter);
     if (!why) return false;
@@ -408,13 +414,16 @@ export function createLocalKnowledgeImporterHost(
     });
     return true;
   };
+  /** Ends the binding's runs that aren't live, returning the ones it ended. */
   const reclaimStaleRuns = async (importers: KnowledgeImportersStorage, bindingId: string) => {
+    const ended: string[] = [];
     for (const candidate of await importers.listRuns(bindingId)) {
       if (candidate.status !== 'running') continue;
       const run = await importers.lockRun(candidate.id);
       if (!run || run.status !== 'running') continue;
-      await expireLocked(importers, run);
+      if (await expireLocked(importers, run)) ended.push(run.id);
     }
+    return ended;
   };
 
   /**
@@ -486,7 +495,7 @@ export function createLocalKnowledgeImporterHost(
               throw conflict('stale_generation', 'The claim belongs to another writer generation or write path.');
             }
             await importers.registerBinding({ id: binding.id, importer: binding.importer, target: binding.target });
-            await reclaimStaleRuns(importers, binding.id);
+            const ended = await reclaimStaleRuns(importers, binding.id);
             // r352 S4: the claim, the scope and the run row commit together or not at all.
             if (start?.admit) {
               try {
@@ -513,7 +522,7 @@ export function createLocalKnowledgeImporterHost(
             const state: Record<string, string> = Object.fromEntries(
               Object.entries(saved).filter(([key]) => !key.startsWith(RESERVED_STATE_PREFIX)),
             );
-            return { run, state };
+            return { run, state, ended };
           });
         let result: Awaited<ReturnType<typeof attempt>>;
         try {
@@ -525,6 +534,7 @@ export function createLocalKnowledgeImporterHost(
           exclusive = true;
           result = await attempt();
         }
+        for (const runId of result.ended) pathWarned.delete(runId);
         if (result.run.status !== 'started') return { status: 'skipped', runId: result.run.run.id };
         return {
           status: 'started',
@@ -613,11 +623,13 @@ export function createLocalKnowledgeImporterHost(
       let settling = false;
       // Logged once the flush commits: a rollback after the op-by-op save applies nothing.
       let fallbackWarning: string | undefined;
+      let pathsUnsupported = false;
       try {
         const write = (deadlineAt: number) =>
           storage.transaction(
             async tx => {
               fallbackWarning = undefined;
+              pathsUnsupported = false;
               const importers = tx.importers!;
               // Guard before run (O2 lock order); exclusive only until the first write is marked.
               const guard = await importers.lockWriterGuard(peek.firstWriteAt ? 'share' : 'update');
@@ -682,6 +694,7 @@ export function createLocalKnowledgeImporterHost(
               if (applied.fallback) {
                 fallbackWarning = `Knowledge importer: flush ${flush.seq} of run ${run.id} saved op by op instead of batched (${applied.fallback})`;
               }
+              pathsUnsupported = !!applied.pathsUnsupported;
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};
               if (settled && (settled.cursor ?? '') !== (hostState[SETTLE_CURSOR_KEY] ?? '')) {
@@ -735,6 +748,12 @@ export function createLocalKnowledgeImporterHost(
           }
         }
         if (fallbackWarning) writer.warn(fallbackWarning);
+        if (pathsUnsupported && !pathWarned.has(flush.runId)) {
+          pathWarned.add(flush.runId);
+          writer.warn(
+            `Knowledge importer: run ${flush.runId} refused items placed by path: path placement needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
+          );
+        }
         await runEmbeds(storage, embeds);
         return receipt;
       } catch (error) {
@@ -817,7 +836,10 @@ export function createLocalKnowledgeImporterHost(
             const run = await importers.lockRun(runId);
             return !!run && run.status === 'running' && (await expireLocked(importers, run));
           });
-          if (ended) expired.push(runId);
+          if (ended) {
+            expired.push(runId);
+            pathWarned.delete(runId);
+          }
         }
         return { expired };
       } catch (error) {
@@ -841,7 +863,7 @@ export function createLocalKnowledgeImporterHost(
       }
       const { storage } = await storageAndImporters();
       try {
-        return await storage.transaction(async tx => {
+        const receipt = await storage.transaction(async tx => {
           const importers = tx.importers!;
           const guard = await importers.lockWriterGuard('share');
           const run = await importers.lockRun(request.runId);
@@ -900,6 +922,8 @@ export function createLocalKnowledgeImporterHost(
           });
           return runReceipt(finished);
         });
+        pathWarned.delete(request.runId);
+        return receipt;
       } catch (error) {
         throw hostError(error);
       }

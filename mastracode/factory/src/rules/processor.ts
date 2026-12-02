@@ -28,11 +28,11 @@ import {
   workItemPhaseSemantics,
 } from '../boards/index.js';
 import type { BoardPhaseOutcome, BoardRegistry } from '../boards/index.js';
-import { workStageCarries } from '../boards/legacy-plan-role.js';
 import { exitToolSucceeded, PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
 import { exitToolOutcome, pendingPhaseOutcome, phaseOutcomes } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
+import { roleWorksPhase } from '../boards/semantics.js';
 import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { FactoryRunBindingRecord, WorkItemsStorage, Card } from '../storage/domains/work-items/base.js';
 import { findSessionRunBinding, getFactorySessionCoordinates, getFactoryToolsRole } from './binding-context.js';
@@ -116,11 +116,7 @@ function finishedPhase(
   if (toolResult.toolName === 'submit_plan' && !isApprovedPlanResult(toolResult)) return undefined;
   // Only the session that works the card in this phase finishes it: one in another context that
   // still holds the card (a triage session, say) calling the same tool leaves the phase unfinished.
-  // A Work card planned before Planning ran in the `work` context still holds its `plan` session.
-  if (role !== phase.runner.context && workStageCarries(definition, stage!, role, undefined) !== true) {
-    return undefined;
-  }
-  return stage;
+  return roleWorksPhase(definition, stage!, role) ? stage : undefined;
 }
 
 type RuntimeSnapshot = {
@@ -557,10 +553,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     const definition = boards.get(board);
     const phase = definition?.phases[stage];
     // Only the session working the card in its phase reports how that phase ended.
-    const works =
-      phase?.kind === 'working' &&
-      (phase.runner.context === runRole || workStageCarries(definition, stage, runRole, undefined) === true);
-    const outcomes = definition && works ? phaseOutcomes(definition, stage) : [];
+    const outcomes = definition && roleWorksPhase(definition, stage, runRole) ? phaseOutcomes(definition, stage) : [];
     const cacheKey = await phaseCacheKey(value, linked, outcomes);
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
@@ -617,10 +610,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     const flowText = flowParts.length ? `Board phases by part: ${flowParts.join('; ')}\n` : '';
     // The card moved to a phase another context works; this session's tools for it are gone.
     const handedOnText =
-      phase?.kind === 'working' &&
-      phase.runner.context !== runRole &&
-      // A Work card planned before Planning ran in `work` keeps its `plan` session there.
-      workStageCarries(definition, stage, runRole, undefined) !== true
+      phase?.kind === 'working' && !roleWorksPhase(definition, stage, runRole)
         ? `This card is now in ${escapeText(phaseLabel)}, which runs in the ${escapeText(phase.runner.context)} context in another session. Your part is done: do not continue its work here. Answer questions only.\n`
         : '';
     const runtime =

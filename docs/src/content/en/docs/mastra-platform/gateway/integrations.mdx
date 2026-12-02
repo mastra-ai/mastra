@@ -92,7 +92,7 @@ const client = new Anthropic({
 })
 
 const message = await client.messages.create({
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__',
   max_tokens: 256,
   messages: [{ role: 'user', content: 'What is 2+2?' }],
 })

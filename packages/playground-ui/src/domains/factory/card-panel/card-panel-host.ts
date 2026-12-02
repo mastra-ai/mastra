@@ -1,4 +1,4 @@
-import type { PullRequestStatus, WorkItem } from '@mastra/client-js';
+import type { InstalledBoardInfo, PullRequestStatus, WorkItem } from '@mastra/client-js';
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
 import type { BoardNavigation } from '..';
@@ -37,6 +37,8 @@ export interface CardPanelHost {
     item: WorkItem,
     repository: CardPanelRepository | undefined,
   ): CardSourceDescriptionQuery | undefined;
+  /** What the card's board run says it is doing; absent where the app can't read it. */
+  cardRunState?(item: WorkItem, boards: readonly InstalledBoardInfo[] | undefined): ReactNode;
   /** Shown in place of the workspace section while the panel loads. */
   workspaceSkeleton?: ReactNode;
 }
