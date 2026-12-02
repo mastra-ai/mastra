@@ -7,7 +7,7 @@ description: "Browse SiliconFlow (China) model IDs, capabilities, context window
 
 # <img src="https://models.dev/logos/siliconflow-cn.svg" alt="SiliconFlow (China) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />SiliconFlow (China)
 
-Access 37 SiliconFlow (China) models through Mastra's model router. Authentication is handled automatically using the `SILICONFLOW_CN_API_KEY` environment variable.
+Access 39 SiliconFlow (China) models through Mastra's model router. Authentication is handled automatically using the `SILICONFLOW_CN_API_KEY` environment variable.
 
 Learn more in the [SiliconFlow (China) documentation](https://cloud.siliconflow.com/models).
 
@@ -164,6 +164,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131000,
     "inputCost": 0.14944748,
     "outputCost": 0.59778991
+  },
+  {
+    "model": "siliconflow-cn/meituan-longcat/LongCat-2.0",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.74967397,
+    "outputCost": 2.99869587
+  },
+  {
+    "model": "siliconflow-cn/moonshotai/Kimi-K2.7-Code",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.97457616,
+    "outputCost": 4.04823942
   },
   {
     "model": "siliconflow-cn/PaddlePaddle/PaddleOCR-VL-1.5",
