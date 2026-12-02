@@ -324,8 +324,8 @@ describe('thread identity on durable execution claims', () => {
     expect(resumed.text()).toEqual([ANSWER]);
   }, 30_000);
 
-  // A worker that renews the thread lease does so as the owner its claim's generation names. The starting process
-  // therefore moves the lease from the parked run's owner to the resume claim's before dispatch.
+  // Before dispatch, the starting process moves the lease from the parked run's owner to the owner the resume claim's
+  // generation names, the owner a worker carrying that claim renews it as.
   it('a resume in the starting process holds the thread lease under its own claim until the run ends', async () => {
     const c = await cluster({ approval: true });
     const api = await c.boot('api', { workers: false });

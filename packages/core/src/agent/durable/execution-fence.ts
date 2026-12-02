@@ -273,8 +273,9 @@ export interface DurableExecutionClaim {
   threadId?: string;
   resourceId?: string;
   /**
-   * The thread stream the process that took this claim registered for its output. Every process that handles a
-   * delivery of the run reads it from the claim, since only the registering process holds the stream's record.
+   * The thread stream the process that took this claim registered for its output. It travels with the claim for
+   * processes that handle the run's deliveries but hold no record of the stream, which only the registering process
+   * has.
    */
   threadStream?: { streamId: string };
 }

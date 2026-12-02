@@ -6412,10 +6412,9 @@ export class AgentThreadStreamRuntime {
    * for the thread, or the parked run still holds (and renews) its lease.
    *
    * A durable resume passes its claim's `generation`. The lease then moves to that generation's owner, whether the
-   * parked run still renews it or it lapsed, the way a resume registered in another process takes it. Workers that
-   * renew the thread lease do so under the claim's generation, so the lease must be under it before the resume is
-   * dispatched. When the owner does not change (no generation, or a pubsub whose owners carry none), this keeps the
-   * behavior above.
+   * parked run still renews it or it lapsed, the way a resume registered in another process takes it. The lease is
+   * then under the owner a worker carrying the resume's claim renews it as, before the resume is dispatched. When the
+   * owner does not change (no generation, or a pubsub whose owners carry none), this keeps the behavior above.
    *
    * @throws AgentThreadLeaseConflictError when another run now holds the thread, so the resume is
    * refused and the run stays parked.
@@ -6434,11 +6433,12 @@ export class AgentThreadStreamRuntime {
         ? (record.leaseOwner ?? this.#threadLeaseOwner(resolvedPubSub, runId, record.generation))
         : this.#threadLeaseOwner(resolvedPubSub, runId, generation);
     if (renewing && (generation === undefined || owner === heldOwner)) return;
-    // Stop the parked renewal before the transfer. Renewals under the old owner fail once the lease is under the new
-    // one, and a failed renewal of a run that is no longer parked aborts it as having lost its lease. The resume
-    // marks the record running right after this returns (continueRun is synchronous), so a tick of the old timer
-    // that lands after the move would abort the resumed run. A renewal already in flight is harmless: it checks that
-    // its timer is still the run's before acting on its answer.
+    // Stop the parked renewal before the transfer. Renewals under the old owner are refused once the lease is under
+    // the new one. While the old timer is still the run's, a refusal counts: for the parked record it drops the
+    // continuation, so the resume registers a second stream instead of continuing the parked one, and once the resume
+    // marks the record running (continueRun is synchronous) it would abort the run as having lost its lease. After the
+    // stop, an answer to a renewal already in flight is ignored, because the renewal checks that its timer is still
+    // the run's before acting on it.
     const confirmedSentAt = renewing ? state.leaseDeadlines.get(runId)?.confirmedSentAt : undefined;
     if (renewing) this.#stopLeaseRenewal(resolvedPubSub, runId);
     // A move that fails leaves the run parked under the owner it had, renewing again from its last confirmed
