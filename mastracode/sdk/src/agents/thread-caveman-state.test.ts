@@ -324,26 +324,6 @@ describe('thread recall scope', () => {
     expect(await runOn('unreadable', { recallScope: 'thread' })).toBe('thread');
   });
 
-  it('resolves a clone from storage when its source lookup failed at creation', async () => {
-    const { session } = createScopeSession([]);
-    session.thread.getById.mockRejectedValueOnce(new Error('storage down'));
-    attachOMThreadStatePersistence(session as never, { recallScopes, newThreadRecallScope: () => 'resource' });
-
-    session.create({
-      id: 'clone-retry',
-      createdAt: new Date(),
-      metadata: { clone: { sourceThreadId: 'clone-retry-source' } },
-    });
-    await flush();
-
-    expect(getThreadRecallScope(recallScopes, 'clone-retry')).toBeUndefined();
-    const stored: Record<string, Record<string, unknown>> = {
-      'clone-retry': { clone: { sourceThreadId: 'clone-retry-source' } },
-      'clone-retry-source': { recallScope: 'thread' },
-    };
-    expect(await runOn('clone-retry', {}, async id => stored[id])).toBe('thread');
-  });
-
   it('applies the setting to a thread created at startup and leaves an older one alone', async () => {
     const startedAt = new Date(1_000);
     const fresh = createScopeSession([{ id: 'startup-fresh', createdAt: new Date(2_000) }]);
@@ -551,13 +531,16 @@ describe('isolated thread scope on a real controller', () => {
 
     await whileHeld({ other, cloneId: cloneId!, setSetting: scope => (setting = scope) });
     releaseSource();
-    await cloning;
+    const cloneError = await cloning.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
     await new Promise(resolve => setTimeout(resolve, 10));
-    return { ...stored, cloneId: cloneId!, row: current };
+    return { ...stored, cloneId: cloneId!, row: current, cloneError };
   }
 
   it("doesn't give a clone's id the source's scope when another session replaces the clone while its source is read", async () => {
-    const { recallScopes, readMetadata, cloneId } = await cloneWhileSourceIsHeld(
+    const { recallScopes, readMetadata, cloneId, cloneError } = await cloneWhileSourceIsHeld(
       async ({ other, cloneId, setSetting }) => {
         await other.thread.delete({ threadId: cloneId });
         setSetting('resource');
@@ -565,16 +548,19 @@ describe('isolated thread scope on a real controller', () => {
       },
     );
 
+    expect(cloneError).toBeUndefined();
     expect(getThreadRecallScope(recallScopes, cloneId)).toBe('resource');
     expect((await readMetadata(cloneId))?.recallScope).toBe('resource');
   }, 30_000);
 
   it("doesn't keep the source's scope for a clone deleted while its source is read", async () => {
-    const { recallScopes, readMetadata, memoryStore, cloneId, row } = await cloneWhileSourceIsHeld(
+    const { recallScopes, readMetadata, memoryStore, cloneId, row, cloneError } = await cloneWhileSourceIsHeld(
       async ({ other, cloneId }) => {
         await other.thread.delete({ threadId: cloneId });
       },
     );
+    // The clone is gone, so cloning reports that instead of loading it with shared memory.
+    expect(String(cloneError)).toMatch(/was deleted while its memory was loading/);
 
     // Another process later creates a shared thread with the same id.
     await memoryStore.saveThread({
@@ -703,6 +689,81 @@ describe('isolated thread scope on a real controller', () => {
 
     expect(await run).toBe('thread');
     await creating;
+  }, 30_000);
+
+  it('stops a run on an isolated thread that another session deletes while its scope write is retried', async () => {
+    const { controller, session, faults, readMetadata, recallScopes, memoryStore, resourceId } =
+      await createStoredController(() => 'thread');
+    const other = await controller.createSession({ id: 'recall-scope-other', ownerId: 'owner', resourceId });
+    attachOMThreadStatePersistence(other as never, { recallScopes, newThreadRecallScope: () => 'thread' });
+    faults.failing = true;
+    const thread = await session.thread.create();
+    faults.failing = false;
+
+    // Hold the retry's read of the thread row.
+    const retryRead = hold();
+    const getThreadById = memoryStore.getThreadById.bind(memoryStore);
+    let holdNextRead = true;
+    memoryStore.getThreadById = async args => {
+      if (holdNextRead && args.threadId === thread.id) {
+        holdNextRead = false;
+        await retryRead.held;
+      }
+      return getThreadById(args);
+    };
+    const run = startRun(recallScopes, thread.id, readMetadata);
+    await vi.waitFor(() => expect(holdNextRead).toBe(false));
+    await other.thread.delete({ threadId: thread.id });
+    retryRead.release();
+
+    await expect(run).rejects.toThrow('was deleted while its memory was loading');
+  }, 30_000);
+
+  it("applies a startup thread's scope on its first run when the startup read failed", async () => {
+    const { session, readMetadata, recallScopes } = await createStoredController(() => 'thread');
+    const threadId = session.thread.getId()!;
+    const getById = session.thread.getById.bind(session.thread);
+    let failNextRead = true;
+    session.thread.getById = async args => {
+      if (failNextRead) {
+        failNextRead = false;
+        throw new Error('storage down');
+      }
+      return getById(args);
+    };
+    await expect(
+      applyRecallScopeToStartupThread(session as never, new Date(0), {
+        recallScopes,
+        newThreadRecallScope: () => 'thread',
+      }),
+    ).rejects.toThrow('storage down');
+
+    expect(await startRun(recallScopes, threadId, readMetadata)).toBe('thread');
+    expect((await readMetadata(threadId))?.recallScope).toBe('thread');
+  }, 30_000);
+
+  it("stores a clone's scope after its source read failed, so it outlives the source", async () => {
+    const { session, readMetadata, recallScopes, memoryStore } = await createStoredController(() => 'resource');
+    const current = (await memoryStore.getThreadById({ threadId: (await session.thread.create()).id }))!;
+    const source = { ...current, id: 'failed-source', metadata: { ...current.metadata, recallScope: 'thread' } };
+    await memoryStore.saveThread({ thread: source });
+    const getById = session.thread.getById.bind(session.thread);
+    let failSourceRead = true;
+    session.thread.getById = async args => {
+      if (failSourceRead && args.threadId === source.id) {
+        failSourceRead = false;
+        throw new Error('storage down');
+      }
+      return getById(args);
+    };
+
+    const clone = await session.thread.clone({ sourceThreadId: source.id });
+    expect(await startRun(recallScopes, clone.id, readMetadata)).toBe('thread');
+    await vi.waitFor(async () => expect((await readMetadata(clone.id))?.recallScope).toBe('thread'));
+
+    // With the source gone, a restarted process still reads the clone as isolated.
+    await memoryStore.deleteThread({ threadId: source.id });
+    expect(await startRun(createThreadRecallScopes(), clone.id, readMetadata)).toBe('thread');
   }, 30_000);
 
   it('keeps running threads that share memory when their scope save fails', async () => {
