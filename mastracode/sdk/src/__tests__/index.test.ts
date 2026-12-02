@@ -864,6 +864,31 @@ describe('createMastraCode', () => {
     expect(codeAgentConfig().durable).toBeUndefined();
   });
 
+  it('lets config options override the environment', async () => {
+    process.env.MASTRACODE_EXPERIMENTAL_AGENT = 'durable';
+    process.env.MASTRACODE_EVENTED_STORAGE_VERSION = '2';
+    const { createMastraCodeAgentController } = await import('../index.js');
+    await createMastraCodeAgentController({ experimentalAgent: 'evented', eventedStorageVersion: 1 });
+
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 1 });
+    expect(createDurableAgentMock).not.toHaveBeenCalled();
+  });
+
+  it('reads MASTRACODE_EVENTED_STORAGE_VERSION when the config selects evented without a version', async () => {
+    process.env.MASTRACODE_EVENTED_STORAGE_VERSION = '1';
+    const { createMastraCodeAgentController } = await import('../index.js');
+    await createMastraCodeAgentController({ experimentalAgent: 'evented' });
+
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 1 });
+  });
+
+  it('ignores eventedStorageVersion when evented is not selected', async () => {
+    const { createMastraCodeAgentController } = await import('../index.js');
+    await createMastraCodeAgentController({ eventedStorageVersion: 1 });
+
+    expect(codeAgentConfig().durable).toBeUndefined();
+  });
+
   it('omits background task infrastructure unless background tools are enabled', async () => {
     const { createMastraCode } = await import('../index.js');
 
