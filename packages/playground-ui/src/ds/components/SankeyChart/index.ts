@@ -5,6 +5,7 @@ export type { SankeyChartProps } from './sankey-chart';
 export { buildSankeyColorMap, sankeySeriesColors } from './sankeyColor';
 export {
   buildSankeyChartGraph,
+  buildSankeyChartGraphFromLinks,
   getSankeyChartCurveSelection,
   getSankeyChartNodeSelection,
   getSankeyChartNodeWeights,
@@ -19,4 +20,6 @@ export type {
   SankeyChartNode,
   SankeyChartNodeSelection,
   SankeyChartRecord,
+  SankeyFlowLink,
+  SankeyFlowNode,
 } from './sankey-chart-utils';
