@@ -2,7 +2,7 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
-import { Profiler, useState } from 'react';
+import { Profiler, createContext, useContext, useState } from 'react';
 import type { ReactNode, ComponentProps } from 'react';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -23,6 +23,7 @@ import type { FeedbackOptions, TracesExplorerFeatures, TracesExplorerRootProps }
 import { DEFAULT_TRACES_FILTERS, DEFAULT_TRACES_SORT, EMPTY_TRACES_SELECTION } from '../traces-explorer-actions';
 import type { TracesExplorerState, TracesFilters, TracesSelection, TracesSort } from '../traces-explorer-actions';
 import {
+  bookingTraceSpans,
   emptyDatasets,
   emptyEntityNames,
   emptyEnvironments,
@@ -190,6 +191,19 @@ function ViewLinks() {
   );
 }
 
+/** Moves the host to another selection, as its own links do (e.g. Studio's score links inside the thread). */
+const HostNavigationContext = createContext<(selection: TracesSelection) => void>(() => {});
+
+/** A host link to another selection, rendered wherever the host puts it. */
+function HostSelectionLink({ label, selection }: { label: string; selection: TracesSelection }) {
+  const navigate = useContext(HostNavigationContext);
+  return (
+    <button type="button" onClick={() => navigate(selection)}>
+      {label}
+    </button>
+  );
+}
+
 // Plain React state stands in for the host: no router, no search params.
 function Harness({
   initialSelection = EMPTY_TRACES_SELECTION,
@@ -214,44 +228,46 @@ function Harness({
   const [sort, setSort] = useState<TracesSort>(initialSort);
 
   return (
-    <StudioTracesExplorer
-      selection={selection}
-      filters={filters}
-      onChange={next => {
-        onChange?.(next);
-        setSelection(next.selection);
-        setFilters(next.filters);
-      }}
-      sort={sort}
-      onSortChange={next => {
-        onSortChange?.(next);
-        setSort(next);
-      }}
-      scope={scope}
-      metricsSupport={metricsSupport}
-      features={features}
-      rootSource={rootSource}
-      feedbackOptions={feedbackOptions}
-      initialFilters={baselineFilters}
-      traceHref={traceHref}
-      renderError={renderError}
-      frame={{
-        tabs: (
-          <>
-            <ViewLinks />
-            {tabs}
-          </>
-        ),
-        actionRow: (
-          <div>
-            {filterBar ?? <StudioFilterBar />}
-            <TracesExplorer.ColumnsMenu />
-          </div>
-        ),
-      }}
-    >
-      <StudioPanel {...panelProps} />
-    </StudioTracesExplorer>
+    <HostNavigationContext.Provider value={setSelection}>
+      <StudioTracesExplorer
+        selection={selection}
+        filters={filters}
+        onChange={next => {
+          onChange?.(next);
+          setSelection(next.selection);
+          setFilters(next.filters);
+        }}
+        sort={sort}
+        onSortChange={next => {
+          onSortChange?.(next);
+          setSort(next);
+        }}
+        scope={scope}
+        metricsSupport={metricsSupport}
+        features={features}
+        rootSource={rootSource}
+        feedbackOptions={feedbackOptions}
+        initialFilters={baselineFilters}
+        traceHref={traceHref}
+        renderError={renderError}
+        frame={{
+          tabs: (
+            <>
+              <ViewLinks />
+              {tabs}
+            </>
+          ),
+          actionRow: (
+            <div>
+              {filterBar ?? <StudioFilterBar />}
+              <TracesExplorer.ColumnsMenu />
+            </div>
+          ),
+        }}
+      >
+        <StudioPanel {...panelProps} />
+      </StudioTracesExplorer>
+    </HostNavigationContext.Provider>
   );
 }
 
@@ -276,6 +292,16 @@ const getTimeRange = () => {
   const group = document.querySelector<HTMLElement>('[data-slot="filter-bar-time-range"]');
   if (!group) throw new Error('The time range chip is not rendered');
   return group;
+};
+/** The weather trace is a turn of `weather-thread`, which holds an earlier turn too; the booking trace has no thread. */
+const setThreadHandlers = () => {
+  setExplorerHandlers();
+  server.use(
+    http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => HttpResponse.json(weatherThreadLightTraces)),
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, ({ params }) =>
+      HttpResponse.json(params.traceId === 'trace-booking' ? bookingTraceSpans : weatherThreadTraceSpans),
+    ),
+  );
 };
 const traceRow = (input: string) => screen.getByRole('button', { name: new RegExp(input) });
 const traceDialog = () => screen.queryByRole('dialog', { name: 'Trace details' });
@@ -556,6 +582,91 @@ describe('TracesExplorer', () => {
 
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Thread weather-thread' })).toBeNull());
       expect(screen.getByRole('dialog', { name: 'Trace details' })).toBeTruthy();
+    });
+  });
+
+  describe('when the reader opens and closes the full thread', () => {
+    it('hands the host a selection with the thread open, then one without it', async () => {
+      setThreadHandlers();
+      const onChange = vi.fn<(next: TracesExplorerState) => void>();
+      const { queryClient } = renderExplorer({ onChange });
+      await settle(queryClient);
+
+      fireEvent.click(traceRow('What is the weather in Paris'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Open full thread' }));
+      const opened = onChange.mock.calls.at(-1)?.[0].selection;
+      fireEvent.click(await screen.findByRole('button', { name: 'Back to trace' }));
+      const closed = onChange.mock.calls.at(-1)?.[0].selection;
+
+      expect([opened?.threadOpen, closed?.threadOpen]).toEqual([true, undefined]);
+    });
+  });
+
+  describe('when the host restores a selection with the thread open', () => {
+    it('opens the thread above the trace drawer', async () => {
+      setThreadHandlers();
+      const { queryClient } = renderExplorer({
+        initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather', threadOpen: true },
+      });
+      await settle(queryClient);
+
+      const threadDialog = await screen.findByRole('dialog', { name: 'Thread weather-thread' });
+      expect(threadDialog.getAttribute('data-depth')).toBe('2');
+    });
+  });
+
+  describe('when a host link in the thread moves to another trace, and the reader then returns', () => {
+    // The drawers are modal: while the thread is open, only the host's own links (Studio's score links in
+    // the thread) can change the selection. The thread belonged to the trace the reader left.
+    const followHostLinkOutOfThread = async () => {
+      setThreadHandlers();
+      const onChange = vi.fn<(next: TracesExplorerState) => void>();
+      const utils = renderExplorer({
+        onChange,
+        tabs: (
+          <HostSelectionLink
+            label="Open the weather trace"
+            selection={{ ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather' }}
+          />
+        ),
+        panelProps: {
+          thread: (
+            <HostSelectionLink
+              label="Open the booking trace"
+              selection={{ ...EMPTY_TRACES_SELECTION, traceId: 'trace-booking' }}
+            />
+          ),
+        },
+      });
+      await settle(utils.queryClient);
+      fireEvent.click(traceRow('What is the weather in Paris'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Open full thread' }));
+      const threadDialog = await screen.findByRole('dialog', { name: 'Thread weather-thread' });
+      fireEvent.click(within(threadDialog).getByRole('button', { name: 'Open the booking trace' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Thread weather-thread' })).toBeNull());
+      await settle(utils.queryClient);
+      return { ...utils, onChange };
+    };
+
+    it('keeps the thread closed when the reader steps back with "Go to previous trace"', async () => {
+      const { queryClient, onChange } = await followHostLinkOutOfThread();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Go to previous trace' }));
+      await settle(queryClient);
+
+      expect(onChange.mock.calls.at(-1)?.[0].selection.traceId).toBe('trace-weather');
+      expect(screen.queryByRole('dialog', { name: 'Thread weather-thread' })).toBeNull();
+    });
+
+    it('keeps the thread closed when a host link opens the first trace again', async () => {
+      const { queryClient } = await followHostLinkOutOfThread();
+
+      // The trace drawer is modal: the page's own links are aria-hidden, so they have no accessible name.
+      fireEvent.click(screen.getByText('Open the weather trace'));
+      await settle(queryClient);
+
+      expect(screen.queryByRole('dialog', { name: 'Thread weather-thread' })).toBeNull();
+      expect(traceDialog()).toBeTruthy();
     });
   });
 

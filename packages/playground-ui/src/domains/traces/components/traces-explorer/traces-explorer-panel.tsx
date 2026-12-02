@@ -46,25 +46,37 @@ export type TracesExplorerPanelProps = {
  */
 export function TracesExplorerPanel({ spans, anchorSpanId, navigation, children }: TracesExplorerPanelProps) {
   const { rows = NO_ROWS } = useTracesList();
-  const { selection, closeTrace, selectSpan, setSpanView, setSpanTab } = useTracesSelection();
+  const { selection, closeTrace, selectSpan, setSpanView, setSpanTab, openThread, closeThread } = useTracesSelection();
   const traceId = selection.traceId;
+  const rootSpan = getTraceRootSpan(spans, anchorSpanId);
 
-  // Keyed by trace id so selecting another trace (row click, prev/next) falls back to the trace drawer.
-  const [threadTraceId, setThreadTraceId] = useState<string>();
-  // The last thread opened: kept while its drawer animates out.
-  const [threadId, setThreadId] = useState('');
+  // Whether the thread is open lives in the selection, so it closes with its trace and a host can restore
+  // it. The trace's root span names the thread: a restored selection opens it once the spans arrive.
+  const traceThreadId = getTraceThreadId(rootSpan, anchorSpanId);
+  const openThreadId = selection.threadOpen ? traceThreadId : undefined;
+  // The last thread shown: kept while its drawer animates out, after the selection has moved on.
+  const [shownThreadId, setShownThreadId] = useState('');
+  const threadId = openThreadId ?? shownThreadId;
+  const isThreadOpen = !!openThreadId;
   const [datasetTarget, setDatasetTarget] = useState<DatasetDialogTarget>();
 
-  const isThreadOpen = !!traceId && threadTraceId === traceId;
   // The listed row knows the entity on click; the root span covers deep-linked traces outside the list.
   const listedRow = rows.find(row => row.traceId === traceId);
-  const entityType = listedRow?.entityType ?? getTraceRootSpan(spans, anchorSpanId)?.entityType;
+  const entityType = listedRow?.entityType ?? rootSpan?.entityType;
 
   const value: TracesExplorerPanelContextValue = {
-    thread: { open: isThreadOpen, threadId, depth: 2, onClose: () => setThreadTraceId(undefined) },
-    openThread: nextThreadId => {
-      setThreadId(nextThreadId);
-      setThreadTraceId(traceId);
+    thread: {
+      open: isThreadOpen,
+      threadId,
+      depth: 2,
+      onClose: () => {
+        setShownThreadId(threadId);
+        closeThread();
+      },
+    },
+    openThread: () => {
+      if (traceThreadId) setShownThreadId(traceThreadId);
+      openThread();
     },
     datasetDialog: {
       isOpen: !!datasetTarget,
@@ -90,10 +102,7 @@ export function TracesExplorerPanel({ spans, anchorSpanId, navigation, children 
         onSpanViewChange={setSpanView}
         spanTab={selection.spanTab ?? 'details'}
         onSpanTabChange={setSpanTab}
-        onClose={() => {
-          setThreadTraceId(undefined);
-          closeTrace();
-        }}
+        onClose={closeTrace}
         navigation={navigation}
       >
         {children}
@@ -122,9 +131,8 @@ export function TracesExplorerPanelNavigation() {
 export function TracesExplorerOpenFullThreadButton() {
   const { rootSpan, anchorSpanId } = useTracePanel();
   const { openThread } = useTracesExplorerPanel();
-  const threadId = getTraceThreadId(rootSpan, anchorSpanId);
-  if (!threadId) return null;
-  return <TracePanel.OpenFullThreadButton onClick={() => openThread(threadId)} />;
+  if (!getTraceThreadId(rootSpan, anchorSpanId)) return null;
+  return <TracePanel.OpenFullThreadButton onClick={openThread} />;
 }
 
 /** "Add to dataset": opens the host's dataset dialog (`useTracesExplorerPanel().datasetDialog`) on the open trace. */

@@ -32,6 +32,9 @@ const TAB_PARAM = 'tab';
 const SPAN_VIEW_PARAM = 'spanView';
 const SCORE_ID_PARAM = 'scoreId';
 const HIGHLIGHT_SPAN_IDS_PARAM = 'highlightSpanIds';
+/** `thread=open` while the open trace's full thread is stacked above it. */
+const THREAD_PARAM = 'thread';
+const THREAD_OPEN = 'open';
 const PAGE_PARAM = 'page';
 
 const SELECTION_PARAMS = [
@@ -42,6 +45,7 @@ const SELECTION_PARAMS = [
   SPAN_VIEW_PARAM,
   SCORE_ID_PARAM,
   HIGHLIGHT_SPAN_IDS_PARAM,
+  THREAD_PARAM,
 ];
 const NON_FILTER_PARAMS = new Set([...SELECTION_PARAMS, SORT_KEY_PARAM, SORT_DIR_PARAM, PAGE_PARAM]);
 
@@ -84,6 +88,7 @@ function decodeSelection(params: URLSearchParams): TracesSelection {
     spanView: params.get(SPAN_VIEW_PARAM) === 'timeline' ? 'timeline' : 'tree',
     scoreId: params.get(SCORE_ID_PARAM) || undefined,
     highlightSpanIds: highlight ? highlight.split(',').filter(Boolean) : [],
+    threadOpen: params.get(THREAD_PARAM) === THREAD_OPEN || undefined,
   };
 }
 
@@ -116,6 +121,7 @@ function encodeSelection(base: URLSearchParams, selection: TracesSelection): URL
   setOrDelete(next, SPAN_VIEW_PARAM, selection.spanView === 'timeline' ? 'timeline' : undefined);
   setOrDelete(next, SCORE_ID_PARAM, selection.scoreId);
   setOrDelete(next, HIGHLIGHT_SPAN_IDS_PARAM, selection.highlightSpanIds.join(','));
+  setOrDelete(next, THREAD_PARAM, selection.threadOpen ? THREAD_OPEN : undefined);
   return next;
 }
 

@@ -61,6 +61,10 @@ export type TracesFiltersContextValue = TracesFiltersActions & {
 export type TracesSelectionActions = {
   selectTrace: (traceId: string) => void;
   closeTrace: () => void;
+  /** Stacks the open trace's full thread above its drawer. */
+  openThread: () => void;
+  /** Back to the trace drawer underneath the thread. */
+  closeThread: () => void;
   selectSpan: (spanId: string | null) => void;
   setSpanTab: (tab: SpanTab) => void;
   setSpanView: (view: TraceSpanView) => void;

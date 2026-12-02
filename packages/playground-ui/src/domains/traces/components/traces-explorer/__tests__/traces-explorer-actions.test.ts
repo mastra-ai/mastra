@@ -9,10 +9,12 @@ import {
   buildTracesLegacyFilters,
   buildTracesQueryRequest,
   clearSelection,
+  closeThread,
   getSelectedEntityOption,
   getSelectedStatus,
   highlightSpans,
   isSelectionEmpty,
+  openThread,
   resolveTracesDateWindow,
   sanitizeTracesFilters,
   selectScore,
@@ -30,6 +32,7 @@ const openTrace: TracesSelection = {
   spanView: 'timeline',
   scoreId: 'score-1',
   highlightSpanIds: ['span-1', 'span-2'],
+  threadOpen: true,
 };
 
 const baseFilters: TracesFilters = { datePreset: 'last-7d', tokens: [], groups: [] };
@@ -48,6 +51,37 @@ describe('selectTrace', () => {
   describe('when no trace is given', () => {
     it('clears the selection', () => {
       expect(selectTrace(openTrace, null)).toEqual({ spanView: 'timeline', highlightSpanIds: [] });
+    });
+  });
+});
+
+describe('openThread', () => {
+  describe('when a trace is open', () => {
+    it('stacks its thread above it and keeps the rest', () => {
+      const traceOnly = { ...EMPTY_TRACES_SELECTION, traceId: 'trace-a' };
+      expect(openThread(traceOnly)).toEqual({ ...traceOnly, threadOpen: true });
+    });
+  });
+
+  describe('when no trace is open', () => {
+    it('returns the same selection: there is no thread to open', () => {
+      expect(openThread(EMPTY_TRACES_SELECTION)).toBe(EMPTY_TRACES_SELECTION);
+    });
+  });
+});
+
+describe('closeThread', () => {
+  describe('when the thread is open', () => {
+    it('keeps the trace, span and score underneath', () => {
+      const { threadOpen, ...underneath } = openTrace;
+      expect([threadOpen, closeThread(openTrace)]).toEqual([true, underneath]);
+    });
+  });
+
+  describe('when the thread is already closed', () => {
+    it('returns the same selection', () => {
+      const closed = { ...EMPTY_TRACES_SELECTION, traceId: 'trace-a' };
+      expect(closeThread(closed)).toBe(closed);
     });
   });
 });

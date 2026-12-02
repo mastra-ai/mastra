@@ -80,7 +80,7 @@ describe('useTracesRouteState', () => {
   describe('when the URL carries selection params', () => {
     it('decodes them into the selection', () => {
       const { result } = renderRouteState(
-        '/traces?traceId=trace-a&spanId=span-b&tab=feedback&spanView=timeline&scoreId=score-1&highlightSpanIds=s1,s2',
+        '/traces?traceId=trace-a&spanId=span-b&tab=feedback&spanView=timeline&scoreId=score-1&highlightSpanIds=s1,s2&thread=open',
       );
 
       expect(result.current.route.selection).toEqual({
@@ -90,6 +90,7 @@ describe('useTracesRouteState', () => {
         spanView: 'timeline',
         scoreId: 'score-1',
         highlightSpanIds: ['s1', 's2'],
+        threadOpen: true,
       });
     });
   });
@@ -144,6 +145,25 @@ describe('useTracesRouteState', () => {
       );
 
       expect(result.current.route.selection).toBe(selection);
+    });
+  });
+
+  describe("when the open trace's thread opens, then closes", () => {
+    it('writes thread=open, then drops it', () => {
+      const { result, params } = renderRouteState('/traces?traceId=trace-a');
+      const write = (threadOpen: boolean) =>
+        act(() =>
+          result.current.route.setState({
+            filters: result.current.route.filters,
+            selection: { ...result.current.route.selection, threadOpen },
+          }),
+        );
+
+      write(true);
+      const opened = params().get('thread');
+      write(false);
+
+      expect([opened, params().get('thread'), params().get('traceId')]).toEqual(['open', null, 'trace-a']);
     });
   });
 

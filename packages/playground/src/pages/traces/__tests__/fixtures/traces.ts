@@ -132,6 +132,12 @@ export const traceSpanScores: ListScoresResponse = {
   pagination: { total: 3, page: 0, perPage: 10, hasMore: false },
 };
 
+/** One Relevance score on a turn's root span, e.g. `turnScores('trace-b', 'span-b')`. */
+export const turnScores = (traceId: string, spanId: string): ListScoresResponse => ({
+  scores: [{ ...baseScore, traceId, spanId }],
+  pagination: { total: 1, page: 0, perPage: 10, hasMore: false },
+});
+
 export const emptyTraceSpanScores: ListScoresResponse = {
   scores: [],
   pagination: { total: 0, page: 0, perPage: 10, hasMore: false },

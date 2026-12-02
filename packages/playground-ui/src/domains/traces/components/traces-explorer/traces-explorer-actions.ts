@@ -22,6 +22,11 @@ export type TracesSelection = {
   spanView: TraceSpanView;
   scoreId?: string;
   highlightSpanIds: string[];
+  /**
+   * The open trace's full thread is stacked above its drawer. Part of the selection so a host that keeps
+   * the selection (e.g. in the URL) restores exactly what was on screen; selecting a trace clears it.
+   */
+  threadOpen?: boolean;
 };
 
 /** `rootEntityType` and `status` are tokens too (`fieldId: 'rootEntityType' | 'status'`), like every other filter. */
@@ -66,6 +71,7 @@ export const isSelectionEmpty = (selection: TracesSelection) =>
   !selection.spanId &&
   !selection.spanTab &&
   !selection.scoreId &&
+  !selection.threadOpen &&
   selection.highlightSpanIds.length === 0;
 
 /** Keeps the span view: it is a display preference, not part of what is selected. */
@@ -74,8 +80,19 @@ export const clearSelection = (selection: TracesSelection): TracesSelection => (
   highlightSpanIds: [],
 });
 
+/** Another trace opens on its own drawer: the thread, span and score of the previous one go with it. */
 export const selectTrace = (selection: TracesSelection, traceId: string | null): TracesSelection =>
   traceId ? { traceId, spanView: selection.spanView, highlightSpanIds: [] } : clearSelection(selection);
+
+/** Only an open trace has a thread to open. */
+export const openThread = (selection: TracesSelection): TracesSelection =>
+  !selection.traceId || selection.threadOpen ? selection : { ...selection, threadOpen: true };
+
+export const closeThread = (selection: TracesSelection): TracesSelection => {
+  if (!selection.threadOpen) return selection;
+  const { threadOpen: _closed, ...rest } = selection;
+  return rest;
+};
 
 /**
  * The open tab stays, so stepping through spans compares the same tab; the score belongs to the

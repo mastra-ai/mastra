@@ -254,13 +254,15 @@ export type StudioPanelProps = {
   spans?: ReactNode;
   /** Offers "Add to dataset" with the dataset dialog. Defaults to on. */
   withDatasetDialog?: boolean;
+  /** What the thread drawer shows, e.g. a host link inside it. Studio's turns are its own composition. */
+  thread?: ReactNode;
 };
 
 /**
  * `TracesExplorer.Panel` composed the way Studio composes it, each slot loading what it draws through the
  * Mastra client and picking its skeleton, error or part.
  */
-export function StudioPanel({ spans: ownSpans, withDatasetDialog = true }: StudioPanelProps) {
+export function StudioPanel({ spans: ownSpans, withDatasetDialog = true, thread }: StudioPanelProps) {
   const { selection, capabilities, features, traceHref } = useStudioInputs();
   const support = resolveTracesSupport(capabilities, features);
   const { usageEnabled } = useTraceUsageColumns();
@@ -313,7 +315,7 @@ export function StudioPanel({ spans: ownSpans, withDatasetDialog = true }: Studi
         }
         dialogs={<StudioScoreDialog />}
       />
-      <StudioThreadDrawer />
+      <StudioThreadDrawer>{thread}</StudioThreadDrawer>
       <StudioScoreDrawer />
       {withDatasetDialog && <StudioDatasetDialog />}
     </TracesExplorer.Panel>
@@ -437,9 +439,9 @@ function StudioDownloadButton() {
 }
 
 /** The trace's thread, stacked above the trace drawer; its turns are Studio's own composition, not under test here. */
-function StudioThreadDrawer() {
+function StudioThreadDrawer({ children }: { children?: ReactNode }) {
   const { thread } = useTracesExplorerPanel();
-  return <TraceThreadPanelView {...thread} />;
+  return <TraceThreadPanelView {...thread}>{children}</TraceThreadPanelView>;
 }
 
 function StudioScoreDrawer() {

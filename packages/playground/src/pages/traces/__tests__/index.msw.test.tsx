@@ -3,7 +3,7 @@ import { EntityType } from '@mastra/core/observability';
 import { serializeTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/trace-list-columns';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
-import { Outlet, Route, Routes, useLocation } from 'react-router';
+import { Link, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TracesPage from '..';
 import {
@@ -49,6 +49,7 @@ import {
   traceSpanScores,
   emptyTraceSpanScores,
   traceUsageBreakdown,
+  turnScores,
 } from './fixtures/traces';
 import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { ObservabilityLayout } from '@/domains/observability/observability-layout';
@@ -113,6 +114,21 @@ const LocationProbe = () => {
   );
 };
 
+/** The browser around the page: its back button, and a link to a trace from elsewhere (a bookmark, another page). */
+const BrowserControls = () => {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button type="button" onClick={() => navigate(-1)}>
+        Browser back
+      </button>
+      <Link to="/traces?traceId=trace-a">Link to trace-a</Link>
+    </>
+  );
+};
+
+const locationParams = () => new URLSearchParams(screen.getByTestId('location').textContent ?? '');
+
 const renderPage = (initialEntry = '/traces', props: React.ComponentProps<typeof TracesPage> = {}) =>
   renderWithProviders(
     <TestLinkProvider>
@@ -133,6 +149,7 @@ const renderPage = (initialEntry = '/traces', props: React.ComponentProps<typeof
         </Routes>
       )}
       <LocationProbe />
+      <BrowserControls />
     </TestLinkProvider>,
     { router: { initialEntries: [initialEntry] } },
   );
@@ -363,6 +380,116 @@ describe('Traces page usage columns', () => {
         await waitFor(() => {
           expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
           expect(queryClient.isFetching()).toBe(0);
+        });
+      });
+
+      it('when the thread opens and closes, then the URL says whether it is open', async () => {
+        setMultiTurnThreadHandlers();
+        renderPage('/traces?traceId=trace-a');
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Open full thread' }));
+        await waitFor(() => expect(locationParams().get('thread')).toBe('open'));
+        fireEvent.click(await screen.findByRole('button', { name: 'Back to trace' }));
+
+        await waitFor(() => expect(locationParams().has('thread')).toBe(false));
+        expect(locationParams().get('traceId')).toBe('trace-a');
+      });
+
+      it('when a link opens trace-a with its thread, then the thread opens above the trace', async () => {
+        setMultiTurnThreadHandlers();
+        renderPage('/traces?traceId=trace-a&thread=open');
+
+        const threadView = await screen.findByTestId('thread-view-by-trace');
+
+        await waitFor(() => expect(threadView.querySelectorAll('[data-trace-id]')).toHaveLength(2));
+        expect(threadView.closest('[role="dialog"]')?.getAttribute('data-depth')).toBe('2');
+      });
+
+      const turnRow = (traceId: string) => {
+        const row = screen
+          .getByTestId('thread-view-by-trace')
+          .querySelector<HTMLElement>(`[data-trace-id="${traceId}"]`);
+        if (!row) throw new Error(`No turn of ${traceId} in the thread`);
+        return within(row);
+      };
+
+      /** Opens the thread of trace-a, where every turn has one Relevance score. */
+      const openThreadWithTurnScores = async () => {
+        setMultiTurnThreadHandlers();
+        server.use(
+          http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, ({ params }) =>
+            HttpResponse.json(turnScores(String(params.traceId), String(params.spanId))),
+          ),
+        );
+        const utils = renderPage('/traces?traceId=trace-a');
+        fireEvent.click(await screen.findByRole('button', { name: 'Open full thread' }));
+        await waitFor(() =>
+          expect(screen.getByTestId('thread-view-by-trace').querySelectorAll('[data-trace-id]')).toHaveLength(2),
+        );
+        return utils;
+      };
+
+      const openTurnScore = async (traceId: string) => {
+        fireEvent.click(turnRow(traceId).getByRole('tab', { name: /Scores/ }));
+        fireEvent.click(await turnRow(traceId).findByRole('button', { name: /^Score / }));
+      };
+
+      describe('when a score of the turn of trace-b is opened from the thread of trace-a', () => {
+        // The score link navigates the page to trace-b, a turn the page list does not show.
+        const followScoreToTraceB = async () => {
+          const utils = await openThreadWithTurnScores();
+          await openTurnScore('trace-b');
+          expect(await screen.findByRole('dialog', { name: 'Score score-1' })).not.toBeNull();
+          await waitFor(() => expect(screen.queryByTestId('thread-view-by-trace')).toBeNull());
+          expect(locationParams().get('traceId')).toBe('trace-b');
+          return utils;
+        };
+
+        it('closes the thread and shows the score over trace-b', async () => {
+          await followScoreToTraceB();
+
+          expect(screen.getByRole('dialog', { name: 'Score score-1' }).getAttribute('data-depth')).toBe('2');
+        });
+
+        describe('and a link then opens trace-a again', () => {
+          it('opens trace-a without its thread', async () => {
+            const { queryClient } = await followScoreToTraceB();
+
+            // The drawers are modal: the controls around the page are aria-hidden, so they have no accessible name.
+            fireEvent.click(screen.getByText('Link to trace-a'));
+            await waitFor(() => expect(locationParams().get('traceId')).toBe('trace-a'));
+            await waitFor(() => {
+              expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+              expect(queryClient.isFetching()).toBe(0);
+            });
+
+            expect(screen.getByTestId('messages-panel')).not.toBeNull();
+            expect(screen.queryByTestId('thread-view-by-trace')).toBeNull();
+          });
+        });
+
+        describe('and the reader then goes back in history', () => {
+          it('reopens trace-a with its thread, as the reader left it', async () => {
+            await followScoreToTraceB();
+
+            fireEvent.click(screen.getByText('Browser back'));
+
+            const threadView = await screen.findByTestId('thread-view-by-trace');
+            await waitFor(() => expect(threadView.querySelectorAll('[data-trace-id]')).toHaveLength(2));
+            expect(locationParams().get('traceId')).toBe('trace-a');
+          });
+        });
+      });
+
+      describe('when a score of the turn of trace-a is opened from its own thread', () => {
+        it('opens the score above the thread, which stays open underneath', async () => {
+          await openThreadWithTurnScores();
+
+          await openTurnScore('trace-a');
+
+          const scoreDialog = await screen.findByRole('dialog', { name: 'Score score-1' });
+          expect(scoreDialog.getAttribute('data-depth')).toBe('3');
+          expect(screen.getByTestId('thread-view-by-trace')).not.toBeNull();
         });
       });
     });

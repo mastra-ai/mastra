@@ -297,6 +297,17 @@ export const weatherThreadTraceSpans: GetTraceResponse = {
   ),
 };
 
+/** The booking trace, the second listed row, in no memory thread. */
+export const bookingTraceSpans: GetTraceResponse = {
+  traceId: 'trace-booking',
+  spans: weatherTraceSpans.spans.map(span => ({
+    ...span,
+    traceId: 'trace-booking',
+    spanId: 'span-booking',
+    name: 'booking-agent',
+  })),
+};
+
 /** The traces of `weather-thread`: the weather turn and an earlier one, so the thread holds more than this trace. */
 export const weatherThreadLightTraces: Awaited<ReturnType<MastraClient['listTracesLight']>> = {
   spans: weatherRoot

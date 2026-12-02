@@ -7,7 +7,7 @@ export type PanelSize = NonNullable<DataPanelDrawerProps['size']>;
 export type TracesExplorerPanelThread = {
   /** Keep the thread drawer mounted and toggle `open`, so it animates in and out. */
   open: boolean;
-  /** The last thread opened: kept while its drawer animates out. Empty before any. */
+  /** The open trace's thread while it is open; then the last one shown, kept while its drawer animates out. Empty before any. */
   threadId: string;
   /** Sibling-drawer elevation: the thread stacks above the trace drawer. */
   depth: 2;
@@ -25,7 +25,8 @@ export type TracesExplorerPanelDatasetDialog = {
 
 export type TracesExplorerPanelContextValue = {
   thread: TracesExplorerPanelThread;
-  openThread: (threadId: string) => void;
+  /** Stacks the open trace's thread above its drawer. */
+  openThread: () => void;
   datasetDialog: TracesExplorerPanelDatasetDialog;
   openDatasetDialog: (args: { traceId: string; rootSpanId: string | undefined }) => void;
   /** Drawer width: agent traces leave room for the Messages column, and an open span takes one more size. */
