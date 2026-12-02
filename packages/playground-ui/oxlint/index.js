@@ -378,28 +378,30 @@ function buttonLoading(context) {
     }
   }
 
-  // Whitespace between tokens, not inside strings: `'in progress'` and `'inprogress'` stay different.
-  const stringOrSpace = /(["'`])(?:\\.|(?!\1)[^\\])*\1|\s+/g;
   const isNot = node => node.type === 'UnaryExpression' && node.operator === '!';
   const isEquality = node => node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator);
+  // An expression as its tokens, one space apart, so spacing between tokens doesn't matter and the insides of
+  // strings and regexes stay as written. `a?.b` reads as `a.b`. Texts built here use the same spacing.
+  const tokensOf = node =>
+    sourceCode
+      .getTokens(node)
+      .map(token => (token.type === 'Punctuator' && token.value === '?.' ? '.' : token.value))
+      .join(' ');
   // `a === b` and `b === a` read the same.
   const equalityText = (left, operator, right) => {
     const [first, second] = [textOf(left), textOf(right)].sort();
-    return `${first}${operator}${second}`;
+    return `${first} ${operator} ${second}`;
   };
   function textOf(node) {
     const value = unwrap(node);
     if (isEquality(value)) return equalityText(value.left, value.operator, value.right);
-    return sourceCode
-      .getText(value)
-      .replace(stringOrSpace, token => (/^\s/.test(token) ? '' : token))
-      .replaceAll('?.', '.');
+    return tokensOf(value);
   }
 
   function opposite(value) {
     if (!isEquality(value)) {
       const isCompound = ['BinaryExpression', 'LogicalExpression', 'ConditionalExpression'].includes(value.type);
-      return isCompound ? `!(${textOf(value)})` : `!${textOf(value)}`;
+      return isCompound ? `! ( ${textOf(value)} )` : `! ${textOf(value)}`;
     }
     const operator = value.operator.replace(/^[!=]/, sign => (sign === '!' ? '=' : '!'));
     return equalityText(value.left, operator, value.right);

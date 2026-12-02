@@ -65,6 +65,14 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       code: jsx("<Button loading={state === 'in progress'}>{state === 'inprogress' ? 'Resume' : 'Start'}</Button>"),
     },
     {
+      name: 'allows a test against a string that holds ?.',
+      code: jsx("<Button loading={state === 'a?.b'}>{state === 'a.b' ? 'Resume' : 'Start'}</Button>"),
+    },
+    {
+      name: 'allows a test against a regex that only differs in its spaces',
+      code: jsx("<Button loading={/in progress/.test(state)}>{/inprogress/.test(state) ? 'Resume' : 'Start'}</Button>"),
+    },
+    {
       name: 'allows branches with the same words in other markup',
       code: jsx("<Button loading={saving}>{saving ? <><IconStop /> <b>Save all</b></> : 'Save all'}</Button>"),
     },
