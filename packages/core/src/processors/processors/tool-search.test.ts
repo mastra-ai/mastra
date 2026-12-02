@@ -197,6 +197,47 @@ describe('ToolSearchProcessor', () => {
     });
   });
 
+  describe('camelCase tool IDs (#31762)', () => {
+    const description = 'Returns open PRs for a repository.';
+    const ids = ['list_pull_requests', 'list-pull-requests', 'listPullRequests'];
+
+    async function search(tools: Record<string, Tool<any, any>>, query: string) {
+      const processor = new ToolSearchProcessor({ tools, search: { topK: 10, minScore: 0 } });
+      const step = await processor.processInputStep(createMockArgs());
+      const searchTool = step.tools?.search_tools;
+      if (!searchTool?.execute) throw new Error('search_tools is unavailable');
+      const result = await searchTool.execute({ query }, undefined);
+      return result.results as Array<{ name: string; score: number }>;
+    }
+
+    const toolsFor = (toolIds: string[]) =>
+      Object.fromEntries(toolIds.map(id => [id, createMockTool(id, description)]));
+
+    it.each(['pull requests', 'list pull requests'])(
+      'finds snake_case, kebab-case, and camelCase IDs with about the same score for %s',
+      async query => {
+        const results = await search(toolsFor(ids), query);
+        expect(new Set(results.map(r => r.name))).toEqual(new Set(ids));
+        // camelCase documents also keep the raw ID token, so length normalization differs slightly.
+        const [first, ...rest] = results.map(r => r.score);
+        for (const score of rest) expect(score).toBeCloseTo(first!, 1);
+      },
+    );
+
+    it.each(ids)('returns %s first for an exact-ID query', async id => {
+      const results = await search(toolsFor(ids), id);
+      expect(results[0]?.name).toBe(id);
+    });
+
+    it('splits PascalCase IDs and acronyms into words', async () => {
+      const results = await search(
+        { GetHTTPResponse: createMockTool('GetHTTPResponse', description) },
+        'http response',
+      );
+      expect(results.map(r => r.name)).toEqual(['GetHTTPResponse']);
+    });
+  });
+
   describe('BM25 search functionality', () => {
     let processor: ToolSearchProcessor;
 

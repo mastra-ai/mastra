@@ -215,7 +215,11 @@ function buildToolCatalog(tools: Record<string, Tool<any, any>>): ToolCatalog {
     // id-less tool is still searchable under the name the model calls.
     const name = tool.id || key;
     const description = tool.description || '';
-    index.add(name, `${name} ${description}`);
+    // The tokenizer lowercases before splitting, so it cannot see case boundaries.
+    // Index the words of camelCase/PascalCase IDs (getHTTPResponse -> get HTTP Response);
+    // other IDs are left as-is so their scores do not change.
+    const words = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+    index.add(name, words === name ? `${name} ${description}` : `${name} ${words} ${description}`);
     descriptions.set(name, description);
   }
 
