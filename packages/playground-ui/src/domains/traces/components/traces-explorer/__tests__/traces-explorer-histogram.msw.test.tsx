@@ -48,7 +48,7 @@ const FAILED_ONLY: TracesFilters['tokens'] = [{ fieldId: 'status', value: 'error
 
 type AggregateResponder = (request: {
   timeRange: { to: string };
-}) => Response | ReturnType<typeof traceCountsAggregate>;
+}) => Response | Promise<Response> | ReturnType<typeof traceCountsAggregate>;
 
 const setHandlers = ({
   capabilities = traceAggregateCapabilities,
@@ -78,7 +78,7 @@ const setHandlers = ({
       } catch (error) {
         return HttpResponse.json({ error: String(error) }, { status: 400 });
       }
-      const result = aggregate(parsed.data);
+      const result = await aggregate(parsed.data);
       return result instanceof Response ? result : HttpResponse.json(result);
     }),
     http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => HttpResponse.json(emptyLightTraces)),
@@ -255,6 +255,31 @@ describe('TracesExplorer.Histogram', () => {
 
       expect(lastBody(onAggregate)?.where).toBeDefined();
       expect(lastBody(onAggregate)?.where).toEqual(lastBody(onTraceQuery)?.where);
+    });
+
+    it("holds the chart's place, not the previous counts, until the new counts arrive", async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      setHandlers({
+        aggregate: request => {
+          // Only the narrowed request waits, so the first counts land before the host narrows.
+          if (onAggregate.mock.calls.length > 1) {
+            return held.then(() => HttpResponse.json(traceCountsAggregate(request.timeRange)));
+          }
+          return traceCountsAggregate(request.timeRange);
+        },
+      });
+      await renderExplorer({ initialFilters: { ...DEFAULT_TRACES_FILTERS, ...ONE_WEEK } });
+      const region = () => screen.getByRole('region', { name: 'Traces over time' });
+      await waitFor(() => expect(within(region()).getByText('8 traces, 2 errors')).toBeTruthy());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Only failed traces' }));
+
+      await waitFor(() => expect(region().getAttribute('aria-busy')).toBe('true'));
+      expect(within(region()).queryByText('8 traces, 2 errors')).toBeNull();
+
+      release();
+      await waitFor(() => expect(within(region()).getByText('8 traces, 2 errors')).toBeTruthy());
     });
   });
 

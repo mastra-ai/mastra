@@ -90,6 +90,19 @@ export const traceQueryPage: TraceQueryKeysetTraceResponse = {
   page: { next: null },
 };
 
+export const TRACES_PAGE_TWO_CURSOR = 'traces-page-two';
+
+/** `traceQueryPage` with a second page behind it. */
+export const traceQueryFirstOfTwoPages: TraceQueryKeysetTraceResponse = {
+  ...traceQueryPage,
+  page: { next: TRACES_PAGE_TWO_CURSOR },
+};
+
+export const traceQuerySecondPage: TraceQueryKeysetTraceResponse = {
+  traces: [{ ...traceQueryPage.traces[0], traceId: 'trace-b', rootSpanId: 'span-b', name: 'Second page agent' }],
+  page: { next: null },
+};
+
 export const fullErrorMessage =
   'This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 21837.';
 

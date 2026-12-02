@@ -56,10 +56,12 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
     [list.spans],
   );
 
+  // A refresh in flight waits: a next-page request would cancel it. The sentinel mounts again once it lands.
+  const canLoadMore = list.hasNextPage && !list.isFetching;
   const footer = list.isFetchingNextPage ? (
     <SpansExplorer.LoadingMore />
   ) : (
-    list.hasNextPage && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+    canLoadMore && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
   );
 
   return (

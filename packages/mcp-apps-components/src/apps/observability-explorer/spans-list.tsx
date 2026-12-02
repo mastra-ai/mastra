@@ -28,10 +28,12 @@ export function SpansList({
   const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
   const fields = useSpansFilterBarFields({ timeRange: filters.timeRange, withTokenSearch });
   const columnsMenu = useColumnsMenuSupport({ scope: 'spans' });
+  // A refresh in flight waits: a next-page request would cancel it. The sentinel mounts again once it lands.
+  const canLoadMore = list.hasNextPage && !list.isFetching;
   const footer = list.isFetchingNextPage ? (
     <SpansExplorer.LoadingMore />
   ) : (
-    list.hasNextPage && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
+    canLoadMore && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />
   );
   const listSlot = list.isLoading ? <SpansExplorer.ListSkeleton /> : <SpansExplorer.List footer={footer} />;
 

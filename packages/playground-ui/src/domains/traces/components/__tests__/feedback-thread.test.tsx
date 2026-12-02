@@ -166,6 +166,21 @@ describe('FeedbackThread', () => {
       type('again');
       expect(getSubmit().disabled).toBe(false);
     });
+
+    it('keeps what the user typed after sending, once the sent comment is saved', async () => {
+      const submission = deferred();
+      const onSubmit = vi.fn(() => submission.promise);
+      render(<FeedbackThread feedbackData={feedbackData} onSubmit={onSubmit} />);
+
+      type('first note');
+      fireEvent.click(getSubmit());
+      type('second note');
+
+      submission.resolve();
+      await waitFor(() => expect(getSubmit().disabled).toBe(false));
+      expect(getInput().value).toBe('second note');
+      expect(onSubmit).toHaveBeenCalledWith('first note');
+    });
   });
 
   describe('when a submission fails', () => {

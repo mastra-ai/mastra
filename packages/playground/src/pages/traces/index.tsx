@@ -74,8 +74,9 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
     );
   }
 
-  // A failed page waits for the reader's retry, instead of asking again on every scroll.
-  const canLoadMore = list.hasNextPage && !list.error;
+  // A failed page waits for the reader's retry, instead of asking again on every scroll. A refresh in flight
+  // waits too: a next-page request would cancel it. The sentinel mounts again once it lands.
+  const canLoadMore = list.hasNextPage && !list.error && !list.isFetching;
   const footer = list.isFetchingNextPage ? (
     <TracesExplorer.LoadingMore />
   ) : (

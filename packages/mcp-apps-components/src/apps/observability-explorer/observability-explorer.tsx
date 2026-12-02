@@ -232,7 +232,8 @@ function TracesList({
   if (capabilities.isLoading) return <TracesPageSkeleton columnPreferences={columns.preferences} />;
 
   // A failed page waits for the reader's retry, instead of asking again on every scroll.
-  const canLoadMore = list.hasNextPage && !list.error;
+  // A refresh in flight waits too: a next-page request would cancel it. The sentinel mounts again once it lands.
+  const canLoadMore = list.hasNextPage && !list.error && !list.isFetching;
   const footer = list.isFetchingNextPage ? (
     <TracesExplorer.LoadingMore />
   ) : (

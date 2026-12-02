@@ -26,12 +26,16 @@ class MockIntersectionObserver implements IntersectionObserver {
   }
 
   unobserve() {}
-  disconnect() {}
+  /** A disconnected observer reports nothing more, as in a browser. */
+  disconnect() {
+    this.observed.length = 0;
+  }
   takeRecords(): IntersectionObserverEntry[] {
     return [];
   }
 
   fire(isIntersecting: boolean) {
+    if (this.observed.length === 0) return;
     const entries = this.observed.map(target => ({ isIntersecting, target }) as IntersectionObserverEntry);
     this.callback(entries, this);
   }

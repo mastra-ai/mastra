@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { Spinner } from '@/ds/components/Spinner';
 import { Txt } from '@/ds/components/Txt';
@@ -48,6 +49,34 @@ export function ObservabilityCapabilityGateSkeleton({ heading }: ObservabilityCa
           Loading storage capabilities
         </Txt>
       </div>
+    </>
+  );
+}
+
+export type ObservabilityCapabilityGateErrorProps = Pick<ObservabilityCapabilityGateProps, 'heading'> & {
+  /** Asks for the capabilities again. */
+  onRetry: () => void;
+};
+
+/**
+ * The page when the host could not load the store's capabilities. A failed request says nothing about
+ * what the store supports, so this offers a retry instead of the gate's "not supported" state.
+ */
+export function ObservabilityCapabilityGateError({ heading, onRetry }: ObservabilityCapabilityGateErrorProps) {
+  return (
+    <>
+      <h1 className="sr-only">{heading}</h1>
+      <EmptyState
+        variant="fill"
+        tone="error"
+        titleSlot="Could not load storage capabilities"
+        descriptionSlot="The server didn't say which features its observability storage supports."
+        actionSlot={
+          <Button variant="default" onClick={onRetry}>
+            Try again
+          </Button>
+        }
+      />
     </>
   );
 }

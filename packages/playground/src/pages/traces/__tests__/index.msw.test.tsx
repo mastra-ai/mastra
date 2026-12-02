@@ -22,7 +22,10 @@ import {
   traceQueryFieldsWithTags,
   traceQueryTagValues,
   traceQueryWithoutDiscoveryCapabilities,
+  traceQueryFirstOfTwoPages,
   traceQueryPage,
+  traceQuerySecondPage,
+  TRACES_PAGE_TWO_CURSOR,
   traceQueryRegionValues,
   traceQuerySpanModelValues,
   traceQueryPageWithThreadAndEnvironment,
@@ -49,6 +52,7 @@ import {
 } from './fixtures/traces';
 import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { ObservabilityLayout } from '@/domains/observability/observability-layout';
+import { useMockIntersectionObserver } from '@/test/intersection-observer';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -537,6 +541,50 @@ describe('Traces page list source', () => {
       expect(screen.queryByRole('tab', { name: /feedback/i })).toBeNull();
       expect(screen.queryByRole('button', { name: /^feedback/i })).toBeNull();
       expect(onFeedback).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('Traces page paging', () => {
+  const { intersect } = useMockIntersectionObserver();
+
+  describe('when the end of the list scrolls into view while the list refreshes', () => {
+    it('waits for the refresh, then asks for the next page', async () => {
+      const cursors: (string | null | undefined)[] = [];
+      let release = () => {};
+      const refreshHeld = new Promise<void>(resolve => (release = resolve));
+      let refreshing = false;
+      setTracePageHandlers(traceQueryCapabilities);
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, async ({ request }) => {
+          const body: { page?: { after?: string | null } } = await request.json();
+          const after = body.page?.after;
+          cursors.push(after);
+          if (after === TRACES_PAGE_TWO_CURSOR) return HttpResponse.json(traceQuerySecondPage);
+          if (refreshing) await refreshHeld;
+          return HttpResponse.json(traceQueryFirstOfTwoPages);
+        }),
+      );
+
+      const { queryClient } = renderPage();
+      await waitFor(() => {
+        expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+        expect(queryClient.isFetching()).toBe(0);
+      });
+      refreshing = true;
+      void queryClient.invalidateQueries({ type: 'active' });
+      await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0));
+
+      act(() => intersect(true));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      // A next-page request now would cancel the refresh and leave its rows stale.
+      expect(cursors).not.toContain(TRACES_PAGE_TWO_CURSOR);
+
+      release();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      act(() => intersect(true));
+
+      await waitFor(() => expect(cursors).toContain(TRACES_PAGE_TWO_CURSOR));
     });
   });
 });

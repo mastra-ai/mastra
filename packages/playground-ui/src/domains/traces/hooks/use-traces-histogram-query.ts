@@ -1,6 +1,5 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useTraceAggregate } from '@mastra/react/hooks/traces';
-import { keepPreviousData } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { selectsRunningStatus } from '../components/traces-explorer/traces-explorer-actions';
 import type { TracesFilters } from '../components/traces-explorer/traces-explorer-actions';
@@ -26,7 +25,6 @@ export type UseTracesHistogramQueryArgs = {
   rootSource?: TracesRootSource;
 };
 
-/** The histogram counts, as the host renders them: the chart, its skeleton or its error. */
 /** The histogram as the host renders it: its skeleton while `isLoading`, its error part on `error`. */
 export type TracesHistogramQuery = {
   /** The counts; `undefined` when the store can't count these filters (render no chart) or before they load. */
@@ -101,11 +99,8 @@ export function useTracesHistogramQuery({
     rootSource,
     timeRange: request.timeRange,
   });
-  const { data, isLoading, error } = useTraceAggregate({
-    request,
-    enabled: shown,
-    queryOptions: { placeholderData: keepPreviousData },
-  });
+  // No placeholder: the previous selection's counts would sit on the new window's axis as if current.
+  const { data, isLoading, error } = useTraceAggregate({ request, enabled: shown });
 
   return {
     data: shown && data ? { timeRange: request.timeRange, rows: data.rows } : undefined,

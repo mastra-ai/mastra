@@ -469,6 +469,49 @@ describe('feedback tabs queued delete', () => {
   });
 });
 
+describe('feedback tabs paging', () => {
+  it.each(['trace', 'span'])('keeps the %s draft while the next page loads', async scope => {
+    const onPage = vi.fn<(page: number) => void>();
+    let release = () => {};
+    const held = new Promise<void>(resolve => (release = resolve));
+    server.use(
+      http.get(FEEDBACK_URL, async ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') ?? 0);
+        onPage(page);
+        if (page === 0) {
+          const first = listFeedbackResponse([feedbackRecord({ feedbackId: 'first', value: 'on the first page' })]);
+          return HttpResponse.json({ ...first, pagination: { page: 0, perPage: 10, total: 11, hasMore: true } });
+        }
+        await held;
+        return HttpResponse.json(
+          listFeedbackResponse([feedbackRecord({ feedbackId: 'second', value: 'on the second page' })], 1),
+        );
+      }),
+    );
+    render(
+      scope === 'span' ? (
+        <SpanFeedbackTab traceId={TRACE_ID} spanId={SPAN_ID} />
+      ) : (
+        <TraceFeedbackTab traceId={TRACE_ID} />
+      ),
+      { wrapper },
+    );
+    await screen.findByText('on the first page');
+    const draft = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Leave feedback' });
+    fireEvent.change(draft(), { target: { value: 'Half-written note' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    await waitFor(() => expect(onPage).toHaveBeenCalledWith(1));
+    expect(screen.queryByRole('status', { name: 'Loading feedback' })).toBeNull();
+    expect(draft().value).toBe('Half-written note');
+
+    release();
+    expect(await screen.findByText('on the second page')).toBeTruthy();
+    expect(draft().value).toBe('Half-written note');
+  });
+});
+
 describe('feedback tabs loading', () => {
   describe('when the feedback is still loading', () => {
     it.each(['trace', 'span'])('shows the %s thread skeleton', async scope => {

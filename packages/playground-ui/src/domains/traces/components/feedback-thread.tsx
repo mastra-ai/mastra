@@ -233,7 +233,8 @@ export function FeedbackThread({
     setSubmitting(true);
     try {
       await onSubmit(draft);
-      setText('');
+      // Text typed while the comment was sending is a new draft: keep it.
+      setText(current => (current === draft ? '' : current));
     } catch {
       // Keep the draft so the comment isn't lost.
       setSubmitFailed(true);

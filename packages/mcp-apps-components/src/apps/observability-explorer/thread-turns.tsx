@@ -9,11 +9,13 @@ const PAGE_SIZE = 3;
 
 export type ThreadTurnsProps = {
   threadId: string;
+  /** The span whose detail is open (`null`: none). */
+  selectedSpan: ThreadTraceSelectedSpan | null;
   onSelectedSpanChange: (selected: ThreadTraceSelectedSpan | null) => void;
 };
 
 /** The thread's turns: its skeleton until the first page lands, why it failed, or the turns. */
-export function ThreadTurns({ threadId, onSelectedSpanChange }: ThreadTurnsProps) {
+export function ThreadTurns({ threadId, selectedSpan, onSelectedSpanChange }: ThreadTurnsProps) {
   const { rows, isLoading, error, hasNextPage, isFetchingNextPage, fetchNextPage } = useTracesListSource({
     autoRefetch: false,
     withQueryTrace: true,
@@ -26,7 +28,9 @@ export function ThreadTurns({ threadId, onSelectedSpanChange }: ThreadTurnsProps
   });
 
   if (isLoading) return <ThreadTrace.Skeleton withFeedback={false} />;
-  if (error) return <ThreadTrace.Error error={error} />;
+  // A failed older page keeps the turns already shown: the next scroll to the top asks for it again.
+  const firstPageFailed = !!error && rows.length === 0;
+  if (firstPageFailed) return <ThreadTrace.Error error={error} />;
   if (rows.length === 0) return <ThreadTrace.Empty />;
 
   return (
@@ -36,6 +40,7 @@ export function ThreadTurns({ threadId, onSelectedSpanChange }: ThreadTurnsProps
       onLoadOlder={() => {
         if (hasNextPage && !isFetchingNextPage) fetchNextPage();
       }}
+      selectedSpan={selectedSpan}
       onSelectedSpanChange={onSelectedSpanChange}
     />
   );

@@ -4,7 +4,7 @@
 
 The traces, spans and observability components no longer fetch data, and none of them takes an `isLoading` or `error` prop. Your app loads the records and passes them in. The component that calls the data hook picks what shows: the part's `…Skeleton` while it loads, its `…Error` when it failed, then the part with the records. This lets any app feed these components from its own transport.
 
-The data hooks in each domain's `hooks` folder return `isLoading` and `error` next to `data`. A missing `data` no longer means "still loading": `useTracesHistogramQuery`, `useSpansHistogramQuery`, `useTracesDiscoveryQuery`, `useColumnsMenuSupport` and the new `useTracesCapabilities` return `{ data, isLoading }`, and `useTracesListQuery` adds `isLoading`. `useTracesCapabilities` falls back to `LEGACY_OBSERVABILITY_CAPABILITIES` when the server can't report them, so its traces still list.
+The data hooks in each domain's `hooks` folder return `isLoading` and `error` next to `data`. A missing `data` no longer means "still loading": `useTracesHistogramQuery`, `useSpansHistogramQuery`, `useTracesDiscoveryQuery`, `useColumnsMenuSupport` and the new `useTracesCapabilities` return `{ data, isLoading }`, and `useTracesListQuery` adds `isLoading`. `useTracesCapabilities` falls back to `LEGACY_OBSERVABILITY_CAPABILITIES` when the server can't report them, so its traces still list. While a new time window or filter loads, `useTracesHistogramQuery` and `useSpansHistogramQuery` report `isLoading` instead of returning the previous window's counts.
 
 **Lists and explorers**
 
@@ -20,7 +20,7 @@ The data hooks in each domain's `hooks` folder return `isLoading` and `error` ne
   <TracesExplorer.Body toolbar={toolbar} chart={<TracesExplorer.Histogram data={histogram} />}>
     <TracesExplorer.List usage={usage} />
   </TracesExplorer.Body>
-</TracesExplorer>
+</TracesExplorer>;
 
 // After: the page calls the data hooks and picks each state
 const capabilities = useTracesCapabilities();
@@ -53,12 +53,12 @@ function TracesChart() {
 - `SpanDataPanel` and `SpanDataPanelView` take a `fallback` instead of `isLoading`. Use `SpanDataPanelSkeleton`, `SpanDataPanelError` or `SpanDataPanelNotFound`. Render the same part in each state (`<TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />} />` while loading) so the column and its open tab stay mounted.
 - `ThreadTrace.Loading` is now `ThreadTrace.Skeleton`. New parts: `ThreadTrace.SpansSkeleton`, `TurnMessagesSkeleton` and `TurnMessagesError`. `ThreadTrace.SpanDetail` takes a `fallback`.
 - `TraceSpanTree` and `TraceSpanTimeline` take no `isLoading`.
-- `FeedbackThread` takes the loaded `feedbackData`. `onSubmit`, `onDelete` and `onMarkReviewed` return promises, and the thread shows its own pending and failure states. Use `FeedbackThreadSkeleton` and `FeedbackThreadError` around it.
+- `FeedbackThread` takes the loaded `feedbackData`. `onSubmit`, `onDelete` and `onMarkReviewed` return promises, and the thread shows its own pending and failure states. Text typed while a comment sends is kept. Use `FeedbackThreadSkeleton` and `FeedbackThreadError` around it.
 
 **Observability pages**
 
 - `ObservabilityPageLayout` takes `breadcrumbs` as a node and a `viewSwitch` slot: a `TracesSpansSwitch`, a `TracesSpansSwitchSkeleton`, or nothing.
-- `ObservabilityCapabilityGate` takes no `isLoading`. Render `ObservabilityCapabilityGateSkeleton` while the capabilities load.
+- `ObservabilityCapabilityGate` takes no `isLoading`. Render `ObservabilityCapabilityGateSkeleton` while the capabilities load, and the new `ObservabilityCapabilityGateError` (with `onRetry`) when the request fails.
 - `ObservabilityHistogram` takes the loaded `buckets`, with `ObservabilityHistogramSkeleton` and `ObservabilityHistogramError`. `ObservabilityListBody` takes a `fallback`.
 - `ObservabilitySavedViews` takes `views` from `useObservabilitySavedViews`. `TraceDatasetItemDialog` takes no `isLoading`: open it once its trace has loaded.
 

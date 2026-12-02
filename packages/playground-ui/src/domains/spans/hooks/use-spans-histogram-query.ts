@@ -3,7 +3,6 @@ import type { TraceQueryScalarPredicate } from '@mastra/core/storage';
 import { useSpanAggregateAvailable } from '@mastra/react/hooks/capabilities';
 import { useSpanAggregate } from '@mastra/react/hooks/traces';
 import type { SpanQueryArgs } from '@mastra/react/hooks/traces';
-import { keepPreviousData } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import {
   exceedsAggregateWindow,
@@ -48,11 +47,8 @@ export function useSpansHistogramQuery({ timeRange, where }: UseSpansHistogramQu
   );
 
   const hidden = !aggregateAvailable.enabled || exceedsAggregateWindow(timeRange);
-  const { data, isLoading, error } = useSpanAggregate({
-    request,
-    enabled: !hidden,
-    queryOptions: { placeholderData: keepPreviousData },
-  });
+  // No placeholder: the previous window's counts would sit on the new window's axis as if current.
+  const { data, isLoading, error } = useSpanAggregate({ request, enabled: !hidden });
 
   return {
     data: !hidden && data ? { timeRange, rows: data.rows } : undefined,

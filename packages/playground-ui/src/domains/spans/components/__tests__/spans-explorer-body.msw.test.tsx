@@ -845,7 +845,7 @@ describe('StudioSpansExplorer histogram', () => {
   }: {
     capabilities?: GetObservabilityCapabilitiesResponse;
     spans?: QuerySpansResult;
-    aggregate?: (body: AggregateBody) => Response;
+    aggregate?: (body: AggregateBody) => Response | Promise<Response>;
   } = {}) =>
     server.use(
       http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(capabilities)),
@@ -937,6 +937,32 @@ describe('StudioSpansExplorer histogram', () => {
       const timeRange = onAggregate.mock.lastCall?.[0].timeRange;
       expect(Date.parse(timeRange?.to ?? '') - Date.parse(timeRange?.from ?? '')).toBe(24 * 60 * 60 * 1000);
       expect(timeRange).toEqual(onSpanQuery.mock.lastCall?.[0].timeRange);
+    });
+
+    it("holds the chart's place, not the previous range's counts, until the new counts arrive", async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      setHistogramHandlers({
+        aggregate: async body => {
+          // Only the new range's request waits, so the week's counts land first.
+          if (onAggregate.mock.calls.length > 1) await held;
+          return HttpResponse.json<AggregateSpansResponse>(spanCountsAggregate(body.timeRange));
+        },
+      });
+      await renderSettled();
+      const region = () => screen.getByRole('region', { name: 'Spans over time' });
+      expect(await within(region()).findByText(/21 spans/i)).toBeTruthy();
+
+      const picker = screen.getByRole('group', { name: 'Time range', hidden: true });
+      fireEvent.click(within(picker).getByRole('button', { name: 'Last 7 days', hidden: true }));
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Last 24 hours', hidden: true }));
+
+      await waitFor(() => expect(region().getAttribute('aria-busy')).toBe('true'));
+      expect(within(region()).queryByText(/21 spans/i)).toBeNull();
+
+      release();
+      // The chart replaces the skeleton's region, so each try looks it up again.
+      await waitFor(() => expect(within(region()).getByText(/21 spans/i)).toBeTruthy());
     });
   });
 

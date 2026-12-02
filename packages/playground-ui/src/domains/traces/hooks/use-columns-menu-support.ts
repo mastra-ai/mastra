@@ -48,17 +48,18 @@ function topLevelKeys(fields: readonly { path: string }[]): string[] {
   return [...keys].sort();
 }
 
-/**
- * What the "Columns" picker of a trace-style list can offer, through the Mastra client: the scope's query
- * capability, the streaming timings the store records, and (for traces) the metadata keys observed in the
- * window. `undefined` while the capabilities load: render `ColumnsMenuSkeleton` until then.
- */
 /** The columns picker's support as the host renders it: `ColumnsMenuSkeleton` while `isLoading`. */
 export type ColumnsMenuSupportQuery = {
   data: ColumnsMenuSupport;
   isLoading: boolean;
 };
 
+/**
+ * What the "Columns" picker of a trace-style list can offer, through the Mastra client: the scope's query
+ * capability, the streaming timings the store records, and (for traces) the metadata keys observed in the
+ * window. In the component that calls it: `ColumnsMenuSkeleton` while `isLoading`, then `ColumnsMenu`
+ * with `support={data}`.
+ */
 export function useColumnsMenuSupport({
   scope,
   discoveryTimeRange,

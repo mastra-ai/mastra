@@ -77,7 +77,7 @@ export const spanQueryCoreOnlyCapabilities: GetObservabilityCapabilitiesResponse
   capabilities: { ...spanQueryCapabilities.capabilities, spanQueryContextFields: false },
 };
 
-export const emptyEntityNames: Awaited<ReturnType<MastraClient['getEntityNames']>> = { entityNames: [] };
+export const emptyEntityNames: Awaited<ReturnType<MastraClient['getEntityNames']>> = { names: [] };
 export const emptyEnvironments: Awaited<ReturnType<MastraClient['getEnvironments']>> = { environments: [] };
 
 export const spanTimeRange = { from: '2026-10-15T00:00:00.000Z', to: '2026-10-22T00:00:00.000Z' };

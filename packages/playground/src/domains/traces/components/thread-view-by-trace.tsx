@@ -55,7 +55,9 @@ export function ThreadViewByTrace({
       }),
     });
 
-  if (error) return <ThreadTrace.Error error={error} />;
+  // A failed older page keeps the turns already shown: the next scroll to the top asks for it again.
+  const firstPageFailed = !!error && rows.length === 0;
+  if (firstPageFailed) return <ThreadTrace.Error error={error} />;
   // Placeholder rows belong to the previous thread: they never reach the view.
   if (isLoading || isPlaceholderData) return <ThreadTrace.Skeleton withFeedback={withFeedback} />;
 

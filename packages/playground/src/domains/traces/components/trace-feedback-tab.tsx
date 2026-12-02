@@ -8,6 +8,7 @@ import {
 
 import { useUpdateFeedbackReviewStatus } from '@mastra/react/hooks/feedback';
 import { useCreateFeedback, useDeleteFeedback, useTraceFeedback } from '@mastra/react/hooks/traces';
+import { keepPreviousData } from '@tanstack/react-query';
 import { useState } from 'react';
 
 type TraceFeedbackTabProps = {
@@ -23,7 +24,12 @@ type TraceFeedbackTabProps = {
  */
 export function TraceFeedbackTab({ traceId, variant, feedbackOptions }: TraceFeedbackTabProps) {
   const [page, setPage] = useState(0);
-  const feedback = useTraceFeedback({ traceId, page, queryOptions: { enabled: !!traceId } });
+  // Holds the shown page, and the composer's draft with it, while the next page loads.
+  const feedback = useTraceFeedback({
+    traceId,
+    page,
+    queryOptions: { enabled: !!traceId, placeholderData: keepPreviousData },
+  });
   const create = useCreateFeedback({
     traceId,
     contextMode: feedbackOptions?.contextMode,

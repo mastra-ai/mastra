@@ -7,6 +7,7 @@ import {
 import { useUpdateFeedbackReviewStatus } from '@mastra/react/hooks/feedback';
 
 import { useCreateFeedback, useDeleteFeedback, useSpanFeedback } from '@mastra/react/hooks/traces';
+import { keepPreviousData } from '@tanstack/react-query';
 import { useState } from 'react';
 
 type SpanFeedbackTabProps = {
@@ -25,7 +26,8 @@ export function SpanFeedbackTab({ traceId, spanId, feedbackOptions }: SpanFeedba
     traceId,
     spanId,
     page,
-    queryOptions: { enabled: !!traceId && !!spanId },
+    // Holds the shown page, and the composer's draft with it, while the next page loads.
+    queryOptions: { enabled: !!traceId && !!spanId, placeholderData: keepPreviousData },
   });
   const create = useCreateFeedback({
     traceId,

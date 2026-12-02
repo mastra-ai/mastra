@@ -248,6 +248,42 @@ describe('ThreadViewByTrace', () => {
       expect(screen.getByText('Chef agent follow-up')).toBeTruthy();
     });
 
+    it('keeps the loaded turns when an older page fails, and asks again on the next scroll to the top', async () => {
+      stubScrollLayout();
+      installHandlers();
+      const requested = vi.fn();
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, async ({ request }) => {
+          const body = await request.json();
+          requested(body);
+          const call = requested.mock.calls.length;
+          // The first older page fails; asking again serves it.
+          if (call === 2) return HttpResponse.json({ error: 'Storage timed out' }, { status: 500 });
+          return HttpResponse.json({
+            ...queryPageFromList({ ...threadTracesList, spans: [threadTracesList.spans[call === 1 ? 1 : 0]] }),
+            page: { next: call === 1 ? 'thread-next' : null },
+          });
+        }),
+      );
+      const { queryClient } = renderView();
+      await screen.findByText('Chef agent follow-up');
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      scrollUpToOldest();
+      await waitFor(() => expect(requested).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      expect(screen.getByText('Chef agent follow-up')).toBeTruthy();
+      expect(screen.queryByText('Failed to load traces')).toBeNull();
+
+      // The reader scrolls down, then back up to the top.
+      const viewport = viewportOf();
+      act(() => scrollReaderTo(viewport, 400));
+      act(() => scrollReaderTo(viewport, 0));
+      expect(await screen.findByText('Chef agent run')).toBeTruthy();
+      expect(screen.getByText('Chef agent follow-up')).toBeTruthy();
+    });
+
     it('refreshes only the selected trace on focus and stops after its detail closes', async () => {
       installHandlers();
       const requested = vi.fn();
