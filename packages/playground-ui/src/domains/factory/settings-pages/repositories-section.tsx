@@ -60,7 +60,7 @@ export function RepositoriesSection() {
       </SettingsSubsection>
       {repositories.extras}
       {repositories.setup && (
-        <Txt as="p" variant="meta" tone="muted" className="ps-2.5">
+        <Txt as="p" variant="meta" tone="muted">
           Configure sandbox resources and workspace setup in{' '}
           <LinkComponent href={repositories.setup.href} className="underline">
             {repositories.setup.label}

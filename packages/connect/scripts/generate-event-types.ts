@@ -104,7 +104,7 @@ async function emit(file: string, code: string, summary: string): Promise<void> 
 }
 
 /**
- * The type-level walk behind `connectEventFields`: every path to a plain value (string, number or
+ * The type-level walk behind `eventFields`: every path to a plain value (string, number or
  * boolean) in a payload, three objects deep (two for payloads too large for TypeScript to walk that far; an array element
  * sits at its array's depth). `[]` marks an array, so `issue.labels[].name` is the name of any label. Index signatures and link fields (`*_url`, `url`, `node_id`) are left out.
  */
@@ -165,7 +165,7 @@ async function writeFields(typesByProvider: Map<string, string[]>): Promise<void
 /**
  * The fields each event type's payload can be filtered on, by provider: \`fields\` lists the
  * provider's paths once and \`events\` gives each type's as indexes into it. Read it through
- * \`connectEventFields\`.
+ * \`eventFields\`.
  */
 export const connectEventFieldTable: {
   readonly [provider: string]: { readonly fields: readonly string[]; readonly events: { readonly [eventType: string]: readonly number[] } };

@@ -55,7 +55,7 @@ export function DeletePromptBlockAction({ blockId, blockName, disabled = false }
               Cancel
             </AlertDialog.Cancel>
             <Button
-              variant="primary"
+              variant="destructive"
               data-testid="prompt-block-delete-confirm"
               onClick={() => {
                 // Use a plain button (not AlertDialog.Close) so the dialog stays

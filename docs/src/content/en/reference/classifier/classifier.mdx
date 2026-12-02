@@ -80,6 +80,8 @@ const model = createTypeSafeAi({ apiKey: process.env.TYPESAFE_AI_API_KEY }).deci
 )
 ```
 
+To send requests to a different endpoint, set `baseURL` on the provider factory as described in [Custom base URL](/models#custom-base-url), then call `.decisionModel()` on the provider.
+
 ## Constructor
 
 ```typescript

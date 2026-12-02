@@ -51,6 +51,7 @@ export function CardPanelOverview({
   pullRequestsFailed: boolean;
   workspace?: CardWorkspaceSlot;
 }) {
+  const host = useCardPanelHost();
   const now = useClock(toMinute);
   const provider = repository?.provider === 'gitlab' ? 'gitlab' : 'github';
   const related = relatedWorkItemIndex(sessionItems)(item);
@@ -75,6 +76,7 @@ export function CardPanelOverview({
       }
       source={<CardPanelSourceRow item={item} url={sourceUrl} repository={repository?.slug} />}
       description={<CardPanelDescription item={item} repository={repository} repositoryFailed={repositoryFailed} />}
+      automation={host.cardRunState?.(item, boards)}
       workspace={workspace?.({
         repository: repository && { slug: repository.slug, provider },
         changeRequest: ownRequest && {

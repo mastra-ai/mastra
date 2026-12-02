@@ -158,6 +158,34 @@ const unsubscribe = session.subscribe(send)
 
 Returns: `AgentControllerEvent[]`
 
+### Memory
+
+#### `getMemory({ requestContext? }?)`
+
+Resolve the current mode agent's effective memory without starting an agent run. Dynamic memory factories receive the session's selected thread, resource, and current settings through the same request context as a turn.
+
+Use this method to prepare memory before the first message. Resolve memory again after changing the thread, mode, or memory settings. A memory implementation can perform its own model calls during preparation. `getMemory()` only resolves the instance.
+
+```typescript
+const memory = await session.getMemory()
+if (memory) {
+  console.log(memory.getMergedThreadConfig())
+}
+```
+
+<PropertiesTable
+  content={[
+  {
+    name: 'requestContext',
+    type: 'RequestContext',
+    isOptional: true,
+    description: 'Additional context values merged with the session-bound context, as for sendMessage().',
+  },
+]}
+/>
+
+Returns: `Promise<MastraMemory | undefined>`. Returns `undefined` when the current agent has no memory configured.
+
 ### Messages and run control
 
 #### `sendMessage({ content, files?, requestContext?, author? })`
@@ -471,7 +499,7 @@ await session.thread.switch({ threadId: 'thread-8' })
 
 ### `session.thread.delete({ threadId, requestContext? })`
 
-Delete an owned thread. Deleting the active thread also clears the current binding. Pass `requestContext` when memory is a function that reads the signed-in user.
+Delete an owned thread. Deleting the active thread first asks its run to stop and waits up to five seconds for the run to end, then clears the current binding. Pass `requestContext` when memory is a function that reads the signed-in user.
 
 ```typescript
 await session.thread.delete({ threadId: 'thread-8' })

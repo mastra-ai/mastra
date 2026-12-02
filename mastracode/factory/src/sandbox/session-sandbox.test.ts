@@ -1,7 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { setupMarkerContent } from '@internal/workspace';
+import { guardedRepoSteps, repoSetupMarkerPath, setupMarkerCommand, setupMarkerContent } from '@internal/workspace';
 import type { WorkspaceSandbox } from '@mastra/core/workspace';
 import { LocalSandbox } from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -497,6 +498,75 @@ describe('environment setup hook', () => {
     };
     expect(gates).toEqual([expected, expected]);
     await expect(fs.readFile(path.join(boot, '.mastra-sandbox/setup-failed'), 'utf8')).resolves.toBe('docs\n');
+  });
+
+  it("reads each built repository's commit before the session moves it, also when its setup failed in the build", async () => {
+    const boot = path.join(dir, 'commits');
+    const commitIn = (repoDir: string) => {
+      const cwd = path.join(boot, repoDir);
+      execFileSync(
+        'sh',
+        ['-c', 'rm -rf .git && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init'],
+        { cwd },
+      );
+      return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+    };
+    await plantRepo(boot, 'api', API);
+    await plantRepo(boot, 'docs', DOCS);
+    await fs.writeFile(path.join(boot, '.mastra-sandbox/setup-failed'), 'docs\n');
+    const api = commitIn('api');
+    const docs = commitIn('docs');
+    let seen: Record<string, string | undefined> = {};
+    const onStart = createEnvironmentSetupHook(
+      async (_sb, env) => {
+        seen = Object.fromEntries(env.repos.map(repo => [repo.slug, repo.gate.startCommit]));
+      },
+      'sess-env',
+      'acme/api',
+      { repos },
+    );
+
+    await new LocalSandbox({ workingDirectory: boot, onStart })._start();
+
+    expect(seen).toEqual({ 'acme/api': api, 'acme/docs': docs });
+  });
+
+  it("reads git's error for a repo the environment build couldn't clone and leaves its setup alone", async () => {
+    const boot = path.join(dir, 'clone-failed');
+    await plantRepo(boot, 'api', API);
+    // The real build steps for a repository whose origin doesn't exist.
+    for (const step of guardedRepoSteps({
+      repoDir: 'docs',
+      cloneCommand: `git clone --depth=1 'file://${path.join(dir, 'missing')}' 'docs'`,
+      pinCommands: [],
+      setupCommands: [DOCS],
+      markerCommand: setupMarkerCommand(setupMarkerContent(DOCS), repoSetupMarkerPath('docs')),
+      continueOnFailure: true,
+      retryDelaySeconds: 0,
+    })) {
+      execFileSync('sh', ['-c', step], { cwd: boot, stdio: 'pipe' });
+    }
+    const gates: Record<string, { setupDone: boolean; cloneFailedInBuild?: string }> = {};
+    const log: string[] = [];
+    const sandbox = new LocalSandbox({
+      workingDirectory: boot,
+      onStart: createEnvironmentSetupHook(
+        async (sb, env) => {
+          for (const repo of env.repos) gates[repo.slug] = { ...repo.gate };
+          await runWith(log)(sb, { ...env, repos: env.repos.filter(repo => !repo.gate.cloneFailedInBuild) });
+        },
+        'sess-env',
+        'acme/api',
+        { repos, workspaceSetupCommand: WORKSPACE },
+      ),
+    });
+    await sandbox._start();
+
+    expect(gates['acme/api']).toMatchObject({ setupDone: true });
+    expect(gates['acme/api']!.cloneFailedInBuild).toBeUndefined();
+    expect(gates['acme/docs']).toMatchObject({ setupDone: false });
+    expect(gates['acme/docs']!.cloneFailedInBuild).toContain('Could not read from remote repository');
+    expect(log).toEqual(['workspace']);
   });
 
   it('runs a repo listed in setup-failed when its marker names a different command, and clears it on success', async () => {
