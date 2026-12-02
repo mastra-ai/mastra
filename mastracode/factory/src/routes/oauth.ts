@@ -212,7 +212,7 @@ async function loadOwnedSession({
 
 function readAccountTarget(body: Record<string, unknown>): LoginAccountTarget | undefined {
   if (body.addAccount === true) return { add: true };
-  if (typeof body.accountId === 'string' && body.accountId) return { accountId: body.accountId };
+  if (typeof body.accountId === 'string') return { accountId: body.accountId };
   return undefined;
 }
 
@@ -289,7 +289,11 @@ async function persistOAuthCredential({
     activate: false,
     ...(replaceAccountId ? { replaceAccountId, renewHeld: true } : {}),
   });
-  if (stored.id === replaceAccountId || !heldIds.has(stored.id)) return {};
+  if (stored.id === replaceAccountId) return {};
+  // Leaving the aimed account in place means the store renewed the one holding this subscription,
+  // even if another instance added that one after this route listed the accounts.
+  const aimedKept = authStorage.listAccounts(authProviderId).some(account => account.id === replaceAccountId);
+  if (!aimedKept && !heldIds.has(stored.id)) return {};
   return { alreadySignedIn: stored.label ? { label: stored.label } : {} };
 }
 
@@ -369,6 +373,11 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
           const scope: LoginCredentialScope = body.scope === 'org' ? 'org' : 'user';
           if (scope === 'org' && ctx.mode === 'tenant' && !(await auth.isOrganizationAdmin(loose(c), ctx.orgId))) {
             return c.json({ error: 'forbidden', message: 'Only org admins can sign in for the whole org' }, 403);
+          }
+
+          // An `accountId` that names nothing would otherwise read as a plain sign-in and replace the first subscription.
+          if ('accountId' in body && (typeof body.accountId !== 'string' || !body.accountId)) {
+            return c.json({ error: 'invalid_account_id', message: 'accountId must be a non-empty string' }, 400);
           }
 
           let started: OAuthFlowStart;
@@ -621,6 +630,8 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             return c.json({ ok: true });
           }
           if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
+          // Read the file the mutation will read, so the answer matches what it finds.
+          authStorage.reload();
           if (!authStorage.listAccounts(authProviderId).some(account => account.id === accountId)) {
             return c.json({ error: 'account_not_found' }, 404);
           }
@@ -658,6 +669,8 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             return c.json({ ok: true });
           }
           if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
+          // Read the file the mutation will read, so the answer matches what it finds.
+          authStorage.reload();
           if (!authStorage.listAccounts(authProviderId).some(account => account.id === accountId)) {
             return c.json({ error: 'account_not_found' }, 404);
           }

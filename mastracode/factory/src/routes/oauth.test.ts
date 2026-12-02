@@ -151,6 +151,13 @@ describe('paste-code flow (anthropic)', () => {
     expect(JSON.stringify(json)).not.toContain('v-1');
   });
 
+  it('refuses an accountId that names no account before the sign-in starts', async () => {
+    for (const accountId of ['', 42]) {
+      const res = await post(buildApp(userA), '/web/config/providers/anthropic/oauth/start', { accountId });
+      expect(res.status).toBe(400);
+    }
+  });
+
   it('complete exchanges the code and stores a user-scoped credential', async () => {
     const app = buildApp(userA);
     const { sessionId } = await (await post(app, '/web/config/providers/anthropic/oauth/start')).json();
@@ -828,8 +835,9 @@ describe('several subscriptions of one provider', () => {
         return listed;
       });
 
-      await signInClaude(localApp(), { ...HOME, access: 'a-home-2' }, { accountId: work!.id });
+      const again = await signInClaude(localApp(), { ...HOME, access: 'a-home-2' }, { accountId: work!.id });
 
+      expect(await again.json()).toEqual({ status: 'complete', ok: true, alreadySignedIn: { label: 'Home' } });
       expect(fileStorage.listAccounts('anthropic').map(a => a.access)).toEqual(['a-work', 'a-home-2']);
     });
 

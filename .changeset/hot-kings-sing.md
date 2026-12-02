@@ -12,5 +12,5 @@ await web.startProviderOAuth('anthropic', { addAccount: true });
 const { providers } = await web.providers();
 const accounts = providers.find(info => info.provider === 'anthropic')?.accounts ?? [];
 const expired = accounts.find(account => account.expired);
-if (expired) await web.removeProviderAccount('anthropic', expired.id);
+if (expired) await web.removeProviderAccount('anthropic', expired.id, expired.scope);
 ```
