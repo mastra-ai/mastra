@@ -197,7 +197,8 @@ export type KnowledgeSequenceItemUpsertResult =
  * call sees the store as if it had never been sent.
  */
 export type KnowledgeSequenceItemBatchResult =
-  KnowledgeSequenceItemUpsertResult | { status: 'refused'; error: KnowledgeSequenceItemRefusal };
+  | KnowledgeSequenceItemUpsertResult
+  | { status: 'refused'; error: KnowledgeSequenceItemRefusal };
 
 /** The errors that refuse one item for what it says, not for the call as a whole. */
 export type KnowledgeSequenceItemRefusal =
@@ -852,7 +853,8 @@ export function encodeKnowledgeSequenceCursor(item: {
 }
 
 export type KnowledgeSequenceCursor =
-  { orderBy: 'timeline'; occurredAt: number; id: string } | { orderBy: 'position'; position: string; id: string };
+  | { orderBy: 'timeline'; occurredAt: number; id: string }
+  | { orderBy: 'position'; position: string; id: string };
 
 /** Refuses (TypeError) a malformed cursor or one of the other order mode. */
 export function decodeKnowledgeSequenceCursor(
@@ -970,7 +972,9 @@ export async function planKnowledgeSequenceItemUpserts(
   const now = new Map((await reads.items([...wanted])).map(item => [item.externalId, item]));
   const before = new Set(now.keys());
   // Which item held each stored key before the call, among those it read.
-  const storedAt = new Map([...now.values()].flatMap(item => (item.position ? [[item.position, item.externalId]] : [])));
+  const storedAt = new Map(
+    [...now.values()].flatMap(item => (item.position ? [[item.position, item.externalId]] : [])),
+  );
   const gaining = [
     ...new Set(
       items.filter(input => input.externalParentId && now.has(input.externalId)).map(input => input.externalId),
@@ -1020,7 +1024,7 @@ export async function planKnowledgeSequenceItemUpserts(
   // The nearest stored key past `at` still held by its stored item: a key the call moved away from
   // is free now, so placement reads past it, as a call per item would.
   const storedNext = async (at: string, side: 'after' | 'before', skip: string) => {
-    for (let from = at; ; ) {
+    for (let from = at; ;) {
       let gap = covering(from, side);
       if (!gap) {
         await readGaps([{ position: from, side }]);
@@ -1065,9 +1069,7 @@ export async function planKnowledgeSequenceItemUpserts(
         let tail = await (storedLast ??= reads.last());
         // The stored tail moved earlier in the call: the last key still held is further in.
         if (tail !== null && vacated(tail)) tail = await storedNext(tail, 'before', '');
-        const keys = [tail, ...written(input.externalId)].filter(
-          (key): key is string => key !== null,
-        );
+        const keys = [tail, ...written(input.externalId)].filter((key): key is string => key !== null);
         return keys.length === 0 ? null : keys.reduce((a, b) => (b > a ? b : a));
       },
       taken: async position => taken(position, input.externalId),
