@@ -68,7 +68,7 @@ export const setupLoginRefreshScenario = {
     terminal.write('\r');
 
     await runtime.waitForScreenText(/Project:\s+mastra/i, terminal, 8_000);
-    await runtime.waitForScreenText(/anthropic\/claude-fable-5/i, terminal, 8_000);
+    await runtime.waitForScreenText(/anthropic\/claude-fable-5-2(?![\w-])/i, terminal, 8_000);
 
     terminal.submit('/memory');
     await runtime.waitForScreenText(/Observational Memory Settings/i, terminal, 8_000);
