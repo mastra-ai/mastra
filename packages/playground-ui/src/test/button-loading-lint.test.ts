@@ -57,6 +57,10 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       code: jsx("<Button loading={saving}>{saving ? 'Save' : 'Save'}</Button>"),
     },
     {
+      name: 'allows strings that only differ in whitespace, which render the same',
+      code: jsx("<Button loading={saving}>{saving ? 'Save  draft' : 'Save draft'}</Button>"),
+    },
+    {
       name: 'allows branches with the same words in other markup',
       code: jsx("<Button loading={saving}>{saving ? <><IconStop /> <b>Save all</b></> : 'Save all'}</Button>"),
     },
@@ -194,6 +198,16 @@ tester.run('button-loading', plugin.rules['button-loading'], {
     {
       name: 'flags the opposite of a compared loading',
       code: jsx("<Button loading={state !== 'ready'}>{state === 'ready' ? 'Save' : 'Waiting…'}</Button>"),
+      errors: [label()],
+    },
+    {
+      name: 'flags the opposite of a negated comparison',
+      code: jsx("<Button loading={!(state === 'ready')}>{state === 'ready' ? 'Save' : 'Waiting…'}</Button>"),
+      errors: [label()],
+    },
+    {
+      name: 'flags a comparison with its sides the other way around',
+      code: jsx("<Button loading={'saving' === state}>{state === 'saving' ? 'Saving…' : 'Save'}</Button>"),
       errors: [label()],
     },
     {

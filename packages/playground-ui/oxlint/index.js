@@ -379,15 +379,25 @@ function buttonLoading(context) {
   }
 
   const isNot = node => node.type === 'UnaryExpression' && node.operator === '!';
-  const textOf = node => sourceCode.getText(unwrap(node)).replace(/\s+/g, '').replaceAll('?.', '.');
+  const isEquality = node => node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator);
+  // `a === b` and `b === a` read the same.
+  const equalityText = (left, operator, right) => {
+    const [first, second] = [textOf(left), textOf(right)].sort();
+    return `${first}${operator}${second}`;
+  };
+  function textOf(node) {
+    const value = unwrap(node);
+    if (isEquality(value)) return equalityText(value.left, value.operator, value.right);
+    return sourceCode.getText(value).replace(/\s+/g, '').replaceAll('?.', '.');
+  }
 
   function opposite(value) {
-    if (value.type !== 'BinaryExpression' || !/^[!=]==?$/.test(value.operator)) {
+    if (!isEquality(value)) {
       const isCompound = ['BinaryExpression', 'LogicalExpression', 'ConditionalExpression'].includes(value.type);
       return isCompound ? `!(${textOf(value)})` : `!${textOf(value)}`;
     }
     const operator = value.operator.replace(/^[!=]/, sign => (sign === '!' ? '=' : '!'));
-    return `${textOf(value.left)}${operator}${textOf(value.right)}`;
+    return equalityText(value.left, operator, value.right);
   }
 
   function operands(node, operator) {
@@ -402,7 +412,9 @@ function buttonLoading(context) {
     if (!value || value.type === 'Literal') return undefined;
     const expression = unwrap(value);
     if (expression.type === 'Literal') return undefined;
-    return new Set([expression, ...operands(expression, '||')].map(textOf));
+    // `!(a === b)` is also `a !== b`.
+    const texts = node => (isNot(node) ? [textOf(node), opposite(unwrap(node.argument))] : [textOf(node)]);
+    return new Set([expression, ...operands(expression, '||')].flatMap(texts));
   }
 
   // A DialogAction without `loading` takes its Dialog's `pending`.
@@ -432,7 +444,8 @@ function buttonLoading(context) {
     if (value.type === 'JSXElement' || value.type === 'JSXFragment') return value.children.map(labelText).join('');
     // JSX drops a line break and its indentation.
     if (value.type === 'JSXText') return value.value.replace(/\s*\n\s*/g, '').replace(/\s+/g, ' ');
-    if (value.type === 'Literal') return String(value.value);
+    // HTML collapses runs of whitespace, so `'Save  draft'` reads as `'Save draft'`.
+    if (value.type === 'Literal') return String(value.value).replace(/\s+/g, ' ');
     return `{${textOf(value)}}`;
   }
 
