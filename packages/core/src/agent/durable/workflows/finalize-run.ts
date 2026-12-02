@@ -228,8 +228,10 @@ export async function runDurableFinishSideEffects({
   // validated object here so the saved assistant message matches plain Agent output.
   // Like Agent, this runs before output processors so processors that persist the turn
   // themselves (observational memory) save the object too.
-  // This mirrors createObjectStreamTransformer's finalize: truncated finishes never validate,
-  // and failures follow errorStrategy. Prefer the live config (keeps Zod refinements/transforms
+  // This mirrors StructuredOutputAccumulator's finalize, which the LLM step ran to publish the
+  // object-result: truncated finishes never validate, and failures follow errorStrategy, so the
+  // saved value matches that object-result, including its `metadata.fallback`. When the step built
+  // it, a 'strict' failure already failed the step. Prefer the live config (keeps Zod refinements/transforms
   // and non-JSON fallback values). Remote and recovered runs only have the persisted config,
   // which is what cross-process observers use too.
   const structuredOutput = initData.options?.structuredOutput;
@@ -290,7 +292,9 @@ export async function runDurableFinishSideEffects({
       .findLast(message => message.role === 'assistant' && !message.content?.metadata?.completionResult);
     // The caller of a failed or aborted run gets no object.
     object = failed ? undefined : value;
-    if (value !== undefined && lastAssistantMessage) {
+    // A structured-output failure ends the run with reason 'error' (D1), so the finish reason no longer
+    // says the text was truncated or invalid. Like plain, a failed run saves no object.
+    if (value !== undefined && lastAssistantMessage && finishReason !== 'error') {
       lastAssistantMessage.content.metadata = {
         ...lastAssistantMessage.content.metadata,
         structuredOutput: value,

@@ -1281,8 +1281,11 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
 
             const tripwire = finishResult.tripwire;
             if (pubsub && !tripwire) {
+              // The structuring model's chunks are final: plain's StructuredOutputProcessor enqueues them
+              // past the output processors, so readers must not run processors over them again. They
+              // stay after step-finish, where the structuring pass runs (D2).
               for (const chunk of finishResult.structuredOutputChunks ?? []) {
-                await emitChunkEvent(pubsub, state.runId, { ...chunk, runId: state.runId } as any);
+                await emitChunkEvent(pubsub, state.runId, { ...chunk, runId: state.runId } as any, true);
               }
             }
 
