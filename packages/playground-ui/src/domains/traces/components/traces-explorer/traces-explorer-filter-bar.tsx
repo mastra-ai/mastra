@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { TRACE_FILTER_BAR_OPERATORS } from '../../trace-filters';
 import type { TraceDatePreset } from '../../types';
 import { DEFAULT_TRACES_FILTERS } from './traces-explorer-actions';
-import { useTracesConfig, useTracesFilters } from './traces-explorer-context';
+import { useTracesConfig, useTracesFilters, useTracesList } from './traces-explorer-context';
 import type { TracesExplorerFilterSuggestions } from './traces-explorer-data';
 import { useTracesFilterBar, useTracesFilterBarFields } from './use-traces-filter-bar';
 import { FilterBar } from '@/ds/components/FilterBar';
@@ -97,6 +97,8 @@ export function TracesExplorerTimeRangeChip({
   maxRangeMs,
 }: TracesExplorerTimeRangeChipProps) {
   const { filters, dateFrom, dateTo, setDatePreset, setDate, setDateRange, resetDateRange } = useTracesFilters();
+  // The host hands no rows until the first page lands: the window waits for it.
+  const { rows } = useTracesList();
 
   return (
     <FilterBar.TimeRange
@@ -106,6 +108,7 @@ export function TracesExplorerTimeRangeChip({
       dateTo={dateTo}
       onDateChange={setDate}
       onDateRangeChange={setDateRange}
+      disabled={rows === undefined}
       presets={presets}
       defaultPreset={DEFAULT_TRACES_FILTERS.datePreset}
       onReset={() => resetDateRange(DEFAULT_TRACES_FILTERS.datePreset)}

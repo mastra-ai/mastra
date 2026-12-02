@@ -1,4 +1,5 @@
 import {
+  listFeedbackResponseSchema,
   listLogsArgsSchema,
   listLogsResponseSchema,
   threadQueryResponseSchema,
@@ -63,6 +64,13 @@ const threadRow = (trace: (typeof traces)[number]) => ({
   traceCount: 1,
 });
 
+/** The support run's error, as the store previews it in a list row and records it on the root span. */
+export const FAILED_TRACE_ERROR = {
+  preview: 'Carrier lookup failed',
+  name: 'CarrierError',
+  message: 'Carrier lookup failed for order 42: the carrier API answered 503.',
+};
+
 const queryRow = (trace: (typeof traces)[number]) => ({
   traceId: trace.traceId,
   rootSpanId: 'root',
@@ -124,7 +132,7 @@ function matches(where: unknown, trace: (typeof traces)[number]): boolean {
  * What `get_observability_capabilities` reports for a store that runs trace queries (the shape DuckDB reports),
  * less the aggregates, discovery and span/thread queries this server doesn't serve; or for one that only lists.
  */
-function capabilities(traceQuery: boolean, logs: boolean, threads = false) {
+function capabilities(traceQuery: boolean, logs: boolean, threads = false, feedback = false) {
   const queries = {
     traceQuery,
     traceQueryTextSearch: false,
@@ -165,7 +173,7 @@ function capabilities(traceQuery: boolean, logs: boolean, threads = false) {
     spanAggregate: false,
     spanAggregateModelDimensions: false,
     aggregateTimeToFirstMeasures: false,
-    feedback: false,
+    feedback,
   };
 }
 
@@ -175,14 +183,14 @@ function capabilities(traceQuery: boolean, logs: boolean, threads = false) {
  * them: `query_traces` with core's request schema, `list_traces` with integer paging. With `logs`, the store
  * also keeps logs and the caller can read them through `list_logs`, filtered by `level`.
  */
-function capabilitiesTool(traceQuery: boolean, logs: boolean, threads: boolean) {
+function capabilitiesTool(traceQuery: boolean, logs: boolean, threads: boolean, feedback: boolean) {
   return createTool({
     id: 'get_observability_capabilities',
     description: 'Store capabilities',
     inputSchema: z.object({}),
     execute: async () => ({
       observabilityStorageType: 'Test',
-      capabilities: capabilities(traceQuery, logs, threads),
+      capabilities: capabilities(traceQuery, logs, threads, feedback),
       tools: { logs, metrics: false },
     }),
   });
@@ -205,6 +213,9 @@ export function observabilityExplorerServer({
   threads = false,
   withCapabilities = true,
   tracePages,
+  failedTrace = false,
+  feedback = false,
+  traceHeld,
 }: {
   traceQuery: boolean;
   /**
@@ -217,6 +228,12 @@ export function observabilityExplorerServer({
   threads?: boolean;
   /** `false` plays a server that can't report its store's capabilities: the tool fails. */
   withCapabilities?: boolean;
+  /** The support run failed: its row previews the error, and `get_span` reads the full error on its root span. */
+  failedTrace?: boolean;
+  /** The store keeps feedback: `list_feedback` answers one comment per trace. */
+  feedback?: boolean;
+  /** Holds `get_trace` until it settles. */
+  traceHeld?: Promise<void>;
 }) {
   const calls: { tool: string; args: Record<string, any> }[] = [];
   const record = (tool: string, args: Record<string, any>) => calls.push({ tool, args });
@@ -229,7 +246,14 @@ export function observabilityExplorerServer({
       execute: async args => {
         record('query_traces', args);
         const request = traceQueryRequestSchema.parse(args);
-        const rows = traces.filter(trace => matches(request.where, trace)).map(queryRow);
+        const rows = traces
+          .filter(trace => matches(request.where, trace))
+          .map(queryRow)
+          .map(row =>
+            failedTrace && row.traceId === 'trace-2'
+              ? { ...row, status: 'error' as const, outputPreview: null, errorPreview: FAILED_TRACE_ERROR.preview }
+              : row,
+          );
         if (!tracePages) return traceQueryResponseSchema.parse({ traces: rows, page: { next: null } });
         const index = Number(request.page?.after ?? 0);
         if (index > 0 && tracePages.failLaterPages()) throw new Error('Storage timed out');
@@ -281,15 +305,58 @@ export function observabilityExplorerServer({
         return { threads: traces.map(threadRow), page: { next: null } };
       },
     }),
+  };
+
+  /** A span read in full: the model asked for the weather tool, whose span carries the call's id and result. */
+  const fullSpan = (traceId: string, spanId: string) => {
+    const span = traceSpans.find(candidate => candidate.spanId === spanId);
+    if (!span) throw new Error(`Span ${spanId} not found`);
+    const full = { ...span, traceId, input: { city: 'Lisbon' }, output: { forecast: 'Sunny' } };
+    if (failedTrace && traceId === 'trace-2' && spanId === 'root') {
+      return { ...full, output: null, error: { name: FAILED_TRACE_ERROR.name, message: FAILED_TRACE_ERROR.message } };
+    }
+    if (spanId === 'llm') {
+      return {
+        ...full,
+        output: { text: '', toolCalls: [{ toolCallId: 'call-1', toolName: 'get-weather', args: { city: 'Lisbon' } }] },
+      };
+    }
+    if (spanId === 'tool') return { ...full, attributes: { toolCallId: 'call-1' } };
+    return full;
+  };
+  const spanTools = {
     get_span: createTool({
       id: 'get_span',
       description: 'Reads a span',
       inputSchema: z.object({ traceId: z.string(), spanId: z.string() }),
       execute: async args => {
         record('get_span', args);
-        const span = traceSpans.find(candidate => candidate.spanId === args.spanId);
-        if (!span) throw new Error(`Span ${args.spanId} not found`);
-        return { span: { ...span, traceId: args.traceId, input: { city: 'Lisbon' }, output: { forecast: 'Sunny' } } };
+        return { span: fullSpan(args.traceId, args.spanId) };
+      },
+    }),
+  };
+
+  const feedbackTools = {
+    list_feedback: createTool({
+      id: 'list_feedback',
+      description: 'Lists feedback',
+      inputSchema: z.object({}).passthrough(),
+      execute: async args => {
+        record('list_feedback', args);
+        const traceId = typeof args.traceId === 'string' ? args.traceId : 'trace-1';
+        return listFeedbackResponseSchema.parse({
+          feedback: [
+            {
+              feedbackId: `feedback-${traceId}`,
+              timestamp: new Date(at(8)),
+              traceId,
+              feedbackType: 'comment',
+              value: `Forecast checked on ${traceId}`,
+              reviewStatus: 'needs-review',
+            },
+          ],
+          pagination: { total: 1, page: 0, perPage: 10, hasMore: false },
+        });
       },
     }),
   };
@@ -302,8 +369,10 @@ export function observabilityExplorerServer({
       ...(traceQuery ? queryTools : listTools),
       ...(logs ? logTools : {}),
       ...(threads ? threadTools : {}),
+      ...(threads || failedTrace ? spanTools : {}),
+      ...(feedback ? feedbackTools : {}),
       get_observability_capabilities: withCapabilities
-        ? capabilitiesTool(traceQuery, logs, threads)
+        ? capabilitiesTool(traceQuery, logs, threads, feedback)
         : failingCapabilitiesTool(),
       get_trace: createTool({
         id: 'get_trace',
@@ -311,6 +380,7 @@ export function observabilityExplorerServer({
         inputSchema: z.object({ traceId: z.string(), offset: z.number().optional() }),
         execute: async args => {
           record('get_trace', args);
+          await traceHeld;
           return { traceId: args.traceId, spanCount: traceSpans.length, spans: traceSpans };
         },
       }),

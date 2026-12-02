@@ -722,7 +722,7 @@ describe('TracesList — pagination footer', () => {
         />,
       );
 
-      expect(screen.getByRole('status', { name: 'Loading more traces' })).toBeTruthy();
+      expect(screen.getByRole('status', { name: 'Loading more traces' }).textContent).toBe('Loading more data...');
     });
   });
 });

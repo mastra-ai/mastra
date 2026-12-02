@@ -7,6 +7,7 @@ import { TracesListLoadingMore } from '../traces-list/traces-list-loading-more';
 import { TracesListSkeleton } from '../traces-list/traces-list-skeleton';
 import { TracesPageSkeleton } from '../traces-page-skeleton';
 import { useTraceUsageColumns, useTracesConfig } from './traces-explorer-context';
+import { TracesExplorerListHeader } from './traces-explorer-list-header';
 import {
   ObservabilityHistogramError,
   ObservabilityHistogramSkeleton,
@@ -33,7 +34,15 @@ export function TracesExplorerSkeleton() {
 export function TracesExplorerListSkeleton() {
   const { listId } = useTracesConfig();
   const { displayedPreferences } = useTraceUsageColumns();
-  return <TracesListSkeleton listId={listId} columns={traceListColumns(displayedPreferences)} label="Loading traces" />;
+  return (
+    <TracesListSkeleton
+      listId={listId}
+      columns={traceListColumns(displayedPreferences)}
+      label="Loading traces"
+      // The headers sort as soon as they show, as they will once the rows land.
+      header={<TracesExplorerListHeader />}
+    />
+  );
 }
 
 export interface TracesExplorerListErrorProps {

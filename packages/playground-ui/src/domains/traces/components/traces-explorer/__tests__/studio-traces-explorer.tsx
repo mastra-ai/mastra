@@ -250,12 +250,19 @@ export function StudioFilterBar() {
 /** `TracesExplorer.Histogram` with Studio's counts, or its skeleton or error. */
 export function StudioHistogram() {
   const { filters, capabilities, features, rootSource } = useStudioInputs();
-  const { data, isLoading, error } = useTracesHistogramQuery({ filters, capabilities, features, rootSource });
+  const { data, isLoading, isUpdating, error } = useTracesHistogramQuery({
+    filters,
+    capabilities,
+    features,
+    rootSource,
+  });
   if (isLoading) return <TracesExplorer.HistogramSkeleton />;
   if (error) return <TracesExplorer.HistogramError />;
   // The store can't count these filters: no chart.
   if (!data) return null;
-  return <TracesExplorer.Histogram data={data} />;
+  const chart = <TracesExplorer.Histogram data={data} />;
+  if (isUpdating) return <TracesExplorer.HistogramUpdating>{chart}</TracesExplorer.HistogramUpdating>;
+  return chart;
 }
 
 export type StudioPanelProps = {

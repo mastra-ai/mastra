@@ -436,7 +436,7 @@ describe('Traces page list source', () => {
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(
         http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>
-          HttpResponse.json({ error: 'boom' }, { status: 500 }),
+          HttpResponse.json({ error: 'Not Found' }, { status: 404 }),
         ),
         http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () =>
           HttpResponse.json({ error: 'boom' }, { status: 500 }),
@@ -447,6 +447,59 @@ describe('Traces page list source', () => {
 
       expect(await screen.findByText('Failed to load traces')).toBeTruthy();
       expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+    });
+  });
+
+  describe('when the capabilities request fails on a server that has the endpoint', () => {
+    it('keeps listing traces through the trace query endpoint', async () => {
+      const onTraceQuery = vi.fn<() => void>();
+      const onLightList = vi.fn<() => void>();
+      setTracePageHandlers(metricsCapableCapabilities);
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>
+          HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        ),
+        http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () => {
+          onTraceQuery();
+          return HttpResponse.json(traceQueryPage);
+        }),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => {
+          onLightList();
+          return HttpResponse.json(traceList);
+        }),
+      );
+
+      const { queryClient } = renderPage();
+
+      await waitFor(() => expect(onTraceQuery).toHaveBeenCalled());
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(onLightList).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when refreshing the capabilities fails after they loaded', () => {
+    it('keeps the capabilities the server reported', async () => {
+      const onLightList = vi.fn<() => void>();
+      setTracePageHandlers(traceQueryCapabilities);
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => {
+          onLightList();
+          return HttpResponse.json(traceList);
+        }),
+      );
+      const { queryClient } = renderPage();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
+
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>
+          HttpResponse.json({ error: 'Not Found' }, { status: 404 }),
+        ),
+      );
+      await queryClient.refetchQueries();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      expect(onLightList).not.toHaveBeenCalled();
     });
   });
 

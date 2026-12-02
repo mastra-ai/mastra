@@ -581,6 +581,21 @@ describe('The traces page in an app other than Studio', () => {
       expect(screen.getByRole('status', { name: 'Loading traces' })).toBeTruthy();
       expect(screen.queryByText('No traces for the last 7 days')).toBeNull();
     });
+
+    it('holds the time range until the first page lands', () => {
+      const data = appData();
+      render(<AppTracesPage data={{ ...data, list: { ...data.list, rows: undefined } }} />);
+
+      expect(screen.getByRole('button', { name: 'Last 7 days' }).hasAttribute('disabled')).toBe(true);
+    });
+
+    it('keeps the Start header sortable above the skeleton rows', () => {
+      const data = appData();
+      render(<AppTracesPage data={{ ...data, list: { ...data.list, rows: undefined } }} />);
+
+      const status = screen.getByRole('status', { name: 'Loading traces' });
+      expect(within(status).getByRole('button', { name: /^Start, sorted/ })).toBeTruthy();
+    });
   });
 
   describe('when a trace is open', () => {

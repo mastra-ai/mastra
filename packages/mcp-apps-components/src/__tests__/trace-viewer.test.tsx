@@ -294,6 +294,29 @@ it('reloads the open span when the same trace is handed again', async () => {
   expect(await screen.findByText('Parent span')).toBeTruthy();
 });
 
+it("keeps the open span's details on screen while a later delivery of the same trace reloads them", async () => {
+  let release = () => {};
+  const held = new Promise<void>(resolve => (release = resolve));
+  const mcp = traceServer({
+    // Only the reload waits, so the first details land before the host hands the trace again.
+    spansHeld: () => (mcp.calls.filter(call => call.tool === 'get_span').length > 1 ? held : undefined),
+  });
+  const bridge = await openTrace(mcp, 'trace-1');
+  fireEvent.click(await spanRow("tool: 'get-weather'"));
+  expect(await screen.findByText('Parent span')).toBeTruthy();
+
+  await bridge.sendToolResult({
+    content: [
+      { type: 'text', text: JSON.stringify({ traceId: 'trace-1', spanCount: traceSpans.length, spans: traceSpans }) },
+    ],
+  });
+  await waitFor(() => expect(mcp.calls.filter(call => call.tool === 'get_span')).toHaveLength(2));
+
+  expect(screen.queryByRole('status', { name: 'Loading span details' })).toBeNull();
+  expect(screen.getByText('Parent span')).toBeTruthy();
+  release();
+});
+
 it('tells the model how many spans loaded when a later page of the trace fails', async () => {
   const contexts: string[] = [];
   const bridge = await openTrace(

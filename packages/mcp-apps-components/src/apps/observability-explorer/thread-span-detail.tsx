@@ -1,6 +1,7 @@
 import { SpanDataPanel } from '@mastra/playground-ui/domains/traces/components/span-data-panel';
 import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { ThreadSpanDetailState } from './thread-span-detail-state';
+import { TurnSpanOutput } from './turn-span-output';
 import { useThreadSpanDetail } from './use-thread-span-detail';
 
 /** The span the reader opened, through `get_span`. */
@@ -16,7 +17,7 @@ export function ThreadSpanDetail() {
         <SpanDataPanel.Input />
       </SpanDataPanel.Tab>
       <SpanDataPanel.Tab value="output">
-        <SpanDataPanel.Output />
+        <TurnSpanOutput />
       </SpanDataPanel.Tab>
     </ThreadTrace.SpanDetail>
   );

@@ -16,6 +16,7 @@ import {
   SpansExplorerLoadingMore,
 } from './spans-explorer-parts';
 import { SpansExplorerRoot } from './spans-explorer-root';
+import { ObservabilityHistogramUpdating } from '@/domains/observability/components/observability-histogram';
 
 /**
  * The spans page as a compound component that never fetches and takes no loading or error flag. The host
@@ -47,9 +48,10 @@ import { SpansExplorerRoot } from './spans-explorer-root';
  *
  * // The chart calls its own data hook and picks its state.
  * function SpansHistogram() {
- *   const { data, isLoading, error } = useSpansHistogramQuery({ timeRange, where });
+ *   const { data, isLoading, isUpdating, error } = useSpansHistogramQuery({ timeRange, where });
  *   if (isLoading) return <SpansExplorer.HistogramSkeleton />;
  *   if (error) return <SpansExplorer.HistogramError />;
+ *   if (isUpdating) return <SpansExplorer.HistogramUpdating><SpansExplorer.Histogram data={data} /></SpansExplorer.HistogramUpdating>;
  *   if (!data) return null;
  *   return <SpansExplorer.Histogram data={data} />;
  * }
@@ -61,6 +63,7 @@ export const SpansExplorer = Object.assign(SpansExplorerRoot, {
   Histogram: SpansExplorerHistogram,
   HistogramSkeleton: SpansExplorerHistogramSkeleton,
   HistogramError: SpansExplorerHistogramError,
+  HistogramUpdating: ObservabilityHistogramUpdating,
   List: SpansExplorerList,
   ListHeader: SpansExplorerListHeader,
   ListEmpty: SpansExplorerListEmpty,

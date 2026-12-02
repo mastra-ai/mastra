@@ -1,17 +1,17 @@
-import { Txt } from '@/ds/components/Txt/Txt';
-
 export type TracesListLoadingMoreProps = {
-  /** Announced and shown under the rows, e.g. `Loading more traces`. */
+  /** Announced to assistive tech, e.g. `Loading more traces`. */
   label: string;
 };
 
 /** Under the rows while the host loads the next page. */
 export function TracesListLoadingMore({ label }: TracesListLoadingMoreProps) {
   return (
-    <div role="status" aria-label={label} className="col-span-full flex justify-center py-4">
-      <Txt variant="body" tone="muted">
-        {label}…
-      </Txt>
+    <div
+      role="status"
+      aria-label={label}
+      className="col-span-full flex justify-center py-4 text-body text-muted-foreground opacity-50"
+    >
+      Loading more data...
     </div>
   );
 }

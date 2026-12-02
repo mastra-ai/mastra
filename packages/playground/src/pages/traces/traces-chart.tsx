@@ -9,7 +9,7 @@ type TracesChartProps = { filters: TracesFilters; capabilities: GetObservability
 
 /** The traces histogram, with Studio's counts: its skeleton while they load, its error when they failed. */
 export const TracesChart = memo(function TracesChart({ filters, capabilities }: TracesChartProps) {
-  const { data, isLoading, error } = useTracesHistogramQuery({
+  const { data, isLoading, isUpdating, error } = useTracesHistogramQuery({
     filters,
     capabilities,
     features: STUDIO_TRACES_FEATURES,
@@ -18,5 +18,8 @@ export const TracesChart = memo(function TracesChart({ filters, capabilities }: 
   if (error) return <TracesExplorer.HistogramError />;
   // The store can't count these filters: no chart.
   if (!data) return null;
-  return <TracesExplorer.Histogram data={data} />;
+  const chart = <TracesExplorer.Histogram data={data} />;
+  // A new selection is loading: the previous counts stay, dimmed.
+  if (isUpdating) return <TracesExplorer.HistogramUpdating>{chart}</TracesExplorer.HistogramUpdating>;
+  return chart;
 });

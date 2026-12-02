@@ -8,7 +8,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ObservabilityExplorer } from '../apps/observability-explorer/observability-explorer';
 import { serveAndConnect } from './greeting-server';
-import { observabilityExplorerServer } from './observability-explorer-server';
+import { FAILED_TRACE_ERROR, observabilityExplorerServer } from './observability-explorer-server';
 
 // jsdom doesn't lay out, so Studio's virtualized lists would measure a zero-height viewport and draw no rows.
 const restoreViewport: Array<() => void> = [];
@@ -197,6 +197,77 @@ it('reopens a thread without the span that was open when it closed', async () =>
   const reopened = await openWeatherThread();
 
   expect(within(reopened).queryByRole('region', { name: "tool: 'get-weather'" })).toBeNull();
+});
+
+/**
+ * Rests the mouse on an element, as a reader does to open its hover card. Like a real pointer, it enters the
+ * element and each of its ancestors: enter events don't bubble, and the card's trigger may wrap the text.
+ */
+const hover = (element: HTMLElement) => {
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    fireEvent.pointerEnter(node, { pointerType: 'mouse' });
+    fireEvent.mouseEnter(node);
+  }
+  fireEvent.pointerMove(element, { pointerType: 'mouse' });
+  fireEvent.mouseMove(element);
+};
+
+it("shows a failed trace's full error on hover, read through get_span", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, failedTrace: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+
+  hover(await screen.findByText(FAILED_TRACE_ERROR.preview));
+
+  expect(await screen.findByText(FAILED_TRACE_ERROR.message)).toBeTruthy();
+  expect(mcp.calls).toContainEqual({ tool: 'get_span', args: { traceId: 'trace-2', spanId: 'root' } });
+});
+
+it("draws a model span's tool calls with their results in the thread's Output tab", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  const drawer = await openWeatherThread();
+
+  fireEvent.click(within(drawer).getByLabelText("View details for span llm: 'gpt-5'"));
+  const detail = await within(drawer).findByRole('region', { name: "llm: 'gpt-5'" });
+  fireEvent.click(within(detail).getByRole('tab', { name: 'Output' }));
+
+  fireEvent.click(await within(detail).findByRole('button', { name: /get weather/i }));
+
+  expect(await within(detail).findByText(/"forecast": "Sunny"/)).toBeTruthy();
+});
+
+it("lists each turn's feedback on its Feedback tab when the store keeps feedback", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true, feedback: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  const drawer = await openWeatherThread();
+
+  fireEvent.click(await within(drawer).findByRole('tab', { name: /Feedback/ }));
+
+  expect(await within(drawer).findByText('Forecast checked on trace-1')).toBeTruthy();
+});
+
+it("shows the thread as loading until its first turns' spans arrive, then the turns", async () => {
+  let release = () => {};
+  const traceHeld = new Promise<void>(resolve => (release = resolve));
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true, traceHeld });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  fireEvent.click(await screen.findByRole('tab', { name: 'Threads' }));
+  fireEvent.click(await screen.findByText('what is the weather?'));
+  const drawer = await screen.findByRole('dialog', { name: 'Thread thread-weather' });
+  await waitFor(() => expect(mcp.calls.some(call => call.tool === 'get_trace')).toBe(true));
+
+  expect(within(drawer).queryByRole('tab', { name: /Messages/ })).toBeNull();
+
+  release();
+  expect(await within(drawer).findByRole('tab', { name: /Messages/ })).toBeTruthy();
+});
+
+it("offers each turn's Scores tab", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  const drawer = await openWeatherThread();
+
+  expect(within(drawer).getByRole('tab', { name: /Scores/ })).toBeTruthy();
 });
 
 // Studio sends list paging as query-string text; the tool only takes integers.

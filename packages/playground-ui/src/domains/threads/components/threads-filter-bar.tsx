@@ -25,6 +25,8 @@ export type ThreadsFilterBarProps = {
   onDateChange: (value: Date | undefined, type: 'from' | 'to') => void;
   onDateRangeChange: (from: Date | undefined, to: Date | undefined) => void;
   onFiltersChange: (tokens: TraceFilterToken[], groups: TraceFilterGroup[]) => void;
+  /** Holds the time range, e.g. while the host loads the first page for the current one. */
+  timeRangeDisabled?: boolean;
 };
 
 /** The threads filter bar: the time range plus the fields `queryTraceThreads()` accepts. */
@@ -40,6 +42,7 @@ export function ThreadsFilterBar({
   onDateChange,
   onDateRangeChange,
   onFiltersChange,
+  timeRangeDisabled,
 }: ThreadsFilterBarProps) {
   const { filterBarValue, onFilterBarChange } = useThreadsFilterBar({ tokens, groups, onFiltersChange });
 
@@ -65,6 +68,7 @@ export function ThreadsFilterBar({
               minDate={minDate}
               onDateChange={onDateChange}
               onDateRangeChange={onDateRangeChange}
+              disabled={timeRangeDisabled}
               presets={THREAD_TIME_RANGE_PRESETS}
               defaultPreset={DEFAULT_TRACES_FILTERS.datePreset}
             />

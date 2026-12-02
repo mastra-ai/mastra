@@ -257,7 +257,7 @@ describe('TracesExplorer.Histogram', () => {
       expect(lastBody(onAggregate)?.where).toEqual(lastBody(onTraceQuery)?.where);
     });
 
-    it("holds the chart's place, not the previous counts, until the new counts arrive", async () => {
+    it('keeps the previous counts on screen, marked busy, until the new counts arrive', async () => {
       let release = () => {};
       const held = new Promise<void>(resolve => (release = resolve));
       setHandlers({
@@ -275,11 +275,12 @@ describe('TracesExplorer.Histogram', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Only failed traces' }));
 
-      await waitFor(() => expect(region().getAttribute('aria-busy')).toBe('true'));
-      expect(within(region()).queryByText('8 traces, 2 errors')).toBeNull();
+      await waitFor(() => expect(region().closest('[aria-busy="true"]')).not.toBeNull());
+      expect(within(region()).getByText('8 traces, 2 errors')).toBeTruthy();
 
       release();
-      await waitFor(() => expect(within(region()).getByText('8 traces, 2 errors')).toBeTruthy());
+      await waitFor(() => expect(region().closest('[aria-busy="true"]')).toBeNull());
+      expect(within(region()).getByText('8 traces, 2 errors')).toBeTruthy();
     });
   });
 

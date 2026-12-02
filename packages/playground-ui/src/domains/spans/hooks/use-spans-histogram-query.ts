@@ -3,6 +3,7 @@ import type { TraceQueryScalarPredicate } from '@mastra/core/storage';
 import { useSpanAggregateAvailable } from '@mastra/react/hooks/capabilities';
 import { useSpanAggregate } from '@mastra/react/hooks/traces';
 import type { SpanQueryArgs } from '@mastra/react/hooks/traces';
+import { keepPreviousData } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import {
   exceedsAggregateWindow,
@@ -17,11 +18,16 @@ export type UseSpansHistogramQueryArgs = {
   where?: TraceQueryScalarPredicate;
 };
 
-/** The histogram as the host renders it: its skeleton while `isLoading`, its error part on `error`. */
+/**
+ * The histogram as the host renders it: its skeleton while `isLoading`, its error part on `error`, and the
+ * previous counts in `SpansExplorer.HistogramUpdating` while `isUpdating`.
+ */
 export type SpansHistogramQuery = {
   /** The counts; `undefined` when the store can't count this window (render no chart) or before they load. */
   data?: { timeRange: SpanQueryArgs['timeRange']; rows: AggregateSpansResponse['rows'] };
   isLoading: boolean;
+  /** `data` holds the previous window's counts while the new ones load. */
+  isUpdating: boolean;
   error?: Error;
 };
 
@@ -47,13 +53,18 @@ export function useSpansHistogramQuery({ timeRange, where }: UseSpansHistogramQu
   );
 
   const hidden = !aggregateAvailable.enabled || exceedsAggregateWindow(timeRange);
-  // No placeholder: the previous window's counts would sit on the new window's axis as if current.
-  const { data, isLoading, error } = useSpanAggregate({ request, enabled: !hidden });
+  // The previous window's counts stay while the new ones load; the host dims them (`isUpdating`).
+  const { data, isLoading, isPlaceholderData, error } = useSpanAggregate({
+    request,
+    enabled: !hidden,
+    queryOptions: { placeholderData: keepPreviousData },
+  });
 
   return {
     data: !hidden && data ? { timeRange, rows: data.rows } : undefined,
     // The capability check itself is a request: the chart's place is held until it answers.
     isLoading: aggregateAvailable.isLoading || (!hidden && isLoading),
+    isUpdating: !hidden && isPlaceholderData,
     error: (!hidden && error) || undefined,
   };
 }

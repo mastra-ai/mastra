@@ -9,11 +9,16 @@ import {
 } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-request';
 import { useSpansListSource } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-source';
 import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
+import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list';
 import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
 import { SpansHistogram } from './spans-histogram';
+import { TraceErrorHoverDetails } from './trace-error-hover-details';
 
 /** The spans explorer, its records loaded through the MCP tools; opening a span draws it in its trace. */
+
+/** A failed row's full error, loaded on hover. */
+const renderErrorDetails = (row: TracesListErrorRow) => <TraceErrorHoverDetails {...row} />;
 export function SpansList({
   capabilities,
   onOpen,
@@ -43,7 +48,7 @@ export function SpansList({
     <SpansExplorer.List>
       <SpansExplorer.ListHeader />
       <SpansExplorer.ListEmpty />
-      <SpansExplorer.ListRows />
+      <SpansExplorer.ListRows errorDetails={renderErrorDetails} />
       {footer}
     </SpansExplorer.List>
   );
@@ -62,7 +67,7 @@ export function SpansList({
       <SpansExplorer.Body
         toolbar={
           <div className="flex items-center justify-between gap-2">
-            <SpansExplorer.FilterBar fields={fields} />
+            <SpansExplorer.FilterBar fields={fields} timeRangeDisabled={list.isLoading} />
             {columnsMenu.isLoading ? <ColumnsMenuSkeleton /> : <SpansExplorer.ColumnsMenu support={columnsMenu.data} />}
           </div>
         }

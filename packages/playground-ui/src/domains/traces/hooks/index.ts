@@ -67,6 +67,7 @@ export {
   type UseColumnsMenuSupportArgs,
 } from './use-columns-menu-support';
 export {
+  ASSUMED_OBSERVABILITY_CAPABILITIES,
   LEGACY_OBSERVABILITY_CAPABILITIES,
   useTracesCapabilities,
   type TracesCapabilitiesQuery,

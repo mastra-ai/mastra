@@ -39,7 +39,7 @@ export const traceSpans = [
  * The tools the trace viewer uses, answering as the built-in server does: `get_trace` returns light spans,
  * `pageSize` at a time with a `nextOffset` while more remain, and `get_span` returns one span in full. Pages after
  * the first wait for `pagesHeld`, when given, the page at `failAt` fails, and the page at `emptyAt` comes back empty.
- * `spans: 'failing'` makes `get_span` fail, and `spans: 'missing'` makes it answer with no span.
+ * `spans: 'failing'` makes `get_span` fail, and `spans: 'missing'` makes it answer with no span; `spansHeld` holds it.
  */
 export function traceServer({
   pageSize = traceSpans.length,
@@ -48,6 +48,7 @@ export function traceServer({
   failAt,
   emptyAt,
   spans = 'found',
+  spansHeld,
 }: {
   pageSize?: number;
   appResources?: AppResources;
@@ -56,6 +57,8 @@ export function traceServer({
   failAt?: number;
   emptyAt?: number;
   spans?: 'found' | 'failing' | 'missing';
+  /** Holds `get_span`: a function asked on each call (`undefined`: don't hold). */
+  spansHeld?: () => Promise<void> | undefined;
 } = {}) {
   const calls: { tool: string; args: Record<string, unknown> }[] = [];
   const server = new MCPServer({
@@ -94,6 +97,7 @@ export function traceServer({
         inputSchema: z.object({ traceId: z.string(), spanId: z.string() }),
         execute: async args => {
           calls.push({ tool: 'get_span', args });
+          await spansHeld?.();
           if (spans === 'failing') throw new Error('Storage timed out');
           if (spans === 'missing') return { span: null };
           const span = traceSpans.find(candidate => candidate.spanId === args.spanId);

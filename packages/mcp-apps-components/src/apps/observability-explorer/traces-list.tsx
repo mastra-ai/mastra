@@ -1,11 +1,13 @@
 import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import type { TracesExplorerState, TracesSort } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
+import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list';
 import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
 import { useTracesCapabilities } from '@mastra/playground-ui/domains/traces/hooks/use-traces-capabilities';
 import { useTracesDiscoveryQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-query';
 import { useTracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
 import { FEATURES, NO_METRICS } from './explorer-features';
+import { TraceErrorHoverDetails } from './trace-error-hover-details';
 import { TracesFilterBar } from './traces-filter-bar';
 import { TracesHistogram } from './traces-histogram';
 
@@ -14,6 +16,9 @@ import { TracesHistogram } from './traces-histogram';
  * `createMcpFetch`, the Studio data hooks load the records with it, and the explorer's parts draw them. The
  * parts never fetch: this app picks each one's skeleton or error until its records arrive.
  */
+
+/** A failed row's full error, loaded on hover. */
+const renderErrorDetails = (row: TracesListErrorRow) => <TraceErrorHoverDetails {...row} />;
 export function TracesList({
   state,
   onChange,
@@ -60,7 +65,7 @@ export function TracesList({
     <TracesExplorer.List>
       <TracesExplorer.ListHeader />
       <TracesExplorer.ListEmpty />
-      <TracesExplorer.ListRows />
+      <TracesExplorer.ListRows errorDetails={renderErrorDetails} />
       {footer}
     </TracesExplorer.List>
   );

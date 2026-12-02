@@ -4,10 +4,13 @@ import type { UseSpansHistogramQueryArgs } from '@mastra/playground-ui/domains/s
 
 /** The spans histogram with the store's counts: its skeleton while they load, its error when they failed. */
 export function SpansHistogram({ timeRange, where }: UseSpansHistogramQueryArgs) {
-  const { data, isLoading, error } = useSpansHistogramQuery({ timeRange, where });
+  const { data, isLoading, isUpdating, error } = useSpansHistogramQuery({ timeRange, where });
   if (isLoading) return <SpansExplorer.HistogramSkeleton />;
   if (error) return <SpansExplorer.HistogramError />;
   // The store can't count this window: no chart.
   if (!data) return null;
-  return <SpansExplorer.Histogram data={data} />;
+  const chart = <SpansExplorer.Histogram data={data} />;
+  // A new selection is loading: the previous counts stay, dimmed.
+  if (isUpdating) return <SpansExplorer.HistogramUpdating>{chart}</SpansExplorer.HistogramUpdating>;
+  return chart;
 }

@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import type { ReactNode } from 'react';
 import type { HistogramBucket } from '../lib/histogram-buckets';
 import { BUCKET_AXIS } from '@/domains/metrics/lib/chart-axis';
 import { CHART_COLORS } from '@/domains/metrics/lib/chart-colors';
@@ -21,7 +22,10 @@ export type ObservabilityHistogramProps = {
   label: string;
   /** Series and total label for non-error rows, e.g. "Traces". */
   resourceLabel: string;
-  /** The counts the host loaded. While it loads them, it renders `ObservabilityHistogramSkeleton` instead. */
+  /**
+   * The counts the host loaded. While it loads the first ones, it renders `ObservabilityHistogramSkeleton`
+   * instead; while it loads newer ones, it wraps the previous chart in `ObservabilityHistogramUpdating`.
+   */
   buckets: HistogramBucket[];
   /** Dragging across bars, or clicking one, reports the first and last selected bar; turn it into a window with `zoomWindow`. */
   onZoom?: (range: DragSelectionRange) => void;
@@ -85,5 +89,14 @@ export function ObservabilityHistogramError({ label }: ObservabilityHistogramSta
         </Txt>
       </div>
     </section>
+  );
+}
+
+/** Dims the previous chart while the host loads the counts of a new selection, and marks it busy. */
+export function ObservabilityHistogramUpdating({ children }: { children: ReactNode }) {
+  return (
+    <div aria-busy="true" className="opacity-50 transition-opacity duration-200">
+      {children}
+    </div>
   );
 }

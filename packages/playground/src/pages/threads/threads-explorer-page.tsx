@@ -75,7 +75,7 @@ export function ThreadsExplorerPage({ capabilities }: { capabilities: GetObserva
           toolbar={
             <ActionRow>
               <ActionRow.Start>
-                <ThreadsExplorer.FilterBar fields={fields} />
+                <ThreadsExplorer.FilterBar fields={fields} timeRangeDisabled={list.isLoading} />
               </ActionRow.Start>
               <ActionRow.End>
                 {columnsMenu.isLoading ? (

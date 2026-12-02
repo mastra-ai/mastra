@@ -1,6 +1,7 @@
 import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { useTracesListSource } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-source';
+import { useFeedbackAvailable } from '@mastra/react/hooks/capabilities';
 import { LoadedTurns } from './loaded-turns';
 
 // `query_traces` requires a time range; start at the epoch so it covers the whole thread.
@@ -26,8 +27,9 @@ export function ThreadTurns({ threadId, selectedSpan, onSelectedSpanChange }: Th
       orderBy: [{ field: 'startedAt', direction: 'desc' }],
     }),
   });
+  const withFeedback = useFeedbackAvailable().enabled;
 
-  if (isLoading) return <ThreadTrace.Skeleton withFeedback={false} />;
+  if (isLoading) return <ThreadTrace.Skeleton withFeedback={withFeedback} />;
   // A failed older page keeps the turns already shown and says so above them, with a retry.
   const firstPageFailed = !!error && rows.length === 0;
   if (firstPageFailed) return <ThreadTrace.Error error={error} />;

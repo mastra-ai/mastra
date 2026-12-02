@@ -515,6 +515,27 @@ describe('StudioSpansExplorer', () => {
     });
   });
 
+  describe('while the first page loads', () => {
+    it('holds the time range until it lands', async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      setHandlers(spanRowsPage);
+      server.use(
+        http.post(SPANS_QUERY_URL, async () => {
+          await held;
+          return HttpResponse.json(spanRowsPage);
+        }),
+      );
+
+      renderBody();
+      const timeRange = await screen.findByRole('button', { name: 'Last 7 days', hidden: true });
+      expect(timeRange.hasAttribute('disabled')).toBe(true);
+
+      release();
+      await waitFor(() => expect(timeRange.hasAttribute('disabled')).toBe(false));
+    });
+  });
+
   describe('when the span query fails', () => {
     it('shows the error in place of the list', async () => {
       setHandlers(spanRowsPage);
@@ -939,7 +960,7 @@ describe('StudioSpansExplorer histogram', () => {
       expect(timeRange).toEqual(onSpanQuery.mock.lastCall?.[0].timeRange);
     });
 
-    it("holds the chart's place, not the previous range's counts, until the new counts arrive", async () => {
+    it("keeps the previous range's counts on screen, marked busy, until the new counts arrive", async () => {
       let release = () => {};
       const held = new Promise<void>(resolve => (release = resolve));
       setHistogramHandlers({
@@ -957,12 +978,12 @@ describe('StudioSpansExplorer histogram', () => {
       fireEvent.click(within(picker).getByRole('button', { name: 'Last 7 days', hidden: true }));
       fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Last 24 hours', hidden: true }));
 
-      await waitFor(() => expect(region().getAttribute('aria-busy')).toBe('true'));
-      expect(within(region()).queryByText(/21 spans/i)).toBeNull();
+      await waitFor(() => expect(region().closest('[aria-busy="true"]')).not.toBeNull());
+      expect(within(region()).getByText(/spans, \d+ errors/i)).toBeTruthy();
 
       release();
-      // The chart replaces the skeleton's region, so each try looks it up again.
-      await waitFor(() => expect(within(region()).getByText(/21 spans/i)).toBeTruthy());
+      await waitFor(() => expect(region().closest('[aria-busy="true"]')).toBeNull());
+      expect(within(region()).getByText(/21 spans/i)).toBeTruthy();
     });
   });
 

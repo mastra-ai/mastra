@@ -12,6 +12,7 @@ import type { SpansHistogramQuery } from '../../hooks/use-spans-histogram-query'
 import { SpansFilterBar } from '../spans-filter-bar';
 import type { SpansFilterBarProps } from '../spans-filter-bar';
 import { useSpansExplorer } from './spans-explorer-context';
+import { SpansExplorerListHeader } from './spans-explorer-list-header';
 import { SPANS_LIST_ID } from './spans-explorer-list-id';
 import {
   ObservabilityHistogram,
@@ -58,7 +59,10 @@ export function SpansExplorerBody({ toolbar, chart, fallback, children }: SpansE
   );
 }
 
-export type SpansExplorerFilterBarProps = Pick<SpansFilterBarProps, 'fields' | 'minDate' | 'describeSuggestionsError'>;
+export type SpansExplorerFilterBarProps = Pick<
+  SpansFilterBarProps,
+  'fields' | 'minDate' | 'describeSuggestionsError' | 'timeRangeDisabled'
+>;
 
 /** The spans filter bar over the explorer's filters: the time range plus the fields the host offers. */
 export function SpansExplorerFilterBar(props: SpansExplorerFilterBarProps) {
@@ -122,7 +126,12 @@ export function SpansExplorerHistogramError() {
 export function SpansExplorerListSkeleton() {
   const { displayedColumns } = useSpansExplorer();
   return (
-    <TracesListSkeleton listId={SPANS_LIST_ID} columns={spanListColumns(displayedColumns)} label="Loading spans" />
+    <TracesListSkeleton
+      listId={SPANS_LIST_ID}
+      columns={spanListColumns(displayedColumns)}
+      label="Loading spans"
+      header={<SpansExplorerListHeader />}
+    />
   );
 }
 

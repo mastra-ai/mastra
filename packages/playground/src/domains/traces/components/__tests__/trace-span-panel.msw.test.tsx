@@ -7,6 +7,7 @@ import type { ComponentProps } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OpenTraceFeedback } from '../open-trace-feedback';
+import { OpenTraceScores } from '../open-trace-scores';
 import { StudioTraceSide } from '../studio-trace-side';
 import { TraceSpanPanel } from '../trace-span-panel';
 import type { TraceSpanPanelProps } from '../trace-span-panel';
@@ -139,6 +140,24 @@ describe('TraceSpanPanel', () => {
     const settle = async (queryClient: { isFetching: () => number }) => {
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     };
+
+    it("asks once for the root span's scores, for the Scores tab's count and its list", async () => {
+      installHandlers();
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+          HttpResponse.json({ scores: [], pagination: { total: 0, page: 0, perPage: 10, hasMore: false } }),
+        ),
+      );
+      const requests = recordRequests();
+      const { queryClient } = renderPanel({
+        side: <StudioTraceSide scores={<OpenTraceScores onScoreSelect={() => {}} />} />,
+      });
+
+      fireEvent.click(await screen.findByRole('tab', { name: /Scores/ }));
+      await settle(queryClient);
+
+      expect(requests.filter(path => path.endsWith('/scores'))).toHaveLength(1);
+    });
 
     it('loads no MCP app tools while the panel is closed', async () => {
       installHandlers();

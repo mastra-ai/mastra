@@ -30,6 +30,8 @@ export function StudioTraceSide({ messages, feedback, scores, actions }: StudioT
   const scoresPage = useTraceSpanScores({
     traceId,
     spanId: rootSpanId,
+    // The Scores view asks for its first page with `page: 0`: the same key, so one request serves both.
+    page: 0,
     queryOptions: { enabled: !!scores && !!traceId && !!rootSpanId },
   });
 

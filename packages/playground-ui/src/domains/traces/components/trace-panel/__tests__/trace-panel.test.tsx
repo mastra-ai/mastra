@@ -85,6 +85,20 @@ const render = (ui: ReactNode) => renderUI(ui);
 const treeRow = (title: string) => screen.findByLabelText(`View details for span ${title}`);
 
 describe('TracePanel', () => {
+  describe('when the reader collapses a span and then searches for one of its children', () => {
+    it('shows the matching child', async () => {
+      render(<Panel />);
+      expect(await treeRow('Second tool call')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: /^Collapse children/ }));
+      await waitFor(() => expect(screen.queryByLabelText('View details for span Second tool call')).toBeNull());
+
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search spans' }), { target: { value: 'Second' } });
+
+      expect(await treeRow('Second tool call')).toBeTruthy();
+    });
+  });
+
   describe('when the host fills every slot with the data it loaded', () => {
     const composeEverything = () =>
       render(

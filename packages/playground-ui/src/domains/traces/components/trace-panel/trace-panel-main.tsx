@@ -2,20 +2,18 @@ import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { Panel } from 'react-resizable-panels';
 
-import { useExpandedSpanIds } from '../../hooks/use-expanded-span-ids';
 import { useTraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSpanRecord } from '../../types';
 import { getSignalLabel, getSpanSignal } from '../../utils/span-signal';
 import { formatHierarchicalSpans } from '../format-hierarchical-spans';
-import { TraceSpanTimeline } from '../trace-span-timeline';
 import type { TraceStreamingTimings } from '../trace-span-timeline';
-import { TraceSpanTree } from '../trace-span-tree';
 import type { TraceSpanTreeProps } from '../trace-span-tree';
 import { TraceSpanTreeSkeleton } from '../trace-span-tree-skeleton';
 import { TracesErrorContent } from '../traces-error-content';
 import { useTracePanel } from './trace-panel-context';
 import type { TracePanelSpan } from './trace-panel-context';
+import { TracePanelSpanRows } from './trace-panel-span-rows';
 import { Button } from '@/ds/components/Button';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { Notice } from '@/ds/components/Notice';
@@ -176,10 +174,10 @@ export function TracePanelSpans({
   leading,
   renderRowTrailing,
 }: TracePanelSpansProps) {
-  const { spans, anchorSpanId, rootSpan, selectedSpanId, selectSpan, query, spanView } = useTracePanel();
+  const { spans, anchorSpanId, rootSpan, query } = useTracePanel();
 
   const labels = useMemo(() => getSignalLabels(traceSpans), [traceSpans]);
-  // Kept stable: the rows re-expand whenever the spans change identity.
+  // Kept stable: the search and the tree are rebuilt whenever the spans change identity.
   const labelledSpans = useMemo(() => {
     if (labels.size === 0) return spans ?? NO_SPANS;
     return (spans ?? NO_SPANS).map(span => {
@@ -201,18 +199,6 @@ export function TracePanelSpans({
     [matches, payloadOnlyMatchIds, anchorSpanId],
   );
 
-  const { expandedSpanIds, setExpandedSpanIds } = useExpandedSpanIds(hierarchicalSpans);
-
-  const viewProps = {
-    hierarchicalSpans,
-    onSpanClick: (id: string) => selectSpan(selectedSpanId === id ? undefined : id),
-    selectedSpanId,
-    expandedSpanIds,
-    setExpandedSpanIds,
-    featuredSpanIds,
-    revealSpanId: featuredSpanIds?.at(-1),
-    leadingSlot: leading,
-  };
   if (!spans?.length) return <DataPanel.NoData>No spans found for this trace.</DataPanel.NoData>;
 
   const rootTimings =
@@ -220,11 +206,15 @@ export function TracePanelSpans({
 
   return (
     <>
-      {spanView === 'timeline' ? (
-        <TraceSpanTimeline {...viewProps} streamingTimings={rootTimings} />
-      ) : (
-        <TraceSpanTree {...viewProps} renderTrailing={renderRowTrailing} />
-      )}
+      {/* A new query starts from every row expanded, so the reader's collapses never hide a match. */}
+      <TracePanelSpanRows
+        key={query}
+        hierarchicalSpans={hierarchicalSpans}
+        featuredSpanIds={featuredSpanIds}
+        streamingTimings={rootTimings}
+        leading={leading}
+        renderRowTrailing={renderRowTrailing}
+      />
       {hierarchicalSpans.length === 0 && <DataPanel.NoData>No spans match your search.</DataPanel.NoData>}
     </>
   );

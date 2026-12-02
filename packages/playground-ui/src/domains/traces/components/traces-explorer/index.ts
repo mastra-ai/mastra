@@ -32,6 +32,7 @@ import {
   TracesExplorerLoadingMore,
   TracesExplorerSkeleton,
 } from './traces-explorer-states';
+import { ObservabilityHistogramUpdating } from '@/domains/observability/components/observability-histogram';
 
 /**
  * The traces page as a compound component that never fetches: the root takes the host's state, what
@@ -53,6 +54,7 @@ export const TracesExplorer = Object.assign(TracesExplorerRoot, {
   Histogram: TracesExplorerHistogram,
   HistogramSkeleton: TracesExplorerHistogramSkeleton,
   HistogramError: TracesExplorerHistogramError,
+  HistogramUpdating: ObservabilityHistogramUpdating,
   List: TracesExplorerList,
   ListHeader: TracesExplorerListHeader,
   ListEmpty: TracesExplorerListEmpty,

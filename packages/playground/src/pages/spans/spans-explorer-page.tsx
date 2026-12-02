@@ -92,7 +92,7 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
           toolbar={
             <ActionRow>
               <ActionRow.Start>
-                <SpansExplorer.FilterBar fields={fields} />
+                <SpansExplorer.FilterBar fields={fields} timeRangeDisabled={list.isLoading} />
               </ActionRow.Start>
               <ActionRow.End>
                 {columnsMenu.isLoading ? (

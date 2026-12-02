@@ -56,7 +56,7 @@ export function ThreadsList({ capabilities, selectedThreadId, onSelectedThreadCh
       <ThreadsExplorer.Body
         toolbar={
           <div className="flex items-center justify-between gap-2">
-            <ThreadsExplorer.FilterBar fields={fields} />
+            <ThreadsExplorer.FilterBar fields={fields} timeRangeDisabled={list.isLoading} />
             {columnsMenu.isLoading ? (
               <ColumnsMenuSkeleton />
             ) : (

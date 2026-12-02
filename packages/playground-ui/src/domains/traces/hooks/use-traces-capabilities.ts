@@ -1,5 +1,6 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { isRejectedListRequest } from '../../observability/list-polling';
 
 /**
  * What a server that can't report its capabilities supports: none of the optional APIs. Servers older than
@@ -55,18 +56,37 @@ export const LEGACY_OBSERVABILITY_CAPABILITIES: GetObservabilityCapabilitiesResp
 };
 
 /**
+ * What the explorer assumes when the capabilities request fails without the server refusing it (a 5xx or a
+ * network error): the trace query API, feedback and field discovery, and none of the optional query fields.
+ */
+export const ASSUMED_OBSERVABILITY_CAPABILITIES: GetObservabilityCapabilitiesResponse = {
+  ...LEGACY_OBSERVABILITY_CAPABILITIES,
+  capabilities: {
+    ...LEGACY_OBSERVABILITY_CAPABILITIES.capabilities,
+    traceQuery: true,
+    traceQueryDiscovery: true,
+    feedback: true,
+  },
+};
+
+/**
  * The store's capabilities as the traces page renders them: `TracesPageSkeleton` while `isLoading`, then the
- * explorer. A server that can't report them (it predates the endpoint, or the request failed) gets
- * `LEGACY_OBSERVABILITY_CAPABILITIES`, so its traces still list through the legacy endpoint, and a failing
- * list shows its own error.
+ * explorer. Capabilities the server reported stay in use when a later refresh fails. A server that refuses
+ * the request (a 4xx: it predates the endpoint, or an MCP App's capabilities tool failed) gets
+ * `LEGACY_OBSERVABILITY_CAPABILITIES`, so its traces still list through the legacy endpoint; any other failure
+ * gets `ASSUMED_OBSERVABILITY_CAPABILITIES`. A failing list shows its own error.
  */
 export type TracesCapabilitiesQuery =
   | { isLoading: true; data?: undefined }
   | { isLoading: false; data: GetObservabilityCapabilitiesResponse };
 
+const capabilitiesAfterFailure = (error: Error | null) =>
+  isRejectedListRequest(error) ? LEGACY_OBSERVABILITY_CAPABILITIES : ASSUMED_OBSERVABILITY_CAPABILITIES;
+
 /** The store's capabilities for the traces explorer, through the Mastra client. */
 export function useTracesCapabilities(): TracesCapabilitiesQuery {
-  const { data, isPending, isError } = useObservabilityCapabilities();
+  const { data, isPending, error } = useObservabilityCapabilities();
   if (isPending) return { isLoading: true };
-  return { isLoading: false, data: isError ? LEGACY_OBSERVABILITY_CAPABILITIES : data };
+  if (data) return { isLoading: false, data };
+  return { isLoading: false, data: capabilitiesAfterFailure(error) };
 }

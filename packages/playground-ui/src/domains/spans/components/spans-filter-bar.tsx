@@ -27,6 +27,8 @@ export type SpansFilterBarProps = {
   /** Called by the time range chip's × with the default preset, e.g. to undo a histogram zoom first. */
   onDateReset?: (defaultPreset: TraceDatePreset) => void;
   onFiltersChange: (tokens: TraceFilterToken[], groups: TraceFilterGroup[]) => void;
+  /** Holds the time range, e.g. while the host loads the first page for the current one. */
+  timeRangeDisabled?: boolean;
   /** Turns a failed value suggestions lookup into the message shown in the option list. */
   describeSuggestionsError?: (error: unknown) => string | undefined;
 };
@@ -45,6 +47,7 @@ export function SpansFilterBar({
   onDateRangeChange,
   onDateReset,
   onFiltersChange,
+  timeRangeDisabled,
   describeSuggestionsError,
 }: SpansFilterBarProps) {
   const { filterBarValue, onFilterBarChange } = useSpansFilterBar({
@@ -76,6 +79,7 @@ export function SpansFilterBar({
               minDate={minDate}
               onDateChange={onDateChange}
               onDateRangeChange={onDateRangeChange}
+              disabled={timeRangeDisabled}
               presets={SPAN_TIME_RANGE_PRESETS}
               defaultPreset={DEFAULT_TRACES_FILTERS.datePreset}
               onReset={onDateReset && (() => onDateReset(DEFAULT_TRACES_FILTERS.datePreset))}

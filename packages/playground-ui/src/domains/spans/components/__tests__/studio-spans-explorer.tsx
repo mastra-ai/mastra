@@ -115,7 +115,7 @@ function LoadedSpansExplorer({
               {urlState && <SpansSavedViews urlState={urlState} columns={columns} />}
               <ActionRow>
                 <ActionRow.Start>
-                  <SpansExplorer.FilterBar fields={fields} />
+                  <SpansExplorer.FilterBar fields={fields} timeRangeDisabled={list.isLoading} />
                 </ActionRow.Start>
                 <ActionRow.End>
                   {columnsMenu.isLoading ? (
@@ -145,12 +145,14 @@ function LoadedSpansExplorer({
 
 /** The histogram with the store's counts: its skeleton while they load, its error when they failed. */
 function SpansHistogram({ timeRange, where }: UseSpansHistogramQueryArgs) {
-  const { data, isLoading, error } = useSpansHistogramQuery({ timeRange, where });
+  const { data, isLoading, isUpdating, error } = useSpansHistogramQuery({ timeRange, where });
   if (isLoading) return <SpansExplorer.HistogramSkeleton />;
   if (error) return <SpansExplorer.HistogramError />;
   // The store can't count this window: no chart.
   if (!data) return null;
-  return <SpansExplorer.Histogram data={data} />;
+  const chart = <SpansExplorer.Histogram data={data} />;
+  if (isUpdating) return <SpansExplorer.HistogramUpdating>{chart}</SpansExplorer.HistogramUpdating>;
+  return chart;
 }
 
 function SpansSavedViews({

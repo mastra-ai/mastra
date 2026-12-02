@@ -84,7 +84,7 @@ function LoadedThreadsExplorer({
             {urlState && <ThreadsSavedViews urlState={urlState} columns={columns} />}
             <ActionRow>
               <ActionRow.Start>
-                <ThreadsExplorer.FilterBar fields={fields} />
+                <ThreadsExplorer.FilterBar fields={fields} timeRangeDisabled={list.isLoading} />
               </ActionRow.Start>
               <ActionRow.End>
                 {columnsMenu.isLoading ? (
