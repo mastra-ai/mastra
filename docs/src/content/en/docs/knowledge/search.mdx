@@ -18,7 +18,7 @@ Knowledge is in alpha. Its API may change between releases.
 
 ## How search finds pages
 
-`knowledge_search` matches the words in the query against page names, descriptions and bodies, and against note text. A page that has more of the query's words ranks higher. A word in the name counts for more than one in the description, and a word in the description counts for more than one in the body. Pages come before notes.
+`knowledge_search` matches the words in the query against page names, descriptions and bodies, and against note text. A rare word counts for more than a common one. A page or note scores the sum of what its matched words count, and the highest score ranks first. Among equal matches, a word in the name counts for more than one in the description, and a word in the description counts for more than one in the body. Pages and notes share one ranked list, and the limit applies to that list.
 
 To help search find a page, put the words people search for in its name and description. For the full ranking order, see [`knowledge_search`](/reference/knowledge/knowledge-tools#knowledge_search).
 
