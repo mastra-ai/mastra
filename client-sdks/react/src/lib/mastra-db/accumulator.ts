@@ -76,8 +76,9 @@ const hasMessage = (error: unknown): error is { message: string; name?: unknown 
   typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string';
 
 /**
- * Why a run failed, as the server sent it: the server sends and saves it in one form, so it is shown as is. A server
- * that predates that form sends a plain `Error` without its name.
+ * Why a run failed, as the server sent it: the server sends and saves it in one public form, so it is shown as is.
+ * A server that predates that form sends every own field of the error except its stack, and drops the name `Error`.
+ * Those fields are kept too: the server decides what leaves it, and filtering here would hide nothing already sent.
  */
 const failureOf = (error: unknown): MastraErrorPart['error'] => {
   if (hasMessage(error)) return { ...error, name: typeof error.name === 'string' ? error.name : 'Error' };
