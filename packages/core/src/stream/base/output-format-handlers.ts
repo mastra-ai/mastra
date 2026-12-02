@@ -435,6 +435,11 @@ class ObjectFormatHandler<OUTPUT = undefined> extends BaseFormatHandler<OUTPUT> 
     return { shouldEmit: false };
   }
 
+  /**
+   * Parses the final text as the object itself.
+   * @param finalRawValue - The text the model produced for the step
+   * @returns The parsed value; for text that does not parse, `undefined` with the text as diagnostic
+   */
   async parseFinal(finalRawValue: string): Promise<ParseFinalResult> {
     if (!finalRawValue) {
       return {
@@ -523,6 +528,11 @@ class ArrayFormatHandler<OUTPUT = undefined> extends BaseFormatHandler<OUTPUT> {
     return { shouldEmit: false };
   }
 
+  /**
+   * Parses the final text and unwraps the `{ elements: [...] }` wrapper the model answers with.
+   * @param finalRawValue - The text the model produced for the step
+   * @returns The elements, or the last array streamed when the text has no `elements`
+   */
   async parseFinal(finalRawValue: string): Promise<ParseFinalResult> {
     if (!finalRawValue) {
       return {
@@ -618,6 +628,11 @@ class EnumFormatHandler<OUTPUT = undefined> extends BaseFormatHandler<OUTPUT> {
     return { shouldEmit: false };
   }
 
+  /**
+   * Parses the final text and unwraps the `{ result: "..." }` wrapper the model answers with.
+   * @param rawFinalValue - The text the model produced for the step
+   * @returns The enum string, or a failure when the text has no string `result`
+   */
   async parseFinal(rawFinalValue: string): Promise<ParseFinalResult> {
     const processedValue = this.preprocessText(rawFinalValue);
     const { value } = await parsePartialJson(processedValue);

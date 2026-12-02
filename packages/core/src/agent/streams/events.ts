@@ -37,6 +37,11 @@ export type ChunkEventStructuredOutputMarks = Pick<
 
 /**
  * Helper to emit a chunk event to pubsub
+ * @param pubsub - The transport of the run's stream
+ * @param runId - The run whose stream topic gets the chunk
+ * @param chunk - The chunk to publish
+ * @param outputProcessed - The chunk already ran through the run's output processors
+ * @param structuredOutputMarks - Structured-output facts about the chunk, spread onto the event
  */
 export async function emitChunkEvent<OUTPUT = undefined>(
   pubsub: PubSub,

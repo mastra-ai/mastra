@@ -32,9 +32,9 @@
  *
  * Structured results and strict validation errors precede `step-finish` on every engine: the durable
  * LLM step builds them where the text is produced (COR-1547), and a strict failure ends the step with
- * reason `error`, as on plain. No COR-1390 difference is left for this scenario: the declaration that
- * also stripped `output.object` from `step-finish` no longer reproduced once the order matched, because
- * neither engine's `step-finish` carries it here.
+ * reason `error`, as on plain. Plain's `step-finish` still carries the parsed object at `output.object`
+ * where the wrapped engines omit it (COR-1390). The shared `step-finish` entry in `parity.ts`
+ * (`KNOWN_CHUNK_DIFFERENCES`) already declares that path, so this file declares nothing of its own.
  */
 
 import type { JSONSchema7 } from 'json-schema';

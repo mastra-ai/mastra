@@ -2844,9 +2844,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               ) {
                 const finalization = await objectAccumulator.finalize(finishReason as MastraFinishReason);
                 // A validation (or truncation) failure under errorStrategy 'strict' fails the step, as on
-                // the plain engine (D1). The accumulator returns the error directly; the WeakSet identity
-                // isStructuredOutputError reads is not something the step could recognize after transport.
-                // Like plain, it goes to processAPIError and nowhere else: model retries and fallback
+                // the plain engine (D1). finalize() returns the error itself, so the step needs no
+                // isStructuredOutputError lookup to tell it from a provider error. Like plain, it goes to processAPIError and nowhere else: model retries and fallback
                 // models would only send the same request again.
                 if (finalization?.error) {
                   const structuredOutputError = finalization.error;
