@@ -4,6 +4,7 @@ import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import type { KnowledgeScopeDeclarations } from '../declarations';
 import { buildKnowledgePageTools } from '../page-tools';
+import { KnowledgeRun } from '../run';
 import { KnowledgeScopeRuntime } from '../scope-runtime';
 import { agentRunContext } from './agent-run-context';
 
@@ -274,5 +275,45 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
 
       expect(await thread()).toBeDefined();
     });
+  });
+
+  it('a malformed store-served entry is skipped with a warning and the thread run still writes', async () => {
+    store.getScopeDeclarations = async () =>
+      ({ ...JSON.parse(JSON.stringify(scopes)), 'x:$id': null }) as unknown as KnowledgeScopeDeclarations;
+    const warnings: string[] = [];
+    const runtime = new KnowledgeScopeRuntime(
+      {},
+      async () => store,
+      m => warnings.push(m),
+    );
+    tools = buildKnowledgePageTools(
+      { runtime, getStorage: async () => store },
+      { read: true, write: true, pins: false },
+    );
+
+    await call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Plan' });
+
+    expect(await thread()).toBeDefined();
+    expect(warnings).toEqual([expect.stringMatching(/skipped the store's scope declaration "x:\$id"/)]);
+  });
+
+  it('a held child of the thread creates the thread with it at write start', async () => {
+    const withChild = {
+      ...scopes,
+      'thread:$threadId': { ...scopes['thread:$threadId']!, children: [{ name: 'scratch' }] },
+    } satisfies KnowledgeScopeDeclarations;
+    const runtime = new KnowledgeScopeRuntime(
+      withChild,
+      async () => store,
+      () => {},
+    );
+
+    await KnowledgeRun.start(runtime, store, undefined, {
+      write: true,
+      principals: [...held, 'thread:t-1/scratch'],
+    });
+
+    const [child] = await store.getScopesByAddress(['thread:t-1/scratch']);
+    expect(child?.parentId).toBe((await thread())?.id);
   });
 });
