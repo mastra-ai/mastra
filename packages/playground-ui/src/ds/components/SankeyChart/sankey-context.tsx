@@ -56,6 +56,7 @@ type SankeyRenderContext = {
   enabledColumns: Array<SankeyChartColumn>;
   colorMap: Record<string, string>;
   usesFixedGeometry: boolean;
+  align: 'left' | 'justify';
 };
 
 const SankeyControlsContext = createContext<SankeyControls | undefined>(undefined);
@@ -78,7 +79,10 @@ export function Sankey(props: SankeyProps) {
   const visibleIds = new Set(visibleColumnIds ?? internalVisibleIds);
   const enabledColumns = orderedColumns.filter(column => visibleIds.has(column.id));
   const graph = buildGraph(props, enabledColumns);
-  const usesFixedGeometry = !props.nodes && props.getRecordLayoutWeight !== undefined;
+  const usesFixedGeometry =
+    props.nodes === undefined ? props.getRecordLayoutWeight !== undefined : startsMidFlow(graph, enabledColumns);
+  // Counted links can end mid-flow: left alignment keeps a node that ends early in its own column.
+  const align = props.nodes === undefined ? 'justify' : 'left';
   const defaultColorMap = buildSankeyColorMap(graph.nodes.map(node => String(node.value)));
   const colorMap = Object.fromEntries(
     graph.nodes.map(node => [
@@ -117,7 +121,7 @@ export function Sankey(props: SankeyProps) {
 
   return (
     <SankeyControlsContext.Provider value={{ columns: controlColumns, toggleColumn, reorderColumns }}>
-      <SankeyRenderContext.Provider value={{ graph, enabledColumns, colorMap, usesFixedGeometry }}>
+      <SankeyRenderContext.Provider value={{ graph, enabledColumns, colorMap, usesFixedGeometry, align }}>
         {children}
       </SankeyRenderContext.Provider>
     </SankeyControlsContext.Provider>
@@ -150,6 +154,16 @@ function buildGraph(props: SankeyProps, enabledColumns: Array<SankeyChartColumn>
     props.getRecordNodeValue,
     props.getRecordLayoutWeight,
   );
+}
+
+/**
+ * Whether a flow has a node with no incoming link past the first column. The layout places such a
+ * node in the first column, so the chart lays nodes out by their own columns instead.
+ */
+function startsMidFlow(graph: SankeyChartGraph, columns: Array<SankeyChartColumn>) {
+  const firstColumnId = columns[0]?.id;
+  const targets = new Set(graph.links.map(link => link.targetNode.id));
+  return graph.nodes.some(node => node.column.id !== firstColumnId && !targets.has(node.id));
 }
 
 function orderColumns(columns: Array<SankeyChartColumn>, order: Array<string>) {

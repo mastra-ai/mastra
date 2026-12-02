@@ -30,9 +30,13 @@ function valueAt(readings: Array<TimelineChartPoint>, x: number) {
 
 /** A track's value scale: from 0 (or below, for negative values) to its highest reading or threshold. */
 export function getTimelineTrackDomain(points: Array<TimelineChartPoint>, threshold?: number): [number, number] {
-  const values = [0, ...(threshold === undefined ? [] : [threshold]), ...points.map(point => point.y)];
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  // A loop, not Math.min(...values): a long thread can have more readings than a call takes arguments.
+  let min = Math.min(0, threshold ?? 0);
+  let max = Math.max(0, threshold ?? 0);
+  for (const point of points) {
+    min = Math.min(min, point.y);
+    max = Math.max(max, point.y);
+  }
   return [min, max > min ? max : min + 1];
 }
 
