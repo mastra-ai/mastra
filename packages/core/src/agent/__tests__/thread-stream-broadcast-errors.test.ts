@@ -40,7 +40,6 @@ function gatewayRefusal(prompt: string) {
 const PUBLIC_FAILURE = {
   name: 'AI_APICallError',
   message: 'Service Unavailable',
-  isRetryable: false,
   statusCode: 503,
   responseBody: '{"error":{"message":"credit_unavailable","type":"gateway_error"}}',
   requestId: 'req_503',
