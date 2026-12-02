@@ -323,6 +323,12 @@ describe('Linear issue editing with direct OAuth', () => {
       state: { id: 'state-1', name: 'In Progress', type: 'started' },
     });
     expect(patches).toEqual([{ id: 'uuid-1', input: { stateId: 'state-1' } }]);
+    await seedConnection({ scope: 'admin' });
+    await expect(edit({ issue: 'ENG-42', title: 'Renamed' })).resolves.toMatchObject({
+      identifier: 'ENG-42',
+      title: issueDetail.title,
+    });
+    expect(patches).toHaveLength(2);
   });
 });
 

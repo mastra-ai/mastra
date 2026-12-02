@@ -315,7 +315,9 @@ export class LinearIntegration implements FactoryIntegration {
   }
 
   canEditIssues(connection: LinearConnectionRow): boolean {
-    return (connection.scope ?? '').split(/[\s,]+/).some(scope => scope === 'issues:create' || scope === 'write');
+    return (connection.scope ?? '')
+      .split(/[\s,]+/)
+      .some(scope => scope === 'issues:create' || scope === 'write' || scope === 'admin');
   }
 
   async resolveIssueTarget(
