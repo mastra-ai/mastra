@@ -14,7 +14,12 @@ import { MastraServer, setupBrowserStream, skipIfFrameworkPublic } from '@mastra
 import type { HonoBindings, HonoVariables } from '@mastra/hono';
 import { InMemoryTaskStore } from '@mastra/server/a2a/store';
 import { findMatchingCustomRoute } from '@mastra/server/auth';
-import { BUILTIN_MCP_SERVER_CARD_ROUTE, SERVER_ROUTES, resolveServerRoute } from '@mastra/server/server-adapter';
+import {
+  BUILTIN_MCP_SERVER_CARD_ROUTE,
+  SERVER_ROUTES,
+  isBuiltinMCPServerCardServed,
+  resolveServerRoute,
+} from '@mastra/server/server-adapter';
 import type { ServerRoute } from '@mastra/server/server-adapter';
 import type { MiddlewareHandler as HonoMiddlewareHandler } from 'hono';
 import { Hono } from 'hono';
@@ -517,7 +522,10 @@ export async function createHonoServer(
     app.use('*', timeout(server?.timeout ?? 3 * 60 * 1000));
   } else {
     const hasAuth = !!server?.auth;
-    const serverCardPath = `${apiPrefix}${resolveServerRoute(BUILTIN_MCP_SERVER_CARD_ROUTE, mastra, SERVER_ROUTES).path}`;
+    // The card's wildcard CORS applies only while the card is served; otherwise its path keeps the configured CORS.
+    const serverCardPath = isBuiltinMCPServerCardServed(mastra)
+      ? `${apiPrefix}${resolveServerRoute(BUILTIN_MCP_SERVER_CARD_ROUTE, mastra, SERVER_ROUTES).path}`
+      : undefined;
     app.use('*', timeout(server?.timeout ?? 3 * 60 * 1000), async (c, next) => {
       const pathname = new URL(c.req.url).pathname;
       const method =

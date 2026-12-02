@@ -65,6 +65,7 @@ export { applyMcpRequestAuth, buildMcpAuthInfoFromRequestContext } from './mcp-a
 export type { McpAuthInfo, SetMcpRequestAuth } from './mcp-auth';
 export { propagateRequestAbort } from './mcp-disconnect';
 export { BUILTIN_MCP_HTTP_ROUTE, BUILTIN_MCP_SERVER_CARD_ROUTE, resolveServerRoute } from '../mcp/route';
+export { isBuiltinMCPServerCardServed } from '../mcp/config';
 export {
   checkMCPAudience,
   createMCPOAuthMetadataRoutes,
