@@ -18,7 +18,8 @@ function firstValue(preview: string): string | undefined {
   } catch {
     // Previews are cut to a length, so most large arguments are not valid JSON.
     const raw = FIRST_ENTRY.exec(preview)?.[1];
-    if (raw === undefined) return undefined;
+    // An array or object can't be read off a cut preview without a parser; keep the preview as it is.
+    if (raw === undefined || raw.startsWith('[') || raw.startsWith('{')) return undefined;
     if (!raw.startsWith('"')) return raw.trim();
     const closed = raw.length > 1 && raw.endsWith('"') && !raw.endsWith('\\"') ? raw : `${raw}"`;
     try {

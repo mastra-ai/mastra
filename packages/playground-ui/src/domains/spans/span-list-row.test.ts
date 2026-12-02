@@ -17,6 +17,20 @@ describe('toolInputSummary', () => {
     expect(toolInputSummary('sleep', '{"ms":250}')).toBe('sleep: 250');
   });
 
+  it('keeps a cut preview whole when its first argument is an array', () => {
+    const preview = '{"paths":["a.ts","b.ts"],"content":"export const x = 1;\\nexport…';
+    expect(toolInputSummary('write', preview)).toBe(preview);
+  });
+
+  it('keeps a cut preview whole when its first argument is an object', () => {
+    const preview = '{"options":{"depth":2,"follow":true},"query":"select * from spans where…';
+    expect(toolInputSummary('search', preview)).toBe(preview);
+  });
+
+  it('still summarizes a complete compound first argument', () => {
+    expect(toolInputSummary('write', '{"paths":["a.ts","b.ts"],"mode":"w"}')).toBe('write: ["a.ts","b.ts"]');
+  });
+
   it('leaves a preview that is not an object alone', () => {
     expect(toolInputSummary('echo', 'hello')).toBe('hello');
     expect(toolInputSummary('echo', undefined)).toBeUndefined();
