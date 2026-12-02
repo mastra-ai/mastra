@@ -281,6 +281,32 @@ describe('useCopyToClipboard', () => {
     expect(copied).toBe(false);
   });
 
+  it('shows the latest copy when an older one finishes after it', async () => {
+    let failFirst = (_error: Error) => {};
+    const writeText = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((_, reject) => (failFirst = reject)))
+      .mockResolvedValueOnce(undefined);
+    mockClipboard(writeText);
+    mockExecCommand(vi.fn(() => false));
+    const { result } = renderHook(() => useCopyToClipboard());
+
+    let first: Promise<boolean> | undefined;
+    act(() => {
+      first = result.current.copyToClipboard('old');
+    });
+    await act(async () => {
+      await result.current.copyToClipboard('new');
+    });
+    expect(result.current.status).toBe('copied');
+
+    await act(async () => {
+      failFirst(new Error('denied'));
+      expect(await first).toBe(false);
+    });
+    expect(result.current.status).toBe('copied');
+  });
+
   it('reports a blocked copy as failed, then recovers', async () => {
     vi.useFakeTimers();
     mockClipboard(vi.fn().mockRejectedValue(new Error('denied')));
