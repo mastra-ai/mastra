@@ -1,7 +1,7 @@
 import type { ToolSet } from '@internal/ai-sdk-v5';
 import type { AgentControllerRequestContext } from '../../../agent-controller/types';
 import { isRestoredWorkerControllerContext } from '../../../agent-controller/worker-run-binding';
-import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
+import { ErrorCategory } from '../../../error';
 import { resolveModelConfig } from '../../../llm/model/resolve-model';
 import type { MastraLanguageModel } from '../../../llm/model/shared.types';
 import type { StreamInternal } from '../../../loop/types';
@@ -28,6 +28,7 @@ import type { ToolsInput, ToolsetsInput } from '../../types';
 import { isDurableAgentLike } from '../../types';
 import { recordRunSavedMessages } from '../run-message-refs';
 import { getRunRegistryEntry, globalRunRegistry, setRunRegistryEntry } from '../run-registry';
+import { DurableRunStateUnavailableError } from '../run-state-unavailable-error';
 import type {
   RunRegistryEntry,
   SerializableDurableState,
@@ -184,13 +185,18 @@ export function restoreCustomContext(
  * without the rebuilt processors would silently drop skills / workspace
  * instructions — the exact failure mode this rebuild exists to fix.
  */
-export class DurableProcessorRebuildError extends Error {
-  constructor(agentId: string, cause: unknown) {
-    super(
-      `[DurableAgent:${agentId}] Failed to rebuild processor pipeline during cross-process rehydration: ${cause instanceof Error ? cause.message : String(cause)}`,
-    );
+export class DurableProcessorRebuildError extends DurableRunStateUnavailableError {
+  constructor(agentId: string, cause: unknown, field: 'inputProcessors' | 'memory' = 'inputProcessors') {
+    super({
+      id: 'DURABLE_AGENT_PROCESSOR_REBUILD_FAILED',
+      field,
+      text: `[DurableAgent:${agentId}] Failed to rebuild processor pipeline during cross-process rehydration: ${cause instanceof Error ? cause.message : String(cause)}`,
+      details: { agentId },
+      cause,
+    });
     this.name = 'DurableProcessorRebuildError';
-    this.cause = cause;
+    // Keep the original cause object, as before this became a MastraError (which serializes it).
+    Object.defineProperty(this, 'cause', { value: cause, writable: true, enumerable: true, configurable: true });
   }
 }
 
@@ -332,9 +338,9 @@ function assertToolsetToolsAvailable(
     return formatToolName(name) !== name || !(name in tools);
   });
   if (missingToolsetTools.length > 0) {
-    throw new MastraError({
+    throw new DurableRunStateUnavailableError({
       id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE',
-      domain: ErrorDomain.AGENT,
+      field: 'tools',
       category: ErrorCategory.USER,
       text:
         `Call-time toolsets tool(s) ${missingToolsetTools.map(n => `"${n}"`).join(', ')} are not available ` +

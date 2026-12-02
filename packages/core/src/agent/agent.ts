@@ -14078,7 +14078,7 @@ export class Agent<
       this.#mastra
         ?.getLogger?.()
         ?.error?.(`[DurableAgent] Failed to resolve memory during recover(${runId}): ${error}`);
-      throw new DurableProcessorRebuildError(this.id, error);
+      throw new DurableProcessorRebuildError(this.id, error, 'memory');
     }
     executionFence.throwIfLost();
 
