@@ -1,7 +1,16 @@
+import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
+import { createOpenAI } from '@ai-sdk/openai-v5';
 import { stepCountIs } from '@internal/ai-sdk-v5';
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
-import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+import { createTool } from '../../../../tools';
+import {
+  runLoopScenario,
+  useLoopScenarioAimock,
+  describeForAllEngines,
+  isDurableEngineVariant,
+} from '../aimock-scenario';
 
 /**
  * Regression class: structured output schema validation failures.
@@ -27,6 +36,9 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
       // Agents now resolve the shared stability error processors, whose retry would change the
       // request/step counts this case asserts. Opt out to keep its subject under test.
       errorProcessors: [],
+      // Model retries are allowed, so a validation failure thrown into the retry path would show up
+      // as more than one request below.
+      maxRetries: 2,
       prompt: 'Extract user data from the text.',
       stopWhen: stepCountIs(1),
       structuredOutput: { schema },
@@ -60,6 +72,101 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
     expect(types.filter(type => type === 'error')).toHaveLength(1);
     expect(types.indexOf('error')).toBeLessThan(types.indexOf('step-finish'));
     expect(await output.finishReason).toBe('error');
+  });
+
+  // COR-1547 (D1): sending the request to the next model would only get another answer to the same
+  // prompt, so a validation failure ends the step on the first model, as on plain.
+  it('does not fall back to the next model after a validation failure', async () => {
+    const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${getMock().url.replace(/\/+$/, '')}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      errorProcessors: [],
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema: z.object({ name: z.string().min(3) }) },
+      model: () => [
+        { id: 'primary-model', model: openai.chat('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: openai.chat('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, { content: '{"name":"Jo"}' });
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: '{"name":"Joanna"}' });
+      },
+    });
+
+    await expect(output.object).rejects.toThrow('Structured output validation failed');
+    expect(requests.map(request => (request.body as { model?: string } | undefined)?.model)).toEqual(['primary-model']);
+  });
+
+  /**
+   * Runs a step that streams the start of an answer and a tool input without its final call, then
+   * stops on the length limit, so structured output reports the answer as truncated.
+   */
+  async function runTruncatedStepWithToolInput() {
+    let executed = 0;
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look something up.',
+      inputSchema: z.object({ query: z.string() }),
+      execute: async () => {
+        executed++;
+        return { found: true };
+      },
+    });
+    const model = new MockLanguageModelV2({
+      doStream: async () => ({
+        stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+          { type: 'stream-start', warnings: [] },
+          { type: 'response-metadata', id: 'r-1', modelId: 'mock', timestamp: new Date(0) },
+          { type: 'text-start', id: 't' },
+          { type: 'text-delta', id: 't', delta: '{"name":"Jo' },
+          { type: 'text-end', id: 't' },
+          { type: 'tool-input-start', id: 'call-1', toolName: 'lookup' },
+          { type: 'tool-input-delta', id: 'call-1', delta: '{"query":"ad' },
+          { type: 'tool-input-end', id: 'call-1' },
+          { type: 'finish', finishReason: 'length', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+        ]),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    }) as LanguageModelV2;
+
+    const { output, chunks } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      model: () => model,
+      errorProcessors: [],
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(2),
+      tools: { lookup },
+      structuredOutput: { schema: z.object({ name: z.string() }) },
+      collectChunks: true,
+      fixtures: () => {},
+    });
+    return { output, chunks, executed: () => executed };
+  }
+
+  // COR-1547 (D1): the failed step ends the run, so a tool input it streamed never runs, as on plain.
+  // Before D1 the durable engines ran it with the arguments that had arrived (`{}` here).
+  it('runs no tool from a step that failed structured output validation', async () => {
+    const { output, chunks, executed } = await runTruncatedStepWithToolInput();
+
+    expect(chunks.filter(chunk => chunk.type === 'error')).toHaveLength(1);
+    expect(await output.finishReason).toBe('error');
+    expect(executed()).toBe(0);
+  });
+
+  // On plain, the structured-output error reaches the step's stream before its finish, so the
+  // stream drops the pending tool input instead of turning it into a call. A durable step validates
+  // after its model stream ended, and that stream has already turned the input into a `tool-call`
+  // with the arguments that arrived, which the step publishes. The reader's registration of the
+  // structured-output error cannot undo a call that is no longer pending.
+  const itFailsOnDurableEngines = isDurableEngineVariant(engine) ? it.fails : it;
+  itFailsOnDurableEngines('records no tool call from a step that failed structured output validation', async () => {
+    const { output, chunks } = await runTruncatedStepWithToolInput();
+
+    expect(chunks.filter(chunk => chunk.type === 'tool-call')).toEqual([]);
+    expect(await output.toolCalls).toEqual([]);
   });
 
   // COR-1547 (D1): an error processor that asks for a retry gets one, as on plain, and the retried

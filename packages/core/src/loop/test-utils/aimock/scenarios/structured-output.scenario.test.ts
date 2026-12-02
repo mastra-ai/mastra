@@ -1,6 +1,9 @@
+import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
 import { stepCountIs } from '@internal/ai-sdk-v5';
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
+import type { Processor } from '../../../../processors';
 import { createTool } from '../../../../tools';
 import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
 
@@ -64,6 +67,50 @@ describeForAllEngines(
 
       const object = await (output as unknown as { object: Promise<unknown> }).object;
       expect(schema.parse(object)).toEqual({ query: 'alpha', status: 'STATUS_OK:alpha' });
+    });
+
+    // COR-1547: the object must match the text the caller was shown. A processor that redacts the
+    // answer text redacts the object too, on every engine, including where the producer builds it.
+    it('builds the object from the answer text after an output processor rewrote it', async () => {
+      const schema = z.object({ city: z.string(), owner: z.string() });
+      const answer = JSON.stringify({ city: 'Paris', owner: 'alice@example.com' });
+      const redactEmail: Processor = {
+        id: 'redact-email',
+        processOutputStream: async ({ part }) =>
+          part.type === 'text-delta'
+            ? {
+                ...part,
+                payload: { ...part.payload, text: part.payload.text.replace('alice@example.com', '[redacted]') },
+              }
+            : part,
+      };
+      // One delta, so the value the processor rewrites never splits across chunks.
+      const model = new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+            { type: 'stream-start', warnings: [] },
+            { type: 'response-metadata', id: 'r-1', modelId: 'mock', timestamp: new Date(0) },
+            { type: 'text-start', id: 't' },
+            { type: 'text-delta', id: 't', delta: answer },
+            { type: 'text-end', id: 't' },
+            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+          ]),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        }),
+      }) as LanguageModelV2;
+
+      const { output } = await runLoopScenario({
+        engine,
+        llm: getMock(),
+        model: () => model,
+        prompt: 'Who owns the Paris office?',
+        structuredOutput: { schema },
+        agentOutputProcessors: [redactEmail],
+        fixtures: () => {},
+      });
+
+      expect(await output.text).toBe(JSON.stringify({ city: 'Paris', owner: '[redacted]' }));
+      expect(await output.object).toEqual({ city: 'Paris', owner: '[redacted]' });
     });
   },
   {},
