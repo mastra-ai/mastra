@@ -211,6 +211,44 @@ export class KnowledgeLinkRefreshIncompleteError extends Error {
 }
 
 /**
+ * The pages whose body links may resolve differently now that `affected` answer to what they do:
+ * an unresolved link by a ref one of them answers to, a link resolved to one of them, and a link
+ * resolved to a namesake by one of `names`. A namesake's other linkers name it by id or path, which
+ * a name can't change, so they are left out: their bodies are read once to tell, instead of each
+ * one being re-resolved (an importer re-creating a site's pages would otherwise re-resolve every
+ * page linking to the old copies, on every flush). A linker with no live page stays in: it keeps
+ * no links. `read` holds the namesake linkers' pages as read.
+ */
+async function linkSources(
+  storage: KnowledgeStorage,
+  input: { refs: Set<string>; affected: KnowledgePage[]; names: Set<string>; namesakes: Set<string> },
+): Promise<{ ids: string[]; read: Map<string, KnowledgePage> }> {
+  const own = new Set(input.affected.map(page => page.id));
+  const ids = new Set(await storage.listPageBodyLinkSources({ refs: [...input.refs], toPageIds: [...own] }));
+  const read = new Map<string, KnowledgePage>();
+  const others = [...input.namesakes].filter(id => !own.has(id));
+  if (!others.length) return { ids: [...ids], read };
+  const candidates = (await storage.listPageBodyLinkSources({ toPageIds: others })).filter(id => !ids.has(id));
+  if (!candidates.length) return { ids: [...ids], read };
+  const nameKeys = new Set([...input.names].map(name => knowledgeLinkRefKey(name)));
+  for (const page of await storage.getPages({ ids: candidates, read: 'all' })) read.set(page.id, page);
+  for (const id of candidates) {
+    const page = read.get(id);
+    if (!page || page.deletedAt) {
+      ids.add(id);
+      continue;
+    }
+    for (const ref of knowledgeBodyLinkRefs(page.body).keys()) {
+      if (nameKeys.has(knowledgeLinkRefKey(ref))) {
+        ids.add(id);
+        break;
+      }
+    }
+  }
+  return { ids: [...ids], read };
+}
+
+/**
  * Re-resolves the pages whose body links one of `pages` or names a ref one of them answers to now,
  * after they were created, renamed, moved, merged or deleted, in page id order up to
  * {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES}. With `withDescendants`, the pages' subtrees count too
@@ -226,7 +264,6 @@ export async function refreshKnowledgeLinksTo(
     ? (await Promise.all(pages.map(page => knowledgeSubtree(storage, page)))).flat()
     : pages;
   const refs = new Set<string>();
-  const targets = new Set(affected.map(page => page.id));
   const names = new Set<string>();
   for (const page of affected) {
     // A removed page still frees its name: a link left unresolved by the tie may now resolve.
@@ -236,21 +273,17 @@ export async function refreshKnowledgeLinksTo(
   // A page that now answers to a name can make a link by that name to another page ambiguous, or
   // claim it from another scope. Those links are stored resolved, so find them by their target.
   const crowded: string[] = [];
+  const namesakes = new Set<string>();
   for (const name of names) {
-    const namesakes = await storage.findPagesByName({
+    const found = await storage.findPagesByName({
       name,
       read: 'all',
       limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES + 1,
     });
-    if (namesakes.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) crowded.push(`"${name}"`);
-    for (const namesake of namesakes.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES)) targets.add(namesake.id);
+    if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) crowded.push(`"${name}"`);
+    for (const namesake of found.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES)) namesakes.add(namesake.id);
   }
-  const sources = (
-    await storage.listPageBodyLinkSources({
-      refs: [...refs],
-      toPageIds: [...targets],
-    })
-  ).sort();
+  const sources = (await linkSources(storage, { refs, affected, names, namesakes })).ids.sort();
   const crowdedError = () =>
     new KnowledgeLinkRefreshIncompleteError(
       `More than ${MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES} pages are named ${crowded.join(', ')}; links to the rest were left as they were`,
@@ -383,39 +416,46 @@ export async function repairKnowledgeLinks(storage: KnowledgeStorage, repair: Kn
   const parentIds = affected.flatMap(page => (!page.isScope && page.key && page.parentId ? [page.parentId] : []));
   const chains = parentIds.length ? await storage.getPageChains!({ ids: [...new Set(parentIds)], read: 'all' }) : {};
   const refs = new Set<string>();
-  const targets = new Set(affected.map(page => page.id));
   const names = new Set<string>();
   for (const page of affected) {
     const parents = !page.isScope && page.key && page.parentId ? (chains[page.parentId] ?? []) : [];
     for (const key of refKeysOf(page, parents)) refs.add(key);
     if (!page.deletedAt) names.add(page.name);
   }
+  const namesakes = new Set<string>();
   if (names.size) {
-    const namesakes = await storage.findPagesByNames!({
+    const byName = await storage.findPagesByNames!({
       names: [...names],
       read: 'all',
       limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES + 1,
     });
-    for (const found of Object.values(namesakes)) {
+    for (const found of Object.values(byName)) {
       if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) {
         throw new KnowledgeLinkRepairUnsupportedError('a name past the namesake limit');
       }
-      for (const namesake of found) targets.add(namesake.id);
+      for (const namesake of found) namesakes.add(namesake.id);
     }
   }
-  const sources = affected.length
-    ? await storage.listPageBodyLinkSources({ refs: [...refs], toPageIds: [...targets] })
-    : [];
+  const found = affected.length
+    ? await linkSources(storage, { refs, affected, names, namesakes })
+    : { ids: [], read: new Map<string, KnowledgePage>() };
+  const sources = found.ids;
   if (sources.length > MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
     throw new KnowledgeLinkRepairUnsupportedError('linking pages past the refresh limit');
   }
 
-  // Each page to rewrite, with its body as it is now: a refreshed source is re-read; a synced page
-  // is written from the row the flush left, as the sync would. A source that is gone keeps no links.
+  // Each page to rewrite, with its body as it is now: a refreshed source is re-read (unless finding
+  // it read it); a synced page is written from the row the flush left, as the sync would. A source
+  // that is gone keeps no links.
   const unread = sources.filter(id => !synced.has(id));
+  const toRead = unread.filter(id => !found.read.has(id));
   const live = new Map(
-    (unread.length ? await storage.getPages({ ids: unread, read: 'all' }) : []).map(page => [page.id, page]),
+    (toRead.length ? await storage.getPages({ ids: toRead, read: 'all' }) : []).map(page => [page.id, page]),
   );
+  for (const id of unread) {
+    const page = found.read.get(id);
+    if (page && !page.deletedAt) live.set(id, page);
+  }
   const rewrite = new Map<string, KnowledgePage | null>();
   for (const id of unread) rewrite.set(id, live.get(id) ?? null);
   for (const [id, page] of synced) rewrite.set(id, page);

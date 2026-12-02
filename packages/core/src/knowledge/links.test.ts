@@ -1,9 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { InMemoryDB } from '../storage/domains/inmemory-db';
 import { InMemoryKnowledgeStorage } from '../storage/domains/knowledge/inmemory';
 import { knowledgeLinkRefKey, MAX_KNOWLEDGE_PAGE_BODY_LINKS } from '../storage/domains/knowledge/pages';
-import { KnowledgeLinkRepairUnsupportedError, repairKnowledgeLinks } from './links';
+import {
+  KnowledgeLinkRepairUnsupportedError,
+  MAX_KNOWLEDGE_LINK_REFRESH_SOURCES,
+  refreshKnowledgeLinksTo,
+  repairKnowledgeLinks,
+  syncKnowledgePageBodyLinks,
+} from './links';
 
 const provenance = { author: 'user:alex' };
 
@@ -34,5 +40,74 @@ describe('repairKnowledgeLinks', () => {
     await expect(
       repairKnowledgeLinks(storage, { synced: [source], refreshed: [{ page: target, withDescendants: false }] }),
     ).rejects.toBeInstanceOf(KnowledgeLinkRepairUnsupportedError);
+  });
+});
+
+describe('a new page that shares a heavily linked name', () => {
+  // 150 pages link to an older "Home" by path, one more by name. A new "Home" elsewhere can only
+  // change the name link: the path links name a place, not a name.
+  async function setup() {
+    const storage = new InMemoryKnowledgeStorage({ db: new InMemoryDB() });
+    const { scope } = await storage.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      parentId: null,
+      provenance,
+    });
+    const old = await storage.createPage({ parentId: scope.id, key: 'old', name: 'Old', provenance });
+    const home = await storage.createPage({ parentId: old.id, key: 'home', name: 'Home', provenance });
+    const linkers = [];
+    for (let i = 0; i < MAX_KNOWLEDGE_LINK_REFRESH_SOURCES + 50; i++) {
+      const page = await storage.createPage({
+        parentId: old.id,
+        key: `p${i}`,
+        name: `Page ${i}`,
+        body: '[[org:acme#old/home]]',
+        provenance,
+      });
+      await syncKnowledgePageBodyLinks(storage, page);
+      linkers.push(page);
+    }
+    const byName = await storage.createPage({
+      parentId: scope.id,
+      key: 'by-name',
+      name: 'By name',
+      body: '[[Home]]',
+      provenance,
+    });
+    await syncKnowledgePageBodyLinks(storage, byName);
+    const fresh = await storage.createPage({ parentId: scope.id, key: 'home', name: 'Home', provenance });
+    const rewritten: string[] = [];
+    const replace = storage.replacePageBodyLinks.bind(storage);
+    vi.spyOn(storage, 'replacePageBodyLinks').mockImplementation(async input => {
+      rewritten.push(input.pageId);
+      return replace(input);
+    });
+    const apply = storage.applyPageWrites!.bind(storage);
+    vi.spyOn(storage, 'applyPageWrites').mockImplementation(async input => {
+      for (const write of input.writes) if (write.op === 'replace-links') rewritten.push(write.pageId);
+      return apply(input);
+    });
+    const links = async (page: { id: string }) =>
+      (await storage.listPageLinks({ pageIds: [page.id], read: 'all', direction: 'out' })).map(link => link.toPageId);
+    return { storage, home, fresh, byName, linkers, rewritten, links };
+  }
+
+  it('re-resolves only the name link when refreshed one by one', async () => {
+    const { storage, home, fresh, byName, linkers, rewritten, links } = await setup();
+    await refreshKnowledgeLinksTo(storage, [fresh]);
+    expect(rewritten).toEqual([byName.id]);
+    // "Home" is now ambiguous; the path links still reach the old one.
+    expect(await links(byName)).toEqual([]);
+    expect(await links(linkers[0]!)).toEqual([home.id]);
+  });
+
+  it('re-resolves only the name link in one batched repair', async () => {
+    const { storage, home, fresh, byName, linkers, rewritten, links } = await setup();
+    await repairKnowledgeLinks(storage, { synced: [fresh], refreshed: [{ page: fresh, withDescendants: false }] });
+    expect(rewritten.filter(id => id !== fresh.id)).toEqual([byName.id]);
+    expect(await links(byName)).toEqual([]);
+    expect(await links(linkers.at(-1)!)).toEqual([home.id]);
   });
 });

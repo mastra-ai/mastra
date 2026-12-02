@@ -61,13 +61,22 @@ const byPath = (n: number, tag: string, { body = 'body', childrenFirst = false }
  * save's, up to the settle slice's first read of unsettled nodes, and the slice's.
  */
 async function measuredRun(pathClient: Client, id: string) {
+  return (await measuredRuns(pathClient, id, ['b1']))('b1');
+}
+
+/** {@link measuredRun} for each of `bindingIds`, all importing into the same target: one run each, started on demand. */
+async function measuredRuns(pathClient: Client, id: string, bindingIds: string[]) {
   const knowledge = new Knowledge({
     scopes: { 'docs:$orgId': {} },
     storage: new LibSQLStore({ id, client: pathClient }),
-    importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    importers: bindingIds.map(bindingId => new Notes({ id: bindingId, target: 'docs:acme#site' })),
   });
+  return (bindingId: string) => measuredFlush(knowledge, pathClient, bindingId);
+}
+
+async function measuredFlush(knowledge: Knowledge, pathClient: Client, bindingId: string) {
   const host = knowledge.importers!.host;
-  const started = await host.startRun('b1');
+  const started = await host.startRun(bindingId);
   if (started.status !== 'started') throw new Error('run did not start');
   const importers = (await knowledge.getStorage()).importers!;
   let seq = 0;
@@ -318,6 +327,42 @@ describe('importer flush statements (LibSQL)', () => {
         expect(counts[`path ${n}`]).toBeLessThanOrEqual(24);
       }
       console.info('in-place rerun save statements', counts);
+    } finally {
+      pathClient.close();
+    }
+  });
+  it("creates pages named like another binding's heavily linked pages without re-resolving their linkers", async () => {
+    const pathClient = createClient({ url: `file:${join(dir, 'namesakes.db')}` });
+    try {
+      const runs = await measuredRuns(pathClient, 'namesake-statements', ['old', 'new']);
+      // An earlier import: 150 pages that each link its first page, as a site's pages link its home.
+      const old = await runs('old');
+      await old([{ op: 'upsert', item: { sourceId: 'root', title: 'Root', body: 'root' } }]);
+      const site = (from: number, n: number): KnowledgeImporterOp[] =>
+        Array.from({ length: n }, (_, k) => ({
+          op: 'upsert',
+          item: {
+            sourceId: `p-${from + k}`,
+            title: `Page ${from + k}`,
+            body: `body ${from + k}`,
+            parent: 'root',
+            links: from + k ? [{ sourceId: 'p-0' }] : [],
+          },
+        }));
+      for (let from = 0; from < 150; from += 50) await old(site(from, 50));
+      // A new import of the same site into its own folder: its pages share the old ones' names.
+      const fresh = await runs('new');
+      const created = await fresh(
+        Array.from({ length: 21 }, (_, i) => ({
+          op: 'upsert' as const,
+          item: { sourceId: `p-${i}`, title: `Page ${i}`, body: `body ${i}`, path: ['new', `${i}`] },
+        })),
+      );
+      expect(created.receipt).toMatchObject({ created: 22, refused: [], pending: false });
+      // Before, the old linkers of "Page 0" passed the batched repair's 100-page cap: the flush fell
+      // back to saving op by op and re-resolved them (2,237 statements).
+      expect(created.receipt).not.toHaveProperty('fallback');
+      expect(created.save + created.settle).toBeLessThanOrEqual(60);
     } finally {
       pathClient.close();
     }
