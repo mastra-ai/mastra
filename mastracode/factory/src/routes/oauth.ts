@@ -379,6 +379,9 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
           if ('accountId' in body && (typeof body.accountId !== 'string' || !body.accountId)) {
             return c.json({ error: 'invalid_account_id', message: 'accountId must be a non-empty string' }, 400);
           }
+          if (body.addAccount === true && 'accountId' in body) {
+            return c.json({ error: 'invalid_account_target', message: 'Send addAccount or accountId, not both' }, 400);
+          }
 
           let started: OAuthFlowStart;
           try {

@@ -480,12 +480,13 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
           same >= 0 && same !== aimed
             ? { accountId: held[same]!.id, ...(heldName ? { label: heldName } : {}) }
             : undefined;
-        const named = keepsName ? {} : label;
-        if (index === 0) return { ...fresh, ...named };
+        // Not keeping the held name replaces it, or clears it when the sign-in brings none.
+        if (index === 0) return { ...fresh, ...(keepsName ? {} : { label: options.label ?? null }) };
 
         if (index > 0) {
-          const { refreshFailedAt: _cleared, ...kept } = extras[index - 1]!;
-          extras[index - 1] = { ...kept, credential, ...named };
+          const { refreshFailedAt: _cleared, label: heldLabel, ...kept } = extras[index - 1]!;
+          const name = keepsName ? heldLabel : options.label;
+          extras[index - 1] = { ...kept, credential, ...(name ? { label: name } : {}) };
         } else if (held.length >= MAX_OAUTH_ACCOUNTS_PER_PROVIDER) {
           full = true;
           return null;
