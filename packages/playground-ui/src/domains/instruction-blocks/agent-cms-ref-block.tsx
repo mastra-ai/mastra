@@ -7,8 +7,8 @@ import { DisplayConditionsDialog } from './display-conditions-dialog';
 import type { InstructionBlock, RefInstructionBlock } from './types';
 import { Badge } from '@/ds/components/Badge';
 import { ContentBlock } from '@/ds/components/ContentBlocks';
+import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
-import { Popover, PopoverTrigger, PopoverContent } from '@/ds/components/Popover';
 import { Spinner } from '@/ds/components/Spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
@@ -18,6 +18,7 @@ import { IconDotGrid2x3 } from '@/ds/icons/central/IconDotGrid2x3';
 
 import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
+import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 import { Icon } from '@/ds/icons/Icon';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
 import { quietTextHover } from '@/ds/primitives/typography';
@@ -172,101 +173,58 @@ const RefBlockContent = ({
                 </div>
               )}
               {!readOnly && (
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label={`Open actions for ${promptBlock.name}`}
-                      className={cn(
-                        'rounded p-0.5 hover:bg-fill-subtle',
-                        !onRulesChange && 'ml-auto',
-                        quietTextHover,
-                        controlStateColorTransition,
-                      )}
-                    >
-                      <Icon className="size-3!">
-                        <IconChevronDownMedium />
-                      </Icon>
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-[280px] p-0">
-                    <div className="border-b border-border p-3">
-                      <Txt variant="column" tone="ink">
+                <DropdownMenu>
+                  <DropdownMenu.Trigger
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`Open actions for ${promptBlock.name}`}
+                    className={onRulesChange ? undefined : 'ml-auto'}
+                  >
+                    <IconChevronDownMedium />
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Content align="end" className="w-[280px]">
+                    <DropdownMenu.Label>
+                      <Txt as="span" variant="column" tone="ink" className="block">
                         {promptBlock.name}
                       </Txt>
                       {promptBlock.description && (
-                        <Txt variant="meta" tone="muted" className="mt-0.5 line-clamp-2">
+                        <Txt as="span" variant="meta" tone="muted" className="line-clamp-2">
                           {promptBlock.description}
                         </Txt>
                       )}
-                    </div>
-                    <div className="p-1">
-                      <button
-                        type="button"
-                        onClick={() => navigate(paths.cmsPromptBlockEditLink(block.promptBlockId))}
-                        className={cn(
-                          'text-foreground',
-                          'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-fill-subtle',
-                        )}
+                    </DropdownMenu.Label>
+                    <DropdownMenu.Separator />
+                    <DropdownMenu.Item onSelect={() => navigate(paths.cmsPromptBlockEditLink(block.promptBlockId))}>
+                      <IconSquareArrowTopRight />
+                      Open prompt
+                    </DropdownMenu.Item>
+                    {onDereference && (
+                      <DropdownMenu.Item
+                        onSelect={() => {
+                          debouncedSave.flush();
+                          onDereference(localContent);
+                        }}
                       >
-                        <Icon className="size-3.5! text-muted-foreground">
-                          <IconSquareArrowTopRight />
-                        </Icon>
-                        <Txt as="span" variant="meta" className="block">
-                          Open original
-                        </Txt>
-                      </button>
-                      {onDereference && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            debouncedSave.flush();
-                            onDereference(localContent);
-                          }}
-                          className={cn(
-                            'text-foreground',
-                            'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-fill-subtle',
-                          )}
-                        >
-                          <Icon className="size-3.5! text-muted-foreground">
-                            <IconCrossMedium />
-                          </Icon>
-                          <Txt as="span" variant="meta" className="block">
-                            De-reference block
-                          </Txt>
-                        </button>
-                      )}
-                      {onDelete && (
-                        <button
-                          type="button"
-                          className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-destructive-foreground hover:bg-fill-subtle"
-                          onClick={onDelete}
-                        >
-                          <Icon className="size-3.5!">
-                            <IconCrossMedium />
-                          </Icon>
-                          <Txt as="span" variant="meta" className="block">
-                            Remove block
-                          </Txt>
-                        </button>
-                      )}
-                    </div>
-                    {usedByAgents.length > 0 && (
-                      <div className="border-t border-border p-3">
-                        <Txt variant="meta" tone="muted" className="mb-1.5">
-                          Used by {usedByAgents.length} agent{usedByAgents.length !== 1 ? 's' : ''}
-                        </Txt>
-                        <div className="flex flex-col gap-1">
-                          {usedByAgents.map(agent => (
-                            <Txt key={agent.id} variant="meta" tone="ink" className="truncate">
-                              {agent.name}
-                            </Txt>
-                          ))}
-                        </div>
-                      </div>
+                        <IconSquareBehindSquare1 />
+                        Copy text into instructions
+                      </DropdownMenu.Item>
                     )}
-                  </PopoverContent>
-                </Popover>
+                    {onDelete && (
+                      <DropdownMenu.Item variant="destructive" onSelect={onDelete}>
+                        <IconCrossMedium />
+                        Remove from instructions
+                      </DropdownMenu.Item>
+                    )}
+                    {usedByAgents.length > 0 && (
+                      <>
+                        <DropdownMenu.Separator />
+                        <DropdownMenu.Label>
+                          Used by {usedByAgents.map(agent => agent.name).join(', ')}
+                        </DropdownMenu.Label>
+                      </>
+                    )}
+                  </DropdownMenu.Content>
+                </DropdownMenu>
               )}
             </div>
 
