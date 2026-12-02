@@ -242,6 +242,14 @@ describe('TracePanel', () => {
       expect(screen.queryByText('Host span detail')).toBeNull();
     });
 
+    it('keeps the span column open with no span selected when the host asks', async () => {
+      render(<Panel body={<TracePanel.Body main={spanTree()} span={<p>Host messages</p>} keepSpan />} />);
+
+      await treeRow('Root agent run');
+
+      expect(screen.getByText('Host messages')).toBeTruthy();
+    });
+
     it('draws the span slot once the reader opens a span', async () => {
       render(<Panel body={<TracePanel.Body main={spanTree()} span={<p>Host span detail</p>} />} />);
 

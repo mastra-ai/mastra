@@ -4,7 +4,12 @@ import { TraceStatus } from '@mastra/core/storage';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { TracesDataListOutputCell, TracesDataListStatusCell, TracesDataListTypeCell } from '../traces-data-list-cells';
+import {
+  TracesDataListNameCell,
+  TracesDataListOutputCell,
+  TracesDataListStatusCell,
+  TracesDataListTypeCell,
+} from '../traces-data-list-cells';
 
 afterEach(cleanup);
 
@@ -96,5 +101,21 @@ describe('TracesDataListOutputCell', () => {
     const { container } = render(<TracesDataListOutputCell status="success" />);
     expect(screen.getByText('-')).not.toBeNull();
     expect(container.querySelector(ERROR_COLOR)).toBeNull();
+  });
+});
+
+describe('TracesDataListNameCell', () => {
+  const NAME = 'Code Agent › tool: search_docs › skill: summarize';
+
+  it('cuts a long name off on one line by default', () => {
+    render(<TracesDataListNameCell name={NAME} />);
+    expect(screen.getByText(NAME).className).toContain('truncate');
+  });
+
+  it('wraps a long name onto a second line when asked', () => {
+    render(<TracesDataListNameCell name={NAME} wrap />);
+    const name = screen.getByText(NAME);
+    expect(name.className).toContain('line-clamp-2');
+    expect(name.className).not.toContain('truncate');
   });
 });
