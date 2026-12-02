@@ -874,6 +874,23 @@ describe('isolated thread scope on a real controller', () => {
     expect((await readMetadata(clone.id))?.recallScope).toBe('thread');
   }, 30_000);
 
+  it("gives a clone of a startup thread the startup thread's scope when the startup read failed", async () => {
+    const { session, readMetadata, recallScopes } = await createStoredController(() => 'thread');
+    const startupThreadId = session.thread.getId()!;
+    failNextSessionRead(session, startupThreadId);
+    await expect(
+      applyRecallScopeToStartupThread(session as never, new Date(0), {
+        recallScopes,
+        newThreadRecallScope: () => 'thread',
+      }),
+    ).rejects.toThrow('storage down');
+    await session.thread.create();
+
+    const clone = await session.thread.clone({ sourceThreadId: startupThreadId });
+    expect(await startRun(recallScopes, clone.id, readMetadata)).toBe('thread');
+    await vi.waitFor(async () => expect((await readMetadata(clone.id))?.recallScope).toBe('thread'));
+  }, 30_000);
+
   it('keeps running threads that share memory when their scope save fails', async () => {
     const { session, faults, readMetadata, recallScopes } = await createStoredController(() => 'resource');
     faults.failing = true;

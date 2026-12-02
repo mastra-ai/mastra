@@ -187,6 +187,8 @@ async function resolveThreadRecallScope(
   threadId: string,
   readMetadata: ReadThreadMetadata,
 ): Promise<RecallScope | undefined> {
+  // A startup thread whose row couldn't be read gets its scope first, also when it's a clone's source.
+  await recallScopes.startupRetries.get(threadId)?.();
   const known = recallScopes.scopes.get(threadId);
   if (known !== undefined) {
     const scope = await Promise.resolve(known).catch(() => undefined);
@@ -208,6 +210,7 @@ async function resolveStoredRecallScope(
   visited.add(threadId);
   const sourceThreadId = sourceThreadIdOf(metadata);
   if (!sourceThreadId || visited.has(sourceThreadId)) return 'resource';
+  await recallScopes.startupRetries.get(sourceThreadId)?.();
   const known = recallScopes.scopes.get(sourceThreadId);
   const knownScope = known === undefined ? undefined : await Promise.resolve(known).catch(() => undefined);
   if (knownScope) return knownScope;
