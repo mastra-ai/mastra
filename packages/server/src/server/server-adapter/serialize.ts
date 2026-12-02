@@ -75,12 +75,27 @@ function publicPayload(type: string, payload: Record<string, unknown>): Record<s
     return withPublicErrors(payload) as Record<string, unknown>;
   }
   const nestedField = NESTED_CHUNK_FIELD[type];
-  if (nestedField) return withField(payload, nestedField, withPublicErrors(payload[nestedField]));
+  if (nestedField) {
+    const nested = payload[nestedField];
+    // Only a framework chunk is walked. A tool's own written value (from USER) is sent as written.
+    return isFrameworkChunk(nested) ? withField(payload, nestedField, withPublicErrors(nested)) : payload;
+  }
   if (type === 'workflow-finish') return withField(payload, 'metadata', withPublicError(payload.metadata));
   if (type === 'finish' || type === 'step-finish') {
     return withField(payload, 'output', withPublicStepErrors(payload.output));
   }
   return withPublicError(payload);
+}
+
+/** Sources whose nested chunks come from the framework: a sub-agent, nested workflow, network or system. */
+const FRAMEWORK_CHUNK_SOURCES = new Set(['AGENT', 'WORKFLOW', 'NETWORK', 'SYSTEM']);
+
+/** A nested chunk is the framework's when it names a framework source or is itself a wrapper chunk. */
+function isFrameworkChunk(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const { from, type } = value as { from?: unknown; type?: unknown };
+  if (typeof from === 'string' && FRAMEWORK_CHUNK_SOURCES.has(from)) return true;
+  return typeof type === 'string' && type in NESTED_CHUNK_FIELD;
 }
 
 /** `holder.error` in its public form; any other holder is returned as is. */

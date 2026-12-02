@@ -301,6 +301,13 @@ describe('serializeStreamChunk', () => {
             payload: { output: { type: 'workflow-step-output', from: 'WORKFLOW', payload: { output: inner } } },
           }),
         ],
+        [
+          "a nested workflow's chunk",
+          (inner: unknown) => ({
+            type: 'workflow-step-output',
+            payload: { output: { ...(inner as object), from: 'WORKFLOW' } },
+          }),
+        ],
       ])('reaches the client through %s in the same form', (_wrapper, wrap) => {
         expect(JSON.stringify(received(wrap(errorChunk(failedModelCall()))))).toContain(JSON.stringify(PUBLIC_FORM));
       });
@@ -310,6 +317,20 @@ describe('serializeStreamChunk', () => {
 
         expect(received({ type: 'tool-output', payload: { toolCallId: 'c1', output } }).payload.output).toEqual(output);
       });
+
+      it.each(['tool-output', 'workflow-step-output'])(
+        "sends a tool's own written value with an error field byte for byte through %s",
+        type => {
+          const output = {
+            type: 'progress',
+            from: 'USER',
+            payload: { error: { name: 'QuotaWarning', message: 'near limit', detail: { used: 95 } } },
+          };
+          const chunk = { type, from: 'USER', payload: { toolCallId: 'c1', output } };
+
+          expect(serializeStreamChunk(chunk)).toEqual({ ok: true, json: JSON.stringify(chunk) });
+        },
+      );
     });
   });
 });
