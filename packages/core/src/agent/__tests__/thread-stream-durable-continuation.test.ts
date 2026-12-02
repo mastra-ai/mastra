@@ -6,6 +6,7 @@ import type { Agent } from '../agent';
 import { createDurableAgentStream, emitChunkEvent, emitErrorEvent, emitFinishEvent } from '../durable/stream-adapter';
 import { startRunStep } from '../run-lease-fence';
 import { AgentThreadStreamRuntime } from '../thread-stream-runtime';
+import { agentThreadStreamTopic } from '../thread-stream-topic';
 
 function setup() {
   const runtime = new AgentThreadStreamRuntime();
@@ -1156,6 +1157,123 @@ describe('work queued for after a run that parks with auto-resume on', () => {
       expect(JSON.stringify(turnInputs[0])).toContain('after this run');
       expect(h.runtime.getActiveThreadRunId({ threadId, resourceId }, h.pubsub)).not.toBe(h.runId);
     } finally {
+      first.cleanup();
+      await h.pubsub.close();
+    }
+  });
+});
+
+/**
+ * A process holding queued work behind a run parked in another process asks the run's holder to let go of the thread
+ * (`queued-input-waiting`); a holder whose run is parked with auto-resume on releases it and says so
+ * (`parked-run-released`), and the queued work starts in the process that holds it. (#30190, #32093)
+ */
+describe('queued work another process holds behind a parked run', () => {
+  const threadId = 'continuation-thread';
+  const resourceId = 'continuation-user';
+  const target = { resourceId, threadId };
+  const topic = agentThreadStreamTopic(resourceId, threadId);
+  const agentWith = (autoResumeSuspendedTools: boolean) => {
+    const turns: unknown[] = [];
+    const agent = {
+      id: 'continuation-agent',
+      getDefaultOptions: async () => ({ autoResumeSuspendedTools }),
+      stream: vi.fn(async (signal: unknown, options: { runId: string }) => {
+        turns.push(signal);
+        return { runId: options.runId };
+      }),
+    } as unknown as Agent<any, any, any, any>;
+    return { agent, turns };
+  };
+  /** An event as another process publishes it on the thread. */
+  const publishFromAnotherProcess = (h: ReturnType<typeof setup>, data: { type: string; runId: string }) =>
+    h.publishOriginal(topic, { type: data.type, runId: data.runId, data } as never);
+  const releases = (h: ReturnType<typeof setup>) =>
+    h.publish.mock.calls.filter(([, event]) => event.type === 'parked-run-released');
+
+  // Technical: a notice handled while a resume holds the run found it not releasable and was dropped, so once a
+  // failed resume ended its hold, the other process's queued work waited on the parked run for good. The notice is
+  // kept on the record until the run is released. (#30190, #32093)
+  it('lets go of the thread once a resume that held the run ends without resuming it (#30190, #32093)', async () => {
+    const h = setup();
+    const { agent } = agentWith(true);
+    const first = h.makeStream();
+    await first.ready;
+    try {
+      await h.runtime.registerRun(agent, first.output, h.options, h.pubsub, { continuation: 'across-suspension' });
+      await h.chunk('tool-call-suspended', { toolCallId: 'call-1', toolName: 'ask', suspendPayload: {} });
+      await vi.waitFor(() => expect(first.output.status).toBe('suspended'));
+      await vi.waitFor(() => expect(h.suspensions()).toHaveLength(1));
+
+      const endHold = h.runtime.holdParkedRunForResume(h.runId, h.pubsub);
+      await publishFromAnotherProcess(h, { type: 'queued-input-waiting', runId: h.runId, sourceId: 'another-process' });
+      // Long enough for the notice to be handled.
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(releases(h)).toHaveLength(0);
+      expect(h.runtime.getActiveThreadRunId(target, h.pubsub)).toBe(h.runId);
+
+      // The resume failed: the run is still parked.
+      endHold();
+      await vi.waitFor(() => expect(releases(h)).toHaveLength(1));
+      expect(h.runtime.getActiveThreadRunId(target, h.pubsub)).toBeUndefined();
+    } finally {
+      first.cleanup();
+      await h.pubsub.close();
+    }
+  });
+
+  // Technical: the sender drains its queued work when the run it waits behind is released. A notice about a stream
+  // the run has since moved on from (a late delivery, a replay) must not end the run there or take its lease. (#30190)
+  it('starts queued work only for a release of the stream it waits behind (#30190, #32093)', async () => {
+    const h = setup();
+    const holder = agentWith(false);
+    const sender = agentWith(true);
+    const peer = new AgentThreadStreamRuntime();
+    const first = h.makeStream();
+    await first.ready;
+    const peerView = await peer.subscribeToThread(sender.agent, target, h.pubsub);
+    const peerReading = (async () => {
+      for await (const _part of peerView.stream);
+    })();
+    try {
+      await h.runtime.registerRun(holder.agent, first.output, h.options, h.pubsub, {
+        continuation: 'across-suspension',
+      });
+      const streamId = (h.registrations()[0]![1] as { data: { streamId: string } }).data.streamId;
+      await h.chunk('tool-call-suspended', { toolCallId: 'call-1', toolName: 'ask', suspendPayload: {} });
+      await vi.waitFor(() => expect(h.suspensions()).toHaveLength(1));
+      await vi.waitFor(() => expect(peer.getActiveThreadRunId(target, h.pubsub)).toBe(h.runId));
+
+      const queued = peer.queueSignal(
+        sender.agent,
+        { type: 'user-message', contents: 'a note for after this run' },
+        target,
+        h.pubsub,
+      );
+      expect((await queued.accepted).action).toBe('deliver');
+
+      await publishFromAnotherProcess(h, {
+        type: 'parked-run-released',
+        runId: h.runId,
+        streamId: 'an-earlier-stream',
+        sourceId: 'another-process',
+      });
+      // Long enough for a turn the stale notice started to begin.
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(sender.turns).toHaveLength(0);
+      expect(peer.getActiveThreadRunId(target, h.pubsub)).toBe(h.runId);
+
+      await publishFromAnotherProcess(h, {
+        type: 'parked-run-released',
+        runId: h.runId,
+        streamId,
+        sourceId: 'another-process',
+      });
+      await vi.waitFor(() => expect(sender.turns).toHaveLength(1));
+      expect(JSON.stringify(sender.turns[0])).toContain('a note for after this run');
+    } finally {
+      peerView.unsubscribe();
+      await peerReading;
       first.cleanup();
       await h.pubsub.close();
     }

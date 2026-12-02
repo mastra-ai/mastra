@@ -605,6 +605,11 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
    */
   resumedUntracked?: boolean;
   /**
+   * Another process holds queued work behind this run (`queued-input-waiting`). Kept until the run is released, so a
+   * notice that arrives while a resume holds the run still counts once the hold ends. (#30190, #32093)
+   */
+  queuedInputElsewhere?: boolean;
+  /**
    * This record's retake gave up while its handoff was still in flight, so that handoff may yet install the run id
    * on a lease nothing here renews. Ending must leave such a lease to expire rather than release a successor's.
    * Kept on the record, not on the run id: a later execution reusing the id owns its own lease again.
@@ -1055,7 +1060,7 @@ type AgentThreadStreamRuntimeEvent =
    */
   | { type: 'queued-input-waiting'; runId: string; sourceId: string }
   /** The holder of run `runId`, parked with auto-resume on, let go of the thread for queued work. (#30190, #32093) */
-  | { type: 'parked-run-released'; runId: string; sourceId: string }
+  | { type: 'parked-run-released'; runId: string; streamId: string; sourceId: string }
   | { type: 'run-discarded'; runId: string; streamId: string }
   // Without a streamId the sender found the run through the thread lease, not a stream it watches.
   | { type: 'run-abort-requested'; runId: string; streamId?: string; clearPendingSignals?: boolean }
@@ -1228,7 +1233,7 @@ export class AgentThreadStreamRuntime {
    * Parked storage-backed runs letting go of their thread for queued input, one release at a time per run. `again`
    * records a trigger that arrived meanwhile, which checks the run again unless the release let go of the thread.
    */
-  #releasingParkedStoredRuns = new WeakMap<AgentThreadRunRecord<any>, { again: boolean; queuedElsewhere: boolean }>();
+  #releasingParkedStoredRuns = new WeakMap<AgentThreadRunRecord<any>, { again: boolean }>();
   // Some runtimes, such as Cloudflare Workers with a compatibility date before 2025-05-05, do not provide
   // FinalizationRegistry. There, an abandoned output that is never consumed keeps its prepared run until the
   // run finishes, is aborted, or the runtime state is reset; every other cleanup path is unchanged.
@@ -2553,14 +2558,16 @@ export class AgentThreadStreamRuntime {
         // Another process holds queued work behind a run parked here: release the run if it counts as ended for it.
         const record = state.threadRunsById.get(data.runId);
         if (data.sourceId === this.#getSourceId() || !record || state.threadKeysByRunId.get(data.runId) !== key) return;
-        void this.#startQueuedTurnAfterParkedRun(state, pubsub, key, record, { queuedElsewhere: true }).catch(error =>
-          this.#logParkedRunReleaseFailure(record, error),
-        );
+        record.queuedInputElsewhere = true;
+        this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, record);
       } else if (data?.type === 'parked-run-released') {
         // The run's holder let it go for queued work: queued work here starts as after the run's end.
         if (data.sourceId === this.#getSourceId() || state.activeThreadRunIds.get(key) !== data.runId) return;
         const record = state.threadRunsById.get(data.runId);
         if (record && record.registeredElsewhere === undefined) return;
+        // Only the released stream: a late or replayed notice must not end a resume of the run that registered since.
+        if (state.activeThreadStreamIds.get(key) !== data.streamId && record?.registeredElsewhere !== data.streamId)
+          return;
         state.activeThreadRunIds.delete(key);
         state.activeThreadStreamIds.delete(key);
         this.#notifyThreadEvents(state);
@@ -4909,7 +4916,6 @@ export class AgentThreadStreamRuntime {
     pubsub: PubSub | undefined,
     key: string,
     record: AgentThreadRunRecord<any>,
-    { queuedElsewhere = false }: { queuedElsewhere?: boolean } = {},
   ): Promise<void> {
     // The options the decision below reads. A resume of this record replaces them (`continueRun`), and can park the
     // run again with auto-resume off while this check awaits; that park checks again with the new options.
@@ -4930,7 +4936,7 @@ export class AgentThreadStreamRuntime {
       // Shutdown hands parked runs back as they are; it starts no new turns.
       !state.shutdownStreams.has(record.streamId) &&
       // A storage-backed run's input is a pending or queued row of its thread, read below.
-      (storageBacked || queuedElsewhere || this.#hasPendingThreadWork(state, key));
+      (storageBacked || record.queuedInputElsewhere === true || this.#hasPendingThreadWork(state, key));
     if (!canStart()) return;
     // A call's own option wins over the agent's default, as when the run was started.
     const autoResume =
@@ -4946,12 +4952,18 @@ export class AgentThreadStreamRuntime {
     }
     if (!canStart()) return;
     const released = storageBacked
-      ? await this.#releaseParkedStoredRunForInput(state, pubsub, key, record, canStart, queuedElsewhere)
+      ? await this.#releaseParkedStoredRunForInput(state, pubsub, key, record, canStart)
       : this.#releaseSupersededParkedRun(state, this.#getPubSub(pubsub), key, record.runId);
     // Queued work held in other processes starts there now, as after the run's end. The lease, if this process still
     // holds it for the run, is taken over from the run.
     if (released) {
-      this.#publish(pubsub, key, { type: 'parked-run-released', runId: record.runId, sourceId: this.#getSourceId() });
+      record.queuedInputElsewhere = false;
+      this.#publish(pubsub, key, {
+        type: 'parked-run-released',
+        runId: record.runId,
+        streamId: record.streamId,
+        sourceId: this.#getSourceId(),
+      });
     }
   }
 
@@ -4982,15 +4994,13 @@ export class AgentThreadStreamRuntime {
     key: string,
     record: AgentThreadRunRecord<any>,
     canStart: () => boolean,
-    queuedElsewhere: boolean,
   ): Promise<boolean> {
     const inFlight = this.#releasingParkedStoredRuns.get(record);
     if (inFlight) {
       inFlight.again = true;
-      inFlight.queuedElsewhere ||= queuedElsewhere;
       return false;
     }
-    const release = { again: false, queuedElsewhere: false };
+    const release = { again: false };
     this.#releasingParkedStoredRuns.set(record, release);
     let released = false;
     const { runId } = record;
@@ -5002,7 +5012,8 @@ export class AgentThreadStreamRuntime {
         // its taken rows, consumed ones included, would come back to another process's next run.
         const outcome = await state.storedSignals
           .runWrite(key, async (): Promise<'released' | 'kept' | 'retry'> => {
-            if (!holds() || !(queuedElsewhere || (await this.#hasStoredRunInput(state, key, record)))) return 'kept';
+            if (!holds() || !(record.queuedInputElsewhere || (await this.#hasStoredRunInput(state, key, record))))
+              return 'kept';
             // A resume that took its hold during the read keeps the run's signals for its next model request.
             if (!holds()) return 'kept';
             // `false`: the run was left open, as when its committed state isn't readable yet or a resume holds it.
@@ -5033,7 +5044,7 @@ export class AgentThreadStreamRuntime {
     } finally {
       this.#releasingParkedStoredRuns.delete(record);
       if (release.again && !released) {
-        this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, record, release.queuedElsewhere);
+        this.#startQueuedTurnAfterParkedRunLater(state, pubsub, key, record);
       }
     }
     // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
@@ -5075,9 +5086,8 @@ export class AgentThreadStreamRuntime {
     pubsub: PubSub | undefined,
     key: string,
     record: AgentThreadRunRecord<any>,
-    queuedElsewhere = false,
   ): void {
-    void this.#startQueuedTurnAfterParkedRun(state, pubsub, key, record, { queuedElsewhere }).catch(error =>
+    void this.#startQueuedTurnAfterParkedRun(state, pubsub, key, record).catch(error =>
       this.#logParkedRunReleaseFailure(record, error),
     );
   }
