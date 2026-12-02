@@ -139,7 +139,7 @@ describe('Model provider onboarding', () => {
 
         expect(screen.queryByRole('button', { name: 'Connect Mastra Gateway' })).not.toBeInTheDocument();
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-        expect(await screen.findByRole('combobox')).toHaveValue('Claude Opus 5.5');
+        expect(await screen.findByRole('button', { name: /default model: Claude Opus 5.5$/ })).toBeInTheDocument();
         await waitFor(() => expect(screen.getByRole('button', { name: 'Create factory' })).toBeEnabled());
         await user.click(screen.getByRole('button', { name: 'Create factory' }));
         expect(onCreate).toHaveBeenCalledWith({
@@ -251,7 +251,7 @@ describe('Model provider onboarding', () => {
 
       expect(await screen.findByText('Connected')).toBeVisible();
       expect(screen.getByText('Pay with your organization’s Mastra credits ($12.40 left)')).toBeVisible();
-      expect(await screen.findByRole('combobox')).toHaveValue('Claude Opus 5.5');
+      expect(await screen.findByRole('button', { name: /default model: Claude Opus 5.5$/ })).toBeInTheDocument();
       expect(screen.getByRole('radio', { name: 'Mastra Gateway' })).toBeChecked();
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
@@ -268,11 +268,11 @@ describe('Model provider onboarding', () => {
 
       renderModelSection();
       await user.click(await screen.findByRole('button', { name: 'Connect Mastra Gateway' }));
-      expect(await screen.findByRole('combobox')).toHaveValue('Claude Opus 5.5');
+      expect(await screen.findByRole('button', { name: /default model: Claude Opus 5.5$/ })).toBeInTheDocument();
 
       await user.click(screen.getByRole('radio', { name: 'Your own provider' }));
 
-      expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /default model:/ })).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Choose a provider' })).toBeVisible();
       expect(screen.getByRole('button', { name: 'Create factory' })).toBeDisabled();
     });
@@ -286,7 +286,7 @@ describe('Model provider onboarding', () => {
       const work = within(await screen.findByRole('group', { name: 'Factory work' }));
       expect(await work.findByRole('radio', { name: 'Mastra Gateway' })).toBeChecked();
       await user.click(screen.getByRole('button', { name: 'Connect Mastra Gateway' }));
-      expect(await work.findByRole('combobox')).toHaveValue('Claude Opus 5.5');
+      expect(await work.findByRole('button', { name: /default model: Claude Opus 5.5$/ })).toBeInTheDocument();
 
       const sessions = within(screen.getByRole('group', { name: 'Your sessions' }));
       expect(sessions.queryByRole('radio', { name: 'Mastra Gateway' })).not.toBeInTheDocument();
@@ -330,7 +330,7 @@ describe('Model provider onboarding', () => {
       renderModelSection();
       await user.click(await screen.findByRole('button', { name: 'Connect Mastra Gateway' }));
 
-      expect(await screen.findByRole('combobox')).toHaveValue('Claude Opus 5.5');
+      expect(await screen.findByRole('button', { name: /default model: Claude Opus 5.5$/ })).toBeInTheDocument();
       expect(screen.queryByText('No gateway credits left')).not.toBeInTheDocument();
     });
 
@@ -501,7 +501,7 @@ describe('Model provider onboarding', () => {
       const user = await createCustomProvider();
       await waitForMutationsIdle(client);
 
-      expect(await screen.findByRole('combobox')).toHaveValue('Model A');
+      expect(await screen.findByRole('button', { name: /default model: Model A$/ })).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
         repository: modelSectionRepository,
@@ -519,7 +519,7 @@ describe('Model provider onboarding', () => {
       const user = await createCustomProvider();
       await waitForMutationsIdle(client);
 
-      expect(await screen.findByRole('combobox')).toHaveValue('Model A');
+      expect(await screen.findByRole('button', { name: /default model: Model A$/ })).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
         repository: modelSectionRepository,
@@ -539,9 +539,11 @@ describe('Model provider onboarding', () => {
       await waitForMutationsIdle(client);
 
       expect(screen.getByRole('radio', { name: 'Personal accounts' })).toBeChecked();
-      expect(await within(screen.getByRole('group', { name: 'Your account' })).findByRole('combobox')).toHaveValue(
-        'Model A',
-      );
+      expect(
+        await within(screen.getByRole('group', { name: 'Your account' })).findByRole('button', {
+          name: /default model: Model A$/,
+        }),
+      ).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
         repository: modelSectionRepository,
@@ -633,7 +635,7 @@ describe('Model provider onboarding', () => {
       // Once the provider is set, the list closes and the lane shows the provider and its model.
       expect(screen.getByRole('button', { name: 'Provider: OpenAI' })).toBeInTheDocument();
       expect(screen.queryByRole('searchbox', { name: 'Search model providers' })).not.toBeInTheDocument();
-      expect(await screen.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+      expect(await screen.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
 
       await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
@@ -663,7 +665,7 @@ describe('Model provider onboarding', () => {
 
       const { onCreate } = renderModelSection();
       await chooseProvider(user, 'OpenAI');
-      expect(await screen.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+      expect(await screen.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
 
       await chooseProvider(user, 'Groq');
       await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
@@ -704,7 +706,7 @@ describe('Model provider onboarding', () => {
 
       const { onCreate } = renderModelSection();
       await chooseProvider(user, 'OpenAI');
-      expect(await screen.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+      expect(await screen.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
 
       await chooseSubscription(user, 'Continue with Anthropic');
       await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
@@ -824,7 +826,7 @@ describe('Model provider onboarding', () => {
       expect(dialog.queryByRole('button', { name: 'Everyone in org' })).not.toBeInTheDocument();
       await user.type(dialog.getByLabelText('API key for OpenAI'), 'sk-test');
       await user.click(dialog.getByRole('button', { name: 'Save' }));
-      expect(await screen.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+      expect(await screen.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
 
       await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
@@ -868,7 +870,7 @@ describe('Model provider onboarding', () => {
       expect(await screen.findByRole('button', { name: 'Choose a provider' })).toBeVisible();
       await chooseProvider(user, 'Amazon Bedrock');
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-      expect(await screen.findByRole('combobox')).toHaveValue('Claude Sonnet 4.5');
+      expect(await screen.findByRole('button', { name: /default model: Claude Sonnet 4.5$/ })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Create factory' })).toBeEnabled();
     });
   });
@@ -901,7 +903,7 @@ describe('Model provider onboarding', () => {
       await user.click(screen.getByRole('radio', { name: 'API key' }));
 
       await user.click(screen.getByRole('button', { name: 'OpenAI' }));
-      expect(await screen.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+      expect(await screen.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Create factory' })).toBeEnabled();
     });
 
@@ -980,7 +982,7 @@ describe('Model provider onboarding', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent(
         'Your previous model is no longer available. Choose another model.',
       );
-      expect(screen.getByRole('combobox')).toHaveValue('');
+      expect(screen.getByRole('button', { name: /default model: Select a default model$/ })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Create factory' })).toBeDisabled();
     });
 
@@ -1055,7 +1057,7 @@ describe('Model provider onboarding', () => {
           'Your OpenAI connection changed since you chose it. Connect it again or choose another provider.',
         ),
       ).toBeVisible();
-      expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /default model:/ })).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Create factory' })).toBeDisabled();
     });
   });
@@ -1073,7 +1075,7 @@ describe('Model provider onboarding', () => {
       const { onCreate } = renderModelSection({ local: true });
 
       await chooseProvider(user, 'OpenAI');
-      expect(await screen.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+      expect(await screen.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
         repository: modelSectionRepository,

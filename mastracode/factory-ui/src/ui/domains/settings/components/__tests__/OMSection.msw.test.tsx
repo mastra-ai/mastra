@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
@@ -16,12 +16,15 @@ const models: AvailableModelOption[] = [
   { id: 'openai/reflector-x', provider: 'openai', modelName: 'reflector-x', hasApiKey: true },
 ];
 
-async function pickOption(user: ReturnType<typeof userEvent.setup>, trigger: HTMLElement, name: RegExp) {
+/** A role's model picker. Its name reads the role and the model it runs on, e.g. "Observer model: Auto (GPT-5.4 Mini)". */
+function modelPicker(role: 'Observer' | 'Reflector') {
+  return screen.getByRole('button', { name: new RegExp(`^${role} model: `) });
+}
+
+async function pickOption(user: ReturnType<typeof userEvent.setup>, trigger: HTMLElement, name: string | RegExp) {
   await user.click(trigger);
-  const option = await screen.findByRole('option', { name });
-  fireEvent.pointerDown(option, { pointerType: 'mouse' });
-  fireEvent.click(option, { detail: 1 });
-  await waitFor(() => expect(screen.queryByRole('option', { name })).not.toBeInTheDocument());
+  await user.click(await screen.findByRole('option', { name }));
+  await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
 }
 
 const baseConfig: OMConfigInfo = {
@@ -86,8 +89,8 @@ describe('OMSection', () => {
     expect(screen.getByText(/model calls may fail until credentials are configured/)).toBeInTheDocument();
     expect(screen.queryByText('Enabled')).not.toBeInTheDocument();
     // A configured model that is no longer in the catalog still shows, by name.
-    expect(screen.getByRole('combobox', { name: 'Observer model' })).toHaveValue('Observer X');
-    expect(screen.getByRole('combobox', { name: 'Reflector model' })).toHaveValue('Gemini 3.5 Flash');
+    expect(modelPicker('Observer')).toHaveAccessibleName('Observer model: Observer X');
+    expect(modelPicker('Reflector')).toHaveAccessibleName('Reflector model: Gemini 3.5 Flash');
   });
 
   it('displays auto intent with its effective model and resets one role independently', async () => {
@@ -126,16 +129,21 @@ describe('OMSection', () => {
     renderWithProviders(<OMSection models={models} />);
 
     await screen.findByDisplayValue('1,000');
-    const observerTrigger = screen.getByRole('combobox', { name: 'Observer model' });
-    const reflectorTrigger = screen.getByRole('combobox', { name: 'Reflector model' });
-    expect(observerTrigger).toHaveValue('Auto (GPT-5.4 Mini)');
-    expect(reflectorTrigger).toHaveValue('Reflector X');
+    expect(modelPicker('Observer')).toHaveAccessibleName('Observer model: Auto (GPT-5.4 Mini)');
+    expect(modelPicker('Reflector')).toHaveAccessibleName('Reflector model: Reflector X');
 
-    await pickOption(user, reflectorTrigger, /^Auto/);
+    // A role already on Auto has nothing to go back to.
+    await user.click(modelPicker('Observer'));
+    await screen.findByRole('listbox');
+    expect(screen.queryByRole('option', { name: 'Use Auto' })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
+
+    await pickOption(user, modelPicker('Reflector'), 'Use Auto');
 
     await waitFor(() => expect(requestBody).toEqual({ modelId: 'auto' }));
-    await waitFor(() => expect(reflectorTrigger).toHaveValue('Auto (GPT-5.4 Mini)'));
-    expect(observerTrigger).toHaveValue('Auto (GPT-5.4 Mini)');
+    await waitFor(() => expect(modelPicker('Reflector')).toHaveAccessibleName('Reflector model: Auto (GPT-5.4 Mini)'));
+    expect(modelPicker('Observer')).toHaveAccessibleName('Observer model: Auto (GPT-5.4 Mini)');
   });
 
   it('finds a model by its provider and raw id as well as its name', async () => {
@@ -151,33 +159,50 @@ describe('OMSection', () => {
       />,
     );
 
-    const search = await screen.findByRole('combobox', { name: 'Observer model' });
-    await user.clear(search);
+    await screen.findByDisplayValue('1,000');
+    await user.click(modelPicker('Observer'));
+    const search = await screen.findByPlaceholderText('Search models');
     await user.type(search, 'anthropic');
     await waitFor(() =>
-      expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual([
-        'Claude Haiku 4.5anthropic/claude-haiku-4-5',
-      ]),
+      expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Claude Haiku 4.5']),
     );
 
     await user.clear(search);
     await user.type(search, 'claude-haiku');
-    expect(await screen.findByRole('option', { name: /Claude Haiku 4\.5/ })).toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: 'Claude Haiku 4.5' })).toBeInTheDocument();
   });
 
-  it('offers a typed provider/model ID that is not in the catalog first', async () => {
-    server.use(http.get(OM_URL, () => HttpResponse.json({ config: baseConfig })));
+  it('saves a typed provider/model ID that is not in the catalog', async () => {
+    let requestBody: unknown;
+    server.use(
+      http.get(OM_URL, () => HttpResponse.json({ config: baseConfig })),
+      http.put(`${OM_URL}/observer/model`, async ({ request }) => {
+        requestBody = await request.json();
+        return HttpResponse.json({
+          ok: true,
+          config: {
+            ...baseConfig,
+            observer: { model: 'acme/reasoner-2', effectiveModelId: 'acme/reasoner-2', providerStatus: 'available' },
+            observerModelId: 'acme/reasoner-2',
+          },
+        });
+      }),
+    );
 
     const user = userEvent.setup();
     renderWithProviders(<OMSection models={models} />);
 
-    const search = await screen.findByRole('combobox', { name: 'Observer model' });
-    await user.clear(search);
-    await user.type(search, 'acme/reasoner-2');
-
+    await screen.findByDisplayValue('1,000');
+    await user.click(modelPicker('Observer'));
+    await user.type(await screen.findByPlaceholderText('Search models'), 'acme/reasoner-2');
     await waitFor(() =>
-      expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Use “acme/reasoner-2”']),
+      expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Use acme/reasoner-2']),
     );
+    await user.click(screen.getByRole('option', { name: 'Use acme/reasoner-2' }));
+
+    await waitFor(() => expect(requestBody).toEqual({ modelId: 'acme/reasoner-2' }));
+    // Not in the catalog, it still shows as picked, by name.
+    await waitFor(() => expect(modelPicker('Observer')).toHaveAccessibleName('Observer model: Reasoner 2'));
   });
 
   it('loads the observer, reflector, thresholds, and attachment setting', async () => {
@@ -193,8 +218,8 @@ describe('OMSection', () => {
     expect(await screen.findByRole('status', { name: 'Loading observational-memory settings' })).toBeInTheDocument();
     expect(await screen.findByDisplayValue('1,000')).toBeInTheDocument();
     expect(screen.getByDisplayValue('2,000')).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: 'Observer model' })).toHaveValue('Observer X');
-    expect(screen.getByRole('combobox', { name: 'Reflector model' })).toHaveValue('Reflector X');
+    expect(modelPicker('Observer')).toHaveAccessibleName('Observer model: Observer X');
+    expect(modelPicker('Reflector')).toHaveAccessibleName('Reflector model: Reflector X');
     expect(screen.getByRole('radio', { name: 'Auto' })).toHaveAttribute('aria-checked', 'true');
   });
 
@@ -274,9 +299,9 @@ describe('OMSection', () => {
     await user.clear(input);
     await user.type(input, '3000');
     // The model pickers lock while any save is pending, so their unlocking marks the first save landing.
-    expect(screen.getByRole('combobox', { name: 'Observer model' })).toBeDisabled();
+    expect(modelPicker('Observer')).toBeDisabled();
     releaseFirstSave();
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Observer model' })).toBeEnabled());
+    await waitFor(() => expect(modelPicker('Observer')).toBeEnabled());
     expect(input).toHaveValue('3000');
 
     await user.click(document.body);
@@ -329,9 +354,9 @@ describe('OMSection', () => {
     const user = userEvent.setup();
     renderWithProviders(<OMSection models={models} />);
 
-    const observerTrigger = await screen.findByRole('combobox', { name: 'Observer model' });
-    expect(observerTrigger).toHaveValue('Observer X');
-    await pickOption(user, observerTrigger, /openai\/reflector-x/);
+    await screen.findByDisplayValue('1,000');
+    expect(modelPicker('Observer')).toHaveAccessibleName('Observer model: Observer X');
+    await pickOption(user, modelPicker('Observer'), 'Reflector X');
 
     await waitFor(() => expect(requestBody).toEqual({ modelId: 'openai/reflector-x' }));
   });

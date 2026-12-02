@@ -146,12 +146,11 @@ describe('MemorySettings', () => {
     renderMemory();
 
     const personal = screen.getByRole('region', { name: 'Personal memory' });
-    const search = await within(personal).findByRole('combobox', { name: 'Observer model' });
-    await user.clear(search);
-    await user.type(search, 'llm');
+    await user.click(await within(personal).findByRole('button', { name: /^Observer model: / }));
+    await user.type(await screen.findByPlaceholderText('Search models'), 'llm');
 
-    expect(await screen.findByRole('option', { name: /my-llm\/m1/ })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: /team-llm\/t1/ })).not.toBeInTheDocument();
+    // `team-llm/t1` reads "T1": only the organization's credentials reach it.
+    await waitFor(() => expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['M1']));
   });
 
   it('keeps memory settings open for a custom endpoint that shares a built-in provider name', async () => {

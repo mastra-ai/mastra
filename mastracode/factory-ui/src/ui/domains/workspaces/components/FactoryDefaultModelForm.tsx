@@ -3,7 +3,7 @@ import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 
-import { ModelCombobox } from '../../settings/components/ModelCombobox';
+import { SettingsModelPicker } from '../../settings/components/SettingsModelPicker';
 import { SharedCredentialNotice } from '../../settings/components/SharedCredentialNotice';
 import type { OnboardingModelLane } from '../hooks/useOnboardingModelLane';
 import { MastraGatewayCreditsNotice } from './MastraGatewayCreditsNotice';
@@ -46,11 +46,12 @@ export function FactoryDefaultModelForm({ scope, lane }: FactoryDefaultModelForm
     <div className="flex flex-col gap-3">
       <Field>
         <FieldLabel>{label}</FieldLabel>
-        <ModelCombobox
+        <SettingsModelPicker
           models={catalog.models}
           value={lane.modelId ?? ''}
           onValueChange={lane.pickModel}
           placeholder="Select a default model"
+          aria-label={label}
         />
       </Field>
       {lane.pickUnavailable && (

@@ -84,7 +84,7 @@ describe('provider connection recovery', () => {
       expect(starts).toEqual([{ mode: 'device-code', scope }]);
       await waitFor(() => expect(pollStatuses).toContain('pending'));
       approved = true;
-      expect(await screen.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+      expect(await screen.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
       await waitForMutationsIdle(client);
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       expect(pollStatuses.filter(status => status === 'complete')).toEqual(['complete']);
@@ -106,7 +106,7 @@ describe('provider connection recovery', () => {
     const { client } = renderModelSection({ draft: { modelScope: 'factory' } });
     await chooseSubscription(user, 'Continue with OpenAI');
     expect(await screen.findByRole('alert')).toHaveTextContent('Authorization expired');
-    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /default model:/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitForMutationsIdle(client);
     expect(cancelled).toEqual([session.sessionId]);
@@ -174,7 +174,7 @@ describe('provider connection recovery', () => {
     expect(screen.getByRole('button', { name: 'Provider: OpenAI' })).toBeEnabled();
     empty = false;
     await user.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+    expect(await screen.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
   });
 
   it('does not present deployment-managed access as a personal API key', async () => {

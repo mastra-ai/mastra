@@ -22,7 +22,7 @@ import {
   useUpdateOMThresholds,
 } from '../../../../hooks/use-om';
 import type { AvailableModelOption } from '../../../../hooks/useAvailableModels';
-import { ModelCombobox } from './ModelCombobox';
+import { SettingsModelPicker } from './SettingsModelPicker';
 
 type AttachmentChoice = 'auto' | 'on' | 'off';
 type OMRole = 'observer' | 'reflector';
@@ -209,13 +209,12 @@ export function OMSection({
             />
           </OMRow>
           <OMRow as="li" rail="node" label="Observer" info="Summarizes the conversation into observations.">
-            <ModelCombobox
+            <SettingsModelPicker
               models={models}
               value={config.observer.model}
               auto={{ effectiveModelId: config.observer.effectiveModelId }}
               placeholder="Select observer model"
               aria-label="Observer model"
-              size="sm"
               disabled={busy}
               onValueChange={modelId => switchModel('observer', modelId)}
             />
@@ -232,13 +231,12 @@ export function OMSection({
             />
           </OMRow>
           <OMRow as="li" rail="node" label="Reflector" info="Distills observations into longer-term memory.">
-            <ModelCombobox
+            <SettingsModelPicker
               models={models}
               value={config.reflector.model}
               auto={{ effectiveModelId: config.reflector.effectiveModelId }}
               placeholder="Select reflector model"
               aria-label="Reflector model"
-              size="sm"
               disabled={busy}
               onValueChange={modelId => switchModel('reflector', modelId)}
             />

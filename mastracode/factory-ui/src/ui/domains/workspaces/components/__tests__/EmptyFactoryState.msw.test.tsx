@@ -268,7 +268,7 @@ describe('Draft Factory onboarding', () => {
     const accounts = await findActiveSection('Accounts');
     expect(await accounts.findByRole('radio', { name: 'Company account' })).toBeChecked();
     await chooseProvider(user, 'OpenAI', modelSection);
-    expect(await modelSection.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+    expect(await modelSection.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
     expect(writes).toEqual([]);
     expect(within(screen.getByRole('region', { name: 'Work' })).getByText('GitHub')).toBeInTheDocument();
 
@@ -281,9 +281,9 @@ describe('Draft Factory onboarding', () => {
     expect(codebase.getByText('team/backend')).toBeInTheDocument();
     expect(codebase.getByText('develop')).toBeInTheDocument();
 
-    expect(await reopened.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+    expect(await reopened.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
     await chooseProvider(user, 'Anthropic', reopened);
-    await reopened.findByRole('combobox');
+    await reopened.findByRole('button', { name: /default model:/ });
     expect(writes).toEqual([]);
     expect(readOnboardingDraft().model?.providerId).toBe('anthropic');
     await user.click(screen.getByRole('button', { name: 'Create factory' }));
@@ -395,7 +395,7 @@ describe('Draft Factory onboarding', () => {
     seedOnboarding('model', { modelScope: 'factory', repository: otherRepo, workConfirmed: true, model });
     const view = renderOnboarding();
     const modelSection = await findActiveSection('Model');
-    expect(await modelSection.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+    expect(await modelSection.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
     view.unmount();
     persistOnboardingStep('vcs');
     renderOnboarding();
@@ -425,7 +425,7 @@ describe('Draft Factory onboarding', () => {
     const user = userEvent.setup();
     renderOnboarding();
     const modelSection = await findActiveSection('Model');
-    expect(await modelSection.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+    expect(await modelSection.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Change work' }));
     await findActiveSection('Work');
@@ -707,7 +707,7 @@ describe('Personal Factory model', () => {
     expect(accounts.getByRole('radio', { name: 'Personal accounts' })).toBeChecked();
     const account = within(modelSection.getByRole('group', { name: 'Your account' }));
     await chooseProvider(user, 'Anthropic', account);
-    await account.findByRole('combobox');
+    await account.findByRole('button', { name: /default model:/ });
     expect(writes).toEqual([]);
     await user.click(await enabledCreateButton());
     await screen.findByRole('heading', { name: 'Factory ready' });
@@ -728,7 +728,7 @@ describe('Personal Factory model', () => {
     const modelSection = await findActiveSection('Model');
     const accounts = await findActiveSection('Accounts');
     expect(await accounts.findByRole('radio', { name: 'Company account' })).toBeChecked();
-    expect(await modelSection.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+    expect(await modelSection.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
     expect(readOnboardingDraft().repository).toEqual(repo);
     expect(writes).toEqual([]);
   });
@@ -779,7 +779,7 @@ describe('Account presets', () => {
         const dialog = within(await screen.findByRole('dialog'));
         await user.type(dialog.getByLabelText(`API key for ${providerName}`), 'test-key');
         await user.click(dialog.getByRole('button', { name: 'Save' }));
-        await lane.findByRole('combobox');
+        await lane.findByRole('button', { name: /default model:/ });
       };
       // Without a Mastra Gateway each lane starts on an empty provider picker.
       if (scope !== 'user') await connectWithKey(modelSection, 'OpenAI');
@@ -857,7 +857,7 @@ describe('Account presets', () => {
     const dialog = within(await screen.findByRole('dialog'));
     await user.type(dialog.getByLabelText('Authorization code'), 'demo-code');
     await user.click(dialog.getByRole('button', { name: 'Complete sign in' }));
-    await sessions.findByRole('combobox');
+    await sessions.findByRole('button', { name: /default model:/ });
     expect(signInStarts).toEqual([{ mode: 'paste-code', scope: 'user' }]);
     await user.click(await enabledCreateButton());
     await screen.findByRole('heading', { name: 'Factory ready' });
@@ -885,7 +885,7 @@ describe('Account presets', () => {
     seedOnboarding('model', { repository: repo, workConfirmed: true, modelScope: 'hybrid', model });
     renderOnboarding();
     const modelSection = await findActiveSection('Model');
-    expect(await modelSection.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+    expect(await modelSection.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
     const sessions = within(modelSection.getByRole('group', { name: 'Your sessions' }));
     expect(await sessions.findByRole('button', { name: 'Choose a provider' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create factory' })).toBeDisabled();
@@ -939,7 +939,7 @@ describe('Account presets', () => {
     renderOnboarding();
     const account = within(await screen.findByRole('group', { name: 'Your account' }));
     await chooseProvider(user, 'OpenAI', account);
-    expect(await account.findByRole('combobox')).toHaveValue('GPT-6.1 Sol');
+    expect(await account.findByRole('button', { name: /default model: GPT-6.1 Sol$/ })).toBeInTheDocument();
     await user.click(await enabledCreateButton());
     await screen.findByRole('heading', { name: 'Factory ready' });
     expect(writes.find(item => item.path === 'personal-model')?.body).toEqual({ modelId: 'openai/gpt-6.1-sol' });
@@ -983,7 +983,7 @@ describe('Account presets', () => {
     expect(screen.getByRole('button', { name: 'Create factory' })).toBeDisabled();
 
     answerDefault();
-    expect(await account.findByRole('combobox')).toHaveValue('GPT-6.1 Sol');
+    expect(await account.findByRole('button', { name: /default model: GPT-6.1 Sol$/ })).toBeInTheDocument();
     await user.click(await enabledCreateButton());
     await screen.findByRole('heading', { name: 'Factory ready' });
     expect(writes.find(item => item.path === 'personal-model')?.body).toEqual({ modelId: 'openai/gpt-6.1-sol' });
@@ -1006,7 +1006,7 @@ describe('Account presets', () => {
     view.unmount();
     renderOnboarding();
     const reloaded = await findActiveSection('Model');
-    expect(await reloaded.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+    expect(await reloaded.findByRole('button', { name: /default model: GPT-5.6 Sol$/ })).toBeInTheDocument();
     expect(readOnboardingDraft().personal).toEqual(personalModel);
     expect(reloaded.queryByRole('group', { name: 'Your sessions' })).not.toBeInTheDocument();
     await user.click(await enabledCreateButton());
@@ -1025,7 +1025,7 @@ describe('Account presets', () => {
     expect(screen.queryByRole('region', { name: 'Accounts' })).not.toBeInTheDocument();
     expect(modelSection.getByText('Local connection')).toBeInTheDocument();
     await chooseProvider(user, 'OpenAI', modelSection);
-    await modelSection.findByRole('combobox');
+    await modelSection.findByRole('button', { name: /default model:/ });
     await user.click(await enabledCreateButton());
     await screen.findByRole('heading', { name: 'Factory ready' });
     expect(writes.filter(item => item.path === 'personal-model')).toEqual([]);

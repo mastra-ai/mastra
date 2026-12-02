@@ -63,7 +63,7 @@ describe('provider method and scope are independent choices', () => {
     expect(dialog.getByText(/Everyone in your organization can use this key\./)).toBeInTheDocument();
     await user.type(dialog.getByLabelText('API key for Anthropic'), 'test-key');
     await user.click(dialog.getByRole('button', { name: 'Save' }));
-    expect(await screen.findByRole('combobox')).toHaveValue('Claude Fable 5');
+    expect(await screen.findByRole('button', { name: /default model: Claude Fable 5$/ })).toBeInTheDocument();
     expect(writes).toEqual([{ key: 'test-key', envVar: 'ANTHROPIC_API_KEY', scope: 'org' }]);
   });
 
@@ -73,7 +73,7 @@ describe('provider method and scope are independent choices', () => {
     const user = userEvent.setup();
     renderModelSection({ draft: { modelScope: 'factory' } });
     await chooseProvider(user, 'Anthropic');
-    expect(await screen.findByRole('combobox')).toHaveValue('Claude Fable 5');
+    expect(await screen.findByRole('button', { name: /default model: Claude Fable 5$/ })).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -98,7 +98,7 @@ describe('provider method and scope are independent choices', () => {
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText(/Everyone in your organization.*replaces the existing connection/)).toBeInTheDocument();
     expect(starts).toEqual([{ mode: 'paste-code', scope: 'org' }]);
-    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /default model:/ })).not.toBeInTheDocument();
   });
 
   it('connects personal sign-in without reusing or replacing the organization connection', async () => {
@@ -136,7 +136,7 @@ describe('provider method and scope are independent choices', () => {
     expect(starts).toEqual([{ mode: 'paste-code', scope: 'user' }]);
     await user.type(dialog.getByLabelText('Authorization code'), 'demo-code');
     await user.click(dialog.getByRole('button', { name: 'Complete sign in' }));
-    expect(await screen.findByRole('combobox')).toHaveValue('Claude Fable 5');
+    expect(await screen.findByRole('button', { name: /default model: Claude Fable 5$/ })).toBeInTheDocument();
   });
 
   it('warns that a personal API key replaces personal sign-in and saves only at user scope', async () => {
@@ -164,6 +164,6 @@ describe('provider method and scope are independent choices', () => {
     await user.click(dialog.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(writes).toEqual([{ key: 'test-key', envVar: 'ANTHROPIC_API_KEY', scope: 'user' }]);
-    expect(await screen.findByRole('combobox')).toHaveValue('Claude Fable 5');
+    expect(await screen.findByRole('button', { name: /default model: Claude Fable 5$/ })).toBeInTheDocument();
   });
 });
