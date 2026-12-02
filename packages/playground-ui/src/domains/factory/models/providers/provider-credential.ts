@@ -98,9 +98,9 @@ export function accountLabel(account: ProviderAccountInfo, index: number): strin
   return account.label ?? `Account ${index + 1}`;
 }
 
-/** Whose subscription it is, when the account's name doesn't already say. */
+/** Whose subscription it is, unless the account's name is the owner already. */
 export function accountOwnerDetail(account: ProviderAccountInfo, label: string): string | undefined {
-  return account.owner && !label.includes(account.owner) ? account.owner : undefined;
+  return account.owner && label !== account.owner ? account.owner : undefined;
 }
 
 /** A provider's only account, under the provider's name: its name, and whose it is when the name doesn't say. */
