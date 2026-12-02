@@ -81,12 +81,17 @@ export function configureTokenCreateCommand(command: Command<[string]>) {
   ];
   return command
     .description('Create a new API token with explicit permissions')
-    .requiredOption('--permissions <permissions>', 'permissions to grant, comma-separated (repeatable)', collect, [])
+    .option('--permissions <permissions>', 'required permissions to grant, comma-separated (repeatable)', collect, [])
+    .option('--permission <permission>', 'alias for --permissions (repeatable)', collect, [])
     .option('--projects <projects>', 'restrict access to these project IDs, comma-separated (repeatable)', collect);
 }
 
-export async function createTokenAction(name: string, options: { permissions?: string[]; projects?: string[] } = {}) {
-  if (!options.permissions?.length) {
+export async function createTokenAction(
+  name: string,
+  options: { permissions?: string[]; permission?: string[]; projects?: string[] } = {},
+) {
+  const permissions = [...(options.permissions ?? []), ...(options.permission ?? [])];
+  if (!permissions.length) {
     throw new Error(
       'Explicit permissions are required. Pass --permissions <permission,...>, for example: --permissions agents:read',
     );
@@ -95,7 +100,7 @@ export async function createTokenAction(name: string, options: { permissions?: s
   const orgId = await resolveOrgId();
   if (!orgId) throw new Error('No organization selected. Run: mastra auth orgs switch');
 
-  const result = await createToken(token, orgId, name, options.permissions, options.projects);
+  const result = await createToken(token, orgId, name, permissions, options.projects);
 
   console.info('\nToken created successfully!\n');
   console.info(`  Name:    ${name}`);

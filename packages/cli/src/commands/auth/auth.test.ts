@@ -189,7 +189,9 @@ describe('loginAction', () => {
 
       const hintIndex = tokenHintCallIndex();
       expect(hintIndex).toBeGreaterThanOrEqual(0);
-      expect(warnSpy.mock.calls[hintIndex]![0]).toContain('mastra auth tokens create');
+      expect(warnSpy.mock.calls[hintIndex]![0]).toContain(
+        'mastra auth tokens create <NAME> --permissions <PERMISSIONS>',
+      );
       expect(warnSpy.mock.calls[hintIndex]![0]).toContain('MASTRA_ORG_ID');
       expect(warnSpy.mock.calls[hintIndex]![0]).toContain('mastra auth login');
       expect(mockLogin).toHaveBeenCalled();

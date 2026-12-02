@@ -126,6 +126,21 @@ describe('auth tokens create command', () => {
     expect(lastBody).toBeUndefined();
   });
 
+  it('preserves scripts using repeated --permission flags', async () => {
+    await runCreate(['--permission', 'databases:write', '--permission', 'agents:read']);
+    expect(lastBody).toEqual({ name: 'ci', permissions: ['databases:write', 'agents:read'] });
+  });
+
+  it.each(['', ' ', ','])('rejects empty legacy --permission %j without minting', async value => {
+    await expect(runCreate(['--permission', value])).rejects.toThrow(/Explicit permissions are required/);
+    expect(lastBody).toBeUndefined();
+  });
+
+  it('combines both permission spellings without dropping or duplicating grants', async () => {
+    await runCreate(['--permission', 'agents:read', '--permissions', 'agents:read,memory:write']);
+    expect(lastBody).toEqual({ name: 'ci', permissions: ['agents:read', 'memory:write'] });
+  });
+
   it('sends explicit permissions and an optional project allowlist', async () => {
     await runCreate(['--permissions', 'memory:write,agents:read', '--projects', 'project_1,project_2']);
     expect(lastBody).toEqual({
