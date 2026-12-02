@@ -1,9 +1,9 @@
 import type { ClientScoreRowData } from '@mastra/client-js';
 import type { ExperimentResultDetailProps } from '@mastra/playground-ui/domains/experiments';
-import { TraceFeedbackTab } from '@mastra/playground-ui/domains/traces/components/trace-feedback-tab';
 import { useTraceFeedback } from '@mastra/react/hooks/traces';
 import { ExperimentResultTracePanel } from '../components/experiment-result-trace-panel';
 import { useExperimentResultUsage } from './use-experiment-result-usage';
+import { TraceFeedbackTab } from '@/domains/traces/components/trace-feedback-tab';
 
 type ExperimentResultDetailData = Pick<
   ExperimentResultDetailProps,
