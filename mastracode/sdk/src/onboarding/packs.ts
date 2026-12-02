@@ -334,9 +334,14 @@ export function resolveProviderOMDefault(providerId: string, fallbackModelId = D
 
 /**
  * Mastra Code's overrides for `@mastra/memory`'s auto model table. Memory owns
- * the auto policy; Mastra Code only keeps its newer Gemini Flash default.
+ * provider selection; Mastra Code supplies the models from its built-in packs.
  */
-export const MASTRACODE_AUTO_OM_MODELS: Readonly<Record<string, string>> = { google: DEFAULT_OM_MODEL_ID };
+export const MASTRACODE_AUTO_OM_MODELS: Readonly<Record<string, string>> = {
+  anthropic: BUILTIN_MODEL_PACKS.anthropic.om,
+  deepseek: BUILTIN_MODEL_PACKS.deepseek.om,
+  google: DEFAULT_OM_MODEL_ID,
+  openai: BUILTIN_MODEL_PACKS.openai.om,
+};
 
 const CUSTOM_PROVIDER_PREFIX = 'mastracode/';
 
