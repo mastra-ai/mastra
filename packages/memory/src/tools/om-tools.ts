@@ -576,11 +576,15 @@ export async function searchMessagesForResource({
     const observedLine = match.observedAt
       ? `- observed: ${formatTimestamp(match.observedAt)} (${formatRelativeTime(match.observedAt, now, timeZone)})`
       : undefined;
-    const rangeEndpoints = match.range ? parseRangeFormat(match.range) : null;
-    // Only trust the parsed endpoints when neither contains a colon — colon-containing
-    // message IDs (e.g. "thread-history:<uuid>:<platformId>") make the split ambiguous.
-    const isCleanRange = rangeEndpoints && !rangeEndpoints.startId.includes(':') && !rangeEndpoints.endId.includes(':');
-    const sourceLine = isCleanRange
+    // parseRangeFormat drops colons from ambiguous IDs (e.g. "thread-history:<uuid>:<platformId>"),
+    // so check each comma-separated segment before parsing.
+    const rangeSegments = (match.range ?? '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    const hasAmbiguousSegment = rangeSegments.some(s => s.split(':').length !== 2);
+    const rangeEndpoints = match.range && !hasAmbiguousSegment ? parseRangeFormat(match.range) : null;
+    const sourceLine = rangeEndpoints
       ? `- source: raw messages from ID ${rangeEndpoints.startId} through ID ${rangeEndpoints.endId}`
       : match.range
         ? `- source: raw message range: ${match.range}`
