@@ -445,7 +445,7 @@ See [rename or retire a scope type](/reference/knowledge/scope-declarations#rena
 schema(name: string): Promise<KnowledgePropertySchema | null>
 ```
 
-Resolves a property schema name: `propertySchemas` first, then the store's `getSchemas()`, or `null` when neither declares it. Pass the result as `resolvedSchema` to `store.sequences.upsertItem()`, or `null` for free-form properties. The store's answer is reused for 30 seconds; an invalid store entry is skipped with a warning.
+Resolves a property schema name: `propertySchemas` first, then the store's `getSchemas()`, or `null` when neither declares it. Pass the result as `resolvedSchema` to `store.sequences.upsertItem()`, or `null` for free-form properties. The store's answer is reused for 30 seconds. An invalid store entry is skipped with a warning.
 
 #### `itemSchema()`
 
