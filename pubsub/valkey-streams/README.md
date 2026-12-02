@@ -5,7 +5,13 @@
 ## Installation
 
 ```bash
-npm install @mastra/valkey-streams @mastra/valkey @valkey/valkey-glide
+npm install @mastra/valkey-streams
+```
+
+The usage example also sets a shared server cache, which needs:
+
+```bash
+npm install @mastra/valkey @valkey/valkey-glide
 ```
 
 ## Usage
@@ -18,14 +24,15 @@ import { ValkeyServerCache } from '@mastra/valkey';
 import { ValkeyStreamsPubSub } from '@mastra/valkey-streams';
 import { GlideClient } from '@valkey/valkey-glide';
 
-const client = await GlideClient.createClient({ addresses: [{ host: 'localhost', port: 6379 }] });
+// One GLIDE configuration for the pubsub and the cache, so both reach the same Valkey.
+const valkey = { addresses: [{ host: process.env.VALKEY_HOST!, port: Number(process.env.VALKEY_PORT ?? 6379) }] };
 
 export const mastra = new Mastra({
   pubsub: new ValkeyStreamsPubSub({
-    url: process.env.VALKEY_URL!,
+    valkeyOptions: valkey,
     keyPrefix: 'mastra:my-app',
   }),
-  cache: new ValkeyServerCache({ client }),
+  cache: new ValkeyServerCache({ client: await GlideClient.createClient(valkey) }),
 });
 ```
 

@@ -5,7 +5,13 @@
 ## Installation
 
 ```bash
-npm install @mastra/redis-streams @mastra/redis ioredis
+npm install @mastra/redis-streams
+```
+
+The usage example also sets a shared server cache, which needs:
+
+```bash
+npm install @mastra/redis ioredis
 ```
 
 ## Usage

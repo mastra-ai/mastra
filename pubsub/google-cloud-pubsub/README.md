@@ -8,6 +8,12 @@
 npm install @mastra/google-cloud-pubsub
 ```
 
+The usage example also sets a shared server cache, which needs:
+
+```bash
+npm install @mastra/redis ioredis
+```
+
 ## Usage
 
 Authenticate with Application Default Credentials or set `GOOGLE_APPLICATION_CREDENTIALS` before starting Mastra. Google Cloud Pub/Sub has no matching server cache, so use any cache that every process shares: `RedisServerCache` from `@mastra/redis` as below, `ValkeyServerCache` from `@mastra/valkey`, or `ConvexServerCache` from `@mastra/convex`. Agent runs keep their numbered stream events and ownership record in it, so observing and resuming a run work through any process.
