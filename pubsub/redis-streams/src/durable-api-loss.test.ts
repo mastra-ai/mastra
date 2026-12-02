@@ -92,12 +92,21 @@ describe('healthy durable workers survive API loss (COR-1490)', () => {
         await waitForLine(worker, 'api-loss-ready');
         const api = local ? worker : launch('api');
         await waitForLine(worker, 'tool-entered:operation-3');
+        const toolEnteredAt = Date.now();
         const initial = await workflows!.getRunOwnership({ runId });
         expect(initial?.live).toBe(true);
         expect(initial?.leaseExpiresAt).not.toBeNull();
         if (workerShutdown) {
           const survivor = launch('worker');
-          await waitForLine(survivor, 'api-loss-ready');
+          // SIGTERM has to land while operation-3 runs (the fixture's leaseTtl * 2 + 5s), so leave it
+          // a 2s margin and say so instead of timing out on 'tool-aborted' when start-up is too slow.
+          const toolWindowMs = AGENT_LEASE_TTL_MS * 2 + 5000;
+          const readyBudgetMs = toolWindowMs - 2000 - (Date.now() - toolEnteredAt);
+          await waitForLine(survivor, 'api-loss-ready', Math.max(readyBudgetMs, 0)).catch(error => {
+            throw new Error(`survivor was not ready before operation-3 could finish (${toolWindowMs}ms window)`, {
+              cause: error,
+            });
+          });
           worker.proc.kill('SIGTERM');
           await waitForLine(worker, 'tool-aborted:operation-3');
           await waitForLine(worker, 'shutdown-completed');
