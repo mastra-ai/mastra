@@ -108,11 +108,10 @@ export async function createToken(
   }
   if (problem) {
     try {
-      await revokeToken(token, orgId, data.token.id);
-    } catch (err) {
-      const reason = projects ? 'cleanup request failed' : err instanceof Error ? err.message : String(err);
+      await revokeToken(token, orgId, data.token.id, AbortSignal.timeout(10_000));
+    } catch {
       throw new Error(
-        `${problem} Revoking it also failed (${reason}). Revoke it with: mastra auth tokens revoke ${data.token.id}`,
+        `${problem} Revoking it also failed (cleanup request failed). Revoke it with: mastra auth tokens revoke ${data.token.id}`,
       );
     }
     throw new Error(`${problem} It has been revoked.`);
@@ -197,10 +196,11 @@ export async function listTokensAction() {
   console.info('');
 }
 
-export async function revokeToken(token: string, orgId: string, tokenId: string): Promise<void> {
+export async function revokeToken(token: string, orgId: string, tokenId: string, signal?: AbortSignal): Promise<void> {
   const resp = await platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens/${encodeURIComponent(tokenId)}`, {
     method: 'DELETE',
     headers: authHeaders(token, orgId),
+    signal,
   });
 
   if (!resp.ok) {

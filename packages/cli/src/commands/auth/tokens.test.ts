@@ -11,6 +11,7 @@ let lastBody: Record<string, unknown> | undefined;
 let respond: (body: Record<string, unknown>) => Record<string, unknown>;
 let revoked: string[];
 let revokeStatus: number;
+let stallRevoke: 'headers' | 'body' | undefined;
 let createStatus: number;
 let verifyStatus: number;
 let verifyBody: unknown;
@@ -54,7 +55,13 @@ beforeAll(async () => {
       if (req.method === 'DELETE') {
         revokeAuthorization = req.headers.authorization;
         revoked.push(decodeURIComponent(req.url!.split('/').pop()!));
+        if (stallRevoke === 'headers') return;
         res.writeHead(revokeStatus, { 'Content-Type': 'application/json' });
+        if (stallRevoke === 'body') {
+          res.flushHeaders();
+          res.write('{"error":"sk_test_secret');
+          return;
+        }
         res.end(revokeStatus >= 400 ? JSON.stringify({ error: 'Cleanup failed for sk_test_secret' }) : undefined);
         return;
       }
@@ -76,6 +83,7 @@ beforeEach(() => {
   lastBody = undefined;
   revoked = [];
   revokeStatus = 204;
+  stallRevoke = undefined;
   createStatus = 201;
   verifyStatus = 200;
   verifyBody = {
@@ -134,9 +142,9 @@ describe('createToken', () => {
     revokeStatus = 503;
     const { createToken } = await import('./tokens.js');
 
-    await expect(createToken('tok', 'org_1', 'ci', ['databases:write'])).rejects.toThrow(
-      /Revoking it also failed \(.+\).*mastra auth tokens revoke api_key_1/s,
-    );
+    const error = await createToken('tok', 'org_1', 'ci', ['databases:write']).catch(err => err);
+    expect(error.message).toMatch(/Revoking it also failed \(.+\).*mastra auth tokens revoke api_key_1/s);
+    expect(error.message).not.toContain('sk_test_secret');
   });
 
   it('sends each permission once when the same one is passed twice', async () => {
@@ -219,6 +227,45 @@ describe('issued project scope', () => {
     expect(error.message).not.toContain('sk_test_secret');
     expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('sk_test_secret');
   });
+
+  it.each(['headers', 'body'] as const)(
+    'gives safe manual revoke instructions when cleanup stalls at %s',
+    async stall => {
+      stallRevoke = stall;
+      revokeStatus = 503;
+      verifyRaw = 'sk_test_secret';
+      if (stall === 'body') {
+        respond = body => ({ token: { id: 'api_key_1', name: body.name }, secret: 'sk_test_secret' });
+      }
+      const pending = runCreate([
+        '--permissions',
+        'agents:read',
+        ...(stall === 'headers' ? ['--projects', 'project_1,project_2'] : []),
+      ]).catch(err => err);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let error: unknown;
+      try {
+        error = await Promise.race([
+          pending,
+          new Promise(resolve => {
+            timer = setTimeout(() => resolve(new Error('Cleanup did not finish before the deadline')), 11_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        server.closeAllConnections();
+        await pending;
+      }
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw new Error('Expected token creation to fail');
+      expect(error.message).toMatch(/mastra auth tokens revoke api_key_1/);
+      expect(error.message).not.toContain('sk_test_secret');
+      expect(revoked).toEqual(['api_key_1']);
+      expect(revokeAuthorization).toBe('Bearer tok');
+      expect(JSON.stringify(vi.mocked(console.info).mock.calls)).not.toContain('sk_test_secret');
+    },
+    15_000,
+  );
 
   it('does not require scope verification when no projects were requested', async () => {
     verifyStatus = 503;
