@@ -9,7 +9,7 @@ on:
   workflow_dispatch: # Allow manual triggers
 
 # Queue instead of cancelling: a cancelled run could stop partway through pushing to the template repos.
-# Only the newest waiting run is kept, and it syncs the latest main.
+# GitHub keeps only the newest waiting run, and it syncs the commit of the newest push.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
