@@ -16,7 +16,7 @@ npm install @mastra/redis ioredis
 
 ## Usage
 
-Requires Redis 7.0 or later. Set a server cache that every process shares together with the pubsub: agent runs keep their numbered stream events and ownership record in it, so observing and resuming a run work through any process.
+Requires Redis 7.0 or later. Set a server cache that every process shares together with the pubsub: agent runs keep their numbered stream events and ownership record in it, so observing and resuming a run work through any process. Replicas of one deployment use the same `keyPrefix` values, and another deployment on the same Redis needs its own on both the pubsub and the cache.
 
 ```typescript
 import { Mastra } from '@mastra/core/mastra';
@@ -29,7 +29,7 @@ export const mastra = new Mastra({
     url: process.env.REDIS_URL!,
     keyPrefix: 'mastra:my-app',
   }),
-  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }, { keyPrefix: 'mastra:my-app:cache:' }),
 });
 ```
 
