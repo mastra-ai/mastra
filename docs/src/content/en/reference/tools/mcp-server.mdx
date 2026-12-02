@@ -174,6 +174,13 @@ The constructor accepts an `MCPServerConfig` object with the following propertie
       "Cache hints (`ttlMs` / `cacheScope`) advertised on cacheable results, keyed by operation: 'tools/list', 'prompts/list', 'resources/list', 'resources/templates/list', 'resources/read' and 'server/discover'.",
   },
   {
+    name: 'serverCard',
+    type: 'boolean | MCPServerCardOptions',
+    isOptional: true,
+    description:
+      'Serves an experimental [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) from `startHTTP()` at `<httpPath>/server-card`: public metadata clients and registries read before connecting. `true` derives every field from the server. An object overrides `name`, `title`, `description`, `websiteUrl`, `repository`, `icons`, or `url` (the public endpoint as an absolute `http` or `https` URL without credentials and not a template, listed in normalized form, which also lets shared caches store the card). The constructor checks the `name`, `title`, `description`, `url`, and `websiteUrl` overrides and throws on an invalid one, such as a `title` over 100 characters or a relative `websiteUrl`. `repository` and `icons` are published as given. Off by default.',
+  },
+  {
     name: 'legacy',
     type: "'reject' | 'stateless'",
     isOptional: true,
@@ -693,6 +700,14 @@ This method closes the server and releases all resources.
 
 ```typescript oxfmt:false
 async close(): Promise<void>
+```
+
+### `getServerCard()`
+
+The method returns the server's MCP Server Card for its Streamable HTTP endpoint at `url`, applying the `serverCard` overrides. Use it to serve the card from your own HTTP framework. When `name` isn't already a reverse-DNS name such as `com.example/weather`, the card's name is built from the host of `url` and the server `id`. A `title` or `description` taken from the server is shortened to 100 characters, and a blank one falls back to the server `name`. A `title` or `description` override over 100 characters isn't shortened: the constructor rejects it.
+
+```typescript oxfmt:false
+getServerCard({ url }: { url: string }): ServerCard
 ```
 
 ### `getServerInfo()`

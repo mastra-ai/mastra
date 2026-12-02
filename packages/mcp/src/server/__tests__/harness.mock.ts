@@ -29,7 +29,9 @@ export async function serveHTTP(
   const httpServer = http.createServer(async (req, res) => {
     const authInfo = typeof auth === 'function' ? auth(req) : auth;
     if (authInfo) (req as http.IncomingMessage & { auth?: AuthInfo }).auth = authInfo;
-    await server.startHTTP({ url: new URL(req.url ?? '', 'http://localhost'), httpPath: '/mcp', req, res, options });
+    // The request's real authority, as a host derives it, so anything built from `url` names the served endpoint.
+    const url = new URL(req.url ?? '', `http://${req.headers.host}`);
+    await server.startHTTP({ url, httpPath: '/mcp', req, res, options });
   });
   await new Promise<void>((resolve, reject) => {
     httpServer.once('error', reject);
