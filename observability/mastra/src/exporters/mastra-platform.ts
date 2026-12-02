@@ -29,7 +29,11 @@ export interface MastraPlatformExporterConfig extends BaseExporterConfig {
   /** Opt into UTF-8 JSON byte flush thresholds and upload concurrency control. */
   byteBatching?: PlatformByteBatchingConfig;
 
-  accessToken?: string; // Mastra Observability access token (from env or config)
+  /**
+   * Mastra Observability access token (from env or config). A function is called before every
+   * request, so long-lived hosts can rotate short-lived tokens; the caller owns caching.
+   */
+  accessToken?: string | (() => string | Promise<string>);
   projectId?: string; // Project ID for project-scoped collector routes
   /**
    * When false, `accessToken`, `projectId` and the traces endpoint are taken
@@ -270,7 +274,7 @@ type ResolvedPlatformConfig = {
   maxBatchSize: number;
   maxBatchWaitMs: number;
   maxRetries: number;
-  accessToken: string;
+  accessToken: string | (() => string | Promise<string>);
   projectId?: string;
   tracesEndpoint: string;
   logsEndpoint: string;
@@ -533,7 +537,6 @@ export class MastraPlatformExporter extends BaseExporter {
     const projectId =
       new URL(collectorEndpoint).pathname.match(/\/projects\/([^/]+)\/ai\//)?.[1] ?? this.platformConfig.projectId;
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.platformConfig.accessToken}`,
       'Content-Type': 'application/json',
       ...(projectId ? { 'X-Mastra-Project-Id': projectId } : {}),
     };
@@ -541,7 +544,8 @@ export class MastraPlatformExporter extends BaseExporter {
     // Send buffered traces promptly, without making this request wait for collector
     // uploads or recursively waiting for itself through public flush().
     void this.flushBatches().catch(error => this.logger.warn('Failed to flush buffered telemetry', { error }));
-    const send = () => publishResolvedRecord(url, body, headers, method);
+    const send = async () =>
+      publishResolvedRecord(url, body, { ...headers, Authorization: await this.authorization() }, method);
     // PUT and PATCH have different paths but update the same feedback. Keep their
     // retries ahead of later edits for that ID; unrelated records remain independent.
     const delivery = feedbackId !== undefined ? this.feedbackUpdates.enqueue(feedbackId, send) : send();
@@ -779,9 +783,16 @@ export class MastraPlatformExporter extends BaseExporter {
   /**
    * Uploads a signal batch to the configured Mastra Observability API using fetchWithRetry.
    */
-  private buildPublishHeaders(): Record<string, string> {
+  private async authorization(): Promise<string> {
+    const { accessToken } = this.platformConfig;
+    const token = typeof accessToken === 'function' ? await accessToken() : accessToken;
+    if (!token) throw new Error('The access token getter returned no token');
+    return `Bearer ${token}`;
+  }
+
+  private async buildPublishHeaders(): Promise<Record<string, string>> {
     return {
-      Authorization: `Bearer ${this.platformConfig.accessToken}`,
+      Authorization: await this.authorization(),
       'Content-Type': 'application/json',
       [OBSERVABILITY_CAPABILITIES_HEADER]: QUOTA_PAUSE_CAPABILITY,
     };
@@ -806,7 +817,7 @@ export class MastraPlatformExporter extends BaseExporter {
 
     const options: RequestInit = {
       method: 'POST',
-      headers: this.buildPublishHeaders(),
+      headers: await this.buildPublishHeaders(),
       body,
       ...(this.byteUploadTimeoutMs ? { signal: AbortSignal.timeout(this.byteUploadTimeoutMs) } : {}),
     };
@@ -915,7 +926,7 @@ export class MastraPlatformExporter extends BaseExporter {
         this.platformConfig.tracesEndpoint,
         {
           method: 'POST',
-          headers: this.buildPublishHeaders(),
+          headers: await this.buildPublishHeaders(),
           body: this.buildPublishBody('traces', []),
         },
         1,
