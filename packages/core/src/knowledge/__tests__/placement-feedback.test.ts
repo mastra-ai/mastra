@@ -52,6 +52,15 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     expect(created.warning).not.toContain('create it again');
   });
 
+  it('says when a missing section in the path cannot be a key instead of dropping it', async () => {
+    const { page } = setup();
+    await page({ name: 'Platform', key: 'platform' });
+    const created = await page({ name: 'platform/C#/guide' });
+    expect(created.warning).toContain('"C#" under it can\'t be a key');
+    expect(created.warning).not.toContain('parent "org:acme#platform"');
+    expect(created.warning).toContain('links that use its old title or path may need updating');
+  });
+
   it('gives only the generic warning when the name is deeper than the sections it checks', async () => {
     const { page } = setup();
     let parent: string | undefined;
@@ -207,7 +216,7 @@ describe('Knowledge write feedback on unresolved links', () => {
       parent: 'org:acme#platform/areas',
     });
     expect(moved.page.id).toBe(created.page.id);
-    expect(created.warning).toContain('its lack of a key');
+    expect(created.warning).toContain('its lack of a key; links that use its old title or path may need updating');
     expect(created.warning).not.toMatch(/delete|create it again/);
     const parentAfter = await call('knowledge_read', { page: 'org:acme#platform/areas' });
     expect(JSON.stringify(parentAfter)).toContain(created.page.id);
