@@ -3,6 +3,7 @@ import React from 'react';
 import type { ComponentPropsWithoutRef } from 'react';
 import { useSidebar } from '../root/sidebar-context';
 import { SidebarNavStackContext } from './sidebar-nav-stack-context';
+import { createViewPathsStore } from './sidebar-nav-stack-paths';
 import { cn } from '@/lib/utils';
 
 export type SidebarNavStackProps = ComponentPropsWithoutRef<'div'> & {
@@ -20,6 +21,7 @@ export function SidebarNavStackRoot({
   ...props
 }: SidebarNavStackProps) {
   const { state } = useSidebar();
+  const [viewPaths] = React.useState(createViewPathsStore);
 
   function closeView(returnFocusRef?: React.RefObject<HTMLElement | null>) {
     onValueChange(rootValue);
@@ -30,7 +32,7 @@ export function SidebarNavStackRoot({
   }
 
   return (
-    <SidebarNavStackContext.Provider value={{ activeValue: value, rootValue, closeView }}>
+    <SidebarNavStackContext.Provider value={{ activeValue: value, rootValue, closeView, viewPaths }}>
       {/* The collapsed rail always shows the root page's icons. */}
       <Tabs.Root
         value={state === 'collapsed' ? rootValue : value}

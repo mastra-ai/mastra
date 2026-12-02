@@ -172,7 +172,7 @@ function SidebarStory({ header = 'default', version, variant = 'default', reorde
                     title: 'Infrastructure',
                     links: [
                       { name: 'Deploys', url: '/deploys', icon: <IconBox /> },
-                      { name: 'Gateway', url: '/gateway', icon: <WorkflowIcon />, opensView: true },
+                      { name: 'Gateway', url: '/gateway', icon: <WorkflowIcon /> },
                       { name: 'Databases', url: '/databases', icon: <IconServer1 /> },
                     ],
                     moreLinks: [
@@ -194,15 +194,15 @@ function SidebarStory({ header = 'default', version, variant = 'default', reorde
                     key: 'project-settings',
                     separator: true,
                     links: [
-                      { name: 'Environments', url: '/environments', icon: <IconAgents />, opensView: true },
-                      { name: 'Settings', url: '/settings', icon: <IconSettingsGear5 />, opensView: true },
+                      { name: 'Environments', url: '/environments', icon: <IconAgents /> },
+                      { name: 'Settings', url: '/settings', icon: <IconSettingsGear5 /> },
                     ],
                   },
                 ]}
               />
             </Sidebar.NavStack.Root>
 
-            <Sidebar.NavStack.View value="gateway" title="Gateway" returnFocusRef={menuTriggerRef}>
+            <Sidebar.NavStack.View value="gateway" title="Gateway" paths={['/gateway']} returnFocusRef={menuTriggerRef}>
               <Sidebar.NavList>
                 <Sidebar.NavLink link={{ name: 'API keys', url: '/gateway/api-keys', icon: <IconKey2 /> }} isActive />
                 <Sidebar.NavLink link={{ name: 'Usage', url: '/gateway/usage', icon: <MetricsIcon /> }} />
@@ -212,14 +212,24 @@ function SidebarStory({ header = 'default', version, variant = 'default', reorde
               </Sidebar.NavList>
             </Sidebar.NavStack.View>
 
-            <Sidebar.NavStack.View value="environments" title="Environments" returnFocusRef={menuTriggerRef}>
+            <Sidebar.NavStack.View
+              value="environments"
+              title="Environments"
+              paths={['/environments']}
+              returnFocusRef={menuTriggerRef}
+            >
               <Sidebar.NavList>
                 <Sidebar.NavLink link={{ name: 'Environments', url: '/environments', icon: <IconAgents /> }} isActive />
                 <Sidebar.NavLink link={{ name: 'Environment variables', url: '/variables', icon: <IconKey2 /> }} />
               </Sidebar.NavList>
             </Sidebar.NavStack.View>
 
-            <Sidebar.NavStack.View value="settings" title="Settings" returnFocusRef={menuTriggerRef}>
+            <Sidebar.NavStack.View
+              value="settings"
+              title="Settings"
+              exactPaths={['/settings']}
+              returnFocusRef={menuTriggerRef}
+            >
               <Sidebar.NavList>
                 <Sidebar.NavLink link={{ name: 'General', url: '/settings', icon: <IconSettingsGear5 /> }} isActive />
                 <Sidebar.NavLink link={{ name: 'Connect', url: '/settings/connect', icon: <IconPlugin1 /> }} />
