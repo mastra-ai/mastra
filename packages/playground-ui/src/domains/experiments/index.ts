@@ -75,17 +75,36 @@ export type {
 } from './components/experiment-result-detail';
 export { ExperimentKpis } from './components/experiment-kpis';
 export type { ExperimentKpisRunDurationProps } from './components/experiment-kpis';
-export { ExperimentResultsSection, ExperimentResultsSectionSkeleton } from './components/experiment-results-section';
-export type { ExperimentResultsSectionProps } from './components/experiment-results-section';
 export { ExperimentStatusIcon } from './components/experiment-stats';
 export { ExperimentRunProgress } from './components/experiment-run-progress';
 export type { ExperimentRunProgressProps } from './components/experiment-run-progress';
 export { QUEUED_MESSAGE, RUNNING_MESSAGES } from './components/experiment-run-messages';
-export { ExperimentResultsList } from './components/experiment-results-list';
+export {
+  ExperimentResultsList,
+  costColumn,
+  durationColumn,
+  errorColumn,
+  inputColumn,
+  itemIdColumn,
+  outputAndErrorColumns,
+  outputColumn,
+  scorerColumns,
+  scoresColumn,
+  statusColumn,
+  tagsColumn,
+  tokensColumn,
+  useExperimentResultsList,
+} from './components/experiment-results-list';
 export type {
   ExperimentResultsListColumn,
+  ExperimentResultsListContextValue,
   ExperimentResultsListItem,
+  ExperimentResultsListNextPageProps,
   ExperimentResultsListProps,
+  ExperimentResultsListRowsProps,
+  ExperimentResultsListSelection,
+  ExperimentResultsListSkeletonProps,
+  UsageCellProps,
 } from './components/experiment-results-list';
 export { ExperimentResultsBulkActions } from './components/experiment-results-bulk-actions';
 export type { ExperimentResultsBulkActionsProps } from './components/experiment-results-bulk-actions';
@@ -116,7 +135,6 @@ export { EXTERNAL_TARGET_LABEL, TARGET_ICON, TARGET_LABEL, resolveTargetName } f
 export type { TargetRegistries } from './utils/target-name';
 export {
   getMissingTextNotice,
-  getOptionalResultColumns,
   getResultErrorMessage,
   getResultOutputPreview,
   getResultOutputText,

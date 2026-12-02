@@ -1,9 +1,10 @@
+import type { ExperimentResultsListColumn } from './experiment-results-list-types';
 import { TracesListLoadingMore } from '@/domains/traces/components/traces-list/traces-list-loading-more';
 import { DataList, DataListSkeleton } from '@/ds/components/DataList';
 
 export interface ExperimentResultsListSkeletonProps {
-  /** The sizes of the columns the list will show, so the skeleton keeps their place. */
-  columnSizes: string[];
+  /** The columns the list will show, so the skeleton keeps their place. */
+  columns: ExperimentResultsListColumn[];
   /** Whether the rows get a leading checkbox. */
   selectable?: boolean;
   /** Announced to assistive tech, e.g. `Loading results`. */
@@ -12,16 +13,21 @@ export interface ExperimentResultsListSkeletonProps {
 
 /** The list's place while the host loads its first page: the same columns, skeleton rows. */
 export function ExperimentResultsListSkeleton({
-  columnSizes,
+  columns,
   selectable = false,
   label = 'Loading results',
 }: ExperimentResultsListSkeletonProps) {
-  const columns = [selectable ? '2rem' : '', ...columnSizes].filter(Boolean).join(' ');
+  const tracks = [selectable ? '2rem' : '', ...columns.map(column => column.width)].filter(Boolean).join(' ');
   return (
     <div role="status" aria-label={label} className="min-w-0">
-      <DataListSkeleton columns={columns} />
+      <DataListSkeleton columns={tracks} />
     </div>
   );
+}
+
+/** Under the header when the host has no result to list. */
+export function ExperimentResultsListEmpty({ message = 'No results yet' }: { message?: string }) {
+  return <DataList.NoMatch message={message} />;
 }
 
 export interface ExperimentResultsListNextPageProps {

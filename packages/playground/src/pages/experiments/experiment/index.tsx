@@ -8,9 +8,6 @@ import {
   ExperimentPageError,
   ExperimentPageLayout,
   ExperimentResultsBulkActions,
-  ExperimentResultsList,
-  ExperimentResultsSection,
-  ExperimentResultsSectionSkeleton,
   ExperimentRunProgress,
 } from '@mastra/playground-ui/domains/experiments';
 import {
@@ -18,14 +15,13 @@ import {
   useDatasetExperimentResults,
   useDatasetMutations,
   useExperiment,
-  useScoresByExperimentId,
 } from '@mastra/react/hooks/datasets';
-import { useExperimentsItemUsage } from '@mastra/react/hooks/experiments';
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { useObservabilityStorageCapabilities } from '@/domains/configuration/hooks/use-observability-storage-capabilities';
 import { ExperimentItemSidePanel } from '@/domains/experiments/components/experiment-item-side-panel';
+import { ExperimentResults } from '@/domains/experiments/components/experiment-page/experiment-results';
 import { ExperimentRunKpis } from '@/domains/experiments/components/experiment-page/experiment-run-kpis';
 import { UnloadedResult } from '@/domains/experiments/components/experiment-page/unloaded-result';
 import { RerunExperimentButton } from '@/domains/experiments/components/rerun-experiment-button';
@@ -58,18 +54,6 @@ function SettledExperimentBody({ experiment, datasetId }: { experiment: DatasetE
     experimentId: experiment.id,
     experimentStatus: experiment.status,
   });
-  // Shared by the KPIs, the results and the item panel.
-  const { data: scoresByItemId } = useScoresByExperimentId({
-    experimentId: experiment.id,
-    experimentStatus: experiment.status,
-  });
-  const usage = useExperimentsItemUsage({
-    experiments: [{ id: experiment.id, status: experiment.status }],
-    supportsMetrics,
-  });
-  const runUsage = usage.data[experiment.id];
-  // Not loaded yet until the run's usage record arrives (the query only starts once metrics are known to be served).
-  const isUsagePending = !runUsage && !usage.error;
   const loadedResults = results.data ?? [];
   const selection = useExperimentResultsSelection({ datasetId, experimentId: experiment.id, results: loadedResults });
 
@@ -90,33 +74,7 @@ function SettledExperimentBody({ experiment, datasetId }: { experiment: DatasetE
             onAddTag={selection.addTagToSelected}
             tagVocabulary={selection.tagVocabulary}
           />
-          {results.isLoading ? (
-            <ExperimentResultsSectionSkeleton supportsMetrics={supportsMetrics} />
-          ) : (
-            <ExperimentResultsSection
-              results={loadedResults}
-              selectedIds={selection.selectedIds}
-              onToggleSelect={selection.toggleSelect}
-              onToggleSelectAll={selection.toggleSelectAll}
-              supportsMetrics={supportsMetrics}
-              scoresByItemId={scoresByItemId}
-              usage={result =>
-                isUsagePending ? (
-                  <ExperimentResultsList.UsageSkeleton resultId={result.id} />
-                ) : (
-                  <ExperimentResultsList.Usage
-                    resultId={result.id}
-                    usage={result.traceId ? runUsage?.traces[result.traceId] : undefined}
-                  />
-                )
-              }
-            >
-              {results.isFetchingNextPage && <ExperimentResultsList.LoadingMore />}
-              {results.hasNextPage && !results.isFetchingNextPage && (
-                <ExperimentResultsList.NextPage setEndOfListElement={results.setEndOfListElement} />
-              )}
-            </ExperimentResultsSection>
-          )}
+          <ExperimentResults experiment={experiment} results={results} selection={selection} />
         </div>
       </div>
 

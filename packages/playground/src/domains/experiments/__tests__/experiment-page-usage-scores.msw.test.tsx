@@ -87,8 +87,11 @@ describe('Experiment page — usage and scores', () => {
       server.use(http.post(`${TEST_BASE_URL}/api/observability/metrics/breakdown`, () => new Promise<never>(() => {})));
       renderExperimentPage();
 
-      const costCell = await screen.findByTestId('result-cost-res-1');
-      expect(costCell.querySelector('[role="status"][aria-label="Loading usage"]')).not.toBeNull();
+      // Each result row: its Cost and Tokens cells.
+      const loadingCells = await screen.findAllByRole('status', { name: 'Loading usage' });
+      expect(loadingCells.length % 2).toBe(0);
+      expect(loadingCells.length).toBeGreaterThan(0);
+      expect(screen.queryByTestId('result-cost-res-1')).toBeNull();
     });
 
     it('shows the cost and tokens of each result once the usage loads', async () => {
