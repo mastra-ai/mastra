@@ -93,8 +93,11 @@ export const comboboxStyles = {
   /** Placeholder text color */
   placeholder: 'text-muted-foreground',
 
-  /** Popup container — shared menu popup: the search row sits edge-to-edge above the list, which scrolls. */
-  popup: cn(menuPopupClass, 'max-h-none'),
+  /**
+   * Popup container — shared menu popup, but the search row sits edge-to-edge
+   * above the list, so padding/scrolling move to the list itself.
+   */
+  popup: cn(menuPopupClass, 'max-h-none overflow-hidden p-0'),
 
   /** Positioner */
   positioner: cn(menuPositionerClass, 'pointer-events-auto'),
@@ -111,8 +114,12 @@ export const comboboxStyles = {
   /** Empty state */
   empty: cn(menuEmptyClass, 'empty:hidden'),
 
-  /** Options list: it scrolls, with the menu popup's row padding (none while it's empty). Give it a max height. */
-  list: 'menu-scroll',
+  /** Options list */
+  // `empty:p-0` — Empty renders outside the List, so an empty List must not leave its padding behind.
+  list: 'p-1 empty:p-0',
+
+  /** Scroll container around the List. */
+  listScroller: 'max-h-dropdown overflow-y-auto overflow-x-hidden',
 
   /** Option item base — rounded-lg sits concentrically inside rounded-xl + p-1. */
   item: comboboxItemClass({ multiple: false }),

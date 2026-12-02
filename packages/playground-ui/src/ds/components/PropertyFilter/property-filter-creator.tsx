@@ -175,7 +175,7 @@ export function PropertyFilterCreator({
       <PopoverContent
         align="start"
         sideOffset={MENU_SIDE_OFFSET}
-        className={cn('w-64', selectedField ? 'p-3' : 'p-0')}
+        className={cn('w-64', selectedField ? 'p-3' : 'p-1')}
         initialFocus={false}
         finalFocus={() => {
           if (skipCloseFocusRef.current) {
@@ -204,7 +204,7 @@ export function PropertyFilterCreator({
           {!selectedField && (
             <div
               role="menu"
-              className="menu-scroll max-h-[80dvh]"
+              className="max-h-[80dvh] overflow-auto"
               onKeyDown={e => {
                 if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
                 const buttons = Array.from(

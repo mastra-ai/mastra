@@ -106,100 +106,12 @@
   }
 }
 
-/* Pulls a scrollbar's ends in from a rounded container's corners, keyed to the same radius steps
-   as `rounded-*`: pair `rounded-xl` with `scrollbar-inset-xl`. At 0.7 of the radius the corner's
-   curve no longer cuts into the 6px bar. An arbitrary radius takes an arbitrary inset,
-   `scrollbar-inset-[22px]`. ScrollBar and `popup-scrollbars` read the variable; it defaults to 0. */
+/* Pulls a ScrollArea's scrollbar ends in from a rounded container's corners, keyed to the same
+   radius steps as `rounded-*`: pair `rounded-xl` with `scrollbar-inset-xl`. At 0.7 of the radius
+   the corner's curve no longer cuts into the 6px bar. An arbitrary radius takes an arbitrary
+   inset, `scrollbar-inset-[22px]`. ScrollBar reads the variable and defaults to 0. */
 @utility scrollbar-inset-* {
   --scroll-area-scrollbar-inset: calc(--value(--radius-*, [length]) * 0.7);
-}
-
-/* Where the scrollbar can be styled: Chromium everywhere and Safari on the Mac. iOS ignores the
-   pseudo-elements and Firefox has none; both keep the browser's own bar. */
-@custom-variant styled-scrollbars {
-  @supports selector(::-webkit-scrollbar) and (not (-webkit-touch-callout: none)) {
-    @slot;
-  }
-}
-
-/* One scrollbar for every popup (menus, selects, comboboxes, pickers, popovers, hover cards), on
-   the surface and on anything scrolling inside it: a 4px thumb in a 6px track, no arrow buttons,
-   its ends clear of the corners (`scrollbar-inset-*`), always shown while there is more to scroll.
-   Elsewhere it is the browser's thin bar in the same color. The app-wide `scrollbar-width` and
-   `scrollbar-color` switch the pseudo-elements off in Chromium, so they reset here, and an app's
-   own unlayered `::-webkit-scrollbar` rules would win over these without `!important`. */
-@utility popup-scrollbars {
-  &,
-  & * {
-    scrollbar-width: thin;
-    scrollbar-color: --alpha(var(--muted-foreground) / 30%) transparent;
-  }
-
-  @variant styled-scrollbars {
-    &,
-    & * {
-      scrollbar-width: auto;
-      scrollbar-color: auto;
-    }
-
-    &::-webkit-scrollbar,
-    & *::-webkit-scrollbar {
-      width: 6px !important;
-      height: 6px !important;
-      background: transparent !important;
-    }
-
-    &::-webkit-scrollbar-button,
-    & *::-webkit-scrollbar-button {
-      display: none !important;
-    }
-
-    &::-webkit-scrollbar-track,
-    & *::-webkit-scrollbar-track {
-      margin-block: var(--scroll-area-scrollbar-inset, 0px);
-      background: transparent !important;
-    }
-
-    &::-webkit-scrollbar-thumb,
-    & *::-webkit-scrollbar-thumb {
-      border: 1px solid transparent !important;
-      border-radius: 9999px !important;
-      background: --alpha(var(--muted-foreground) / 30%) padding-box !important;
-    }
-
-    &::-webkit-scrollbar-thumb:hover,
-    & *::-webkit-scrollbar-thumb:hover {
-      background-color: --alpha(var(--muted-foreground) / 60%) !important;
-    }
-  }
-}
-
-/* The scrolling rows of a menu-like popup, inside a `popup-scrollbars` surface. Rows keep the same
-   room on both sides, scrolling or not: where the bar is styled its 6px track is the right
-   padding; elsewhere the right padding leaves room for the browser's bar, and the scrollport
-   starts below the corners so that bar never runs into them. `--menu-scroll-x` and
-   `--menu-scroll-y` change the padding (0 for a Command list, whose groups carry their own). */
-@utility menu-scroll {
-  min-height: 0;
-  overflow: hidden auto;
-  margin-block: var(--menu-scroll-y, var(--spacing));
-  padding-inline: var(--menu-scroll-x, calc(var(--spacing) * 1.5));
-  scroll-padding-block: var(--menu-scroll-y, var(--spacing));
-
-  &:empty {
-    margin-block: 0;
-  }
-
-  @variant styled-scrollbars {
-    overflow-y: scroll;
-    margin-block: 0;
-    padding-block: var(--menu-scroll-y, var(--spacing));
-    padding-right: 0;
-
-    &:empty {
-      padding-block: 0;
-    }
-  }
 }
 
 @utility rounded-studio-frame {

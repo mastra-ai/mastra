@@ -279,7 +279,12 @@ export function ModelPickerPanel({
             </div>
           ) : null}
         </div>
-        <CommandList scrollArea scrollAreaClassName={cn(modelPickerStyles.listScrollArea, sheet && 'max-h-[45dvh]')}>
+        <CommandList
+          scrollArea
+          className={modelPickerStyles.list}
+          scrollAreaClassName={modelPickerStyles.listScrollArea}
+          scrollAreaViewportClassName={cn(modelPickerStyles.listViewport, sheet && 'max-h-[45dvh]')}
+        >
           <CommandEmpty className={modelPickerStyles.empty}>No matching model.</CommandEmpty>
           {deferredQuery ? (
             <CommandGroup>

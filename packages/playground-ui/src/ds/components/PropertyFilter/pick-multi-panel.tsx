@@ -61,7 +61,7 @@ export type PickMultiPanelProps = {
  */
 export function PickMultiPanel({ field, tokens, onChange }: PickMultiPanelProps) {
   const [query, setQuery] = useState('');
-  const listClassName = 'menu-scroll max-h-[80dvh]';
+  const listClassName = 'max-h-[80dvh] overflow-auto p-1';
 
   const filteredOptions = useMemo(
     () => rankBySearch(field.options, query, option => option.label),

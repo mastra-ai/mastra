@@ -73,25 +73,16 @@ export const MENU_SIDE_OFFSET = 4;
 export const menuPositionerClass = 'z-50 outline-none data-[anchor-hidden]:hidden';
 
 // Width: at least the anchor (or 11rem), otherwise as wide as the widest item, never
-// wider than the space Floating UI reports. Shared by every menu-like popup. The popup clips and
-// its rows scroll in `menuListClass`, under a fixed header (a search field) when there is one.
+// wider than the space Floating UI reports. Shared by every menu-like popup.
 export const menuPopupClass = cn(
-  'z-50 flex max-h-[min(var(--spacing-dropdown),var(--available-height))] flex-col overflow-hidden',
+  'z-50 max-h-[min(var(--spacing-dropdown),var(--available-height))]',
   'w-max max-w-(--available-width) min-w-[max(11rem,var(--anchor-width))]',
-  'origin-[var(--transform-origin)]',
-  // `scrollbar-inset-xl` keeps the scrollbar's ends clear of the `rounded-xl` corners.
-  cn(
-    'popup-scrollbars rounded-xl font-body text-menu text-muted-foreground outline-none scrollbar-inset-xl',
-    overlaySurfaceStyle,
-  ),
+  'origin-[var(--transform-origin)] overflow-x-hidden overflow-y-auto',
+  // `scrollbar-inset-xl` keeps a ScrollArea's scrollbar ends clear of the `rounded-xl` corners.
+  cn('rounded-xl p-1 font-body text-menu text-muted-foreground outline-none scrollbar-inset-xl', overlaySurfaceStyle),
   'data-[closed]:animate-out data-[closed]:fade-out-0 data-[closed]:zoom-out-95 data-[open]:animate-in data-[open]:fade-in-0 data-[open]:zoom-in-95',
   'data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1',
 );
-
-// The scrolling rows of a menu popup. A one-column grid stacks rows like a block and lets a row
-// share a cell with another (Tabs' overflow menu lays each tab's close button over its row);
-// `minmax(0,1fr)` keeps long rows truncating instead of widening the popup.
-export const menuListClass = 'menu-scroll grid grid-cols-[minmax(0,1fr)] content-start';
 
 // Section labels use the same side inset as rows, including their transparent border.
 export const menuLabelClass =

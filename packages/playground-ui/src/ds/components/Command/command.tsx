@@ -5,6 +5,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/ds/comp
 import type { DialogSize } from '@/ds/components/Dialog';
 import { Kbd } from '@/ds/components/Kbd';
 import { KeyLabel } from '@/ds/components/Kbd/key-label';
+import { ScrollArea, ScrollAreaViewport } from '@/ds/components/ScrollArea';
+import type { ScrollAreaMask } from '@/ds/components/ScrollArea';
 import { Txt } from '@/ds/components/Txt';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { controlIconState } from '@/ds/primitives/control-icon';
@@ -302,12 +304,10 @@ function useSearchClears(): number {
 }
 
 type CommandListProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.List> & {
-  /** Scrolls the list in its own container, with the popup scrollbar. */
   scrollArea?: boolean;
   scrollAreaClassName?: string;
   scrollAreaViewportClassName?: string;
-  /** @deprecated Popup lists don't fade. Ignored. */
-  scrollAreaMask?: unknown;
+  scrollAreaMask?: ScrollAreaMask;
 };
 
 const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.List>, CommandListProps>(
@@ -318,7 +318,7 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
       scrollArea = false,
       scrollAreaClassName,
       scrollAreaViewportClassName,
-      scrollAreaMask: _scrollAreaMask,
+      scrollAreaMask,
       ...props
     },
     ref,
@@ -342,19 +342,11 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
 
     if (!scrollArea) return list;
 
-    // The popup scrollbar. Groups carry the rows' padding; where the bar is styled it stands in for
-    // their right padding, so rows keep the same room on both sides.
+    // The list fills Command's `rounded-xl` box, so its scrollbar takes that radius's inset.
     return (
-      <div
-        className={cn(
-          'popup-scrollbars menu-scroll [--menu-scroll-x:--spacing(0.5)] [--menu-scroll-y:0px] scrollbar-inset-xl',
-          'styled-scrollbars:**:[[cmdk-group]]:pr-0',
-          scrollAreaClassName,
-          scrollAreaViewportClassName,
-        )}
-      >
-        {list}
-      </div>
+      <ScrollArea className={cn('min-h-0 scrollbar-inset-xl', scrollAreaClassName)} mask={scrollAreaMask}>
+        <ScrollAreaViewport className={scrollAreaViewportClassName}>{list}</ScrollAreaViewport>
+      </ScrollArea>
     );
   },
 );
