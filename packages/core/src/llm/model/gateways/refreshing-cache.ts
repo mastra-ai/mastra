@@ -10,7 +10,7 @@ interface Entry<V> {
   nextFetchAt: number;
   inflight: Promise<void> | undefined;
   error: unknown;
-  /** {@link RefreshingCache.version} when this key last stored a new value; 0 before that. */
+  /** {@link RefreshingCache.version} when this key's value last changed; 0 before that. */
   version: number;
   /** Bumped by {@link RefreshingCache.invalidate}, so a download running across it does not count as fresh. */
   invalidations: number;
@@ -25,6 +25,8 @@ export interface RefreshingCacheOptions {
   retryEmptyAfterMs?: number;
   /** Least recently used keys are dropped past this many. */
   maxEntries?: number;
+  /** A failure that makes the last good value wrong to serve, such as a revoked credential. Drops the value, so the next call waits for a download. */
+  discardsValue?: (error: unknown) => boolean;
 }
 
 /**
@@ -32,9 +34,9 @@ export interface RefreshingCacheOptions {
  *
  * Once a value is older than `refreshAfterMs`, the next call downloads it
  * again in the background and keeps serving the last good value, including
- * when the download fails. A call waits only while its key has nothing to
- * serve: before its first successful download. Concurrent calls for one key
- * share one download.
+ * when the download fails, unless `discardsValue` says the failure voids it.
+ * A call waits only while its key has nothing to serve: before its first
+ * successful download. Concurrent calls for one key share one download.
  */
 export class RefreshingCache<K, V> {
   readonly #options: RefreshingCacheOptions;
@@ -45,13 +47,13 @@ export class RefreshingCache<K, V> {
     this.#options = options;
   }
 
-  /** Bumped each time a download stores a new value, so callers can tell when to rebuild what they derive from the values. */
+  /** Bumped each time a download stores or drops a value, so callers can tell when to rebuild what they derive from the values. */
   get version(): number {
     return this.#version;
   }
 
   /**
-   * The {@link version} at which `key` last stored a new value, or 0 when it has none. Changes only for
+   * The {@link version} at which `key`'s value last changed, or 0 when it never had one. Changes only for
    * that key, so callers that read a few keys can skip rebuilds caused by others.
    */
   versionOf(key: K): number {
@@ -91,6 +93,12 @@ export class RefreshingCache<K, V> {
         entry.version = this.#version;
       } catch (error) {
         entry.error = error;
+        if (entry.hasValue && this.#options.discardsValue?.(error)) {
+          entry.value = undefined;
+          entry.hasValue = false;
+          this.#version += 1;
+          entry.version = this.#version;
+        }
         entry.nextFetchAt = due(entry.hasValue ? this.#options.retryAfterMs : (this.#options.retryEmptyAfterMs ?? 0));
         if (!entry.hasValue) throw error;
       } finally {

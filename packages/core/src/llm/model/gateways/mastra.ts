@@ -63,6 +63,13 @@ function withGatewayProviderTools(
   return markMastraGatewayChatModel(model) as unknown as GatewayLanguageModel;
 }
 
+/** The Gateway answered `/v1/models` with an error status. */
+class GatewayCatalogError extends Error {
+  constructor(readonly status: number) {
+    super(`Gateway model catalog unavailable (${status})`);
+  }
+}
+
 /**
  * Each Gateway URL and key's chat models. The Gateway's full catalog is ~3 MB, so it is shared by
  * every MastraGateway instance: a host that builds one per request (one per agent key) still
@@ -74,6 +81,8 @@ export const gatewayChatModelCatalogs = new RefreshingCache<string, string[]>({
   retryAfterMs: CATALOG_RETRY_MS,
   // A list is ~20 kB, so this caps the cache at roughly 10 MB.
   maxEntries: 500,
+  // A revoked or downgraded key must stop listing models it can no longer call.
+  discardsValue: error => error instanceof GatewayCatalogError && (error.status === 401 || error.status === 403),
 });
 
 export class MastraGateway extends MastraModelGateway {
@@ -172,7 +181,7 @@ export class MastraGateway extends MastraModelGateway {
       headers: this.config?.customFetch ? withGatewayAuthHeader(apiKey) : { Authorization: `Bearer ${apiKey}` },
       signal: AbortSignal.timeout(10_000),
     });
-    if (!response.ok) throw new Error(`Gateway model catalog unavailable (${response.status})`);
+    if (!response.ok) throw new GatewayCatalogError(response.status);
     const body: unknown = await response.json();
     if (!body || typeof body !== 'object' || !('data' in body) || !Array.isArray(body.data)) {
       throw new Error('Gateway model catalog has an invalid response');

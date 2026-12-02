@@ -127,6 +127,18 @@ describe('MastraGateway model list cache', () => {
     expect(requests).toHaveLength(3);
   });
 
+  it.each([401, 403])('stops listing models once the Gateway rejects the key (%i)', async status => {
+    await listModels('agent-key');
+
+    advance(6 * 60_000);
+    respond = async () => ({ status, models: [] });
+    expect(await listModels('agent-key')).toEqual(['openai/gpt-5']);
+
+    await vi.waitFor(() =>
+      expect(listModels('agent-key')).rejects.toThrow(`Gateway model catalog unavailable (${status})`),
+    );
+  });
+
   it('a gateway with its own transport gets its own list, even with the same URL and key', async () => {
     const proxied = new MastraGateway({
       apiKey: 'agent-key',
