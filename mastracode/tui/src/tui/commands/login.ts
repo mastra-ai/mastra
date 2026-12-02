@@ -126,8 +126,15 @@ async function performLogin(
         opts,
       )
       .then(async account => {
-        // A subscription already held by another account renews that one and adds nothing.
-        if (account.id !== opts?.replaceAccountId && heldIds.has(account.id)) {
+        // A subscription already held by another account renews that one and adds nothing. When
+        // re-authenticating, the picked account still being there means another one was renewed,
+        // even one a peer added after `heldIds` was read.
+        const renewedOther =
+          account.id !== opts?.replaceAccountId &&
+          (heldIds.has(account.id) ||
+            (opts?.replaceAccountId !== undefined &&
+              (ctx.authStorage?.listAccounts(providerId) ?? []).some(held => held.id === opts.replaceAccountId)));
+        if (renewedOther) {
           ctx.state.ui.hideOverlay();
           ctx.state.controller.invalidateAvailableModelsCache();
           ctx.showInfo(`${account.label} is already signed in. Its sign-in was renewed, and no account was added.`);

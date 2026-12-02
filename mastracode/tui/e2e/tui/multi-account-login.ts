@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { anthropicOAuthProvider } from '@mastra/code-sdk/auth/providers/anthropic';
@@ -72,7 +72,20 @@ export const multiAccountLoginScenario = {
         };
       }
       if (loginCalls === 5) {
-        // "Re-authenticate…" on account A, but the browser signs in to B's subscription.
+        // "Re-authenticate…" on account A, but the browser signs in to B's subscription, which a
+        // peer re-added under a new id while the browser was open. A's model pin must stay on A.
+        const peer = new AuthStorage(join(scenarioAppDataDir, 'auth.json'));
+        const [accountA, accountB] = peer.listAccounts('anthropic');
+        const settingsPath = join(scenarioAppDataDir, 'settings.json');
+        const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+        settings.models.packAccountPreferences = { 'mc-pin-pack': { 'anthropic/claude-pin': accountA!.id } };
+        writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+        peer.removeAccount('anthropic', accountB!.id);
+        await peer.addAccount(
+          'anthropic',
+          { access: 'mc-multi-b-access', refresh: 'mc-multi-b-refresh', expires: Date.now() + 60 * 60 * 1000 },
+          { label: accountB!.label },
+        );
         return {
           access: 'mc-multi-b3-access',
           refresh: 'mc-multi-b-refresh',
@@ -245,11 +258,12 @@ export const multiAccountLoginScenario = {
       8_000,
     );
     terminal.submit(
-      `!node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(process.env.MASTRA_APP_DATA_DIR+"/auth.json","utf8")); const keys=Object.keys(a).filter(k=>k.startsWith("accounts:anthropic:")); const acc=k=>keys.map(x=>a[x]).find(r=>r.label==="Anthropic (Claude Pro/Max) Account "+k); console.log("CROSS_COUNT="+keys.length); console.log("CROSS_A_KEPT="+(acc("A").refresh==="mc-multi-a2-refresh")); console.log("CROSS_B_RENEWED="+(acc("B").access==="mc-multi-b3-access"&&acc("B").active===true));'`,
+      `!node -e 'const fs=require("fs"); const a=JSON.parse(fs.readFileSync(process.env.MASTRA_APP_DATA_DIR+"/auth.json","utf8")); const keys=Object.keys(a).filter(k=>k.startsWith("accounts:anthropic:")); const acc=k=>keys.map(x=>a[x]).find(r=>r.label==="Anthropic (Claude Pro/Max) Account "+k); console.log("CROSS_COUNT="+keys.length); console.log("CROSS_A_KEPT="+(acc("A").refresh==="mc-multi-a2-refresh")); console.log("CROSS_B_RENEWED="+(acc("B").access==="mc-multi-b3-access"&&acc("B").active===true)); const s=JSON.parse(fs.readFileSync(process.env.MASTRA_APP_DATA_DIR+"/settings.json","utf8")); console.log("CROSS_PIN_KEPT="+(s.models.packAccountPreferences["mc-pin-pack"]["anthropic/claude-pin"]===keys.find(k=>a[k].label==="Anthropic (Claude Pro/Max) Account A").slice("accounts:".length)));'`,
     );
     await runtime.waitForScreenText(/CROSS_COUNT=2/i, terminal, 8_000);
     await runtime.waitForScreenText(/CROSS_A_KEPT=true/i, terminal, 8_000);
     await runtime.waitForScreenText(/CROSS_B_RENEWED=true/i, terminal, 8_000);
+    await runtime.waitForScreenText(/CROSS_PIN_KEPT=true/i, terminal, 8_000);
 
     // Remove the re-authenticated account A from its submenu. A is inactive, so
     // its submenu is the full [Set as active, Re-authenticate…, Remove…, Back].
