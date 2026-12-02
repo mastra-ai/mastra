@@ -1,5 +1,54 @@
 # @mastra/server
 
+## 1.87.0-alpha.20
+
+### Patch Changes
+
+- Updated dependencies [[`3f5abf5`](https://github.com/mastra-ai/mastra/commit/3f5abf5a32d7eb95af6fa0dfbd48061c746e572c), [`f01e583`](https://github.com/mastra-ai/mastra/commit/f01e583f76a4e28d6fe617d34c5f044d436b6dd4)]:
+  - @mastra/core@1.87.0-alpha.20
+  - @mastra/mcp-apps-components@0.3.1-alpha.0
+
+## 1.87.0-alpha.19
+
+### Minor Changes
+
+- The integration connections list now shows admins each connection owner's name and avatar instead of a raw user ID. When the configured auth provider can look users up, `GET /tool-providers/:providerId/connections` adds an optional `author` object (`id`, `name`, `email`, `avatarUrl`) to each connection. Connections whose owner can't be resolved keep only `authorId`. ([#31948](https://github.com/mastra-ai/mastra/pull/31948))
+
+### Patch Changes
+
+- Reject agent memory thread and resource IDs that contain a lone UTF-16 surrogate. Such an ID made a derived-ID encoder throw `URIError: URI malformed`, which surfaced as an HTTP 500. ([#32082](https://github.com/mastra-ai/mastra/pull/32082))
+
+  In `@mastra/core`, the resolved identity is validated at the end of agent scope resolution, and a direct runtime identity is validated at the single thread-key constructor behind `generate`, `stream`, `sendSignal`, `queueSignal`, `sendMessage`, `queueMessage` and `subscribeToThread`.
+
+  In `@mastra/server`, the shared effective thread/resource ID getters now validate the selected ID after reserved-context precedence and before any memory ownership lookup. This rejects the malformed ID before a memory adapter can encode it, so `generate`, `stream`, `sendSignal` and the sibling effective-ID routes return HTTP 400 on both paths — including the public signal route — instead of the former URI-error HTTP 500.
+
+  Well-formed IDs, including non-BMP characters, are unchanged.
+
+  Fixes #31726.
+
+- Fixed the run abort endpoints so a caller can tell an already-finished run from one that has not registered yet. When the server can read the target run's record and confirm it already finished, `POST /agents/:agentId/runs/:runId/abort` and `POST /agents/:agentId/threads/abort` answer with an optional terminal marker: ([#32091](https://github.com/mastra-ai/mastra/pull/32091))
+
+  ```json
+  { "aborted": false, "reason": "finished" }
+  ```
+
+  `reason` is only present when the run is confirmed finished and still readable, and only after the usual ownership and thread checks pass. An acknowledged active abort still answers `{ "aborted": true }` (an unacknowledged one stays `{ "aborted": false }`), and an unknown or expired run on a non-durable agent that supports run-scoped cancellation still returns HTTP 404. A durable or thread abort whose finished record cannot be confirmed keeps the existing `{ "aborted": false }`, so callers keep their bounded retry. The field is additive and ignored by older clients.
+
+  Fixes #31985.
+
+- Keep custom-route abort signals alive after production bundling so client disconnects still stop streamed agent runs. Fixes #31937. ([#32083](https://github.com/mastra-ai/mastra/pull/32083))
+
+- The SSO login and callback routes now resolve the post-login redirect against the request origin before using it. Paths that resolve to another host, and targets that are neither a path nor an http(s) URL, fall back to `/`. ([#32163](https://github.com/mastra-ai/mastra/pull/32163))
+
+- Fixed the scorers list showing a scorer twice when it is used on a workflow step. Studio's Scorers page and the experiment scorer picker now show one entry per scorer, with its workflow links. ([#31991](https://github.com/mastra-ai/mastra/pull/31991))
+
+- Fixed dataset items saving the signed-in user's details (`user`, `userPermissions` and `userRoles`) in their request context when auth is on. Experiments on these items now run with the context of the person who starts them, and editing only an item's input no longer replaces its request context. ([#32149](https://github.com/mastra-ai/mastra/pull/32149))
+
+- Updated dependencies [[`dd7747f`](https://github.com/mastra-ai/mastra/commit/dd7747f8dc6ff8d832b09d9d36c8888a9de03b9a), [`bc0dd40`](https://github.com/mastra-ai/mastra/commit/bc0dd406fa41f26352eb1ffbcfb00af359d4a92d), [`ee2b8af`](https://github.com/mastra-ai/mastra/commit/ee2b8afe4148aef7e3d6ec5fe107d605ea308cc9), [`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`b301361`](https://github.com/mastra-ai/mastra/commit/b30136118c99e19364b284ddf428dfde0db44296), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`e14647c`](https://github.com/mastra-ai/mastra/commit/e14647cc665d255da0800d310f2db1f1913b0385), [`c9ecc93`](https://github.com/mastra-ai/mastra/commit/c9ecc933909d2ff384f0ac4b97a809e878ea93fa), [`06bb991`](https://github.com/mastra-ai/mastra/commit/06bb991846cd9b703ce25713e8f0d4c858b10326), [`a0723ef`](https://github.com/mastra-ai/mastra/commit/a0723efab8c9d3c05b04863fb10e0727a0e9205f), [`a6860f9`](https://github.com/mastra-ai/mastra/commit/a6860f943de6c4d5557b7953a4be8db9785c4b3e), [`4ffffaf`](https://github.com/mastra-ai/mastra/commit/4ffffaf5cac84e06caeb94be4d7f1a545d39bcb2), [`082403c`](https://github.com/mastra-ai/mastra/commit/082403c9f342947e3dedb0e9627730c1e72d4886), [`6208dca`](https://github.com/mastra-ai/mastra/commit/6208dca7b29881679c62c133bc21d9d19e951e43), [`b8ef62f`](https://github.com/mastra-ai/mastra/commit/b8ef62f268642d2a06db335bda92f76ba7d8ce01), [`3f626c1`](https://github.com/mastra-ai/mastra/commit/3f626c1a259a229b82231d8319e073c00ca3955b), [`98bc9a1`](https://github.com/mastra-ai/mastra/commit/98bc9a1af6a4975a6d1f4242aa1a692560aa1373), [`3a013e6`](https://github.com/mastra-ai/mastra/commit/3a013e6a0945daf521de15a86f00d6377a8534bf), [`28d347a`](https://github.com/mastra-ai/mastra/commit/28d347ac3c7d189adfec4cee7c143fdd3ba21994), [`4708010`](https://github.com/mastra-ai/mastra/commit/4708010a263c73d266be55791a7ca3ff691b295b), [`85caa02`](https://github.com/mastra-ai/mastra/commit/85caa02cf85c9af8cfa6e41ae9bf01d99c32f7c4), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`acb4977`](https://github.com/mastra-ai/mastra/commit/acb497763a965d84e2c16304d8a71dd68de1616a), [`9df8504`](https://github.com/mastra-ai/mastra/commit/9df85040c1cd4531ef9917dc27f14ece718b37a7), [`d340a72`](https://github.com/mastra-ai/mastra/commit/d340a724b6cbcdae259ac64227145e5a6184834a), [`a632bca`](https://github.com/mastra-ai/mastra/commit/a632bca5a5203ab0be8eb663f4ab392f24460224), [`b8abc19`](https://github.com/mastra-ai/mastra/commit/b8abc194aa0929373666fe6e40f681149e493a2a), [`6e8c4df`](https://github.com/mastra-ai/mastra/commit/6e8c4dfa295630a7396092467af53d9b4ae4e70d), [`b5a9b64`](https://github.com/mastra-ai/mastra/commit/b5a9b6439ac4fbdd42a9fa1e0689ea10f58ae5db)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/mcp-apps-components@0.3.1-alpha.0
+  - @mastra/mcp@2.12.0-alpha.3
+
 ## 1.87.0-alpha.18
 
 ### Patch Changes

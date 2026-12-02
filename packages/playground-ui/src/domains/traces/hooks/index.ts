@@ -45,11 +45,30 @@ export { useVisibleTraceRows } from './use-visible-trace-rows';
 // the explorer's data contract (`TracesExplorer*` types). Hosts with their own transport build them instead.
 export { useTraceColumnPreferences } from './use-trace-column-preferences';
 export { useTracesListQuery, type UseTracesListQueryArgs } from './use-traces-list-query';
-export { useTracesDiscoveryQuery, type UseTracesDiscoveryQueryArgs } from './use-traces-discovery-query';
+export {
+  useTracesDiscoveryQuery,
+  type TracesDiscoveryQuery,
+  type UseTracesDiscoveryQueryArgs,
+} from './use-traces-discovery-query';
 export {
   useTracesFilterSuggestionsQuery,
   type UseTracesFilterSuggestionsQueryArgs,
 } from './use-traces-filter-suggestions-query';
-export { useTracesHistogramQuery, type UseTracesHistogramQueryArgs } from './use-traces-histogram-query';
+export {
+  useTracesHistogramQuery,
+  type TracesHistogramQuery,
+  type UseTracesHistogramQueryArgs,
+} from './use-traces-histogram-query';
 export { useTracesUsageQuery, type UseTracesUsageQueryArgs } from './use-traces-usage-query';
-export { useOpenTraceQuery, type UseOpenTraceQueryArgs } from './use-open-trace-query';
+export { useOpenTraceUsage, type UseOpenTraceUsageArgs } from './use-open-trace-usage';
+export {
+  useColumnsMenuSupport,
+  type ColumnsMenuSupportQuery,
+  type UseColumnsMenuSupportArgs,
+} from './use-columns-menu-support';
+export {
+  ASSUMED_OBSERVABILITY_CAPABILITIES,
+  LEGACY_OBSERVABILITY_CAPABILITIES,
+  useTracesCapabilities,
+  type TracesCapabilitiesQuery,
+} from './use-traces-capabilities';

@@ -2088,6 +2088,8 @@ describe('createMastraCode', () => {
 
   it('does not read literal sibling instructions outside the untrusted primary checkout', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mastracode-reminder-scope-'));
+    // Global instruction files are read from the home folder; keep the developer's own out of the list.
+    vi.stubEnv('HOME', root);
     try {
       const primary = join(root, 'primary');
       const sibling = join(root, 'sibling');
@@ -2126,6 +2128,7 @@ describe('createMastraCode', () => {
       expect(Array.isArray(ignoredPaths)).toBe(true);
       expect(ignoredPaths).toEqual([]);
     } finally {
+      vi.unstubAllEnvs();
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
