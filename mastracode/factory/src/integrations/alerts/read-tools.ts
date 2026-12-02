@@ -19,6 +19,8 @@ export interface AlertReadClientDeps {
 }
 
 const REFRESH_BEFORE_EXPIRY_MS = 2 * 60_000;
+/** Incident tokens kept for reuse; one per incident a run is reading, so a few hundred is plenty. */
+export const MAX_CACHED_TOKENS = 200;
 const READ_PATH = '/alert-read/observability';
 
 /**
@@ -60,7 +62,16 @@ export class AlertReadClient {
     const cached = this.#tokens.get(incidentId);
     if (!force && cached && Date.parse(cached.expiresAt) - now > REFRESH_BEFORE_EXPIRY_MS) return cached;
     const minted = await this.#deps.mint(incidentId);
+    // Keep the cache to live tokens, newest last, and at most MAX_CACHED_TOKENS of them.
+    for (const [id, token] of this.#tokens) {
+      if (Date.parse(token.expiresAt) <= now) this.#tokens.delete(id);
+    }
+    this.#tokens.delete(incidentId);
     this.#tokens.set(incidentId, minted);
+    for (const id of this.#tokens.keys()) {
+      if (this.#tokens.size <= MAX_CACHED_TOKENS) break;
+      this.#tokens.delete(id);
+    }
     return minted;
   }
 

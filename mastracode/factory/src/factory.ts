@@ -126,6 +126,7 @@ import {
 } from './integrations/platform/foundation/connect-event-poller.js';
 import { isPlatformConnectEventSource } from './integrations/platform/foundation/connect-events.js';
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
+import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
@@ -270,7 +271,7 @@ import {
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
 } from './tools/reports.js';
-import type { FactoryReporting } from './tools/reports.js';
+import type { FactoryReporting, FactoryRunEndInput } from './tools/reports.js';
 import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-watch.js';
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
@@ -1556,10 +1557,20 @@ export class MastraFactory {
           }),
       };
     };
+    const integrationsRunEnd = async (input: FactoryRunEndInput) => {
+      await Promise.all(
+        integrations.map(integration =>
+          integration.afterWorkItemRun
+            ? runIntegrationHook(integration.id, 'run-end', () => integration.afterWorkItemRun!(input))
+            : undefined,
+        ),
+      );
+    };
     const sessionReports = {
       sessions: sourceControlSessions,
       workItems: workItemsStorage,
       reporting: factoryReporting,
+      onRunEnd: integrationsRunEnd,
     };
     const reportSessionRunEnd = createSessionRunEndReporter(sessionReports);
     // Repeated attempts of one delivery send one report: identical failures to
@@ -2651,6 +2662,14 @@ export class MastraFactory {
                 reconcileToolResults: () => factoryProcessor?.reconcileBoundThreads() ?? Promise.resolve(),
                 reconcileRunBinding: binding => factoryProcessor?.reconcileBinding(binding) ?? Promise.resolve(),
                 prepareBinding,
+                beforeSkillRun: async ({ item, binding, session }) => {
+                  for (const integration of integrations) {
+                    if (!integration.beforeWorkItemRun) continue;
+                    await runIntegrationHook(integration.id, 'run-start', () =>
+                      integration.beforeWorkItemRun!({ item, binding, thread: session.thread }),
+                    );
+                  }
+                },
                 ...(githubIntegration
                   ? {
                       dismissStaleReviews: async decision => {
@@ -2679,6 +2698,7 @@ export class MastraFactory {
                 reportRunEnd: createWorkItemRunEndReporter({
                   workItems: storage.getDomain<WorkItemsStorage>('work-items'),
                   reporting: factoryReporting,
+                  onRunEnd: integrationsRunEnd,
                 }),
                 resolveLinkedWorkItemParentId: async ({ orgId, factoryProjectId, decision }) => {
                   if (decision.source !== 'github-pr') return null;

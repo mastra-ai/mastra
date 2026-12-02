@@ -19,13 +19,15 @@ Use only the `alert_*` tools. Each takes the `incidentId` from the card. They re
 - `alert_list_traces` with `{ "status": "error", "perPage": "20" }` for failing traces, then `alert_get_trace` on two or three of them for spans, inputs, errors and timing.
 - `alert_metric_aggregate` to confirm the rule's condition (rate, count or latency over the rule's window) and to compare with the hour before.
 
-Every read returns `dashboardUrl` links: one for the filtered list you read, and one on each trace, span and log row that names a trace. Keep the ones you rely on; they are your evidence.
+Reads return `dashboardUrl` links when the project has a dashboard: one for the filtered list you read, and one on each trace, span and log row that names a trace. Keep the ones you rely on; they are your evidence. When a read comes back without them, say in your diagnosis that dashboard links weren't available and carry on with your own summary; never build a URL yourself.
 
 If reads fail (a token error, "resolved too long ago", a read-token limit), say so in the diagnosis, mark the cause _unsure_, and say what you could not check. Never present a cause as confirmed without data that shows it.
 
 ## 2. Find the cause
 
 Tie the failing spans and logs to code in the card's repository: the agent, tool, workflow or route named in the spans, and the error and stack in the logs. Check recent commits on those paths (`git log -p --since=…`). Say whether the cause is in the code, in configuration, or outside it (a provider outage or rate limit, bad input).
+
+Then, before writing any code, post the diagnosis to the alert's Slack thread with `alert_post_update` (`kind: "diagnosis"`): what's failing, why and how sure you are, and the evidence links (see the handoff format below). People watching the alert read this first. If it returns `posted: false`, carry on; the card has no Slack thread.
 
 ## 3. Fix
 
@@ -34,6 +36,8 @@ When the cause is in the repository and the fix is small and clear, make it on a
 Never merge, approve or enable auto-merge. A human reviews the pull request.
 
 When there is no safe code fix, open no pull request and say why and what a human should do.
+
+Then post the outcome with `alert_post_update`: `kind: "fix"` with `pullRequestUrl` and a few lines on what the change does and its risk, or `kind: "no_fix"` with why and what a human should do. Post each kind once; calling it again edits the earlier reply.
 
 ## 4. Hand off
 

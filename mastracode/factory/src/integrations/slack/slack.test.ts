@@ -375,6 +375,102 @@ describe('handler dispatch gating', () => {
     expect(prime).toHaveBeenCalledExactlyOnceWith(ctx.requestContext);
   });
 
+  it("lands a mention in an alert's thread on the alert card, with the card's context", async () => {
+    const thread = makeThread();
+    thread.id = 'slack:C-1:1700.1';
+    thread.isSubscribed = vi.fn().mockResolvedValue(false);
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1', defaultFactoryProjectId: 'fp-1' });
+    const card = { id: 'card-1', orgId: 'org-1', factoryProjectId: 'fp-alerts', preamble: 'ALERT CONTEXT' };
+    const alertThreads = { find: vi.fn().mockResolvedValue(card), recordMention: vi.fn().mockResolvedValue(undefined) };
+    const message = makeMessage('T-1');
+    const defaultHandler = vi.fn();
+    const handlers = createHandlers({ accountLinks, projects: makeProjects([{ id: 'fp-1' }]), alertThreads });
+
+    await handlers.onMention!(thread, message, defaultHandler, handlerCtx(chatOnlyMastra()));
+
+    expect(alertThreads.find).toHaveBeenCalledWith({ teamId: 'T-1', threadId: 'slack:C-1:1700.1' });
+    expect(alertThreads.recordMention).toHaveBeenCalledWith(card, expect.objectContaining({ text: 'hello bot' }));
+    expect(defaultHandler).toHaveBeenCalledWith(
+      thread,
+      expect.objectContaining({ text: 'ALERT CONTEXT\n\nhello bot' }),
+    );
+  });
+
+  it("routes a mention in an alert's thread to the alert's project, without asking for a default", async () => {
+    vi.stubEnv('MASTRACODE_PUBLIC_URL', 'https://factory.example');
+    const thread = makeThread();
+    thread.id = 'slack:C-1:1700.1';
+    thread.isSubscribed = vi.fn().mockResolvedValue(false);
+    // Two projects and no default: an ordinary thread would get the "Pick a default factory" card.
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1' });
+    const card = { id: 'card-1', orgId: 'org-1', factoryProjectId: 'fp-alerts', preamble: 'ALERT CONTEXT' };
+    const alertThreads = { find: vi.fn().mockResolvedValue(card), recordMention: vi.fn().mockResolvedValue(undefined) };
+    const defaultHandler = vi.fn();
+    const ctx = handlerCtx(chatOnlyMastra());
+    const handlers = createHandlers({
+      accountLinks,
+      projects: makeProjects([{ id: 'fp-1' }, { id: 'fp-alerts' }]),
+      alertThreads,
+    });
+
+    await handlers.onMention!(thread, makeMessage('T-1'), defaultHandler, ctx);
+
+    expect(thread.post).not.toHaveBeenCalled();
+    expect(defaultHandler).toHaveBeenCalledOnce();
+    expect(ctx.requestContext.get(FACTORY_INTERACTIVE_KEY)).toBe(true);
+    vi.unstubAllEnvs();
+  });
+
+  it('routes a mention as an ordinary thread when the alert lookup fails', async () => {
+    const thread = makeThread();
+    thread.isSubscribed = vi.fn().mockResolvedValue(false);
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1', defaultFactoryProjectId: 'fp-1' });
+    const alertThreads = { find: vi.fn().mockRejectedValue(new Error('db down')), recordMention: vi.fn() };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const message = makeMessage('T-1');
+    const defaultHandler = vi.fn();
+    const handlers = createHandlers({ accountLinks, projects: makeProjects([{ id: 'fp-1' }]), alertThreads });
+
+    await handlers.onMention!(thread, message, defaultHandler, handlerCtx(chatOnlyMastra()));
+
+    expect(defaultHandler).toHaveBeenCalledWith(thread, expect.objectContaining({ text: 'hello bot' }));
+    expect(alertThreads.recordMention).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("still dispatches with the card's context when the mention can't be saved on the card", async () => {
+    const thread = makeThread();
+    thread.id = 'slack:C-1:1700.1';
+    thread.isSubscribed = vi.fn().mockResolvedValue(false);
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1', defaultFactoryProjectId: 'fp-1' });
+    const card = { id: 'card-1', orgId: 'org-1', factoryProjectId: 'fp-1', preamble: 'ALERT CONTEXT' };
+    const alertThreads = { find: vi.fn().mockResolvedValue(card), recordMention: vi.fn().mockRejectedValue(new Error('conflict')) };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const defaultHandler = vi.fn();
+    const handlers = createHandlers({ accountLinks, projects: makeProjects([{ id: 'fp-1' }]), alertThreads });
+
+    await handlers.onMention!(thread, makeMessage('T-1'), defaultHandler, handlerCtx(chatOnlyMastra()));
+
+    expect(defaultHandler).toHaveBeenCalledWith(thread, expect.objectContaining({ text: 'ALERT CONTEXT\n\nhello bot' }));
+    warn.mockRestore();
+  });
+
+  it("ignores another organization's alert card in the thread", async () => {
+    const thread = makeThread();
+    thread.id = 'slack:C-1:1700.1';
+    thread.isSubscribed = vi.fn().mockResolvedValue(false);
+    const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1', defaultFactoryProjectId: 'fp-1' });
+    const alertThreads = {
+      find: vi.fn().mockResolvedValue({ id: 'c', orgId: 'org-2', factoryProjectId: 'x', preamble: 'P' }),
+      recordMention: vi.fn(),
+    };
+    const message = makeMessage('T-1');
+    const handlers = createHandlers({ accountLinks, projects: makeProjects([{ id: 'fp-1' }]), alertThreads });
+    await handlers.onMention!(thread, message, vi.fn(), handlerCtx(chatOnlyMastra()));
+    expect(alertThreads.recordMention).not.toHaveBeenCalled();
+    expect(message.text).toBe('hello bot');
+  });
+
   it("primes the linked sender's credentials before a fresh mention dispatches", async () => {
     // A mention after a restart: no Factory session exists yet and nothing has
     // warmed the credential snapshot, so the gate itself must prime it.
