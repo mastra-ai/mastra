@@ -94,9 +94,10 @@ export function ActivityBand({ period, onPeriodChange, activity, runs, live, rec
           </div>
           <div className="flex items-center gap-4">
             {activity.totals.shipped > 0 && recap && <div className="relative z-10">{recap}</div>}
-            <span className="flex text-muted-foreground transition-colors duration-slow ease-out-custom group-has-[[aria-controls]:hover]/band:text-foreground motion-reduce:transition-none">
-              <DisclosureChevron open={open} className="size-icon-sm" />
-            </span>
+            <DisclosureChevron
+              open={open}
+              className="size-icon-sm text-muted-foreground group-has-[[aria-controls]:hover]/band:text-foreground"
+            />
           </div>
         </div>
         <ActivityChart id={chartId} open={open} period={period} activity={activity} runs={runs} />
