@@ -80,7 +80,7 @@ const chunk = {
 }
 ```
 
-`status` is `success`, `failed`, `aborted`, or `suspended`. Live output arrives before its status. A suspension is resumable: the same run can later produce more output and a final status. A run outcome doesn't close the thread subscription, which continues listening for later runs.
+`status` is `success`, `failed`, `aborted`, `suspended`, or `interrupted`. Live output arrives before its status. A suspension is resumable: the same run can later produce more output and a final status. `interrupted` means `mastra.shutdown()` stopped a durable agent's run mid-run. A process that crashes doesn't report it. If recovery is enabled, it can continue that run under the same `runId`, so it isn't final either. If nothing recovers the run, `interrupted` is the last status it reports. A run outcome doesn't close the thread subscription, which continues listening for later runs.
 
 With `withInitialHistory`, the first chunk's payload is `{ messages, hasMore, activeRunId }`. `activeRunId` identifies the run holding thread ownership during hydration, or is `null` when idle. Use `thread-run-status` to determine the outcome. An idle thread alone doesn't indicate success.
 
@@ -103,6 +103,18 @@ A paused run keeps ownership of the thread. Signals that try to start a new run 
 ## Reconnect
 
 Use `reconnect: true` for long-lived subscriptions. `processDataStream()` then resubscribes when the transport closes or a reconnect request fails, retrying indefinitely with a one-second delay by default. A 4xx other than `408` or `429`, or a `501`, stops reconnecting and rejects. See the [`subscribeToThread()` reference](/reference/client-js/agents#subscribetothread) for retry options.
+
+A connection can also stop without closing, for example when a phone switches networks. Pass `idleTimeoutMs` to treat a stream that sends nothing, heartbeats included, for that long as closed. With `reconnect`, `processDataStream()` then resubscribes:
+
+```typescript
+await subscription.processDataStream({
+  onChunk: chunk => console.log(chunk),
+  reconnect: true,
+  idleTimeoutMs: 60_000,
+})
+```
+
+`useChat` sets `idleTimeoutMs` to one minute for its thread subscription. While it reconnects, a reply in progress keeps showing as running until the reopened stream says whether it's still running.
 
 A reconnect can resume output that the shared [PubSub backend](/docs/server/pubsub) still retains. It can't recover events held only in another process's in-memory cache. Use `withInitialHistory` to reload the newest page of stored messages when you need conversation history.
 

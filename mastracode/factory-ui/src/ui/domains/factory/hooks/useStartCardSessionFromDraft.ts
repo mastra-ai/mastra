@@ -5,20 +5,19 @@ import { useState } from 'react';
 import { INITIAL_THREAD_MESSAGE_LIMIT, queryKeys } from '../../../../api/keys';
 import type { WorkItemSessionRepository } from '../../../../api/types';
 import { addCachedSession, invalidateSessionQueries } from '../../../../hooks/useWorkspaces';
-import type { DraftSessionStart } from '../../chat/context/DraftSessionStartContext';
+import type { DraftSessionStart } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/DraftSessionStartContext';
 import { useContinueIntoThread } from '../../chat/context/transcriptKey';
-import { useChatModels } from '../../chat/context/useChatModels';
-import { useChatSessionContext } from '../../chat/context/useChatSessionContext';
-import { useChatThinking } from '../../chat/context/useChatThinking';
-import { useChatTranscript } from '../../chat/context/useChatTranscript';
-import { startPromptHandoff } from '../../chat/hooks/useHandoffPrompt';
+import { useChatModels } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModels';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
+import { useChatTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatTranscript';
+import { startPromptHandoff } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useHandoffPrompt';
 import { AGENT_CONTROLLER_ID } from '../../chat/services/constants';
-import { stashHandoffFiles } from '../../chat/services/handoffFiles';
+import { stashHandoffFiles } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/handoffFiles';
 import type { FactoryProject } from '../../workspaces/services/github';
 import { createUserSession, getUserSession } from '../../workspaces/services/user-sessions';
-import { itemSessionSpec } from '../boardItems';
+import { itemSessionSpec } from '@mastra/playground-ui/domains/factory';
 import { startFactoryRun } from '../services/workItems';
-import type { WorkItem } from '../services/workItems';
+import type { WorkItem } from '@internal/factory-contract';
 
 interface CardStart {
   factory: FactoryProject;
@@ -33,8 +32,7 @@ export function useStartCardSessionFromDraft(
   sessionRepository: WorkItemSessionRepository | undefined,
 ): DraftSessionStart & { ownsSession: (sessionId: string) => boolean } {
   const { baseUrl } = useChatSessionContext();
-  const { activeModelId, defaultModelId, setModel } = useChatModels();
-  const { override: thinkingLevelOverride } = useChatThinking();
+  const { activeModelId, selection } = useChatModels();
   const { localUser, failLocalUser } = useChatTranscript();
   const queryClient = useQueryClient();
   const continueIntoThread = useContinueIntoThread();
@@ -90,17 +88,9 @@ export function useStartCardSessionFromDraft(
       [],
     );
     stashHandoffFiles(sessionId, files);
-    const draftKeepsServerDefaults = activeModelId === defaultModelId && !thinkingLevelOverride;
-    // The thread shows this model until its session reports one.
-    void setModel(activeModelId);
     continueIntoThread(
-      factoryId,
       { sessionId, threadId: sessionId },
-      startPromptHandoff(sessionId, prompt, {
-        shownMessageId,
-        modelId: draftKeepsServerDefaults ? undefined : activeModelId,
-        thinkingLevel: thinkingLevelOverride,
-      }),
+      startPromptHandoff(sessionId, prompt, { shownMessageId, modelSelection: selection }),
     );
   };
 

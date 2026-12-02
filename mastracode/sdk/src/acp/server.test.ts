@@ -77,6 +77,29 @@ describe('ACP server shutdown', () => {
     }
   });
 
+  it('disposes sessions before exiting on SIGHUP and removes its listener afterward', async () => {
+    const closed = Promise.withResolvers<void>();
+    const cleanup = Promise.withResolvers<void>();
+    state.closed = closed.promise;
+    state.dispose.mockReturnValue(cleanup.promise);
+    const initialListeners = process.listenerCount('SIGHUP');
+    const server = runAcpServer(vi.fn());
+    try {
+      expect(process.listenerCount('SIGHUP')).toBe(initialListeners + 1);
+      process.emit('SIGHUP', 'SIGHUP');
+      await Promise.resolve();
+      expect(state.dispose).toHaveBeenCalledOnce();
+      expect(process.exit).not.toHaveBeenCalled();
+      cleanup.resolve();
+      await vi.waitFor(() => expect(process.exit).toHaveBeenCalledExactlyOnceWith(0));
+    } finally {
+      cleanup.resolve();
+      closed.resolve();
+      await server;
+    }
+    expect(process.listenerCount('SIGHUP')).toBe(initialListeners);
+  });
+
   it('exits when a signal arrives before the agent is assigned', async () => {
     state.closed = Promise.resolve();
     state.dispose.mockResolvedValue(undefined);

@@ -7,7 +7,7 @@ description: "Browse Alibaba model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/alibaba.svg" alt="Alibaba logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Alibaba
 
-Access 53 Alibaba models through Mastra's model router. Authentication is handled automatically using the `DASHSCOPE_API_KEY` environment variable.
+Access 47 Alibaba models through Mastra's model router. Authentication is handled automatically using the `DASHSCOPE_API_KEY` environment variable.
 
 Learn more in the [Alibaba documentation](https://www.alibabacloud.com/help/en/model-studio/models).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "alibaba/deepseek-v4-flash-0731"
+  model: "alibaba/ZHIPU/GLM-5.2"
 });
 
 // Generate a response
@@ -53,7 +53,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.44,
     "outputCost": 1.32
   },
@@ -70,6 +70,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4.4
   },
   {
+    "model": "alibaba/glm-5.3-prime",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 2.8,
+    "outputCost": 8.8
+  },
+  {
     "model": "alibaba/kimi-k3",
     "imageInput": true,
     "audioInput": false,
@@ -82,6 +94,90 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 15
   },
   {
+    "model": "alibaba/kimi-k3.1-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 2,
+    "outputCost": 10
+  },
+  {
+    "model": "alibaba/kimi-k3.1-pro-prime",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 4,
+    "outputCost": 20
+  },
+  {
+    "model": "alibaba/kimi/kimi-k3",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 3,
+    "outputCost": 15
+  },
+  {
+    "model": "alibaba/mindlab/macaron-v1-tall",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
+    "inputCost": 0.45,
+    "outputCost": 2.6
+  },
+  {
+    "model": "alibaba/mindlab/macaron-v1.1-coding-venti",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.19,
+    "outputCost": 3.74
+  },
+  {
+    "model": "alibaba/mindlab/macaron-v1.1-venti",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.19,
+    "outputCost": 3.74
+  },
+  {
+    "model": "alibaba/mindlab/macaron-v1.1-venti-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 2,
+    "outputCost": 10
+  },
+  {
     "model": "alibaba/qwen-flash",
     "imageInput": false,
     "audioInput": false,
@@ -89,6 +185,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
+    "maxOutput": 32768,
+    "inputCost": 0.05,
+    "outputCost": 0.4
+  },
+  {
+    "model": "alibaba/qwen-flash-character",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 32768,
     "maxOutput": 32768,
     "inputCost": 0.05,
     "outputCost": 0.4
@@ -104,6 +212,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 8192,
     "inputCost": 1.6,
     "outputCost": 6.4
+  },
+  {
+    "model": "alibaba/qwen-mt-flash",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 16384,
+    "maxOutput": 8192,
+    "inputCost": 0.16,
+    "outputCost": 0.49
+  },
+  {
+    "model": "alibaba/qwen-mt-lite",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 16384,
+    "maxOutput": 8192,
+    "inputCost": 0.12,
+    "outputCost": 0.36
   },
   {
     "model": "alibaba/qwen-mt-plus",
@@ -130,6 +262,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
+    "model": "alibaba/qwen-plus-character",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 131072,
+    "maxOutput": 32768,
+    "inputCost": 0.5,
+    "outputCost": 1.4
+  },
+  {
     "model": "alibaba/qwen-plus-character-ja",
     "imageInput": false,
     "audioInput": false,
@@ -148,8 +292,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": false,
     "reasoning": false,
-    "contextWindow": 34096,
-    "maxOutput": 4096,
+    "contextWindow": 38192,
+    "maxOutput": 8192,
     "inputCost": 0.07,
     "outputCost": 0.16
   },
@@ -188,18 +332,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 16384,
     "inputCost": 0.43,
     "outputCost": 1.66
-  },
-  {
-    "model": "alibaba/qwen3-vl-30b-a3b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 32768,
-    "inputCost": 0.2,
-    "outputCost": 0.8
   },
   {
     "model": "alibaba/qwen3-vl-plus",
@@ -250,18 +382,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 2
   },
   {
-    "model": "alibaba/qwen3.5-397b-a17b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 65536,
-    "inputCost": 0.6,
-    "outputCost": 3.6
-  },
-  {
     "model": "alibaba/qwen3.5-flash",
     "imageInput": true,
     "audioInput": false,
@@ -274,16 +394,28 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.4
   },
   {
-    "model": "alibaba/qwen3.5-plus",
+    "model": "alibaba/qwen3.5-omni-flash",
     "imageInput": true,
-    "audioInput": false,
+    "audioInput": true,
     "videoInput": true,
     "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
+    "reasoning": false,
+    "contextWindow": 262144,
     "maxOutput": 65536,
     "inputCost": 0.4,
-    "outputCost": 2.4
+    "outputCost": 2.2
+  },
+  {
+    "model": "alibaba/qwen3.5-omni-plus",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
+    "inputCost": 1.4,
+    "outputCost": 8.3
   },
   {
     "model": "alibaba/qwen3.6-27b",
@@ -404,6 +536,42 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.15,
     "outputCost": 0.47
+  },
+  {
+    "model": "alibaba/qwen4-max",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
+    "inputCost": 1.5,
+    "outputCost": 4.5
+  },
+  {
+    "model": "alibaba/ZHIPU/GLM-5.2",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
+  },
+  {
+    "model": "alibaba/ZHIPU/GLM-5.3",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
   }
 ]}
 />
@@ -422,7 +590,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-    id: "alibaba/deepseek-v4-flash-0731",
+    id: "alibaba/ZHIPU/GLM-5.2",
     apiKey: process.env.DASHSCOPE_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -442,8 +610,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "alibaba/qwq-plus"
-      : "alibaba/deepseek-v4-flash-0731";
+      ? "alibaba/qwen4-max"
+      : "alibaba/ZHIPU/GLM-5.2";
   }
 });
 ```

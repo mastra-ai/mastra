@@ -3,6 +3,7 @@ import {
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_PAGES_TABLE_NAMES,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
+  compareKnowledgeSearchHits,
   createKnowledgePagesCoreLoader,
   inspectKnowledgePagesSchema,
   legacyKnowledgeTablesToDrop,
@@ -133,5 +134,28 @@ describe('schema 4 core loader', () => {
       assertKnowledgeNoteTextWithinBound: () => {},
     }));
     await expect(load()).rejects.toThrow(/missing canonicalKnowledgeName,.*MAX_KNOWLEDGE_PAGE_LINKS/);
+  });
+});
+
+describe('search hit order', () => {
+  const hit = (id: string) => ({
+    tier: 1,
+    score: 5,
+    matched: 1,
+    points: 1,
+    updatedAt: new Date(0),
+    type: 'page' as const,
+    id,
+  });
+
+  // The stores cut candidates with ORDER BY id in code point (UTF-8 byte) order, so the merge must agree.
+  it('breaks a full tie by id in code point order, not UTF-16 order', () => {
+    const ids = ['\u{10000}', '\uE000', 'b', 'a'];
+    expect(
+      ids
+        .map(hit)
+        .sort(compareKnowledgeSearchHits)
+        .map(h => h.id),
+    ).toEqual(['a', 'b', '\uE000', '\u{10000}']);
   });
 });

@@ -1,15 +1,24 @@
+import { createHmac } from 'node:crypto';
+import { AuthStorage } from '@mastra/code-sdk/auth/storage';
 import { RequestContext } from '@mastra/core/request-context';
 import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
+import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
+import { DispatcherBoardEngine } from '../../board-engine/engine.js';
 import { createBoardRegistry } from '../../boards/index.js';
-import { ProjectBoardCache } from '../../boards/project-boards.js';
 
+import { ProjectBoardCache } from '../../boards/project-boards.js';
 import { createTriageWorkRegistry } from '../../boards/test-utils.js';
 import { workSeedWithSelfReview } from '../../boards/work-migrations.js';
+import { assembleFactoryApiRoutes } from '../../routes/surface.js';
+import { fakeRouteAuth, mountApiRoutes } from '../../routes/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
-import { createFactoryTransitionTools } from '../../rules/tools.js';
+import { createFactoryOutcomeTools } from '../../rules/tools.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
+import { LiveSessions } from '../../session/live-sessions.js';
+import { createStateSigner } from '../../state-signing.js';
+import { AuditDomain } from '../../storage/domains/audit/domain.js';
 import type { StoredBoardInput } from '../../storage/domains/boards/base.js';
 import {
   createFactoryStorageForTests,
@@ -17,6 +26,7 @@ import {
   finishQueuedRunsForTests,
 } from '../../storage/test-utils.js';
 import { resolveGithubRules } from './default-rules.js';
+import { GithubIntegration } from './integration.js';
 import { GithubRules } from './rules.js';
 
 /**
@@ -345,21 +355,32 @@ async function harness(
       session: { id: `session-${sessions}`, ownerId: 'code', modeId: 'build' },
       getState: () => ({ factoryProjectId: project.id }),
     });
-    const tools = await createFactoryTransitionTools({ requestContext, storage: workItems, transitionService, boards });
-    const transition = tools.factory_transition_work_item as unknown as {
+    const tools = await createFactoryOutcomeTools({ requestContext, storage: workItems, boards });
+    const report = tools.factory_report_outcome as unknown as {
       execute: (input: unknown, context: unknown) => Promise<unknown>;
     };
     const verdict = tools.factory_record_review_verdict as
-      | { execute: (input: unknown, context: unknown) => Promise<unknown> }
-      | undefined;
+      { execute: (input: unknown, context: unknown) => Promise<unknown> } | undefined;
+    const binding = async () =>
+      (await workItems.findActiveRunBindingForSession({
+        orgId: 'org-1',
+        factoryProjectId: project.id,
+        sessionId: `resource-${session}`,
+      }))!;
+    const session = sessions;
     return {
       tools,
-      /** The agent's own move, through the tool it is given. */
-      transition: async (stage: string) =>
-        transition.execute(
-          { stage, expectedRevision: (await card(id)).revision, rationale: 'Maintenance: ready to plan.' },
-          { requestContext, agent: { toolCallId: `transition-${sessions}` } },
+      /** The agent reports how its phase ended, through the tool it is given. */
+      report: (outcome: string) =>
+        report.execute(
+          { outcome, reason: 'Maintenance: ready to plan.' },
+          { requestContext, agent: { toolCallId: `report-${session}` } },
         ),
+      /** The agent's run ends: Factory applies the outcome it reported through the board engine. */
+      runEnds: async () => {
+        const engine = new DispatcherBoardEngine({ transitionService, workItems, boards });
+        return engine.runEnded(await binding(), engine);
+      },
       verdict: (input: { verdict: 'approve' | 'request changes'; findings?: string }) =>
         verdict!.execute(
           { reviewedHeadSha: SHA, ...input },
@@ -384,8 +405,78 @@ async function harness(
     }
   };
   const decisions = () => workItems.listDeferredDecisions('org-1', project.id);
-  return { decisions, deliver, settle, card, cards, runs, move, agent, authored, phases };
+  const webhook = () => {
+    const secret = 'test-webhook-secret';
+    const github = new GithubIntegration({
+      appId: '1',
+      privateKey: 'unused',
+      clientId: 'unused',
+      clientSecret: 'unused',
+      slug: 'factory-app',
+      webhookSecret: secret,
+    });
+    vi.spyOn(github, 'getRepositoryCollaboratorPermission').mockResolvedValue('write');
+    const auth = fakeRouteAuth();
+    const app = new Hono();
+    mountApiRoutes(
+      app,
+      assembleFactoryApiRoutes({
+        controllerId: 'factory-test',
+        controller: {} as never,
+        liveSessions: new LiveSessions({ onSessionCreated: vi.fn(), onSessionDeleted: vi.fn() }),
+        auth,
+        authStorage: new AuthStorage('/dev/null'),
+        audit: new AuditDomain({ auth, audit: seeded.audit, projects: seeded.projects }),
+        publicOrigin: 'http://localhost',
+        stateSigner: createStateSigner(secret),
+        factoryStorage: storage,
+        integrationStorage: seeded.integrations,
+        sourceControlStorage: seeded.sourceControl,
+        domains: { ...seeded, modelCredentials: seeded.credentials },
+        integrations: [{ integration: github, ready: true, ensureReady: async () => {} }],
+        intakeReady: true,
+        factoryReady: true,
+        knowledgeEnabled: false,
+        mcpEnabled: false,
+        configVersion,
+        boardRegistry: boards,
+        storedBoards: { storage: seeded.boards, cache: boards },
+        factoryTransitionService: transitionService,
+      }),
+    );
+    return async (delivery: ReturnType<typeof pullRequest>) => {
+      const body = JSON.stringify(delivery.payload);
+      const response = await app.request('/web/github/webhook', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': delivery.event,
+          'x-github-delivery': delivery.deliveryId,
+          'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+        },
+        body,
+      });
+      expect(response.status).toBe(202);
+      await settle();
+    };
+  };
+  return { decisions, deliver, settle, card, cards, runs, move, agent, authored, phases, webhook };
 }
+
+it('attaches a pull request opened by webhook to its existing stored-board card', async () => {
+  const h = await harness('libsql', LOOPS[0]!);
+  await h.deliver(issueOpened());
+  const [issue] = await h.cards();
+  expect(issue).toMatchObject({ board: 'ship', stages: ['inbox'] });
+  for (const stage of LOOPS[0]!.toBuild) {
+    await expect(h.move(issue!.id, stage)).resolves.toMatchObject({ status: 'accepted' });
+  }
+  await h.authored(issue!.id);
+
+  await h.webhook()(pullRequest('opened', 'delivery-opened', false, 'factory-app[bot]'));
+
+  expect(await h.cards()).toMatchObject([{ id: issue!.id, board: 'ship', stages: [LOOPS[0]!.review] }]);
+});
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull request loop on %s', backend => {
   describe.each(LOOPS)('on $name', loop => {
@@ -411,6 +502,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
         await expect(
           selfReviewer.verdict({ verdict: 'request changes', findings: 'Missing test.' }),
         ).resolves.toMatchObject({ status: 'recorded', verdict: 'request changes' });
+        // The verdict is the phase's outcome; the card moves once the reviewer's run ends.
+        expect(await h.card(id)).toMatchObject({ stages: [loop.selfReview] });
+        await expect(selfReviewer.runEnds()).resolves.toBe(true);
         expect(await h.card(id)).toMatchObject({
           stages: [loop.build],
           metadata: expect.objectContaining({ selfReviewVerdict: 'request changes', selfReviewRounds: 1 }),
@@ -476,7 +570,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       expect(pushed.map(entry => entry.status)).not.toContain('proposed');
     });
 
-    it("sends the card back to rest when its pull request closes unmerged", async () => {
+    it('sends the card back to rest when its pull request closes unmerged', async () => {
       const h = await harness(backend, loop);
       const id = await cardInBuild(h);
       await h.authored(id);
@@ -539,7 +633,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])("a triage agent'
       expect(issue).toMatchObject({ board: 'ship', stages: ['think'], autonomyArmedAt: null });
 
       const triage = await h.agent(issue!.id, 'triage');
-      await expect(triage.transition('plan')).resolves.toMatchObject({ status: 'accepted' });
+      await expect(triage.report('plan')).resolves.toMatchObject({ status: 'reported', outcome: 'plan', to: 'Plan' });
+      expect(await h.card(issue!.id)).toMatchObject({ stages: ['think'] });
+      await expect(triage.runEnds()).resolves.toBe(true);
       await h.settle();
 
       expect(await h.card(issue!.id)).toMatchObject({ board: 'ship', stages: ['plan'] });

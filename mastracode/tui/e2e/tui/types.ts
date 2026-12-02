@@ -61,6 +61,7 @@ export type ScenarioName =
   | 'custom-pack-rename-active'
   | 'custom-provider-delete'
   | 'custom-provider-edit-share-import'
+  | 'custom-provider-endpoint-checks'
   | 'custom-provider-management'
   | 'custom-provider-modal-validation'
   | 'custom-provider-model-selector'
@@ -230,6 +231,7 @@ export type ScenarioName =
   | 'task-prompt-context-next-turn'
   | 'resume-locked-thread'
   | 'resume-missing-thread'
+  | 'new-thread-flag'
   | 'thread-history'
   | 'tool-history-reload'
   | 'plugins-streaming-tool-output'
@@ -321,6 +323,7 @@ export type McE2eStartMastraCodeAppOptions = {
       | 'inlineQuestions'
       | 'processMemoryDiagnostics'
       | 'resumeThreadId'
+      | 'startNewThread'
       | 'verbose'
     >
   >;
