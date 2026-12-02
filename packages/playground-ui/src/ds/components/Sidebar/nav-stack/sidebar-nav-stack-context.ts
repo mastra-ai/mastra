@@ -4,7 +4,7 @@ export type SidebarNavStackContextValue = {
   activeValue: string;
   rootValue: string;
   closeView: (returnFocusRef?: React.RefObject<HTMLElement | null>) => void;
-  viewForUrl?: (url: string) => string | undefined;
+  viewForUrl?: (pathname: string) => string | undefined;
 };
 
 export const SidebarNavStackContext = React.createContext<SidebarNavStackContextValue | undefined>(undefined);

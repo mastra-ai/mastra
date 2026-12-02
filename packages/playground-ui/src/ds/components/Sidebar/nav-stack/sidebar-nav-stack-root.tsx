@@ -10,10 +10,10 @@ export type SidebarNavStackProps = ComponentPropsWithoutRef<'div'> & {
   rootValue?: string;
   onValueChange: (value: string) => void;
   /**
-   * The view a URL opens. Pass the function that picks `value` from the current URL, so links that lead into another
-   * view show a caret by the same rule that opens it.
+   * The view a link's pathname leads to. It receives no query or hash, so it can share its rule with the one that
+   * picks `value` from the current pathname. `opensView` on a link overrides it.
    */
-  viewForUrl?: (url: string) => string | undefined;
+  viewForUrl?: (pathname: string) => string | undefined;
 };
 
 export function SidebarNavStackRoot({

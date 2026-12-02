@@ -12,6 +12,7 @@ const rootSections: SidebarSection[] = [
       { name: 'Overview', url: '/' },
       { name: 'Gateway', url: '/gateway?project=a' },
       { name: 'Gateway keys', url: '/gateway/keys' },
+      { name: 'Gateway limits', url: '/gateway#limits' },
       { name: 'Settings', url: '/settings' },
       { name: 'Connect', url: '/settings/connect' },
       { name: 'Pinned', url: '/pinned', opensView: true },
@@ -20,11 +21,10 @@ const rootSections: SidebarSection[] = [
   },
 ];
 
-function viewForUrl(url: string) {
-  const path = url.split('?')[0];
-  if (path === '/gateway' || path?.startsWith('/gateway/')) return 'gateway';
-  if (path === '/settings') return 'settings';
-  if (path === '/') return 'root';
+function viewForUrl(pathname: string) {
+  if (pathname === '/gateway' || pathname.startsWith('/gateway/')) return 'gateway';
+  if (pathname === '/settings') return 'settings';
+  if (pathname === '/') return 'root';
   return undefined;
 }
 
@@ -76,6 +76,7 @@ describe('Sidebar.NavStack viewForUrl', () => {
     render(<NavStackFixture />);
     expect(hasCaret('Gateway')).toBe(true);
     expect(hasCaret('Gateway keys')).toBe(true);
+    expect(hasCaret('Gateway limits')).toBe(true);
     expect(hasCaret('Settings')).toBe(true);
     expect(hasCaret('Connect')).toBe(false);
     expect(hasCaret('Overview')).toBe(false);

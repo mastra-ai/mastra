@@ -7,7 +7,7 @@ export function useLinkOpensView(url: string | undefined) {
   const page = React.useContext(SidebarNavStackPageContext);
   if (!url || !stack?.viewForUrl || page === undefined) return false;
 
-  const target = stack.viewForUrl(url);
+  const target = stack.viewForUrl(url.replace(/[?#].*$/, ''));
   if (target === undefined) return false;
   return target !== page && target !== stack.rootValue;
 }
