@@ -12,7 +12,9 @@ on:
 
 # Only the newest commit on a branch needs a cloud test run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only push runs share a group (pushes only fire for fixed branch names). Manual runs get their own,
+  # since group names are compared case-insensitively and a dispatch from e.g. `MAIN` would collide with `main`.
+  group: ${{ github.event_name == 'push' && format('{0}-{1}', github.workflow, github.ref) || github.run_id }}
   cancel-in-progress: true
 
 jobs:
