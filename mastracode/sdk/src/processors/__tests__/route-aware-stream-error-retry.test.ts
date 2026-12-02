@@ -195,6 +195,13 @@ describe('requestHasUntriedAccount', () => {
     expect(requestHasUntriedAccount({ error: rateLimit, requestContext }, store)).toBe(false);
   });
 
+  it('finds nothing to switch to in a store that only lists accounts', () => {
+    const { requestContext } = rateLimitedRequest('anthropic/claude-fable-5', {});
+    const store: CredentialStore = { ...subscriptions('work', 'home'), activateAccount: undefined };
+
+    expect(requestHasUntriedAccount({ error: rateLimit, requestContext }, store)).toBe(false);
+  });
+
   it("reads the provider a host route moved on to, not the route's first", () => {
     const { requestContext } = rateLimitedRequest('anthropic/claude-fable-5', {});
     setHostModelRoute(requestContext, [{ modelId: 'anthropic/claude-fable-5' }, { modelId: 'openai/gpt-5.6-sol' }]);
