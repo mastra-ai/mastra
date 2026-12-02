@@ -568,6 +568,40 @@ describe('thread identity on durable execution claims', () => {
     30_000,
   );
 
+  // Two approvals of one parked run race. One resume runs the step and the other is refused. The lease ends up under
+  // the winner's claim and is released when the run ends.
+  it.each(['the starting process', 'two processes'] as const)(
+    'of two concurrent resumes in %s, one runs the run and holds the lease under its claim',
+    async where => {
+      const c = await cluster({ approval: true });
+      const api = await c.boot('api', { workers: false });
+      await c.boot('worker', { workers: true });
+      const { runId } = await parkRun(c, api.agent);
+      const other = where === 'two processes' ? await c.boot('resumer', { workers: false }) : api;
+
+      c.closeTools();
+      const resumes = await Promise.allSettled([
+        api.agent.approveToolCall({ runId, toolCallId: 'call-step' }),
+        other.agent.approveToolCall({ runId, toolCallId: 'call-step' }),
+      ]);
+      // The loser is refused before it holds a claim on the run: by the resume already running in its process, or by
+      // the winner's claim in storage. So it never reaches the lease move.
+      expect(resumes.map(resume => resume.status).sort()).toEqual(['fulfilled', 'rejected']);
+      const readers = resumes.flatMap(resume => (resume.status === 'fulfilled' ? [drain(resume.value)] : []));
+      await vi.waitFor(() => expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']), {
+        timeout: 10_000,
+      });
+      expect(ownerGeneration(await c.leaseOwner())).toBe(c.executions[1]!.claim!.generation);
+
+      c.openTools();
+      await Promise.all(readers.map(reader => reader.done));
+      expect(readers.map(reader => reader.text()).filter(text => text.length)).toEqual([[ANSWER]]);
+      expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+      await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+    },
+    30_000,
+  );
+
   it('a run recovered in another process carries its new stream on the claim and holds the lease under it', async () => {
     const c = await cluster({ hangIn: ['crashed'] });
     const crashed = await c.boot('crashed', { workers: true });
