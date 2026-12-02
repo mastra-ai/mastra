@@ -1,5 +1,6 @@
 /** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
 
+import { TTLCache } from '@isaacs/ttlcache';
 import type { Agent } from '../agent';
 import { getExecutionClaimScope } from '../agent/durable/execution-fence';
 import {
@@ -877,6 +878,12 @@ function serializableWorkerConfig<T extends object>(config: T | undefined): Reco
 // e.g. PinoLogger's family-shared ref cell) so attaching a child of an
 // already-wired family also warns; falls back to the instance itself.
 const attachedLoggerOwners = new WeakMap<object, unknown>();
+
+// Retain claimant and dedup state across local redeliveries without keeping it for the lifetime of the process.
+const localScheduledStarts = new TTLCache<
+  string,
+  { claimant: Mastra; deliveries: Map<number | undefined, Promise<WorkflowEventResult>> }
+>({ ttl: 60 * 60 * 1000 });
 
 /**
  * Pubsub topic used to tell every process running the default worker set that
@@ -8082,10 +8089,23 @@ export class Mastra<
     };
   }
 
+  /** @internal */
+  __publishLocalScheduledWorkflowStart(event: Omit<Event, 'id' | 'createdAt'>): Promise<void> {
+    const localScheduleDispatchId = crypto.randomUUID();
+    localScheduledStarts.set(localScheduleDispatchId, { claimant: this, deliveries: new Map() });
+    return this.#pubsub.publish(
+      'workflows',
+      { ...event, data: { ...event.data, localScheduleDispatchId } },
+      {
+        localOnly: true,
+      },
+    );
+  }
+
   /**
-   * Hands a workflow event to the instance in this process that is executing
-   * its durable-agent run, when that is another instance whose workers are
-   * consuming. Returns undefined when the caller should process the event.
+   * Hands a local scheduled start to the scheduler's instance, or a durable-agent
+   * event to the instance executing its run. Returns undefined when the caller
+   * should process the event.
    *
    * Mastra instances sharing an in-process pubsub join the same consumer
    * group, so any of them can receive a step of a run another one started.
@@ -8098,6 +8118,34 @@ export class Mastra<
    * @internal
    */
   public __delegateWorkflowEvent(event: Event): Promise<WorkflowEventResult> | undefined {
+    if (event.type === 'workflow.start' && typeof event.data?.localScheduleDispatchId === 'string') {
+      const localStart = localScheduledStarts.get(event.data.localScheduleDispatchId);
+      if (localStart && localStart.claimant.#pubsub.__rawBus() === this.#pubsub.__rawBus()) {
+        // Some adapters fan local publishes out to every callback, even in the same group.
+        const attempt = event.deliveryAttempt;
+        const existing = localStart.deliveries.get(attempt);
+        if (existing) return existing;
+        const delivery = localStart.claimant.#consumeDelegatedWorkflowEvent(event);
+        if (!delivery) return undefined;
+        // Without an attempt number, the next redelivery uses the same key. Share the
+        // in-flight result, but evict retryable failures and rejections before the worker nacks.
+        const result =
+          attempt === undefined
+            ? delivery.then(
+                outcome => {
+                  if (!outcome.ok && outcome.retry) localStart.deliveries.delete(attempt);
+                  return outcome;
+                },
+                error => {
+                  localStart.deliveries.delete(attempt);
+                  throw error;
+                },
+              )
+            : delivery;
+        localStart.deliveries.set(attempt, result);
+        return result;
+      }
+    }
     if (!event.runId) return undefined;
     const context = new RequestContext<unknown>(Object.entries(event.data?.requestContext ?? {}));
     const execution = getExecutionClaimScope(context, event.runId, event.data?.parentWorkflow);
