@@ -4,46 +4,67 @@
  * rebuilt the object from text after `step-finish`, and any other reader of the run stream (another
  * process, a client tailing the run) got no object at all.
  *
- * These tests read the run stream the way such a reader does: a plain subscription to the run's
- * topic, with no schema.
+ * Every test runs on a pubsub that delivers each event as JSON, as a pubsub that reaches other
+ * processes does: a value that only survives by reference (a `Date`, a chunk mark) is lost on it.
  */
 import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
-import type { OutputProcessor } from '../../../processors';
+import type { OutputProcessor, Processor } from '../../../processors';
 import { BatchPartsProcessor } from '../../../processors/processors/batch-parts';
 import { InMemoryStore } from '../../../storage/mock';
+import type { ChunkType } from '../../../stream/types';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import type { AgentStreamEvent } from '../../streams/types';
+import type { PublicStructuredOutputOptions } from '../../types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
 import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
 
-/** A model that answers with `text`, split into `parts` deltas so partial objects stream. */
-function answerModel(text: string, parts = 3) {
-  const size = Math.ceil(text.length / parts);
-  const deltas = Array.from({ length: parts }, (_, i) => text.slice(i * size, (i + 1) * size)).filter(Boolean);
-  return new MockLanguageModelV2({
-    doStream: async () => ({
-      stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
-        { type: 'stream-start', warnings: [] },
-        { type: 'response-metadata', id: 'id-0', modelId: 'mock-model-id', timestamp: new Date(0) },
-        { type: 'text-start', id: 'text-1' },
-        ...deltas.map(delta => ({ type: 'text-delta' as const, id: 'text-1', delta })),
-        { type: 'text-end', id: 'text-1' },
-        { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 } },
-      ]),
-      rawCall: { rawPrompt: null, rawSettings: {} },
-    }),
-  }) as unknown as LanguageModelV2;
+/** Delivers every event as a JSON copy, as a pubsub that reaches other processes does. */
+class JsonEventEmitterPubSub extends EventEmitterPubSub {
+  /** Publishes a JSON round trip of `event`, so no subscriber shares an object with the publisher. */
+  override publish(topic: string, event: any) {
+    return super.publish(topic, JSON.parse(JSON.stringify(event)));
+  }
 }
 
-/** Collects the run stream's chunk events as a reader in another process receives them. */
+/** The parts of a model stream that answers with `text`, split into `parts` deltas. */
+function answerParts(text: string, parts = 3): LanguageModelV2StreamPart[] {
+  const size = Math.ceil(text.length / parts);
+  const deltas = Array.from({ length: parts }, (_, i) => text.slice(i * size, (i + 1) * size)).filter(Boolean);
+  return [
+    { type: 'text-start', id: 'text-1' },
+    ...deltas.map(delta => ({ type: 'text-delta' as const, id: 'text-1', delta })),
+    { type: 'text-end', id: 'text-1' },
+  ];
+}
+
+/** Wraps model-stream parts with the stream's start, metadata and finish. */
+function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 'tool-calls' = 'stop') {
+  return {
+    stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+      { type: 'stream-start', warnings: [] },
+      { type: 'response-metadata', id: 'id-0', modelId: 'mock-model-id', timestamp: new Date(0) },
+      ...parts,
+      { type: 'finish', finishReason, usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 } },
+    ]),
+    rawCall: { rawPrompt: null, rawSettings: {} },
+  };
+}
+
+/** A model that answers with `text`, split into `parts` deltas so partial objects stream. */
+function answerModel(text: string, parts = 3) {
+  return new MockLanguageModelV2({ doStream: async () => modelStream(answerParts(text, parts)) }) as LanguageModelV2;
+}
+
+/** Collects the run stream's chunk events as a plain subscriber of the run topic receives them. */
 async function tailRunStream(pubsub: EventEmitterPubSub, runId: string) {
   const events: AgentStreamEvent<any>[] = [];
   await pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
@@ -57,6 +78,17 @@ async function tailRunStream(pubsub: EventEmitterPubSub, runId: string) {
   };
 }
 
+/** Replaces `from` with `to` in every text delta it sees, as a redacting output processor does. */
+function rewriteText(from: string, to: string): Processor {
+  return {
+    id: `rewrite-${from}`,
+    processOutputStream: async ({ part }) =>
+      part.type === 'text-delta'
+        ? { ...part, payload: { ...part.payload, text: part.payload.text.replace(from, to) } }
+        : part,
+  };
+}
+
 type Engine = 'durable' | 'evented';
 
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -64,37 +96,67 @@ afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-/** Runs one turn on `engine` with a shared pubsub, tailing the run stream from before the start. */
+/** Builds `agent` on `engine` and registers it on a Mastra instance that uses `pubsub`. */
+function host(
+  engine: Engine,
+  agent: Agent,
+  pubsub: EventEmitterPubSub,
+  { storage = new InMemoryStore(), cache }: { storage?: InMemoryStore; cache?: InMemoryServerCache } = {},
+) {
+  const wrapper =
+    engine === 'durable'
+      ? createDurableAgent({ agent, pubsub, ...(cache ? { cache } : {}) })
+      : createEventedAgent({ agent, pubsub, ...(cache ? { cache } : {}) });
+  const mastra = new Mastra({
+    agents: { [agent.id]: wrapper },
+    storage,
+    pubsub,
+    logger: false,
+    ...(cache ? { cache } : {}),
+  });
+  cleanup.push(() => mastra.shutdown());
+  return wrapper;
+}
+
+/** Runs one turn on `engine` over a JSON pubsub, tailing the run stream from before the start. */
 async function runTurn(
   engine: Engine,
   {
     model,
     structuredOutput,
     outputProcessors,
+    inputProcessors,
+    cache,
   }: {
     model: LanguageModelV2;
-    structuredOutput: Record<string, unknown>;
+    structuredOutput: PublicStructuredOutputOptions<any>;
     outputProcessors?: OutputProcessor[];
+    inputProcessors?: Processor[];
+    cache?: InMemoryServerCache;
   },
 ) {
-  const pubsub = new EventEmitterPubSub();
+  const pubsub = new JsonEventEmitterPubSub();
   const agent = new Agent({
     id: `so-producer-${engine}`,
     name: 'Structured Output Producer Agent',
     instructions: 'Answer with the structured shape.',
     model,
     ...(outputProcessors ? { outputProcessors } : {}),
+    ...(inputProcessors ? { inputProcessors } : {}),
   });
-  const wrapper = engine === 'durable' ? createDurableAgent({ agent, pubsub }) : createEventedAgent({ agent, pubsub });
-  const mastra = new Mastra({ agents: { [agent.id]: wrapper }, storage: new InMemoryStore(), pubsub, logger: false });
-  cleanup.push(() => mastra.shutdown());
+  const wrapper = host(engine, agent, pubsub, { cache });
 
   const runId = `so-producer-run-${engine}-${Math.random().toString(36).slice(2)}`;
   const tail = await tailRunStream(pubsub, runId);
-  const result = await wrapper.stream('go', { runId, structuredOutput: structuredOutput as any });
-  const full = await result.output.getFullOutput().catch(error => ({ object: undefined, error }));
-  result.cleanup();
-  return { tail, full };
+  const result = await wrapper.stream('go', { runId, structuredOutput });
+  const chunks: ChunkType<any>[] = [];
+  for await (const chunk of result.output.fullStream) chunks.push(chunk);
+  const full = await result.output
+    .getFullOutput()
+    .catch(error => ({ object: undefined, error, finishReason: 'error' }));
+  // The caller's cleanup drops the run's replay log, so it waits until the test read what it needs.
+  cleanup.push(async () => result.cleanup());
+  return { tail, full, chunks, runId, pubsub };
 }
 
 describe.each(['durable', 'evented'] as const)('structured output on the %s run stream', engine => {
@@ -117,11 +179,11 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     // Published before the step-finish the loop predicate publishes, as plain orders them.
     const types = tail.types();
     expect(types.indexOf('object-result')).toBeLessThan(types.indexOf('step-finish'));
-    // The text it was built from is marked, so the reader that holds the schema does not build it again.
+    // The text it was built from is marked, so a reader that holds the schema does not build it again.
     expect(tail.ofType('text-delta').every(event => event.structuredOutputBuilt === true)).toBe(true);
   });
 
-  it('marks a validation failure so a reader drops the failed step', async () => {
+  it('publishes a validation failure as a marked error before the failed step ends', async () => {
     const { tail, full } = await runTurn(engine, {
       model: answerModel(JSON.stringify({ city: 'Paris' })),
       structuredOutput: { schema: z.object({ city: z.string(), temperature: z.number() }) },
@@ -134,6 +196,7 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(errors[0]!.data.payload.error.message).toContain('Structured output validation failed');
     const stepFinishes = tail.ofType('step-finish');
     expect(stepFinishes.at(-1)!.data.payload.stepResult.reason).toBe('error');
+    expect(tail.types().indexOf('error')).toBeLessThan(tail.types().lastIndexOf('step-finish'));
     expect(tail.ofType('object-result')).toEqual([]);
   });
 
@@ -152,104 +215,222 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(results).toHaveLength(1);
     expect(results[0]!.data.object).toEqual(answer);
   });
+
+  // The object must match what readers were shown: a processor that redacts text redacts the object too.
+  it('gives a reader without the schema the object built from the processed text', async () => {
+    const { tail, full } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ city: 'Paris' }), 1),
+      structuredOutput: { schema: z.object({ city: z.string() }) },
+      outputProcessors: [rewriteText('Paris', 'Lyon')],
+    });
+
+    expect(full.object).toEqual({ city: 'Lyon' });
+    expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([{ city: 'Lyon' }]);
+  });
+
+  // The starting process holds the caller's live schema, so it validates with the transform. The
+  // pubsub turns a Date into a string, so the caller's Date comes from its reader validating `raw`.
+  it("returns the caller's transformed value across a serializing pubsub", async () => {
+    const when = '2026-12-03T10:00:00.000Z';
+    const { tail, full } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ when })),
+      structuredOutput: { schema: z.object({ when: z.string().transform(value => new Date(value)) }) },
+    });
+
+    expect((full.object as { when: unknown }).when).toBeInstanceOf(Date);
+    expect(full.object).toEqual({ when: new Date(when) });
+    // What crossed the pubsub: the producer's transformed value, as JSON, and the raw value.
+    expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([{ when }]);
+    expect(tail.ofType('object-result')[0]!.objectResultRaw).toEqual({ value: { when } });
+  });
+
+  // A per-step schema from an input processor is not what the run-level schema says. Plain
+  // validates such a step with the per-step schema; the producer only knows the run-level one, so
+  // it must not judge the step (and fail the run) with it. It leaves the build to the reader.
+  it('leaves the build to the reader when an input processor replaces the schema for a step', async () => {
+    const answer = { name: 'Ada', age: 36 };
+    const { tail, full } = await runTurn(engine, {
+      model: answerModel(JSON.stringify(answer)),
+      structuredOutput: { schema: z.object({ name: z.string(), age: z.string() }) },
+      inputProcessors: [
+        {
+          id: 'per-step-schema',
+          processInputStep: async ({ structuredOutput }) => ({
+            structuredOutput: { ...structuredOutput, schema: z.object({ name: z.string(), age: z.number() }) },
+          }),
+        },
+      ],
+    });
+
+    // The producer built nothing and failed nothing: the step ends as the model ended it.
+    expect(tail.ofType('object-result')).toEqual([]);
+    expect(tail.ofType('error')).toEqual([]);
+    expect(tail.ofType('text-delta').some(event => event.structuredOutputBuilt)).toBe(false);
+    expect(tail.ofType('step-finish').at(-1)!.data.payload.stepResult.reason).toBe('stop');
+    // The reader validates with the run-level schema, as before COR-1547.
+    expect(full.object).toBeUndefined();
+  });
+
+  // A reader in another process that has neither the run's live schema nor its stored workflow
+  // input (its own storage) reads the run back through the stream adapter, from the shared replay log.
+  it('gives a reader in another process without the schema the object when it observes the run', async () => {
+    const answer = { city: 'Paris', temperature: 20 };
+    const cache = new InMemoryServerCache();
+    const { runId, pubsub, full } = await runTurn(engine, {
+      model: answerModel(JSON.stringify(answer)),
+      structuredOutput: { schema: z.object({ city: z.string(), temperature: z.number() }) },
+      cache,
+    });
+    expect(full.object).toEqual(answer);
+
+    const observer = host(
+      engine,
+      new Agent({
+        id: `so-producer-${engine}`,
+        name: 'Structured Output Observer Agent',
+        instructions: 'Observe.',
+        model: answerModel('unused'),
+      }),
+      pubsub,
+      { cache },
+    );
+    const observed = await observer.observe(runId, { offset: 0 });
+    const observedOutput = await observed.output.getFullOutput();
+    observed.detach();
+
+    expect(observedOutput.error).toBeUndefined();
+    expect(observedOutput.object).toEqual(answer);
+  });
 });
 
 /**
- * Two Mastra instances share storage and a pubsub. A starts the run and reads its stream, so it holds
- * the caller's live Zod schema; B holds only the persisted JSON schema. A stops taking steps during
- * the first model step, so B runs the answer step and builds the object without the transform.
+ * Two Mastra instances share storage and a JSON pubsub. A starts the run and reads its stream, so it
+ * holds the call's live options. A stops taking steps during the first model step, so B, which holds
+ * only what the run persisted, runs the answer step.
  */
-describe('structured output built on a worker in another process', () => {
-  it("returns the caller's transformed value, and the plain value to readers without the schema", async () => {
-    const storage = new InMemoryStore();
-    const pubsub = new EventEmitterPubSub();
-    let release!: () => void;
-    let entered!: () => void;
-    const firstModelCall = new Promise<void>(resolve => (entered = resolve));
-    const hold = new Promise<void>(resolve => (release = resolve));
-    const when = '2026-12-03T10:00:00.000Z';
-    let calls = 0;
+async function runOnTwoInstances({
+  answer,
+  structuredOutput,
+  outputProcessors,
+}: {
+  answer: string;
+  structuredOutput: PublicStructuredOutputOptions<any>;
+  outputProcessors?: OutputProcessor[];
+}) {
+  const storage = new InMemoryStore();
+  const pubsub = new JsonEventEmitterPubSub();
+  let release!: () => void;
+  let entered!: () => void;
+  const firstModelCall = new Promise<void>(resolve => (entered = resolve));
+  const hold = new Promise<void>(resolve => (release = resolve));
+  // Which instance served each model call.
+  const modelCalls: string[] = [];
+
+  /** Builds an instance whose model records that `name` served the call. */
+  const instance = (name: string) => {
     const model = new MockLanguageModelV2({
       doStream: async () => {
-        calls++;
-        if (calls === 1) {
+        modelCalls.push(name);
+        if (modelCalls.length === 1) {
           entered();
           await hold;
+          return modelStream(
+            [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' }],
+            'tool-calls',
+          );
         }
-        const parts: LanguageModelV2StreamPart[] =
-          calls === 1
-            ? [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' }]
-            : [
-                { type: 'text-start', id: 't' },
-                { type: 'text-delta', id: 't', delta: JSON.stringify({ when }) },
-                { type: 'text-end', id: 't' },
-              ];
-        return {
-          stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
-            { type: 'stream-start', warnings: [] },
-            { type: 'response-metadata', id: `r-${calls}`, modelId: 'mock', timestamp: new Date(0) },
-            ...parts,
-            {
-              type: 'finish',
-              finishReason: calls === 1 ? 'tool-calls' : 'stop',
-              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-            },
-          ]),
-          rawCall: { rawPrompt: null, rawSettings: {} },
-        };
+        return modelStream(answerParts(answer, 1));
       },
-    }) as unknown as LanguageModelV2;
+    }) as LanguageModelV2;
+    const agent = new Agent({
+      id: 'so-split-agent',
+      name: 'Split Structured Output Agent',
+      instructions: 'Look it up, then answer.',
+      model,
+      tools: {
+        lookup: createTool({
+          id: 'lookup',
+          description: 'Look it up.',
+          inputSchema: z.object({}),
+          execute: async () => ({ found: true }),
+        }),
+      },
+      durable: { executionEngine: 'evented' },
+    });
+    const mastra = new Mastra({ agents: { 'so-split-agent': agent }, storage, pubsub, logger: false });
+    cleanup.push(() => mastra.shutdown());
+    return mastra;
+  };
+  const a = instance('A');
+  await a.startWorkers();
+  await instance('B').startWorkers();
 
-    const instance = () => {
-      const agent = new Agent({
-        id: 'so-split-agent',
-        name: 'Split Structured Output Agent',
-        instructions: 'Look up the time, then answer.',
-        model,
-        tools: {
-          lookup: createTool({
-            id: 'lookup',
-            description: 'Look up the time.',
-            inputSchema: z.object({}),
-            execute: async () => ({ when }),
-          }),
-        },
-        durable: { executionEngine: 'evented' },
-      });
-      const mastra = new Mastra({ agents: { 'so-split-agent': agent }, storage, pubsub, logger: false });
-      cleanup.push(() => mastra.shutdown());
-      return mastra;
-    };
-    const a = instance();
-    await a.startWorkers();
-    await instance().startWorkers();
+  const runId = `so-split-run-${Math.random().toString(36).slice(2)}`;
+  const tail = await tailRunStream(pubsub, runId);
+  const output = await a.getAgent('so-split-agent').stream('Answer.', {
+    runId,
+    maxSteps: 3,
+    structuredOutput,
+    ...(outputProcessors ? { outputProcessors } : {}),
+  });
+  const chunks: ChunkType<any>[] = [];
+  const read = (async () => {
+    for await (const chunk of output.fullStream) chunks.push(chunk);
+  })();
 
-    const runId = 'so-split-run';
-    const tail = await tailRunStream(pubsub, runId);
-    const output = await a.getAgent('so-split-agent').stream('What time is it?', {
-      runId,
-      maxSteps: 3,
+  await firstModelCall;
+  // A stops consuming workflow events before its model step dispatches the next steps.
+  const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
+  const stopped = a.stopWorkers({ drainTimeout: 10_000 });
+  await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
+  release();
+  await stopped;
+  await read;
+  const full = await output.getFullOutput();
+  return { full, chunks, tail, modelCalls };
+}
+
+describe('structured output built on a worker in another process', () => {
+  it("returns the caller's transformed value, and the plain value to readers without the schema", async () => {
+    const when = '2026-12-03T10:00:00.000Z';
+    const { full, tail, modelCalls } = await runOnTwoInstances({
+      answer: JSON.stringify({ when }),
       structuredOutput: { schema: z.object({ when: z.string().transform(value => new Date(value)) }) },
     });
-    const done = output.getFullOutput();
 
-    await firstModelCall;
-    // A stops consuming workflow events before its model step dispatches the next steps.
-    const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
-    const stopped = a.stopWorkers({ drainTimeout: 10_000 });
-    await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
-    release();
-    await stopped;
-    const full = await done;
-
+    // B served the answer.
+    expect(modelCalls).toEqual(['A', 'B']);
     // The caller's reader validated the raw value with its live schema: the transform ran there.
-    expect(full.object).toEqual({ when: new Date(when) });
     expect((full.object as { when: unknown }).when).toBeInstanceOf(Date);
-
+    expect(full.object).toEqual({ when: new Date(when) });
     // B built the object with the persisted schema; a reader without the schema gets that value.
     const results = tail.ofType('object-result');
     expect(results).toHaveLength(1);
     expect(results[0]!.data.object).toEqual({ when });
     expect(results[0]!.objectResultRaw).toEqual({ value: { when } });
+  }, 30_000);
+
+  // Call-time outputProcessors are not serialized, so B cannot run them; the caller's reader does. B
+  // therefore builds nothing, and the reader builds the one object from the text its processors rewrote.
+  it('builds one object from the text the call-time output processors rewrote', async () => {
+    const { full, chunks, tail, modelCalls } = await runOnTwoInstances({
+      answer: JSON.stringify({ city: 'Paris' }),
+      structuredOutput: { schema: z.object({ city: z.string() }) },
+      outputProcessors: [rewriteText('Paris', 'Lyon')],
+    });
+
+    expect(modelCalls).toEqual(['A', 'B']);
+    const results = chunks.filter(chunk => chunk.type === 'object-result');
+    expect(results).toHaveLength(1);
+    expect((results[0] as Extract<ChunkType<any>, { type: 'object-result' }>).object).toEqual({ city: 'Lyon' });
+    const text = chunks
+      .filter(chunk => chunk.type === 'text-delta')
+      .map(chunk => (chunk as Extract<ChunkType<any>, { type: 'text-delta' }>).payload.text)
+      .join('');
+    expect(text).toBe(JSON.stringify({ city: 'Lyon' }));
+    expect(full.object).toEqual(JSON.parse(text));
+    // B left the text unbuilt, so the reader's processors could still rewrite it.
+    expect(tail.ofType('object-result')).toEqual([]);
+    expect(tail.ofType('text-delta').some(event => event.structuredOutputBuilt)).toBe(false);
   }, 30_000);
 });
