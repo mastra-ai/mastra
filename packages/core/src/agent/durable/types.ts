@@ -1200,10 +1200,11 @@ export interface RunRegistryEntry {
   /**
    * Call-time structured output configuration (with live schema). The schema
    * is non-serializable (Zod/standard schema instance), so it lives only on
-   * the in-process registry. The durable stream adapter reads it to configure
-   * `MastraModelOutput`'s `createObjectStreamTransformer`, which parses LLM
-   * text into `object-result` chunks. Cross-process engines lose this slot
-   * and structured output degrades to raw text.
+   * the in-process registry. The LLM step validates with it when it runs in
+   * this process, and the durable stream adapter passes it to
+   * `MastraModelOutput`'s `createObjectStreamTransformer`, which validates the
+   * producer's raw value with it. A worker in another process validates with
+   * the persisted JSON schema instead, without Zod refinements and transforms.
    */
   structuredOutput?: StructuredOutputOptions;
   /**

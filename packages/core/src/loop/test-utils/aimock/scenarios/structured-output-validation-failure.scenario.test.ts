@@ -21,7 +21,7 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
       email: z.string().email(),
     });
 
-    const { chunks, output } = await runLoopScenario({
+    const { chunks, output, requests } = await runLoopScenario({
       engine,
       llm: getMock(),
       // Agents now resolve the shared stability error processors, whose retry would change the
@@ -52,6 +52,46 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
     // The object promise rejects with the same validation error instead of resolving.
     const object = (output as unknown as { object: Promise<unknown> }).object;
     await expect(object).rejects.toThrow('Structured output validation failed');
+
+    // COR-1547 (D1): every engine fails the step on the failure, as plain does. The model is called
+    // once (no model retry or fallback for a validation failure), and the error precedes the step's end.
+    expect(requests).toHaveLength(1);
+    const types = chunks.map(chunk => chunk.type);
+    expect(types.filter(type => type === 'error')).toHaveLength(1);
+    expect(types.indexOf('error')).toBeLessThan(types.indexOf('step-finish'));
+    expect(await output.finishReason).toBe('error');
+  });
+
+  // COR-1547 (D1): an error processor that asks for a retry gets one, as on plain, and the retried
+  // answer becomes the object.
+  it('retries the model when an error processor asks for it after a validation failure', async () => {
+    const schema = z.object({ name: z.string().min(3) });
+    const seen: string[] = [];
+
+    const { output, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      errorProcessors: [
+        {
+          id: 'retry-invalid-structured-output',
+          processAPIError: ({ error, retryCount }) => {
+            seen.push((error as Error).message);
+            return retryCount === 0 ? { retry: true } : undefined;
+          },
+        },
+      ],
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema },
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: '{"name":"Jo"}' });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: '{"name":"Joanna"}' });
+      },
+    });
+
+    expect(await output.object).toEqual({ name: 'Joanna' });
+    expect(requests).toHaveLength(2);
+    expect(seen).toEqual([expect.stringContaining('Structured output validation failed')]);
   });
 
   it('successfully parses valid structured output from streaming response', async () => {
