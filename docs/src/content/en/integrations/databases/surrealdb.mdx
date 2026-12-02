@@ -22,12 +22,20 @@ SurrealDB builds and maintains this adapter, not the Mastra team. Report issues 
 npm install @surrealdb/mastra-ai@beta
 ```
 
-SurrealDB v3 support is in the adapter's 1.0 beta, so install the `beta` tag. The `latest` tag (0.1.0) targets SurrealDB v2 and fails to initialize on v3.
+SurrealDB v3 support is in the adapter's 1.0 beta, so install the `beta` tag. The `latest` tag (0.1.0) fails to initialize on v3.
 
 The beta needs SurrealDB v3, Node.js 22.13 or later (or Bun 1.0 or later), and a 1.x release of `@mastra/core` from 1.31.0. To run SurrealDB locally:
 
 ```bash
 surreal start --user root --pass root memory
+```
+
+Then point the examples at it in your `.env` file:
+
+```bash title=".env"
+SURREALDB_URL=ws://localhost:8000
+SURREALDB_USERNAME=root
+SURREALDB_PASSWORD=root
 ```
 
 ## Usage
@@ -109,7 +117,7 @@ export const mastra = new Mastra({
     name: 'disableInit',
     type: 'boolean',
     description:
-      'When true, automatic table setup is disabled. Call `storage.init()` yourself, for example from a deployment script.',
+      "When true, Mastra doesn't call `storage.init()` for you. A store created with `url` only connects in `init()`, which also runs the table setup, so call `storage.init()` yourself before the first read or write. To keep table setup out of your app, pass a connected client as `db` instead.",
     isOptional: true,
   },
 ]}
@@ -164,7 +172,7 @@ await storage.close()
 
 ### Vector search
 
-The adapter doesn't include a Mastra vector store. SurrealDB v3 has native HNSW vector indexes, which you can query with SurrealQL through the store's client once it's initialized:
+The adapter doesn't include a Mastra vector store. SurrealDB v3 has native [HNSW (Hierarchical Navigable Small World) vector indexes](https://surrealdb.com/docs/reference/query-language/statements/define/indexes#hnsw-hierarchical-navigable-small-world), which you can query with SurrealQL through the store's client once it's initialized:
 
 ```typescript
 await storage.init()
@@ -175,11 +183,17 @@ const results = await storage.client.queryAll(
 )
 ```
 
-Here `queryEmbedding` is the embedding of the search text, and `documents` is a table you define with an HNSW index on `embedding`. The `<|5,40|>` operator finds the 5 nearest neighbors with a search size of 40, and `vector::distance::knn()` returns the distance it computed for each row. Don't swap in `vector::distance::cosine()`. SurrealDB added it in v4, and SurrealDB v3 rejects it with a parse error.
+Here `queryEmbedding` is the embedding of the search text, and `documents` is a table you define with an HNSW index on `embedding`. The query embedding must have the dimension the index declares. The `<|5,40|>` operator returns up to 5 approximate nearest neighbors and explores 40 candidates to find them, and `vector::distance::knn()` returns the distance it computed for each row. Don't swap in `vector::distance::cosine()`. SurrealDB added it in v4, and SurrealDB v3 rejects it with a parse error.
 
 ## Usage example
 
 ### Adding memory to an agent
+
+This example also needs `@mastra/memory`:
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
 
 ```typescript title="src/mastra/agents/example-surrealdb-agent.ts"
 import { Memory } from '@mastra/memory'
