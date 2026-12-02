@@ -1,3 +1,4 @@
+import * as p from '@clack/prompts';
 import type { MastraPlatform, MastraProject } from '@mastra/platform';
 import { InvalidArgumentError } from 'commander';
 import type { Command } from 'commander';
@@ -96,6 +97,21 @@ export async function provision<T extends { id: string; status: string }>(
   if (opts.wait === false || created.status === 'ready') return created;
   if (!opts.json) console.info(pc.dim(`Provisioning ${label} ${created.id}...`));
   return waitUntilReady(created.id);
+}
+
+/**
+ * Asks before deleting something that can't be restored, unless `--yes`. With no terminal to ask in
+ * it refuses, so a script never deletes by accident. Returns false when the user declines.
+ */
+export async function confirmDelete(opts: { yes?: boolean }, what: string): Promise<boolean> {
+  if (opts.yes) return true;
+  if (!process.stdin.isTTY) throw new Error(`Pass --yes to delete ${what}.`);
+  const confirmed = await p.confirm({ message: `Delete ${what}?` });
+  if (p.isCancel(confirmed) || !confirmed) {
+    p.cancel('Cancelled.');
+    return false;
+  }
+  return true;
 }
 
 /** Option parser for counts and durations: rejects anything but a whole number before the command runs. */

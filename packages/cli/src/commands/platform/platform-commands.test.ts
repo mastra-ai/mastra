@@ -69,11 +69,37 @@ describe('provisioning commands', () => {
     expect(result.stdout).toMatch(/MASTRA_MEMORY_INSTANCE_ID=memory_\d+/);
   }, 60_000);
 
-  it('deletes a Memory instance', async () => {
-    const memory = await cli.json<{ id: string }>(['memory', 'create', 'notes']);
-    await cli.json(['memory', 'delete', memory.id]);
-    expect(platform.resources.has(memory.id)).toBe(false);
+  it('scopes a Memory instance to the environment named by --env', async () => {
+    const production = platform.environments.find(e => e.projectId === projectId && e.slug === 'production')!;
+    const memory = await cli.json<{ id: string }>(['memory', 'create', 'notes', '--env', 'production']);
+    expect(platform.resources.get(memory.id)?.environmentId).toBe(production.id);
+
+    const missing = await cli.run(['memory', 'create', 'notes', '--env', 'staging']);
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr.trim()).toBe('Error: Environment staging not found');
   }, 120_000);
+
+  // Deleting an instance deletes its database too, and neither can be restored.
+  it.each([
+    ['memory', 'Memory', ['memory', 'create', 'notes']],
+    ['knowledge', 'Knowledge', ['knowledge', 'create']],
+  ])(
+    'deletes a %s instance only with --yes when nobody can confirm',
+    async (command, label, create) => {
+      const instance = await cli.json<{ id: string }>(create);
+
+      const unconfirmed = await cli.run([command, 'delete', instance.id]);
+      expect(unconfirmed.exitCode).toBe(1);
+      expect(unconfirmed.stderr.trim()).toBe(
+        `Error: Pass --yes to delete ${label} instance ${instance.id} and the data stored in it.`,
+      );
+      expect(platform.resources.has(instance.id)).toBe(true);
+
+      await cli.json([command, 'delete', instance.id, '--yes']);
+      expect(platform.resources.has(instance.id)).toBe(false);
+    },
+    120_000,
+  );
 });
 
 describe('mastra sandboxes', () => {

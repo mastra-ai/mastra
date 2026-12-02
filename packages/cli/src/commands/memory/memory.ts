@@ -1,6 +1,15 @@
 import type { Command } from 'commander';
 import pc from 'picocolors';
-import { environmentId, options, platformCommand, print, projectClient, provision, table } from '../platform/shared.js';
+import {
+  confirmDelete,
+  environmentId,
+  options,
+  platformCommand,
+  print,
+  projectClient,
+  provision,
+  table,
+} from '../platform/shared.js';
 import { wrapAction } from '../utils.js';
 
 export function registerMemoryCommand(program: Command) {
@@ -45,11 +54,14 @@ export function registerMemoryCommand(program: Command) {
 
   memory
     .command('delete <instanceId>')
-    .description('Delete a Memory instance')
+    .description('Delete a Memory instance and the data stored in it')
+    .option('-y, --yes', 'Skip confirmation')
     .action(
       wrapAction(async (instanceId: string, _opts, command: Command) => {
-        const opts = options(command);
-        await (await projectClient(opts)).memoryInstances.delete(instanceId);
+        const opts = options<{ yes?: boolean }>(command);
+        const platform = await projectClient(opts);
+        if (!(await confirmDelete(opts, `Memory instance ${instanceId} and the data stored in it`))) return;
+        await platform.memoryInstances.delete(instanceId);
         print(opts, { id: instanceId, deleted: true }, () => `${pc.green('Deleted Memory instance')} ${instanceId}`);
       }),
     );

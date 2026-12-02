@@ -1145,7 +1145,7 @@ List all available scorer templates. Use the ID for the `add` command.
 
 These commands act as the signed-in user (run [`mastra auth login`](#mastra-auth-login) first, or set `MASTRA_API_TOKEN` in CI). The organization comes from `--org`, then `MASTRA_ORG_ID`, then the current organization. The project comes from `--project <id|slug>`, then `MASTRA_PROJECT_ID`, then the `.mastra-project.json` file in the current directory.
 
-Every option is available as a flag, and the commands run unattended in scripts and CI. The one prompt is `projects delete`, which asks you to confirm unless you pass `--yes`, and fails without it when there's no terminal to ask in. Commands that provision something wait until it's ready and exit with an error if provisioning fails. `memory create`, `knowledge create`, and `filesystems create` also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
+Every option is available as a flag, and the commands run unattended in scripts and CI. The exceptions are `projects delete`, `memory delete`, and `knowledge delete`, which can't be undone. They ask you to confirm unless you pass `--yes`, and fail without it when there's no terminal to ask in. Commands that provision something wait until it's ready and exit with an error if provisioning fails. `memory create`, `knowledge create`, and `filesystems create` also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
 
 Creating and deleting Memory and Knowledge instances requires the `admin` role in the organization.
 
@@ -1301,22 +1301,22 @@ Conversation thread to continue. Defaults to a new thread.
 
 ## `mastra memory`
 
-Provisions hosted Memory instances. `memory create` prints the instance ID as `MASTRA_MEMORY_INSTANCE_ID`. Pass `--env` to scope an instance to one environment.
+Provisions hosted Memory instances. `memory create` prints the instance ID as `MASTRA_MEMORY_INSTANCE_ID`. Pass `--env` to scope an instance to one environment. `memory delete` also deletes the data stored in the instance and can't be undone, so it asks you to confirm. Pass `--yes` to skip the prompt.
 
 ```bash
 mastra memory list
 mastra memory create support-memory --env production
-mastra memory delete <instanceId>
+mastra memory delete <instanceId> [--yes]
 ```
 
 ## `mastra knowledge`
 
-Provisions hosted Knowledge instances. `knowledge create` prints the instance ID as `MASTRA_KNOWLEDGE_INSTANCE_ID`.
+Provisions hosted Knowledge instances. `knowledge create` prints the instance ID as `MASTRA_KNOWLEDGE_INSTANCE_ID`. `knowledge delete` also deletes the data stored in the instance and can't be undone, so it asks you to confirm. Pass `--yes` to skip the prompt.
 
 ```bash
 mastra knowledge list
 mastra knowledge create
-mastra knowledge delete <instanceId>
+mastra knowledge delete <instanceId> [--yes]
 ```
 
 ## `mastra filesystems`

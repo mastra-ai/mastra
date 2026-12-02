@@ -1,6 +1,6 @@
 import type { Command } from 'commander';
 import pc from 'picocolors';
-import { options, platformCommand, print, projectClient, provision, table } from '../platform/shared.js';
+import { confirmDelete, options, platformCommand, print, projectClient, provision, table } from '../platform/shared.js';
 import { wrapAction } from '../utils.js';
 
 export function registerKnowledgeCommand(program: Command) {
@@ -43,11 +43,14 @@ export function registerKnowledgeCommand(program: Command) {
 
   knowledge
     .command('delete <instanceId>')
-    .description('Delete a Knowledge instance')
+    .description('Delete a Knowledge instance and the data stored in it')
+    .option('-y, --yes', 'Skip confirmation')
     .action(
       wrapAction(async (instanceId: string, _opts, command: Command) => {
-        const opts = options(command);
-        await (await projectClient(opts)).knowledgeInstances.delete(instanceId);
+        const opts = options<{ yes?: boolean }>(command);
+        const platform = await projectClient(opts);
+        if (!(await confirmDelete(opts, `Knowledge instance ${instanceId} and the data stored in it`))) return;
+        await platform.knowledgeInstances.delete(instanceId);
         print(opts, { id: instanceId, deleted: true }, () => `${pc.green('Deleted Knowledge instance')} ${instanceId}`);
       }),
     );
