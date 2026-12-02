@@ -302,11 +302,10 @@ function useSearchClears(): number {
 }
 
 type CommandListProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.List> & {
-  /** Scrolls the list in its own container, with the popup scrollbar. */
   scrollArea?: boolean;
   scrollAreaClassName?: string;
   scrollAreaViewportClassName?: string;
-  /** @deprecated Popup lists don't fade. Ignored. */
+  /** @deprecated Ignored: popup lists don't fade. */
   scrollAreaMask?: unknown;
 };
 
@@ -342,8 +341,7 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
 
     if (!scrollArea) return list;
 
-    // The popup scrollbar. Groups carry the rows' padding; where the bar is styled it stands in for
-    // their right padding, so rows keep the same room on both sides.
+    // Groups carry the rows' padding; a styled bar stands in for their right one.
     return (
       <div
         className={cn(

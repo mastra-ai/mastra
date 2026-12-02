@@ -114,71 +114,52 @@
   --scroll-area-scrollbar-inset: calc(--value(--radius-*, [length]) * 0.7);
 }
 
-/* Where the scrollbar can be styled: Chromium everywhere and Safari on the Mac. iOS ignores the
-   pseudo-elements and Firefox has none; both keep the browser's own bar. */
+/* Chromium, and Safari on the Mac: the browsers whose scrollbar can be styled. */
 @custom-variant styled-scrollbars {
   @supports selector(::-webkit-scrollbar) and (not (-webkit-touch-callout: none)) {
     @slot;
   }
 }
 
-/* One scrollbar for every popup (menus, selects, comboboxes, pickers, popovers, hover cards), on
-   the surface and on anything scrolling inside it: a 4px thumb in a 6px track, no arrow buttons,
-   its ends clear of the corners (`scrollbar-inset-*`), always shown while there is more to scroll.
-   Elsewhere it is the browser's thin bar in the same color. The app-wide `scrollbar-width` and
-   `scrollbar-color` switch the pseudo-elements off in Chromium, so they reset here, and an app's
-   own unlayered `::-webkit-scrollbar` rules would win over these without `!important`. */
+/* One scrollbar for a popup and anything scrolling in it: a 4px thumb in a 6px track, no arrow
+   buttons, ends clear of the corners (`scrollbar-inset-*`). Firefox and iOS keep their own thin
+   bar. The app-wide `scrollbar-width`/`-color` would switch the pseudo-elements off, and apps'
+   unlayered `::-webkit-scrollbar` rules would win without `!important`. */
 @utility popup-scrollbars {
   &,
   & * {
     scrollbar-width: thin;
     scrollbar-color: --alpha(var(--muted-foreground) / 30%) transparent;
-  }
 
-  @variant styled-scrollbars {
-    &,
-    & * {
+    @variant styled-scrollbars {
       scrollbar-width: auto;
       scrollbar-color: auto;
-    }
 
-    &::-webkit-scrollbar,
-    & *::-webkit-scrollbar {
-      width: 6px !important;
-      height: 6px !important;
-      background: transparent !important;
-    }
-
-    &::-webkit-scrollbar-button,
-    & *::-webkit-scrollbar-button {
-      display: none !important;
-    }
-
-    &::-webkit-scrollbar-track,
-    & *::-webkit-scrollbar-track {
-      margin-block: var(--scroll-area-scrollbar-inset, 0px);
-      background: transparent !important;
-    }
-
-    &::-webkit-scrollbar-thumb,
-    & *::-webkit-scrollbar-thumb {
-      border: 1px solid transparent !important;
-      border-radius: 9999px !important;
-      background: --alpha(var(--muted-foreground) / 30%) padding-box !important;
-    }
-
-    &::-webkit-scrollbar-thumb:hover,
-    & *::-webkit-scrollbar-thumb:hover {
-      background-color: --alpha(var(--muted-foreground) / 60%) !important;
+      &::-webkit-scrollbar {
+        width: 6px !important;
+        height: 6px !important;
+      }
+      &::-webkit-scrollbar-button {
+        display: none !important;
+      }
+      &::-webkit-scrollbar-track {
+        margin-block: var(--scroll-area-scrollbar-inset, 0px);
+      }
+      &::-webkit-scrollbar-thumb {
+        border: 1px solid transparent !important;
+        border-radius: 9999px !important;
+        background: --alpha(var(--muted-foreground) / 30%) padding-box !important;
+      }
+      &::-webkit-scrollbar-thumb:hover {
+        background-color: --alpha(var(--muted-foreground) / 60%) !important;
+      }
     }
   }
 }
 
-/* The scrolling rows of a menu-like popup, inside a `popup-scrollbars` surface. Rows keep the same
-   room on both sides, scrolling or not: where the bar is styled its 6px track is the right
-   padding; elsewhere the right padding leaves room for the browser's bar, and the scrollport
-   starts below the corners so that bar never runs into them. `--menu-scroll-x` and
-   `--menu-scroll-y` change the padding (0 for a Command list, whose groups carry their own). */
+/* A popup's scrolling rows, with the same room on both sides whether they scroll or not: the
+   styled bar's track is the right padding; elsewhere the scrollport starts below the corners.
+   `--menu-scroll-x`/`-y` set the padding. */
 @utility menu-scroll {
   min-height: 0;
   overflow: hidden auto;
@@ -186,19 +167,15 @@
   padding-inline: var(--menu-scroll-x, calc(var(--spacing) * 1.5));
   scroll-padding-block: var(--menu-scroll-y, var(--spacing));
 
-  &:empty {
-    margin-block: 0;
-  }
-
   @variant styled-scrollbars {
     overflow-y: scroll;
     margin-block: 0;
     padding-block: var(--menu-scroll-y, var(--spacing));
     padding-right: 0;
-
-    &:empty {
-      padding-block: 0;
-    }
+  }
+  &:empty {
+    margin-block: 0;
+    padding-block: 0;
   }
 }
 
