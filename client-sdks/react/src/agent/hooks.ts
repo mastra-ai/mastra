@@ -443,6 +443,14 @@ export const useChat = ({
     undefined,
   );
   const historyKey = `${agentId}:${resourceId ?? ''}:${threadId ?? ''}`;
+  // The thread the latest send went to, keyed by the chat it was sent from. A send can name another thread than
+  // the chat's own (a draft's first message), and its run lives there, so Stop and tool approvals answer it there.
+  const _sentThread = useRef<{ chat: string; threadId?: string; resourceId: string } | undefined>(undefined);
+  const runThread = () => {
+    const sent = _sentThread.current?.chat === historyKey ? _sentThread.current : undefined;
+    const target = sent ?? { threadId, resourceId: resourceId || agentId };
+    return target.threadId ? { threadId: target.threadId, resourceId: target.resourceId } : undefined;
+  };
   const historyConfigKey = !withInitialHistory
     ? ''
     : withInitialHistory === true
@@ -1005,6 +1013,7 @@ export const useChat = ({
       model,
       requestContext: resolvedRequestContext,
     };
+    _sentThread.current = { chat: historyKey, threadId, resourceId: threadResourceId || agentId };
     setIsRunning(true);
 
     const clientWithAbort = new MastraClient({
@@ -1128,6 +1137,7 @@ export const useChat = ({
       model,
       requestContext: resolvedRequestContext,
     };
+    _sentThread.current = { chat: historyKey, threadId, resourceId: threadResourceId || agentId };
     setIsRunning(true);
 
     _streamAbortRef.current?.abort();
@@ -1375,6 +1385,7 @@ export const useChat = ({
       model,
       requestContext: resolvedRequestContext,
     };
+    _sentThread.current = { chat: historyKey, threadId, resourceId: threadResourceId || agentId };
     setIsRunning(true);
 
     const clientWithAbort = new MastraClient({
@@ -1426,6 +1437,7 @@ export const useChat = ({
 
   const handleCancelRun = () => {
     const runId = _currentRunId.current;
+    const thread = runThread();
     const agent = baseClient?.getAgent(agentId);
     const threadSubscription = _threadSubscriptionRef.current;
     const streamAbort = _streamAbortRef.current;
@@ -1440,8 +1452,8 @@ export const useChat = ({
         while (true) {
           cancellationAbort.signal.throwIfAborted();
           const options = { signal: cancellationAbort.signal };
-          const result = threadId
-            ? await agent.abortThread({ threadId, resourceId: resourceId || agentId, expectedRunId: runId }, options)
+          const result = thread
+            ? await agent.abortThread({ ...thread, expectedRunId: runId }, options)
             : await agent.abortRun(runId, options);
           // A run that already finished cannot be stopped, so the server reports it as terminal. Retrying
           // would never change the answer, and the run is over, so treat it like an acknowledged abort.
@@ -1481,6 +1493,7 @@ export const useChat = ({
     const onChunk = _onChunk.current;
     const currentRunId = _currentRunId.current;
     const continuation = _activeContinuation.current;
+    const thread = runThread();
 
     if (!currentRunId)
       return console.info('[approveToolCall] approveToolCall can only be called after a stream has started');
@@ -1489,11 +1502,10 @@ export const useChat = ({
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'approved' } }));
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    if (_threadSubscriptionKeyRef.current && threadId) {
+    if (_threadSubscriptionKeyRef.current && thread) {
       try {
         await agent.sendToolApproval({
-          resourceId: resourceId || agentId,
-          threadId,
+          ...thread,
           toolCallId,
           approved: true,
           ...(continuation.model !== undefined ? { streamOptions: { model: continuation.model } } : {}),
@@ -1552,6 +1564,7 @@ export const useChat = ({
     const onChunk = _onChunk.current;
     const currentRunId = _currentRunId.current;
     const continuation = _activeContinuation.current;
+    const thread = runThread();
 
     if (!currentRunId)
       return console.info('[declineToolCall] declineToolCall can only be called after a stream has started');
@@ -1559,11 +1572,10 @@ export const useChat = ({
     setIsRunning(true);
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'declined' } }));
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    if (_threadSubscriptionKeyRef.current && threadId) {
+    if (_threadSubscriptionKeyRef.current && thread) {
       try {
         await agent.sendToolApproval({
-          resourceId: resourceId || agentId,
-          threadId,
+          ...thread,
           toolCallId,
           approved: false,
           ...(continuation.model !== undefined ? { streamOptions: { model: continuation.model } } : {}),

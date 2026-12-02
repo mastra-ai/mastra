@@ -58,6 +58,11 @@ function readThreadModel(metadata: Record<string, unknown> | undefined): ThreadM
   return { modelId, thinkingLevel: isThinkingLevelSetting(level) ? level : undefined };
 }
 
+/** The model a draft's thread runs on: what the draft picked, else what the thread already holds. */
+function withDraftPicks(saved: ThreadModel, picks: ThreadModel): ThreadModel {
+  return { modelId: picks.modelId ?? saved.modelId, thinkingLevel: picks.thinkingLevel ?? saved.thinkingLevel };
+}
+
 const managedAgentThreadsKey = (agentId: string, resourceId: string | undefined) =>
   ['managed-agent-session', agentId, resourceId, 'threads'] as const;
 
@@ -124,8 +129,22 @@ export function ManagedAgentSessionProvider({
   const [evaluation, setEvaluation] = useState<GoalSnapshot>();
   const objective = useAgentObjective({ agentId, threadId, resourceId });
   const objectiveActions = useAgentObjectiveActions({ agentId, threadId, resourceId });
-  // A draft's composer creates the thread, then sends before the route catches up: that send goes to it.
-  const draftThread = useRef<ManagedAgentThread | undefined>(undefined);
+  // A draft opens its thread once. The composer opens it before the first message, the send goes to it
+  // before the route catches up, and a failed send retries on it instead of opening another.
+  const draftThread = useRef<Promise<ManagedAgentThread> | undefined>(undefined);
+  const openDraftThread = () => {
+    draftThread.current ??= (
+      createThread
+        ? createThread()
+        : client
+            .createMemoryThread({ agentId, resourceId })
+            .then(thread => ({ id: thread.id, resourceId: thread.resourceId }))
+    ).catch((error: unknown) => {
+      draftThread.current = undefined;
+      throw error;
+    });
+    return draftThread.current;
+  };
   const historyError = chat.threadSubscriptionError;
   const historyLoading =
     Boolean(threadId) && !historyError && chat.initialHistoryPagination === undefined && chat.messages.length === 0;
@@ -151,16 +170,22 @@ export function ManagedAgentSessionProvider({
   const [draftModel, setDraftModel] = useState<ThreadModel>({});
   const threadModel = threadId ? readThreadModel(threadQuery.data?.metadata ?? undefined) : draftModel;
   const modelId = threadModel.modelId ?? activeModelId;
-  const writeThreadModel = useCallback(
+  /** Applies a change to the model a thread holds, writing only when it differs, and returns the result. */
+  const changeThreadModel = useCallback(
     async (id: string, threadResourceId: string | undefined, change: (current: ThreadModel) => ThreadModel) => {
       const memoryThread = client.getMemoryThread({ threadId: id, agentId });
       // The server replaces metadata whole, so merge into what the thread holds now, not a cached copy.
       const latest = await memoryThread.get();
       const metadata = latest.metadata ?? undefined;
-      await memoryThread.update({
-        resourceId: threadResourceId,
-        metadata: { ...metadata, [THREAD_MODEL_KEY]: change(readThreadModel(metadata)) },
-      });
+      const saved = readThreadModel(metadata);
+      const next = change(saved);
+      if (next.modelId !== saved.modelId || next.thinkingLevel !== saved.thinkingLevel) {
+        await memoryThread.update({
+          resourceId: threadResourceId,
+          metadata: { ...metadata, [THREAD_MODEL_KEY]: next },
+        });
+      }
+      return next;
     },
     [client, agentId],
   );
@@ -171,7 +196,7 @@ export function ManagedAgentSessionProvider({
         setDraftModel(change);
         return;
       }
-      await writeThreadModel(threadId, resourceId, change);
+      await changeThreadModel(threadId, resourceId, change);
     },
     onSuccess: () =>
       Promise.all([
@@ -205,25 +230,32 @@ export function ManagedAgentSessionProvider({
     [queryClient, agentId, threadId, resourceId],
   );
 
+  /** The thread a message goes to and the model it runs on. */
+  const sendTarget = async () => {
+    if (threadId) {
+      // A message sent before the thread loads still goes out with the thread's own model.
+      const thread = await queryClient.ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(threadId) });
+      return { threadId, resourceId, model: readThreadModel(thread.metadata ?? undefined) };
+    }
+    const draft = await openDraftThread();
+    // The route opens the new thread next and reads the model from it, so the draft's picks move there,
+    // over whatever its host saved on it.
+    const model = await changeThreadModel(draft.id, draft.resourceId, saved => withDraftPicks(saved, draftModel));
+    return { threadId: draft.id, resourceId: draft.resourceId, model };
+  };
+
   const sendMutation = useMutation({
     mutationFn: async (message: OutgoingMessage | string) => {
       const outgoing = typeof message === 'string' ? { text: message } : message;
-      const draft = draftThread.current;
-      draftThread.current = undefined;
       if (beforeFirstSend && chat.messages.length === 0 && !historyLoading && !historyError) await beforeFirstSend();
-      // A message sent before the thread loads still goes out with the thread's own model.
-      const sendModel = threadId
-        ? readThreadModel(
-            (await queryClient.ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(threadId) }))
-              .metadata ?? undefined,
-          )
-        : threadModel;
+      const target = await sendTarget();
+      const sendModel = target.model;
       const sendModelId = sendModel.modelId ?? activeModelId;
       await chat.sendMessage({
         message: outgoing.text,
         ...browserTimeZoneAttributes(),
-        threadId: threadId ?? draft?.id,
-        resourceId: draft?.resourceId ?? resourceId,
+        threadId: target.threadId,
+        resourceId: target.resourceId,
         onChunk,
         ...(sendModel.modelId ? { model: sendModel.modelId } : {}),
         modelSettings: {
@@ -242,6 +274,8 @@ export function ManagedAgentSessionProvider({
             ]
           : undefined,
       });
+      // The draft's thread holds its first message now: the next draft opens a thread of its own.
+      if (!threadId) draftThread.current = undefined;
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
   });
@@ -266,17 +300,7 @@ export function ManagedAgentSessionProvider({
   });
 
   const createThreadMutation = useMutation({
-    mutationFn: async () => {
-      const thread = createThread
-        ? await createThread()
-        : { id: (await client.createMemoryThread({ agentId, resourceId })).id, resourceId };
-      // The route opens the new thread next and reads the model from it, so the draft's pick moves there.
-      if (draftModel.modelId || draftModel.thinkingLevel) {
-        await writeThreadModel(thread.id, thread.resourceId, () => draftModel);
-      }
-      draftThread.current = thread;
-      return { id: thread.id };
-    },
+    mutationFn: async () => ({ id: (await openDraftThread()).id }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
   });
 

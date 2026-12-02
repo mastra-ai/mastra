@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
-import type { CreateMemoryThreadResponse } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { useQuery } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
@@ -17,6 +16,8 @@ import { useChatSessionActions } from '../../chat/context/useChatSessionActions'
 import { OverlaysProvider } from '../../chat/overlays';
 import { ManagedAgentSessionProvider } from '../ManagedAgentSessionProvider';
 import type { ManagedAgentThreadSource } from '../ManagedAgentSessionProvider';
+import { hostThread, newThread, notesThread } from './fixtures/memory-threads';
+import type { StoredThread, ThreadPatch } from './fixtures/memory-threads';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -149,10 +150,8 @@ function serveThread(history: MastraDBMessage[]) {
         hasMore: false,
       }),
     ),
-    http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
-      HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE }),
-    ),
   );
+  serveStoredThread(notesThread);
   const emit = async (chunk: unknown) => {
     await act(async () => {
       stream?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\n`));
@@ -163,6 +162,29 @@ function serveThread(history: MastraDBMessage[]) {
     await emit({ type: 'thread-history', runId: '', from: 'AGENT', payload: { messages: history, hasMore: false } });
   };
   return { emit, ready, requests };
+}
+
+/**
+ * Serves one memory thread the way the server keeps it: an update replaces its metadata and later
+ * reads return it. Reads wait for `loaded` when given, to send or pick before the thread arrives.
+ */
+function serveStoredThread(thread: StoredThread, { loaded }: { loaded?: Promise<void> } = {}) {
+  let stored = thread;
+  const patches: ThreadPatch[] = [];
+  const url = `${TEST_BASE_URL}/api/memory/threads/${thread.id}`;
+  server.use(
+    http.get(url, async () => {
+      await loaded;
+      return HttpResponse.json(stored);
+    }),
+    http.patch<never, ThreadPatch>(url, async ({ request }) => {
+      const patch = await request.json();
+      patches.push(patch);
+      stored = { ...stored, metadata: patch.metadata ?? stored.metadata };
+      return HttpResponse.json(stored);
+    }),
+  );
+  return { patches };
 }
 
 function renderSession(
@@ -318,19 +340,10 @@ describe('ManagedAgentSessionProvider', () => {
   it('stores the thinking level on the thread and sends the thread model with it', async () => {
     const user = userEvent.setup();
     const thread = serveThread([]);
-    let metadata: Record<string, unknown> = { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } };
-    const patches: unknown[] = [];
-    server.use(
-      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
-        HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata }),
-      ),
-      http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
-        const body = (await request.json()) as { metadata: Record<string, unknown> };
-        patches.push(body);
-        metadata = body.metadata;
-        return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata });
-      }),
-    );
+    const { patches } = serveStoredThread({
+      ...notesThread,
+      metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
+    });
     renderSession();
     await thread.ready();
 
@@ -353,26 +366,16 @@ describe('ManagedAgentSessionProvider', () => {
   it('keeps the rest of the thread metadata when the thinking level changes on a thread past the first page', async () => {
     const user = userEvent.setup();
     const thread = serveThread([]);
-    const patches: Array<{ metadata: Record<string, unknown> }> = [];
     server.use(
       // The open thread is not on the first page of the list.
       http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
         HttpResponse.json({ threads: [], total: 150, page: 0, perPage: 100, hasMore: true }),
       ),
-      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
-        HttpResponse.json({
-          id: THREAD,
-          title: 'Notes',
-          resourceId: RESOURCE,
-          metadata: { boardCardId: 'card-7', sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
-        }),
-      ),
-      http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
-        const body = (await request.json()) as { metadata: Record<string, unknown> };
-        patches.push(body);
-        return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: body.metadata });
-      }),
     );
+    const { patches } = serveStoredThread({
+      ...notesThread,
+      metadata: { boardCardId: 'card-7', sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
+    });
     renderSession();
     await thread.ready();
 
@@ -394,16 +397,9 @@ describe('ManagedAgentSessionProvider', () => {
     const threadLoaded = new Promise<void>(resolve => {
       releaseThread = resolve;
     });
-    server.use(
-      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async () => {
-        await threadLoaded;
-        return HttpResponse.json({
-          id: THREAD,
-          title: 'Notes',
-          resourceId: RESOURCE,
-          metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
-        });
-      }),
+    serveStoredThread(
+      { ...notesThread, metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } } },
+      { loaded: threadLoaded },
     );
     renderSession();
     await thread.ready();
@@ -425,22 +421,9 @@ describe('ManagedAgentSessionProvider', () => {
     const threadLoaded = new Promise<void>(resolve => {
       releaseThread = resolve;
     });
-    const patches: Array<{ metadata: Record<string, unknown> }> = [];
-    server.use(
-      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async () => {
-        await threadLoaded;
-        return HttpResponse.json({
-          id: THREAD,
-          title: 'Notes',
-          resourceId: RESOURCE,
-          metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
-        });
-      }),
-      http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
-        const body = (await request.json()) as { metadata: Record<string, unknown> };
-        patches.push(body);
-        return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: body.metadata });
-      }),
+    const { patches } = serveStoredThread(
+      { ...notesThread, metadata: { sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } } },
+      { loaded: threadLoaded },
     );
     renderSession();
     await thread.ready();
@@ -490,13 +473,8 @@ describe('ManagedAgentSessionProvider', () => {
   it('stores the first message of a new session on the thread the draft created', async () => {
     const user = userEvent.setup();
     const thread = serveThread([]);
-    const created: CreateMemoryThreadResponse = {
-      id: 'thread-new',
-      resourceId: RESOURCE,
-      createdAt: at(0),
-      updatedAt: at(0),
-    };
-    server.use(http.post(`${TEST_BASE_URL}/api/memory/threads`, () => HttpResponse.json(created)));
+    serveStoredThread(newThread);
+    server.use(http.post(`${TEST_BASE_URL}/api/memory/threads`, () => HttpResponse.json(newThread)));
     const draftHost: SessionHost = {
       ...host,
       threadId: undefined,
@@ -512,7 +490,7 @@ describe('ManagedAgentSessionProvider', () => {
     expect(thread.requests.map(request => request.path)).not.toContain('stream');
     expect(thread.requests.find(request => request.path === 'send-message')?.body).toMatchObject({
       resourceId: RESOURCE,
-      threadId: 'thread-new',
+      threadId: newThread.id,
     });
   });
 
@@ -523,10 +501,17 @@ describe('ManagedAgentSessionProvider', () => {
       routeKind: 'draft',
       location: { pathname: '/sessions/new', search: '', state: null },
     };
+    const createHostThread = () =>
+      vi.fn(() => Promise.resolve({ id: hostThread.id, resourceId: hostThread.resourceId }));
+    const sentMessages = (thread: ReturnType<typeof serveThread>) =>
+      thread.requests.filter(request => request.path === 'send-message');
+    const draftComposer = async () =>
+      within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
 
     it('sends the first message to the thread and resource the host created', async () => {
       const user = userEvent.setup();
       const thread = serveThread([]);
+      serveStoredThread(hostThread);
       let createdByClient = false;
       server.use(
         http.post(`${TEST_BASE_URL}/api/memory/threads`, () => {
@@ -534,60 +519,119 @@ describe('ManagedAgentSessionProvider', () => {
           return HttpResponse.json({ error: 'unexpected' }, { status: 500 });
         }),
       );
-      const createThread = vi.fn(() => Promise.resolve({ id: 'factory-thread', resourceId: 'factory:project-1' }));
+      const createThread = createHostThread();
       renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread } });
 
-      const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
-        'textbox',
-      );
-      await user.type(composer, 'Start the notes{Enter}');
+      await user.type(await draftComposer(), 'Start the notes{Enter}');
 
-      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(1));
       expect(createThread).toHaveBeenCalledOnce();
       expect(createdByClient).toBe(false);
-      expect(thread.requests.find(request => request.path === 'send-message')?.body).toMatchObject({
-        resourceId: 'factory:project-1',
-        threadId: 'factory-thread',
+      expect(sentMessages(thread)[0]?.body).toMatchObject({
+        resourceId: hostThread.resourceId,
+        threadId: hostThread.id,
       });
+    });
+
+    it('runs the first message on the model the host saved on the thread', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      const { patches } = serveStoredThread({
+        ...hostThread,
+        metadata: { ...hostThread.metadata, sessionModel: { modelId: 'openai/gpt-6.2-sol' } },
+      });
+      renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread: createHostThread() } });
+
+      await user.type(await draftComposer(), 'Start the notes{Enter}');
+
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(1));
+      expect(JSON.stringify(sentMessages(thread)[0]?.body)).toContain('"model":"openai/gpt-6.2-sol"');
+      expect(patches).toEqual([]);
     });
 
     it('runs the first message on the model and thinking level picked before it, and keeps them on the new thread', async () => {
       const user = userEvent.setup();
       const thread = serveThread([]);
-      const patches: Array<{ resourceId?: string; metadata: Record<string, unknown> }> = [];
-      server.use(
-        http.get(`${TEST_BASE_URL}/api/memory/threads/factory-thread`, () =>
-          HttpResponse.json({ id: 'factory-thread', resourceId: 'factory:project-1', metadata: { owner: 'user-1' } }),
-        ),
-        http.patch(`${TEST_BASE_URL}/api/memory/threads/factory-thread`, async ({ request }) => {
-          const body = (await request.json()) as { resourceId?: string; metadata: Record<string, unknown> };
-          patches.push(body);
-          return HttpResponse.json({ id: 'factory-thread', resourceId: 'factory:project-1', metadata: body.metadata });
-        }),
-      );
-      const createThread = vi.fn(() => Promise.resolve({ id: 'factory-thread', resourceId: 'factory:project-1' }));
-      renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread } });
+      const { patches } = serveStoredThread(hostThread);
+      renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread: createHostThread() } });
 
-      const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
-        'textbox',
-      );
+      const composer = await draftComposer();
       await user.type(composer, '/model anthropic/claude-sonnet-4-5{Enter}');
       await user.type(composer, '/think high{Enter}');
       await user.type(composer, 'Start the notes{Enter}');
 
-      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
-      const sent = JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body);
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(1));
+      const sent = JSON.stringify(sentMessages(thread)[0]?.body);
       expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
       expect(sent).toContain('"providerOptions":{"anthropic"');
       expect(patches).toEqual([
         {
-          resourceId: 'factory:project-1',
+          resourceId: hostThread.resourceId,
           metadata: {
             owner: 'user-1',
             sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' },
           },
         },
       ]);
+    });
+
+    it('keeps the model the host saved when only a thinking level is picked before the first message', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      const { patches } = serveStoredThread({
+        ...hostThread,
+        metadata: { ...hostThread.metadata, sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
+      });
+      renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread: createHostThread() } });
+
+      const composer = await draftComposer();
+      await user.type(composer, '/think high{Enter}');
+      await user.type(composer, 'Start the notes{Enter}');
+
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(1));
+      const sent = JSON.stringify(sentMessages(thread)[0]?.body);
+      expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
+      expect(sent).toContain('"providerOptions":{"anthropic"');
+      expect(patches).toEqual([
+        {
+          resourceId: hostThread.resourceId,
+          metadata: {
+            owner: 'user-1',
+            sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' },
+          },
+        },
+      ]);
+    });
+
+    it.each([
+      ['the picked model could not be stored', 'model write'],
+      ['the message could not be sent', 'send'],
+    ] as const)('sends again to the same thread when %s', async (_, failing) => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      const { patches } = serveStoredThread(hostThread);
+      const unavailable = () => HttpResponse.json({ error: 'storage unavailable' }, { status: 503 });
+      server.use(
+        failing === 'model write'
+          ? http.patch(`${TEST_BASE_URL}/api/memory/threads/${hostThread.id}`, unavailable, { once: true })
+          : http.post(`${AGENT_URL}/send-message`, unavailable, { once: true }),
+      );
+      const createThread = createHostThread();
+      renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread } });
+
+      const composer = await draftComposer();
+      await user.type(composer, '/think high{Enter}');
+      await user.type(composer, 'Start the notes{Enter}');
+      expect(await screen.findByText(/storage unavailable/)).toBeTruthy();
+      await user.type(composer, 'Start the notes{Enter}');
+
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(1));
+      expect(createThread).toHaveBeenCalledOnce();
+      expect(sentMessages(thread)[0]?.body).toMatchObject({
+        resourceId: hostThread.resourceId,
+        threadId: hostThread.id,
+      });
+      expect(patches).toMatchObject([{ metadata: { sessionModel: { thinkingLevel: 'high' } } }]);
     });
   });
 
