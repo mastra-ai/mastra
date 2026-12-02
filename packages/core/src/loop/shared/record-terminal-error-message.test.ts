@@ -22,6 +22,7 @@ function failedModelCall() {
     statusCode: 400,
     responseHeaders: { 'x-request-id': 'req_123', authorization: 'Bearer sk-live' },
     responseBody: '{"error":{"message":"Unsupported parameter: temperature","type":"invalid_request_error"}}',
+    isRetryable: false,
     data: { error: { message: 'Unsupported parameter: temperature', type: 'invalid_request_error' } },
   });
   return getErrorFromUnknown(error);
@@ -205,6 +206,7 @@ describe('the public form of an error, shared by history, subscribers and the wi
     expect(identity).toEqual({
       name: 'AI_APICallError',
       message: 'Bad Request',
+      isRetryable: false,
       statusCode: 400,
       responseBody: '{"error":{"message":"Unsupported parameter: temperature","type":"invalid_request_error"}}',
       requestId: 'req_123',
@@ -215,7 +217,7 @@ describe('the public form of an error, shared by history, subscribers and the wi
     expectNothingPrivate(identity);
   });
 
-  it("keeps a Mastra error's name and message, not its id, domain, category, details or the model call it wraps", () => {
+  it("keeps a Mastra error's id, domain and category, but not its details or the model call it wraps", () => {
     const error = new MastraError(
       {
         id: 'STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED',
@@ -232,6 +234,9 @@ describe('the public form of an error, shared by history, subscribers and the wi
     expect(identity).toEqual({
       name: 'Error',
       message: 'Structured output validation failed',
+      id: 'STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED',
+      domain: 'AGENT',
+      category: 'USER',
       statusCode: 400,
       codes: ['invalid_request_error'],
       reason: 'Unsupported parameter: temperature',
@@ -239,17 +244,18 @@ describe('the public form of an error, shared by history, subscribers and the wi
     expectNothingPrivate(identity);
   });
 
-  it("files an error's own code, such as a tool's, under its codes", () => {
+  it("keeps an error's own code, such as a tool's", () => {
     const error = Object.assign(new Error('Knowledge page "pricing" not found.'), { code: 'KNOWLEDGE_PAGE_NOT_FOUND' });
 
     expect(toPersistedErrorIdentity(error)).toEqual({
       name: 'Error',
       message: 'Knowledge page "pricing" not found.',
+      code: 'KNOWLEDGE_PAGE_NOT_FOUND',
       codes: ['KNOWLEDGE_PAGE_NOT_FOUND'],
     });
   });
 
-  it('keeps no custom id, code or retry flag', () => {
+  it('keeps only primitive ids and codes', () => {
     const error = Object.assign(new Error('boom'), { id: { secret: SYSTEM_PROMPT }, code: ['x'], isRetryable: 'yes' });
 
     expect(toPersistedErrorIdentity(error)).toEqual({ name: 'Error', message: 'boom' });

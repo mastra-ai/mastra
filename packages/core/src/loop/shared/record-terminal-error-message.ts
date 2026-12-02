@@ -18,7 +18,8 @@
  * to thread subscribers and every error a server sends to clients uses it, so
  * what a client is sent equals what history saves.
  *
- * Only `{ name, message }` is kept, plus for provider failures the
+ * Only `{ name, message }` is kept, plus a Mastra error's `id`, `domain` and
+ * `category`, a primitive `code`, `isRetryable`, and for provider failures the
  * `statusCode`, a bounded `responseBody`, the provider `requestId`, the
  * `modelId` the request named, every provider code and the innermost `reason`
  * — without those, an `APICallError` whose message is just "Bad Request" cannot
@@ -61,6 +62,20 @@ function readField(error: object, field: string): unknown {
   }
 }
 
+/** A Mastra error's `id`, `domain` and `category`, an own `code` and `isRetryable`, when they hold primitives. */
+function readPublicCodes(error: object): Partial<MastraErrorPart['error']> {
+  const codes: Partial<MastraErrorPart['error']> = {};
+  for (const field of ['id', 'domain', 'category'] as const) {
+    const value = readField(error, field);
+    if (typeof value === 'string' && value.trim()) codes[field] = value;
+  }
+  const code = readField(error, 'code');
+  if ((typeof code === 'string' && code.trim()) || typeof code === 'number') codes.code = code;
+  const isRetryable = readField(error, 'isRetryable');
+  if (typeof isRetryable === 'boolean') codes.isRetryable = isRetryable;
+  return codes;
+}
+
 /**
  * Fields the identity derives from data it doesn't keep (`responseHeaders`, `requestBodyValues`, a
  * wrapped cause), read back from an identity that already holds them.
@@ -91,6 +106,7 @@ export function toPersistedErrorIdentity(error: unknown): MastraErrorPart['error
   return {
     name: readErrorField(error, 'name') ?? FALLBACK_ERROR_NAME,
     message: readErrorField(error, 'message') ?? FALLBACK_ERROR_MESSAGE,
+    ...readPublicCodes(error),
     ...readSavedFacts(error),
     ...readProviderErrorDetails(error),
     ...providerErrorFacts(error),

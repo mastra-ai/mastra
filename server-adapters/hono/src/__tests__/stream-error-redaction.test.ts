@@ -27,6 +27,7 @@ const GATEWAY_ERROR = { error: { type: 'gateway_error', code: 'credit_unavailabl
 const PUBLIC_FAILURE = {
   name: 'AI_APICallError',
   message: 'credit_unavailable',
+  isRetryable: true,
   statusCode: 503,
   responseBody: JSON.stringify(GATEWAY_ERROR),
   modelId: 'gpt-5',
