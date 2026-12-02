@@ -1,5 +1,13 @@
 # @mastra/elysia
 
+## 0.1.27-alpha.22
+
+### Patch Changes
+
+- Updated dependencies [[`8e6419a`](https://github.com/mastra-ai/mastra/commit/8e6419a973018b04109374a445c791b8e4feb7ec)]:
+  - @mastra/core@1.87.0-alpha.22
+  - @mastra/server@1.87.0-alpha.22
+
 ## 0.1.27-alpha.21
 
 ### Patch Changes
