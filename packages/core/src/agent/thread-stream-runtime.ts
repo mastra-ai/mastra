@@ -6484,7 +6484,8 @@ export class AgentThreadStreamRuntime {
   ) {
     const memory = await record.agent.getMemory?.({ requestContext: record.streamOptions.requestContext });
     if (memory) await this.#trimRun(pubsub, key, record.runId);
-    else this.#trimRunLater(pubsub, key, record.runId);
+    // Also later when another process settles the run: its `run-execution-ended` can land after this trim.
+    if (!memory || record.agent.__usesSharedRunLog?.()) this.#trimRunLater(pubsub, key, record.runId);
   }
 
   /**
@@ -7804,8 +7805,9 @@ export class AgentThreadStreamRuntime {
     const executionEndedStreamIds = new Set<string>();
     /** Highest run-log index among the parts each remote stream received. Parts can arrive out of index order. */
     const maxPartIndexByStreamId = new Map<string, number>();
-    /** Remote streams that received any part, the part ending their run, and a tripwire. */
-    const partsReceivedStreamIds = new Set<string>();
+    /** Publish time of each remote stream's registration. */
+    const registeredAtByStreamId = new Map<string, number>();
+    /** Remote streams that received the part ending their run, and a tripwire. */
     const endPartStreamIds = new Set<string>();
     const tripwireStreamIds = new Set<string>();
     const cancelExecutionEnd = (streamId: string) => {
@@ -8111,6 +8113,18 @@ export class AgentThreadStreamRuntime {
       }
     };
 
+    /**
+     * The run log keeps every part of a run, while the thread topic drops the ones storage holds. Only a stream this
+     * subscriber followed from its registration, published after it subscribed (and read its history), has received
+     * everything up to its last part and has none of the rest in its history. Any other stream would be resent saved
+     * steps from the log, so its end is left to the lease as before.
+     */
+    const followedFromRegistration = (streamId: string) => {
+      const registeredAt = registeredAtByStreamId.get(streamId);
+      const since = options.withInitialHistory ? historyReadAt : subscribedAt;
+      return registeredAt !== undefined && since !== undefined && registeredAt > since;
+    };
+
     /** The run's output after the parts this subscriber received, or `undefined` when it cannot be read in time. */
     const readMissedOutput = async (
       runId: string,
@@ -8119,9 +8133,8 @@ export class AgentThreadStreamRuntime {
     ): Promise<unknown[] | undefined> => {
       const owner = runLogReader(runId);
       const after = maxPartIndexByStreamId.get(streamId);
-      // Received parts without a log index leave no position to read from.
-      if (!owner || (after === undefined && partsReceivedStreamIds.has(streamId))) return undefined;
-      const reader = await owner.__readRunOutput(runId, { offset: after === undefined ? 0 : after + 1 });
+      if (!owner || after === undefined || !followedFromRegistration(streamId)) return undefined;
+      const reader = await owner.__readRunOutput(runId, { offset: after + 1 });
       if (!reader) return undefined;
       pending.detach = reader.detach;
       const source = reader.fullStream.getReader();
@@ -8161,19 +8174,44 @@ export class AgentThreadStreamRuntime {
         return;
       }
       const { runId, status } = pending;
+      // `run-completed` flushes a deferred run only when it succeeded; anything else is discarded unread.
+      const deferredRecord = deferredRunsByStreamId.get(streamId);
       let missed: unknown[] | undefined;
-      try {
-        missed = await readMissedOutput(runId, streamId, pending);
-      } catch (error) {
-        agent.__getLogger?.()?.warn('Could not read the output a thread follower missed', { runId, error });
+      if (!deferredRecord || executionEndThreadStatus(status, tripwireStreamIds.has(streamId)) === 'success') {
+        try {
+          missed = await readMissedOutput(runId, streamId, pending);
+        } catch (error) {
+          agent.__getLogger?.()?.warn('Could not read the output a thread follower missed', { runId, error });
+        }
+        if (!current() || deferredRunsByStreamId.get(streamId) !== deferredRecord) return;
       }
-      if (!current()) return;
       executionEnds.delete(streamId);
       const ended = endPartStreamIds.has(streamId) || missed?.some(endsRun);
       const threadStatus = executionEndThreadStatus(
         status,
         tripwireStreamIds.has(streamId) || missed?.some(isTripwirePart) === true,
       );
+      if (deferredRecord && (missed === undefined || threadStatus !== 'success' || !ended)) {
+        // A replayed run whose publisher never ended it, which this subscriber cannot complete from the log. A
+        // successful run is in storage; nothing saved the rest.
+        const failure = remoteRun.parts.findLast(part => (part as { type?: unknown } | undefined)?.type === 'error');
+        if (failure && options.withRunStatus) failurePartsByStreamId.set(streamId, failure);
+        discardDeferredRun(streamId);
+        seenStreamIds.delete(streamId);
+        terminalEventStreamIds.add(streamId);
+        executionEndedStreamIds.add(streamId);
+        clearActiveIfCurrent(runId, streamId);
+        this.#clearSuspendedRun(state, runId);
+        await this.#drainPendingIdleSignals(state, resolvedPubSub, key, runId);
+        enqueueStatus(runId, streamId, threadStatus);
+        wake();
+        return;
+      }
+      if (deferredRecord) {
+        // Followed from its registration, so it holds every relayed part: flush it as `run-completed` would.
+        deferredRunsByStreamId.delete(streamId);
+        enqueueRun(deferredRecord);
+      }
       if (missed === undefined || (threadStatus === 'success' && !ended)) {
         // Without the missed output, report the run as before: from its lease.
         if (activeReaderStreamId === streamId) startRemoteRunLeaseWatch(runId, streamId);
@@ -8234,7 +8272,8 @@ export class AgentThreadStreamRuntime {
         return;
       }
       if (data.type === 'run-execution-ended') {
-        if (isSuperseded(data.runId, data.generation)) return;
+        // Without a run log to read the lease decides, as before.
+        if (isSuperseded(data.runId, data.generation) || !runLogReader(data.runId)) return;
         const streamId = [...remoteRuns].findLast(([id, run]) => {
           const generation = generationsByStreamId.get(id)?.generation;
           return (
@@ -8245,18 +8284,9 @@ export class AgentThreadStreamRuntime {
           );
         })?.[0];
         if (streamId === undefined) return;
-        if (deferredRunsByStreamId.has(streamId)) {
-          // A replayed run whose publisher is gone. A successful one is in storage; nothing else saved its parts.
-          discardDeferredRun(streamId);
-          seenStreamIds.delete(streamId);
-          terminalEventStreamIds.add(streamId);
-          executionEndedStreamIds.add(streamId);
-          clearActiveIfCurrent(data.runId, streamId);
-          enqueueStatus(data.runId, streamId, executionEndThreadStatus(data.status, tripwireStreamIds.has(streamId)));
-          wake();
-          return;
-        }
-        if (!runLogReader(data.runId)) return;
+        // A deferred stream is ended even without a position in the log, though only read from it with one. Either
+        // kind waits for its publisher, whose terminal event, when it comes, takes the usual path.
+        if (!deferredRunsByStreamId.has(streamId) && !followedFromRegistration(streamId)) return;
         stopRemoteRunLeaseWatch(streamId);
         executionEnds.set(streamId, { runId: data.runId, status: data.status });
         armExecutionEnd(streamId);
@@ -8337,6 +8367,9 @@ export class AgentThreadStreamRuntime {
             : !displacesActiveRun &&
               (sameSourceLive || (await this.#hasLiveThreadLease(resolvedPubSub, key, data.runId)));
         if (!local && data.agentId) remoteAgentIdsByRegisteredRunId.set(data.runId, data.agentId);
+        if (!local && registeredAt !== undefined && !registeredAtByStreamId.has(data.streamId)) {
+          registeredAtByStreamId.set(data.streamId, registeredAt);
+        }
         // A later registration of the run (a recovery by another release) can say otherwise.
         if (!local && data.signalsStored === true) remoteStoredRegisteredRunIds.add(data.runId);
         else if (!local) remoteStoredRegisteredRunIds.delete(data.runId);
@@ -8439,7 +8472,6 @@ export class AgentThreadStreamRuntime {
         }
         remoteRun.parts.push(data.part);
         while (remoteRun.waiters.length) remoteRun.waiters.shift()?.();
-        partsReceivedStreamIds.add(data.streamId);
         const index = (data.part as { index?: unknown } | undefined)?.index;
         if (typeof index === 'number' && index > (maxPartIndexByStreamId.get(data.streamId) ?? -Infinity)) {
           maxPartIndexByStreamId.set(data.streamId, index);
