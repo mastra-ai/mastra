@@ -119,6 +119,24 @@ function providerIdentity(provider: OAuthProviderInterface | undefined, creds: O
   }
 }
 
+/** The entry, other than `exceptId`, holding the subscription behind `creds`. */
+function findSameSubscription(
+  entries: OAuthAccountRecord[],
+  providerId: string,
+  creds: OAuthCredentials,
+  identity: string | undefined,
+  exceptId?: string,
+): OAuthAccountRecord | undefined {
+  const legacyId = legacyAccountIdFor(providerId, creds.refresh);
+  return entries.find(
+    entry =>
+      entry.id !== exceptId &&
+      ((identity !== undefined && entry.identity === identity) ||
+        entry.id === legacyId ||
+        entry.refresh === creds.refresh),
+  );
+}
+
 function isOAuthAccountRecord(value: unknown): value is OAuthAccountRecord {
   if (!value || typeof value !== 'object') return false;
   const v = value as Partial<OAuthAccountRecord>;
@@ -505,6 +523,16 @@ export class AuthStorage {
   }
 
   /**
+   * The id of a stored account, other than `exceptId`, that already holds the
+   * subscription behind `creds`, matched the way `addAccount` matches them.
+   */
+  heldAccountId(providerId: string, creds: OAuthCredentials, exceptId?: string): string | undefined {
+    this.reload();
+    const identity = providerIdentity(getOAuthProvider(providerId), creds);
+    return findSameSubscription(this.accountEntries(providerId), providerId, creds, identity, exceptId)?.id;
+  }
+
+  /**
    * Register OAuth credentials as an account for a provider, making it active
    * unless `activate: false` is passed.
    *
@@ -551,14 +579,7 @@ export class AuthStorage {
       // inherits the collided entry's active state, so re-authenticating an
       // inactive account onto the active account's credentials cannot leave the
       // registry with no active entry.
-      const legacyId = legacyAccountIdFor(providerId, creds.refresh);
-      const collided = entries.find(
-        entry =>
-          entry.id !== target.id &&
-          ((identity !== undefined && entry.identity === identity) ||
-            entry.id === legacyId ||
-            entry.refresh === creds.refresh),
-      );
+      const collided = findSameSubscription(entries, providerId, creds, identity, target.id);
       // Credential metadata (device id, enterprise URL, …) follows the tokens:
       // when the fresh response omits a field, the collided entry's value is the
       // coherent fallback, not the target's — pairing fresh tokens with another

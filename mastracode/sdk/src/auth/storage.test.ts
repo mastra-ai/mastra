@@ -885,6 +885,19 @@ describe('AuthStorage multi-account registry', () => {
     expect(storage.listAccounts(CODEX)).toHaveLength(2);
   });
 
+  it('names the account holding a subscription, by its pre-A13 id once its token has rotated', () => {
+    const legacy = accountRecord('r1', 'a1', { active: true });
+    const { storage } = makeStorage({
+      [PROVIDER]: oauthCred('r1-rotated', 'a1'),
+      [`accounts:${legacy.id}`]: { ...legacy, refresh: 'r1-rotated' },
+    });
+    const signIn = { refresh: 'r1', access: 'a1-new', expires: FUTURE };
+
+    expect(storage.heldAccountId(PROVIDER, signIn)).toBe(legacy.id);
+    expect(storage.heldAccountId(PROVIDER, signIn, legacy.id)).toBeUndefined();
+    expect(storage.heldAccountId(PROVIDER, { ...signIn, refresh: 'r9' })).toBeUndefined();
+  });
+
   it('A13: backfills the subscription identity of a pre-A13 registry without re-keying it', async () => {
     const legacyId = `${CODEX}:${createHash('sha256').update('cr1').digest('hex').slice(0, 8)}`;
     const { storage, authPath } = makeStorage({
