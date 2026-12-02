@@ -117,6 +117,7 @@ async function setup() {
     now: () => new Date(now),
     onThreadAttached: async card => void (await status.linked(card)),
     onRecovered: async (card, at) => void (await status.recovered(card, at)),
+    onFiring: async card => void (await status.refired(card)),
   });
   const dispatcher = new FactoryDecisionDispatcher({
     controller: {} as never,
@@ -141,14 +142,14 @@ async function setup() {
     )!;
   const record = async () => (await card()).metadata?.[ALERT_SLACK_STATUS_KEY] as AlertSlackStatusRecord | undefined;
   /** The card the calling session's run is bound to; the alert card unless a test says otherwise. */
-  const session: { boundTo?: string | null } = {};
+  const session: { boundTo?: string | null; role?: string } = {};
   const tool = buildAlertUpdateTool({
     status,
     workItems: {
       get: input => seeded.workItems.get(input),
       findActiveRunBindingForSession: async () => {
         const workItemId = session.boundTo === undefined ? (await card()).id : session.boundTo;
-        return workItemId ? ({ workItemId } as FactoryRunBindingRecord) : null;
+        return workItemId ? ({ workItemId, role: session.role ?? 'work' } as FactoryRunBindingRecord) : null;
       },
     },
     orgId: 'org-1',
@@ -664,5 +665,103 @@ describe('AlertSlackStatus', () => {
     });
     expect(calls).toEqual([]);
     expect(await record()).toEqual(before);
+  });
+
+  it("dates a recovery by when the incident resolved, not when Factory heard of it", async () => {
+    const { ingest, calls, linked } = await setup();
+    await linked();
+    calls.length = 0;
+    await ingest(alert('alert.resolved', 'i1', T0 + 5 * MIN), T0 + 12 * MIN);
+    expect(calls[0]!.text).toContain('recovered at 17:05 UTC');
+  });
+
+  it('dates a recovery heard late, before the thread was linked, by when the incident resolved', async () => {
+    const { ingest, calls } = await setup();
+    await ingest(alert('alert.opened', 'i1'));
+    await ingest(alert('alert.resolved', 'i1', T0 + 5 * MIN), T0 + 12 * MIN);
+    await ingest(alert('alert.thread_linked', 'i1', T0 + 13 * MIN), T0 + 13 * MIN);
+    expect(calls[0]!.text).toContain('recovered at 17:05 UTC');
+  });
+
+  it('takes the recovery back off the thread when another incident fires on the card', async () => {
+    const { ingest, calls, record, linked } = await setup();
+    await linked();
+    await ingest(alert('alert.resolved', 'i1', T0 + 5 * MIN), T0 + 5 * MIN);
+    expect(await record()).toMatchObject({ recoveredAt: '17:05 UTC', reaction: 'white_check_mark' });
+    calls.length = 0;
+    await ingest(alert('alert.opened', 'i2', T0 + 40 * MIN), T0 + 40 * MIN);
+    expect((await record())?.recoveredAt).toBeUndefined();
+    expect(calls.find(call => call.call === 'edit')!.text).not.toContain('recovered');
+    expect(calls).toContainEqual({ call: 'unreact', ts: '1700.1', emoji: 'white_check_mark' });
+  });
+
+  it("won't let a review run on the card post to its alert thread", async () => {
+    const { linked, calls, record, post, session, status, card } = await setup();
+    await status.runStarted(await linked());
+    const before = await record();
+    calls.length = 0;
+    session.role = 'review';
+    await expect(post({ workItemId: (await card()).id, kind: 'no_fix', markdown: 'not my seat' })).resolves.toEqual({
+      posted: false,
+      reason: 'Only the card this run is working on can be updated.',
+    });
+    expect(calls).toEqual([]);
+    expect(await record()).toEqual(before);
+  });
+
+  it('only leaves a PR link to the thread for that exact PR', async () => {
+    const { linked, card, post, status } = await setup();
+    const linkedCard = await linked();
+    await status.runStarted(linkedCard);
+    await post({ workItemId: linkedCard.id, kind: 'fix', markdown: 'Fix up.', pullRequestUrl: 'https://github.com/acme/app/pull/70' });
+    expect(alertThreadOwnsPullRequestAnnouncements(await card(), 'https://github.com/acme/app/pull/70')).toBe(true);
+    expect(alertThreadOwnsPullRequestAnnouncements(await card(), 'https://github.com/acme/app/pull/7')).toBe(false);
+  });
+
+  it('moves the status to the outcome Slack shows when a later report replaces a fix still being posted', async () => {
+    const { linked, card, record, slack, status, post } = await setup();
+    const workItemId = (await linked()).id;
+    await status.runStarted(await card());
+    let release!: () => void;
+    let reached!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    const atPost = new Promise<void>(resolve => (reached = resolve));
+    slack.hold = (call, text) => {
+      if (call !== 'post' || text !== 'the fix') return undefined;
+      reached();
+      return held;
+    };
+    const fix = post({ workItemId, kind: 'fix', markdown: 'the fix', pullRequestUrl: 'https://github.com/acme/app/pull/7' });
+    await atPost;
+    expect(await post({ workItemId, kind: 'no_fix', markdown: 'no fix after all' })).toMatchObject({ pending: true });
+    release();
+    expect(await fix).toEqual({ posted: true });
+    expect(await record()).toMatchObject({ stage: 'no_fix' });
+    expect((await record())?.pullRequestUrl).toBeUndefined();
+  });
+
+  it('reports nothing saved when the card is gone by the time the reply is written', async () => {
+    const { linked, seeded } = await setup();
+    const linkedCard = await linked();
+    const { client, calls } = recordingClient();
+    const status = new AlertSlackStatus({
+      client,
+      workItems: { get: input => seeded.workItems.get(input), update: async () => null },
+    });
+    await expect(status.reply(linkedCard, 'diagnosis', 'x', { stage: 'diagnosed' })).resolves.toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it("doesn't mark a run investigating when its start hook finishes after the run ended", async () => {
+    const { linked, card, record, status, setNow } = await setup();
+    await linked();
+    const startedAt = new Date(T0 + 2 * MIN);
+    setNow(T0 + 3 * MIN);
+    await status.runEnded(await card(), { status: 'done' });
+    expect(await status.runStarted(await card(), startedAt)).toBe(false);
+    expect(await record()).toMatchObject({ stage: 'filed' });
+    // A later run still restarts it.
+    expect(await status.runStarted(await card(), new Date(T0 + 4 * MIN))).toBe(true);
+    expect(await record()).toMatchObject({ stage: 'investigating' });
   });
 });

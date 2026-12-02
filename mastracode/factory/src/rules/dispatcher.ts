@@ -1835,14 +1835,6 @@ export class FactoryDecisionDispatcher {
           if (!startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
           await this.#primeCredentials?.({ orgId: record.orgId, userId: startedBy });
           const session = await this.#requireSession(binding, { userId: startedBy, orgId: record.orgId });
-          if (item && this.#beforeSkillRun) {
-            await this.#beforeSkillRun({ item, binding, session }).catch(error => {
-              console.warn('[factory] beforeSkillRun failed', {
-                workItemId: item.id,
-                error: error instanceof Error ? error.message : String(error),
-              });
-            });
-          }
           const requestContext = factoryRequestContext({
             session,
             binding,
@@ -1941,6 +1933,16 @@ export class FactoryDecisionDispatcher {
               endedAt: coveredAt,
             });
             return;
+          }
+          // Only once a run is going to start: a replay of a kickoff that already landed starts none,
+          // and the hook must not report one (an alert thread would show a run that isn't there).
+          if (item && this.#beforeSkillRun) {
+            await this.#beforeSkillRun({ item, binding, session }).catch(error => {
+              console.warn('[factory] beforeSkillRun failed', {
+                workItemId: item.id,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
           }
           // Safe under the replay guard above: it matches deliveryId, never prompt content.
           // Re-read: the description may have been edited while the open run drained.

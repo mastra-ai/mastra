@@ -40,6 +40,7 @@ import type { FactoryProjectsStorage } from '../../storage/domains/projects/base
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import { FACTORY_SLACK_SENDER_KEY } from '../../tools/scope.js';
+import { ALERT_THREAD_CONTEXT_KEY } from '../alerts/mention.js';
 import type { AlertThreadCard, AlertThreads } from '../alerts/mention.js';
 import type { FactoryChannelsConfig } from '../base.js';
 import { prepareSessionRunContext } from '../subscription-session.js';
@@ -1074,16 +1075,24 @@ function createNewSessionChatHandler(
   };
 }
 
-/** The alert card whose Slack thread this is. A failed lookup is logged and treated as no alert, so ordinary routing goes on. */
+/**
+ * The alert card whose Slack thread this is. A failed lookup is logged and treated as no alert, so
+ * ordinary routing goes on. Either way the run is marked as possibly reading alert content, which
+ * keeps the general Slack tools from it (see `SlackIntegration.agentTools`).
+ */
 async function findAlertThreadCard(
   deps: SlackChannelDeps,
   thread: { teamId: string | undefined; threadId: string },
+  ctx?: ChannelHandlerContext,
 ): Promise<AlertThreadCard | null> {
   if (!deps.alertThreads || !thread.teamId) return null;
   try {
-    return await deps.alertThreads.find({ teamId: thread.teamId, threadId: thread.threadId });
+    const card = await deps.alertThreads.find({ teamId: thread.teamId, threadId: thread.threadId });
+    if (card) ctx?.requestContext.set(ALERT_THREAD_CONTEXT_KEY, true);
+    return card;
   } catch (error) {
     console.warn('[slack] Could not look up whether this thread is an alert; routing it as an ordinary thread:', error);
+    ctx?.requestContext.set(ALERT_THREAD_CONTEXT_KEY, true);
     return null;
   }
 }
@@ -1124,6 +1133,8 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
       // A muted thread ignores everything that doesn't tag the bot, and the
       // skipped messages never reach the session.
       if (!message.isMention && internalThread?.metadata?.[MUTED_KEY] === 'true') return;
+      // An alert's thread routes to the alert's project on every message, not only the first.
+      const alertCard = await findAlertThreadCard(deps, { teamId: rawTeamId(message.raw), threadId: thread.id }, ctx);
       // A subscribed follow-up from an unlinked sender must not run either
       // (e.g. the link was removed mid-conversation), and it must still
       // resolve a factory (e.g. the default was cleared or its factory
@@ -1133,6 +1144,7 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
         requireInternalThread: true,
         internalThread,
         addressed: thread.isDM || !!message.isMention,
+        alertCard,
       }).catch(
         async (error: unknown) => {
           await reportPreDispatchError(thread, message, ctx, error);
@@ -1145,6 +1157,8 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
       acknowledgeReceipt(thread, deps);
       try {
         if (!(await transcribeBatch(thread, message, deps, ctx, gate))) return;
+        // A message that tags the bot is a mention on the alert's timeline, as on the first one.
+        if (alertCard && message.isMention) await noteAlertMention(deps, thread, message, alertCard, gate);
       } catch (error) {
         await reportPreDispatchError(thread, message, ctx, error);
         return;
@@ -1155,7 +1169,7 @@ export const createHandlers = (deps: SlackChannelDeps): ChannelHandlers => {
       // `@bot mute` in a thread the bot never joined has nothing to mute, and
       // must not start a session about the word "mute".
       if (muteCommand(message)) return;
-      const alertCard = await findAlertThreadCard(deps, { teamId: rawTeamId(message.raw), threadId: thread.id });
+      const alertCard = await findAlertThreadCard(deps, { teamId: rawTeamId(message.raw), threadId: thread.id }, ctx);
       await newSessionChatHandler(thread, message, defaultHandler, ctx, alertCard);
     },
     onDirectMessage: (thread, message, defaultHandler, ctx) =>

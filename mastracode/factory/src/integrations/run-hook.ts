@@ -7,7 +7,10 @@ export const INTEGRATION_RUN_HOOK_TIMEOUT_MS = 15_000;
  */
 export async function runIntegrationHook(integrationId: string, hook: string, run: () => Promise<void>): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const work = run().catch(error => console.warn(`[factory] Integration '${integrationId}' ${hook} hook failed:`, error));
+  // `then(run)` so a hook that throws before returning its promise is caught like a rejection.
+  const work = Promise.resolve()
+    .then(run)
+    .catch(error => console.warn(`[factory] Integration '${integrationId}' ${hook} hook failed:`, error));
   const timedOut = new Promise<'timeout'>(resolve => {
     timer = setTimeout(() => resolve('timeout'), INTEGRATION_RUN_HOOK_TIMEOUT_MS);
   });

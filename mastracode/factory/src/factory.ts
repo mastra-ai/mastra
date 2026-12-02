@@ -1292,6 +1292,17 @@ export class MastraFactory {
         audit: async (scope, entry) => {
           await auditDomain.record({ orgId: scope.orgId, actorId: 'factory', actorType: 'system', ...entry });
         },
+        // Factory's own setup writes are few per project, so the newest page holds any it made.
+        audited: async (scope, action, targetId) => {
+          const { events } = await auditDomain.list({
+            orgId: scope.orgId,
+            factoryProjectId: scope.factoryProjectId,
+            actions: [action],
+            actorId: 'factory',
+            limit: 100,
+          });
+          return events.some(event => event.targets.some(target => target.id === targetId));
+        },
       });
       await timedPhase('prepare.boards.preload', () =>
         projectBoards
