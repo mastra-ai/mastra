@@ -108,8 +108,11 @@ describe('MastraGateway model list cache', () => {
 
     advance(6 * 60_000);
     respond = async () => ({ status: 503, models: [] });
+    const version = gatewayChatModelCatalogs.version;
     expect(await listModels('agent-key')).toEqual(['openai/gpt-5']);
-    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    // Wait until the cache has recorded the failure (and its retry time), not just until the server saw the request.
+    await vi.waitFor(() => expect(gatewayChatModelCatalogs.version).toBeGreaterThan(version));
+    expect(requests).toHaveLength(2);
 
     advance(30_000);
     expect(await listModels('agent-key')).toEqual(['openai/gpt-5']);

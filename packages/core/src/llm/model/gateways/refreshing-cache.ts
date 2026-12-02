@@ -117,8 +117,12 @@ export class RefreshingCache<K, V> {
     this.#entries.set(key, entry);
     const max = this.#options.maxEntries;
     if (max !== undefined && this.#entries.size > max) {
-      const oldest = this.#entries.keys().next().value as K;
-      this.#entries.delete(oldest);
+      // Skip keys still downloading, so later calls for them keep sharing that download.
+      for (const [candidate, { inflight }] of this.#entries) {
+        if (inflight) continue;
+        this.#entries.delete(candidate);
+        break;
+      }
     }
     return entry;
   }
