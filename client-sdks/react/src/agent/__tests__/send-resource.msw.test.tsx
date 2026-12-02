@@ -106,6 +106,26 @@ describe('useChat on the thread a send names', () => {
     });
   });
 
+  it('keeps stopping the running thread when a send to another thread fails', async () => {
+    const { requests, result } = await sendFromDraft();
+    server.use(
+      http.post(`${AGENT_URL}/send-message`, () => HttpResponse.json({ error: 'unavailable' }, { status: 500 })),
+    );
+
+    await act(async () => {
+      await result.current
+        .sendMessage({ message: 'Elsewhere', threadId: 'thread-other', resourceId: 'factory-1' })
+        .catch(() => {});
+    });
+    await act(async () => {
+      await result.current.cancelRun();
+    });
+
+    expect(requests.threadAborts).toEqual([
+      { threadId: 'thread-new', resourceId: 'factory-1', expectedRunId: 'run-1' },
+    ]);
+  });
+
   it.each([
     ['approves', true],
     ['declines', false],
