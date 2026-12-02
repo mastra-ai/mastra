@@ -127,7 +127,10 @@ describe.each(['/v1', '/customer-cloud/v1'])('scoped key verifier contract at %s
 
   it.each([
     ['a scope without its permission list', { apiKey: { id: 'key-1', scope: { projects: ['project-x'] } } }],
-    ['a permission-scoped verdict with a null scope', { permissionsScoped: true, apiKey: { id: 'key-1', scope: null } }],
+    [
+      'a permission-scoped verdict with a null scope',
+      { permissionsScoped: true, apiKey: { id: 'key-1', scope: null } },
+    ],
   ])('rejects contradictory verifier metadata: %s', async (_name, extra) => {
     body = { ...identity, ...extra };
     expect(await authenticate(provider('project-x', path))).toBeNull();
