@@ -202,6 +202,16 @@ describe('mastra project rename', () => {
     expect(patches).toEqual([{ id: 'proj-2', body: { name: 'renamed' }, org: 'org-1' }]);
   });
 
+  it('treats an empty --project as omitted, renaming the --config project', async () => {
+    await linkProject({ projectId: 'proj-1', projectName: 'old-name', organizationId: 'org-1' });
+    await linkProject({ projectId: 'proj-2', projectName: 'other', organizationId: 'org-1' }, 'staging.json');
+
+    await projectRenameAction('renamed', { project: '', config: 'staging.json' });
+
+    expect(patches.map(patch => patch.id)).toEqual(['proj-2']);
+    expect((await readConfig('staging.json')).projectName).toBe('renamed');
+  });
+
   it('prefers MASTRA_ORG_ID over the linked config', async () => {
     await linkProject({ projectId: 'proj-1', projectName: 'old-name', organizationId: 'org-2' });
     process.env.MASTRA_ORG_ID = 'org-1';

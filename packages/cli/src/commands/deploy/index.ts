@@ -855,6 +855,25 @@ type ProjectResolution =
   | { existing: true; projectId: string; projectName: string; projectSlug: string }
   | { existing: false; projectName: string };
 
+/**
+ * Whether the project config already links the resolved project, so a deploy
+ * doesn't need to rewrite it. Pass the name the project resolved under, not the
+ * platform name a mismatch warning shows: a stale local name alone is no reason
+ * to overwrite the config (and the name the warning suggests renaming to).
+ */
+export function configLinksResolvedProject(
+  projectConfig: { projectId?: string; projectName?: string; projectSlug?: string; organizationId?: string } | null,
+  resolved: { projectId: string; projectName: string; projectSlug: string },
+  orgId: string,
+): boolean {
+  return (
+    projectConfig?.projectId === resolved.projectId &&
+    projectConfig.organizationId === orgId &&
+    projectConfig.projectName === resolved.projectName &&
+    projectConfig.projectSlug === resolved.projectSlug
+  );
+}
+
 export async function resolveProject(
   token: string,
   orgId: string,
@@ -1576,9 +1595,15 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
   // it once and reuses the answer for both the project and the environment.
   let requestedRegion = opts.region;
 
+  // The name the project resolved under, before the platform name replaces
+  // it for display. Whether the config is already linked compares this, so a
+  // stale local name alone doesn't rewrite the config.
+  let resolvedProjectName: string | undefined;
+
   if (resolution.existing) {
     projectId = resolution.projectId;
     projectName = resolution.projectName;
+    resolvedProjectName = resolution.projectName;
     projectSlug = resolution.projectSlug;
     // Deploys never rename a project: warn when the local name differs, and
     // show the project under its platform name.
@@ -1652,11 +1677,11 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
 
   // Show confirmation for existing project
   if (resolution.existing) {
-    const isAlreadyLinked =
-      projectConfig?.projectId === projectId &&
-      projectConfig.organizationId === orgId &&
-      projectConfig.projectName === projectName &&
-      projectConfig.projectSlug === projectSlug;
+    const isAlreadyLinked = configLinksResolvedProject(
+      projectConfig,
+      { projectId, projectName: resolvedProjectName ?? projectName, projectSlug },
+      orgId,
+    );
 
     p.note(
       [

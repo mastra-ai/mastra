@@ -48,7 +48,8 @@ export async function projectRenameAction(newName: string, opts: ProjectRenameOp
     process.env.MASTRA_ORG_ID ||
     (fromConfig || namesLinkedProject ? linked?.organizationId : undefined) ||
     (await resolveCurrentOrg(token)).orgId;
-  const project = await resolveProject(token, orgId, opts.project ?? (fromConfig ? linked?.projectId : undefined));
+  // An empty --project (say, from an unset shell variable) counts as omitted.
+  const project = await resolveProject(token, orgId, opts.project || (fromConfig ? linked?.projectId : undefined));
 
   if (project.name === name) {
     p.log.info(`Project is already named "${name}".`);

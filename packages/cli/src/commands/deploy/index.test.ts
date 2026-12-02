@@ -65,6 +65,7 @@ import {
   renderDeploymentArchitecture,
   resolveEnvironment,
   resolveProject,
+  configLinksResolvedProject,
   resolveWorkersDeployMode,
   uploadToEnvironment,
   WorkersRedisRequirementError,
@@ -93,6 +94,31 @@ describe('project resolution', () => {
       projectName: 'Worker Factory',
       projectSlug: 'worker-factory',
     });
+  });
+
+  it('treats a linked config with a stale name as already linked', async () => {
+    // The platform calls it "platform-name"; the deploy warns, but must not
+    // rewrite the config and lose the local name the warning suggests.
+    const config = {
+      projectId: 'project-1',
+      projectName: 'stale-name',
+      projectSlug: 'platform-name',
+      organizationId: 'org-1',
+    };
+
+    const resolution = await resolveProject('token', 'org-1', config);
+
+    expect(resolution).toMatchObject({ existing: true, projectId: 'project-1', projectName: 'stale-name' });
+    expect(
+      configLinksResolvedProject(config, resolution as Extract<typeof resolution, { existing: true }>, 'org-1'),
+    ).toBe(true);
+    expect(
+      configLinksResolvedProject(
+        config,
+        { projectId: 'project-1', projectName: 'platform-name', projectSlug: 'platform-name' },
+        'org-1',
+      ),
+    ).toBe(false);
   });
 
   it('keeps the project ID fallback when metadata lookup fails', async () => {

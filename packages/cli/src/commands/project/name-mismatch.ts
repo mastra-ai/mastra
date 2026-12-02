@@ -16,7 +16,7 @@ export function projectNameMismatchWarning(
   if (!localName || localName === platformName) return null;
   // Name the project, and the config the deploy read, so the command renames
   // this project and updates that config, wherever it's run from.
-  const selectors = `--project ${target.projectId}${target.configFile ? ` --config ${target.configFile}` : ''}`;
+  const selectors = `--project ${target.projectId}${target.configFile ? ` --config ${shellArg(target.configFile)}` : ''}`;
   return (
     `This directory's project config names the project "${localName}", but on the platform it's "${platformName}". ` +
     `Deploys don't rename projects, so this deploy keeps "${platformName}". ` +
@@ -57,4 +57,9 @@ export async function warnOnProjectNameMismatch(input: {
   });
   if (warning) p.log.warn(warning);
   return platformName;
+}
+
+/** Quote a value for a POSIX shell when it isn't already one safe word. */
+function shellArg(value: string): string {
+  return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }

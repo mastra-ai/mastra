@@ -21,6 +21,14 @@ describe('projectNameMismatchWarning', () => {
     expect(warning).toContain('--project proj-1 --config .mastra-project-staging.json');
   });
 
+  it('quotes a config path the shell would split', () => {
+    const warning = projectNameMismatchWarning('local-name', 'platform-name', {
+      projectId: 'proj-1',
+      configFile: "configs/staging project's.json",
+    });
+    expect(warning).toContain(`--config 'configs/staging project'\\''s.json'`);
+  });
+
   it('is null when the names match or there is no local name', () => {
     expect(projectNameMismatchWarning('same', 'same', { projectId: 'proj-1' })).toBeNull();
     expect(projectNameMismatchWarning(undefined, 'same', { projectId: 'proj-1' })).toBeNull();
