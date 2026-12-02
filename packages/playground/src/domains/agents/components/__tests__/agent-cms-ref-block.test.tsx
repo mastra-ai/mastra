@@ -141,7 +141,7 @@ describe('AgentCMSRefBlock', () => {
       renderRefBlock(refBlock('shared-default'), { onBlockChange, schema });
 
       fireEvent.click(await screen.findByRole('button', { name: 'Display Conditions' }));
-      fireEvent.click(await screen.findByRole('button', { name: /Add conditional rule/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
 
       expect(onBlockChange).toHaveBeenCalledWith({
         ...refBlock('shared-default'),

@@ -846,6 +846,18 @@ describe('resolveModel', () => {
       });
     });
 
+    it('keeps the controller header handoff unchanged for opencode-go models', () => {
+      const result = resolveModel('opencode-go/deepseek-v4.1-flash', {
+        requestContext: makeRequestContext({ threadId: 'thread-123', resourceId: 'resource-456' }),
+      }) as Record<string, unknown>;
+
+      expect(result.__provider).toBe('model-router');
+      expect(result.headers).toEqual({
+        'x-thread-id': 'thread-123',
+        'x-resource-id': 'resource-456',
+      });
+    });
+
     it('normalizes legacy mastracode/-prefixed custom provider ids at resolution time (#20799)', () => {
       mockLoadSettings.mockReturnValue({
         customProviders: [

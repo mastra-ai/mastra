@@ -39,10 +39,13 @@
         "type": "budget_tokens"
       }
     ],
-    "deepseek-v4-flash": [
+    "claude-opus-4-8": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
-        "values": ["none", "high", "max"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "claude-fable-5": [
@@ -51,7 +54,7 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "deepseek-v4-pro": [
+    "deepseek-v4-flash": [
       {
         "type": "effort",
         "values": ["none", "high", "max"]
@@ -66,13 +69,10 @@
         "type": "budget_tokens"
       }
     ],
-    "claude-opus-4-8": [
-      {
-        "type": "toggle"
-      },
+    "deepseek-v4-pro": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "high", "max"]
       }
     ],
     "qwen/qwen3.7-plus": [

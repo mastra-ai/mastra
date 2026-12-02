@@ -1,20 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
+import {
+  MAX_INTAKE_ROUTES_PER_BOARD,
+  arrivalKinds,
+  currentRuleGroup,
+  DEFAULT_ROUTE_EVENTS,
+  deriveIntakeOrder,
+  kindsTakenWhole,
+  reconcileIntakeOrder,
+  routeEventsProblem,
+} from '@internal/factory-contract';
+import type {
+  ArrivalKind,
+  RouteArrivals,
+  RouteEvent,
+  RuleGroup,
+  FactoryPhaseTool,
+  PhaseModel,
+} from '@internal/factory-contract';
+
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { FactoryStorageOps } from '@mastra/core/storage';
-
-import { arrivalKinds, DEFAULT_ROUTE_EVENTS, routeEventsProblem } from '../../../boards/board-events.js';
-import type { ArrivalKind, RouteArrivals, RouteEvent } from '../../../boards/board-events.js';
-import type { FactoryPhaseTool } from '../../../boards/define-board.js';
-import { deriveIntakeOrder, kindsTakenWhole, reconcileIntakeOrder } from '../../../boards/intake-order.js';
 import {
   DEFAULT_INTAKE_ROUTES,
   LINKED_PULL_REQUEST_ROUTE_KEY,
   RETIRED_JOIN_ROUTE,
 } from '../../../boards/work-routes.js';
-import { currentRuleGroup } from '../../../rules/rule-group.js';
-import type { RuleGroup } from '../../../rules/rule-group.js';
 import type { RetiredAutomationSettings } from '../projects/base.js';
 import {
   FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA,
@@ -33,8 +45,12 @@ export interface StoredBoardScope {
 
 export type StoredPhaseKind = 'resting' | 'working' | 'terminal';
 
-/** Who runs a working phase. Factory runs every phase with its code agent. */
+/** Who runs a working phase, and with what. */
 export interface StoredPhaseRunner {
+  /** The agent that runs the phase; omitted means Factory's code agent. */
+  agentId?: string;
+  /** The pack or model the code agent runs the phase on; omitted means the default pack. */
+  model?: PhaseModel;
   skill?: string;
   context?: string;
   instructions?: string;
@@ -237,7 +253,7 @@ export type StoredBoardErrorCode =
   | 'invalid_intake_cursor';
 
 /** A board's most intake routes. */
-export const MAX_INTAKE_ROUTES_PER_BOARD = 100;
+export { MAX_INTAKE_ROUTES_PER_BOARD };
 
 /**
  * How an arrival was decided; `rule_skipped` warns that a card-move rule matched but its target

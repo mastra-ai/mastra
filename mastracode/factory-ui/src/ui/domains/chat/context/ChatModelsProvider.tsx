@@ -1,18 +1,20 @@
-import { defaultModelPack } from '@mastra/factory/model-packs';
-import type { ModelPackSet, ModelSelectionRequest } from '@mastra/factory/model-packs';
+import { defaultModelPack } from '@internal/factory-contract';
+import type { ModelPackSet, ModelSelectionRequest } from '@internal/factory-contract';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 
-import { useDefaultModelQuery } from '../../../../hooks/use-default-model';
-import { useFallbackModelQuery } from '../../../../hooks/useAvailableModels';
+import { useDefaultModelQuery, useFallbackModelQuery } from '@mastra/react/hooks/factory';
 import { usePendingSessionModel, useSetSessionModelMutation } from '../../../../hooks/useSessionModel';
-import { DEFAULT_MODEL_SELECTION, selectionPack } from '../services/modelSelection';
-import { routedModelDefaults } from './chatDefaultModel';
-import { ChatModelsContext } from './ChatModelsContext';
-import type { ChatModelsApi } from './ChatModelsContext';
-import { useChatConnection } from './useChatConnection';
-import { useChatModelScope } from './useChatModelScope';
-import { useChatSessionContext } from './useChatSessionContext';
+import {
+  DEFAULT_MODEL_SELECTION,
+  selectionPack,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/modelSelection';
+import { routedModelDefaults } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/chatDefaultModel';
+import { ChatModelsContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+import type { ChatModelsApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+import { useChatConnection } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatConnection';
+import { useChatModelScope } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelScope';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 
 /** One provider for a draft and its thread, so a Start keeps the picked model on screen. */
 export function ChatModelsProvider({
@@ -92,13 +94,17 @@ function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 's
       ? packSet.modelPacks.find(pack => pack.id === stored.packId)
       : undefined;
   const pendingModel = pending?.kind === 'model' ? pending : undefined;
-  const activeModelId = selectedPack?.models[0]?.modelId ?? pendingModel?.modelId ?? state?.modelId ?? draftModelId;
+  // The model the session's board phase names, followed until a person picks another.
+  const phaseModel = !pending && stored?.kind === 'model' ? stored : undefined;
+  const activeModelId =
+    selectedPack?.models[0]?.modelId ?? pendingModel?.modelId ?? phaseModel?.modelId ?? state?.modelId ?? draftModelId;
   return {
     activeModelId,
     modelPacks: packSet.modelPacks,
     defaultModelPack: defaultModelPack(packSet),
     selectedPack,
-    selectedThinkingLevel: selectedPack?.models[0]?.thinkingLevel ?? pendingModel?.thinkingLevel,
+    selectedThinkingLevel:
+      selectedPack?.models[0]?.thinkingLevel ?? pendingModel?.thinkingLevel ?? phaseModel?.thinkingLevel,
     switching: pending !== undefined,
     isLoading: sessionModelsQuery.isPending,
     error: sessionModelsQuery.error ?? undefined,

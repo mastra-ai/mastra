@@ -724,6 +724,82 @@ describe('GithubIntegration capability surface', () => {
     expect(merge).toHaveBeenCalledWith(expect.objectContaining({ pull_number: 34, merge_method: 'squash' }));
   });
 
+  it('authors a review with the user connection it is given, not the App', async () => {
+    const github = new GithubIntegration(validConfig());
+    const createReview = vi.fn(async () => ({
+      data: {
+        id: 55,
+        html_url: 'https://github.com/acme/app/pull/34#pullrequestreview-55',
+        body: 'LGTM',
+        state: 'APPROVED',
+        commit_id: 'abc123',
+        submitted_at: '2026-01-01T00:00:00Z',
+        user: { login: 'separate-reviewer', avatar_url: null, html_url: 'https://github.com/separate-reviewer' },
+      },
+    }));
+    const getUserOctokit = vi
+      .spyOn(github, 'getUserOctokit')
+      .mockReturnValue({ pulls: { createReview } } as any);
+    const getInstallationOctokit = vi.spyOn(github, 'getInstallationOctokit');
+
+    await expect(
+      github.versionControl.createReview({
+        connection: { type: 'oauth', accessToken: 'ghp_reviewer' },
+        sourceId: 'acme/app',
+        pullRequestId: '34',
+        event: 'approve',
+        body: `Verdict: approve\nReviewed head: abc123\n`,
+      }),
+    ).resolves.toMatchObject({ id: '55', state: 'approved', author: 'separate-reviewer' });
+
+    expect(getUserOctokit).toHaveBeenCalledWith('ghp_reviewer');
+    expect(getInstallationOctokit).not.toHaveBeenCalled();
+    expect(createReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: 'acme',
+        repo: 'app',
+        pull_number: 34,
+        event: 'APPROVE',
+        body: `Verdict: approve\nReviewed head: abc123\n`,
+      }),
+    );
+  });
+
+  it('still authors reviews as the App for an installation connection', async () => {
+    const github = new GithubIntegration(validConfig());
+    const createReview = vi.fn(async () => ({
+      data: {
+        id: 55,
+        html_url: 'https://github.com/acme/app/pull/34#pullrequestreview-55',
+        user: { login: 'factory-app[bot]' },
+        body: 'Looks fine overall.',
+        state: 'COMMENTED',
+        commit_id: 'abc123',
+        submitted_at: '2026-07-03T00:00:00Z',
+      },
+    }));
+    const getInstallationOctokit = vi
+      .spyOn(github, 'getInstallationOctokit')
+      .mockReturnValue({ pulls: { createReview } } as any);
+    const getUserOctokit = vi.spyOn(github, 'getUserOctokit');
+
+    await expect(
+      github.versionControl.createReview({
+        connection: { type: 'app-installation', installationId: 7 },
+        sourceId: 'acme/app',
+        pullRequestId: '34',
+        event: 'comment',
+        body: 'Looks fine overall.',
+      }),
+    ).resolves.toMatchObject({ id: '55', state: 'commented' });
+
+    expect(getInstallationOctokit).toHaveBeenCalledWith(7);
+    expect(getUserOctokit).not.toHaveBeenCalled();
+    expect(createReview).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: 'acme', repo: 'app', pull_number: 34, event: 'COMMENT' }),
+    );
+  });
+
   it('implements conversation and inline review comment CRUD through VersionControl', async () => {
     const github = new GithubIntegration(validConfig());
     const issueComment = commentData();

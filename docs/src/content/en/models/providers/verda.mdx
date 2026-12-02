@@ -7,7 +7,7 @@ description: "Browse Verda model IDs, capabilities, context windows, and pricing
 
 # <img src="https://models.dev/logos/verda.svg" alt="Verda logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Verda
 
-Access 1 Verda model through Mastra's model router. Authentication is handled automatically using the `VERDA_INFERENCE_API_KEY` environment variable.
+Access 2 Verda models through Mastra's model router. Authentication is handled automatically using the `VERDA_INFERENCE_API_KEY` environment variable.
 
 Learn more in the [Verda documentation](https://docs.verda.com).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "verda/kimi-k3-1-pro"
+  model: "verda/deepseek-4-1-flash-1017"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "verda/deepseek-4-1-flash-1017",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.15,
+    "outputCost": 0.6
+  },
   {
     "model": "verda/kimi-k3-1-pro",
     "imageInput": true,
@@ -74,7 +86,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://inference.verda.com/v1",
-    id: "verda/kimi-k3-1-pro",
+    id: "verda/deepseek-4-1-flash-1017",
     apiKey: process.env.VERDA_INFERENCE_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -95,7 +107,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
       ? "verda/kimi-k3-1-pro"
-      : "verda/kimi-k3-1-pro";
+      : "verda/deepseek-4-1-flash-1017";
   }
 });
 ```

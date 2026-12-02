@@ -11,6 +11,8 @@ const script = fileURLToPath(new URL('./publish-packages.mjs', import.meta.url))
 
 // A small npm registry over real HTTP. `pnpm publish` PUTs `/<name>` with the
 // packument; the script GETs `/<name>/<version>` to see what's already there.
+// `npm dist-tag add` PUTs `/-/package/<name>/dist-tags/<tag>`; `latest` seeds
+// the latest tags and `failDistTag` fails a package's tag moves.
 // PUT responses are delayed so concurrent publishes overlap, and every PUT is
 // checked against the dependencies that had finished publishing when it arrived.
 //
@@ -27,6 +29,8 @@ async function startRegistry(
     tlogConflict = {},
     uploadedDespiteConflict = false,
     lagMs = 0,
+    latest = {},
+    failDistTag = [],
   } = {},
 ) {
   const versions = new Set(published);
@@ -34,11 +38,37 @@ async function startRegistry(
   const conflicts = new Map(Object.entries(tlogConflict));
   const failures = new Map(Object.entries(failPut));
   const hangs = new Map(Object.entries(hangPut));
-  const state = { puts: [], inFlight: 0, maxInFlight: 0, publishedBeforeDependency: [], versions, failures };
+  const state = {
+    puts: [],
+    inFlight: 0,
+    maxInFlight: 0,
+    publishedBeforeDependency: [],
+    versions,
+    failures,
+    distTags: Object.fromEntries(Object.entries(latest).map(([pkg, version]) => [pkg, { latest: version }])),
+    distTagPuts: [],
+  };
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', chunk => (body += chunk));
     req.on('end', () => {
+      const distTag = req.url.match(/^\/-\/package\/([^/]+)\/dist-tags(?:\/(.+))?$/);
+      if (distTag) {
+        const pkg = decodeURIComponent(distTag[1]);
+        if (req.method === 'PUT') {
+          const version = JSON.parse(body);
+          if (failDistTag.includes(pkg)) {
+            res.writeHead(403, { 'content-type': 'application/json' });
+            res.end('{"error":"Forbidden"}');
+            return;
+          }
+          state.distTagPuts.push(`${pkg}@${version}`);
+          state.distTags[pkg] = { ...state.distTags[pkg], [distTag[2]]: version };
+        }
+        res.writeHead(state.distTags[pkg] ? 200 : 404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(state.distTags[pkg] ?? {}));
+        return;
+      }
       const name = decodeURIComponent(req.url.slice(1));
       if (req.method === 'GET') {
         const [, scope, rest] = req.url.match(/^\/(@[^%]+)%2f(.+)$/) ?? [];
@@ -92,6 +122,7 @@ async function startRegistry(
           return;
         }
         versions.add(`${name}@${version}`);
+        state.distTags[name] = { ...state.distTags[name], ...packument['dist-tags'] };
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end('{}');
       }, 200);
@@ -102,7 +133,11 @@ async function startRegistry(
     server.closeAllConnections();
     server.close();
   });
-  return { url: `http://127.0.0.1:${server.address().port}`, state };
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    state,
+    allowDistTag: pkg => failDistTag.splice(failDistTag.indexOf(pkg), 1),
+  };
 }
 
 function makeWorkspace(t, registryUrl, packages) {
@@ -227,6 +262,49 @@ test('a re-run after everything is published does nothing', async t => {
   assert.equal(status, 0, output);
   assert.equal(registry.state.puts.length, 0);
   assert.match(output, /nothing to publish/);
+});
+
+test('--move-latest points latest at every version once all are published, and a re-run finishes a partial move', async t => {
+  const registry = await startRegistry(t, {
+    published: ['@fx/stable@1.0.0'],
+    latest: { '@fx/stable': '1.0.0', '@fx/core': '0.9.0' },
+    failDistTag: ['@fx/voice'],
+    dependencies: releaseDependencies,
+  });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const first = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest']);
+
+  assert.equal(first.status, 1, first.output);
+  for (const put of registry.state.puts) assert.deepEqual(put.distTags, { 'pre-latest': '1.0.0' });
+  assert.deepEqual(registry.state.distTagPuts.sort(), ['@fx/core@1.0.0', '@fx/memory@1.0.0', '@fx/server@1.0.0']);
+  assert.match(first.output, /latest: @fx\/memory \(none\) -> 1\.0\.0/);
+  assert.match(first.output, /latest: @fx\/core 0\.9\.0 -> 1\.0\.0/);
+  assert.match(first.output, /npm dist-tag add @fx\/voice@1\.0\.0 latest failed/);
+  assert.match(first.output, /Moved latest for 3 package\(s\); 1 were already there/);
+
+  const failed = registry.state.distTagPuts.length;
+  const rerun = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest']);
+  assert.equal(rerun.status, 1, rerun.output);
+  assert.equal(registry.state.distTagPuts.length, failed);
+  assert.match(rerun.output, /nothing to publish/);
+  assert.match(rerun.output, /Moved latest for 0 package\(s\); 4 were already there/);
+
+  registry.allowDistTag('@fx/voice');
+  const finish = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest']);
+  assert.equal(finish.status, 0, finish.output);
+  assert.deepEqual(registry.state.distTagPuts.slice(failed), ['@fx/voice@1.0.0']);
+  assert.match(finish.output, /Moved latest for 1 package\(s\); 4 were already there/);
+});
+
+test('--move-latest leaves latest alone until every version is published', async t => {
+  const registry = await startRegistry(t, { failPut: { '@fx/voice': Infinity }, dependencies: releaseDependencies });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest']);
+
+  assert.equal(status, 1, output);
+  assert.deepEqual(registry.state.distTagPuts, []);
 });
 
 test('a transparency-log 409 for a version that did reach npm counts as published once npm shows it', async t => {
