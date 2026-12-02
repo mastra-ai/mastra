@@ -2,7 +2,7 @@
 '@mastra/client-js': minor
 ---
 
-Added calls for several subscriptions of one provider to `client.getFactoryWeb()`. `startProviderOAuth` takes `addAccount: true` to sign in one more subscription, or `accountId` to sign in again to one that is already connected. `removeProviderAccount` signs out a single subscription and keeps the others. Each provider returned by `providers()` lists its subscriptions in `accounts`, typed as the exported `ProviderAccountInfo`.
+Added calls for several subscriptions of one provider to `client.getFactoryWeb()`. `startProviderOAuth` takes `addAccount: true` to sign in one more subscription, or `accountId` to sign in again to one that is already connected. `removeProviderAccount` signs out a single subscription and keeps the others. `renameProviderAccount` names one. Each provider returned by `providers()` lists its subscriptions in `accounts`, typed as the exported `ProviderAccountInfo`.
 
 ```ts
 const web = client.getFactoryWeb();

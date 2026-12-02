@@ -41,11 +41,15 @@ function withinTitleLimit(value: string): string {
 
 export function RenameSessionDialog({
   name,
+  heading = 'Rename session',
+  inputLabel = 'Session title',
   onRename,
   onClose,
 }: {
-  /** The session's current name, offered as the starting text. */
+  /** The current name, offered as the starting text. */
   name: string;
+  heading?: string;
+  inputLabel?: string;
   /** Saves the trimmed title; a rejection keeps the dialog open and shows its message. */
   onRename: (title: string) => Promise<unknown>;
   onClose: () => void;
@@ -63,7 +67,7 @@ export function RenameSessionDialog({
       await onRename(title);
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not rename the session');
+      setError(cause instanceof Error ? cause.message : `Could not save the ${inputLabel.toLowerCase()}`);
     } finally {
       setPending(false);
     }
@@ -77,12 +81,12 @@ export function RenameSessionDialog({
     <Dialog open onOpenChange={open => !open && close()} pending={pending}>
       <DialogContent size="sm">
         <DialogHeader>
-          <DialogTitle>Rename session</DialogTitle>
+          <DialogTitle>{heading}</DialogTitle>
         </DialogHeader>
         <DialogBody>
           <Input
             autoFocus
-            aria-label="Session title"
+            aria-label={inputLabel}
             value={draft}
             disabled={pending}
             onFocus={event => event.target.select()}

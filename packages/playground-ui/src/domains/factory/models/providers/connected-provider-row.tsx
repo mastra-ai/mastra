@@ -3,9 +3,12 @@ import type { OAuthStartResponse, ProviderAccountInfo, ProviderInfo } from '@mas
 import {
   useRemoveProviderAccount,
   useRemoveProviderKey,
+  useRenameProviderAccount,
   useSignOutProviderOAuth,
   useStartProviderOAuth,
 } from '@mastra/react/hooks/factory';
+import { useState } from 'react';
+import { RenameSessionDialog } from '../../sessions-nav/rename-session-dialog';
 import { providerDisplayName } from '../model-picker-catalog';
 import { ConnectedRow, ProviderIcon } from '../provider-rows';
 import {
@@ -26,6 +29,7 @@ import { IconArrowBoxLeft } from '@/ds/icons/central/IconArrowBoxLeft';
 import { IconArrowRotateClockwise } from '@/ds/icons/central/IconArrowRotateClockwise';
 import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
+import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { SettingsItem, SettingsItemIcon } from '@/ds/new/settings';
@@ -91,6 +95,8 @@ export function ConnectedProviderRow({
   const removeKeyMutation = useRemoveProviderKey();
   const startOAuthMutation = useStartProviderOAuth();
   const removeAccountMutation = useRemoveProviderAccount();
+  const renameAccountMutation = useRenameProviderAccount();
+  const [renaming, setRenaming] = useState<{ accountId: string; name: string }>();
   const pending = pendingStatus({
     signingOut: signOutMutation.isPending,
     removing: removeKeyMutation.isPending,
@@ -191,9 +197,26 @@ export function ConnectedProviderRow({
             removing={removingAccountId === account.id}
             disabled={locked}
             onSignInAgain={onSignInStarted ? () => startSignIn(onSignInStarted, { accountId: account.id }) : undefined}
+            onRename={() => setRenaming({ accountId: account.id, name: accountLabel(account, index) })}
             onRemove={() => removeAccount(account.id)}
           />
         ))}
+      {renaming && (
+        <RenameSessionDialog
+          name={renaming.name}
+          heading="Rename account"
+          inputLabel="Account name"
+          onRename={label =>
+            renameAccountMutation.mutateAsync({
+              provider: provider.provider,
+              accountId: renaming.accountId,
+              label,
+              scope: requestScope,
+            })
+          }
+          onClose={() => setRenaming(undefined)}
+        />
+      )}
     </>
   );
 }
@@ -206,6 +229,7 @@ function AccountRow({
   removing,
   disabled,
   onSignInAgain,
+  onRename,
   onRemove,
 }: {
   providerName: string;
@@ -214,6 +238,7 @@ function AccountRow({
   removing: boolean;
   disabled: boolean;
   onSignInAgain: (() => void) | undefined;
+  onRename: () => void;
   onRemove: () => void;
 }) {
   return (
@@ -240,6 +265,10 @@ function AccountRow({
               <DropdownMenu.Separator />
             </>
           )}
+          <DropdownMenu.Item onClick={onRename}>
+            <IconPencil /> Rename
+          </DropdownMenu.Item>
+          <DropdownMenu.Separator />
           <DropdownMenu.Item variant="destructive" onClick={onRemove}>
             <IconArrowBoxLeft /> Remove account
           </DropdownMenu.Item>

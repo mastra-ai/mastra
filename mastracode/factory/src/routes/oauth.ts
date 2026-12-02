@@ -50,7 +50,7 @@ import type {
 import { getAuthProviderId, resolveCredentialContext } from './provider-credentials.js';
 import type { CredentialContext } from './provider-credentials.js';
 import { loose, Route } from './route.js';
-import type { RouteDependencies } from './route.js';
+import type { RouteAuth, RouteDependencies } from './route.js';
 
 /** Lifetime of a paste-code session (Anthropic gives no explicit expiry). */
 const PASTE_CODE_TTL_MS = 10 * 60 * 1000;
@@ -293,6 +293,24 @@ async function readJsonBody(c: Context): Promise<Record<string, unknown>> {
   }
 }
 
+const ACCOUNT_LABEL_MAX = 80;
+
+/** The tenant a request about one subscription targets: `?scope=org` reaches a shared org subscription (admin-only). */
+async function accountTenant(
+  c: Context,
+  auth: RouteAuth,
+  ctx: { orgId: string; userId: string },
+  action: 'remove' | 'rename',
+): Promise<{ orgId: string; userId?: string } | { response: Response }> {
+  if (c.req.query('scope') !== 'org') return { orgId: ctx.orgId, userId: ctx.userId };
+  if (!(await auth.isOrganizationAdmin(loose(c), ctx.orgId))) {
+    return {
+      response: c.json({ error: 'forbidden', message: `Only org admins can ${action} an org-wide sign-in` }, 403),
+    };
+  }
+  return { orgId: ctx.orgId };
+}
+
 export interface OAuthRoutesDeps extends RouteDependencies {
   /** File-backed credential store; used in local (no-auth) mode. */
   authStorage?: AuthStorage;
@@ -310,6 +328,7 @@ export interface OAuthRoutesDeps extends RouteDependencies {
  *   - `DELETE /web/config/providers/:provider/oauth/session/:sessionId` — cancel a flow
  *   - `DELETE /web/config/providers/:provider/oauth`                    — sign out (caller only)
  *   - `DELETE /web/config/providers/:provider/oauth/accounts/:accountId` — remove one subscription
+ *   - `PATCH  /web/config/providers/:provider/oauth/accounts/:accountId` — name one subscription
  */
 export class OAuthRoutes extends Route<OAuthRoutesDeps> {
   routes(): ApiRoute[] {
@@ -584,12 +603,8 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
           const authProviderId = getAuthProviderId(c.req.param('provider'));
           const accountId = c.req.param('accountId');
           if (ctx.mode === 'tenant') {
-            // `?scope=org` removes a shared org subscription (admin-only).
-            const scope = c.req.query('scope') === 'org' ? 'org' : 'user';
-            if (scope === 'org' && !(await auth.isOrganizationAdmin(loose(c), ctx.orgId))) {
-              return c.json({ error: 'forbidden', message: 'Only org admins can remove an org-wide sign-in' }, 403);
-            }
-            const tenant = { orgId: ctx.orgId, ...(scope === 'org' ? {} : { userId: ctx.userId }) };
+            const tenant = await accountTenant(loose(c), auth, ctx, 'remove');
+            if ('response' in tenant) return tenant.response;
             if (!(await ctx.storage.removeAccount(tenant, authProviderId, accountId))) {
               return c.json({ error: 'account_not_found' }, 404);
             }
@@ -601,6 +616,41 @@ export class OAuthRoutes extends Route<OAuthRoutesDeps> {
             return c.json({ error: 'account_not_found' }, 404);
           }
           authStorage.removeAccount(authProviderId, accountId);
+          return c.json({ ok: true });
+        },
+      }),
+
+      registerApiRoute('/web/config/providers/:provider/oauth/accounts/:accountId', {
+        method: 'PATCH',
+        requiresAuth: false,
+        handler: async c => {
+          const ctx = await resolveCredentialContext({ c: loose(c), auth, credentials: modelCredentials });
+          if ('response' in ctx) return ctx.response;
+
+          const body = await readJsonBody(c);
+          const label = typeof body.label === 'string' ? body.label.trim() : '';
+          if (!label || label.length > ACCOUNT_LABEL_MAX) {
+            return c.json(
+              { error: 'invalid_label', message: `label must be 1 to ${ACCOUNT_LABEL_MAX} characters` },
+              400,
+            );
+          }
+          const authProviderId = getAuthProviderId(c.req.param('provider'));
+          const accountId = c.req.param('accountId');
+          if (ctx.mode === 'tenant') {
+            const tenant = await accountTenant(loose(c), auth, ctx, 'rename');
+            if ('response' in tenant) return tenant.response;
+            if (!(await ctx.storage.renameAccount(tenant, authProviderId, accountId, label))) {
+              return c.json({ error: 'account_not_found' }, 404);
+            }
+            onCredentialsChanged(tenant);
+            return c.json({ ok: true });
+          }
+          if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
+          if (!authStorage.listAccounts(authProviderId).some(account => account.id === accountId)) {
+            return c.json({ error: 'account_not_found' }, 404);
+          }
+          authStorage.renameAccount(authProviderId, accountId, label);
           return c.json({ ok: true });
         },
       }),

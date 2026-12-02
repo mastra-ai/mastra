@@ -382,6 +382,21 @@ export function useRemoveProviderAccount() {
   });
 }
 
+export interface RenameProviderAccountArgs extends RemoveProviderAccountArgs {
+  label: string;
+}
+
+/** Names one subscription, so its row and switch notices say whose it is. */
+export function useRenameProviderAccount() {
+  const web = useFactoryWeb();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ provider, accountId, label, scope }: RenameProviderAccountArgs) =>
+      web.renameProviderAccount(provider, accountId, label, scope),
+    onSuccess: () => invalidateCredentialDependentQueries(queryClient),
+  });
+}
+
 // Voice
 
 export type VoiceModel = VoiceSettingsResponse['models'][number];

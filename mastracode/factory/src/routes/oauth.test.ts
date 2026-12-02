@@ -532,6 +532,12 @@ describe('local mode', () => {
 
 describe('several subscriptions of one provider', () => {
   const del = (app: Hono, path: string) => app.request(path, { method: 'DELETE' });
+  const rename = (app: Hono, accountId: string, label: unknown) =>
+    app.request(`/web/config/providers/anthropic/oauth/accounts/${accountId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ label }),
+    });
 
   async function signInClaude(app: Hono, creds: typeof ANTHROPIC_CREDS, body?: Record<string, unknown>) {
     completeAnthropicLogin.mockResolvedValueOnce(creds);
@@ -681,6 +687,36 @@ describe('several subscriptions of one provider', () => {
     expect((await claudeAccounts()).map(a => a.credential.access)).toEqual(['a-home']);
   });
 
+  it('updates a Claude account signed in again, keeping its name, and adds a different one named by email', async () => {
+    const app = buildApp(userA);
+    const me = { accountId: 'claude-me', email: 'me@example.com' };
+    await signInClaude(app, { ...WORK, ...me });
+    await signInClaude(app, { ...HOME, accountId: 'claude-other', email: 'other@example.com' }, { addAccount: true });
+    const [mine] = await claudeAccounts();
+    await rename(app, mine!.id, 'Work');
+    await signInClaude(app, { ...HOME, ...me }, { addAccount: true });
+
+    // Signing in again updates the account and keeps the name a person gave it.
+    expect((await claudeAccounts()).map(a => [a.label, a.credential.access])).toEqual([
+      ['Work', 'a-home'],
+      ['other@example.com', 'a-home'],
+    ]);
+  });
+
+  it('names each subscription, the first one and the ones added after it', async () => {
+    const app = buildApp(userA);
+    await signInClaude(app, WORK);
+    await signInClaude(app, HOME, { addAccount: true });
+    const [work, home] = await claudeAccounts();
+
+    expect((await rename(app, work!.id, '  Work  ')).status).toBe(200);
+    expect((await rename(app, home!.id, 'Home')).status).toBe(200);
+    expect((await rename(app, home!.id, '  ')).status).toBe(400);
+    expect((await rename(buildApp(userB), home!.id, 'Mine')).status).toBe(404);
+
+    expect((await claudeAccounts()).map(a => a.label)).toEqual(['Work', 'Home']);
+  });
+
   it("never removes another member's subscription", async () => {
     await signInClaude(buildApp(userA), WORK);
     const [work] = await claudeAccounts();
@@ -728,6 +764,15 @@ describe('several subscriptions of one provider', () => {
 
       expect((await del(localApp(), `/web/config/providers/anthropic/oauth/accounts/${work!.id}`)).status).toBe(200);
       expect(fileStorage.listAccounts('anthropic').map(a => a.access)).toEqual(['a-home']);
+    });
+
+    it('names one subscription', async () => {
+      await signInClaude(localApp(), WORK);
+      await signInClaude(localApp(), HOME, { addAccount: true });
+      const [, home] = fileStorage.listAccounts('anthropic');
+
+      expect((await rename(localApp(), home!.id, 'Home')).status).toBe(200);
+      expect(fileStorage.listAccounts('anthropic').map(a => a.label)).toEqual([expect.anything(), 'Home']);
     });
 
     it('keeps a sign-in to a subscription that was removed while it was in progress', async () => {

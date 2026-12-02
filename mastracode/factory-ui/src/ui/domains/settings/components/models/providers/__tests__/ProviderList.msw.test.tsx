@@ -830,6 +830,34 @@ describe('ProviderList with several subscriptions of one provider', () => {
     expect(within(rowFor('anthropic')).getByText('Signed in')).toBeInTheDocument();
   });
 
+  it('renames one account', async () => {
+    const providers = [claude([WORK, HOME])];
+    let renamed: unknown;
+    server.use(
+      http.get(PROVIDERS_URL, () => HttpResponse.json({ providers })),
+      http.patch(`${PROVIDERS_URL}/anthropic/oauth/accounts/acc-home`, async ({ request }) => {
+        renamed = await request.json();
+        providers[0] = claude([WORK, { ...HOME, label: 'Home' }]);
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<ProviderList credentialScope="user" />);
+
+    await user.click(
+      within(await accountRow('Account 2')).getByRole('button', { name: 'Anthropic Account 2 actions' }),
+    );
+    await user.click(await screen.findByRole('menuitem', { name: 'Rename' }));
+    const input = await screen.findByLabelText('Account name');
+    expect(input).toHaveValue('Account 2');
+    await user.clear(input);
+    await user.type(input, 'Home{Enter}');
+
+    await waitFor(() => expect(renamed).toEqual({ label: 'Home' }));
+    expect(await accountRow('Home')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
   it('signs in again to the one account whose sign-in expired', async () => {
     stubProviders([claude([WORK, { ...HOME, expired: true }])]);
     let startBody: unknown;

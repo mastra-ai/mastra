@@ -2,7 +2,7 @@
 '@mastra/react': minor
 ---
 
-Added `useRemoveProviderAccount` to sign out one subscription of a provider and keep its other ones. `useStartProviderOAuth` now accepts `addAccount: true` to sign in one more subscription, or `accountId` to sign in again to one that is already connected.
+Added `useRemoveProviderAccount` to sign out one subscription of a provider and keep its other ones, and `useRenameProviderAccount` to name one. `useStartProviderOAuth` now accepts `addAccount: true` to sign in one more subscription, or `accountId` to sign in again to one that is already connected.
 
 ```tsx
 const startSignIn = useStartProviderOAuth();

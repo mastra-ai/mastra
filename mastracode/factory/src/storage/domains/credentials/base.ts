@@ -448,11 +448,14 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
         // The account that already is this subscription wins over the one aimed at:
         // replacing the aimed one would hold the subscription twice and drop the other.
         const index = same >= 0 ? same : aimed;
-        if (index === 0) return { ...fresh, ...label };
+        // A subscription signed in again keeps its name: a person may have chosen it.
+        const keepsName = same >= 0 && Boolean(same === 0 ? row.label : extras[same - 1]!.label);
+        const named = keepsName ? {} : label;
+        if (index === 0) return { ...fresh, ...named };
 
         if (index > 0) {
           const { refreshFailedAt: _cleared, ...kept } = extras[index - 1]!;
-          extras[index - 1] = { ...kept, credential, ...label };
+          extras[index - 1] = { ...kept, credential, ...named };
         } else if (held.length >= MAX_OAUTH_ACCOUNTS_PER_PROVIDER) {
           full = true;
           return null;
@@ -552,6 +555,28 @@ export class ModelCredentialsStorage extends FactoryStorageDomain {
     // `updateAtomic` can't delete: skip the delete if a sign-in or refresh wrote the row since.
     if (lastAccount) return (await this.#db.deleteMany('model_provider_credentials', lastAccount)) > 0;
     return removed;
+  }
+
+  /** Name one subscription. True when the account was found. */
+  async renameAccount(tenant: CredentialTenant, provider: string, accountId: string, label: string): Promise<boolean> {
+    let found = false;
+    await this.#db.updateAtomic<CredentialDbRow>(
+      'model_provider_credentials',
+      tenantWhere(tenant, provider),
+      async row => {
+        if (row.type === 'oauth' && firstAccountId(row) === accountId) {
+          found = true;
+          return { label, updated_at: new Date() };
+        }
+        const extras = await this.#extras(row);
+        const index = extras.findIndex(account => account.id === accountId);
+        if (index < 0) return null;
+        found = true;
+        extras[index] = { ...extras[index]!, label };
+        return { extra_accounts: await this.#encryptExtras(extras), updated_at: new Date() };
+      },
+    );
+    return found;
   }
 
   /** Delete the tenant's credential and every subscription at exactly that scope. True when a row was removed. */

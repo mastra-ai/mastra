@@ -218,6 +218,14 @@ export class FactoryWeb extends BaseResource {
     );
   }
 
+  /** Names one subscription. */
+  renameProviderAccount(id: string, accountId: string, label: string, scope?: CredentialWriteScope) {
+    return this.request<{ ok: true }>(
+      `${provider(id)}/oauth/accounts/${encodeURIComponent(accountId)}${scoped(scope)}`,
+      { method: 'PATCH', body: { label } },
+    );
+  }
+
   // Custom OpenAI-compatible endpoints
 
   customProviders({ signal }: Read = {}) {
