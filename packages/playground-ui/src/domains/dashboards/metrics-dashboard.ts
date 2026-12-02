@@ -38,6 +38,87 @@ const agentRunsTraces: DashboardDrilldownTarget = {
   filters: [{ fieldId: 'rootEntityType', value: 'agent' }],
 };
 
+/** Agent runs, model cost, tokens and threads for the range, each against the previous range. */
+const kpisWidget: DashboardWidget = {
+  id: 'kpis',
+  span: 12,
+  kind: 'kpis',
+  views: [
+    {
+      queries: [
+        {
+          id: 'runs',
+          source: 'metrics',
+          request: 'aggregate',
+          name: [AGENT_DURATION],
+          aggregation: 'count',
+          compare: 'previousWindow',
+        },
+        {
+          id: 'cost',
+          source: 'metrics',
+          request: 'aggregate',
+          name: [INPUT, OUTPUT],
+          aggregation: 'sum',
+          compare: 'previousWindow',
+        },
+        {
+          id: 'input',
+          source: 'metrics',
+          request: 'aggregate',
+          name: [INPUT],
+          aggregation: 'sum',
+          compare: 'previousWindow',
+        },
+        {
+          id: 'output',
+          source: 'metrics',
+          request: 'aggregate',
+          name: [OUTPUT],
+          aggregation: 'sum',
+          compare: 'previousWindow',
+        },
+        {
+          id: 'threads',
+          source: 'metrics',
+          request: 'aggregate',
+          name: [AGENT_DURATION],
+          aggregation: 'count_distinct',
+          distinctColumn: 'threadId',
+          compare: 'previousWindow',
+        },
+      ],
+      options: {
+        items: [
+          { label: 'Agent runs', icon: 'bot', format: 'count', value: { query: 'runs' }, detail: 'in this range' },
+          {
+            label: 'Model cost',
+            icon: 'coins',
+            format: 'usd',
+            value: { query: 'cost', field: 'estimatedCost' },
+            detail: 'estimated',
+            lowerIsBetter: true,
+          },
+          {
+            label: 'Tokens',
+            icon: 'hash',
+            format: 'count',
+            value: { sum: [{ query: 'input' }, { query: 'output' }] },
+            detail: 'input and output',
+          },
+          {
+            label: 'Threads',
+            icon: 'threads',
+            format: 'count',
+            value: { query: 'threads' },
+            detail: 'with agent runs',
+          },
+        ],
+      },
+    },
+  ],
+};
+
 const tokenUsageWidget: DashboardWidget = {
   id: 'token-usage',
   span: 6,
@@ -614,13 +695,14 @@ function deepFreeze<T>(value: T): T {
 }
 
 /**
- * The Metrics page as a dashboard: the breakdown of who did what first, then four charts in two rows
- * (usage and health). Org and project pages share it; scope-tagged parts pick per page.
+ * The Metrics page as a dashboard: the KPIs, the breakdown of who did what, then four charts in two
+ * rows (usage and health). Org and project pages share it; scope-tagged parts pick per page.
  * It is frozen: copy it (`structuredClone(METRICS_DASHBOARD)`) before customising.
  */
 export const METRICS_DASHBOARD: DashboardDefinition = deepFreeze({
   schemaVersion: 1,
   rows: [
+    { widgets: [kpisWidget] },
     { widgets: [breakdownWidget] },
     { widgets: [tokenUsageWidget, agentRunsWidget] },
     { widgets: [latencyWidget, distinctIdsWidget] },

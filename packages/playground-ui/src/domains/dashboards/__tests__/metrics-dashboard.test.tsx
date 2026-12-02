@@ -19,6 +19,7 @@ import { BreakdownCard } from '../../metrics/components/breakdown-card';
 import { DistinctIdsCard } from '../../metrics/components/distinct-ids-card';
 import { LatencyCard } from '../../metrics/components/latency-card';
 import { MetricsGrid } from '../../metrics/components/metrics-grid/metrics-grid';
+import { MetricsKpis } from '../../metrics/components/metrics-kpis';
 import { TokenUsageCard } from '../../metrics/components/token-usage-card';
 import { buildLogsDrilldownUrl, buildTracesDrilldownUrl } from '../../metrics/drilldown';
 import type { DrilldownScope } from '../../metrics/drilldown';
@@ -86,6 +87,9 @@ function ComposedMetricsPage({ project, urls }: { project: boolean; urls: string
   const agent = EntityType.AGENT;
   return (
     <>
+      <Card id="kpis">
+        <MetricsKpis />
+      </Card>
       <Card id="breakdown">
         <BreakdownCard onRowClick={openTraces} />
       </Card>
@@ -274,7 +278,7 @@ describe.each(Object.entries(SCOPES))('the Metrics page from METRICS_DASHBOARD a
 
   it('sends the same requests and renders the same cards, in order', async () => {
     const pages = await renderBoth(scope);
-    expect(pages.composed.ids).toEqual(['breakdown', 'token-usage', 'agent-runs', 'latency', 'distinct-ids']);
+    expect(pages.composed.ids).toEqual(['kpis', 'breakdown', 'token-usage', 'agent-runs', 'latency', 'distinct-ids']);
     expect(pages.defined.ids).toEqual(pages.composed.ids);
     expect(pages.defined.sent.length).toBeGreaterThan(0);
     expect(pages.defined.sent.toSorted()).toEqual(pages.composed.sent.toSorted());
@@ -284,14 +288,14 @@ describe.each(Object.entries(SCOPES))('the Metrics page from METRICS_DASHBOARD a
     }
   });
 
-  it('lays out the breakdown, then four charts in two rows', async () => {
+  it('lays out the KPIs, the breakdown, then four charts in two rows', async () => {
     const { defined } = await renderBoth(scope);
     const grid = defined.cards['token-usage']?.root.parentElement?.parentElement;
     if (!grid) throw new Error('No dashboard grid');
     const rows = [...grid.children].map(row =>
       [...row.querySelectorAll('[data-widget-id]')].map(cell => cell.getAttribute('data-widget-id')),
     );
-    expect(rows).toEqual([['breakdown'], ['token-usage', 'agent-runs'], ['latency', 'distinct-ids']]);
+    expect(rows).toEqual([['kpis'], ['breakdown'], ['token-usage', 'agent-runs'], ['latency', 'distinct-ids']]);
   });
 
   it('sends the same requests and shows the same markup on every view', async () => {
