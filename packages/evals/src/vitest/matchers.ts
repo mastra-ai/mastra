@@ -13,9 +13,9 @@ export interface EvalMatchers<R = unknown> {
   toHaveScoreAbove(scorerName: string, min: number): R;
   /** Asserts the average score of a scorer is strictly below `max`. Supports dot-paths for categorized configs (e.g. `agent.my-scorer`). */
   toHaveScoreBelow(scorerName: string, max: number): R;
-  /** Asserts that all gates passed. Throws when no gates were configured, even under `.not`. */
+  /** Asserts that all gates passed. Throws when there are no gate results, even under `.not`. */
   toPassGates(): R;
-  /** Asserts that all scorer thresholds passed. Throws when no thresholds were configured, even under `.not`. */
+  /** Asserts that all scorer thresholds passed. Throws when there are no threshold results, even under `.not`. */
   toPassThresholds(): R;
 }
 
@@ -86,7 +86,9 @@ export const evalMatchers = {
     if (!isRunEvalsResult(received)) return invalidReceived('toHaveVerdict', received);
     const actual = received.verdict;
     if (actual === undefined) {
-      throw new Error(`expected verdict "${verdict}", got no verdict (no gates or thresholds configured)`);
+      throw new Error(
+        `expected verdict "${verdict}", got no verdict (no gates or thresholds were configured, or every run was not scorable)`,
+      );
     }
     return {
       pass: actual === verdict,
@@ -129,7 +131,9 @@ export const evalMatchers = {
         turn => turn.gateResults?.map(g => ({ ...g, id: `turn ${turn.index} ${g.id}` })) ?? [],
       ),
     ];
-    if (gates.length === 0) throw new Error('no gates were configured on this eval run');
+    if (gates.length === 0) {
+      throw new Error('no gate results: no gates were configured on this eval run, or every gate run was not scorable');
+    }
     const failed = gates.filter(g => !g.passed);
     return {
       pass: failed.length === 0,
@@ -148,7 +152,11 @@ export const evalMatchers = {
         turn => turn.thresholdResults?.map(t => ({ ...t, id: `turn ${turn.index} ${t.id}` })) ?? [],
       ),
     ];
-    if (thresholds.length === 0) throw new Error('no scorer thresholds were configured on this eval run');
+    if (thresholds.length === 0) {
+      throw new Error(
+        'no threshold results: no scorer thresholds were configured on this eval run, or every scorer run was not scorable',
+      );
+    }
     const failed = thresholds.filter(t => !t.passed);
     return {
       pass: failed.length === 0,
