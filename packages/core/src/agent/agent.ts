@@ -5904,6 +5904,7 @@ export class Agent<
     backgroundTaskEnabled,
     model: activeModel,
     getModel,
+    resolvedAgentTools,
     ...rest
   }: {
     runId?: string;
@@ -5916,6 +5917,7 @@ export class Agent<
     backgroundTaskEnabled?: boolean;
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    resolvedAgentTools?: ToolsInput;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     let toolsForRequest: Record<string, CoreTool> = {};
@@ -5923,7 +5925,7 @@ export class Agent<
     const memory = await this.getMemory({ requestContext });
 
     // Mastra tools passed into the Agent
-    const assignedTools = await this.listTools({ requestContext, resolveWebSearch: false });
+    const assignedTools = resolvedAgentTools ?? (await this.listTools({ requestContext, resolveWebSearch: false }));
 
     const assignedToolEntries = Object.entries(assignedTools || {});
     const model = activeModel ?? (assignedToolEntries.length > 0 ? await getModel() : undefined);
@@ -7755,6 +7757,8 @@ export class Agent<
     runMessages?: MastraDBMessage[];
     /** @internal Defaults already evaluated for this invocation. */
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
+    /** @internal The agent's own tools, already resolved for this invocation. */
+    resolvedAgentTools?: ToolsInput;
   }): Promise<Record<string, CoreTool>> {
     const requestContext = options.requestContext ?? new RequestContext();
     const defaultOptions = options.resolvedDefaultOptions ?? (await this.getDefaultOptions({ requestContext }));
@@ -7795,6 +7799,7 @@ export class Agent<
       backgroundTaskPolicy: mergedOptions.backgroundTaskPolicy,
       model: options.model,
       runMessages: options.runMessages,
+      resolvedAgentTools: options.resolvedAgentTools,
     });
   }
 
@@ -7820,6 +7825,7 @@ export class Agent<
     hooks,
     model,
     runMessages,
+    resolvedAgentTools,
     ...rest
   }: {
     toolsets?: ToolsetsInput;
@@ -7842,6 +7848,7 @@ export class Agent<
     hooks?: ToolHooks;
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     runMessages?: MastraDBMessage[];
+    resolvedAgentTools?: ToolsInput;
   } & Partial<ObservabilityContext>): Promise<Record<string, CoreTool>> {
     const observabilityContext = resolveObservabilityContext(rest);
     let mastraProxy = undefined;
@@ -7893,6 +7900,7 @@ export class Agent<
           backgroundTaskEnabled,
           model,
           getModel: getResolvedModel,
+          resolvedAgentTools,
         }),
       );
 
@@ -9047,9 +9055,8 @@ export class Agent<
       options = { ...options, outputProcessors: keptOutputProcessors };
     }
     const instructions = options.instructions || (await this.getInstructions({ requestContext }));
-    const mcpServerGuidance = await getMcpServerGuidance({
-      agent: this,
-      requestContext,
+    const mcpServerGuidance = getMcpServerGuidance({
+      agentTools: await this.listTools({ requestContext, resolveWebSearch: false }),
       toolsets: options.toolsets,
       clientTools: options.clientTools,
     });

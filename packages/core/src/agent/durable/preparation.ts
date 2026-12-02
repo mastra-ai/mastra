@@ -132,6 +132,7 @@ interface DurablePreparationAgent {
     backgroundTaskPolicy?: AgentExecutionOptions<any>['backgroundTaskPolicy'];
     model?: MastraLanguageModel;
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
+    resolvedAgentTools?: ToolsInput;
   }): Promise<Record<string, CoreTool>>;
   listInputProcessors(requestContext?: RequestContext): Promise<InputProcessorOrWorkflow[]>;
   listOutputProcessors(requestContext?: RequestContext): Promise<OutputProcessorOrWorkflow[]>;
@@ -402,11 +403,14 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // agent's default instructions to mirror non-durable Agent.stream() behavior.
   const instructions = execOptions?.instructions || (await typedAgent.getInstructions({ requestContext }));
   addSystemMessage(messageList, instructions);
+  // Resolve the agent's own tools once: MCP guidance reads them here and tool
+  // conversion below reuses them, so a dynamic `tools` resolver runs once per
+  // start. If resolution fails, tool conversion retries it and logs the error.
+  const agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false }).catch(() => undefined);
   addSystemMessage(
     messageList,
-    await getMcpServerGuidance({
-      agent: typedAgent,
-      requestContext,
+    getMcpServerGuidance({
+      agentTools,
       toolsets: execOptions?.toolsets,
       clientTools: execOptions?.clientTools,
     }),
@@ -727,6 +731,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   try {
     tools = await typedAgent.getToolsForExecution({
       resolvedDefaultOptions: await loadDefaultOptions(),
+      resolvedAgentTools: agentTools,
       toolsets: execOptions?.toolsets,
       clientTools: execOptions?.clientTools,
       threadId,
