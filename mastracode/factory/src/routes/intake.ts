@@ -401,6 +401,8 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
               integrationId: binding.integrationId,
               sourceId: binding.sourceId,
               factoryProjectId: binding.factoryProjectId,
+              // Past the admin check above, so this save is an admin's (or auth is off).
+              adminApproved: integration?.intake.bindingRequiresAdmin === true,
             };
             try {
               if (shared) {
