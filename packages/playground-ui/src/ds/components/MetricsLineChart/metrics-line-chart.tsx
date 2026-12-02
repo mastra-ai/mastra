@@ -60,11 +60,12 @@ const isReading = (value: unknown): value is number => typeof value === 'number'
 const readingOf = (value: unknown) => (Array.isArray(value) ? value[1] : value);
 
 /**
- * A reading with none in the buckets either side of it: with gaps it draws no line, only a dot.
- * Reads the values Recharts resolved for the line, so nested data keys (`stats.p50`) work too.
+ * A point with no reading in the buckets either side of it: with gaps it draws no line, only a dot.
+ * Reads the values Recharts resolved for the line, so any data key it accepts (`a.b`, `a[0].b`) works.
  */
-function isIsolated(values: readonly unknown[], index: number) {
-  return isReading(values[index]) && !isReading(values[index - 1]) && !isReading(values[index + 1]);
+function isIsolated(points: readonly { value?: unknown }[], index: number) {
+  const at = (i: number) => isReading(readingOf(points[i]?.value));
+  return at(index) && !at(index - 1) && !at(index + 1);
 }
 
 // Jumps straight to the hovered point, with the dots and the tooltip.
@@ -188,12 +189,7 @@ function LinePlot({
     // the points Recharts resolved, so any data key it accepts (`a.b`, `a[0].b`) works.
     // Recharts passes each point's centre as `cx`/`cy`; its prop type leaves them out.
     return ({ cx, cy, index, points }: DotItemDotProps & { cx?: number; cy?: number }) =>
-      isIsolated(
-        points.map(point => readingOf(point.value)),
-        index,
-      ) ? (
-        <circle key={index} cx={cx} cy={cy} {...dot} data-slot="chart-isolated-dot" />
-      ) : null;
+      isIsolated(points, index) ? <circle key={index} cx={cx} cy={cy} {...dot} data-slot="chart-isolated-dot" /> : null;
   };
   const activeDot = (s: MetricsLineChartSeries) => ({
     r: 3.5,

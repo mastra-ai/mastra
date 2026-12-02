@@ -81,13 +81,16 @@ describe('MetricsLineChart gaps', () => {
     expect([...isolatedDots(container)].map(dot => dot.getAttribute('fill'))).toEqual(['blue']);
   });
 
-  it('keeps default dots as before for a nested data key', () => {
+  it('keeps default dots as on main for a nested data key', () => {
     const nested = data.map(row => ({ ...row, latency: { p50: row.p50 } }));
     const { container } = renderChart({
       data: nested,
       series: [{ dataKey: 'latency.p50', label: 'P50', color: 'blue' }],
     });
 
+    // Main's sparse check reads the key literally, so a nested series counts as sparse and every
+    // reading gets a plain dot (5 of the 7 buckets have one). Gap mode is what changes that.
+    expect(container.querySelectorAll('circle.recharts-dot')).toHaveLength(5);
     expect(isolatedDots(container)).toHaveLength(0);
   });
 
