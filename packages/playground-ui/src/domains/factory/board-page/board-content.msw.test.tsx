@@ -6,6 +6,7 @@ import type {
   FactoryDecisionPage,
   InstalledBoardInfo,
   IntakeRouteListResponse,
+  ReplaceBoardBody,
   RunQueueResponse,
   SessionActivityResponse,
   StoredBoardResponse,
@@ -215,10 +216,10 @@ describe('BoardContent', () => {
     });
 
     it('offers to start a phase automatically, and saves the switch turned on as starting on its own', async () => {
-      let saved: { phases: { key: string; autoStart?: boolean }[] } | undefined;
+      let saved: ReplaceBoardBody | undefined;
       server.use(
         http.patch(`${API}/boards/work`, async ({ request }) => {
-          saved = (await request.json()) as typeof saved;
+          saved = (await request.json()) as ReplaceBoardBody;
           return HttpResponse.json({ error: 'not under test' }, { status: 500 });
         }),
       );

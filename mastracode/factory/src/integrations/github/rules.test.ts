@@ -483,8 +483,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       }
       const decisions = await workItems.listDeferredDecisions('org-1', project.id);
       const messages = decisions.filter(record => record.decision.type === 'sendMessage');
-      const moves = decisions.filter(record => record.decision.type === 'transition');
-      return { results, messages, moves, workItemId: work.item.id };
+      return { results, decisions, messages, workItemId: work.item.id };
     }
 
     it('wakes the builder on a Factory-sent commented review that requests changes on its pull request', async () => {
@@ -503,18 +502,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       ]);
     });
 
-    it('moves the card back to Building when the verdict lands while it rests in Review', async () => {
-      const { messages, moves, workItemId } = await ingestReview({ body: requestChanges, stage: 'pr-review' });
-      expect(messages).toEqual([]);
-      expect(moves).toEqual([
+    it('sends a card resting in Review back to Building only once no run is in flight on it', async () => {
+      // The reviewer that posted this review still records its verdict before the card moves.
+      const { decisions } = await ingestReview({ body: requestChanges, stage: 'pr-review' });
+      expect(decisions).toEqual([
         expect.objectContaining({
-          workItemId,
-          decision: expect.objectContaining({
-            type: 'transition',
-            stage: 'execute',
-            idempotencyKey: expect.stringMatching(/:address-review-feedback$/),
-            message: expect.objectContaining({ role: 'work', text: expect.stringContaining('#pullrequestreview-99') }),
-          }),
+          decision: expect.objectContaining({ type: 'transition', stage: 'execute', afterRun: true }),
         }),
       ]);
     });

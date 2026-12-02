@@ -1,5 +1,6 @@
 import type { Mastra } from '@mastra/core';
 import type { IFGAProvider, MastraFGAPermissionInput } from '@mastra/core/auth/ee';
+import type { WaitUntilFn } from '@mastra/core/channels';
 import type { RequestContext } from '@mastra/core/di';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { MastraMemory } from '@mastra/core/memory';
@@ -12,6 +13,14 @@ import {
 } from '../constants';
 import { MastraFGAPermissions } from '../fga-permissions';
 import { HTTPException } from '../http-exception';
+
+/**
+ * Agent `serverless` options from the server context. Request bodies cannot set them: callers always
+ * overwrite any body value with this, and only a function supplied by the server adapter is forwarded.
+ */
+export function getServerlessOptions(waitUntil: unknown): { waitUntil: WaitUntilFn } | undefined {
+  return typeof waitUntil === 'function' ? { waitUntil: waitUntil as WaitUntilFn } : undefined;
+}
 
 /**
  * Resolves a workflow by id or registration key from the set Mastra exposes

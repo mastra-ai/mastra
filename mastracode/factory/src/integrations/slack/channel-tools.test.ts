@@ -1,16 +1,25 @@
 import { MessageList } from '@mastra/core/agent';
-import { AgentControllerChannels, ChannelToolAnnouncementProcessor, REPLY_TOOL_NAME } from '@mastra/core/channels';
+import { AgentControllerChannels, REPLY_TOOL_NAME } from '@mastra/core/channels';
 import type { ProcessInputStepArgs } from '@mastra/core/processors';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 
+import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
 import { SlackIntegration } from './integration.js';
 
-function ctxWith() {
+function ctxWith(boundCard: Record<string, unknown> | null | 'missing' = null, bindingStatus = 'active') {
+  const binding = boundCard ? { orgId: 'org-1', workItemId: 'card-1', status: bindingStatus } : null;
   return {
     storage: { channelIdentity: {}, projects: {}, memorySettings: {} },
-    runtime: { workItems: { findRunBindingByThread: async () => null } },
+    runtime: {
+      workItems: {
+        findRunBindingByThread: async () => null,
+        findActiveRunBindingByThread: async () => (binding?.status === 'active' ? binding : null),
+        listRunBindingsForSession: async () => (binding ? [binding] : []),
+        get: async () => (boundCard === 'missing' ? null : boundCard),
+      },
+    },
   } as any;
 }
 
@@ -39,7 +48,17 @@ async function factoryWithSlack({
   threadMetadata = { channel_platform: 'slack', channel_externalThreadId: 'slack:C1:171.1' } as Record<string, unknown>,
   textDisplay,
   bindChannels = true,
-}: { threadMetadata?: Record<string, unknown>; textDisplay?: 'show' | 'hidden'; bindChannels?: boolean } = {}) {
+  boundCard = null,
+  bindingStatus = 'active',
+}: {
+  threadMetadata?: Record<string, unknown>;
+  textDisplay?: 'show' | 'hidden';
+  bindChannels?: boolean;
+  /** The card the session's active run works on. */
+  boundCard?: Record<string, unknown> | null | 'missing';
+  /** Whether the session's run binding is still active or was revoked when the run ended. */
+  bindingStatus?: 'active' | 'revoked';
+} = {}) {
   const storage = new InMemoryStore();
   const memory = await storage.getStore('memory');
   await memory!.saveThread({
@@ -61,7 +80,7 @@ async function factoryWithSlack({
     ...(textDisplay ? { adapterOptions: { textDisplay } } : {}),
   });
   // The display options Factory hands to channels, with the test adapter in place of Slack's.
-  const { adapter: _real, ...options } = slack.channels(ctxWith()).adapters.slack as Record<string, unknown>;
+  const { adapter: _real, ...options } = slack.channels(ctxWith(boundCard, bindingStatus)).adapters.slack as Record<string, unknown>;
   const channels = new AgentControllerChannels({
     adapters: { slack: { ...options, adapter, streaming: false } as any },
   });
@@ -71,6 +90,7 @@ async function factoryWithSlack({
   if (bindChannels) slack.initialize({ channels: () => channels });
 
   const requestContext = new RequestContext();
+  requestContext.set('user', { organizationId: 'org-1' });
   requestContext.set('controller', {
     threadId: 'thread-1',
     sessionId: 'session-1',
@@ -125,6 +145,40 @@ describe('Slack channel tools', () => {
     await expect(unbound.slack.agentTools({ requestContext: unbound.requestContext })).resolves.toEqual({});
   });
 
+  it("confines an alert-triage run to replies in the alert's own thread: no reading or posting in other channels", async () => {
+    const normal = await factoryWithSlack({ boundCard: { id: 'card-1', externalSource: { integrationId: 'linear' } } });
+    expect(Object.keys(await normal.slack.agentTools({ requestContext: normal.requestContext }))).toEqual(
+      expect.arrayContaining(['fetchChannelMessages', 'postChannelMessage']),
+    );
+
+    const { slack, channels, requestContext, post } = await factoryWithSlack({
+      boundCard: { id: 'card-1', externalSource: { integrationId: ALERT_INTEGRATION_ID } },
+    });
+    await expect(slack.agentTools({ requestContext })).resolves.toEqual({});
+    // A bound run whose card can't be found can't be told apart from an alert run.
+    const unverified = await factoryWithSlack({ boundCard: 'missing' });
+    await expect(unverified.slack.agentTools({ requestContext: unverified.requestContext })).resolves.toEqual({});
+    const reply = (await stepTools(channels, requestContext))[REPLY_TOOL_NAME];
+    await (reply as unknown as Execute).execute({ text: 'Diagnosis posted.' }, {});
+    expect(post).toHaveBeenCalledWith({ markdown: 'Diagnosis posted.' });
+  });
+
+  it('keeps an alert-triage session confined after its run ends and the binding is revoked', async () => {
+    const revoked = await factoryWithSlack({
+      boundCard: { id: 'card-1', externalSource: { integrationId: ALERT_INTEGRATION_ID } },
+      bindingStatus: 'revoked',
+    });
+    await expect(revoked.slack.agentTools({ requestContext: revoked.requestContext })).resolves.toEqual({});
+
+    const ordinary = await factoryWithSlack({
+      boundCard: { id: 'card-1', externalSource: { integrationId: 'linear' } },
+      bindingStatus: 'revoked',
+    });
+    expect(Object.keys(await ordinary.slack.agentTools({ requestContext: ordinary.requestContext }))).toEqual(
+      expect.arrayContaining(['fetchChannelMessages', 'postChannelMessage']),
+    );
+  });
+
   it('leaves out the reply tool when reply text is shown', async () => {
     const { channels, requestContext } = await factoryWithSlack({ textDisplay: 'show' });
     expect(await stepTools(channels, requestContext)).not.toHaveProperty(REPLY_TOOL_NAME);
@@ -132,6 +186,6 @@ describe('Slack channel tools', () => {
 
   it('adds only the pull request announcer as its own output processor', async () => {
     const { slack } = await factoryWithSlack();
-    expect(slack.processors.output.map(p => p.constructor)).toEqual([ChannelToolAnnouncementProcessor]);
+    expect(slack.processors.output.map(p => p.id)).toEqual(['channel-tool-announcement']);
   });
 });

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { estimateTokenCount } from 'tokenx';
+
 import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge/base';
 import type {
@@ -9,7 +11,11 @@ import type {
   KnowledgeImporterNodeRecord,
   KnowledgeImportersStorage,
 } from '../../storage/domains/knowledge/importers';
-import { MAX_KNOWLEDGE_PAGE_DEPTH, MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH } from '../../storage/domains/knowledge/pages';
+import {
+  MAX_KNOWLEDGE_PAGE_DEPTH,
+  MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS,
+  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+} from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
 import {
   KnowledgeLinkRefreshIncompleteError,
@@ -198,6 +204,31 @@ const live = (page: KnowledgePage | null): page is KnowledgePage => !!page && !p
 
 /** Source IDs the host keeps for the folders it makes on an item's path; importers can't send them. */
 export const KNOWLEDGE_IMPORT_PATH_STUB_PREFIX = '~path:';
+
+/**
+ * An item's description cut to the page bound, ending in `…`. Every store refuses a longer one, and
+ * that error would roll back the whole flush, leaving the cursor on this item for every later run.
+ * Cuts between code points, at the last word break when one is in the back half.
+ */
+function fitKnowledgeImportDescription(description: string): string {
+  if (estimateTokenCount(description) <= MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS) return description;
+  const chars = [...description];
+  const cut = (length: number) => {
+    let text = chars.slice(0, length).join('');
+    const lastBreak = text.search(/\s\S*$/);
+    if (lastBreak > text.length / 2) text = text.slice(0, lastBreak);
+    return `${text.trimEnd()}…`;
+  };
+  // The largest prefix whose cut fits; a bare `…` always does.
+  let low = 0;
+  let high = chars.length - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (estimateTokenCount(cut(mid)) <= MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS) low = mid;
+    else high = mid - 1;
+  }
+  return cut(low);
+}
 
 /**
  * Why an item can never land, whatever the store holds: a reserved `sourceId`, or a `path` the host
@@ -946,7 +977,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       : undefined;
     let fields = {
       name: item.title,
-      ...(item.description !== undefined ? { description: item.description } : {}),
+      ...(item.description !== undefined ? { description: fitKnowledgeImportDescription(item.description) } : {}),
       ...(rendered ? { body: rendered.body } : {}),
     };
     let page: KnowledgePage;

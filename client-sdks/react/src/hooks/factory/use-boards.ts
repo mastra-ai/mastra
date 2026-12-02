@@ -38,6 +38,21 @@ export function useBoardAgents(factoryProjectId: string | undefined): UseQueryRe
   return useQuery({ ...boardCatalogQueryOptions(factory), select: data => data.agents });
 }
 
+/**
+ * The model packs a phase may name, each with its models, and the default one, from the catalog `useBoardCatalog`
+ * reads. `modelPacks` is empty when the project's work-item runs share no pack set, and undefined from a host that
+ * serves no phase models or a server older than them.
+ */
+export function useBoardModelPacks(
+  factoryProjectId: string | undefined,
+): UseQueryResult<Pick<BoardCatalogResponse, 'modelPacks' | 'defaultModelPackId'>> {
+  const factory = useFactory(factoryProjectId);
+  return useQuery({
+    ...boardCatalogQueryOptions(factory),
+    select: ({ modelPacks, defaultModelPackId }) => ({ modelPacks, defaultModelPackId }),
+  });
+}
+
 /** The read behind `useBoardQuery`, also used to load a board ahead of a page. */
 export function storedBoardQueryOptions(
   factory: Factory | undefined,

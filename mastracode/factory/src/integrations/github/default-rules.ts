@@ -236,9 +236,9 @@ function pullRequestOpened(context: FactoryGithubRuleContext) {
   // from self-review once it approved the very head the pull request opens
   // with. Opening the pull request writes it onto the card, so the agent's own
   // move at its pre-PR revision always loses that race; the event moves the
-  // card instead. It rests in the board's pull request review phase through
-  // every round of feedback — the builder is woken in place — until the merge
-  // closes it.
+  // card instead. It rests in the board's pull request review phase until the
+  // merge closes it, except when Factory's reviewer requests changes: its
+  // verdict sends the card back to the build phase once the review run ends.
   if (context.item && context.pullRequestIntake !== true) {
     if (!authoringCard(context) || context.pullRequest.state !== 'open') return;
     const { build, selfReview, pullRequestReview } = context.flow ?? {};
@@ -354,15 +354,17 @@ function addressReviewFeedback(context: FactoryGithubRuleContext) {
     `Changes were requested on pull request #${context.pullRequest.number} (${context.review.url}). ` +
     'Read the review comments on this PR, address the ones you agree with, and push the fixes to the PR branch. ' +
     'Reply on GitHub to anything you are deliberately not changing, explaining why.';
-  // A card resting in review goes back to the build phase, so the correction runs as a
-  // build pass that ends by handing the card to review again for the next pass.
-  const build = context.flow?.build;
-  if (context.board && build && inPullRequestReview(context)) {
+  // A change request sends a card resting in review back to the build phase, but only once no run
+  // is in flight on it: Factory's reviewer posts its review before it records its verdict, so the
+  // review run still records it, and a person's request made meanwhile reaches the build pass
+  // alongside it. A card the verdict already sent back gets the message in its build pass instead.
+  if (context.board && context.flow?.build && inPullRequestReview(context)) {
     return {
       type: 'transition',
       idempotencyKey,
       board: context.board,
-      stage: build,
+      stage: context.flow.build,
+      afterRun: true,
       message: { text: message, role },
     } as const;
   }
