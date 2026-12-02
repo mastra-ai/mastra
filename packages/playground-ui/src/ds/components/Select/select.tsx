@@ -12,11 +12,11 @@ import { fieldTriggerErrorBorder, fieldTriggerStyle, fieldTriggerWidthStyle } fr
 import {
   menuItemCheckClass,
   menuItemClass,
+  menuListClass,
   menuPopupClass,
   menuPositionerClass,
   menuSeparatorClass,
 } from '@/ds/primitives/menu-item';
-import { menuScrollPopupClass, MenuScrollArea } from '@/ds/primitives/menu-scroll-area';
 import { usePortalContainer } from '@/ds/primitives/portal-container';
 import { cn } from '@/lib/utils';
 
@@ -228,10 +228,9 @@ const SelectContent = React.forwardRef<HTMLDivElement, SelectContentProps>(
     return (
       <SelectPrimitive.Portal container={resolvedContainer}>
         <SelectPrimitive.Positioner className={menuPositionerClass} {...positionerProps}>
-          <SelectPrimitive.Popup ref={ref} className={cn(menuPopupClass, menuScrollPopupClass, className)} {...props}>
-            {/* The viewport is Select's list, so Select scrolls it to line the selected item up with the
-                trigger. `role` is restated because the viewport's own `presentation` role would win. */}
-            <MenuScrollArea viewportRender={<SelectPrimitive.List role="listbox" />}>{children}</MenuScrollArea>
+          <SelectPrimitive.Popup ref={ref} className={cn(menuPopupClass, className)} {...props}>
+            {/* The list scrolls, so Select can line the selected item up with the trigger. */}
+            <SelectPrimitive.List className={menuListClass}>{children}</SelectPrimitive.List>
           </SelectPrimitive.Popup>
         </SelectPrimitive.Positioner>
       </SelectPrimitive.Portal>

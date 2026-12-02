@@ -14,12 +14,12 @@ import {
   menuItemTrailingIconClass,
   menuLabelClass,
   menuLabelInsetClass,
+  menuListClass,
   menuPopupClass,
   menuPositionerClass,
   menuSeparatorClass,
   menuShortcutClass,
 } from '@/ds/primitives/menu-item';
-import { menuScrollPopupClass, MenuScrollArea } from '@/ds/primitives/menu-scroll-area';
 import { usePortalContainer } from '@/ds/primitives/portal-container';
 import { cn } from '@/lib/utils';
 
@@ -91,7 +91,7 @@ const ContextMenuContent = React.forwardRef<HTMLDivElement, ContextMenuContentPr
           <ContextMenuPrimitive.Popup
             ref={ref}
             data-slot="context-menu-content"
-            className={cn(menuPopupClass, menuScrollPopupClass, className)}
+            className={cn(menuPopupClass, className)}
             {...props}
             onContextMenu={event => {
               onContextMenu?.(event);
@@ -99,7 +99,7 @@ const ContextMenuContent = React.forwardRef<HTMLDivElement, ContextMenuContentPr
               actions?.current?.close();
             }}
           >
-            <MenuScrollArea>{children}</MenuScrollArea>
+            <div className={menuListClass}>{children}</div>
           </ContextMenuPrimitive.Popup>
         </ContextMenuPrimitive.Positioner>
       </ContextMenuPrimitive.Portal>
@@ -249,10 +249,10 @@ const ContextMenuSubContent = React.forwardRef<HTMLDivElement, ContextMenuSubCon
           <ContextMenuPrimitive.Popup
             ref={ref}
             data-slot="context-menu-sub-content"
-            className={cn(menuPopupClass, menuScrollPopupClass, className)}
+            className={cn(menuPopupClass, className)}
             {...props}
           >
-            <MenuScrollArea>{children}</MenuScrollArea>
+            <div className={menuListClass}>{children}</div>
           </ContextMenuPrimitive.Popup>
         </ContextMenuPrimitive.Positioner>
       </ContextMenuPrimitive.Portal>

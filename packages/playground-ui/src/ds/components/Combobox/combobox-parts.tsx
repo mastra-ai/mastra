@@ -7,7 +7,6 @@ import { comboboxItemClass, comboboxStyles, comboboxTriggerClass } from './combo
 import type { ComboboxVariant } from './combobox-styles';
 import { ButtonChevron, ButtonIcon, isIconButtonSize } from '@/ds/components/Button/Button';
 import type { ButtonSize, TextButtonSize } from '@/ds/components/Button/Button';
-import { ScrollArea, ScrollAreaViewport } from '@/ds/components/ScrollArea';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
@@ -287,11 +286,11 @@ function ComboboxContent({
 /** The scrolling list. Children: a render function per item (or per group), like Base UI's List. */
 function ComboboxList({ className, ...props }: BaseCombobox.List.Props) {
   return (
-    <ScrollArea maxHeight="var(--spacing-dropdown)">
-      <ScrollAreaViewport className="scroll-py-8">
-        <BaseCombobox.List data-slot="combobox-list" className={cn(comboboxStyles.list, className)} {...props} />
-      </ScrollAreaViewport>
-    </ScrollArea>
+    <BaseCombobox.List
+      data-slot="combobox-list"
+      className={cn(comboboxStyles.list, 'max-h-dropdown', className)}
+      {...props}
+    />
   );
 }
 

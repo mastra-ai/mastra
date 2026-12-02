@@ -15,12 +15,12 @@ import {
   menuItemTrailingIconClass,
   menuLabelClass,
   menuLabelInsetClass,
+  menuListClass,
   menuPopupClass,
   menuPositionerClass,
   menuSeparatorClass,
   menuShortcutClass,
 } from '@/ds/primitives/menu-item';
-import { menuScrollPopupClass, MenuScrollArea } from '@/ds/primitives/menu-scroll-area';
 import { usePortalContainer } from '@/ds/primitives/portal-container';
 import { resolveTriggerRender } from '@/ds/primitives/trigger-button';
 import type { TriggerButtonProps } from '@/ds/primitives/trigger-button';
@@ -136,11 +136,11 @@ const DropdownMenuSubContent = React.forwardRef<HTMLDivElement, DropdownMenuSubC
           <MenuPrimitive.Popup
             ref={ref}
             data-slot="dropdown-menu-sub-content"
-            className={cn(menuPopupClass, menuScrollPopupClass, className)}
+            className={cn(menuPopupClass, className)}
             {...props}
           >
             {header && <div className="shrink-0">{header}</div>}
-            <MenuScrollArea>{children}</MenuScrollArea>
+            <div className={menuListClass}>{children}</div>
           </MenuPrimitive.Popup>
         </MenuPrimitive.Positioner>
       </MenuPrimitive.Portal>
@@ -204,13 +204,12 @@ const DropdownMenuContent = React.forwardRef<HTMLDivElement, DropdownMenuContent
             data-slot="dropdown-menu-content"
             className={cn(
               menuPopupClass,
-              menuScrollPopupClass,
-              size === 'sm' && 'rounded-md scrollbar-inset-md',
+              size === 'sm' && 'rounded-md [--menu-scroll-y:--spacing(0.5)] scrollbar-inset-md',
               className,
             )}
             {...props}
           >
-            <MenuScrollArea size={size}>{children}</MenuScrollArea>
+            <div className={menuListClass}>{children}</div>
           </MenuPrimitive.Popup>
         </MenuPrimitive.Positioner>
       </MenuPrimitive.Portal>
