@@ -83,6 +83,7 @@ type SidebarStoryProps = {
   version?: string;
   variant?: 'default' | 'raised';
   /** Customize sidebar rearranges the whole sidebar rather than only showing and hiding its optional links. */
+  customizable?: boolean;
   reorderable?: boolean;
 };
 
@@ -109,14 +110,20 @@ function SidebarSearchDialog() {
   );
 }
 
-function storyViewForUrl(url: string) {
-  if (url === '/gateway' || url.startsWith('/gateway/')) return 'gateway';
-  if (url === '/environments' || url.startsWith('/environments/')) return 'environments';
-  if (url === '/settings') return 'settings';
+function storyViewForUrl(pathname: string) {
+  if (pathname === '/gateway' || pathname.startsWith('/gateway/')) return 'gateway';
+  if (pathname === '/environments' || pathname.startsWith('/environments/')) return 'environments';
+  if (pathname === '/settings') return 'settings';
   return undefined;
 }
 
-function SidebarStory({ header = 'default', version, variant = 'default', reorderable }: SidebarStoryProps) {
+function SidebarStory({
+  header = 'default',
+  version,
+  variant = 'default',
+  customizable,
+  reorderable,
+}: SidebarStoryProps) {
   const { state, expand } = useSidebar();
   const [view, setView] = useState('root');
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -158,6 +165,7 @@ function SidebarStory({ header = 'default', version, variant = 'default', reorde
           <Sidebar.NavStack value={view} onValueChange={setView} viewForUrl={storyViewForUrl}>
             <Sidebar.NavStack.Root>
               <Sidebar.Sections
+                customizable={customizable}
                 reorderable={reorderable}
                 sections={[
                   {
@@ -317,6 +325,18 @@ export const Default: Story = {
       description: {
         story:
           'The standard header keeps contextual controls and collapse together. It does not include global search.',
+      },
+    },
+  },
+};
+
+export const Customizable: Story = {
+  render: () => <SidebarStory customizable />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'With `customizable`, More opens Customize sidebar to show or hide the optional links, and a group ends with More even when nothing is folded. `reorderable` turns this on too. Unset, it follows whether any section has `moreLinks`; with `customizable={false}`, More only appears when it holds folded links.',
       },
     },
   },

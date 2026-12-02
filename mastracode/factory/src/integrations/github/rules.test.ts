@@ -502,10 +502,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       ]);
     });
 
-    it('leaves a card resting in Review in place, so the reviewer can still record its verdict', async () => {
+    it('sends a card resting in Review back to Building only once no run is in flight on it', async () => {
+      // The reviewer that posted this review still records its verdict before the card moves.
       const { decisions } = await ingestReview({ body: requestChanges, stage: 'pr-review' });
-      expect(decisions.map(record => record.decision)).toEqual([
-        expect.objectContaining({ type: 'sendMessage', role: 'work', priority: 'high' }),
+      expect(decisions).toEqual([
+        expect.objectContaining({
+          decision: expect.objectContaining({ type: 'transition', stage: 'execute', afterRun: true }),
+        }),
       ]);
     });
 

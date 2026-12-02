@@ -32,6 +32,8 @@ Use the plan approved in Planning: the plan message in this conversation, or `.a
 
 When the card came back from self-review (the signal shows a last self-review verdict of `request changes`), this round fixes the self-review's required changes: read each one from the signal, confirm it against the code on the work branch, fix the confirmed ones with tests, and note any you disagree with and why. Do not implement the follow-ups, and do not redo work the required changes do not touch.
 
+When the card came back from pull request review (the signal shows a last PR review of `request changes`, or a message says changes were requested on the pull request), this round addresses that review: read the review comments on the open change request, confirm each against the code on the work branch, fix the confirmed ones with tests, and reply on the change request to any you are deliberately not changing, explaining why. Then push to the same branch and report the outcome going to its `pull request review` phase, which reviews the new head again.
+
 ## Phase 2: Implement
 
 Work through the plan's phases in order on the work branch. For each phase:
