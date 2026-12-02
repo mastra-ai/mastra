@@ -38,12 +38,8 @@ type NavItemLayoutOptions = {
 
 type ItemStyleOptions = NavRowSurfaceOptions & NavItemLayoutOptions;
 
-// Splits what the icon leaves of the rail's 40px row evenly, so the icon stays centred at any icon size.
-// Expanded rows keep it, so icons don't move between the two states.
-export const navRowInset = 'px-[calc((var(--spacing)*10-var(--spacing-icon-md))/2)]';
-
 const nestedExpandedItemClasses = (level: number) => {
-  if (level <= 0) return `gap-2 py-1 ${navRowInset}`;
+  if (level <= 0) return 'gap-2 py-1 px-3';
   if (level === 1) return `gap-2 py-1 pr-3 pl-8 ${controlHeight.md}`;
   if (level === 2) return `gap-2 py-1 pr-3 pl-10 ${controlHeight.md}`;
   return `gap-2 py-1 pr-3 pl-12 ${controlHeight.md}`;
@@ -66,7 +62,7 @@ const idleSurface =
 
 const activeSurface = 'rounded-lg bg-fill text-foreground [&>svg]:text-icon';
 
-const featuredSurface = 'my-2 rounded-lg bg-brand-green text-black hover:brightness-95';
+const featuredSurface = 'my-2 rounded-lg border border-transparent bg-brand-green text-black hover:brightness-95';
 
 export const navRowSurfaceClasses = ({ isActive, isFeatured }: NavRowSurfaceOptions) => {
   if (isFeatured) return featuredSurface;
@@ -82,7 +78,8 @@ export const navItemLayoutClasses = ({ isCollapsed, level = 0, size }: NavItemLa
     focusRing,
     !isCollapsed && nestedExpandedItemClasses(level),
     !isCollapsed && withDescriptionClasses,
-    isCollapsed && `gap-0 py-0 ${navRowInset}`,
+    // Center the icon in the rail's 40px rows at any icon size. It shifts by 1px when the sidebar toggles.
+    isCollapsed && 'justify-center gap-0 p-0',
   );
 
 export const navItemClasses = ({ isActive, isCollapsed, isFeatured, level, size }: ItemStyleOptions = {}) =>

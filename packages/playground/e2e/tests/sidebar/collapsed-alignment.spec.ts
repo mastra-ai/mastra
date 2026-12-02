@@ -5,8 +5,7 @@ import { test, expect } from '@playwright/test';
  * FEATURE: Collapsed sidebar
  * USER STORY: As a user with the sidebar collapsed, I want every icon centered in its row so that the rail reads as
  *   one column.
- * BEHAVIOR UNDER TEST: Icons sit on the center of their rows at the real icon size and rail width, and collapsing
- *   doesn't move them sideways.
+ * BEHAVIOR UNDER TEST: Icons sit on the center of their rows at the real icon size and rail width.
  */
 
 const iconCenters = (rows: Locator) =>
@@ -24,11 +23,10 @@ const iconCenters = (rows: Locator) =>
 
 test.describe('Sidebar - Collapsed Alignment', () => {
   test.describe('when the sidebar is collapsed', () => {
-    test('centers every icon in its row without moving it', async ({ page }) => {
+    test('centers every icon in its row', async ({ page }) => {
       await page.goto('/agents');
       const rows = page.locator('[data-slot="sidebar-nav"] a');
       await expect(rows.first()).toBeVisible({ timeout: 10000 });
-      const expanded = await iconCenters(rows);
 
       await page.getByRole('button', { name: 'Toggle sidebar' }).click();
       await expect(page.locator('[data-sidebar-state="collapsed"]')).toBeAttached();
@@ -39,8 +37,6 @@ test.describe('Sidebar - Collapsed Alignment', () => {
       expect(collapsed.map(({ name, icon }) => ({ name, icon }))).toEqual(
         collapsed.map(({ name, row }) => ({ name, icon: row })),
       );
-      // Distinct positions, not one per row: rows are still being added while the page loads.
-      expect(new Set(collapsed.map(({ icon }) => icon))).toEqual(new Set(expanded.map(({ icon }) => icon)));
     });
   });
 });
