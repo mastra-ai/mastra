@@ -59,6 +59,17 @@ describe('MetricsLineChart gaps', () => {
     expect(new Set(dots.map(dot => dot.getAttribute('cx'))).size).toBe(1);
   });
 
+  it('finds the lone reading for a nested data key too', () => {
+    const nested = data.map(row => ({ ...row, latency: { p50: row.p50 } }));
+    const { container } = renderChart({
+      showGaps: true,
+      data: nested,
+      series: [{ dataKey: 'latency.p50', label: 'P50', color: 'blue' }],
+    });
+
+    expect([...isolatedDots(container)].map(dot => dot.getAttribute('fill'))).toEqual(['blue']);
+  });
+
   it('shows a dash in the tooltip for a missing bucket', async () => {
     const { wrapper } = renderChart({ showGaps: true });
 

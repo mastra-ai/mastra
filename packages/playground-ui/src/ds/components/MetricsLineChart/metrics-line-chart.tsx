@@ -56,9 +56,26 @@ const SPARSE_POINTS = 1;
 /** A reading the chart can plot: `null`, `undefined`, `NaN` and text are missing values. */
 const isReading = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
-/** A reading with none in the buckets either side of it: with gaps it draws no line, only a dot. */
-function isIsolated(data: Record<string, unknown>[], key: string, index: number) {
-  return isReading(data[index]?.[key]) && !isReading(data[index - 1]?.[key]) && !isReading(data[index + 1]?.[key]);
+/** A row's value at a data key, following dots into nested objects as Recharts does (`stats.p50`). */
+function valueAt(row: Record<string, unknown>, key: string): unknown {
+  if (key in row) return row[key];
+  let value: unknown = row;
+  for (const part of key.split('.')) {
+    if (typeof value !== 'object' || value === null) return undefined;
+    value = Reflect.get(value, part);
+  }
+  return value;
+}
+
+/** A point's reading as Recharts passes it: a value on a line, a `[base, value]` pair on an area. */
+const readingOf = (value: unknown) => (Array.isArray(value) ? value[1] : value);
+
+/**
+ * A reading with none in the buckets either side of it: with gaps it draws no line, only a dot.
+ * Reads the values Recharts resolved for the line, so nested data keys (`stats.p50`) work too.
+ */
+function isIsolated(values: readonly unknown[], index: number) {
+  return isReading(values[index]) && !isReading(values[index - 1]) && !isReading(values[index + 1]);
 }
 
 // Jumps straight to the hovered point, with the dots and the tooltip.
@@ -168,7 +185,7 @@ function LinePlot({
   const { size, onResize, ref } = useChartSize();
 
   const format = valueFormatter ?? compactNumber.format;
-  const isSparse = (key: string) => data.filter(row => typeof row[key] === 'number').length <= SPARSE_POINTS;
+  const isSparse = (key: string) => data.filter(row => typeof valueAt(row, key) === 'number').length <= SPARSE_POINTS;
   const hideYAxis = useContext(ChartHideYAxis);
   const withYAxis = showYAxis && !hideYAxis;
   const plotWidth = size.width - (withYAxis ? Y_AXIS_WIDTH : 0);
@@ -180,8 +197,11 @@ function LinePlot({
     if (!showGaps) return false;
     // Only the points that gaps leave without a line get one.
     // Recharts passes each point's centre as `cx`/`cy`; its prop type leaves them out.
-    return ({ cx, cy, index }: DotItemDotProps & { cx?: number; cy?: number }) =>
-      isIsolated(data, s.dataKey, index) ? (
+    return ({ cx, cy, index, points }: DotItemDotProps & { cx?: number; cy?: number }) =>
+      isIsolated(
+        points.map(point => readingOf(point.value)),
+        index,
+      ) ? (
         <circle key={index} cx={cx} cy={cy} {...dot} data-slot="chart-isolated-dot" />
       ) : null;
   };
