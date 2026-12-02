@@ -2727,6 +2727,24 @@ describe('ProcessorRunner', () => {
   });
 
   describe('processor state signals', () => {
+    // applyStateSignal updates only thread metadata, so the mock applies it to the thread getThreadById returns.
+    const withThreadUpdate = <T extends { getThreadById: (args: { threadId: string }) => Promise<any> }>(
+      memory: T,
+      onWrite?: (thread: any) => void,
+    ) => {
+      const writtenThreads: any[] = [];
+      const updateThread = vi.fn(
+        async ({ id, title, metadata }: { id: string; title?: string; metadata?: Record<string, unknown> }) => {
+          const latest = await memory.getThreadById({ threadId: id });
+          const written = { ...latest, ...(title !== undefined ? { title } : {}), metadata };
+          writtenThreads.push(written);
+          onWrite?.(written);
+          return written;
+        },
+      );
+      return Object.assign(memory, { updateThread, writtenThreads });
+    };
+
     const createStateSignal = ({
       id,
       stateId = 'state-processor',
@@ -2767,8 +2785,7 @@ describe('ProcessorRunner', () => {
         },
         resourceId: 'resource-1',
       });
-      const savedThreads: unknown[] = [];
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => ({
           id: 'thread-1',
           resourceId: 'resource-1',
@@ -2776,11 +2793,8 @@ describe('ProcessorRunner', () => {
           updatedAt: new Date(),
           metadata: {},
         })),
-        saveThread: vi.fn(async ({ thread }) => {
-          savedThreads.push(thread);
-          return thread;
-        }),
-      };
+        saveThread: vi.fn(async ({ thread }) => thread),
+      });
       const chunks: unknown[] = [];
 
       runner = new ProcessorRunner({
@@ -2838,8 +2852,9 @@ describe('ProcessorRunner', () => {
           data: expect.objectContaining({ type: 'state', contents: 'state for resource-1/thread-1 (0)' }),
         }),
       ]);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
-      expect(savedThreads[0]).toEqual(
+      expect(memory.updateThread).toHaveBeenCalledTimes(1);
+      expect(memory.saveThread).not.toHaveBeenCalled();
+      expect(memory.writtenThreads[0]).toEqual(
         expect.objectContaining({
           metadata: expect.objectContaining({
             mastra: expect.objectContaining({
@@ -2869,7 +2884,7 @@ describe('ProcessorRunner', () => {
         },
         resourceId: 'resource-1',
       });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => ({
           id: 'thread-1',
           resourceId: 'resource-1',
@@ -2878,7 +2893,7 @@ describe('ProcessorRunner', () => {
           metadata: {},
         })),
         saveThread: vi.fn(async ({ thread }) => thread),
-      };
+      });
       const computeStateSignal = vi.fn(() => ({
         cacheKey: 'workflow-state-cache-key',
         contents: 'workflow state',
@@ -2943,7 +2958,7 @@ describe('ProcessorRunner', () => {
         }),
       );
       expect(chunks).toHaveLength(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
+      expect(memory.updateThread).toHaveBeenCalledTimes(1);
     });
 
     it('forwards the abort signal to output-stream workflow processors', async () => {
@@ -3114,11 +3129,11 @@ describe('ProcessorRunner', () => {
         },
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread }) => thread),
         storage: { getStore: vi.fn(async () => null) },
-      };
+      });
       messageList.addSignal(
         createStateSignal({
           id: 'existing-delta',
@@ -3156,7 +3171,7 @@ describe('ProcessorRunner', () => {
 
       expect(messageList.get.all.db()).toHaveLength(2);
       expect(writer.custom).toHaveBeenCalledTimes(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
+      expect(memory.updateThread).toHaveBeenCalledTimes(1);
       expect(writer.custom).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -3191,11 +3206,11 @@ describe('ProcessorRunner', () => {
         },
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread }) => thread),
         storage: { getStore: vi.fn(async () => null) },
-      };
+      });
       const writer = { custom: vi.fn(async () => undefined) };
 
       runner = new ProcessorRunner({
@@ -3221,7 +3236,7 @@ describe('ProcessorRunner', () => {
 
       expect(messageList.get.all.db()).toHaveLength(1);
       expect(writer.custom).toHaveBeenCalledTimes(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
+      expect(memory.updateThread).toHaveBeenCalledTimes(1);
       expect(writer.custom).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -3515,8 +3530,7 @@ describe('ProcessorRunner', () => {
         },
         resourceId: 'resource-1',
       });
-      const savedThreads: unknown[] = [];
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => ({
           id: 'thread-1',
           resourceId: 'resource-1',
@@ -3524,11 +3538,8 @@ describe('ProcessorRunner', () => {
           updatedAt: new Date(),
           metadata: {},
         })),
-        saveThread: vi.fn(async ({ thread }) => {
-          savedThreads.push(thread);
-          return thread;
-        }),
-      };
+        saveThread: vi.fn(async ({ thread }) => thread),
+      });
 
       runner = new ProcessorRunner({
         inputProcessors: [
@@ -3570,7 +3581,7 @@ describe('ProcessorRunner', () => {
           }),
         }),
       );
-      expect(savedThreads[0]).toEqual(
+      expect(memory.writtenThreads[0]).toEqual(
         expect.objectContaining({
           metadata: expect.objectContaining({
             mastra: expect.objectContaining({
@@ -3647,10 +3658,10 @@ describe('ProcessorRunner', () => {
         metadata: {},
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread: t }) => t),
-      };
+      });
 
       runner = new ProcessorRunner({
         inputProcessors: [
@@ -3678,7 +3689,7 @@ describe('ProcessorRunner', () => {
 
       const signalMessage = messageList.get.all.db().at(-1);
       expect(signalMessage?.content.metadata?.signal?.metadata?.state?.id).toBe('custom-state-id');
-      const savedThread = memory.saveThread.mock.calls[0]?.[0]?.thread;
+      const savedThread = memory.writtenThreads[0];
       expect(savedThread.metadata.mastra.stateSignals['custom-state-id']).toBeDefined();
       expect(savedThread.metadata.mastra.stateSignals['default-id']).toBeUndefined();
     });
@@ -3694,10 +3705,10 @@ describe('ProcessorRunner', () => {
         metadata: {},
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread: t }) => t),
-      };
+      });
 
       runner = new ProcessorRunner({
         inputProcessors: [
@@ -3744,13 +3755,15 @@ describe('ProcessorRunner', () => {
         resourceId: 'resource-1',
       });
       let latestThread: any = thread;
-      const memory = {
-        getThreadById: vi.fn(async () => latestThread),
-        saveThread: vi.fn(async ({ thread: t }: { thread: any }) => {
-          latestThread = t;
-          return t;
-        }),
-      };
+      const memory = withThreadUpdate(
+        {
+          getThreadById: vi.fn(async () => latestThread),
+          saveThread: vi.fn(async ({ thread: t }: { thread: any }) => t),
+        },
+        written => {
+          latestThread = written;
+        },
+      );
 
       const computeCalls: Array<{ trackingVersion: number | undefined }> = [];
       const r = new ProcessorRunner({
@@ -3783,11 +3796,9 @@ describe('ProcessorRunner', () => {
       });
 
       expect(computeCalls).toHaveLength(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(2);
-      const firstTracking =
-        memory.saveThread.mock.calls[0]?.[0]?.thread?.metadata?.mastra?.stateSignals?.['state-processor'];
-      const secondTracking =
-        memory.saveThread.mock.calls[1]?.[0]?.thread?.metadata?.mastra?.stateSignals?.['state-processor'];
+      expect(memory.updateThread).toHaveBeenCalledTimes(2);
+      const firstTracking = memory.writtenThreads[0]?.metadata?.mastra?.stateSignals?.['state-processor'];
+      const secondTracking = memory.writtenThreads[1]?.metadata?.mastra?.stateSignals?.['state-processor'];
       expect(firstTracking?.version).toBe(1);
       expect(secondTracking?.version).toBe(2);
       expect(secondTracking?.lastSignalId).not.toBe(firstTracking?.lastSignalId);

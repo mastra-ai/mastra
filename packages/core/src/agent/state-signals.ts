@@ -319,15 +319,12 @@ export async function applyStateSignal({
     }),
   };
 
-  await memory.saveThread({
-    thread: {
-      ...thread,
-      id: threadId,
-      resourceId: thread.resourceId ?? resourceId,
-      createdAt: thread.createdAt ?? new Date(),
-      updatedAt: new Date(updatedAt),
-      metadata: setStateSignalMetadata(thread.metadata, stateId, nextTracking),
-    },
+  // Update metadata only, on top of the stored thread. Saving the `thread` read before the signal was computed
+  // would write its stale title and metadata back over changes made since, such as a rename.
+  const latest = await memory.getThreadById({ threadId });
+  await memory.updateThread({
+    id: threadId,
+    metadata: setStateSignalMetadata(latest?.metadata ?? thread.metadata, stateId, nextTracking),
     memoryConfig,
   });
 

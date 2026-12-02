@@ -721,9 +721,7 @@ describe('TimeSignalProvider on an agent', () => {
     ]);
   });
 
-  // Fails: the runner saves the whole thread when it stores a returned state signal (runner.ts applyStateSignal).
-  // The provider can't avoid that save while it returns its signal through the normal flow.
-  it.fails('keeps a title someone sets while the time signal is being written', async () => {
+  it('keeps a title someone sets while the time signal is being written', async () => {
     const memory = new MockMemory();
     await memory.createThread({ threadId: 'thread-1', resourceId: 'resource-1', title: 'Original' });
     const getThreadById = memory.getThreadById.bind(memory);
@@ -754,6 +752,7 @@ describe('TimeSignalProvider on an agent', () => {
     expect(await timeRows(memory)).toHaveLength(4);
     expect(renames).toBeGreaterThan(0);
     expect(undone).toEqual([]);
+    expect((await getThreadById({ threadId: 'thread-1' }))?.title).toBe(`Renamed ${renames}`);
   });
 
   it('adds one snapshot then one delta per minute crossed, all in the prompt, newest last', async () => {
