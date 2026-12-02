@@ -190,6 +190,37 @@ describe('Slack channel tools', () => {
     );
   });
 
+  it("confines a turn whose alert lookup failed, without keeping the thread an alert's", async () => {
+    const { slack, requestContext } = await factoryWithSlack();
+    const setThreadSetting = vi.fn(async () => {});
+    requestContext.set('controller', {
+      ...(requestContext.get('controller') as Record<string, unknown>),
+      getThreadSetting: async () => undefined,
+      setThreadSetting,
+    });
+    requestContext.set('channel', { platform: 'slack', isDM: false });
+    requestContext.set(ALERT_THREAD_CONTEXT_KEY, 'unknown');
+    await expect(slack.agentTools({ requestContext })).resolves.toEqual({});
+    expect(setThreadSetting).not.toHaveBeenCalled();
+  });
+
+  it("still confines an alert thread's turn when its marker can't be saved", async () => {
+    const { slack, requestContext } = await factoryWithSlack();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    requestContext.set('controller', {
+      ...(requestContext.get('controller') as Record<string, unknown>),
+      getThreadSetting: async () => undefined,
+      setThreadSetting: async () => {
+        throw new Error('db down');
+      },
+    });
+    requestContext.set('channel', { platform: 'slack', isDM: false });
+    requestContext.set(ALERT_THREAD_CONTEXT_KEY, true);
+    await expect(slack.agentTools({ requestContext })).resolves.toEqual({});
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+  });
+
   it('keeps an alert-triage session confined after its run ends and the binding is revoked', async () => {
     const revoked = await factoryWithSlack({
       boundCard: { id: 'card-1', externalSource: { integrationId: ALERT_INTEGRATION_ID } },

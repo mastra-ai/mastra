@@ -55,8 +55,6 @@ export interface AlertSlackStatusRecord {
   pullRequestUrl?: string;
   reason?: string;
   recoveredAt?: string;
-  /** When a triage run on the card last ended, so a start hook that finishes after its run ended can't restart the status. */
-  runEndedAt?: string;
   messages: Partial<Record<AlertMessageSlot, PostedMessage>>;
   /** The reaction last put on the alert message. */
   reaction?: string | null;
@@ -64,6 +62,11 @@ export interface AlertSlackStatusRecord {
   staleReactions?: string[];
 }
 
+/**
+ * Card metadata key: when a run on the card last ended, so a start hook that finishes after its run
+ * ended can't restart the status. Kept apart from the status, which may not exist yet.
+ */
+const RUN_ENDED_KEY = 'mastraAlertRunEndedAt';
 const CLAIM_STALE_MS = 2 * 60_000;
 /** Re-reads after an edit, in case a newer write landed meanwhile; bounded so writers can't ping-pong forever. */
 const SYNC_PASSES = 3;
@@ -232,7 +235,7 @@ export function alertStatusText(status: AlertSlackStatusRecord, cardUrl: string 
   return `${head}${card}${recovered}`;
 }
 
-type StatusChange = (previous: AlertSlackStatusRecord | null) => Partial<AlertSlackStatusRecord> | null;
+type StatusChange = (previous: AlertSlackStatusRecord | null, card: Card) => Partial<AlertSlackStatusRecord> | null;
 
 /**
  * The Factory's messages in an alert's Slack thread, plus the reaction on the alert itself. One
@@ -287,9 +290,10 @@ export class AlertSlackStatus {
     if (!thread) return false;
     // With no status yet, Platform may own the thread's reply: only post where the app can.
     if (!readAlertSlackStatus(card) && !(await this.covers(thread))) return false;
-    return this.#writeStatus(card, previous => {
+    return this.#writeStatus(card, (previous, current) => {
       if (previous && !RESTARTABLE.has(previous.stage)) return null;
-      if (startedAt && previous?.runEndedAt && Date.parse(previous.runEndedAt) >= startedAt.getTime()) return null;
+      const endedAt = current.metadata?.[RUN_ENDED_KEY];
+      if (startedAt && typeof endedAt === 'string' && Date.parse(endedAt) >= startedAt.getTime()) return null;
       return { stage: 'investigating', reason: undefined };
     });
   }
@@ -300,16 +304,20 @@ export class AlertSlackStatus {
    */
   async runEnded(card: Card, outcome: FactoryRunOutcome): Promise<boolean> {
     if (outcome.status === 'blocked') return false;
+    // Noted before the status, so a start hook that writes after this sees the run ended, and one
+    // that wrote before is moved on below.
+    const endedAt = this.#now().toISOString();
+    await updateCardMetadata(this.#workItems, { orgId: card.orgId, id: card.id, userId: STATUS_USER_ID }, () => ({
+      [RUN_ENDED_KEY]: endedAt,
+    }));
     let moved = false;
     const written = await this.#writeStatus(card, previous => {
       moved = false;
-      if (!previous) return null;
-      const ended = { runEndedAt: this.#now().toISOString() };
-      if (!WORKING.has(previous.stage)) return ended;
+      if (!previous || !WORKING.has(previous.stage)) return null;
       moved = true;
       return outcome.status === 'failed'
-        ? { ...ended, stage: 'failed', reason: outcome.reason.slice(0, 300) }
-        : { ...ended, stage: 'ended' };
+        ? { stage: 'failed', reason: outcome.reason.slice(0, 300) }
+        : { stage: 'ended' };
     });
     return written && moved;
   }
@@ -382,7 +390,7 @@ export class AlertSlackStatus {
       claimed = null;
       wrote = false;
       const previous = readAlertSlackStatus(current);
-      const changed = change(previous);
+      const changed = change(previous, current);
       applied = changed !== null;
       exists = applied || previous !== null;
       if (!exists) return null;
