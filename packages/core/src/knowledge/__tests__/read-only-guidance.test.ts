@@ -264,7 +264,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
     );
     expect(
       sha(JSON.stringify(standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }))),
-    ).toBe('8d8f081ac77825cd2c924649f069f7b7db6464937ebd852821b44b1f24426766');
+    ).toBe('7dfe4457ad901bed20bf11d4b5ead784b44ce59411f61c2e82cb343b121db683');
     expect(sha(tools.knowledge_pin!.description!)).toBe(
       '42c38c1b671ed6aab2f2f3ba7671235a3c9c64865f7ef7f7fec4591d8c6ba881',
     );
@@ -282,7 +282,8 @@ describe('Knowledge guidance for an agent without write tools', () => {
     const schema = JSON.stringify(
       standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }),
     );
-    expect(schema).toContain("The page's title, not a path; no '/'.");
+    expect(schema).toContain("The page's title, not a section path. To nest, pass `parent` and a one-segment `key`");
+    expect(schema).not.toContain("no '/'");
     expect(schema).toContain('the parent page in that scope; pass its `ref` from a Knowledge result or pinned page.');
   });
 
