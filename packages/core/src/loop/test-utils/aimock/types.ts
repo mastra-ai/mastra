@@ -393,6 +393,8 @@ export interface RunLoopScenarioOptions {
    * `includeSubAgentToolResultsInModelContext`.
    */
   delegation?: any;
+  /** MCP server context forwarded to `agent.stream({ mcp })`, which tools read as `context.mcp`. */
+  mcp?: any;
   /**
    * Iteration-complete hook forwarded to `agent.stream({ onIterationComplete })`.
    * Fires after each iteration, providing visibility into what happened (text,
