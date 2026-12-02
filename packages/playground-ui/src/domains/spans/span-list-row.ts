@@ -1,5 +1,5 @@
 import type { SpanRow } from '@mastra/react/hooks/traces';
-import type { TracesListViewTrace } from '@/domains/traces/components/traces-list-view';
+import type { TracesListViewTrace } from '@/domains/traces/components/traces-list/traces-list-types';
 
 // `entityName` is left out: the list's Name column prefers it over `name`, which would label every
 // span of an agent with the agent's name instead of the span's own name.

@@ -31,19 +31,13 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "openai/gpt-oss-120b": [
+    "google/diffusiongemma-26B-A4B-it": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "medium"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B": [
+    "google/gemma-4-26B-A4B-it": [
       {
         "type": "effort",
         "values": ["none", "medium"]
@@ -67,7 +61,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "Qwen/Qwen3.6-35B-A3B-FP8": [
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B": [
       {
         "type": "effort",
         "values": ["none", "medium"]
@@ -79,16 +73,22 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "google/diffusiongemma-26B-A4B-it": [
+    "Qwen/Qwen3.6-35B-A3B-FP8": [
       {
         "type": "effort",
         "values": ["none", "medium"]
       }
     ],
-    "google/gemma-4-26B-A4B-it": [
+    "openai/gpt-oss-120b": [
       {
         "type": "effort",
-        "values": ["none", "medium"]
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }

@@ -7,7 +7,7 @@ description: "Browse Berget.AI model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/berget.svg" alt="Berget.AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Berget.AI
 
-Access 6 Berget.AI models through Mastra's model router. Authentication is handled automatically using the `BERGET_API_KEY` environment variable.
+Access 4 Berget.AI models through Mastra's model router. Authentication is handled automatically using the `BERGET_API_KEY` environment variable.
 
 Learn more in the [Berget.AI documentation](https://api.berget.ai).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "berget/Qwen/Qwen3.8-27B-FP8"
+  model: "berget/google/gemma-4-31B-it"
 });
 
 // Generate a response
@@ -70,7 +70,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.33645
   },
   {
-    "model": "berget/moonshotai/Kimi-K3",
+    "model": "berget/moonshotai/Kimi-K3.1-Pro",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -78,20 +78,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 327680,
     "maxOutput": 32768,
-    "inputCost": 3.3645,
-    "outputCost": 16.8225
-  },
-  {
-    "model": "berget/Qwen/Qwen3.8-27B-FP8",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 65536,
-    "inputCost": 0.46,
-    "outputCost": 3.48
+    "inputCost": 3.2967,
+    "outputCost": 10.989
   },
   {
     "model": "berget/zai-org/GLM-5.3-Flash",
@@ -122,7 +110,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://api.berget.ai/v1",
-    id: "berget/Qwen/Qwen3.8-27B-FP8",
+    id: "berget/google/gemma-4-31B-it",
     apiKey: process.env.BERGET_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -143,7 +131,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
       ? "berget/zai-org/GLM-5.3-Flash"
-      : "berget/Qwen/Qwen3.8-27B-FP8";
+      : "berget/google/gemma-4-31B-it";
   }
 });
 ```

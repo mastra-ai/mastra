@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { paginationInfoSchema, createPagePaginationSchema, statusQuerySchema } from './common';
+import { paginationInfoSchema, createPagePaginationSchema, resolvedAuthorSchema, statusQuerySchema } from './common';
 import { defaultOptionsSchema } from './default-options';
 import { storedMemoryRefSchema } from './memory-config';
 import { ruleGroupSchema } from './rule-group';
@@ -434,19 +434,6 @@ export const openStoredAgentChangeRequestBodySchema = exportStoredAgentBodySchem
 // ============================================================================
 // Response Schemas
 // ============================================================================
-
-/**
- * Resolved author object — server-side enrichment of `authorId` against the
- * configured auth provider. Only `id` is required; the other fields mirror
- * what `/auth/me` exposes and are optional because providers may not return
- * every field.
- */
-export const resolvedAuthorSchema = z.object({
-  id: z.string(),
-  name: z.string().optional(),
-  email: z.string().optional(),
-  avatarUrl: z.string().optional(),
-});
 
 /**
  * Stored agent object schema (resolved response: thin record + version config)

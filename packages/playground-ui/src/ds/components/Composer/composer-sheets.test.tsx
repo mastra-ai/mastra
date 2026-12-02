@@ -18,6 +18,15 @@ const providers: ModelPickerProvider[] = [
 describe('composer sheets on phones', () => {
   beforeEach(() => {
     Element.prototype.scrollIntoView ??= () => {};
+    // cmdk measures its list.
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
     vi.spyOn(window, 'matchMedia').mockImplementation(
       query =>
         ({
@@ -36,6 +45,7 @@ describe('composer sheets on phones', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('opens the model picker as a drawer and closes it once a model is picked', async () => {

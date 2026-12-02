@@ -18,6 +18,11 @@ export type SidebarSectionsProps = {
   isActive?: (link: SidebarLink, activeCandidates: SidebarLink[]) => boolean;
   className?: string;
   visibilityStorageKey?: string;
+  /**
+   * Lets people rearrange the whole sidebar in Customize sidebar: drag any link within or between groups, hide any
+   * link, and add their own groups. Off by default, when Customize sidebar only shows or hides the `moreLinks`.
+   */
+  reorderable?: boolean;
 };
 
 export function SidebarSections({

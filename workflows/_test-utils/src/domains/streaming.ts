@@ -2320,7 +2320,6 @@ export function createStreamingTests(ctx: WorkflowTestContext, registry?: Workfl
             }),
           });
 
-          // @ts-expect-error - Type instantiation is excessively deep
           const agentStep = createStep(agent, {
             structuredOutput: { schema: articleSchema },
           });

@@ -27,9 +27,9 @@ import {
   spanQueryCapabilities,
   spanRowsPage,
 } from '../../__tests__/fixtures/spans';
-import type { SpanSelection } from '../span-detail-panel';
-import { SpansExplorerBody } from '../spans-explorer-body';
-import type { SpansExplorerPanelArgs } from '../spans-explorer-body';
+import type { SpanSelection } from '../../span-selection';
+import { StudioSpansExplorer } from './studio-spans-explorer';
+import type { SpansExplorerPanelArgs } from './studio-spans-explorer';
 import { OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@/domains/observability/list-polling';
 import { savedViewFromSearchParams } from '@/domains/observability/saved-view-state';
 import { SavedViewsProvider } from '@/domains/observability/saved-views';
@@ -61,7 +61,7 @@ const renderBody = (selection?: SpanSelection) => {
   const onSelectionChange = vi.fn<(selection: SpanSelection | undefined) => void>();
   const renderPanel = vi.fn<(args: SpansExplorerPanelArgs) => null>(() => null);
   renderWithProviders(
-    <SpansExplorerBody selection={selection} onSelectionChange={onSelectionChange} renderPanel={renderPanel} />,
+    <StudioSpansExplorer selection={selection} onSelectionChange={onSelectionChange} renderPanel={renderPanel} />,
   );
   return { onSelectionChange, renderPanel };
 };
@@ -83,7 +83,7 @@ const renderBodyAtUrl = (initial: string, savedViews?: SavedViewsSource) => {
   const body = (
     <SearchParamsHost initial={initial}>
       {urlState => (
-        <SpansExplorerBody
+        <StudioSpansExplorer
           selection={undefined}
           onSelectionChange={() => {}}
           renderPanel={() => null}
@@ -109,16 +109,16 @@ function BodyWithTracesColumns() {
   const traces = useTraceColumnPreferences();
   return (
     <>
-      <SpansExplorerBody selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />
+      <StudioSpansExplorer selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />
       <output data-testid="traces-columns">{traces.preferences.visibleColumns.join(',')}</output>
     </>
   );
 }
 
 const openColumnsMenu = async () => {
-  const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Columns' });
-  await waitFor(() => expect(button.disabled).toBe(false));
-  fireEvent.click(button);
+  // The host holds the picker's place with a disabled button until it knows what the store offers.
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Columns' }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 };
 
 const turnOnStreamingColumns = async () => {
@@ -130,7 +130,7 @@ const turnOnStreamingColumns = async () => {
 
 const currentSearchParams = () => new URLSearchParams(screen.getByTestId('search-params').textContent ?? '');
 
-describe('SpansExplorerBody', () => {
+describe('StudioSpansExplorer', () => {
   useFixedChartSize(1200, 800);
   // Base UI ScrollArea calls getAnimations once a ResizeObserver exists; jsdom has no Web Animations API.
   beforeAll(() => {
@@ -452,7 +452,7 @@ describe('SpansExplorerBody', () => {
       const renderPanel = vi.fn<(args: SpansExplorerPanelArgs) => null>(() => null);
       const onSelectionChange = vi.fn();
       const { rerender } = renderWithProviders(
-        <SpansExplorerBody selection={undefined} onSelectionChange={onSelectionChange} renderPanel={renderPanel} />,
+        <StudioSpansExplorer selection={undefined} onSelectionChange={onSelectionChange} renderPanel={renderPanel} />,
       );
       await screen.findByText('agent run: weather');
       await act(async () => {
@@ -462,7 +462,7 @@ describe('SpansExplorerBody', () => {
       const spans = renderPanel.mock.lastCall?.[0].spans;
       expect(spans).toContainEqual({ traceId: endedSpan.traceId, spanId: endedSpan.spanId });
       rerender(
-        <SpansExplorerBody
+        <StudioSpansExplorer
           selection={firstListedSpan}
           onSelectionChange={onSelectionChange}
           renderPanel={renderPanel}
@@ -512,6 +512,27 @@ describe('SpansExplorerBody', () => {
       fireEvent.click(await screen.findByText('agent run: weather'));
 
       expect(onSelectionChange).toHaveBeenCalledWith(undefined);
+    });
+  });
+
+  describe('while the first page loads', () => {
+    it('holds the time range until it lands', async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      setHandlers(spanRowsPage);
+      server.use(
+        http.post(SPANS_QUERY_URL, async () => {
+          await held;
+          return HttpResponse.json(spanRowsPage);
+        }),
+      );
+
+      renderBody();
+      const timeRange = await screen.findByRole('button', { name: 'Last 7 days', hidden: true });
+      expect(timeRange.hasAttribute('disabled')).toBe(true);
+
+      release();
+      await waitFor(() => expect(timeRange.hasAttribute('disabled')).toBe(false));
     });
   });
 
@@ -822,7 +843,7 @@ describe('SpansExplorerBody', () => {
 type SpanQueryBody = { timeRange: { from: string; to: string }; where?: unknown; orderBy?: Array<{ field: string }> };
 type AggregateBody = { timeRange: { from: string; to: string }; where?: unknown };
 
-describe('SpansExplorerBody histogram', () => {
+describe('StudioSpansExplorer histogram', () => {
   useFixedChartSize(1200, 800);
   beforeAll(() => {
     Element.prototype.getAnimations ??= () => [];
@@ -845,7 +866,7 @@ describe('SpansExplorerBody histogram', () => {
   }: {
     capabilities?: GetObservabilityCapabilitiesResponse;
     spans?: QuerySpansResult;
-    aggregate?: (body: AggregateBody) => Response;
+    aggregate?: (body: AggregateBody) => Response | Promise<Response>;
   } = {}) =>
     server.use(
       http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(capabilities)),
@@ -873,7 +894,7 @@ describe('SpansExplorerBody histogram', () => {
 
   const renderSettled = async () => {
     const { queryClient } = renderWithProviders(
-      <SpansExplorerBody selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />,
+      <StudioSpansExplorer selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />,
     );
     await screen.findByText('agent run: weather');
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -937,6 +958,32 @@ describe('SpansExplorerBody histogram', () => {
       const timeRange = onAggregate.mock.lastCall?.[0].timeRange;
       expect(Date.parse(timeRange?.to ?? '') - Date.parse(timeRange?.from ?? '')).toBe(24 * 60 * 60 * 1000);
       expect(timeRange).toEqual(onSpanQuery.mock.lastCall?.[0].timeRange);
+    });
+
+    it("holds the chart's place, without counts on the new range's axis, until the new counts arrive", async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      setHistogramHandlers({
+        aggregate: async body => {
+          // Only the new range's request waits, so the week's counts land first.
+          if (onAggregate.mock.calls.length > 1) await held;
+          return HttpResponse.json<AggregateSpansResponse>(spanCountsAggregate(body.timeRange));
+        },
+      });
+      await renderSettled();
+      const region = () => screen.getByRole('region', { name: 'Spans over time' });
+      expect(await within(region()).findByText(/21 spans/i)).toBeTruthy();
+
+      const picker = screen.getByRole('group', { name: 'Time range', hidden: true });
+      fireEvent.click(within(picker).getByRole('button', { name: 'Last 7 days', hidden: true }));
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Last 24 hours', hidden: true }));
+
+      await waitFor(() => expect(region().getAttribute('aria-busy')).toBe('true'));
+      expect(within(region()).queryByText(/spans, \d+ errors/i)).toBeNull();
+
+      release();
+      // The chart replaces the skeleton's region, so each try looks it up again.
+      await waitFor(() => expect(within(region()).getByText(/21 spans/i)).toBeTruthy());
     });
   });
 
@@ -1101,7 +1148,7 @@ describe('SpansExplorerBody histogram', () => {
       setHistogramHandlers({ spans: emptySpanRows });
 
       renderWithProviders(
-        <SpansExplorerBody selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />,
+        <StudioSpansExplorer selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />,
       );
 
       expect(await screen.findByRole('heading', { name: 'No spans for the last 7 days' })).toBeTruthy();

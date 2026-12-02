@@ -1,19 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { Panel } from 'react-resizable-panels';
 
-import { getAllSpanIds } from '../../hooks/get-all-span-ids';
 import { useTraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSpanRecord } from '../../types';
 import { getSignalLabel, getSpanSignal } from '../../utils/span-signal';
 import { formatHierarchicalSpans } from '../format-hierarchical-spans';
-import { TraceSpanTimeline } from '../trace-span-timeline';
 import type { TraceStreamingTimings } from '../trace-span-timeline';
-import { TraceSpanTree } from '../trace-span-tree';
 import type { TraceSpanTreeProps } from '../trace-span-tree';
+import { TraceSpanTreeSkeleton } from '../trace-span-tree-skeleton';
+import { TracesErrorContent } from '../traces-error-content';
 import { useTracePanel } from './trace-panel-context';
 import type { TracePanelSpan } from './trace-panel-context';
+import { TracePanelSpanRows } from './trace-panel-span-rows';
 import { Button } from '@/ds/components/Button';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { Notice } from '@/ds/components/Notice';
@@ -53,10 +53,11 @@ export interface TracePanelMainProps {
   spans: ReactNode;
 }
 
-/** The main column: toolbar, then notices above the spans. A trace without spans says so instead. */
+/**
+ * The main column: toolbar, then notices above the spans. It only lays its slots out: the part in `spans`
+ * knows its data, so it draws its own loading and empty states (`TracePanel.Spans` says when a trace has no span).
+ */
 export function TracePanelMain({ toolbar, notices, spans }: TracePanelMainProps) {
-  const { spans: traceSpans, isLoading } = useTracePanel();
-  if (!isLoading && !traceSpans?.length) return <DataPanel.NoData>No spans found for this trace.</DataPanel.NoData>;
   return (
     <>
       {toolbar}
@@ -163,7 +164,7 @@ export interface TracePanelSpansProps {
 /**
  * The trace's spans as a tree or a timeline (the root's span layout), filtered by the search. Both
  * layouts share the selection and the expanded rows. They stay mounted with no match, because the
- * search field must stay reachable to clear the query.
+ * search field must stay reachable to clear the query. A trace that settled with no span says so instead.
  */
 export function TracePanelSpans({
   featuredSpanIds,
@@ -173,10 +174,10 @@ export function TracePanelSpans({
   leading,
   renderRowTrailing,
 }: TracePanelSpansProps) {
-  const { spans, isLoading, anchorSpanId, rootSpan, selectedSpanId, selectSpan, query, spanView } = useTracePanel();
+  const { spans, anchorSpanId, rootSpan, query } = useTracePanel();
 
   const labels = useMemo(() => getSignalLabels(traceSpans), [traceSpans]);
-  // Kept stable: the rows re-expand whenever the spans change identity.
+  // Kept stable: the search and the tree are rebuilt whenever the spans change identity.
   const labelledSpans = useMemo(() => {
     if (labels.size === 0) return spans ?? NO_SPANS;
     return (spans ?? NO_SPANS).map(span => {
@@ -198,34 +199,43 @@ export function TracePanelSpans({
     [matches, payloadOnlyMatchIds, anchorSpanId],
   );
 
-  const [expandedSpanIds, setExpandedSpanIds] = useState<string[]>([]);
-  useEffect(() => {
-    if (hierarchicalSpans.length > 0) setExpandedSpanIds(getAllSpanIds(hierarchicalSpans));
-  }, [hierarchicalSpans]);
+  if (!spans?.length) return <DataPanel.NoData>No spans found for this trace.</DataPanel.NoData>;
 
-  const viewProps = {
-    hierarchicalSpans,
-    onSpanClick: (id: string) => selectSpan(selectedSpanId === id ? undefined : id),
-    selectedSpanId,
-    expandedSpanIds,
-    setExpandedSpanIds,
-    featuredSpanIds,
-    revealSpanId: featuredSpanIds?.at(-1),
-    isLoading,
-    leadingSlot: leading,
-  };
   const rootTimings =
     streamingTimings && rootSpan && !anchorSpanId ? { ...streamingTimings, startedAt: rootSpan.startedAt } : undefined;
 
   return (
     <>
-      {spanView === 'timeline' ? (
-        <TraceSpanTimeline {...viewProps} streamingTimings={rootTimings} />
-      ) : (
-        <TraceSpanTree {...viewProps} renderTrailing={renderRowTrailing} />
-      )}
-      {!isLoading && hierarchicalSpans.length === 0 && <DataPanel.NoData>No spans match your search.</DataPanel.NoData>}
+      {/* A new query starts from every row expanded, so the reader's collapses never hide a match. */}
+      <TracePanelSpanRows
+        key={query}
+        hierarchicalSpans={hierarchicalSpans}
+        featuredSpanIds={featuredSpanIds}
+        streamingTimings={rootTimings}
+        leading={leading}
+        renderRowTrailing={renderRowTrailing}
+      />
+      {hierarchicalSpans.length === 0 && <DataPanel.NoData>No spans match your search.</DataPanel.NoData>}
     </>
+  );
+}
+
+/** The spans while the host loads the trace: render it in the main column's `spans` slot. */
+export function TracePanelSpansSkeleton() {
+  return <TraceSpanTreeSkeleton />;
+}
+
+export interface TracePanelSpansErrorProps {
+  /** The error the host's request for the trace's spans failed with. */
+  error: unknown;
+}
+
+/** The span tree's place when the host's request for the trace's spans failed. */
+export function TracePanelSpansError({ error }: TracePanelSpansErrorProps) {
+  return (
+    <div className="flex min-h-32 items-center justify-center p-4">
+      <TracesErrorContent error={error} resource="trace" errorTitle="Failed to load trace" />
+    </div>
   );
 }
 
