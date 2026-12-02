@@ -51,6 +51,10 @@ const projPins = async ({ call, store, runtime }: World) => {
   return (await knowledgeDeliveredPins(run, { maxPins: 20, maxTokens: 500 }, true)).map(pin => pin.text);
 };
 
+/** An ambiguity names the same refs as main, maybe in another order (see run.ts). */
+const sortRefs = (message: string) =>
+  message.replace(/refs: (.*)\.$/, (_, refs: string) => `refs: ${refs.split(', ').sort().join(', ')}.`);
+
 describe("create: 'on-write' reads the same as creating at start", () => {
   it('lists a declared description before the first write', async () => {
     const { eager, lazy } = await both({ access: owner, description: 'Project space' }, {}, projListing);
@@ -198,7 +202,7 @@ describe("create: 'on-write' is no more destructive than creating at start", () 
               : op === 'move'
                 ? { op, page: ref, scope: 'org:acme', parent: other.id }
                 : { op, page: ref, into: other.id };
-          return { result: await outcome(w.call('knowledge_page', held, input)), alive: await alive(w, id) };
+          return { result: sortRefs(await outcome(w.call('knowledge_page', held, input))), alive: await alive(w, id) };
         });
         expect(eager.alive).toBe(true);
         expect(lazy).toEqual(eager);
@@ -325,5 +329,60 @@ describe("create: 'on-write' search before any write run (trade-offs)", () => {
     );
     expect(eager).toMatch(/"proj:p1" not found/);
     expect(lazy).toMatch(/"proj:zz" not found/);
+  });
+});
+
+describe("create: 'on-write' refusals leave no scope behind", () => {
+  const outcome = (promise: Promise<Record<string, any>>) =>
+    promise.then(
+      () => 'ok',
+      (error: Error) => error.message.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '<id>'),
+    );
+  const ownerOrg = { 'org:$orgId': { access: owner } } satisfies KnowledgeScopeDeclarations;
+  const rows = async ({ store }: World) => (await store.getScopesByAddress(['proj:p1'])).length;
+
+  for (const withDecoy of [false, true]) {
+    for (const ref of ['proj:p1', 'Proj:p1', 'proj:P1', ' proj:p1']) {
+      for (const op of ['delete', 'move', 'merge'] as const) {
+        it(`${op} of "${ref}"${withDecoy ? ' with a page of that name' : ''} is refused as before, creating nothing`, async () => {
+          const { eager, lazy } = await both({ access: owner }, ownerOrg, async w => {
+            const id = withDecoy
+              ? (
+                  await w.call('knowledge_page', ['org:acme'], {
+                    op: 'write',
+                    scope: 'org:acme',
+                    name: 'proj:p1',
+                    body: 'decoy',
+                  })
+                ).page.id
+              : undefined;
+            const { page: other } = await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'O' });
+            const input =
+              op === 'delete'
+                ? { op, page: ref }
+                : op === 'move'
+                  ? { op, page: ref, scope: 'org:acme', parent: other.id }
+                  : { op, page: ref, into: other.id };
+            const result = sortRefs(await outcome(w.call('knowledge_page', held, input)));
+            const page = id ? await w.store.getPage({ id, read: 'all' }) : undefined;
+            return { result, decoy: id ? page?.body === 'decoy' && !page.deletedAt : null, rows: await rows(w) };
+          });
+          expect(eager.result).not.toBe('ok');
+          expect({ ...lazy, rows: 1 }).toEqual(eager);
+          expect(lazy.rows).toBe(0);
+        });
+      }
+    }
+  }
+
+  it('merging a page into the scope is refused, creating nothing', async () => {
+    const { eager, lazy } = await both({ access: owner }, ownerOrg, async w => {
+      const { page } = await w.call('knowledge_page', held, { op: 'write', scope: 'org:acme', name: 'Src' });
+      const result = await outcome(w.call('knowledge_page', held, { op: 'merge', page: page.id, into: 'proj:p1' }));
+      const source = await w.store.getPage({ id: page.id, read: 'all' });
+      return { refused: result !== 'ok', source: !!source && !source.deletedAt, rows: await rows(w) };
+    });
+    expect(eager).toEqual({ refused: true, source: true, rows: 1 });
+    expect(lazy).toEqual({ refused: true, source: true, rows: 0 });
   });
 });
