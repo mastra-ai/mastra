@@ -3,7 +3,10 @@
 import type { AddDatasetItemParams, DatasetRecord } from '@mastra/client-js';
 import { createContext, useContext, useState } from 'react';
 import type { ReactNode } from 'react';
+import { parseJsonField, parseToolMocksField, parseTrajectoryField } from '../utils/item-fields';
+import type { ItemFieldError } from '../utils/item-fields';
 import { isExpectedTrajectory, isToolMocks } from '../utils/item-payload-guards';
+import { DatasetItemFields } from './dataset-item-fields-compound';
 import { DatasetPickerLoadError } from './dataset-picker-load-error';
 import { Button } from '@/ds/components/Button';
 import { CodeEditor } from '@/ds/components/CodeEditor';
@@ -134,29 +137,16 @@ export function DatasetPickerSkeleton() {
   );
 }
 
-type ParsedItem = { item: SavedItem } | { error: string };
-
-function parseItem(values: SaveAsDatasetItemInitialValues): ParsedItem {
-  const parse = (text: string): { value: unknown } | undefined => {
-    try {
-      return { value: JSON.parse(text) };
-    } catch {
-      return undefined;
-    }
-  };
-
-  const input = parse(values.input);
-  if (!input) return { error: 'Input must be valid JSON' };
-  const groundTruth = values.groundTruth.trim() ? parse(values.groundTruth) : { value: undefined };
-  if (!groundTruth) return { error: 'Ground Truth must be valid JSON' };
-  const trajectory = values.trajectory?.trim() ? parse(values.trajectory) : { value: undefined };
-  if (!trajectory || !isExpectedTrajectory(trajectory.value))
-    return { error: 'Expected Trajectory must be valid JSON' };
-  const toolMocks = values.toolMocks?.trim() ? parse(values.toolMocks) : { value: undefined };
-  if (!toolMocks) return { error: 'Tool Mocks must be valid JSON' };
-  if (toolMocks.value !== undefined && !isToolMocks(toolMocks.value))
-    return { error: 'Tool Mocks must be a JSON array' };
-
+/** The item to save, or the first field that cannot be sent. */
+function parseItem(values: SaveAsValues): { item: SavedItem } | { error: ItemFieldError } {
+  const input = parseJsonField('input', values.input, 'Input', { required: true });
+  if ('error' in input) return input;
+  const groundTruth = parseJsonField('groundTruth', values.groundTruth, 'Ground truth');
+  if ('error' in groundTruth) return groundTruth;
+  const trajectory = parseTrajectoryField(values.trajectory);
+  if ('error' in trajectory) return trajectory;
+  const toolMocks = parseToolMocksField(values.toolMocks);
+  if ('error' in toolMocks) return toolMocks;
   return {
     item: {
       input: input.value,
@@ -167,6 +157,8 @@ function parseItem(values: SaveAsDatasetItemInitialValues): ParsedItem {
   };
 }
 
+type SaveAsValues = { input: string; groundTruth: string; trajectory: string; toolMocks: string };
+
 type SaveAsFormProps = Pick<SaveAsDatasetItemDialogProps, 'initialValues' | 'source' | 'picker' | 'onClose'> & {
   /** Saves the item to the picked dataset, tracked: `run` resolves `true` once saved. */
   saving: { run: (item: SavedItem) => Promise<boolean>; isRunning: boolean };
@@ -175,59 +167,36 @@ type SaveAsFormProps = Pick<SaveAsDatasetItemDialogProps, 'initialValues' | 'sou
 
 /** The item's editors, seeded from the initial values each time the panel opens. */
 function SaveAsForm({ initialValues, source, picker, onClose, saving, canSave }: SaveAsFormProps) {
-  const [values, setValues] = useState({
+  const [values, setValues] = useState<SaveAsValues>({
     input: initialValues.input,
     groundTruth: initialValues.groundTruth,
     trajectory: initialValues.trajectory ?? '',
     toolMocks: initialValues.toolMocks ?? '',
   });
-  const edit = (field: keyof typeof values) => (value: string) =>
+  const [formError, setFormError] = useState<ItemFieldError>();
+  const edit = (field: keyof SaveAsValues) => (value: string) => {
     setValues(current => ({ ...current, [field]: value }));
+    setFormError(undefined);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const parsed = parseItem(values);
-    if ('error' in parsed) {
-      toast.error(parsed.error);
-      return;
-    }
+    if ('error' in parsed) return setFormError(parsed.error);
     // The source is passed through as is; it is not editable here.
-    if (await saving.run({ ...parsed.item, ...(source ? { source } : {}) })) onClose();
+    if (await saving.run(source ? { ...parsed.item, source } : parsed.item)) onClose();
   };
 
   return (
     <Form onSubmit={handleSubmit}>
       {picker}
 
-      <Field>
-        <FieldLabel required>Input (JSON)</FieldLabel>
-        <CodeEditor value={values.input} onChange={edit('input')} showCopyButton={false} className="min-h-30" />
-      </Field>
-
-      <Field>
-        <FieldLabel>Ground Truth (JSON, optional)</FieldLabel>
-        <CodeEditor
-          value={values.groundTruth}
-          onChange={edit('groundTruth')}
-          showCopyButton={false}
-          className="min-h-20"
-        />
-      </Field>
-
-      <Field>
-        <FieldLabel>Expected Trajectory (JSON, optional)</FieldLabel>
-        <CodeEditor
-          value={values.trajectory}
-          onChange={edit('trajectory')}
-          showCopyButton={false}
-          className="min-h-20"
-        />
-      </Field>
-
-      <Field>
-        <FieldLabel>Tool Mocks (JSON, optional)</FieldLabel>
-        <CodeEditor value={values.toolMocks} onChange={edit('toolMocks')} showCopyButton={false} className="min-h-20" />
-      </Field>
+      <DatasetItemFields errors={{ form: formError }}>
+        <DatasetItemFields.Input value={values.input} onChange={edit('input')} className="min-h-30" />
+        <DatasetItemFields.GroundTruth value={values.groundTruth} onChange={edit('groundTruth')} />
+        <DatasetItemFields.Trajectory value={values.trajectory} onChange={edit('trajectory')} />
+        <DatasetItemFields.ToolMocks value={values.toolMocks} onChange={edit('toolMocks')} />
+      </DatasetItemFields>
 
       <div className="flex justify-end gap-2 pt-4">
         <Button icon={<IconCrossMedium />} type="button" onClick={onClose}>

@@ -14,6 +14,18 @@ export { useAllDatasetVersions } from './hooks/use-all-dataset-versions';
 export { useDatasetItemsCopy } from './hooks/use-dataset-items-copy';
 export type { NewDatasetFields } from './hooks/use-dataset-items-copy';
 export { copyOfItem } from './utils/dataset-item-copy';
+export { DatasetItemFields } from './components/dataset-item-fields-compound';
+export type { DatasetItemFieldsErrors, DatasetItemJsonFieldProps } from './components/dataset-item-fields';
+export {
+  parseJsonField,
+  parseJsonOrTextField,
+  parseObjectField,
+  parseToolMocksField,
+  parseTrajectoryField,
+} from './utils/item-fields';
+export type { ItemFieldError, ItemFieldResult, ItemJsonField } from './utils/item-fields';
+export { parseFieldErrors } from './utils/item-field-errors';
+export type { FieldErrors } from './utils/item-field-errors';
 export type { DatasetCopyProgress, DatasetItemCopy, OnDatasetCopyProgress } from './utils/dataset-item-copy';
 export { useTargetAgentTools } from './hooks/use-target-agent-tools';
 export type { DatasetVersion } from '@mastra/react/hooks/datasets';

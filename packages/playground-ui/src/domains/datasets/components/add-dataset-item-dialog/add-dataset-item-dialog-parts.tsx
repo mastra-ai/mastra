@@ -1,13 +1,13 @@
 import type { AddDatasetItemParams, DatasetRecord } from '@mastra/client-js';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import { parseFieldErrors } from '../../utils/item-field-errors';
+import type { FieldErrors } from '../../utils/item-field-errors';
+import { DatasetItemFields } from '../dataset-item-fields-compound';
 import { AddDatasetItemPendingContext } from './add-dataset-item-pending';
 import { buildAddItemPayload } from './build-add-item-payload';
 import type { AddItemDraft, AddItemError, AddItemField } from './build-add-item-payload';
 import { CollapsibleSettingsRow } from './collapsible-settings-row';
-import { DatasetFieldErrors } from './dataset-field-errors';
-import { parseFieldErrors } from './field-errors';
-import type { FieldErrors } from './field-errors';
 import { TrajectoryEditor } from './trajectory-editor';
 import { toTrajectoryStepRow } from './trajectory-types';
 import type { TrajectoryExpectation } from './trajectory-types';
@@ -125,21 +125,12 @@ const GROUND_TRUTH_PLACEHOLDER = '{ "text": "The answer you expect" }';
 /** Copying an editor that holds nothing worth copying is noise. */
 const hasContent = (value: string) => !['', '{}'].includes(value.trim());
 
-/** Only JSON can be formatted; offering it on plain text would only fail. */
-const isJson = (value: string) => {
-  try {
-    JSON.parse(value);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 const STEP_COUNT = Object.keys(STEPS).length;
 
 const STEP_OF_FIELD: Record<AddItemField, WizardStep> = {
   input: 1,
   groundTruth: 1,
+  metadata: 1,
   toolMocks: 2,
   requestContext: 3,
   expectedTrajectory: 3,
@@ -260,8 +251,6 @@ function AddDatasetItemForm({
   };
 
   const errorOf = (field: AddItemField) => (formError?.field === field ? formError.message : undefined);
-  const apiErrorsOf = (field: AddItemField) => (apiErrors?.field === field ? apiErrors.errors : []);
-  const isInvalid = (field: AddItemField) => Boolean(errorOf(field)) || apiErrorsOf(field).length > 0;
 
   const editField = (field: 'input' | 'groundTruth' | 'toolMocks' | 'requestContext') => (value: string) => {
     update(() => ({ [field]: value }));
@@ -273,95 +262,78 @@ function AddDatasetItemForm({
       <WizardHeader step={step} />
 
       <DialogBody>
-        {/* Every step stays mounted so what was entered survives going back and forth. */}
-        <div hidden={step !== 1} className={cn('flex flex-col gap-6', stepTransition)}>
-          {picker}
+        <DatasetItemFields errors={{ form: formError, api: apiErrors }}>
+          {/* Every step stays mounted so what was entered survives going back and forth. */}
+          <div hidden={step !== 1} className={cn('flex flex-col gap-6', stepTransition)}>
+            {picker}
 
-          <div className="grid items-start gap-5 sm:grid-cols-2">
-            <Field invalid={isInvalid('input')}>
-              <FieldLabel required>Input</FieldLabel>
-              <FieldDescription>What the target receives when this item runs. JSON or plain text.</FieldDescription>
-              <CodeEditor
+            <div className="grid items-start gap-5 sm:grid-cols-2">
+              <DatasetItemFields.Input
                 value={draft.input}
                 onChange={editField('input')}
-                aria-label="Input"
-                showCopyButton={hasContent(draft.input)}
-                showFormatButton={hasContent(draft.input) && isJson(draft.input)}
+                label="Input"
+                description="What the target receives when this item runs. JSON or plain text."
                 className="h-[220px]"
               />
-              <FieldError>{errorOf('input')}</FieldError>
-              <DatasetFieldErrors field="input" errors={apiErrorsOf('input')} />
-            </Field>
-            <Field invalid={isInvalid('groundTruth')}>
-              <FieldLabel>Ground truth</FieldLabel>
-              <FieldDescription>The expected answer scorers compare against. JSON or plain text.</FieldDescription>
-              <CodeEditor
+              <DatasetItemFields.GroundTruth
                 value={draft.groundTruth}
                 onChange={editField('groundTruth')}
-                aria-label="Ground truth"
+                label="Ground truth"
+                description="The expected answer scorers compare against. JSON or plain text."
                 placeholder={GROUND_TRUTH_PLACEHOLDER}
-                showCopyButton={hasContent(draft.groundTruth)}
-                showFormatButton={hasContent(draft.groundTruth) && isJson(draft.groundTruth)}
                 className="h-[220px]"
               />
-              <FieldError>{errorOf('groundTruth')}</FieldError>
-              <DatasetFieldErrors field="groundTruth" errors={apiErrorsOf('groundTruth')} />
-            </Field>
+            </div>
           </div>
-        </div>
 
-        <div hidden={step !== 2} className={stepTransition}>
-          <Field invalid={isInvalid('toolMocks')}>
-            <CodeEditor
+          <div hidden={step !== 2} className={stepTransition}>
+            <DatasetItemFields.ToolMocks
               value={draft.toolMocks}
               onChange={editField('toolMocks')}
-              aria-label="Tool mocks JSON"
+              label={null}
+              editorLabel="Tool mocks JSON"
               placeholder={TOOL_MOCKS_PLACEHOLDER}
-              showCopyButton={hasContent(draft.toolMocks)}
-              showFormatButton={hasContent(draft.toolMocks)}
               className="h-80"
             />
-            <FieldError>{errorOf('toolMocks')}</FieldError>
-            <DatasetFieldErrors field="toolMocks" errors={apiErrorsOf('toolMocks')} />
-          </Field>
-        </div>
+          </div>
 
-        <div hidden={step !== 3} className={stepTransition}>
-          <SettingsContainer>
-            <CollapsibleSettingsRow
-              label="Request context"
-              description="Values passed to the target when this item runs."
-              enabled={draft.requestContextEnabled}
-              onEnabledChange={requestContextEnabled => update(() => ({ requestContextEnabled }))}
-              errorMsg={errorOf('requestContext')}
-            >
-              <CodeEditor
-                value={draft.requestContext}
-                onChange={editField('requestContext')}
-                aria-label="Request context JSON"
-                placeholder={requestContextPlaceholder(target?.requestContextSchema)}
-                showCopyButton={hasContent(draft.requestContext)}
-                showFormatButton={hasContent(draft.requestContext)}
-                className="min-h-[120px]"
-              />
-            </CollapsibleSettingsRow>
-            <CollapsibleSettingsRow
-              label="Expected trajectory"
-              description="The steps the target should take to produce its answer."
-              enabled={draft.trajectoryEnabled}
-              onEnabledChange={trajectoryEnabled => update(() => ({ trajectoryEnabled }))}
-              errorMsg={errorOf('expectedTrajectory')}
-            >
-              <TrajectoryEditor
-                ordering={draft.ordering}
-                onOrderingChange={ordering => update(() => ({ ordering }))}
-                steps={draft.trajectorySteps}
-                onStepsChange={change => update(current => ({ trajectorySteps: change(current.trajectorySteps) }))}
-                toolNames={target?.toolNames ?? []}
-              />
-            </CollapsibleSettingsRow>
-          </SettingsContainer>
-        </div>
+          <div hidden={step !== 3} className={stepTransition}>
+            <SettingsContainer>
+              <CollapsibleSettingsRow
+                label="Request context"
+                description="Values passed to the target when this item runs."
+                enabled={draft.requestContextEnabled}
+                onEnabledChange={requestContextEnabled => update(() => ({ requestContextEnabled }))}
+                errorMsg={errorOf('requestContext')}
+              >
+                <CodeEditor
+                  value={draft.requestContext}
+                  onChange={editField('requestContext')}
+                  aria-label="Request context JSON"
+                  placeholder={requestContextPlaceholder(target?.requestContextSchema)}
+                  showCopyButton={hasContent(draft.requestContext)}
+                  showFormatButton={hasContent(draft.requestContext)}
+                  className="min-h-[120px]"
+                />
+              </CollapsibleSettingsRow>
+              <CollapsibleSettingsRow
+                label="Expected trajectory"
+                description="The steps the target should take to produce its answer."
+                enabled={draft.trajectoryEnabled}
+                onEnabledChange={trajectoryEnabled => update(() => ({ trajectoryEnabled }))}
+                errorMsg={errorOf('expectedTrajectory')}
+              >
+                <TrajectoryEditor
+                  ordering={draft.ordering}
+                  onOrderingChange={ordering => update(() => ({ ordering }))}
+                  steps={draft.trajectorySteps}
+                  onStepsChange={change => update(current => ({ trajectorySteps: change(current.trajectorySteps) }))}
+                  toolNames={target?.toolNames ?? []}
+                />
+              </CollapsibleSettingsRow>
+            </SettingsContainer>
+          </div>
+        </DatasetItemFields>
       </DialogBody>
 
       <DialogFooter>
