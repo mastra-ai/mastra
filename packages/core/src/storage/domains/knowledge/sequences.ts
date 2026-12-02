@@ -825,7 +825,8 @@ export interface KnowledgeSequenceItemReads {
   last(): Promise<string | null>;
   /**
    * For each request, the two nearest stored positions past `position` on `side` (`after`: greater,
-   * ascending; `before`: less, descending), with their holders; fewer when there are fewer. In request order.
+   * ascending; `before`: less, descending), not among its `exclude`, with their holders; fewer when
+   * there are fewer. In request order.
    */
   nearest(requests: KnowledgeSequenceNearestRequest[]): Promise<KnowledgeSequenceHolder[][]>;
 }
@@ -834,6 +835,8 @@ export interface KnowledgeSequenceItemReads {
 export interface KnowledgeSequenceNearestRequest {
   position: string;
   side: 'after' | 'before';
+  /** Stored positions to skip: keys the call already moved their items away from. */
+  exclude?: string[];
 }
 
 /** A stored position and the item holding it. */
@@ -963,12 +966,16 @@ export async function planKnowledgeSequenceItemUpserts(
     });
   const holds = (externalId: string, position: string) => now.get(externalId)?.position === position;
   // The nearest stored key past `at` still held by its stored item: a key the call moved away from
-  // is free now, so placement reads past it, as a call per item would.
+  // is free now, so placement reads past it, as a call per item would. A read past `from` skips the
+  // keys the call vacated there, so a run of moved neighbours costs one read, not one per pair.
   const storedNext = async (at: string, side: 'after' | 'before', skip: string) => {
     for (let from = at; ;) {
       let gap = covering(from, side);
       if (!gap) {
-        await readGaps([{ position: from, side }]);
+        const exclude = [...storedAt.keys()].filter(
+          position => (side === 'after' ? position > from : position < from) && vacated(position),
+        );
+        await readGaps([exclude.length > 0 ? { position: from, side, exclude } : { position: from, side }]);
         gap = gaps[gaps.length - 1]!;
       }
       const live = gap.rows.find(
