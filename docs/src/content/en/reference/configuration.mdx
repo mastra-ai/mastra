@@ -919,6 +919,7 @@ Configures the [built-in MCP server](/docs/server/mcp) that exposes your agents,
 | `exclude` | `{ agents?: string[]; workflows?: string[]; tools?: string[] }` | `undefined` | Never exposed. Each entry matches a primitive's `id` or its registration key. Takes precedence over `include`. |
 | `serverInfo` | `{ name?: string; version?: string; title?: string; instructions?: string }` | `undefined` | Server identity reported to MCP clients. |
 | `oauth` | `{ resource?: string; requireAudience?: boolean; authorizationServers?: string[]; scopesSupported?: string[] }` | `undefined` | OAuth discovery and token audience settings. See [`server.mcp.oauth`](#servermcpoauth). |
+| `card` | `object \| false` | `{}` | The endpoint's public [MCP Server Card](/docs/server/mcp#server-card). `false` stops serving it. See [`server.mcp.card`](#servermcpcard). |
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -963,6 +964,38 @@ export const mastra = new Mastra({
     }),
     mcp: {
       oauth: { resource: 'https://my-app.example.com/api/mcp' },
+    },
+  },
+})
+```
+
+### `server.mcp.card`
+
+**Type:** `object | false`\
+**Default:** `{}`
+
+Overrides for the [MCP Server Card](/docs/server/mcp#server-card) served at `<endpoint>/server-card`. Every field is optional. The card is experimental and its shape may change. Mastra checks `name`, `title`, `description`, `url`, and `websiteUrl` at startup, and an invalid value stops the server with an error naming the field. `repository` and `icons` are published as given.
+
+| Property | Type | Default | Description | |
+| - | - | - | - | - |
+| `name` | `string` | `serverInfo.name` when it's already a valid card name, otherwise the endpoint host in reverse-DNS order, then `/mastra` | Reverse-DNS name with exactly one `/`, for example `com.example/assistant`. | |
+| `title` | `string` | `serverInfo.title`, then `serverInfo.name`, skipping blank values | Display name, 1 to 100 characters. | |
+| `description` | `string` | `'Mastra server exposing agents, workflows, and tools over MCP'` | 1 to 100 characters. | |
+| `websiteUrl` | `string` | `undefined` | Homepage or documentation URL, as an absolute `http` or `https` URL that's a valid RFC 3986 URI as written. | |
+| `repository` | `{ url: string; source: string; subfolder?: string; id?: string }` | `undefined` | Where the server's source code lives. | |
+| `icons` | `{ src: string; mimeType?: string; sizes?: string[]; theme?: 'light' \| 'dark' }[]` | `undefined` | Icons clients can show for the server. | |
+| `url` | `string` | `oauth.resource`, then the URL the card was requested under | Public URL of the MCP endpoint, as an absolute `http` or `https` URL without credentials. Templates such as `{baseUrl}/mcp` and URLs that aren't valid RFC 3986 URIs, such as ones with an invalid escape like `%zz`, aren't accepted. The card lists the URL in normalized form. Set it behind a proxy so the card names the public URL. | |
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    mcp: {
+      card: {
+        name: 'com.example/assistant',
+        url: 'https://my-app.example.com/api/mcp',
+      },
     },
   },
 })
@@ -1255,6 +1288,33 @@ export const mastra = new Mastra({
 ```
 
 Sending either shutdown signal again during the drain bypasses it and terminates the process immediately.
+
+### server.drain
+
+**Type:** `'run' | 'step'`\
+**Default:** `'run'`
+
+How `mastra.shutdown()` drains evented workflow runs (including durable agent runs) after the server receives `SIGINT` or `SIGTERM`. Both values share the [`server.drainTimeout`](#serverdraintimeout) window.
+
+- `'run'`: The instance keeps taking workflow events while it waits for its in-flight runs to reach a finished or suspended state.
+- `'step'`: Once the HTTP drain is over, the instance stops taking workflow events and finishes the steps it's executing. Another instance on the same PubSub backend continues each run from its next step. The instance still waits, up to `drainTimeout`, for the runs it started to finish there, so it doesn't exit sooner.
+
+Use `'step'` for rolling deploys, where another instance is running while this one shuts down. It's supported on Redis Streams and Valkey Streams, while a PubSub backend that doesn't redeliver unacknowledged events makes Mastra log a warning and behave as `'run'`. Don't use it with Google Cloud Pub/Sub, where a step still running when shutdown begins can run twice.
+
+An agent run that outlives this instance keeps executing on the other one, but clients subscribed to its thread stop receiving its output and their stream ends with an error.
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    drainTimeout: 60000,
+    drain: 'step',
+  },
+})
+```
+
+See [hand runs over during a rolling deploy](/docs/deployment/mastra-server#hand-runs-over-during-a-rolling-deploy) for the limits of `'step'`.
 
 ### server.studioBase
 
