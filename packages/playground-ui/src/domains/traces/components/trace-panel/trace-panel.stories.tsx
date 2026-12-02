@@ -1,6 +1,6 @@
 import { EntityType, SpanType } from '@mastra/core/observability';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { expect, waitFor } from 'storybook/test';
 
 import type { LightSpanRecord } from '../../types';
@@ -70,6 +70,15 @@ interface StoryPanelProps {
  * Every part of the panel, each in its slot. The data comes from the story, as it would from any host:
  * nothing inside the panel fetches.
  */
+/** Counts how often the span column mounts its content, for stories that check it never does. */
+const spanMounts = { count: 0 };
+function CountSpanMounts() {
+  useEffect(() => {
+    spanMounts.count += 1;
+  }, []);
+  return null;
+}
+
 function FullComposition({ spans, variant, spanView, streamed, keepSpan }: StoryPanelProps) {
   const [traceId, setTraceId] = useState<string | undefined>(rootSpan.traceId);
   return (
@@ -132,11 +141,14 @@ function FullComposition({ spans, variant, spanView, streamed, keepSpan }: Story
               />
             }
             span={
-              <TracePanel.SpanDetail span={undefined}>
-                <SpanDataPanel.Tab value="details">
-                  <SpanDataPanel.Details />
-                </SpanDataPanel.Tab>
-              </TracePanel.SpanDetail>
+              <>
+                <CountSpanMounts />
+                <TracePanel.SpanDetail span={undefined}>
+                  <SpanDataPanel.Tab value="details">
+                    <SpanDataPanel.Details />
+                  </SpanDataPanel.Tab>
+                </TracePanel.SpanDetail>
+              </>
             }
           />
         }
@@ -270,10 +282,15 @@ export const KeptSpanColumnNarrow: Story = {
       <FullComposition {...args} />
     </div>
   ),
+  beforeEach: () => {
+    spanMounts.count = 0;
+  },
   play: async ({ canvasElement }) => {
     await waitFor(() => expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThan(0));
     await expect(columnWidth(canvasElement, 'trace-span')).toBeUndefined();
     await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
+    // Not even mounted for a frame before the body was measured.
+    await expect(spanMounts.count).toBe(0);
   },
 };
 

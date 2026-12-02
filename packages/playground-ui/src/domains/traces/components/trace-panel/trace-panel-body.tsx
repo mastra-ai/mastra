@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Group, Panel, useGroupRef } from 'react-resizable-panels';
 import type { Layout } from 'react-resizable-panels';
@@ -13,13 +13,17 @@ const SIDE_MIN = 280;
 const MAIN_MIN = 384;
 const SPAN_MIN = 384;
 
-/** The body's rendered width, or `undefined` before it is laid out (and where nothing lays out, as in jsdom). */
+/**
+ * The body's rendered width: `undefined` until it is measured, `null` where nothing lays out (as in
+ * jsdom). Measured in a layout effect, so the first paint already uses it.
+ */
 function useElementWidth() {
   const [element, setElement] = useState<HTMLElement | null>(null);
-  const [width, setWidth] = useState<number>();
-  useEffect(() => {
-    if (!element || !('ResizeObserver' in globalThis)) return;
-    const measure = () => setWidth(element.clientWidth || undefined);
+  const [width, setWidth] = useState<number | null>();
+  useLayoutEffect(() => {
+    if (!element) return;
+    if (!('ResizeObserver' in globalThis)) return setWidth(null);
+    const measure = () => setWidth(element.clientWidth || null);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -62,8 +66,9 @@ export interface TracePanelBodyProps {
   /** The column in the middle, typically a `TracePanel.Main`; it takes the room the others leave. */
   main: ReactNode;
   /**
-   * The resizable column on the right, shown while a span is open (or always, when the root has
-   * `keepSpan`); typically a `TracePanel.SpanDetail`.
+   * The resizable column on the right, shown while a span is open; typically a `TracePanel.SpanDetail`.
+   * With the root's `keepSpan` it also shows with no span open, but only while the body is wide enough
+   * for every column at its minimum width; narrower, it stays hidden so the main column keeps its room.
    */
   span?: ReactNode;
 }
@@ -85,7 +90,9 @@ export function TracePanelBody({ side, main, span }: TracePanelBodyProps) {
   // A kept span column only shows while the drawer fits it beside the others at their minimum widths;
   // otherwise it would squeeze the main column below what the timeline needs. An open span always shows.
   const { ref: measureRef, width } = useElementWidth();
-  const fitsKeptSpan = width === undefined || width >= (side ? SIDE_MIN : 0) + MAIN_MIN + SPAN_MIN;
+  // Unmeasured, it stays unmounted rather than mounting and dropping on a narrow body; where nothing
+  // can be measured it shows.
+  const fitsKeptSpan = width !== undefined && (width === null || width >= (side ? SIDE_MIN : 0) + MAIN_MIN + SPAN_MIN);
   const showSpan = !!span && (!!selectedSpanId || (keepSpan && fitsKeptSpan));
 
   // The side and span columns are sized in pixels: they keep their width when the drawer resizes
