@@ -1,3 +1,4 @@
+import type { Event } from '../../events/types';
 import type { ScheduleTarget } from '../../storage/domains/schedules/base';
 
 /**
@@ -144,6 +145,8 @@ export type SchedulerConfig = {
    * Wired up by `SchedulerWorker` from `Mastra.__hasLocalWorkflowExecution()`.
    */
   canExecuteLocally?: () => boolean;
+  /** @internal Publish a local start associated with the claiming Mastra instance. */
+  publishLocalWorkflowStart?: (event: Omit<Event, 'id' | 'createdAt'>) => Promise<void>;
   /**
    * Number of consecutive ticks a schedule's target workflow may be missing
    * before the scheduler deletes the row. Defaults to 3 (≈30s with the
