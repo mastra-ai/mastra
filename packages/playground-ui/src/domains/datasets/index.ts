@@ -9,6 +9,7 @@ export {
 } from '@mastra/react/hooks/datasets';
 export type { DatasetItemsOrderBy, DatasetTargetFilter, DatasetsOrderBy } from '@mastra/react/hooks/datasets';
 export * from './hooks/use-target-filter-fields';
+export * from './hooks/target-filter-items';
 export { buildDefaultExperimentName, createNameSuffix } from './utils/default-names';
 
 // Import, validation and export utilities

@@ -2,9 +2,9 @@
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DatasetsFilters } from '../datasets-filter-bar';
 import { DatasetsToolbar } from '../datasets-toolbar';
-
-import type { DatasetsToolbarProps } from '../datasets-toolbar';
+import { useTargetFilterFields } from '@/domains/datasets/hooks/use-target-filter-fields';
 import {
   agents,
   noProcessors,
@@ -13,6 +13,7 @@ import {
 } from '@/domains/experiments/components/__tests__/fixtures/target-registries';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
 beforeEach(() => {
@@ -26,26 +27,50 @@ beforeEach(() => {
 
 const getChips = () => document.querySelectorAll<HTMLElement>('[data-slot="filter-bar-chip"]');
 
-const renderToolbar = (overrides: Partial<DatasetsToolbarProps> = {}) =>
+const noFilters: DatasetsFilters = {
+  search: '',
+  experimentFilter: 'all',
+  tagFilter: 'all',
+  targetType: '',
+  targetId: '',
+};
+
+const tagOptions = [
+  { value: 'all', label: 'All tags' },
+  { value: 'prod', label: 'prod' },
+];
+
+/** The toolbar as a host renders it: the host loads the target fields and hands them over. */
+function StudioToolbar({ filters }: { filters: DatasetsFilters }) {
+  const targetFields = useTargetFilterFields(filters.targetType);
+  return (
+    <DatasetsToolbar filters={filters} onFiltersChange={vi.fn()} tagOptions={tagOptions} targetFields={targetFields} />
+  );
+}
+
+const renderToolbar = (overrides: Partial<DatasetsFilters> = {}) =>
   renderWithProviders(
     <TooltipProvider>
-      <DatasetsToolbar
-        search=""
-        experimentFilter="all"
-        tagFilter="all"
-        tagOptions={[
-          { value: 'all', label: 'All tags' },
-          { value: 'prod', label: 'prod' },
-        ]}
-        targetType=""
-        targetId=""
-        onFiltersChange={vi.fn()}
-        {...overrides}
-      />
+      <StudioToolbar filters={{ ...noFilters, ...overrides }} />
     </TooltipProvider>,
   );
 
 describe('DatasetsToolbar', () => {
+  describe('when the host hands it the target fields', () => {
+    it('sends no request of its own', () => {
+      const requests = recordRequests();
+
+      renderWithProviders(
+        <TooltipProvider>
+          <DatasetsToolbar filters={noFilters} onFiltersChange={vi.fn()} tagOptions={tagOptions} targetFields={[]} />
+        </TooltipProvider>,
+      );
+
+      expect(screen.getByRole('group', { name: 'Datasets filters' })).not.toBeNull();
+      expect(requests).toEqual([]);
+    });
+  });
+
   describe('when no filter is set', () => {
     it('renders an empty Datasets filter bar', () => {
       renderToolbar();
