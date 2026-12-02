@@ -557,6 +557,26 @@ describe('feedback tabs failed paging', () => {
   );
 });
 
+describe('feedback tabs without pagination', () => {
+  it.each(['trace', 'span'])('lists the %s feedback without paging when the store sends no pagination', async scope => {
+    const { pagination: _pagination, ...withoutPagination } = listFeedbackResponse([
+      feedbackRecord({ feedbackId: 'only', value: 'the only comment' }),
+    ]);
+    server.use(http.get(FEEDBACK_URL, () => HttpResponse.json(withoutPagination)));
+    render(
+      scope === 'span' ? (
+        <SpanFeedbackTab traceId={TRACE_ID} spanId={SPAN_ID} />
+      ) : (
+        <TraceFeedbackTab traceId={TRACE_ID} />
+      ),
+      { wrapper },
+    );
+
+    expect(await screen.findByText('the only comment')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+  });
+});
+
 describe('feedback tabs loading', () => {
   describe('when the feedback is still loading', () => {
     it.each(['trace', 'span'])('shows the %s thread skeleton', async scope => {
