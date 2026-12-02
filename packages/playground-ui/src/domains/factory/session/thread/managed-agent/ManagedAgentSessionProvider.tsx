@@ -189,6 +189,10 @@ export function ManagedAgentSessionProvider({
   });
   // A draft has no thread to hold a pick yet: it waits here until the first message creates one.
   const [draftPicks, setDraftPicks] = useState(NO_DRAFT_PICKS);
+  // The first message stores the picks made up to then; this holds the latest for it to read.
+  const latestDraftPicks = useRef(NO_DRAFT_PICKS);
+  // The thread a draft's first message is storing its picks on: picks made while it is on its way go there too.
+  const handoff = useRef<{ thread: ManagedAgentThread; stored: Promise<unknown> }>(undefined);
   const threadModel = threadId ? readThreadModel(threadQuery.data?.metadata ?? undefined) : draftPicks.model;
   const modelId = threadModel.modelId ?? activeModelId;
   /** Applies a change to the model a thread holds, writing only when it differs, and returns the result. */
@@ -214,7 +218,18 @@ export function ManagedAgentSessionProvider({
     // Callers pass a change, not a whole value: the cached thread may not have loaded yet.
     mutationFn: async (change: (current: ThreadModel) => ThreadModel) => {
       if (!threadId) {
-        setDraftPicks(draft => pickOnDraft(draft, change));
+        const next = pickOnDraft(latestDraftPicks.current, change);
+        latestDraftPicks.current = next;
+        setDraftPicks(next);
+        const opened = handoff.current;
+        if (!opened) return;
+        // After the first message's own write, so this one lands on top. A failed first message
+        // stores the latest picks again when it is resent.
+        const stored = await opened.stored.then(
+          () => true,
+          () => false,
+        );
+        if (stored) await changeThreadModel(opened.thread.id, opened.thread.resourceId, change);
         return;
       }
       await changeThreadModel(threadId, resourceId, change);
@@ -261,7 +276,11 @@ export function ManagedAgentSessionProvider({
     const draft = await openDraftThread();
     // The route opens the new thread next and reads the model from it, so the draft's picks move there,
     // over whatever its host saved on it.
-    const model = await changeThreadModel(draft.id, draft.resourceId, saved => withDraftPicks(saved, draftPicks));
+    const stored = changeThreadModel(draft.id, draft.resourceId, saved =>
+      withDraftPicks(saved, latestDraftPicks.current),
+    );
+    handoff.current = { thread: draft, stored };
+    const model = await stored;
     return { threadId: draft.id, resourceId: draft.resourceId, model };
   };
 
@@ -298,7 +317,10 @@ export function ManagedAgentSessionProvider({
       // The draft's thread holds its first message now: the next draft opens a thread of its own.
       if (!threadId) draftThread.current = undefined;
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
+    onSettled: () => {
+      handoff.current = undefined;
+      return queryClient.invalidateQueries({ queryKey: threadsKey });
+    },
   });
 
   const replyMutation = useMutation({

@@ -168,7 +168,13 @@ function serveThread(history: MastraDBMessage[]) {
  * Serves one memory thread the way the server keeps it: an update replaces its metadata and later
  * reads return it. Reads wait for `loaded` when given, to send or pick before the thread arrives.
  */
-function serveStoredThread(thread: StoredThread, { loaded }: { loaded?: Promise<void> } = {}) {
+function serveStoredThread(
+  thread: StoredThread,
+  {
+    loaded,
+    saved,
+  }: { loaded?: Promise<void>; /** Holds each metadata write until it settles. */ saved?: Promise<void> } = {},
+) {
   let stored = thread;
   const patches: ThreadPatch[] = [];
   const url = `${TEST_BASE_URL}/api/memory/threads/${thread.id}`;
@@ -180,6 +186,7 @@ function serveStoredThread(thread: StoredThread, { loaded }: { loaded?: Promise<
     http.patch<never, ThreadPatch>(url, async ({ request }) => {
       const patch = await request.json();
       patches.push(patch);
+      await saved;
       stored = { ...stored, metadata: patch.metadata ?? stored.metadata };
       return HttpResponse.json(stored);
     }),
@@ -667,6 +674,66 @@ describe('ManagedAgentSessionProvider', () => {
           resourceId: hostThread.resourceId,
           metadata: { owner: 'user-1', sessionModel: { modelId: 'anthropic/claude-sonnet-4-5' } },
         },
+      ]);
+    });
+
+    it('keeps a thinking level picked while the first message is on its way, on the thread that message opened', async () => {
+      const user = userEvent.setup();
+      serveThread([]);
+      const { patches } = serveStoredThread(hostThread);
+      let release = () => {};
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let sending = false;
+      server.use(
+        http.post(
+          `${AGENT_URL}/send-message`,
+          async () => {
+            sending = true;
+            await released;
+            return HttpResponse.json({ runId: 'run-1', signal: { id: 'signal-1' } });
+          },
+          { once: true },
+        ),
+      );
+      renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread: createHostThread() } });
+
+      const composer = await draftComposer();
+      await user.type(composer, '/think high{Enter}');
+      await user.type(composer, 'Start the notes{Enter}');
+      await waitFor(() => expect(sending).toBe(true));
+      await user.type(composer, '/think low{Enter}');
+      release();
+
+      await waitFor(() => expect(patches).toHaveLength(2));
+      expect(patches[1]?.metadata).toEqual({ owner: 'user-1', sessionModel: { thinkingLevel: 'low' } });
+    });
+
+    it('stores a thinking level picked while the first message stores its picks after them, not under them', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      let store = () => {};
+      const { patches } = serveStoredThread(hostThread, {
+        saved: new Promise<void>(resolve => {
+          store = resolve;
+        }),
+      });
+      renderSession(undefined, { sessionHost: draftHost, threadSource: { createThread: createHostThread() } });
+
+      const composer = await draftComposer();
+      await user.type(composer, '/model anthropic/claude-sonnet-4-5{Enter}');
+      await user.type(composer, '/think high{Enter}');
+      await user.type(composer, 'Start the notes{Enter}');
+      await waitFor(() => expect(patches).toHaveLength(1));
+      await user.type(composer, '/think low{Enter}');
+      store();
+
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(1));
+      await waitFor(() => expect(patches).toHaveLength(2));
+      expect(patches.map(patch => patch.metadata?.sessionModel)).toEqual([
+        { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' },
+        { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'low' },
       ]);
     });
   });
