@@ -255,6 +255,8 @@ export interface AgentToolExecutionContext<TSuspend, TResume> {
   // Optional - memory identifiers
   threadId?: string;
   resourceId?: string;
+  /** The id of the agent run that called the tool: the `runId` the run stamps on its output. */
+  runId?: string;
 
   // Optional - only present if tool was previously suspended
   resumeData?: TResume;
