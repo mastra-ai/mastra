@@ -70,13 +70,13 @@ For KPIs, the **"Compare with the previous period"** switch above the preview co
 
 The time range, project, and filters at the top of the page apply to every widget on the dashboard, in addition to each widget's own filters. If a widget only shows agent A and you filter the page to agent B, the widget shows no data because no run matches both filters.
 
-Filters aren't saved with the dashboard, which means each person picks their own. Your browser remembers your filters for your next visit, and because they're also part of the page's URL, you can send a teammate the link to show them exactly what you're seeing.
+Filters aren't saved with the dashboard, which means each person picks their own. Because your filters are part of the page's URL, you can send a teammate the link to show them exactly what you're seeing. To keep the same filters for your next visit, open the filter menu and select **"Save filters for next time"**, which stores them in your browser.
 
-On the organization's Dashboards page, widgets that read spans can show at most 14 days. To chart a longer range, choose a project or read traces instead of spans. This is also why the cost and token templates read traces.
+On the organization's Dashboards page, some widgets that read spans can show at most 14 days, and while a dashboard has one of them, the page offers no range longer than 14 days. Spans of runs and tool calls, such as a count of agent runs or tool calls, aren't limited, but spans of other types, such as model calls, are. To chart a longer range, choose a project or read traces instead of spans. This is also why the cost and token templates read traces.
 
 ## Edit with your team
 
-Mastra saves each change as you make it. There's no draft, and everyone sees your changes right away. Keep the following in mind when you edit a shared dashboard:
+Changes to the dashboard itself, such as adding, moving, or removing widgets, are saved as you make them, and everyone sees them right away. Changes inside the widget editor are different, because they're only saved when you select **"Save"** or **"Add widget"**, so if you leave the editor before that, your changes aren't saved. Keep the following in mind when you edit a shared dashboard:
 
 - If two people change the same dashboard at the same moment, the change that's saved last replaces the other one.
 - Removing a widget removes it for everyone, and you can't undo it.
@@ -88,7 +88,7 @@ If you want to try a larger change without disturbing your team, create a new da
 
 A dashboard only shows a problem while someone is looking at it. To get notified instead, select **"Create alert"** on a widget. Mastra then opens the alert form with the widget's query and the dashboard's filters already filled in, and you pick a threshold and save the alert. See [Alerts](/docs/mastra-platform/observability/alerts) for how to choose a good threshold.
 
-Only organization admins can create alerts. Because an alert watches a single value, some widgets can't be turned into one, and in that case the button tells you why. For example, a widget that shows every scorer can't become an alert, and neither can a widget that filters by labels or tags.
+Only organization admins can create alerts. Because an alert watches a single value, some widgets can't be turned into one, and in that case the button tells you why. For example, a widget that shows every scorer can't become an alert.
 
 ## Limits
 
