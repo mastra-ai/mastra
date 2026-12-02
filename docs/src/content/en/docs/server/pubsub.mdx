@@ -93,7 +93,7 @@ The following example uses [Redis Streams](https://redis.io/docs/latest/develop/
 import { Mastra } from '@mastra/core'
 import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
-import Redis from 'ioredis'
+import { Redis } from 'ioredis'
 
 export const mastra = new Mastra({
   pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL! }),
@@ -107,7 +107,7 @@ The following example uses [Google Cloud Pub/Sub](https://cloud.google.com/pubsu
 import { Mastra } from '@mastra/core'
 import { GoogleCloudPubSub } from '@mastra/google-cloud-pubsub'
 import { RedisServerCache } from '@mastra/redis'
-import Redis from 'ioredis'
+import { Redis } from 'ioredis'
 
 export const mastra = new Mastra({
   pubsub: new GoogleCloudPubSub({ projectId: 'my-project' }),

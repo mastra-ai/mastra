@@ -22,7 +22,7 @@ Authenticate with Application Default Credentials or set `GOOGLE_APPLICATION_CRE
 import { Mastra } from '@mastra/core';
 import { GoogleCloudPubSub } from '@mastra/google-cloud-pubsub';
 import { RedisServerCache } from '@mastra/redis';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 
 export const mastra = new Mastra({
   // Without a project ID, the client reads it from Application Default Credentials.

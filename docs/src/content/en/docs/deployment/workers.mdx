@@ -112,7 +112,7 @@ To run workers in their own processes, configure a distributed [PubSub](/docs/se
     import { RedisStreamsPubSub } from '@mastra/redis-streams'
     import { RedisServerCache } from '@mastra/redis'
     import { PostgresStore } from '@mastra/pg'
-    import Redis from 'ioredis'
+    import { Redis } from 'ioredis'
 
     export const mastra = new Mastra({
       storage: new PostgresStore({
@@ -132,7 +132,7 @@ To run workers in their own processes, configure a distributed [PubSub](/docs/se
     import { GoogleCloudPubSub } from '@mastra/google-cloud-pubsub'
     import { LibSQLStore } from '@mastra/libsql'
     import { RedisServerCache } from '@mastra/redis'
-    import Redis from 'ioredis'
+    import { Redis } from 'ioredis'
 
     export const mastra = new Mastra({
       storage: new LibSQLStore({

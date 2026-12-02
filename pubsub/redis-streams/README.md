@@ -22,7 +22,7 @@ Requires Redis 7.0 or later. Set a server cache that every process shares togeth
 import { Mastra } from '@mastra/core';
 import { RedisServerCache } from '@mastra/redis';
 import { RedisStreamsPubSub } from '@mastra/redis-streams';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 
 // One URL for the pubsub and the cache, so both reach the same Redis.
 const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';

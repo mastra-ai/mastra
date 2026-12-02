@@ -118,7 +118,7 @@ import { Mastra } from '@mastra/core'
 import { PostgresStore } from '@mastra/pg'
 import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
-import Redis from 'ioredis'
+import { Redis } from 'ioredis'
 
 export const mastra = new Mastra({
   agents: { agent },

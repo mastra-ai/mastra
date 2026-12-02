@@ -472,7 +472,7 @@ Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so l
 import { Mastra } from '@mastra/core'
 import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
-import Redis from 'ioredis'
+import { Redis } from 'ioredis'
 import { yourAgent } from './agents/your-agent'
 
 export const mastra = new Mastra({

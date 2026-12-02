@@ -16,7 +16,7 @@ Set the pubsub and the server cache together:
 import { Mastra } from '@mastra/core';
 import { RedisServerCache } from '@mastra/redis';
 import { RedisStreamsPubSub } from '@mastra/redis-streams';
-import Redis from 'ioredis';
+import { Redis } from 'ioredis';
 
 export const mastra = new Mastra({
   pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL! }),
