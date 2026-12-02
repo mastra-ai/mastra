@@ -151,6 +151,33 @@ describe('Board phase setup', () => {
     expect(screen.getByText('Approved on its own only if labels contains effort:low')).toBeVisible();
   });
 
+  it('names the model a phase runs on, its own pack or the default one', async () => {
+    const user = userEvent.setup();
+    const [work, ...others] = storedCatalog.boards;
+    stubWorkBoard({
+      boards: [
+        {
+          ...work,
+          phases: work.phases.map(phase =>
+            phase.id === 'planning' ? { ...phase, model: { kind: 'pack', packId: 'cheap' } } : phase,
+          ),
+        },
+        ...others,
+      ],
+      modelPacks: [
+        { id: 'strong', name: 'Strong', models: [{ modelId: 'anthropic/claude-opus-4-5', thinkingLevel: 'high' }] },
+        { id: 'cheap', name: 'Cheap', models: [{ modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' }] },
+      ],
+      defaultModelPackId: 'strong',
+    });
+    renderWorkBoard('?layout=board');
+
+    await user.hover(
+      await within(await columnHeader('Planning')).findByRole('link', { name: /ends when submit_plan/ }),
+    );
+    expect(await screen.findByText('Cheap')).toBeVisible();
+  });
+
   it('keeps one card open, showing the phase last hovered', async () => {
     const user = userEvent.setup();
     const [work, ...others] = storedCatalog.boards;

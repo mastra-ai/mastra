@@ -1,6 +1,8 @@
 import type { BoardCatalogResponse, InstalledPhaseInfo } from '@mastra/client-js';
+import { THINKING_LEVEL_LABELS } from '../models/thinking-levels';
 import { PHASE_TOOLS } from './board-draft';
 import { describeRule } from './condition-fields';
+import { formatModelName } from '@/utils/model';
 
 type CardRule = InstalledPhaseInfo['autoStartWhen'] | null;
 type ExitTool = { autoApprove?: boolean; autoApproveWhen?: CardRule };
@@ -35,4 +37,27 @@ export function phaseAgentName(
 
 export function toolLabel(id: string): string {
   return PHASE_TOOLS.find(tool => tool.id === id)?.label ?? id;
+}
+
+/**
+ * What Factory's code agent runs a phase on, as the phase's Model row words it: a single model with its
+ * thinking, a pack, or the default pack. None where the host serves no packs or another agent runs the phase.
+ */
+export function phaseModelName(
+  phase: Pick<InstalledPhaseInfo, 'agentId' | 'model'>,
+  catalog: Pick<BoardCatalogResponse, 'agents' | 'modelPacks' | 'defaultModelPackId'> | undefined,
+): string | undefined {
+  const packs = catalog?.modelPacks;
+  if (!packs) return undefined;
+  if (phase.agentId && phase.agentId !== catalog?.agents?.[0]?.id) return undefined;
+  const { model } = phase;
+  // With no shared packs, runs ignore the phase's model, as its Model row says.
+  if (packs.length === 0) return model ? 'Ignored, no shared packs' : undefined;
+  if (model?.kind === 'model') {
+    return `${formatModelName(model.modelId)}, thinking: ${THINKING_LEVEL_LABELS[model.thinkingLevel]}`;
+  }
+  if (model) return packs.find(pack => pack.id === model.packId)?.name ?? `${model.packId}, not found`;
+  const name = packs.find(pack => pack.id === catalog?.defaultModelPackId)?.name;
+  if (!name) return undefined;
+  return name === 'Default' ? 'Default pack' : `${name} (default)`;
 }

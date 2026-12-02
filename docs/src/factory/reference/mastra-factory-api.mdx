@@ -298,7 +298,7 @@ const { inserted, updated, unchanged } = await factory.upsertBoard(
 
 `projects` takes `'all'` or a list of `{ orgId, factoryProjectId }` scopes. With `'all'`, a project created later gets the board on its first load, before Factory adds its own boards. A key that belongs to a Factory board or an app board keeps that board's code behavior. New keys get none. A runner can use a skill the project created only when `projects` lists that project, while a board for every project can use only the app's skills. Each write is audited as `factory.board.created` or `factory.board.updated`.
 
-Returns: `Promise<{ inserted, updated, unchanged }>`, each a list of project scopes. Refused writes throw a `BoardWriteError` with a code such as `invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use`, `board_in_use`, or `project_not_found`. Projects written before the refusal keep the board.
+Returns: `Promise<{ inserted, updated, unchanged }>`, each a list of project scopes. Refused writes throw a `BoardWriteError` with a code such as `invalid_board`, `unknown_agent`, `unknown_model_pack`, `unknown_skill`, `code_behaviour`, `phase_in_use`, `board_in_use`, or `project_not_found`. Projects written before the refusal keep the board.
 
 ### `reviewedChangeRequest()`
 
@@ -393,7 +393,7 @@ Factory installs a Work board in every project, and that board also reviews pull
 | `name` | Yes | Phase display name. |
 | `kind` | Yes | `resting`, `working`, or `terminal`. |
 | `description` | No | Text shown with the phase. |
-| `runner` | No | Working-phase run settings: `agentId`, `skill`, `context`, `instructions`, and `goal`. |
+| `runner` | No | Working-phase run settings: `agentId`, `model`, `skill`, `context`, `instructions`, and `goal`. |
 | `nextPhases` | No | Phases a card may move to from here. |
 | `autoStart` | No | Start the phase's run without anyone approving it. |
 | `autoStartWhen` | No | With `autoStart`, a condition that limits which cards start on their own. |
@@ -403,6 +403,8 @@ Factory installs a Work board in every project, and that board also reviews pull
 Resting phases wait for a person or an event, and terminal phases mark work as finished, so Factory stops the card's sessions and releases what they held. A working phase starts a run only when `runner.skill` is set; `runner.context` picks the session, which defaults to `work`, and phases that name the same context share one session per card. `runner.goal` pursues an `objective` until the objective is met, with an optional `maxRuns` limit.
 
 `runner.agentId` names the agent that works the phase and defaults to `code-agent`, the only agent that Factory itself runs. `defineBoard()` accepts another agent's ID for hosts that serve boards from Factory storage and run the cards themselves. `new MastraFactory()` throws for a board that names one, and `upsertBoard()` refuses it with `unknown_agent`.
+
+`runner.model` sets what the code agent runs the phase on: `{ kind: 'pack', packId }` for one of the project's model packs, or `{ kind: 'model', modelId, thinkingLevel }` for one model. A phase without it runs on the default pack, and a model a person picks in the session still wins. Set it in the board editor or through the boards API: `upsertBoard()` checks boards against no project's packs, so it refuses any phase model with `unknown_model_pack`.
 
 An unset `nextPhases` on a resting or working phase allows every other phase, and `[]` allows none. Every destination must reference an existing phase. These fields declare allowed moves without performing them. The returned definition exposes `allowsTransition(from, to)` to check whether a move is declared.
 
