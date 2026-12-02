@@ -2,7 +2,7 @@ import type { FactorySandboxContext } from '@mastra/core/workspace';
 import type { RepositoryAccess } from '../capabilities/version-control.js';
 import { repositoryDirectoryName } from '../sandbox/workdir.js';
 import type { FactoryProject, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
-import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
+import type { ProjectRepository, SourceControlRepository } from '../storage/domains/source-control/base.js';
 
 export interface SessionEnvironmentRepo {
   projectRepositoryId: string;
@@ -37,6 +37,18 @@ export interface SessionEnvironment {
 export type ProjectsLookup = Pick<FactoryProjectsStorage, 'getById'>;
 
 /**
+ * The source-control reads an environment resolves through: one integration's links and the
+ * repository rows behind them. A handle satisfies it; so does a fan-out over several, which is
+ * how a read path that covers every integration resolves the same environment a session boots.
+ */
+export interface EnvironmentSourceControl {
+  projectRepositories: {
+    listByProject(args: { orgId: string; factoryProjectId: string }): Promise<ProjectRepository[]>;
+  };
+  repositories: { get(args: { orgId: string; id: string }): Promise<SourceControlRepository | null> };
+}
+
+/**
  * The project's environment as a session (or an environment build) sees it:
  * every `inEnvironment` link under this source-control integration in
  * position order, plus the project's settings, setup command and workdir.
@@ -49,7 +61,7 @@ export type ProjectsLookup = Pick<FactoryProjectsStorage, 'getById'>;
  * as if there were no parent.
  */
 export async function resolveProjectEnvironment(
-  storage: Pick<SourceControlStorageHandle, 'projectRepositories' | 'repositories'>,
+  storage: EnvironmentSourceControl,
   project: FactoryProject,
   projects?: ProjectsLookup,
 ): Promise<SessionEnvironment> {
@@ -99,7 +111,7 @@ async function resolveEnvironmentParent(
 
 /** One project row's own environment: its links, settings, setup command and workdir. */
 async function collectEnvironment(
-  storage: Pick<SourceControlStorageHandle, 'projectRepositories' | 'repositories'>,
+  storage: EnvironmentSourceControl,
   project: FactoryProject,
 ): Promise<SessionEnvironment> {
   const orgId = project.orgId;

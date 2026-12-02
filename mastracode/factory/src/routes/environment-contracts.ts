@@ -104,12 +104,15 @@ export const sandboxEnvResponseSchema = z.object({ env: sandboxEnvSchema });
 export const projectEnvironmentResponseSchema = z.object({
   environment: z.object({
     sandbox: environmentSandboxSchema,
-    /** The stored settings document; only keys the user set. */
+    /** The settings a session reads: the parent's document under this project's own, minus keys the sandbox rejects. */
     settings: z.record(z.string(), z.unknown()),
+    /** This project's working directory, else the parent's. */
     sandboxWorkingDirectory: z.string().nullable(),
+    /** This project's setup command, else the parent's. */
     workspaceSetupCommand: z.string().nullable(),
     activeTemplateId: z.string().nullable(),
     activeTemplateHeads: z.record(z.string(), z.string()).nullable(),
+    /** This project's links, or the parent's environment repositories where it has none of its own. */
     repositories: z.array(environmentRepositorySchema),
     buildTriggers: environmentBuildTriggersSchema.optional(),
     build: environmentLastBuildSchema.nullable().optional(),

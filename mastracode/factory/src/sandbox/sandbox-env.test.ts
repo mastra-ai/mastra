@@ -358,6 +358,40 @@ describe('variables a project inherits from its environment parent', () => {
     expect(env.runtime).toEqual({ SHARED: 'child' });
   });
 
+  it('lets a variable the project redefines for one stage win in both, never inheriting the parent value', async () => {
+    const store = await makeStore();
+    await store.set(ORG, PARENT, { name: 'TOKEN', value: 'parent-token', appliesTo: 'both' }, 'u');
+    await store.set(ORG, PROJECT, { name: 'TOKEN', value: 'child-token', appliesTo: 'build' }, 'u');
+
+    const env = await resolveInheritedSandboxEnv(store, { orgId: ORG, projectId: PROJECT, parentProjectId: PARENT });
+
+    expect(env.build).toEqual({ TOKEN: 'child-token' });
+    expect(env.runtime).toEqual({});
+  });
+
+  it('lets a Build value the project redefines at runtime win there, dropping the parent Build value', async () => {
+    const store = await makeStore();
+    await store.set(ORG, PARENT, { name: 'TOKEN', value: 'parent-token', appliesTo: 'build' }, 'u');
+    await store.set(ORG, PROJECT, { name: 'TOKEN', value: 'child-token', appliesTo: 'runtime' }, 'u');
+
+    const env = await resolveInheritedSandboxEnv(store, { orgId: ORG, projectId: PROJECT, parentProjectId: PARENT });
+
+    expect(env.runtime).toEqual({ TOKEN: 'child-token' });
+    expect(env.build).toEqual({});
+  });
+
+  it('keeps the parent’s other variables while a redefined name moves stages', async () => {
+    const store = await makeStore();
+    await store.set(ORG, PARENT, { name: 'TOKEN', value: 'parent-token', appliesTo: 'both' }, 'u');
+    await store.set(ORG, PARENT, { name: 'PARENT_ONLY', value: 'parent-only', appliesTo: 'runtime' }, 'u');
+    await store.set(ORG, PROJECT, { name: 'TOKEN', value: 'child-token', appliesTo: 'runtime' }, 'u');
+
+    const env = await resolveInheritedSandboxEnv(store, { orgId: ORG, projectId: PROJECT, parentProjectId: PARENT });
+
+    expect(env.runtime).toEqual({ TOKEN: 'child-token', PARENT_ONLY: 'parent-only' });
+    expect(env.build).toEqual({});
+  });
+
   it('reads exactly as a lone project does when there is no parent to inherit from', async () => {
     const store = await makeStore();
     await store.set(ORG, PROJECT, { name: 'OWN', value: 'own', appliesTo: 'both' }, 'u');

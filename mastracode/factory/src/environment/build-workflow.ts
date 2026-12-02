@@ -8,6 +8,7 @@
  */
 
 import { createStep, createWorkflow } from '@mastra/core/workflows';
+import type { FactorySandboxContext } from '@mastra/core/workspace';
 import { z } from 'zod';
 import { maskSandboxEnvValues } from '../sandbox/sandbox-env.js';
 import {
@@ -140,15 +141,21 @@ export async function checkEnvironmentBuild(
   const builds = deps.sandbox?.builds;
   const project = await deps.projects.getById({ id: projectId });
   if (!builds || !deps.sourceControl || !project) return { ...started, status: 'unknown' };
-  const environment = await resolveProjectEnvironment(deps.sourceControl.storage, project, deps.projects);
-  const { ctx } = await environmentBuildContextWithEnv(
-    project,
-    environment,
-    heads,
-    deps.sourceControl.versionControl,
-    deps.sandboxEnvs,
-  );
+  // Resolving the environment is part of reading the build: a project whose parent is deleted
+  // mid-build must settle as `unknown` like any other failed read, not reject out of the poll loop,
+  // which would skip the settled callback that wakes every session waiting on this build.
+  let ctx: FactorySandboxContext | undefined;
   try {
+    const environment = await resolveProjectEnvironment(deps.sourceControl.storage, project, deps.projects);
+    ctx = (
+      await environmentBuildContextWithEnv(
+        project,
+        environment,
+        heads,
+        deps.sourceControl.versionControl,
+        deps.sandboxEnvs,
+      )
+    ).ctx;
     const build = await builds.get(ctx, environment.settings, started.buildId);
     if (build.status === 'ready') {
       const templateId = build.templateId ?? started.templateId ?? started.buildId;
@@ -176,8 +183,14 @@ export async function checkEnvironmentBuild(
     }
     return { status: 'pending' };
   } catch (error) {
-    const reason = maskSandboxEnvValues(errorReason(error), ctx.buildEnv);
-    deps.logger?.info('environment build status read failed', { factoryProjectId: project.id, reason });
+    const reason = maskSandboxEnvValues(errorReason(error), ctx?.buildEnv);
+    deps.logger?.info(
+      ctx ? 'environment build status read failed' : 'environment build environment no longer resolves',
+      {
+        factoryProjectId: project.id,
+        reason,
+      },
+    );
     return { ...started, status: 'unknown', reason };
   }
 }

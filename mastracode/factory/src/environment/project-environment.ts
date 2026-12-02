@@ -13,6 +13,8 @@ import type {
   SourceControlStorageHandle,
   UpdateProjectRepositoryInput,
 } from '../storage/domains/source-control/base.js';
+import { resolveProjectEnvironment } from './session-environment.js';
+import type { EnvironmentSourceControl } from './session-environment.js';
 
 /** What the environment reports when there is no sandbox configured. */
 const NO_SANDBOX: FactorySandboxDescription = {
@@ -187,8 +189,28 @@ export class ProjectEnvironment {
   /** The environment as `projectEnvironmentResponseSchema` describes it, minus the build keys. */
   async payload(orgId: string, storedProject: FactoryProject) {
     const project = await this.#withValidSettings(orgId, storedProject);
+    const environment = await resolveProjectEnvironment(
+      await this.#environmentSourceControl(),
+      project,
+      await this.projects(),
+    );
+    const own = await this.links(orgId, project.id);
+    const parentId = project.parentId;
+    // A project with no links of its own clones the parent's environment repositories, so that is
+    // what the read reports. One with links of its own reports them — every one of them, a
+    // disabled link included — because the rows carry what the writes act on: position, setup
+    // command and build status are the project's own link rows, and a link left out of the
+    // environment is a link the page has to keep offering to put back. (A project whose own links
+    // are all out of the environment boots the parent's repositories, because an empty environment
+    // still means inherit; the read keeps its own rows rather than the parent's so they stay
+    // manageable — the gap is the one noted on the parent link: there is no way to say "no
+    // repositories".)
+    const links =
+      own.length > 0 || parentId === null
+        ? own
+        : (await this.links(orgId, parentId)).filter(link => link.projectRepository.inEnvironment);
     const repositories = [];
-    for (const { handle, projectRepository } of await this.links(orgId, project.id)) {
+    for (const { handle, projectRepository } of links) {
       const repository = await handle.repositories.get({ orgId, id: projectRepository.repositoryId });
       repositories.push({
         projectRepositoryId: projectRepository.id,
@@ -206,13 +228,47 @@ export class ProjectEnvironment {
     }
     return {
       sandbox: this.describeSandbox(),
-      settings: project.sandboxSettings ?? {},
-      sandboxWorkingDirectory: project.sandboxWorkingDirectory,
-      workspaceSetupCommand: project.workspaceSetupCommand,
+      settings: await this.#effectiveSettings(environment.settings),
+      sandboxWorkingDirectory: environment.workingDirectory ?? null,
+      workspaceSetupCommand: environment.workspaceSetupCommand ?? null,
       activeTemplateId: project.activeTemplateId,
       activeTemplateHeads: project.activeTemplateHeads,
       repositories,
     };
+  }
+
+  /**
+   * Every integration's links behind the single source-control read {@link resolveProjectEnvironment}
+   * takes, so a project reports the environment it boots whichever integration holds it.
+   */
+  async #environmentSourceControl(): Promise<EnvironmentSourceControl> {
+    const handles = await this.handles();
+    return {
+      projectRepositories: {
+        listByProject: async args =>
+          (await Promise.all(handles.map(handle => handle.projectRepositories.listByProject(args)))).flat(),
+      },
+      repositories: {
+        get: async args => {
+          for (const handle of handles) {
+            const repository = await handle.repositories.get(args);
+            if (repository) return repository;
+          }
+          return null;
+        },
+      },
+    };
+  }
+
+  /**
+   * The settings a session reads: the parent's document under the project's own, with any key the
+   * sandbox now rejects left out. A read never saves the parent's keys onto the project's row, so
+   * the stored document keeps saying only what the project itself set.
+   */
+  async #effectiveSettings(settings: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (!this.deps.sandbox || Object.keys(settings).length === 0) return settings;
+    const pruned = await this.#withoutRejected(settings);
+    return pruned === undefined ? settings : (pruned ?? {});
   }
 
   /**

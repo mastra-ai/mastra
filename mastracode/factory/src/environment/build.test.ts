@@ -10,6 +10,7 @@ import { resolveSandboxEnv, sandboxBuildContext } from '../sandbox/sandbox-env.j
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { resolveProjectEnvironment } from '../workspace.js';
+import { checkEnvironmentBuild } from './build-workflow.js';
 import {
   BUILD_START_LEASE_MS,
   environmentBuildContext,
@@ -1021,5 +1022,66 @@ describe('redactCredentials', () => {
     expect(redactCredentials('https://user:ghp_abc@github.com/x and token ghs_def123 and github_pat_zzz_q')).toBe(
       'https://***@github.com/x and token *** and ***',
     );
+  });
+});
+
+describe('checkEnvironmentBuild', () => {
+  let seed: FactoryStorageTestSeed;
+  const clock = new Date('2026-10-08T12:00:00Z');
+  const now = () => clock;
+
+  beforeEach(async () => {
+    seed = await createFactoryStorageForTests();
+    heads.byBranch.clear();
+    heads.byBranch.set('acme/api@main', SHA_A);
+  });
+
+  /** A build started on `acme/api`, as the start step answers it. */
+  function startedFor(projectId: string) {
+    return {
+      projectId,
+      heads: { 'acme/api': SHA_A },
+      started: { outcome: 'started' as const, buildId: 'build-1' },
+    };
+  }
+
+  it('settles a started build as unknown, not loudly, when the project’s parent is deleted while it builds', async () => {
+    const sandbox = new BuildingSandbox();
+    sandbox.statusOf = () => 'building';
+    const { project } = await seedProject(seed, ['acme/api']);
+    const parent = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Parent' } });
+    await seed.projects.update({ orgId: 'org-1', id: project.id, input: { parentId: parent.id } });
+    const deps = depsFor(seed, sandbox, now);
+    const started = startedFor(project.id);
+
+    await expect(checkEnvironmentBuild(deps, started)).resolves.toEqual({ status: 'pending' });
+
+    await seed.projects.delete({ orgId: 'org-1', id: parent.id });
+
+    await expect(checkEnvironmentBuild(deps, started)).resolves.toEqual({
+      ...started.started,
+      status: 'unknown',
+      reason: expect.stringMatching(/no longer exists/),
+    });
+    // The refused read settled the poll; it did not read the provider again.
+    expect(sandbox.gets).toEqual(['build-1']);
+  });
+
+  it('still reads a lone project’s build through to ready', async () => {
+    const sandbox = new BuildingSandbox();
+    const { project } = await seedProject(seed, ['acme/api']);
+    const deps = depsFor(seed, sandbox, now);
+    const started = startedFor(project.id);
+
+    sandbox.statusOf = () => 'building';
+    await expect(checkEnvironmentBuild(deps, started)).resolves.toEqual({ status: 'pending' });
+
+    sandbox.statusOf = () => 'ready';
+    await expect(checkEnvironmentBuild(deps, started)).resolves.toEqual({
+      ...started.started,
+      templateId: 'build-1',
+      status: 'ready',
+    });
+    expect(sandbox.gets).toEqual(['build-1', 'build-1']);
   });
 });

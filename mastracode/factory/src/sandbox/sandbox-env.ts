@@ -69,6 +69,12 @@ export interface InheritedSandboxEnvScope {
  * row makes an inheriting session or build read them again. One hop only, matching the
  * environment the variables belong to. Reads both rows in one go, so a caller that has to
  * fail loudly still fails on either row.
+ *
+ * Precedence is by name, not by stage: a name the project sets for any stage is entirely the
+ * project's, so the parent's entry for that name is dropped from both maps before the
+ * project's own are applied. Otherwise a parent `TOKEN` for `both` would survive in the map
+ * the project did not redefine, leaving the parent's value visible — or its secret readable —
+ * at a stage the project meant to control.
  */
 export async function resolveInheritedSandboxEnv(
   store: Pick<SandboxEnvStore, 'resolve'>,
@@ -78,12 +84,21 @@ export async function resolveInheritedSandboxEnv(
   const parentProjectId = scope.parentProjectId;
   if (!parentProjectId || parentProjectId === scope.projectId) return own;
   const parent = await resolveSandboxEnv(store, { orgId: scope.orgId, projectId: parentProjectId });
+  const redefined = new Set([...Object.keys(own.runtime), ...Object.keys(own.build)]);
   return {
-    runtime: { ...parent.runtime, ...own.runtime },
-    build: { ...parent.build, ...own.build },
+    runtime: { ...withoutNames(parent.runtime, redefined), ...own.runtime },
+    build: { ...withoutNames(parent.build, redefined), ...own.build },
     revision: composeRevisions(own.revision, parent.revision),
     buildRevision: composeRevisions(own.buildRevision, parent.buildRevision),
   };
+}
+
+/** A variable map without the names another row defines, for the reason in {@link resolveInheritedSandboxEnv}. */
+function withoutNames(map: Record<string, string>, names: Set<string>): Record<string, string> {
+  if (names.size === 0) return map;
+  const kept: Record<string, string> = {};
+  for (const [name, value] of Object.entries(map)) if (!names.has(name)) kept[name] = value;
+  return kept;
 }
 
 /** `resolveInheritedSandboxEnv` with `resolveSandboxEnvOrEmpty`'s tolerance of a failed read. */
