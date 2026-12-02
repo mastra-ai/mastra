@@ -45,6 +45,7 @@ import type {
   WorkItemActivityResponse,
   WorkItemFilterOptionsResponse,
   WorkItemListResponse,
+  WorkItemRunStateResponse,
   WorkItemSessionRepositoryResponse,
   WorkItemStartersResponse,
 } from '@internal/factory-contract';
@@ -129,6 +130,7 @@ export type {
   WorkItemActivityResponse,
   WorkItemBoardSource,
   WorkItemFilterOptionsResponse,
+  WorkItemRunStateResponse,
   WorkItemSessionRef,
   WorkItemSessionRepositoryResponse,
   WorkItemStageEntry,
@@ -319,6 +321,11 @@ export class Factory extends BaseResource {
 
   sessionRepository(workItemId: string, { signal }: Read = {}): Promise<WorkItemSessionRepositoryResponse> {
     return this.request(`${this.project}/work-items/${encodeURIComponent(workItemId)}/session-repository`, { signal });
+  }
+
+  /** What the card's board engine recorded it doing; empty on an engine that records nothing. */
+  runState(workItemId: string, { signal }: Read = {}): Promise<WorkItemRunStateResponse> {
+    return this.request(`${this.project}/work-items/${encodeURIComponent(workItemId)}/run-state`, { signal });
   }
 
   /** When the project's cards were created and completed since `since`, and how many cards it has in all. */
@@ -537,11 +544,18 @@ export class Factory extends BaseResource {
     return skill;
   }
 
-  /** Saves this project's edit of a skill, or updates a skill it created. */
-  async saveSkill(name: string, content: string): Promise<FactorySkillInfo | undefined> {
+  /**
+   * Saves this project's edit of a skill, or updates a skill it created. `files` replaces a created skill's other
+   * files; leave it out to keep them.
+   */
+  async saveSkill(
+    name: string,
+    content: string,
+    files?: Record<string, string>,
+  ): Promise<FactorySkillInfo | undefined> {
     const { skill } = await this.request<FactorySkillWriteResponse>(
       `${this.project}/skills/${encodeURIComponent(name)}`,
-      { method: 'PUT', body: { content } },
+      { method: 'PUT', body: { content, ...(files ? { files } : {}) } },
     );
     return skill ?? undefined;
   }

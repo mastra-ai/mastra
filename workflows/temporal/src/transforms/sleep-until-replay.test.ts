@@ -121,7 +121,12 @@ function preUpgradeTimerHistory() {
 }
 
 describe('sleepUntil date-like identifier replay', () => {
-  it('replays a pre-fix Timer history without a non-determinism error', async () => {
+  // The sleep's options (#31056) and its new step records change no command, so a custom id must
+  // replay the same history.
+  it.each([
+    ['without options', ''],
+    ['with a custom id', ", { id: 'deadline' }"],
+  ])('replays a pre-fix Timer history %s without a non-determinism error', async (_label, options) => {
     // The bundle's Webpack pass resolves `@temporalio/workflow` from the workflow file's directory
     // upwards, so the workflow has to live inside the package rather than in the system temp dir.
     const workingDirectory = fileURLToPath(new URL('../../node_modules/.cache/sleep-until-replay/', import.meta.url));
@@ -137,7 +142,7 @@ describe('sleepUntil date-like identifier replay', () => {
 
         const ${DATE_LIKE_IDENTIFIER} = '2099-01-01T00:00:00.000Z';
 
-        export const ${WORKFLOW_TYPE} = createWorkflow({ id: '${WORKFLOW_ID}' }).sleepUntil(${DATE_LIKE_IDENTIFIER}).commit();
+        export const ${WORKFLOW_TYPE} = createWorkflow({ id: '${WORKFLOW_ID}' }).sleepUntil(${DATE_LIKE_IDENTIFIER}${options}).commit();
       `,
       );
       const { outputPath } = await buildTemporalWorkflowModule(inputPath, directory, 'workflow.mjs');

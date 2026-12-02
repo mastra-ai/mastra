@@ -1,3 +1,4 @@
+import type { ModelPackSet } from '@internal/factory-contract';
 import type { InlineSkill } from '@mastra/core/skills';
 import type { FactoryStorageOps } from '@mastra/core/storage';
 
@@ -14,6 +15,10 @@ import type { RetiredAutomationSettings } from '../storage/domains/projects/base
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { LEGACY_REVIEW_BOARD } from '../storage/domains/work-items/legacy-review.js';
 import type { ReviewBoardInUse } from '../storage/domains/work-items/legacy-review.js';
+import { boardAgentsOf, FACTORY_AGENTS, findBoardAgentProblems, sameBoardAgents } from './board-agents.js';
+import type { BoardAgent } from './board-agents.js';
+import { boardModelPacksOf, findBoardModelPackProblems, sameBoardModelPacks } from './board-model-packs.js';
+import type { BoardModelPacks } from './board-model-packs.js';
 import { boardRegistryOf, createBoardRegistry, defaultBoards } from './registry.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
 import { reviewBoard } from './review.js';
@@ -86,6 +91,13 @@ export interface ProjectBoards {
   readonly details: ReadonlyMap<string, StoredBoardDetails>;
   /** Problems with stored boards that are left out of the registry. */
   readonly problems: readonly string[];
+  /** The agents the project's phases may name: Factory's code agent, then the project's own. */
+  readonly agents: readonly BoardAgent[];
+  /**
+   * The model packs the project's phases may name: none where its runs use each person's own packs.
+   * Null where the host serves no phase packs.
+   */
+  readonly modelPacks: BoardModelPacks | null;
 }
 
 const PROJECT_BOARD_SOURCE = Symbol('ProjectBoardSource');
@@ -137,6 +149,22 @@ export interface ProjectSkillNames {
   names(scope: StoredBoardScope): Promise<ReadonlySet<string>>;
 }
 
+/**
+ * The agents a project's host runs, which its boards' phases may name besides Factory's code agent.
+ * Read at every recheck, so it needs no revision: a board is flagged once its project loses the agent.
+ */
+export interface ProjectAgents {
+  list(scope: StoredBoardScope): Promise<readonly BoardAgent[]>;
+}
+
+/**
+ * The pack set a project's phases name their model pack in: the one its work-item runs route on. Null
+ * where those runs use each person's own packs. Read at every recheck, like the agents.
+ */
+export interface ProjectModelPacks {
+  get(scope: StoredBoardScope): Promise<ModelPackSet | null>;
+}
+
 const NO_PROJECT_SKILLS: ReadonlySet<string> = new Set();
 /** Recorded when the project's skills couldn't be read; never a stored revision, so the next load rereads them. */
 const UNREAD_SKILLS_REVISION = -1;
@@ -162,6 +190,16 @@ export interface ProjectBoardCacheOptions {
     ops: FactoryStorageOps,
   ) => Promise<ReadonlyMap<string, ReadonlySet<string>> | null>;
   codeSkills?: readonly InlineSkill[];
+  /**
+   * The agents each project has. Without it, a phase may only name Factory's code agent. A board
+   * naming an agent its project lacks is refused when written and flagged when loaded.
+   */
+  projectAgents?: ProjectAgents;
+  /**
+   * The model packs each project's phases may name. Without it, a phase names none. A board naming a
+   * pack its project lacks is refused when written and flagged when loaded.
+   */
+  projectModelPacks?: ProjectModelPacks;
   /** The skills each project created. Without it, runners may only name the app's skills. */
   projectSkills?: ProjectSkillNames;
   /**
@@ -231,6 +269,8 @@ export class ProjectBoardCache implements ProjectBoardSource {
   readonly #seeded = new Set<string>();
   readonly #codeSkills: readonly InlineSkill[];
   readonly #projectSkills: ProjectSkillNames | undefined;
+  readonly #projectAgents: ProjectAgents | undefined;
+  readonly #projectModelPacks: ProjectModelPacks | undefined;
   readonly #seeds: ReadonlyMap<string, StoredBoardInput>;
   /** Boards the app upserted for every project, which a project with no boards gets before Factory's. */
   readonly #appBoards = new Map<string, StoredBoardInput>();
@@ -247,6 +287,8 @@ export class ProjectBoardCache implements ProjectBoardSource {
     this.#projects = options.projects;
     this.#codeSkills = options.codeSkills ?? [];
     this.#projectSkills = options.projectSkills;
+    this.#projectAgents = options.projectAgents;
+    this.#projectModelPacks = options.projectModelPacks;
     this.#recheckMs = options.recheckMs ?? DEFAULT_RECHECK_MS;
     this.#now = options.now ?? Date.now;
     this.#warn = options.warn ?? (message => console.warn(`[factory] ${message}`));
@@ -256,7 +298,7 @@ export class ProjectBoardCache implements ProjectBoardSource {
         {
           source: defaultBoards.includes(board) ? 'builtin' : 'app',
           editable: true,
-          problems: this.#skillProblems(board),
+          problems: this.#runnerProblems(board),
         },
       ]),
     );
@@ -398,6 +440,51 @@ export class ProjectBoardCache implements ProjectBoardSource {
     }
   }
 
+  /**
+   * The agents the project's phases may name: Factory's code agent, then the project's own. Throws when
+   * they can't be read, so a board write fails with that error instead of refusing an agent the project has.
+   */
+  async projectAgents(scope: StoredBoardScope): Promise<readonly BoardAgent[]> {
+    return this.#projectAgents ? boardAgentsOf(await this.#projectAgents.list(scope)) : FACTORY_AGENTS;
+  }
+
+  /**
+   * The agents for a load, or undefined when they can't be read: the load still serves the boards, flags the
+   * phases that run on the project's agents, and reads them again at the next one.
+   */
+  async #readProjectAgents(scope: StoredBoardScope): Promise<readonly BoardAgent[] | undefined> {
+    try {
+      return await this.projectAgents(scope);
+    } catch (error) {
+      this.#warnOnce(
+        `project-agents:${scopeKey(scope)}`,
+        `Could not read the agents of project ${scope.factoryProjectId}; boards that run on them show them as missing: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * The model packs the project's phases may name; null where the host serves none. Throws when they can't be
+   * read, so a board write fails with that error instead of refusing a pack the project has.
+   */
+  async projectModelPacks(scope: StoredBoardScope): Promise<BoardModelPacks | null> {
+    return this.#projectModelPacks ? boardModelPacksOf(await this.#projectModelPacks.get(scope)) : null;
+  }
+
+  /** The packs for a load, or undefined when they can't be read: the load flags the phases that name one. */
+  async #readProjectModelPacks(scope: StoredBoardScope): Promise<BoardModelPacks | null | undefined> {
+    try {
+      return await this.projectModelPacks(scope);
+    } catch (error) {
+      this.#warnOnce(
+        `project-model-packs:${scopeKey(scope)}`,
+        `Could not read the model packs of project ${scope.factoryProjectId}; boards that name one show it as missing: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
   /** Makes the next load reread the project. The loaded boards keep serving sync reads until then. */
   invalidate(scope: StoredBoardScope): void {
     const key = scopeKey(scope);
@@ -431,12 +518,18 @@ export class ProjectBoardCache implements ProjectBoardSource {
     const version = await this.#storage.readVersion(scope);
     const reviewInUse = (await this.#reviewBoardInUse?.(scope)) ?? false;
     let skillsRevision = await this.#projectSkillsRevision(scope);
+    const agents = await this.#readProjectAgents(scope);
+    const modelPacks = await this.#readProjectModelPacks(scope);
     if (
       current &&
       current.version === version &&
       current.reviewInUse === reviewInUse &&
       current.skillsRevision === skillsRevision &&
-      skillsRevision !== UNREAD_SKILLS_REVISION
+      skillsRevision !== UNREAD_SKILLS_REVISION &&
+      agents !== undefined &&
+      sameBoardAgents(current.boards.agents, agents) &&
+      modelPacks !== undefined &&
+      sameBoardModelPacks(current.boards.modelPacks, modelPacks)
     ) {
       if ((this.#generations.get(key) ?? 0) === generation) current.checkedAt = this.#now();
       return current.boards;
@@ -445,7 +538,14 @@ export class ProjectBoardCache implements ProjectBoardSource {
     const projectSkills = await this.#readProjectSkillNames(scope);
     // Compiled without the names, the boards flag their skills as missing: the next load reads them again.
     if (projectSkills === undefined) skillsRevision = UNREAD_SKILLS_REVISION;
-    const boards = this.#compile(scope, snapshot.boards, reviewInUse, projectSkills ?? NO_PROJECT_SKILLS);
+    const boards = this.#compile(
+      scope,
+      snapshot.boards,
+      reviewInUse,
+      projectSkills ?? NO_PROJECT_SKILLS,
+      agents ?? FACTORY_AGENTS,
+      modelPacks ?? null,
+    );
     if ((this.#generations.get(key) ?? 0) === generation) {
       this.#entries.set(key, {
         boards,
@@ -552,6 +652,8 @@ export class ProjectBoardCache implements ProjectBoardSource {
     rows: readonly StoredBoardRecord[],
     reviewInUse: boolean,
     projectSkills: ReadonlySet<string>,
+    agents: readonly BoardAgent[],
+    modelPacks: BoardModelPacks | null,
   ): ProjectBoards {
     const byKey = new Map(rows.map(row => [row.key, row]));
     const details = new Map(this.#codeDetails);
@@ -594,7 +696,7 @@ export class ProjectBoardCache implements ProjectBoardSource {
       report(row, merged.problems);
       details.set(code.id, {
         ...details.get(code.id)!,
-        problems: [...merged.problems, ...this.#skillProblems(merged.board, projectSkills)],
+        problems: [...merged.problems, ...this.#runnerProblems(merged.board, projectSkills, agents, modelPacks)],
       });
       boards.push(merged.board);
     }
@@ -621,17 +723,34 @@ export class ProjectBoardCache implements ProjectBoardSource {
         continue;
       }
       boards.push(board);
-      details.set(row.key, { source: 'stored', editable: true, problems: this.#skillProblems(board, projectSkills) });
+      details.set(row.key, {
+        source: 'stored',
+        editable: true,
+        problems: this.#runnerProblems(board, projectSkills, agents, modelPacks),
+      });
     }
     return {
       registry: boardRegistryOf(boards),
       details,
       problems,
+      agents,
+      modelPacks,
     };
   }
 
-  #skillProblems(board: InstalledBoard, projectSkills?: ReadonlySet<string>): string[] {
-    return findBoardSkillProblems(boardRegistryOf([board]), this.#codeSkills, undefined, projectSkills);
+  /** Problems with what the board's runners name: a skill that does not exist, an agent or a model pack the project lacks. */
+  #runnerProblems(
+    board: InstalledBoard,
+    projectSkills?: ReadonlySet<string>,
+    agents: readonly BoardAgent[] = FACTORY_AGENTS,
+    modelPacks: BoardModelPacks | null = null,
+  ): string[] {
+    const registry = boardRegistryOf([board]);
+    return [
+      ...findBoardSkillProblems(registry, this.#codeSkills, undefined, projectSkills),
+      ...findBoardAgentProblems(registry, agents),
+      ...findBoardModelPackProblems(registry, modelPacks),
+    ];
   }
 
   #warnOnce(key: string, message: string, debug = false): void {

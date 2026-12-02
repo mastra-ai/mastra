@@ -79,7 +79,9 @@ type DialogOverlayProps = Omit<DialogPrimitive.Backdrop.Props, 'className'> & {
 
 function DialogOverlay({ className, ...props }: DialogOverlayProps) {
   return (
+    // Base UI skips the backdrop of a nested dialog, which leaves the dialog under it at full brightness.
     <DialogPrimitive.Backdrop
+      forceRender
       data-slot="dialog-overlay"
       className={cn('dialog-backdrop-motion fixed inset-0 z-50 bg-scrim backdrop-blur-xs', className)}
       {...props}

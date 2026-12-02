@@ -181,7 +181,7 @@ export async function executeExperimentItem(args: ExecuteExperimentItemArgs): Pr
   let scores: ScorerResult[] = [];
   if (!scorerConfigError) {
     const workflowData =
-      execResult.stepResults || execResult.stepExecutionPath
+      execResult.stepResults || execResult.stepExecutionPath || execResult.spanId
         ? {
             stepResults: execResult.stepResults,
             stepExecutionPath: execResult.stepExecutionPath,

@@ -28,6 +28,9 @@ export const factoryKeys = {
     [...factoryKeys.boardFacts(factoryProjectId), 'activity', depth] as const,
   workItemFilterOptions: (factoryProjectId: string | undefined) =>
     [...factoryKeys.boardFacts(factoryProjectId), 'filter-options'] as const,
+  // Under the board's facts: whatever refreshes the board re-reads it, and no rewrite of the cached cards reaches it.
+  workItemRunState: (factoryProjectId: string | undefined, workItemId: string | undefined) =>
+    [...factoryKeys.boardFacts(factoryProjectId), 'run-state', workItemId ?? null] as const,
   /** Every decision list for a project, whatever status filter it was fetched with. */
   decisionsRoot: (factoryProjectId: string | undefined) => ['factory', 'decisions', factoryProjectId ?? null] as const,
   decisions: (factoryProjectId: string | undefined, statusKey: string) =>

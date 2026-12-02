@@ -421,7 +421,8 @@ When using the `headers` option, the markdown strategy ignores all general optio
     name: 'ensureAscii',
     type: 'boolean',
     isOptional: true,
-    description: 'Whether to ensure ASCII encoding',
+    description: 'Whether to escape non-ASCII characters in the JSON output',
+    defaultValue: 'true',
   },
   {
     name: 'convertLists',

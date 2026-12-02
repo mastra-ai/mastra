@@ -1,4 +1,4 @@
-import type { Message, Task, TaskStatus, TaskContext, TaskArtifactUpdateEvent, Artifact } from '@mastra/core/a2a';
+import type { Message, Task, TaskStatus, TaskContext, TaskArtifactUpdateEvent } from '@mastra/core/a2a';
 import { MastraA2AError } from '@mastra/core/a2a';
 import type { IMastraLogger } from '@mastra/core/logger';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY } from '@mastra/core/request-context';
@@ -43,8 +43,8 @@ export function applyUpdateToTask(
 
     if (existingArtifact) {
       if (update.append) {
-        // Create a deep copy for modification to avoid mutating original
-        const appendedArtifact = JSON.parse(JSON.stringify(existingArtifact)) as Artifact;
+        // The task was already structured-cloned above, so this artifact is safe to modify.
+        const appendedArtifact = existingArtifact;
         appendedArtifact.parts.push(...artifact.parts);
         if (artifact.metadata) {
           appendedArtifact.metadata = {
