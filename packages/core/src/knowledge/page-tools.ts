@@ -529,6 +529,10 @@ async function rootPathNameWarning(
     const rest = segments.slice(depth);
     const leaf = rest[rest.length - 1]!;
     const missing = rest.slice(0, -1);
+    // Keys can't contain "#" or "%"; when a segment does, only the move into the existing section is offered.
+    if (rest.some(key => /[#%]/.test(key))) {
+      return `"${name}" was created at the root of ${scope.address} with that literal title${created.key ? ` and key "${created.key}"` : ' and no key'}. Section "${section}" exists; move this page with op "move", scope "${scope.address}", parent "${section}", then edit its name to a plain title.`;
+    }
     const target = missing.length ? `${section}/${missing.join('/')}` : section;
     const prepare = missing.length
       ? ` but ${missing.map(key => `"${key}"`).join(', then ')} under it ${missing.length === 1 ? 'does' : 'do'} not; create ${missing.length === 1 ? 'that page' : 'those pages'} first with parent and a one-segment key each, then`

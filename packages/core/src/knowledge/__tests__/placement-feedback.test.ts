@@ -42,6 +42,15 @@ describe('knowledge_page feedback on a path given as a root page name', () => {
     expect(created.warning).toContain('key "x"');
   });
 
+  it('does not suggest recreating a page with a key that keys cannot hold', async () => {
+    const { page } = setup();
+    await page({ name: 'Platform', key: 'platform' });
+    const created = await page({ name: 'platform/C#' });
+    expect(created.warning).toContain('parent "org:acme#platform"');
+    expect(created.warning).not.toContain('key "C#"');
+    expect(created.warning).not.toContain('create it again');
+  });
+
   it('looks up at most 8 sections for a long path name', async () => {
     const storage = new InMemoryStore();
     const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
