@@ -23435,9 +23435,9 @@
     },
     "packages/core/src/agent/__tests__/thread-lease-loss-abort.test.ts": {
       "tier": "in",
-      "since": "2026-10-30",
-      "last_failure": "2026-11-30",
-      "reason": "pr-catch",
+      "since": "2026-12-02",
+      "last_failure": "2026-12-02",
+      "reason": "versioning-fail",
       "pr_failures": {
         "135424885530": {
           "date": "2026-11-19",
