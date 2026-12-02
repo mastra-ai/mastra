@@ -200,6 +200,8 @@ describe('intake configuration', () => {
           factoryProjectId: project.id,
           labels: null,
           createdAt: expect.any(String),
+          // Linear bindings need no admin, so nothing records approval.
+          approvedAt: null,
         },
       ];
       expect(response.status).toBe(200);
@@ -324,6 +326,24 @@ describe('intake configuration', () => {
         'linear',
         'mastra-alerts',
       ]);
+    });
+
+    it('reports a stored binding no admin saved as unapproved, and approves it when an admin saves it', async () => {
+      const project = await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'app' } });
+      const binding = { integrationId: 'mastra-alerts', sourceId: 'org1', factoryProjectId: project.id };
+      // Saved by a member before bindings needed an admin.
+      await seed.intake.setBinding({ orgId: 'org1', userId: orgUser.workosId, ...binding });
+      const approvedAt = async () => (await seed.intake.listBindings({ orgId: 'org1' }))[0]?.approvedAt ?? null;
+      expect(await approvedAt()).toBeNull();
+
+      expect((await put(orgUser, binding)).status).toBe(403);
+      expect(await approvedAt()).toBeNull();
+
+      const approved = await put(admin, binding);
+      expect(approved.status).toBe(200);
+      const body = (await approved.json()) as { bindings: Array<{ integrationId: string; approvedAt: string | null }> };
+      expect(body.bindings.find(b => b.integrationId === 'mastra-alerts')?.approvedAt).toEqual(expect.any(String));
+      expect(await approvedAt()).toBeInstanceOf(Date);
     });
   });
 

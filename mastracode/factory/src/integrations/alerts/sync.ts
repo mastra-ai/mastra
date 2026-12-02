@@ -58,7 +58,7 @@ export interface AlertSyncCursor {
   projects?: Record<string, AlertProjectCursor>;
 }
 
-export type AlertBinding = Pick<IntakeSourceBinding, 'factoryProjectId' | 'labels' | 'createdAt'>;
+export type AlertBinding = Pick<IntakeSourceBinding, 'factoryProjectId' | 'labels' | 'createdAt' | 'approvedAt'>;
 
 export interface AlertSyncDeps {
   /** The Platform org this Factory is connected to, or null when it is not. */
@@ -69,7 +69,10 @@ export interface AlertSyncDeps {
   saveCursor: (cursor: AlertSyncCursor) => Promise<void>;
   listProjects: () => Promise<ReadonlyArray<{ id: string; orgId: string }>>;
   intakeEnabled: (orgId: string) => Promise<boolean>;
-  /** Projects of `orgId` that take Mastra Alerts, with the labels each takes. */
+  /**
+   * Projects of `orgId` bound to Mastra Alerts, with the labels each takes. Only bindings an
+   * organization admin approved are fed or set up; the rest stay inert, as if unbound.
+   */
   bindings: (orgId: string) => Promise<AlertBinding[]>;
   ingest: (input: PlatformAlertRulesIngress) => Promise<PlatformAlertIngestResult>;
   /** The card's web address; undefined when this Factory has none, which skips the ack. */
@@ -172,7 +175,9 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
     const owned = new Set((await deps.listProjects()).filter(p => p.orgId === orgId).map(p => p.id));
     const bindings =
       owned.size > 0 && (await deps.intakeEnabled(orgId))
-        ? (await deps.bindings(orgId)).filter(binding => owned.has(binding.factoryProjectId))
+        ? (await deps.bindings(orgId)).filter(
+            binding => owned.has(binding.factoryProjectId) && binding.approvedAt !== null,
+          )
         : [];
     const cursor = await deps.loadCursor();
     const projects: Record<string, AlertProjectCursor> = {};
