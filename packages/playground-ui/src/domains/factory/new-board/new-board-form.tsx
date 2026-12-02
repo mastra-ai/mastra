@@ -1,6 +1,6 @@
 import { FactoryRequestError } from '@mastra/client-js';
 import type { CreateBoardBody, InstalledBoardInfo } from '@mastra/client-js';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { keyFromName, keyProblem, starterBoard } from '../rules/board-draft';
@@ -51,6 +51,14 @@ export function NewBoardForm({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<FactoryRequestError | Error>();
   const id = useId();
+  // A create that answers after the form was left still lands in the cache, but must not move the person.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // The key follows the name until it is typed by hand.
   const key = typedKey ?? keyFromName(name);
@@ -93,11 +101,12 @@ export function NewBoardForm({
     setCreating(true);
     setCreateError(undefined);
     try {
-      onCreated(await create({ description: start.description, phases: start.phases, key, name: name.trim() }));
+      const boardKey = await create({ description: start.description, phases: start.phases, key, name: name.trim() });
+      if (mounted.current) onCreated(boardKey);
     } catch (error) {
-      setCreateError(error instanceof Error ? error : new Error('The board was not created.'));
+      if (mounted.current) setCreateError(error instanceof Error ? error : new Error('The board was not created.'));
     } finally {
-      setCreating(false);
+      if (mounted.current) setCreating(false);
     }
   };
 

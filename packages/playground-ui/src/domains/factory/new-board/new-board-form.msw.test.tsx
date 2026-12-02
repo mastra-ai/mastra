@@ -43,7 +43,18 @@ const storedBugs: StoredBoardResponse = {
 };
 
 /** Serves Factory with one board to copy; returns the create bodies it saw. */
-function serveFactory({ canEdit = true as boolean | 'error', create = 201, copy = 200 } = {}) {
+function serveFactory({
+  canEdit = true,
+  create = 201,
+  copy = 200,
+  createAnswered,
+}: {
+  canEdit?: boolean | 'error';
+  create?: number;
+  copy?: number;
+  /** Holds the create's answer until it settles. */
+  createAnswered?: Promise<void>;
+} = {}) {
   const created = vi.fn<(body: CreateBoardBody) => void>();
   server.use(
     http.get(`${API}/intake-routes`, () =>
@@ -60,6 +71,7 @@ function serveFactory({ canEdit = true as boolean | 'error', create = 201, copy 
     http.post(`${API}/boards`, async ({ request }) => {
       const body = (await request.json()) as CreateBoardBody;
       created(body);
+      await createAnswered;
       if (create === 409) {
         return HttpResponse.json(
           { error: 'board_exists', message: `Board "${body.key}" already exists in this project.` },
@@ -91,8 +103,8 @@ function Host({ onCreated }: { onCreated: (key: string) => void }) {
 
 function renderForm() {
   const onCreated = vi.fn();
-  renderWithProviders(<Host onCreated={onCreated} />);
-  return { onCreated, user: userEvent.setup() };
+  const view = renderWithProviders(<Host onCreated={onCreated} />);
+  return { ...view, onCreated, user: userEvent.setup() };
 }
 
 describe('NewBoardForm', () => {
@@ -117,6 +129,9 @@ describe('NewBoardForm', () => {
     await user.click(screen.getByRole('combobox', { name: 'Start from' }));
     await user.click(await screen.findByRole('option', { name: 'Copy of Bugs' }));
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Start from' }).textContent).toContain('Bugs'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Create board' }).hasAttribute('disabled')).toBe(false),
+    );
     await user.click(screen.getByRole('button', { name: 'Create board' }));
 
     await waitFor(() => expect(created).toHaveBeenCalled());
@@ -137,6 +152,25 @@ describe('NewBoardForm', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain('The board was not copied');
     expect(screen.getByRole('combobox', { name: 'Start from' }).textContent).toContain('Backlog, Doing, Done');
+  });
+
+  it('keeps the created board but stays put when the form was left before the create answered', async () => {
+    let answer!: () => void;
+    const created = serveFactory({ createAnswered: new Promise<void>(resolve => (answer = resolve)) });
+    const { onCreated, user, rerender, queryClient } = renderForm();
+
+    await user.type(await screen.findByLabelText('Board name'), 'Ops');
+    await user.click(screen.getByRole('button', { name: 'Create board' }));
+    await waitFor(() => expect(created).toHaveBeenCalled());
+    rerender(<p>Elsewhere</p>);
+    answer();
+
+    await waitFor(() =>
+      expect(queryClient.getQueriesData<StoredBoardResponse>({}).some(([, data]) => data?.board?.key === 'ops')).toBe(
+        true,
+      ),
+    );
+    expect(onCreated).not.toHaveBeenCalled();
   });
 
   it('shows a key conflict on the key field and keeps the form', async () => {
