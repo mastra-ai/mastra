@@ -185,6 +185,8 @@ const INVALID_CARDS: [NonNullable<ServerMCPCardConfig>, string][] = [
   [{ websiteUrl: 'example.com' }, 'websiteUrl'],
   [{ websiteUrl: 'https://example.com/a|b' }, 'websiteUrl'],
   [{ websiteUrl: 'https://example.com/#a#b' }, 'websiteUrl'],
+  [{ websiteUrl: 'https://a@b@example.com/' }, 'websiteUrl'],
+  [{ websiteUrl: 'https://example.com/a[b]' }, 'websiteUrl'],
   [{ title: `${'a'.repeat(100)}😀` }, 'title'],
 ];
 
@@ -221,6 +223,8 @@ describe('server.mcp.card validation', () => {
       { url: 'https://example.com/mcp#one%23two' },
       { websiteUrl: 'https://example.com' },
       { websiteUrl: 'http://example.com/docs?a=1#intro' },
+      { websiteUrl: 'https://[2001:db8::1]/docs' },
+      { websiteUrl: 'https://a%40b@example.com/' },
     ];
     for (const card of [...valid, ...INVALID_CARDS.map(([c]) => c)]) {
       const mcpRejects = (() => {

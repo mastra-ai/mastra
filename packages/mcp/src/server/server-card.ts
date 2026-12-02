@@ -175,16 +175,17 @@ export function isServerCardEndpointUrl(url: string): boolean {
   return toServerCardEndpointUrl(url) !== undefined;
 }
 
-const URI_CHARACTERS = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?#]|%[0-9A-Fa-f]{2})+$/;
+// An http(s) URI per RFC 3986, matched by part (userinfo, host, port, path, query, fragment) so `@`, `[` and `]`
+// are only accepted where the grammar allows them. `new URL` then checks the host itself, such as an IPv6 literal.
+const HTTP_URI =
+  /^https?:\/\/(?:(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*@)?(?:\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})+)(?::\d*)?(?:\/(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})*)*(?:\?(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?(?:#(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?$/i;
 
 /**
  * Whether `url` is a valid `websiteUrl` for a Server Card: an absolute `http:`/`https:` URL with a host that is,
  * exactly as written, an RFC 3986 URI as the schema's `uri` format checks it. It's published unchanged.
  */
 export function isServerCardWebsiteUrl(url: string): boolean {
-  if (!/^https?:\/\//i.test(url) || !URI_CHARACTERS.test(url) || url.indexOf('#') !== url.lastIndexOf('#')) {
-    return false;
-  }
+  if (!HTTP_URI.test(url)) return false;
   try {
     return new URL(url).hostname.length > 0;
   } catch {

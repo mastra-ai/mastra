@@ -180,7 +180,15 @@ describe('createServerCard', () => {
 
   it('accepts only websiteUrl values the schema accepts, and rejects bad overrides', () => {
     const validateUri = ajv.compile({ type: 'string', format: 'uri' });
-    const accepted = ['https://example.com', 'http://example.com/docs?a=1#intro', 'https://example.com/a%20b'];
+    const accepted = [
+      'https://example.com',
+      'http://example.com/docs?a=1#intro',
+      'https://example.com/a%20b',
+      'https://[2001:db8::1]/docs',
+      'http://[::1]:4111/',
+      'https://a%40b@example.com/',
+      'https://user:pass@example.com:8443/docs',
+    ];
     const rejected = [
       'not a uri',
       'example.com',
@@ -190,6 +198,10 @@ describe('createServerCard', () => {
       'https://example.com/a|b',
       'https://example.com/%zz',
       'https://example.com/#a#b',
+      'https://a@b@example.com/',
+      'https://example.com/a[b]',
+      'https://[not-ipv6]/docs',
+      'https://example.com:80a/',
       'https://example.com/é',
       'mailto:team@example.com',
     ];
