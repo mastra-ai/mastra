@@ -8,7 +8,7 @@ Added `ProgressStatus` for setup screens that wait on a long setup (provisioning
 import { ProgressStatus } from '@mastra/playground-ui/components/ProgressStatus';
 
 // Steps shown in order, every 3 seconds, staying on the last
-<ProgressStatus messages={['Setting up', 'Creating storage', 'Almost ready']} />
+<ProgressStatus messages={['Setting up…', 'Creating storage…', 'Almost ready…']} />
 
 // One step from real progress: it rolls whenever it changes
 <ProgressStatus messages={deploy.step} />

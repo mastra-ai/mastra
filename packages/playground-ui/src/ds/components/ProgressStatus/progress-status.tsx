@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils';
 
 export interface ProgressStatusProps extends Omit<ComponentProps<'span'>, 'children'> {
   /**
-   * What is happening, in a few words ("Creating storage"). One rolls to the next whenever it changes, so a real step
+   * What is happening, in a few words ("Creating storage…"). One rolls to the next whenever it changes, so a real step
    * can drive it. Several are shown one after another, every `intervalMs`, staying on the last.
    */
   messages: string | readonly string[];

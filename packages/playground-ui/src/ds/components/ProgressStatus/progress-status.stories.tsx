@@ -11,7 +11,7 @@ const meta: Meta<typeof ProgressStatus> = {
   component: ProgressStatus,
   parameters: { layout: 'centered' },
   args: {
-    messages: ['Setting up', 'Creating storage', 'Almost ready'],
+    messages: ['Setting up…', 'Creating storage…', 'Almost ready…'],
     intervalMs: 2500,
     active: true,
   },
@@ -23,7 +23,7 @@ type Story = StoryObj<typeof ProgressStatus>;
 /** Steps one after another, staying on the last: for a setup whose stages are known but not reported. */
 export const Steps: Story = {};
 
-const DEPLOY_STEPS = ['Queued', 'Building', 'Deploying'];
+const DEPLOY_STEPS = ['Queued…', 'Building…', 'Deploying…'];
 
 function DrivenByRealSteps() {
   const [step, setStep] = useState(0);

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProgressStatus } from './progress-status';
 
-const steps = ['Setting up', 'Creating storage', 'Almost ready'];
+const steps = ['Setting up…', 'Creating storage…', 'Almost ready…'];
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -20,9 +20,9 @@ const said = () => screen.getByRole('status').textContent;
 
 describe('ProgressStatus', () => {
   it('is a live region that says what is happening', () => {
-    render(<ProgressStatus messages="Setting up" />);
+    render(<ProgressStatus messages="Setting up…" />);
 
-    expect(said()).toBe('Setting up');
+    expect(said()).toBe('Setting up…');
   });
 
   it('goes through the messages in order and stays on the last', () => {
@@ -38,18 +38,18 @@ describe('ProgressStatus', () => {
   });
 
   it('follows a single message as it changes, so a real step can drive it', () => {
-    const { rerender } = render(<ProgressStatus messages="Building" />);
+    const { rerender } = render(<ProgressStatus messages="Building…" />);
 
-    rerender(<ProgressStatus messages="Deploying" />);
+    rerender(<ProgressStatus messages="Deploying…" />);
 
-    expect(said()).toBe('Deploying');
+    expect(said()).toBe('Deploying…');
   });
 
   it('starts a different list over from its first message', () => {
     const { rerender } = render(<ProgressStatus messages={steps} intervalMs={1000} />);
     advance(2000);
 
-    const other = ['Queued', 'Building', 'Deploying'];
+    const other = ['Queued…', 'Building…', 'Deploying…'];
     rerender(<ProgressStatus messages={other} intervalMs={1000} />);
     expect(said()).toBe(other[0]);
     advance(1000);
@@ -66,7 +66,7 @@ describe('ProgressStatus', () => {
   });
 
   it('shows a spinner', () => {
-    const { container } = render(<ProgressStatus messages="Setting up" />);
+    const { container } = render(<ProgressStatus messages="Setting up…" />);
 
     expect(container.querySelector('svg[aria-label="Loading"]')).not.toBeNull();
   });
