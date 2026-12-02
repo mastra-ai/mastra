@@ -16449,9 +16449,50 @@ export class Agent<
     // Wait for subscription to be ready, then resume workflow
     const requestContext = resolvedOptions.requestContext;
 
+    const resumeStreamOptions: AgentExecutionOptions<TOutput> = {
+      ...resolvedOptions,
+      runId,
+      autoResumeSuspendedTools: runAutoResume,
+    } as AgentExecutionOptions<TOutput>;
+    // Continue or register the thread stream before the workflow is dispatched, as a first start does: a worker in
+    // another process can publish the resumed segment's first event as soon as the resume is dispatched, and the
+    // claim has to name the stream that output belongs to. Resolves with that stream's id, or `undefined` when the
+    // run has no thread.
+    const threadRegistration = (async (): Promise<string | undefined> => {
+      const continued = agentThreadStreamRuntime.continueRun(
+        this as unknown as Agent<any, any, any, any>,
+        output,
+        resumeStreamOptions,
+        this.getPubSub(),
+        { generation: executionFence.generation, ownershipLost: () => executionFence.isLost() },
+      );
+      if (continued) return agentThreadStreamRuntime.getThreadRunStreamId(runId, this.getPubSub());
+      const registered = await agentThreadStreamRuntime.registerRun(
+        this as unknown as Agent<any, any, any, any>,
+        output,
+        resumeStreamOptions,
+        this.getPubSub(),
+        {
+          continuation: closeOnSuspend ? undefined : 'across-suspension',
+          generation: executionFence.generation,
+          ownershipLost: () => executionFence.isLost(),
+          stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
+          signalsStore: persistedInput?.signalsStored
+            ? await durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
+            : undefined,
+          resolveSignalsStore: persistedInput?.signalsStored
+            ? () => durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
+            : undefined,
+        },
+      );
+      return registered?.streamId;
+    })();
+
     const workflowExecution = executionFence.run(() =>
-      ready
-        .then(async () => {
+      Promise.all([ready, threadRegistration])
+        .then(async ([, threadStreamId]) => {
+          // The claim was set before the stream existed; it now names the stream, still ahead of the dispatch.
+          this.#setClaimThreadStream(resumeRequestContext, runId, executionFence, threadStreamId);
           if (await this.redeliverDeadlineError(entry, executionFence)) return;
           // Looked up inside the chain so a throw settles (releases) the claim.
           const workflow = this.getWorkflow();
@@ -16561,39 +16602,8 @@ export class Agent<
       trackedResumeEntry.workflowExecution = workflowExecution;
     }
     void workflowExecution.then(releaseResumeMarker, releaseResumeMarker);
-
-    const resumeStreamOptions: AgentExecutionOptions<TOutput> = {
-      ...resolvedOptions,
-      runId,
-      autoResumeSuspendedTools: runAutoResume,
-    } as AgentExecutionOptions<TOutput>;
-    const continued = agentThreadStreamRuntime.continueRun(
-      this as unknown as Agent<any, any, any, any>,
-      output,
-      resumeStreamOptions,
-      this.getPubSub(),
-      { generation: executionFence.generation, ownershipLost: () => executionFence.isLost() },
-    );
-    if (!continued) {
-      await agentThreadStreamRuntime.registerRun(
-        this as unknown as Agent<any, any, any, any>,
-        output,
-        resumeStreamOptions,
-        this.getPubSub(),
-        {
-          continuation: closeOnSuspend ? undefined : 'across-suspension',
-          generation: executionFence.generation,
-          ownershipLost: () => executionFence.isLost(),
-          stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
-          signalsStore: persistedInput?.signalsStored
-            ? await durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
-            : undefined,
-          resolveSignalsStore: persistedInput?.signalsStored
-            ? () => durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
-            : undefined,
-        },
-      );
-    }
+    // A failed registration also fails the dispatch above; the caller still learns of it here, as before.
+    await threadRegistration;
 
     // Route the explicit cleanup through the shared performCleanup() so it and
     // the auto-cleanup timer release the same resources.
