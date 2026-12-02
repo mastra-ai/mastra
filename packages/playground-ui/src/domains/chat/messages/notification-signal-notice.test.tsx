@@ -227,4 +227,50 @@ describe('NotificationSignalNotice', () => {
       expect(screen.getByText('high')).not.toBeNull();
     });
   });
+
+  describe('when the notification is a Connect event', () => {
+    // Shaped like the signal Mastra core builds from a managed agent's Connect notification.
+    const connectSignal = (kind: string, metadata: Record<string, unknown>) =>
+      ({
+        type: 'notification',
+        contents: 'linear Issue.update for subscription s1.',
+        metadata: {
+          ...metadata,
+          notification: { signal: 'notification', source: 'connect', kind, priority: 'high', status: 'delivered' },
+        },
+      }) satisfies SignalData;
+
+    it.each([
+      [
+        'names the provider and event type',
+        'linear:Issue.update',
+        { provider: 'linear', eventType: 'Issue.update' },
+        'Linear: Issue.update',
+      ],
+      [
+        'uses the known spelling of a provider',
+        'github:pull_request.opened',
+        { provider: 'github', eventType: 'pull_request.opened' },
+        'GitHub: pull_request.opened',
+      ],
+      [
+        "capitalizes a provider it doesn't know",
+        'notion:page.updated',
+        { provider: 'notion', eventType: 'page.updated' },
+        'Notion: page.updated',
+      ],
+      [
+        'says when the handler failed',
+        'connect:handler_error',
+        { provider: 'linear', eventType: 'Issue.update' },
+        'Linear: Issue.update (handler failed)',
+      ],
+      ['reads the kind when the metadata has no provider', 'linear:Issue.update', {}, 'Linear: Issue.update'],
+    ] as const)('%s', (_title, kind, metadata, title) => {
+      render(<NotificationSignalNotice signal={connectSignal(kind, metadata)} />);
+
+      expect(screen.getByText(title)).not.toBeNull();
+      expect(screen.queryByText(/^connect \//)).toBeNull();
+    });
+  });
 });
