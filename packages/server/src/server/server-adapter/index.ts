@@ -2223,7 +2223,7 @@ async function runRoutePipeline(
           ...context,
         }
       : context;
-    return { ok: true, result: await route.handler({ ...params, ...serverContext }) };
+    return { ok: true, result: await route.handler({ ...params, ...serverContext, waitUntil: context.waitUntil }) };
   } catch (error) {
     const customResponse = policy.customErrorResponses ? getCustomHTTPExceptionResponse(error) : undefined;
     if (customResponse) {

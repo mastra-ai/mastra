@@ -7,7 +7,7 @@ description: "Browse Morph model IDs, capabilities, context windows, and pricing
 
 # <img src="https://models.dev/logos/morph.svg" alt="Morph logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Morph
 
-Access 12 Morph models through Mastra's model router. Authentication is handled automatically using the `MORPH_API_KEY` environment variable.
+Access 13 Morph models through Mastra's model router. Authentication is handled automatically using the `MORPH_API_KEY` environment variable.
 
 Learn more in the [Morph documentation](https://docs.morphllm.com/introduction).
 
@@ -92,6 +92,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 0.141953125,
     "outputCost": 0.399625
+  },
+  {
+    "model": "morph/morph-ergo",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1,
+    "outputCost": 3
   },
   {
     "model": "morph/morph-glm52-744b",

@@ -183,6 +183,7 @@ export const BUILTIN_MCP_HTTP_ROUTE: ServerRoute = createRoute({
     routePrefix,
     abortSignal,
     request,
+    waitUntil,
   }): Promise<MCPHttpTransportResult> => {
     if (!isBuiltinMCPEnabled(mastra)) {
       throw new HTTPException(404, { message: 'Not Found' });
@@ -199,6 +200,7 @@ export const BUILTIN_MCP_HTTP_ROUTE: ServerRoute = createRoute({
         routePrefix,
         abortSignal,
         request: bearerOnly(request),
+        waitUntil,
         mcpRoute: BUILTIN_MCP_HTTP_ROUTE,
         apps: apps?.apps,
       },

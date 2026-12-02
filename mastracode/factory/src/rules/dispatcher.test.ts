@@ -7668,6 +7668,33 @@ describe('FactoryDecisionDispatcher', () => {
     );
   });
 
+  it('re-enters a card already in place when a run-waiting transition asks to re-enter', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'transition',
+      board: 'work',
+      stage: 'execute',
+      afterRun: true,
+      reenter: true,
+      idempotencyKey: 'reenter-after-run',
+    });
+    const { controller } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(await decisionByKey(storage, 'reenter-after-run')).toMatchObject({ status: 'succeeded' });
+    const moved = (await storage.get({ orgId: 'org-1', id: item.id }))!;
+    expect(moved.stages).toEqual(['execute']);
+    // Entering the phase again is what starts its run.
+    expect(await decisionByKey(storage, 'decision:reenter-after-run:execute:factory-build')).toBeDefined();
+  });
+
   it('still moves cards for external facts while automatic runs are off', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item, transitionService } = await queueDecision(storage, {
