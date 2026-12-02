@@ -51,4 +51,19 @@ describe('Knowledge Memory thread scope on Postgres', () => {
     const [resource] = await store.getScopesByAddress(['resource:u-late']);
     expect(thread?.parentId).toBe(resource!.id);
   });
+
+  it('a search scoped to the thread before its first write finds nothing (an empty scope id list is no filter here)', async () => {
+    const storage = new PostgresStore({ id: 'thread-search', pool, schemaName });
+    const knowledge = new Knowledge({ storage, tools: { read: true, write: true }, scopes: knowledgeMemoryScopes() });
+    const tools = knowledge.createTools({ principals: ['org:acme', 'resource:u-s', 'thread:t-s'] });
+    await tools.knowledge_page!.execute!(
+      { op: 'write', scope: 'org:acme', name: 'Holidays', body: 'holidays' } as never,
+      {} as never,
+    );
+    const { results } = (await tools.knowledge_search!.execute!(
+      { query: 'holidays', scope: ['thread:t-s'] } as never,
+      {} as never,
+    )) as any;
+    expect(results).toEqual([]);
+  });
 });

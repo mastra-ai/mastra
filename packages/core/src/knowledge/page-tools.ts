@@ -376,7 +376,10 @@ export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
   );
 }
 
-/** Scope pages for addresses the run names; each must be readable. */
+/**
+ * Scope pages for addresses the run names; each must be readable. A held scope start left for its first
+ * write that doesn't exist yet has nothing in it, as an empty scope created at start would, so it adds none.
+ */
 async function readableScopes(run: KnowledgeRun, addresses: string[]): Promise<KnowledgePage[]> {
   const page = addresses.find(address => address.includes('#'));
   if (page) {
@@ -387,6 +390,7 @@ async function readableScopes(run: KnowledgeRun, addresses: string[]): Promise<K
   const scopes = await run.storage.getScopesByAddress(addresses);
   for (const address of addresses) {
     const scope = scopes.find(candidate => candidate.address === address);
+    if (!scope && run.principals.includes(address) && run.runtime.defersOnWrite(address)) continue;
     if (!scope || !knowledgeScopeReadable(scope, run.read)) throw new KnowledgeNotFoundError(address);
   }
   return scopes;
@@ -524,9 +528,11 @@ function searchTool(host: KnowledgePageToolHost) {
       // Keyword search has no quoting: a quote mark would be matched as a literal character, so
       // `"api" "responses"` would find nothing. Search the quoted words instead.
       const words = knowledgeSearchQuery(query);
+      // Every scope named is a held one that doesn't exist yet: nothing can match.
+      const none = scopeIds?.length === 0;
       const sequences = run.storage.sequences;
       const itemRecords =
-        words && sequences
+        words && sequences && !none
           ? await sequences.searchItems({
               query: words,
               read: run.read,
@@ -549,12 +555,12 @@ function searchTool(host: KnowledgePageToolHost) {
         return page ? [{ type: 'item' as const, item, page }] : [];
       });
       const lexical: SearchHit[] =
-        words && !itemsOnly
+        words && !itemsOnly && !none
           ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
           : [];
       let hits = lexical;
       let itemList = itemHits;
-      if (host.semantic) {
+      if (host.semantic && !none) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
         // Built here, outside the vector callback, so a malformed type key throws to the caller.
         const typeFilter = knowledgeSequenceTypeFilter({ types, untyped });
