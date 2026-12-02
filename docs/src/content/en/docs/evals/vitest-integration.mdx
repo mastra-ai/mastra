@@ -113,6 +113,8 @@ Available matchers:
 - `toPassGates()`: asserts all gates passed. Fails when no gates were configured.
 - `toPassThresholds()`: asserts all scorer thresholds passed. Fails when no thresholds were configured.
 
+A matcher fails the test, even with `.not`, when the setup is wrong: the result wasn't awaited, the scorer name isn't in the result, or no gates or thresholds were configured.
+
 ## Evaluating a workflow
 
 Workflows are valid targets too. Use a `WorkflowScorerConfig` object for `scorers` to score the workflow output, individual steps, or the step execution trajectory, and reference nested scores with dot-paths in the matchers:

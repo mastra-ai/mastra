@@ -73,6 +73,33 @@ describe('eval matchers', () => {
     it('supports negated matchers', () => {
       expect(makeResult()).not.toHaveScoreAbove('relevance', 0.9);
     });
+
+    it('finds scorer ids that contain dots', () => {
+      const result = makeResult({ scores: { 'judge-gpt-4.1': 0.9, agent: { 'judge-gpt-4.1': 0.2 } } as any });
+      expect(result).toHaveScoreAbove('judge-gpt-4.1', 0.5);
+      expect(result).toHaveScoreBelow('agent.judge-gpt-4.1', 0.5);
+    });
+  });
+
+  // `.not` flips `pass: false` into a pass, so a broken setup must throw instead.
+  describe('invalid setup fails even under .not', () => {
+    it.each([
+      [
+        'a forgotten await',
+        () => expect(Promise.resolve(makeResult())).not.toHaveScoreAbove('relevance', 0.9),
+        /expected a RunEvalsResult/,
+      ],
+      [
+        'a scorer name typo',
+        () => expect(makeResult()).not.toHaveScoreAbove('relevanse', 0.9),
+        /scorer "relevanse" not found/,
+      ],
+      ['no gates', () => expect(makeResult()).not.toPassGates(), /no gates were configured/],
+      ['no thresholds', () => expect(makeResult()).not.toPassThresholds(), /no scorer thresholds were configured/],
+      ['no verdict', () => expect(makeResult()).not.toHaveVerdict('failed'), /no verdict/],
+    ])('%s', (_, assertion, error) => {
+      expect(assertion).toThrowError(error);
+    });
   });
 
   describe('toPassGates', () => {

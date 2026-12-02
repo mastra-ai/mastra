@@ -13,9 +13,9 @@ export interface EvalMatchers<R = unknown> {
   toHaveScoreAbove(scorerName: string, min: number): R;
   /** Asserts the average score of a scorer is strictly below `max`. Supports dot-paths for categorized configs (e.g. `agent.my-scorer`). */
   toHaveScoreBelow(scorerName: string, max: number): R;
-  /** Asserts that all gates passed (fails when no gates were configured). */
+  /** Asserts that all gates passed. Throws when no gates were configured, even under `.not`. */
   toPassGates(): R;
-  /** Asserts that all scorer thresholds passed (fails when no thresholds were configured). */
+  /** Asserts that all scorer thresholds passed. Throws when no thresholds were configured, even under `.not`. */
   toPassThresholds(): R;
 }
 
@@ -45,55 +45,58 @@ function isRunEvalsResult(value: unknown): value is RunEvalsResult {
   );
 }
 
-function invalidReceived(matcherName: string, received: unknown) {
-  return {
-    pass: false,
-    message: () =>
-      `${matcherName} expected a RunEvalsResult (the return value of runEvals), received: ${JSON.stringify(received)}`,
-  };
+// Invalid setup throws instead of returning `pass: false`, because `.not` would turn
+// `pass: false` into a pass (same as Vitest's built-in matchers for invalid input).
+function invalidReceived(matcherName: string, received: unknown): never {
+  throw new TypeError(
+    `${matcherName} expected a RunEvalsResult (the return value of runEvals), received: ${JSON.stringify(received)}`,
+  );
 }
 
-function lookupScore(scores: Record<string, any>, scorerName: string): number | undefined {
-  const direct = scorerName.split('.').reduce<any>((acc, key) => (acc == null ? undefined : acc[key]), scores);
-  return typeof direct === 'number' ? direct : undefined;
-}
-
-function availableScorers(scores: Record<string, any>, prefix = ''): string[] {
-  const names: string[] = [];
+function flattenScores(scores: Record<string, any>, prefix = ''): Array<[path: string, score: number]> {
+  const entries: Array<[string, number]> = [];
   for (const [key, value] of Object.entries(scores)) {
     const path = prefix ? `${prefix}.${key}` : key;
     if (typeof value === 'number') {
-      names.push(path);
+      entries.push([path, value]);
     } else if (value && typeof value === 'object') {
-      names.push(...availableScorers(value, path));
+      entries.push(...flattenScores(value, path));
     }
   }
-  return names;
+  return entries;
+}
+
+// Matches the full path, so scorer ids that contain dots (`judge-gpt-4.1`, `agent.judge-gpt-4.1`) resolve.
+function lookupScore(scores: Record<string, any>, scorerName: string): number {
+  const entries = flattenScores(scores);
+  const match = entries.find(([path]) => path === scorerName);
+  if (!match) {
+    throw new Error(
+      `scorer "${scorerName}" not found in result. Available scorers: ${entries.map(([path]) => path).join(', ') || '(none)'}`,
+    );
+  }
+  return match[1];
 }
 
 export const evalMatchers = {
   toHaveVerdict(received: unknown, verdict: EvalVerdict) {
     if (!isRunEvalsResult(received)) return invalidReceived('toHaveVerdict', received);
     const actual = received.verdict;
+    if (actual === undefined) {
+      throw new Error(`expected verdict "${verdict}", got no verdict (no gates or thresholds configured)`);
+    }
     return {
       pass: actual === verdict,
       message: () =>
         actual === verdict
           ? `expected verdict not to be "${verdict}"`
-          : `expected verdict "${verdict}", got ${actual === undefined ? 'no verdict (no gates or thresholds configured)' : `"${actual}"`}`,
+          : `expected verdict "${verdict}", got "${actual}"`,
     };
   },
 
   toHaveScoreAbove(received: unknown, scorerName: string, min: number) {
     if (!isRunEvalsResult(received)) return invalidReceived('toHaveScoreAbove', received);
     const score = lookupScore(received.scores, scorerName);
-    if (score === undefined) {
-      return {
-        pass: false,
-        message: () =>
-          `scorer "${scorerName}" not found in result. Available scorers: ${availableScorers(received.scores).join(', ') || '(none)'}`,
-      };
-    }
     return {
       pass: score > min,
       message: () =>
@@ -106,13 +109,6 @@ export const evalMatchers = {
   toHaveScoreBelow(received: unknown, scorerName: string, max: number) {
     if (!isRunEvalsResult(received)) return invalidReceived('toHaveScoreBelow', received);
     const score = lookupScore(received.scores, scorerName);
-    if (score === undefined) {
-      return {
-        pass: false,
-        message: () =>
-          `scorer "${scorerName}" not found in result. Available scorers: ${availableScorers(received.scores).join(', ') || '(none)'}`,
-      };
-    }
     return {
       pass: score < max,
       message: () =>
@@ -130,12 +126,7 @@ export const evalMatchers = {
         turn => turn.gateResults?.map(g => ({ ...g, id: `turn ${turn.index} ${g.id}` })) ?? [],
       ),
     ];
-    if (gates.length === 0) {
-      return {
-        pass: false,
-        message: () => `no gates were configured on this eval run`,
-      };
-    }
+    if (gates.length === 0) throw new Error('no gates were configured on this eval run');
     const failed = gates.filter(g => !g.passed);
     return {
       pass: failed.length === 0,
@@ -154,12 +145,7 @@ export const evalMatchers = {
         turn => turn.thresholdResults?.map(t => ({ ...t, id: `turn ${turn.index} ${t.id}` })) ?? [],
       ),
     ];
-    if (thresholds.length === 0) {
-      return {
-        pass: false,
-        message: () => `no scorer thresholds were configured on this eval run`,
-      };
-    }
+    if (thresholds.length === 0) throw new Error('no scorer thresholds were configured on this eval run');
     const failed = thresholds.filter(t => !t.passed);
     return {
       pass: failed.length === 0,
