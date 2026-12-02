@@ -19,18 +19,31 @@ import { PostgresStore } from './index';
 
 export { guardCheckedOutClientErrors } from '../shared/pool-error-guard';
 
-export type PgFactoryStorageConfig =
-  | {
-      connectionString: string;
-      /** Identifier for the wrapped agent-state store. @default 'pg-factory' */
-      id?: string;
-      /** Retention config forwarded to the wrapped {@link PostgresStore}. */
-      retention?: RetentionConfig;
-    }
-  | {
-      /** Wrap an existing store; its pool is shared for app-table ops. */
-      store: PostgresStore;
-    };
+interface PgFactoryStorageOptions {
+  /**
+   * Register collections without creating or altering their tables. For databases whose tables
+   * are kept current elsewhere (migrated at deploy, or behind a schema version the caller checks),
+   * so opening the store costs no DDL round trips or table locks. Domains' own `init()` steps,
+   * such as backfills, still run. Independent of the wrapped store's `disableInit`.
+   * @default false
+   */
+  disableInit?: boolean;
+}
+
+export type PgFactoryStorageConfig = PgFactoryStorageOptions &
+  (
+    | {
+        connectionString: string;
+        /** Identifier for the wrapped agent-state store. @default 'pg-factory' */
+        id?: string;
+        /** Retention config forwarded to the wrapped {@link PostgresStore}. */
+        retention?: RetentionConfig;
+      }
+    | {
+        /** Wrap an existing store; its pool is shared for app-table ops. */
+        store: PostgresStore;
+      }
+  );
 
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PG_UNIQUE_VIOLATION = '23505';
@@ -556,7 +569,8 @@ export class PgFactoryStorage extends FactoryStorage {
 
   async ensureCollections(schemas: CollectionSchema[]): Promise<void> {
     for (const schema of schemas) {
-      await this.#ensureCollection(schema);
+      this.#validateCollection(schema);
+      if (!this.#config.disableInit) await this.#ensureCollection(schema);
       this.#schemas.set(schema.name, schema);
     }
   }
@@ -590,10 +604,13 @@ export class PgFactoryStorage extends FactoryStorage {
     return ddl;
   }
 
-  async #ensureCollection(schema: CollectionSchema): Promise<void> {
+  #validateCollection(schema: CollectionSchema): void {
     assertIdentifier('collection', schema.name);
     primaryKeyOf(schema); // validates exactly one pk
+    for (const name of Object.keys(schema.columns)) assertIdentifier('column', name);
+  }
 
+  async #ensureCollection(schema: CollectionSchema): Promise<void> {
     const columns = Object.entries(schema.columns).map(([name, spec]) => this.#columnDdl(name, spec));
     await this.#pool.query(`CREATE TABLE IF NOT EXISTS "${schema.name}" (${columns.join(', ')})`);
 

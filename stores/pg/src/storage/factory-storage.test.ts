@@ -212,4 +212,50 @@ describe('PgFactoryStorage capabilities', () => {
       await storage.close();
     }
   });
+
+  it('registers collections without touching the database when init is disabled', async () => {
+    const pool = new Pool({ connectionString });
+    const storage = new PgFactoryStorage({ connectionString, disableInit: true });
+    const table = 'disable_init_registration';
+    const schema = { name: table, columns: { id: { type: 'uuid-pk' as const }, label: { type: 'text' as const } } };
+
+    try {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+      const query = vi.spyOn(storage.authDatabase().pool as Pool, 'query');
+      await storage.ensureCollections([schema]);
+      expect(query).not.toHaveBeenCalled();
+      query.mockRestore();
+      expect(await storage.collectionExists(table)).toBe(false);
+
+      // Created elsewhere (e.g. at deploy); the registered schema then serves reads and writes.
+      const migrator = new PgFactoryStorage({ connectionString });
+      await migrator.ensureCollections([schema]);
+      await migrator.close();
+      const inserted = await storage.ops.insertOne<{ id: string; label: string }>(table, { label: 'kept' });
+      expect(await storage.ops.findOne(table, { id: inserted.id })).toMatchObject({ label: 'kept' });
+    } finally {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`).catch(() => {});
+      await pool.end();
+      await storage.close();
+    }
+  });
+
+  it('still rejects invalid collections when init is disabled', async () => {
+    const storage = new PgFactoryStorage({ connectionString, disableInit: true });
+    try {
+      await expect(
+        storage.ensureCollections([{ name: 'bad name', columns: { id: { type: 'uuid-pk' } } }]),
+      ).rejects.toThrow(/invalid collection identifier/);
+      await expect(
+        storage.ensureCollections([{ name: 'no_pk', columns: { label: { type: 'text' } } }]),
+      ).rejects.toThrow(/exactly one primary key/);
+      await expect(
+        storage.ensureCollections([
+          { name: 'bad_column', columns: { id: { type: 'uuid-pk' }, 'a-b': { type: 'text' } } },
+        ]),
+      ).rejects.toThrow(/invalid column identifier/);
+    } finally {
+      await storage.close();
+    }
+  });
 });
