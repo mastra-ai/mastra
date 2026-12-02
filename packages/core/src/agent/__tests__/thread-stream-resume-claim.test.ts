@@ -245,13 +245,13 @@ async function cluster({ approval = false, hangIn = [] as string[] } = {}) {
     leases,
     threadKey,
     /** The run's status in the shared storage. */
-    runStatus: async (runId: string) =>
-      (
-        await (await storage.getStore('workflows'))!.loadWorkflowSnapshot({
-          workflowName: DurableStepIds.AGENTIC_EXECUTION,
-          runId,
-        })
-      )?.status,
+    runStatus: async (runId: string) => {
+      const run = await (await storage.getStore('workflows'))!.getWorkflowRunById({
+        runId,
+        workflowName: DurableStepIds.AGENTIC_LOOP,
+      });
+      return typeof run?.snapshot === 'object' ? run.snapshot.status : undefined;
+    },
   };
 }
 
@@ -493,6 +493,31 @@ describe('thread identity on durable execution claims', () => {
     c.openTools();
     await resumed.done;
     expect(resumed.text()).toEqual([ANSWER]);
+    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
+
+  // The resume dispatches only once its thread stream is registered. A registration that fails therefore fails the
+  // resume with that error, nothing of the resumed segment runs, and the run stays parked for the next resume.
+  it('a resume whose thread registration fails runs nothing and leaves the run resumable', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const { runId } = await parkRun(c, api.agent);
+
+    const resumer = await c.boot('resumer', { workers: false });
+    const refused = new Error('the broker refused the registration');
+    resumer.connection.failThreadEvent = { type: 'run-registered', error: refused };
+    await expect(resumer.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toThrow(refused.message);
+    expect(await c.runStatus(runId)).toBe('suspended');
+
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await resumed.done;
+    expect(resumed.text()).toEqual([ANSWER]);
+    // `step` ran once, under the resume that succeeded. The failed registration had already taken the thread lease, so
+    // the parked run lost it and this resume registered a new stream instead of continuing the parked one.
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+    expect(c.registrations().map(registered => registered.process)).toEqual(['api', 'api']);
+    expect(c.executions[1]!.claim!.threadStream).toEqual({ streamId: c.registrations()[1]!.streamId });
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
