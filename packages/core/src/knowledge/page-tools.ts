@@ -371,7 +371,7 @@ const ROOT_PATH_WARNING_MAX_DEPTH = 8;
  * A warning for `created`, a page at the scope root whose name contains "/": names the deepest page the run
  * can read at the name's leading segments (never `created` itself), else warns only for key-shaped names,
  * which are almost always a path given as the title. The recovery is always a move plus a rename, which keeps
- * the page's id, notes and links.
+ * the page's id.
  */
 async function rootPathNameWarning(
   run: KnowledgeRun,
@@ -393,15 +393,19 @@ async function rootPathNameWarning(
       }
       if (found.id === created.id) continue;
       const missing = segments.slice(depth, -1);
-      // Missing sections are created with a key, and keys can't contain "#" or "%"; then only the move into
-      // the existing section is offered.
-      const canCreate = !missing.some(key => /[#%]/.test(key));
-      const target = canCreate && missing.length ? `${section}/${missing.join('/')}` : section;
-      const prepare =
-        canCreate && missing.length
-          ? ` but ${missing.map(key => `"${key}"`).join(', then ')} under it ${missing.length === 1 ? 'does' : 'do'} not; create ${missing.length === 1 ? 'that page' : 'those pages'} first with parent and a one-segment key each, then`
-          : '';
-      return `"${name}" was created at the root of ${scope.address} with that literal title${created.key ? ` and key "${created.key}"` : ' and no key'}. Section "${section}" exists;${prepare} move this page with op "move", scope "${scope.address}", parent "${target}", then edit its name to a plain title. The move keeps the page, its notes and links, and its ${created.key ? 'key' : 'lack of a key'}.`;
+      const intro = `"${name}" was created at the root of ${scope.address} with that literal title${created.key ? ` and key "${created.key}"` : ' and no key'}. Section "${section}" exists;`;
+      const keeps = `A move keeps the page's id and its ${created.key ? 'key' : 'lack of a key'}; links that use its old title or path may need updating.`;
+      // Missing sections are created with a key, and keys can't contain "#" or "%": say so, rather than
+      // silently sending the page to a shallower section.
+      const invalid = missing.filter(key => /[#%]/.test(key));
+      if (invalid.length) {
+        return `${intro} ${invalid.map(key => `"${key}"`).join(', ')} under it can't be a key (keys can't contain "#" or "%"), so pick a valid section under it, then move this page there with op "move", scope "${scope.address}" and that section as parent, and edit its name to a plain title. ${keeps}`;
+      }
+      const target = missing.length ? `${section}/${missing.join('/')}` : section;
+      const prepare = missing.length
+        ? ` but ${missing.map(key => `"${key}"`).join(', then ')} under it ${missing.length === 1 ? 'does' : 'do'} not; create ${missing.length === 1 ? 'that page' : 'those pages'} first with parent and a one-segment key each, then`
+        : '';
+      return `${intro}${prepare} move this page with op "move", scope "${scope.address}", parent "${target}", then edit its name to a plain title. ${keeps}`;
     }
   }
   if (!PATH_LIKE_NAME.test(name)) return undefined;
