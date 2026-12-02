@@ -181,14 +181,21 @@ export function FullTracePanel({
             side={
               hasSide && (
                 <FixtureTraceSlot skeleton={<TracePanel.SideSkeleton />}>
-                  <TracePanel.Side
-                    messages={messagesPanelSlot}
-                    feedback={feedbackTabSlot && traceId ? feedbackTabSlot({ traceId }) : undefined}
-                    feedbackCount={feedbackTabBadge}
-                    scores={scoresTabSlot && traceId ? scoresTabSlot({ traceId, rootSpanId }) : undefined}
-                    scoresCount={scoresTabBadge}
-                    actions={sideHeaderActions && <SideHeaderActions render={sideHeaderActions} />}
-                  />
+                  <TracePanel.Side actions={sideHeaderActions && <SideHeaderActions render={sideHeaderActions} />}>
+                    {messagesPanelSlot && (
+                      <TracePanel.SideView value="messages">{messagesPanelSlot}</TracePanel.SideView>
+                    )}
+                    {feedbackTabSlot && traceId && (
+                      <TracePanel.SideView value="feedback" count={feedbackTabBadge}>
+                        {feedbackTabSlot({ traceId })}
+                      </TracePanel.SideView>
+                    )}
+                    {scoresTabSlot && traceId && (
+                      <TracePanel.SideView value="scores" count={scoresTabBadge}>
+                        {scoresTabSlot({ traceId, rootSpanId })}
+                      </TracePanel.SideView>
+                    )}
+                  </TracePanel.Side>
                 </FixtureTraceSlot>
               )
             }

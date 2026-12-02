@@ -3,15 +3,19 @@ import '@/test/inert-resize-observer';
 import type { ListScoresResponse } from '@mastra/client-js';
 import { ActivatedSkillsProvider } from '@mastra/playground-ui/domains/agents/context/activated-skills-context';
 import { BrowserToolCallsProvider } from '@mastra/playground-ui/domains/agents/context/browser-tool-calls-context';
+import type { FeedbackOptions } from '@mastra/playground-ui/domains/traces/components/feedback-options';
 import { focusManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
 
+import { http, HttpResponse } from 'msw';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThreadViewByTrace } from '../thread-view-by-trace';
+import { TraceFeedbackTab } from '../trace-feedback-tab';
 import {
+  legacyTraceCapabilities,
   queryPageFromList,
+  traceQueryCapabilities,
   THREAD_ID,
   emptyThreadTracesList,
   spanADetail,
@@ -38,6 +42,7 @@ const newestFirstList = { ...threadTracesList, spans: [threadTracesList.spans[1]
 
 const installHandlers = ({ list = newestFirstList }: { list?: typeof threadTracesList } = {}) => {
   server.use(
+    http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(traceQueryCapabilities)),
     http.get(`${TEST_BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json(emptyMcpServers)),
     http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(listFeedbackResponse([]))),
     http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () => HttpResponse.json(queryPageFromList(list))),
@@ -171,22 +176,37 @@ const renderView = ({
   pageSize,
 }: {
   withFeedback?: boolean;
-  feedbackOptions?: ComponentProps<typeof ThreadViewByTrace>['feedbackOptions'];
+  feedbackOptions?: FeedbackOptions;
+  /** The store runs trace queries; otherwise the thread lists through `listTracesLight`. */
   withQueryTrace?: boolean;
   onOpenScore?: (traceId: string, scoreId: string) => void;
   paths?: ComponentProps<typeof TestLinkProvider>['paths'];
   navigate?: ComponentProps<typeof TestLinkProvider>['navigate'];
   pageSize?: number;
-} = {}) =>
-  renderWithProviders(
+} = {}) => {
+  server.use(
+    http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () =>
+      HttpResponse.json(withQueryTrace ? traceQueryCapabilities : legacyTraceCapabilities),
+    ),
+  );
+  return renderWithProviders(
     <TestLinkProvider paths={paths} navigate={navigate}>
       <BrowserToolCallsProvider>
         <ActivatedSkillsProvider>
           <ThreadViewByTrace
             threadId={THREAD_ID}
-            withQueryTrace={withQueryTrace}
-            withFeedback={withFeedback}
-            feedbackOptions={feedbackOptions}
+            turnFeedback={
+              withFeedback
+                ? traceId => (
+                    <TraceFeedbackTab
+                      key={traceId}
+                      traceId={traceId}
+                      variant="thread"
+                      feedbackOptions={feedbackOptions}
+                    />
+                  )
+                : undefined
+            }
             pageSize={pageSize}
             onOpenScore={onOpenScore}
           />
@@ -194,6 +214,7 @@ const renderView = ({
       </BrowserToolCallsProvider>
     </TestLinkProvider>,
   );
+};
 
 /** A span row in the tree, not the open span panel's header that repeats its title. */
 const treeRow = (title: string) => {
@@ -440,7 +461,7 @@ describe('ThreadViewByTrace', () => {
         <TestLinkProvider>
           <BrowserToolCallsProvider>
             <ActivatedSkillsProvider>
-              <ThreadViewByTrace threadId={threadId} withQueryTrace withFeedback={false} onOpenScore={vi.fn()} />
+              <ThreadViewByTrace threadId={threadId} onOpenScore={vi.fn()} />
             </ActivatedSkillsProvider>
           </BrowserToolCallsProvider>
         </TestLinkProvider>

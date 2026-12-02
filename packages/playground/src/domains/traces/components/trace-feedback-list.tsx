@@ -32,7 +32,7 @@ export function TraceFeedbackList({ traceId, feedbackOptions }: TraceFeedbackLis
   const shown = feedback.data ?? before.data;
   if (!shown) return <FeedbackThread.ListError onRetry={retry} />;
 
-  const shownPage = shown.pagination.page;
+  const shownPage = shown.pagination?.page ?? 0;
   return (
     <>
       {feedback.isError && <FeedbackThread.ListError onRetry={retry} />}
@@ -47,7 +47,7 @@ export function TraceFeedbackList({ traceId, feedbackOptions }: TraceFeedbackLis
       />
       <FeedbackThread.Pagination
         page={shownPage}
-        hasMore={shown.pagination.hasMore}
+        hasMore={shown.pagination?.hasMore ?? false}
         onPageChange={page => setPaging({ page, shownBefore: shownPage })}
       />
     </>

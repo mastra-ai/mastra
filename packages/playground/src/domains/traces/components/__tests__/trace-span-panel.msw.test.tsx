@@ -6,6 +6,8 @@ import { useState } from 'react';
 import type { ComponentProps } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { OpenTraceFeedback } from '../open-trace-feedback';
+import { StudioTraceSide } from '../studio-trace-side';
 import { TraceSpanPanel } from '../trace-span-panel';
 import type { TraceSpanPanelProps } from '../trace-span-panel';
 import { queryPageFromList } from './fixtures/thread-traces';
@@ -416,7 +418,7 @@ describe('TraceSpanPanel', () => {
 
     it('when the panel shows a side column, then one resize handle splits it from the trace', async () => {
       installHandlers();
-      const { queryClient } = renderPanel({ withFeedback: true });
+      const { queryClient } = renderPanel({ side: <StudioTraceSide feedback={<OpenTraceFeedback />} /> });
 
       await screen.findByText('No feedback yet');
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -427,7 +429,10 @@ describe('TraceSpanPanel', () => {
 
     it('when a span is selected, then a third column appears behind a second resize handle', async () => {
       installHandlers();
-      const { queryClient } = renderPanel({ withFeedback: true, initialSpanId: 'root01' });
+      const { queryClient } = renderPanel({
+        side: <StudioTraceSide feedback={<OpenTraceFeedback />} />,
+        initialSpanId: 'root01',
+      });
 
       await screen.findByText('No feedback yet');
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));

@@ -61,6 +61,7 @@ function TracesChart() {
 **Trace, span and thread details**
 
 - `TracePanel` takes no `isLoading`. Render `SummarySkeleton`, `SideSkeleton`, `SpansSkeleton` (or the new `SpansError`) and `MessagesSkeleton` (or `MessagesError`) in its slots instead. `TracePanel.DownloadButton` takes `onDownload`, which returns a promise. `TracePanel.ScoreDialog` frames a `TracePanel.ScorerPicker` (or `ScorerPickerSkeleton`, or `ScorerPickerError`).
+- `TracePanel.Side` takes its views as children: `<TracePanel.SideView value="messages">` (or `feedback`, `scores`, with an optional `count`) around the view's content, in the order the tabs should show. The `messages`, `feedback`, `feedbackCount`, `scores` and `scoresCount` props are gone.
 - `SpanDataPanel` takes a `fallback` instead of `isLoading`. Use `SpanDataPanelSkeleton`, `SpanDataPanelError` or `SpanDataPanelNotFound`. Render the same part in each state (`<TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />}>` while loading) so the column and its open tab stay mounted.
 - `SpanDataPanel` takes its tabs as children: `<SpanDataPanel.Tab value="details">` (or `input`, `output`, `feedback`, with an optional `count`) around the tab's content, in the order they should show. The `details`, `input`, `output`, `feedback` and `feedbackCount` props are gone. `TracePanel.SpanDetail` and `ThreadTrace.SpanDetail` are a `SpanDataPanel` on the selected span, with its name and close button, and take the same tabs as children plus `span`, `fallback` and `className`. `SpanDataPanelView` is removed: compose the parts instead.
 

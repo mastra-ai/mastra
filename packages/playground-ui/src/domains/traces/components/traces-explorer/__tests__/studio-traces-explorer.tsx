@@ -373,13 +373,23 @@ function StudioSide({ withFeedback }: { withFeedback: boolean }) {
   const feedback = useTraceFeedback({ traceId, queryOptions: { enabled: withFeedback && !!traceId } });
   if (trace.isLoading) return <TracePanel.SideSkeleton />;
   return (
-    <TracePanel.Side
-      messages={threadId && <StudioMessages />}
-      feedback={withFeedback && <StudioFeedback />}
-      feedbackCount={withFeedback ? feedback.data?.pagination?.total : undefined}
-      scores={rootSpan && <TraceScoresList traceId={traceId} spanId={rootSpan.spanId} onScoreSelect={selectScore} />}
-      actions={threadHasOtherTraces && <TracesExplorer.OpenFullThreadButton />}
-    />
+    <TracePanel.Side actions={threadHasOtherTraces && <TracesExplorer.OpenFullThreadButton />}>
+      {threadId && (
+        <TracePanel.SideView value="messages">
+          <StudioMessages />
+        </TracePanel.SideView>
+      )}
+      {withFeedback && (
+        <TracePanel.SideView value="feedback" count={feedback.data?.pagination?.total}>
+          <StudioFeedback />
+        </TracePanel.SideView>
+      )}
+      {rootSpan && (
+        <TracePanel.SideView value="scores">
+          <TraceScoresList traceId={traceId} spanId={rootSpan.spanId} onScoreSelect={selectScore} />
+        </TracePanel.SideView>
+      )}
+    </TracePanel.Side>
   );
 }
 

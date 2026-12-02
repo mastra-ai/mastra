@@ -4,10 +4,12 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { TraceFeedbackTab } from '../trace-feedback-tab';
 import { TraceThreadPanel } from '../trace-thread-panel';
 import type { TraceThreadPanelProps } from '../trace-thread-panel';
 import {
   queryPageFromList,
+  traceQueryCapabilities,
   THREAD_ID,
   spanADetail,
   threadTracesList,
@@ -31,6 +33,7 @@ const newestFirstList = { ...threadTracesList, spans: [threadTracesList.spans[1]
 
 const installHandlers = () => {
   server.use(
+    http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(traceQueryCapabilities)),
     http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () =>
       HttpResponse.json(queryPageFromList(newestFirstList)),
     ),
@@ -59,8 +62,7 @@ const renderPanel = (props: Partial<TraceThreadPanelProps> = {}) =>
     <TestLinkProvider>
       <TraceThreadPanel
         threadId={THREAD_ID}
-        withQueryTrace
-        withFeedback
+        turnFeedback={traceId => <TraceFeedbackTab key={traceId} traceId={traceId} variant="thread" />}
         onOpenScore={() => {}}
         open
         onClose={() => {}}

@@ -102,18 +102,20 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
         body={
           <TracePanel.Body
             side={
-              <TracePanel.Side
-                messages={<TracePanel.Messages spans={turnSpans} onHighlightSpans={() => {}} />}
-                feedback={
+              <TracePanel.Side actions={<TracePanel.OpenFullThreadButton onClick={() => {}} />}>
+                <TracePanel.SideView value="messages">
+                  <TracePanel.Messages spans={turnSpans} onHighlightSpans={() => {}} />
+                </TracePanel.SideView>
+                <TracePanel.SideView value="feedback" count={traceFeedback.pagination.total}>
                   <FeedbackThread>
                     <FeedbackThread.Composer onSubmit={async () => {}} />
                     <FeedbackThread.Items items={traceFeedback.feedback} />
                   </FeedbackThread>
-                }
-                feedbackCount={traceFeedback.pagination.total}
-                scores={<TraceScoresTabView scores={traceScores} onScoreSelect={() => {}} onPageChange={() => {}} />}
-                actions={<TracePanel.OpenFullThreadButton onClick={() => {}} />}
-              />
+                </TracePanel.SideView>
+                <TracePanel.SideView value="scores">
+                  <TraceScoresTabView scores={traceScores} onScoreSelect={() => {}} onPageChange={() => {}} />
+                </TracePanel.SideView>
+              </TracePanel.Side>
             }
             main={
               <TracePanel.Main

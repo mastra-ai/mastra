@@ -1,4 +1,3 @@
-import { TracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
 import {
   TracesExplorer,
   useTraceUsageColumns,
@@ -15,22 +14,21 @@ import { TracesPanelSide } from './traces-panel-side';
 import { TracesPanelSpans } from './traces-panel-spans';
 import { TracesScoreDrawer } from './traces-score-drawer';
 import { TracesThreadDrawer } from './traces-thread-drawer';
-import { StudioDownloadButton } from '@/domains/traces/components/studio-download-button';
+import { OpenSpanFeedback } from '@/domains/traces/components/open-span-feedback';
 import { StudioScoreDialog } from '@/domains/traces/components/studio-score-dialog';
-import { StudioSpanDetail } from '@/domains/traces/components/studio-span-detail';
+import { StudioTraceBody } from '@/domains/traces/components/studio-trace-body';
+import { StudioTraceHeader } from '@/domains/traces/components/studio-trace-header';
 import { StudioTraceSummary } from '@/domains/traces/components/studio-trace-summary';
-import { LiveKitRecordingReview } from '@/domains/voice/components/livekit-recording-review';
 
 /**
- * The open trace's drawer, composed from the explorer's panel parts. It reads the open trace, the listed rows
- * and what the store supports from the explorer; each part loads, through the Mastra client, what it draws
- * (messages with live tool cards, span tabs, feedback, scores, the full thread, the dataset dialog), once it
- * shows, and renders its skeleton until then.
+ * The open trace's drawer: the Studio trace drawer inside the explorer's panel, with the list's
+ * previous/next, "Add to dataset", the trace's usage, and the full thread, score and dataset drawers. Each
+ * part loads, through the Mastra client, what it draws, once it shows, and renders its skeleton until then.
  */
 export const TracesPanel = memo(function TracesPanel() {
   const { selectedTraceId: traceId } = useTracesSelection();
   const { rows } = useTracesList();
-  const { withFeedback, withQueryTrace } = useTracesConfig();
+  const { withFeedback, feedbackOptions } = useTracesConfig();
   const { usageEnabled } = useTraceUsageColumns();
   const trace = useTraceOrBranchSpans({ traceId: traceId ?? null, listMode: 'traces', anchorSpanId: null });
   // Waits for the list so a deep-linked trace doesn't fetch its own usage before the rows arrive.
@@ -46,41 +44,23 @@ export const TracesPanel = memo(function TracesPanel() {
     <TracesExplorer.Panel spans={trace.spans} anchorSpanId={trace.anchorSpanId} navigation={navigation}>
       <TracesExplorer.PanelFrame
         header={
-          <TracePanel.Header
+          <StudioTraceHeader
             navigation={<TracesExplorer.PanelNavigation />}
-            title={<TracePanel.TraceId />}
-            actions={
-              <>
-                {traceId && <LiveKitRecordingReview key={traceId} traceId={traceId} spans={trace.spans} />}
-                <TracePanel.ScoreButton />
-                <TracesExplorer.DatasetButton />
-                <TracePanel.OpenPageButton />
-                <StudioDownloadButton />
-                <TracePanel.CloseButton />
-              </>
-            }
+            actions={<TracesExplorer.DatasetButton />}
           />
         }
         summary={<StudioTraceSummary usage={usage} />}
         body={
-          <TracePanel.Body
-            side={<TracesPanelSide withFeedback={withFeedback} />}
-            main={
-              <TracePanel.Main
-                toolbar={
-                  <TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />
-                }
-                notices={<TracePanel.RootError />}
-                spans={<TracesPanelSpans />}
-              />
-            }
-            span={<StudioSpanDetail withFeedback={withFeedback} />}
+          <StudioTraceBody
+            side={<TracesPanelSide />}
+            spans={<TracesPanelSpans />}
+            spanFeedback={withFeedback && <OpenSpanFeedback feedbackOptions={feedbackOptions} />}
           />
         }
         dialogs={<StudioScoreDialog />}
       />
       {/* Rendered after the trace drawer: drawers stack in DOM order. */}
-      <TracesThreadDrawer withQueryTrace={withQueryTrace} withFeedback={withFeedback} />
+      <TracesThreadDrawer />
       <TracesScoreDrawer />
       <TracesDatasetDialog />
     </TracesExplorer.Panel>

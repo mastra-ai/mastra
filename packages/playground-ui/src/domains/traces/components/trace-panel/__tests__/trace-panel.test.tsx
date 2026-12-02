@@ -112,11 +112,14 @@ describe('TracePanel', () => {
           body={
             <TracePanel.Body
               side={
-                <TracePanel.Side
-                  messages={<TracePanel.Messages spans={panelTraceSpans.spans} />}
-                  feedback={<p>Host feedback</p>}
-                  feedbackCount={2}
-                />
+                <TracePanel.Side>
+                  <TracePanel.SideView value="messages">
+                    <TracePanel.Messages spans={panelTraceSpans.spans} />
+                  </TracePanel.SideView>
+                  <TracePanel.SideView value="feedback" count={2}>
+                    <p>Host feedback</p>
+                  </TracePanel.SideView>
+                </TracePanel.Side>
               }
               main={spanTree({ traceSpans: panelTraceSpans.spans })}
               span={
@@ -233,9 +236,22 @@ describe('TracePanel', () => {
       expect(await screen.findByText('Host span detail')).toBeTruthy();
     });
 
-    it('offers no tab for a side view slot left empty', async () => {
+    it('offers no tab for a view the host leaves out', async () => {
       render(
-        <Panel body={<TracePanel.Body side={<TracePanel.Side scores={<p>Host scores</p>} />} main={spanTree()} />} />,
+        <Panel
+          body={
+            <TracePanel.Body
+              side={
+                <TracePanel.Side>
+                  <TracePanel.SideView value="scores">
+                    <p>Host scores</p>
+                  </TracePanel.SideView>
+                </TracePanel.Side>
+              }
+              main={spanTree()}
+            />
+          }
+        />,
       );
 
       await screen.findByText('Host scores');
@@ -549,7 +565,16 @@ describe('TracePanel', () => {
     });
 
     it('opens the Scores view once the scorer started', async () => {
-      composeScoring(<TracePanel.Side feedback={<p>Host feedback</p>} scores={<p>Host scores</p>} />);
+      composeScoring(
+        <TracePanel.Side>
+          <TracePanel.SideView value="feedback">
+            <p>Host feedback</p>
+          </TracePanel.SideView>
+          <TracePanel.SideView value="scores">
+            <p>Host scores</p>
+          </TracePanel.SideView>
+        </TracePanel.Side>,
+      );
       await screen.findByText('Host feedback');
 
       await scoreWithHelpfulness();
@@ -558,7 +583,13 @@ describe('TracePanel', () => {
     });
 
     it('stays on the open view when the side column offers no Scores', async () => {
-      composeScoring(<TracePanel.Side feedback={<p>Host feedback</p>} />);
+      composeScoring(
+        <TracePanel.Side>
+          <TracePanel.SideView value="feedback">
+            <p>Host feedback</p>
+          </TracePanel.SideView>
+        </TracePanel.Side>,
+      );
       await screen.findByText('Host feedback');
 
       await scoreWithHelpfulness();
@@ -635,7 +666,16 @@ describe('TracePanel', () => {
       render(
         <Panel
           body={
-            <TracePanel.Body side={<TracePanel.Side messages={<TracePanel.MessagesSkeleton />} />} main={spanTree()} />
+            <TracePanel.Body
+              side={
+                <TracePanel.Side>
+                  <TracePanel.SideView value="messages">
+                    <TracePanel.MessagesSkeleton />
+                  </TracePanel.SideView>
+                </TracePanel.Side>
+              }
+              main={spanTree()}
+            />
           }
         />,
       );
@@ -650,7 +690,13 @@ describe('TracePanel', () => {
         <Panel
           body={
             <TracePanel.Body
-              side={<TracePanel.Side messages={<TracePanel.MessagesError error={new Error('store down')} />} />}
+              side={
+                <TracePanel.Side>
+                  <TracePanel.SideView value="messages">
+                    <TracePanel.MessagesError error={new Error('store down')} />
+                  </TracePanel.SideView>
+                </TracePanel.Side>
+              }
               main={spanTree()}
             />
           }
@@ -761,10 +807,11 @@ describe('TracePanel', () => {
           body={
             <TracePanel.Body
               side={
-                <TracePanel.Side
-                  messages={<TracePanel.Messages spans={panelTraceSpans.spans} />}
-                  actions={<TracePanel.OpenFullThreadButton onClick={onOpenFullThread} />}
-                />
+                <TracePanel.Side actions={<TracePanel.OpenFullThreadButton onClick={onOpenFullThread} />}>
+                  <TracePanel.SideView value="messages">
+                    <TracePanel.Messages spans={panelTraceSpans.spans} />
+                  </TracePanel.SideView>
+                </TracePanel.Side>
               }
               main={spanTree()}
             />

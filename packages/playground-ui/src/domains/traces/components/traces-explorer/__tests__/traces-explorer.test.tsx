@@ -244,14 +244,19 @@ function AppTracePanel({ openTrace, options }: { openTrace: AppData['openTrace']
           <TracePanel.Body
             side={
               <TracePanel.Side
-                messages={<TracePanel.Messages spans={openTrace.fullTraceSpans} />}
-                feedback={
-                  selection.traceId && options.renderFeedback?.({ traceId: selection.traceId, feedbackOptions })
-                }
                 actions={
                   openTrace.threadHasOtherTraces && options.renderThread && <TracesExplorer.OpenFullThreadButton />
                 }
-              />
+              >
+                <TracePanel.SideView value="messages">
+                  <TracePanel.Messages spans={openTrace.fullTraceSpans} />
+                </TracePanel.SideView>
+                {selection.traceId && options.renderFeedback && (
+                  <TracePanel.SideView value="feedback">
+                    {options.renderFeedback({ traceId: selection.traceId, feedbackOptions })}
+                  </TracePanel.SideView>
+                )}
+              </TracePanel.Side>
             }
             main={
               <TracePanel.Main

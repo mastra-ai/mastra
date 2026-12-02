@@ -106,11 +106,14 @@ function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps
         body={
           <TracePanel.Body
             side={
-              <TracePanel.Side
-                feedback={<p className="text-label text-muted-foreground">The host renders its feedback here.</p>}
-                feedbackCount={2}
-                scores={<p className="text-label text-muted-foreground">The host renders its scores here.</p>}
-              />
+              <TracePanel.Side>
+                <TracePanel.SideView value="feedback" count={2}>
+                  <p className="text-label text-muted-foreground">The host renders its feedback here.</p>
+                </TracePanel.SideView>
+                <TracePanel.SideView value="scores">
+                  <p className="text-label text-muted-foreground">The host renders its scores here.</p>
+                </TracePanel.SideView>
+              </TracePanel.Side>
             }
             main={
               <TracePanel.Main

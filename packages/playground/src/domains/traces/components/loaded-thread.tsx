@@ -11,11 +11,10 @@ import { ThreadSpanDetail } from './thread-span-detail';
 import { ThreadTurnMessages } from './thread-turn-messages';
 import { ThreadTurnSpans } from './thread-turn-spans';
 import type { ThreadViewByTraceProps } from './thread-view-by-trace';
-import { TraceFeedbackTab } from './trace-feedback-tab';
 
 export interface LoadedThreadProps extends Pick<
   ThreadViewByTraceProps,
-  'onSelectedSpanChange' | 'withFeedback' | 'feedbackOptions' | 'onOpenScore'
+  'onSelectedSpanChange' | 'turnFeedback' | 'onOpenScore'
 > {
   /** The thread's turns loaded so far, oldest first. */
   traceIds: string[];
@@ -30,8 +29,7 @@ export function LoadedThread({
   onLoadOlder,
   olderTurns,
   onSelectedSpanChange,
-  withFeedback,
-  feedbackOptions,
+  turnFeedback,
   onOpenScore,
 }: LoadedThreadProps) {
   const turns = useThreadTraceSpans(traceIds);
@@ -46,7 +44,7 @@ export function LoadedThread({
   // Studio opens each turn's trace, tools and delegated agents through its router.
   const navigation = useStudioTraceNavigation();
 
-  if (!isReady) return <ThreadTrace.Skeleton withFeedback={withFeedback} />;
+  if (!isReady) return <ThreadTrace.Skeleton withFeedback={!!turnFeedback} />;
   if (turns.length === 0) return <ThreadTrace.Empty />;
 
   return (
@@ -72,16 +70,7 @@ export function LoadedThread({
             label={`Turn ${index + 1}`}
             link={<ThreadTrace.TraceLink />}
             messages={<ThreadTurnMessages traceId={turn.traceId} />}
-            feedback={
-              withFeedback && (
-                <TraceFeedbackTab
-                  key={turn.traceId}
-                  traceId={turn.traceId}
-                  variant="thread"
-                  feedbackOptions={feedbackOptions}
-                />
-              )
-            }
+            feedback={turnFeedback?.(turn.traceId)}
             scores={
               rootSpanId && (
                 <TraceScoresTab

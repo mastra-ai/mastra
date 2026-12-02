@@ -40,6 +40,7 @@ import {
   TracePanelSide,
   TracePanelSideSkeleton,
 } from './trace-panel-side';
+import { TracePanelSideView } from './trace-panel-side-view';
 import { TracePanelSpanDetail } from './trace-panel-span-detail';
 
 /**
@@ -70,11 +71,14 @@ import { TracePanelSpanDetail } from './trace-panel-span-detail';
  *     body={
  *       <TracePanel.Body
  *         side={
- *           <TracePanel.Side
- *             messages={<TracePanel.Messages spans={fullSpans} />}
- *             feedback={<TraceFeedback />}
- *             feedbackCount={feedback.pagination.total}
- *           />
+ *           <TracePanel.Side>
+ *             <TracePanel.SideView value="messages">
+ *               <TracePanel.Messages spans={fullSpans} />
+ *             </TracePanel.SideView>
+ *             <TracePanel.SideView value="feedback" count={feedback.pagination.total}>
+ *               <TraceFeedback />
+ *             </TracePanel.SideView>
+ *           </TracePanel.Side>
  *         }
  *         main={
  *           <TracePanel.Main
@@ -133,6 +137,7 @@ export const TracePanel = Object.assign(TracePanelRoot, {
   Stats: TracePanelStats,
   Body: TracePanelBody,
   Side: TracePanelSide,
+  SideView: TracePanelSideView,
   SideSkeleton: TracePanelSideSkeleton,
   Messages: TracePanelMessages,
   MessagesSkeleton: TracePanelMessagesSkeleton,
@@ -153,6 +158,7 @@ export const TracePanel = Object.assign(TracePanelRoot, {
 export { useTracePanel } from './trace-panel-context';
 export type { TracePanelContextValue, TracePanelSpan, TraceSideView, TraceSpanView } from './trace-panel-context';
 export { useTracePanelSide } from './trace-panel-side-context';
+export type { TracePanelSideViewProps } from './trace-panel-side-view';
 export type { TracePanelSideContextValue } from './trace-panel-side-context';
 export type { TracePanelRootProps } from './trace-panel-root';
 export type { TracePanelFrameProps } from './trace-panel-frame';

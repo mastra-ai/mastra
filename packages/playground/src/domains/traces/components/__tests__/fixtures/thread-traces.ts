@@ -1,4 +1,9 @@
-import type { MastraClient, McpServerListResponse, TraceQueryKeysetTraceResponse } from '@mastra/client-js';
+import type {
+  GetObservabilityCapabilitiesResponse,
+  MastraClient,
+  McpServerListResponse,
+  TraceQueryKeysetTraceResponse,
+} from '@mastra/client-js';
 import type { ListScoresResponse } from '@mastra/core/evals';
 import { SpanType } from '@mastra/core/observability';
 import { TraceStatus } from '@mastra/core/storage';
@@ -36,6 +41,18 @@ export function queryPageFromList(list: ListTracesLightResponse): TraceQueryKeys
 }
 
 export const THREAD_ID = 'thread-1';
+
+/** A store that runs trace queries: the thread lists through `queryTraces`. */
+export const traceQueryCapabilities: GetObservabilityCapabilitiesResponse = {
+  observabilityStorageType: 'ObservabilityStorageDuckDB',
+  capabilities: { traceQuery: true, feedback: true },
+};
+
+/** An older store without trace queries: the thread lists through `listTracesLight`. */
+export const legacyTraceCapabilities: GetObservabilityCapabilitiesResponse = {
+  observabilityStorageType: 'ObservabilityStorageLibSQL',
+  capabilities: { traceQuery: false, feedback: true },
+};
 
 const baseTrace = {
   traceId: 'trace-a',

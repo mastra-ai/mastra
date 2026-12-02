@@ -12,8 +12,9 @@ import { useThreadsListSource } from '@mastra/playground-ui/domains/threads/hook
 import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
 import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
-import { useFeedbackAvailable, useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
+import { useFeedbackAvailable } from '@mastra/react/hooks/capabilities';
 import { useNavigate, useSearchParams } from 'react-router';
+import { TraceFeedbackTab } from '@/domains/traces/components/trace-feedback-tab';
 import { TraceThreadPanel } from '@/domains/traces/components/trace-thread-panel';
 import { traceScoreLink } from '@/lib/app-routing';
 
@@ -24,7 +25,6 @@ import { traceScoreLink } from '@/lib/app-routing';
  * shared; the open thread shows in a drawer.
  */
 export function ThreadsExplorerPage({ capabilities }: { capabilities: GetObservabilityCapabilitiesResponse }) {
-  const withQueryTrace = useTraceQueryAvailable().enabled;
   const withFeedback = useFeedbackAvailable().enabled;
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -96,8 +96,9 @@ export function ThreadsExplorerPage({ capabilities }: { capabilities: GetObserva
         threadId={selectedThreadId ?? ''}
         depth={1}
         closeLabel="Close"
-        withQueryTrace={withQueryTrace}
-        withFeedback={withFeedback}
+        turnFeedback={
+          withFeedback ? traceId => <TraceFeedbackTab key={traceId} traceId={traceId} variant="thread" /> : undefined
+        }
         onOpenScore={(traceId, scoreId) => navigate(traceScoreLink(traceId, scoreId))}
         onClose={() => selectThread(undefined)}
       />

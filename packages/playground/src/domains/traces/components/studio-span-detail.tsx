@@ -1,27 +1,25 @@
-import type { FeedbackOptions } from '@mastra/playground-ui/domains/traces/components/feedback-options';
 import { SpanDataPanel } from '@mastra/playground-ui/domains/traces/components/span-data-panel';
 import { TracePanel, useTracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
 import { useSpanFeedback } from '@mastra/react/hooks/traces';
+import type { ReactNode } from 'react';
 import { useOpenSpanDetail } from '../hooks/use-open-span-detail';
 import { LiveSpanInput, LiveSpanOutput } from './live-parts';
-import { SpanFeedbackTab } from './span-feedback-tab';
 import { StudioSpanDetailState } from './studio-span-detail-state';
 
 export interface StudioSpanDetailProps {
-  /** Shows the span's Feedback tab and loads its feedback. */
-  withFeedback?: boolean;
-  feedbackOptions?: FeedbackOptions;
+  /** The span's Feedback view, e.g. `OpenSpanFeedback`; no Feedback tab without it. Its count loads with it. */
+  feedback?: ReactNode;
 }
 
-/** The open span: its record, the tool registry and live tool cards in its tabs, and its feedback. */
-export function StudioSpanDetail({ withFeedback = false, feedbackOptions }: StudioSpanDetailProps) {
+/** The open span: its record, the tool registry and live tool cards in its tabs, and the feedback the host hands it. */
+export function StudioSpanDetail({ feedback }: StudioSpanDetailProps) {
   const { traceId, selectedSpanId } = useTracePanel();
   const isOpen = !!traceId && !!selectedSpanId;
   const detail = useOpenSpanDetail();
-  const { data: feedback } = useSpanFeedback({
+  const feedbackPage = useSpanFeedback({
     traceId,
     spanId: selectedSpanId,
-    queryOptions: { enabled: withFeedback && isOpen },
+    queryOptions: { enabled: !!feedback && isOpen },
   });
 
   return (
@@ -37,14 +35,9 @@ export function StudioSpanDetail({ withFeedback = false, feedbackOptions }: Stud
       <SpanDataPanel.Tab value="output">
         <LiveSpanOutput />
       </SpanDataPanel.Tab>
-      {withFeedback && selectedSpanId && (
-        <SpanDataPanel.Tab value="feedback" count={feedback?.pagination?.total}>
-          <SpanFeedbackTab
-            key={`${traceId}:${selectedSpanId}`}
-            traceId={traceId}
-            spanId={selectedSpanId}
-            feedbackOptions={feedbackOptions}
-          />
+      {feedback && (
+        <SpanDataPanel.Tab value="feedback" count={feedbackPage.data?.pagination?.total}>
+          {feedback}
         </SpanDataPanel.Tab>
       )}
     </TracePanel.SpanDetail>
