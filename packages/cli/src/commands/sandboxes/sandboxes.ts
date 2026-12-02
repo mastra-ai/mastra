@@ -75,9 +75,10 @@ export function registerSandboxesCommand(program: Command) {
       wrapAction(async (sandboxId: string, argv: string[], _opts, command: Command) => {
         const opts = options<{ cwd?: string; var: string[]; timeout?: number }>(command);
         const env = Object.fromEntries(
-          opts.var.map(pair => {
+          opts.var.map((pair, index) => {
             const at = pair.indexOf('=');
-            if (at < 1) throw new Error(`--var expects KEY=VALUE, got "${pair}"`);
+            // Named by position: a malformed value may be a secret, so it isn't echoed into logs.
+            if (at < 1) throw new Error(`--var ${index + 1} expects KEY=VALUE`);
             return [pair.slice(0, at), pair.slice(at + 1)];
           }),
         );
