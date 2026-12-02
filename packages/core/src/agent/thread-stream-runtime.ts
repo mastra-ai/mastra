@@ -2386,14 +2386,17 @@ export class AgentThreadStreamRuntime {
           // evented engine it becomes a queued row here, so a crash of this process does not lose it. The insert joins
           // the thread's writes now, so a cancel handled after this event deletes the row.
           const to = { runId: live.runId, agent: live.agent };
-          const written = this.#enqueueStoredSignal(state, key, liveStore, signal, to, true);
+          // A run that ended before the write leaves the input for the thread's next turn as a pending row, like an
+          // unmarked forward that arrives too late.
+          const written = this.#enqueueStoredSignal(state, key, liveStore, signal, to, true, true);
           return {
             settled: (async () => {
               try {
                 if ((await written) === 'run-closed') {
-                  // The run ended before the write, so the input is the thread's next turn, kept as a pending row
-                  // like an unmarked forward that arrives too late.
-                  await this.#storeLeftoverSignal(state, pubsub, key, live, signal, liveStore);
+                  // A cancel handled meanwhile deletes the row after it is inserted, and announces that and settles
+                  // the sender itself.
+                  if (subscription.cancelledSignalIds.has(signal.id)) return;
+                  this.#announceLeftoverSignal(state, pubsub, key, live, signal);
                   // The leftover is presented under the run that closed, which settles the sender only when it is
                   // the run the sender forwarded to.
                   if (live.runId !== runId) admit();
@@ -5082,13 +5085,13 @@ export class AgentThreadStreamRuntime {
     this.#recordLocallyQueuedSignal(state, key, signal.id);
     let written: 'accepted' | 'run-closed';
     try {
-      written = await this.#enqueueStoredSignal(state, key, store, signal, record);
+      written = await this.#enqueueStoredSignal(state, key, store, signal, record, false, true);
     } catch (error) {
       this.#forgetLocallyQueuedSignal(state, key, signal.id);
       throw error;
     }
     if (written === 'run-closed') {
-      await this.#storeLeftoverSignal(state, pubsub, key, record, signal, store);
+      this.#announceLeftoverSignal(state, pubsub, key, record, signal);
       return;
     }
     this.#publishSignalAvailable(record.agent, record.runId, signal.id);
@@ -5124,8 +5127,11 @@ export class AgentThreadStreamRuntime {
     const signal = createSignal(data.signal);
     if (!data.stored) {
       try {
-        if ((await this.#enqueueStoredSignal(state, key, store, signal, run)) === 'run-closed') {
-          await this.#storeLeftoverSignal(state, pubsub, key, run, signal, store);
+        if ((await this.#enqueueStoredSignal(state, key, store, signal, run, false, true)) === 'run-closed') {
+          // A cancel handled meanwhile deletes the row after it is inserted and announces that itself.
+          if (!subscription.cancelledSignalIds.has(signal.id)) {
+            this.#announceLeftoverSignal(state, pubsub, key, run, signal);
+          }
           return;
         }
       } catch (error) {
@@ -5176,11 +5182,9 @@ export class AgentThreadStreamRuntime {
     let leftForNextRun = false;
     const inserts = signals.map(signal => {
       const waiter = waiters.take(signal.id);
-      return this.#enqueueStoredSignal(state, key, store, signal, { runId, agent })
+      return this.#enqueueStoredSignal(state, key, store, signal, { runId, agent }, false, true)
         .then(written => {
-          if (written !== 'run-closed') return;
-          leftForNextRun = true;
-          return this.#enqueueStoredSignal(state, key, store, signal);
+          if (written === 'run-closed') leftForNextRun = true;
         })
         .then(
           () => waiter?.resolve(),
@@ -5360,24 +5364,18 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
-   * Keep a signal whose run closed before it was stored, in the process that
-   * started that run: as a pending row of the thread, then run the end-of-run
-   * check again, since the run's own check may have found nothing.
+   * After a signal whose run closed first was kept as a pending row of the
+   * thread (`#enqueueStoredSignal` with `keepWhenClosed`), in the process that
+   * started that run: present it, then run the end-of-run check again, since
+   * the run's own check may have found nothing.
    */
-  async #storeLeftoverSignal(
+  #announceLeftoverSignal(
     state: AgentThreadRuntimeState,
     pubsub: PubSub | undefined,
     key: string,
     endedRun: EndedThreadRun,
     signal: CreatedAgentSignal,
-    store: SignalsStoreRef,
-  ): Promise<void> {
-    try {
-      await this.#enqueueStoredSignal(state, key, store, signal);
-    } catch (error) {
-      this.#forgetLocallyQueuedSignal(state, key, signal.id);
-      throw error;
-    }
+  ): void {
     this.#publishPendingUserMessage(pubsub, key, endedRun.runId, signal, 'pending');
     void this.#drainPendingSignals(state, pubsub, key, endedRun, { freshLease: true });
   }
@@ -5534,7 +5532,11 @@ export class AgentThreadStreamRuntime {
   /**
    * Insert a signal as a pending row of the thread, behind this process's
    * earlier writes for it. With `to` the row is only inserted while that run
-   * is the thread's signal run, and a thread without a row rejects.
+   * is the thread's signal run, and a thread without a row rejects. With
+   * `keepWhenClosed`, a run that closed first leaves the signal as a pending
+   * row for the thread's next turn, inserted in the same write: a cancel
+   * handled after this call is ordered after that insert too, so it deletes
+   * the row. The answer is still `run-closed`.
    */
   #enqueueStoredSignal(
     state: AgentThreadRuntimeState,
@@ -5543,6 +5545,7 @@ export class AgentThreadStreamRuntime {
     signal: CreatedAgentSignal,
     to?: { runId: string; agent: Agent<any, any, any, any> },
     queued = false,
+    keepWhenClosed = false,
   ): Promise<'accepted' | 'run-closed'> {
     return state.storedSignals.runWrite(key, async () => {
       const store = storeRef instanceof Promise ? await storeRef : storeRef;
@@ -5551,7 +5554,9 @@ export class AgentThreadStreamRuntime {
           `The memory storage that keeps the signals of ${describeThreadKey(key)} could not be resolved, so the signal was not stored`,
         );
       }
-      return this.#insertStoredSignal(state, key, store, signal, to, queued);
+      const written = await this.#insertStoredSignal(state, key, store, signal, to, queued);
+      if (written === 'run-closed' && keepWhenClosed) await this.#insertStoredSignal(state, key, store, signal);
+      return written;
     });
   }
 
