@@ -23,6 +23,7 @@ vi.hoisted(() => {
 
 import { MastraServerCache } from '../../cache/base';
 import { InMemoryServerCache } from '../../cache/inmemory';
+import { CachingPubSub } from '../../events/caching-pubsub';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import type { Event, EventCallback, SubscribeOptions } from '../../events/types';
 import { LeasingBrokerConnection } from '../../mastra/test-utils/shared-broker';
@@ -50,7 +51,19 @@ class SharedServerCache extends MastraServerCache {
   listPush(key: string, value: unknown) {
     return this.#inner.listPush(key, value);
   }
-  listFromTo(key: string, from: number, to?: number) {
+  #stalled: { key: string; until: Promise<void> } | undefined;
+  /** Hold every read of the lists whose key contains `key` until the returned function is called. */
+  stallReads(key: string): () => void {
+    const until = Promise.withResolvers<void>();
+    this.#stalled = { key, until: until.promise };
+    return () => {
+      this.#stalled = undefined;
+      until.resolve();
+    };
+  }
+  async listFromTo(key: string, from: number, to?: number) {
+    const stalled = this.#stalled;
+    if (stalled && key.includes(stalled.key)) await stalled.until;
     return this.#inner.listFromTo(key, from, to);
   }
   delete(key: string) {
@@ -128,21 +141,36 @@ class ProcessConnection extends LeasingBrokerConnection {
       await subscriber(stamped, async () => {});
     }
   }
+  /** Thread-topic events this process handed to its subscribers, backlog included. */
+  readonly receivedThreadEvents: Event[] = [];
+  /** Subscriptions to each other topic: open now, and opened in total. */
+  readonly openSubscriptions = new Map<string, number>();
+  readonly openedSubscriptions = new Map<string, number>();
+
   override async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions) {
     let replaying = isThreadTopic(topic);
     const queued: Event[] = [];
+    const deliver = (event: Event, ack?: () => Promise<void>) => {
+      if (this.dead) return;
+      if (isThreadTopic(topic)) this.receivedThreadEvents.push(event);
+      return cb(event, ack ?? (async () => {}));
+    };
     const wrapped: EventCallback = (event, ack) => {
       if (this.dead) return;
       if (replaying) {
         queued.push(event);
         return;
       }
-      return cb(event, ack);
+      return deliver(event, ack);
     };
     let byTopic = this.#wrapped.get(cb);
     if (!byTopic) this.#wrapped.set(cb, (byTopic = new Map()));
     byTopic.set(topic, wrapped);
-    if (!isThreadTopic(topic)) return super.subscribe(topic, wrapped, options);
+    if (!isThreadTopic(topic)) {
+      this.openSubscriptions.set(topic, (this.openSubscriptions.get(topic) ?? 0) + 1);
+      this.openedSubscriptions.set(topic, (this.openedSubscriptions.get(topic) ?? 0) + 1);
+      return super.subscribe(topic, wrapped, options);
+    }
     const subscribers = this.#threads.subscribers.get(topic) ?? new Set();
     subscribers.add(wrapped);
     this.#threads.subscribers.set(topic, subscribers);
@@ -151,11 +179,8 @@ class ProcessConnection extends LeasingBrokerConnection {
     setTimeout(
       () =>
         void (async () => {
-          for (const event of backlog) if (!this.dead) await cb(event, async () => {});
-          while (queued.length) {
-            const event = queued.shift()!;
-            if (!this.dead) await cb(event, async () => {});
-          }
+          for (const event of backlog) await deliver(event);
+          while (queued.length) await deliver(queued.shift()!);
           replaying = false;
         })(),
       0,
@@ -166,6 +191,9 @@ class ProcessConnection extends LeasingBrokerConnection {
     if (isThreadTopic(topic)) {
       this.#threads.subscribers.get(topic)?.delete(wrapped);
       return Promise.resolve();
+    }
+    if (this.#wrapped.get(cb)?.delete(topic)) {
+      this.openSubscriptions.set(topic, (this.openSubscriptions.get(topic) ?? 1) - 1);
     }
     return super.unsubscribe(topic, wrapped);
   }
@@ -341,7 +369,29 @@ async function cluster(
     for (const runId of runIds) threads.trim(topic, runId, Date.now());
   };
 
-  return { boot, toolEntered, toolGate, answerEntered, answerGate, retainedTypes, trimSaved };
+  /** The run's stream log, as every process reads it from the shared cache. */
+  const runLog = async (runId: string) =>
+    (await new CachingPubSub(new EventEmitterPubSub(), cache!).getHistory(`agent.stream.${runId}`, 0)) as Array<
+      Event & { generation?: number }
+    >;
+  /** The part types of the thread's saved messages. */
+  const savedPartTypes = async (threadId: string) => {
+    const { messages } = await (await storage.getStore('memory'))!.listMessages({ threadId });
+    return messages.flatMap(message => (message.content?.parts ?? []).map(part => part.type));
+  };
+
+  return {
+    boot,
+    cache,
+    toolEntered,
+    toolGate,
+    answerEntered,
+    answerGate,
+    retainedTypes,
+    trimSaved,
+    runLog,
+    savedPartTypes,
+  };
 }
 
 /** Follow a thread with run statuses, recording what arrives. */
@@ -357,11 +407,9 @@ async function follow(agent: any, threadId: string, { withInitialHistory = false
     for await (const part of subscription.stream) parts.push(part);
   })();
   onTestFinished(() => subscription.unsubscribe());
-  // A session is open for a moment before anything else happens on the thread. Followers only trust a run that
-  // registered past a clock margin after they subscribed (one renewal interval, 100 ms here).
-  await sleep(250);
   const count = (type: string) => parts.filter(part => part.type === type).length;
   return {
+    activeRunId: () => subscription.activeRunId(),
     /** What a session shows: the stream's parts, and with history, the saved messages' parts. */
     history: () =>
       parts
@@ -402,15 +450,20 @@ async function exitProcess(process: { mastra: { shutdown: () => Promise<void> };
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 describe.each(['native evented engine', 'EventedAgent'] as const)('%s', engine => {
-  it.each(['another process', 'the worker that finished the run'] as const)(
-    'a follower on %s gets the rest of a run whose starting process exited, and its success',
-    async followerOn => {
+  // The run starts right after the follower subscribes, with no pause in between.
+  it.each([
+    ['another process', false],
+    ['another process', true],
+    ['the worker that finished the run', false],
+  ] as const)(
+    'a follower on %s gets the rest of a run whose starting process exited, and its success (history: %s)',
+    async (followerOn, withInitialHistory) => {
       const { boot, toolEntered, toolGate } = await cluster(engine);
-      const threadId = `exited-${followerOn.split(' ').join('-')}`;
+      const threadId = `exited-${followerOn.split(' ').join('-')}-${withInitialHistory}`;
       const api = await boot(false);
       const worker = await boot(true);
       const observer = followerOn === 'another process' ? await boot(false) : worker;
-      const follower = await follow(observer.agent, threadId);
+      const follower = await follow(observer.agent, threadId, { withInitialHistory });
 
       await startRun(api.agent, threadId);
       await toolEntered.promise;
@@ -606,8 +659,10 @@ describe.each(['native evented engine', 'EventedAgent'] as const)('%s', engine =
 
         const joiner = await boot(false);
         const follower = await follow(joiner.agent, threadId, { withInitialHistory });
-        await sleep(1_500);
         const expected = starter === 'exits' ? exited : relayed;
+        await vi.waitFor(() => expect(follower.statuses()).toEqual(expected.statuses), { timeout: 10_000 });
+        // Nothing more arrives once the status did.
+        await sleep(500);
         expect({ types: follower.types(), statuses: follower.statuses(), errors: follower.errors() }).toEqual({
           ...expected,
           types: withInitialHistory ? ['thread-history', ...expected.types] : expected.types,
@@ -619,31 +674,38 @@ describe.each(['native evented engine', 'EventedAgent'] as const)('%s', engine =
 
   // The thread topic drops the parts storage holds, keeping `start`, so a subscriber joining mid-run gets only the
   // unsaved output; the run log keeps them all. A tab that reopens after the starting process stopped relaying holds
-  // only parts produced before it opened, so nothing tells it where its history ends in that log. Its end stays with
-  // the lease, as on `main`: it must not be resent the saved step, which a session would show twice.
+  // only parts published before it opened, so nothing tells it where its history ends in that log, and it is never
+  // resent the saved step, which a session would show twice.
+  // It follows the run live while the thread lease is held, and its end stays with the lease, as on `main`.
   it.each([false, true])(
-    'a subscriber joining after the starting process stopped relaying is not resent a saved step, since it holds no part produced after it joined (history: %s)',
+    'a subscriber joining after the starting process stopped relaying is not resent a saved step (history: %s)',
     async withInitialHistory => {
-      const { boot, answerEntered, answerGate, trimSaved } = await cluster(engine, { holdAnswer: true });
+      const { boot, answerEntered, answerGate, trimSaved, savedPartTypes } = await cluster(engine, {
+        holdAnswer: true,
+      });
       const threadId = `midrun-${withInitialHistory}`;
       const api = await boot(false);
       await boot(true);
-      await startRun(api.agent, threadId, { savePerStep: true });
-      await answerEntered.promise;
-      await sleep(1_000);
-      trimSaved(threadId);
-      await exitProcess(api);
-
       const joiner = await boot(false);
+      const { runId } = await startRun(api.agent, threadId, { savePerStep: true });
+      await answerEntered.promise;
+      await vi.waitFor(async () => expect(await savedPartTypes(threadId)).toContain('tool-invocation'), {
+        timeout: 5_000,
+      });
+      trimSaved(threadId);
+      // The relay goes silent; the process lives on, holding the lease, until the tab has reopened.
+      api.pubsub.partDelayMs = 60_000;
+
       const follower = await follow(joiner.agent, threadId, { withInitialHistory });
-      await sleep(500);
+      await vi.waitFor(() => expect(follower.activeRunId()).toBe(runId));
+      await exitProcess(api);
       answerGate.resolve();
 
       await vi.waitFor(() => expect(follower.errors()).toEqual([expect.stringContaining(LEASE_LOST)]), {
         timeout: 10_000,
       });
-      await sleep(1_000);
-      expect(follower.types()).toEqual(withInitialHistory ? ['thread-history', 'start', 'error'] : ['start', 'error']);
+      await sleep(500);
+      expect(follower.types()).toEqual([...(withInitialHistory ? ['thread-history'] : []), 'start', 'error']);
       if (withInitialHistory) expect(follower.history()).toContain('tool-invocation');
     },
     30_000,
@@ -656,21 +718,24 @@ describe.each(['native evented engine', 'EventedAgent'] as const)('%s', engine =
   it.each([false, true])(
     'a session that reconnected mid-run gets the rest once the starting process exits (history: %s)',
     async withInitialHistory => {
-      const { boot, answerEntered, answerGate, toolEntered, toolGate, trimSaved } = await cluster(engine, {
-        holdAnswer: true,
-        secondStep: true,
-      });
+      const { boot, answerEntered, answerGate, toolEntered, toolGate, trimSaved, savedPartTypes } = await cluster(
+        engine,
+        { holdAnswer: true, secondStep: true },
+      );
       const threadId = `reconnected-${withInitialHistory}`;
       const api = await boot(false);
       await boot(true);
       await startRun(api.agent, threadId, { savePerStep: true });
       await answerEntered.promise;
-      await sleep(1_000);
+      await vi.waitFor(async () => expect(await savedPartTypes(threadId)).toContain('tool-invocation'), {
+        timeout: 5_000,
+      });
       trimSaved(threadId);
 
       const joiner = await boot(false);
       const follower = await follow(joiner.agent, threadId, { withInitialHistory });
-      await sleep(500);
+      // The old process keeps relaying for a while after the session reconnects.
+      await sleep(300);
       answerGate.resolve();
       await toolEntered.promise;
       await vi.waitFor(() => expect(follower.toolCallIds()).toEqual(['call-2']), { timeout: 5_000 });
@@ -697,18 +762,33 @@ describe.each(['native evented engine', 'EventedAgent'] as const)('%s', engine =
   // every part the session gets was produced before it joined, so it keeps the lease error rather than being resent
   // the end of step 1, which its history already holds.
   it('a session that only received parts produced before it joined is not resent saved output', async () => {
-    const { boot, answerEntered, answerGate } = await cluster(engine, { holdAnswer: true });
+    const { boot, answerEntered, answerGate, savedPartTypes, runLog } = await cluster(engine, { holdAnswer: true });
     const threadId = 'lagging-relay-join';
     const api = await boot(false);
     await boot(true);
     api.pubsub.partDelayMs = 400;
-    await startRun(api.agent, threadId, { savePerStep: true });
+    const { runId } = await startRun(api.agent, threadId, { savePerStep: true });
     await answerEntered.promise;
-    await sleep(300);
+    await vi.waitFor(async () => expect(await savedPartTypes(threadId)).toContain('tool-invocation'), {
+      timeout: 5_000,
+    });
 
+    const joiningAt = Date.now();
     const joiner = await boot(false);
     const follower = await follow(joiner.agent, threadId, { withInitialHistory: true });
-    await sleep(500);
+    // The lagging relay hands the session step 1's tool result, which the log appended before the session joined.
+    const toolResult = await vi.waitFor(
+      () => {
+        const part = joiner.pubsub.receivedThreadEvents
+          .map(event => event.data as { type?: string; part?: { type?: string; index?: number } })
+          .find(data => data.type === 'stream-part' && data.part?.type === 'tool-result')?.part;
+        expect(part?.index).toBeTypeOf('number');
+        return part!;
+      },
+      { timeout: 5_000 },
+    );
+    const appended = (await runLog(runId)).find(entry => entry.index === toolResult.index);
+    expect(new Date(appended!.createdAt).getTime()).toBeLessThan(joiningAt);
     await exitProcess(api);
     answerGate.resolve();
 
@@ -747,5 +827,127 @@ describe.each(['native evented engine', 'EventedAgent'] as const)('%s', engine =
       });
     },
     60_000,
+  );
+
+  // The starting process exits after registering the run and before relaying any of it. The follower saw the
+  // registration live, so the whole run is new to it: it reads the run's log from where this claim's output begins.
+  describe.each([
+    { answer: 'answer', status: 'success', errors: [], texts: [ANSWER] },
+    { answer: 'fail', status: 'failed', errors: ['model unavailable'], texts: [] },
+  ] as const)('a run whose starting process exited before relaying any of it', ({ answer, status, errors, texts }) => {
+    it(`reaches a follower that saw it register, ending ${status}`, async () => {
+      const { boot, toolEntered, toolGate } = await cluster(engine, { answer });
+      const threadId = `unrelayed-${answer}`;
+      const api = await boot(false);
+      await boot(true);
+      const observer = await boot(false);
+      const follower = await follow(observer.agent, threadId);
+
+      // The relay holds every part, so none reaches the thread before the process is gone.
+      api.pubsub.partDelayMs = 60_000;
+      await startRun(api.agent, threadId);
+      await toolEntered.promise;
+      await exitProcess(api);
+      toolGate.resolve();
+
+      await vi.waitFor(() => expect(follower.statuses()).toEqual([status]), { timeout: 10_000 });
+      await sleep(500);
+      expect(follower.errors()).toEqual(errors);
+      expect(follower.texts()).toEqual(texts);
+      for (const type of ['start', 'tool-call', 'tool-result']) expect(follower.count(type)).toBe(1);
+    }, 30_000);
+  });
+
+  // A run resumed on another process registers a new stream under a later claim. When that process relays nothing of
+  // it, the follower reads the resumed half from the log, starting at that claim's first entry: the half it already
+  // had (the approval prompt) is not replayed. The resuming process stays up with a silent relay: a crash would leave
+  // the lease to lapse before the worker reclaims it, and a shutdown hands the resumed run back as interrupted.
+  it('a follower gets a resumed half whose relay sent nothing, without the earlier half', async () => {
+    const { boot, toolEntered, toolGate } = await cluster(engine, { requireApproval: true });
+    const threadId = 'unrelayed-resume';
+    const api = await boot(false);
+    await boot(true);
+    const observer = await boot(false);
+    const follower = await follow(observer.agent, threadId);
+
+    const { runId } = await startRun(api.agent, threadId);
+    await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended']), { timeout: 10_000 });
+    // The process that started the run is gone before the approval comes, so only the resuming process relays.
+    await exitProcess(api);
+
+    const resumer = await boot(false);
+    resumer.pubsub.partDelayMs = 60_000;
+    const resumed = await resumer.agent.approveToolCall({ runId, toolCallId: 'call-1' });
+    void (async () => {
+      try {
+        for await (const _ of resumed.fullStream);
+      } catch {}
+    })();
+    await toolEntered.promise;
+    toolGate.resolve();
+
+    await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']), { timeout: 10_000 });
+    await sleep(500);
+    expect(follower.errors()).toEqual([]);
+    expect(follower.count('tool-call-approval')).toBe(1);
+    expect(follower.toolCallIds()).toEqual(['call-1']);
+    expect(follower.count('tool-result')).toBe(1);
+    expect(follower.texts()).toEqual([ANSWER]);
+  }, 30_000);
+
+  // Reading the missed output is bounded: when the run's log stalls, the follower gives up after the read deadline and
+  // the lease decides as before. The read runs beside the subscription's events, so a later run on the thread still
+  // arrives, and a reader that attaches after the deadline is detached at once.
+  it.each([
+    ['attaching a reader', 'subscribed before the run'],
+    ['looking up its position', 'reconnected mid-run'],
+  ] as const)(
+    'a stalled log while %s leaves the follower on the lease and the thread flowing (%s)',
+    async (stalled, joined) => {
+      const midRun = joined === 'reconnected mid-run';
+      const { boot, cache, toolEntered, toolGate, answerEntered, answerGate } = await cluster(engine, {
+        holdAnswer: midRun,
+        secondStep: midRun,
+      });
+      const threadId = `stalled-${midRun ? 'lookup' : 'attach'}`;
+      const api = await boot(false);
+      const worker = await boot(true);
+      const observer = await boot(false);
+      let follower = midRun ? undefined : await follow(observer.agent, threadId);
+
+      const { runId } = await startRun(api.agent, threadId);
+      if (midRun) {
+        await answerEntered.promise;
+        follower = await follow(observer.agent, threadId);
+        await sleep(300);
+        answerGate.resolve();
+      }
+      await toolEntered.promise;
+      await vi.waitFor(() => expect(follower!.types()).toContain('tool-call'), { timeout: 5_000 });
+
+      const release = cache!.stallReads(runId);
+      await exitProcess(api);
+      toolGate.resolve();
+      await vi.waitFor(() => expect(follower!.errors()).toEqual([expect.stringContaining(LEASE_LOST)]), {
+        timeout: 10_000,
+      });
+
+      await startRun(worker.agent, threadId);
+      await vi.waitFor(() => expect(follower!.statuses()).toEqual(['success']), { timeout: 10_000 });
+      expect(follower!.texts()).toEqual([ANSWER]);
+
+      const runTopic = `agent.stream.${runId}`;
+      release();
+      if (stalled === 'attaching a reader') {
+        await vi.waitFor(() => expect(observer.pubsub.openedSubscriptions.get(runTopic)).toBeGreaterThan(0), {
+          timeout: 5_000,
+        });
+      } else {
+        await sleep(500);
+        expect(observer.pubsub.openedSubscriptions.get(runTopic) ?? 0).toBe(0);
+      }
+      await vi.waitFor(() => expect(observer.pubsub.openSubscriptions.get(runTopic) ?? 0).toBe(0), { timeout: 5_000 });
+    },
+    30_000,
   );
 });

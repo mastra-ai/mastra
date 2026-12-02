@@ -16763,17 +16763,25 @@ export class Agent<
   }
 
   /**
-   * When the producer appended the event at `index` to a durable run's stream log, on its clock. `undefined` when
-   * this agent has no durable execution engine or the log no longer holds that event.
+   * An entry of a durable run's stream log: the one at `index`, or the first one of claim `generation`. Gives its index
+   * and when its publisher appended it, on that publisher's clock. `undefined` when this agent has no durable
+   * execution engine or the log holds no such entry.
    *
    * @internal
    */
-  async __readRunLogAppendTime(runId: string, index: number): Promise<number | undefined> {
+  async __findRunLogEntry(
+    runId: string,
+    match: { index: number } | { generation: number },
+  ): Promise<{ index: number; appendedAt?: number } | undefined> {
     if (!this.#resolveExecutionEngine()) return undefined;
     const pubsub = this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub;
-    const entry = (await pubsub.getHistory(AGENT_STREAM_TOPIC(runId), index)).find(event => event.index === index);
-    const createdAt = entry?.createdAt === undefined ? NaN : new Date(entry.createdAt).getTime();
-    return Number.isFinite(createdAt) ? createdAt : undefined;
+    const from = 'index' in match ? match.index : 0;
+    const entry = (await pubsub.getHistory(AGENT_STREAM_TOPIC(runId), from)).find(event =>
+      'index' in match ? event.index === match.index : event.generation === match.generation,
+    );
+    if (typeof entry?.index !== 'number') return undefined;
+    const appendedAt = entry.createdAt === undefined ? NaN : new Date(entry.createdAt).getTime();
+    return { index: entry.index, ...(Number.isFinite(appendedAt) ? { appendedAt } : {}) };
   }
 
   /**

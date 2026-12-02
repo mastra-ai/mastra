@@ -303,12 +303,33 @@ const DURABLE_THREAD_CLAIM_POLL_MS = 100;
  */
 const EXECUTION_END_QUIET_MS = AGENT_THREAD_LEASE_RENEW_INTERVAL_MS;
 /**
- * How far a producer's clock must be past a subscriber's history read for a part to count as produced after it.
- * Covers clock skew between machines; one renewal interval, far beyond what synchronized clocks drift.
+ * How far past a subscriber's history read the log must have appended a part for the part to count as published after
+ * it. Covers clock skew between machines: synchronized clocks drift by milliseconds, so a second is ample, while a
+ * subscriber whose relay stops within a second of its joining keeps the lease error. Never above one renewal interval.
  */
-const LOG_POSITION_CLOCK_MARGIN_MS = AGENT_THREAD_LEASE_RENEW_INTERVAL_MS;
+const LOG_POSITION_CLOCK_MARGIN_MS = Math.min(1_000, AGENT_THREAD_LEASE_RENEW_INTERVAL_MS);
 /** Bound on reading a settled run's missed output from its log. */
 const EXECUTION_END_READ_TIMEOUT_MS = AGENT_THREAD_LEASE_TTL_MS;
+
+/** A follower's wait for a stream's publisher after another process settled its run, then its read of the run log. */
+type ExecutionEnd = {
+  runId: string;
+  status: DurableRunExecutionEndStatus;
+  timer?: ReturnType<typeof setTimeout>;
+  /** Set once the publisher stayed quiet and the follower turned to the log. */
+  reading: boolean;
+  /** Settles when the wait is cancelled, which ends a lookup or read under way. */
+  stopped: Promise<void>;
+  stop: () => void;
+};
+
+function createExecutionEnd(runId: string, status: DurableRunExecutionEndStatus): ExecutionEnd {
+  let stop!: () => void;
+  const stopped = new Promise<void>(resolve => (stop = resolve));
+  return { runId, status, reading: false, stopped, stop };
+}
+
+const GAVE_UP: unique symbol = Symbol('gave-up');
 
 /** Whether a relayed part ends its run's output, as the publishing pump decides it. */
 function endsRun(part: unknown): boolean {
@@ -7924,22 +7945,16 @@ export class AgentThreadStreamRuntime {
      * Remote streams whose run another process settled (`run-execution-ended`) before their publisher ended them. Each
      * waits for its publisher to stay quiet, then reads the output it missed from the run's log.
      */
-    const executionEnds = new Map<
-      string,
-      {
-        runId: string;
-        status: DurableRunExecutionEndStatus;
-        timer?: ReturnType<typeof setTimeout>;
-        detach?: () => void;
-      }
-    >();
+    const executionEnds = new Map<string, ExecutionEnd>();
     /** Streams ended from `run-execution-ended`: anything their publisher still sends for them is stale. */
     const executionEndedStreamIds = new Set<string>();
     /** Highest run-log index among the parts each remote stream received. Parts can arrive out of index order. */
     const maxPartIndexByStreamId = new Map<string, number>();
-    /** Publish time of each remote stream's registration. */
+    /** Publish time and claim generation of each remote stream's registration. */
     const registeredAtByStreamId = new Map<string, number>();
-    /** Remote streams that received the part ending their run, and a tripwire. */
+    const registeredGenerationByStreamId = new Map<string, number>();
+    /** Remote streams that received any part, the part ending their run, and a tripwire. */
+    const partsReceivedStreamIds = new Set<string>();
     const endPartStreamIds = new Set<string>();
     const tripwireStreamIds = new Set<string>();
     const cancelExecutionEnd = (streamId: string) => {
@@ -7947,7 +7962,7 @@ export class AgentThreadStreamRuntime {
       if (!pending) return;
       executionEnds.delete(streamId);
       if (pending.timer) clearTimeout(pending.timer);
-      pending.detach?.();
+      pending.stop();
     };
     let currentReader: ReadableStreamDefaultReader<any> | null = null;
     let activeReaderRunId: string | null = null;
@@ -8245,66 +8260,101 @@ export class AgentThreadStreamRuntime {
       }
     };
 
-    /**
-     * The run log keeps every part of a run, while the thread topic drops the ones storage holds, so reading it after
-     * the part with the highest index M this subscriber received is safe only if nothing after M can be in the history
-     * it shows. Everything after M in the log was published after M, in M's step (saved only once that step ends) or
-     * in later steps. So it suffices that M was appended to the log, or the stream registered, after this subscriber
-     * read its history (or subscribed, without history). Both times come from the publisher's clock, so they must
-     * clear the subscriber's by a margin. The part's own `producedAt` is no proof: the relay stamps parts it rebuilds
-     * (step starts, finishes, processed chunks) when it emits them. Nor is receiving a part after that time: the relay
-     * can lag far behind the run. Without proof the log would resend saved steps, so the lease decides as before.
-     */
-    const knowsLogPosition = async (runId: string, streamId: string): Promise<boolean> => {
+    /** A registration published after this subscriber read its history (or subscribed, without history). */
+    const registeredAfterJoining = (streamId: string) => {
       const since = options.withInitialHistory ? historyLoadedAt : subscribedAt;
-      if (since === undefined) return false;
-      const after = since + LOG_POSITION_CLOCK_MARGIN_MS;
       const registeredAt = registeredAtByStreamId.get(streamId);
-      if (registeredAt !== undefined && registeredAt > after) return true;
-      const index = maxPartIndexByStreamId.get(streamId);
-      const owner = runLogReader(runId);
-      if (index === undefined || !owner) return false;
-      const appendedAt = await owner.__readRunLogAppendTime(runId, index).catch(() => undefined);
-      return appendedAt !== undefined && appendedAt > after;
+      return since !== undefined && registeredAt !== undefined && registeredAt >= since;
     };
 
-    /** The run's output after the parts this subscriber received, or `undefined` when it cannot be read in time. */
-    const readMissedOutput = async (
+    /**
+     * Where in the run log this subscriber can resume a stream without being resent output its history holds, or
+     * `undefined` when nothing proves it. The run log keeps every part, while the thread topic drops the parts storage
+     * holds. Everything after a part in the log was published after it: in its step, which is saved only once it
+     * ends, or in later steps.
+     *
+     * - A stream that registered after this subscriber joined: all of it is after the history, so the read starts after
+     *   the highest-index part received, or, with no part at all, at the first log entry of the stream's claim
+     *   generation (each start, resume and recovery claims a new one), never in an earlier half.
+     * - Otherwise, the highest-index part received must have been appended to the log past the same time by a margin.
+     *
+     * Both times are on the publisher's clock. The registration check uses no margin, like the backlog check on
+     * registrations: it misjudges only a run registered within the clock skew before the history read that also saved a
+     * step within it. The append check keeps {@link LOG_POSITION_CLOCK_MARGIN_MS}; a step that ends within that skew of
+     * the history read can still be resent when clocks differ by more. Receiving a part late proves nothing (the relay
+     * can lag), nor does its `producedAt` (the relay stamps parts it rebuilds when it emits them).
+     */
+    const logReadStart = async (
       runId: string,
       streamId: string,
-      pending: NonNullable<ReturnType<typeof executionEnds.get>>,
-    ): Promise<unknown[] | undefined> => {
+      owner: Agent<any, any, any, any>,
+    ): Promise<number | undefined> => {
+      const index = maxPartIndexByStreamId.get(streamId);
+      if (registeredAfterJoining(streamId)) {
+        if (index !== undefined) return index + 1;
+        // Parts without an index leave no position.
+        const generation = registeredGenerationByStreamId.get(streamId);
+        if (partsReceivedStreamIds.has(streamId) || generation === undefined) return undefined;
+        return (await owner.__findRunLogEntry(runId, { generation }))?.index;
+      }
+      const since = options.withInitialHistory ? historyLoadedAt : subscribedAt;
+      if (index === undefined || since === undefined) return undefined;
+      const appendedAt = (await owner.__findRunLogEntry(runId, { index }))?.appendedAt;
+      return appendedAt !== undefined && appendedAt > since + LOG_POSITION_CLOCK_MARGIN_MS ? index + 1 : undefined;
+    };
+
+    /**
+     * The run's output after the parts this subscriber received, or `undefined` when it cannot be read: no proof of
+     * position, the wait was cancelled, or the lookup, the reader's attachment and the read together outlasted
+     * {@link EXECUTION_END_READ_TIMEOUT_MS}. A reader that attaches after that is detached at once.
+     */
+    const readMissedOutput = async (runId: string, streamId: string, pending: ExecutionEnd) => {
       const owner = runLogReader(runId);
-      const after = maxPartIndexByStreamId.get(streamId);
-      if (!owner || after === undefined || !(await knowsLogPosition(runId, streamId))) return undefined;
-      const reader = await owner.__readRunOutput(runId, { offset: after + 1 });
-      if (!reader) return undefined;
-      pending.detach = reader.detach;
-      const source = reader.fullStream.getReader();
+      if (!owner) return undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const timedOut = new Promise<'timed-out'>(resolve => {
-        timer = setTimeout(() => resolve('timed-out'), EXECUTION_END_READ_TIMEOUT_MS);
-      });
-      const parts: unknown[] = [];
+      const expired = Promise.race([
+        pending.stopped,
+        new Promise<void>(resolve => (timer = setTimeout(resolve, EXECUTION_END_READ_TIMEOUT_MS))),
+      ]).then((): typeof GAVE_UP => GAVE_UP);
+      const within = <T>(work: Promise<T>) => Promise.race([work, expired]);
+      let reader: { fullStream: ReadableStream<any>; detach: () => void } | undefined;
       try {
+        const from = await within(logReadStart(runId, streamId, owner));
+        if (from === GAVE_UP || from === undefined) return undefined;
+        const attaching = owner.__readRunOutput(runId, { offset: from });
+        const attached = await within(attaching);
+        if (attached === GAVE_UP) {
+          void attaching.then(
+            late => late?.detach(),
+            () => {},
+          );
+          return undefined;
+        }
+        if (!attached) return undefined;
+        reader = attached;
+        const source = reader.fullStream.getReader();
+        const parts: unknown[] = [];
         while (true) {
-          const next = await Promise.race([source.read(), timedOut]);
-          if (next === 'timed-out') return undefined;
+          const next = await within(source.read());
+          if (next === GAVE_UP) return undefined;
           if (next.done) return parts;
           const index = (next.value as { index?: unknown } | undefined)?.index;
-          if (typeof index === 'number' && after !== undefined && index <= after) continue;
+          if (typeof index === 'number' && index < from) continue;
           parts.push(sanitizeBroadcastPart(next.value));
           if (endsRun(next.value) && (next.value as { type?: string }).type !== 'error') return parts;
         }
       } finally {
         clearTimeout(timer);
-        pending.detach = undefined;
-        reader.detach();
+        reader?.detach();
       }
     };
 
-    /** End a remote stream its run's settling process announced, once its own publisher stayed quiet. */
-    const endFromExecution = async (streamId: string, pending: NonNullable<ReturnType<typeof executionEnds.get>>) => {
+    /**
+     * End a remote stream its run's settling process announced, once its own publisher stayed quiet. Runs beside the
+     * subscription's events rather than in line with them, so a stalled log blocks only this stream: an event for the
+     * stream meanwhile cancels the wait (see `cancelExecutionEnd`), and `current()` is checked after every await.
+     */
+    const endFromExecution = async (streamId: string, pending: ExecutionEnd) => {
       const remoteRun = remoteRuns.get(streamId);
       const current = () =>
         !done &&
@@ -8317,6 +8367,7 @@ export class AgentThreadStreamRuntime {
         return;
       }
       const { runId, status } = pending;
+      pending.reading = true;
       // `run-completed` flushes a deferred run only when it succeeded; anything else is discarded unread.
       const deferredRecord = deferredRunsByStreamId.get(streamId);
       let missed: unknown[] | undefined;
@@ -8389,9 +8440,9 @@ export class AgentThreadStreamRuntime {
       if (pending.timer) clearTimeout(pending.timer);
       pending.timer = setTimeout(() => {
         pending.timer = undefined;
-        // In line with the subscription's events, so none of them interleaves with the missed output.
-        const ending = eventTail.then(() => endFromExecution(streamId, pending));
-        eventTail = ending.catch(() => {});
+        void endFromExecution(streamId, pending).catch(error =>
+          agent.__getLogger?.()?.warn('Could not end a thread run settled elsewhere', { runId: pending.runId, error }),
+        );
       }, EXECUTION_END_QUIET_MS);
     };
 
@@ -8427,15 +8478,18 @@ export class AgentThreadStreamRuntime {
           );
         })?.[0];
         if (streamId === undefined) return;
-        // A deferred stream is ended even without a position in the log, though only read from it with one. Either
-        // kind waits for its publisher, whose terminal event, when it comes, takes the usual path.
-        if (!deferredRunsByStreamId.has(streamId)) {
-          const remoteRun = remoteRuns.get(streamId);
-          if (!(await knowsLogPosition(data.runId, streamId))) return;
-          if (done || remoteRuns.get(streamId) !== remoteRun || remoteRun?.done || executionEnds.has(streamId)) return;
+        // A deferred stream is ended even without a position in the log, though only read from it with one. A live
+        // one waits only if it may have one; the log is looked up once the quiet period ends, not here. Either kind
+        // waits for its publisher, whose terminal event, when it comes, takes the usual path.
+        if (
+          !deferredRunsByStreamId.has(streamId) &&
+          !registeredAfterJoining(streamId) &&
+          !maxPartIndexByStreamId.has(streamId)
+        ) {
+          return;
         }
         stopRemoteRunLeaseWatch(streamId);
-        executionEnds.set(streamId, { runId: data.runId, status: data.status });
+        executionEnds.set(streamId, createExecutionEnd(data.runId, data.status));
         armExecutionEnd(streamId);
         return;
       }
@@ -8514,8 +8568,11 @@ export class AgentThreadStreamRuntime {
             : !displacesActiveRun &&
               (sameSourceLive || (await this.#hasLiveThreadLease(resolvedPubSub, key, data.runId)));
         if (!local && data.agentId) remoteAgentIdsByRegisteredRunId.set(data.runId, data.agentId);
+        // The stream may have ended from the log while its liveness was read.
+        if (executionEndedStreamIds.has(data.streamId)) return;
         if (!local && registeredAt !== undefined && !registeredAtByStreamId.has(data.streamId)) {
           registeredAtByStreamId.set(data.streamId, registeredAt);
+          if (data.generation !== undefined) registeredGenerationByStreamId.set(data.streamId, data.generation);
         }
         // A later registration of the run (a recovery by another release) can say otherwise.
         if (!local && data.signalsStored === true) remoteStoredRegisteredRunIds.add(data.runId);
@@ -8596,6 +8653,8 @@ export class AgentThreadStreamRuntime {
             enqueueRun(deferredRecord);
           }
         }
+        // The stream may have ended from the log while its liveness was read.
+        if (executionEndedStreamIds.has(data.streamId)) return;
         let remoteRun = remoteRuns.get(data.streamId);
         if (!remoteRun) {
           // A subscriber can attach after another runtime already broadcast run-registered.
@@ -8619,13 +8678,20 @@ export class AgentThreadStreamRuntime {
         }
         remoteRun.parts.push(data.part);
         while (remoteRun.waiters.length) remoteRun.waiters.shift()?.();
+        partsReceivedStreamIds.add(data.streamId);
         const index = (data.part as { index?: unknown } | undefined)?.index;
         if (typeof index === 'number' && index > (maxPartIndexByStreamId.get(data.streamId) ?? -Infinity)) {
           maxPartIndexByStreamId.set(data.streamId, index);
         }
         if (endsRun(data.part)) endPartStreamIds.add(data.streamId);
         if (isTripwirePart(data.part)) tripwireStreamIds.add(data.streamId);
-        // Its publisher is still relaying the run: give it the time to end the stream itself.
+        // Its publisher is still relaying the run: give it the time to end the stream itself, dropping a log read
+        // already under way.
+        const pending = executionEnds.get(data.streamId);
+        if (pending?.reading) {
+          cancelExecutionEnd(data.streamId);
+          executionEnds.set(data.streamId, createExecutionEnd(pending.runId, pending.status));
+        }
         armExecutionEnd(data.streamId);
         return;
       }

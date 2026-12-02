@@ -312,16 +312,21 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
   await ExecutionFence.releaseSharedClaim(mastra, event.runId, claim, 'settled');
   // After that barrier, so a retry of this delivery cannot end the run's spans twice.
   if (event.type === 'workflow.fail' && !released) endFailedSpans(mastra, event);
-  if (claim.threadId && event.type !== 'workflow.suspend') {
-    // Followers learn how the run ended even when the process that started it, the only one relaying its output to
-    // the thread, is gone. A lost announcement leaves them the lease check, so it must not stop the release.
+  // A resumed execution's claim names no thread: the process that resumed it holds the thread itself. The run's
+  // input still names it.
+  const state = event.data?.stepResults?.input?.state as { threadId?: string; resourceId?: string } | undefined;
+  const threadId = claim.threadId ?? state?.threadId;
+  const resourceId = claim.threadId ? claim.resourceId : state?.resourceId;
+  if (threadId && event.type !== 'workflow.suspend') {
+    // Followers learn how the run ended even when the process relaying its output to the thread is gone. A lost
+    // announcement leaves them the lease check, so it must not stop the release.
     await agentThreadStreamRuntime
       .publishDurableRunExecutionEnded(
         mastra.pubsub,
         event.runId,
         executionEndStatus(event),
-        claim.threadId,
-        claim.resourceId,
+        threadId,
+        resourceId,
         claim.generation,
       )
       .catch(error =>
@@ -330,6 +335,8 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
           error,
         }),
       );
+  }
+  if (claim.threadId && event.type !== 'workflow.suspend') {
     await agentThreadStreamRuntime.releaseDurableThreadLease(
       mastra.pubsub,
       event.runId,
