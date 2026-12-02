@@ -97,8 +97,7 @@ describe('project resolution', () => {
   });
 
   it('treats a linked config with a stale name as already linked', async () => {
-    // The platform calls it "platform-name"; the deploy warns, but must not
-    // rewrite the config and lose the local name the warning suggests.
+    // Stale local name: warn, but don't rewrite the config.
     const config = {
       projectId: 'project-1',
       projectName: 'stale-name',

@@ -32,10 +32,7 @@ export async function resolveProject(token: string, orgId: string, projectArg?: 
   );
 }
 
-/**
- * Match by id, then slug, then name. Ids and slugs are unique; a name may not
- * be, so a name that more than one project has is an error rather than a guess.
- */
+/** Match by id, then slug, then name; an ambiguous name is an error. */
 function findProject(projects: Project[], wanted: string): Project | undefined {
   const byId = projects.find(proj => proj.id === wanted);
   if (byId) return byId;

@@ -2,30 +2,22 @@ import * as p from '@clack/prompts';
 import type { Project } from '../env/platform-api.js';
 import { fetchProjects } from '../env/platform-api.js';
 
-/**
- * The warning for a deploy whose local project name (`projectName` in
- * `.mastra-project.json`) isn't the project's name on the platform, or null
- * when they match. Deploys never rename a project, so the local name has no
- * effect; renaming takes `mastra project rename`.
- */
+/** Warning for a stale local project name, or null when the names match. */
 export function projectNameMismatchWarning(
   localName: string | undefined,
   platformName: string,
   target: { projectId: string; configFile?: string },
 ): string | null {
   if (!localName || localName === platformName) return null;
-  // The local name comes from a committed config, so it's untrusted: strip
-  // control characters before printing it, and shell-quote every value in the
-  // suggested command so pasting it can't run anything.
+  // projectName comes from a committed file: strip control chars and shell-quote everything.
   const shownLocal = withoutControlChars(localName);
   const shownPlatform = withoutControlChars(platformName);
   const message =
     `This directory's project config names the project "${shownLocal}", but on the platform it's "${shownPlatform}". ` +
     `Deploys don't rename projects, so this deploy keeps "${shownPlatform}".`;
-  // A name that needed stripping can't be suggested as-is; fix it in the config.
+  // Don't suggest a command for a name we had to strip.
   if (shownLocal !== localName) return message;
-  // Name the project, and the config the deploy read, so the command renames
-  // this project and updates that config, wherever it's run from.
+  // Pin the rename to the project and config this deploy used.
   const selectors = `--project ${shellArg(target.projectId)}${target.configFile ? ` --config ${shellArg(target.configFile)}` : ''}`;
   return `${message} To rename it, run from this directory: mastra project rename ${shellArg(localName)} ${selectors}`;
 }
@@ -36,12 +28,7 @@ function withoutControlChars(value: string): string {
   return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
 }
 
-/**
- * Warn, before a deploy, when the linked project's local name differs from its
- * platform name. Only for the project the config links (other resolutions
- * already use the platform's name). Never blocks a deploy: if the lookup
- * fails, it says nothing. Returns the platform's name when it found one.
- */
+/** Warn on a stale local name. Never blocks a deploy; returns the platform name when found. */
 export async function warnOnProjectNameMismatch(input: {
   token: string;
   orgId: string;

@@ -463,8 +463,7 @@ async function runStudioDeploy(dir: string | undefined, opts: StudioDeployOption
     projectId = resolution.projectId;
     projectName = resolution.projectName;
     projectSlug = resolution.projectSlug;
-    // Deploys never rename a project: warn when the local name differs, and
-    // show the project under its platform name.
+    // Warn on a stale local name; show the platform name.
     projectName =
       (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig, configFile: opts.config })) ??
       projectName;

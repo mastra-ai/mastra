@@ -97,10 +97,7 @@ export async function fetchProjects(token: string, orgId: string): Promise<Proje
   return data.projects;
 }
 
-/**
- * Rename a project in place (`PATCH /v1/projects/:id`). Its id, slug and URLs
- * stay the same. Throws the platform's error (e.g. an invalid name) as is.
- */
+/** `PATCH /v1/projects/:id`: renames in place; slug and URLs stay. */
 export async function renameProject(token: string, orgId: string, projectId: string, name: string): Promise<Project> {
   const resp = await fetch(`${getApiUrl()}/v1/projects/${encodeURIComponent(projectId)}`, {
     method: 'PATCH',
@@ -117,7 +114,7 @@ export async function renameProject(token: string, orgId: string, projectId: str
     throwApiError('Failed to rename project', resp.status, extractApiErrorDetail(err));
   }
 
-  // The route answers with the project itself, not wrapped in `{ project }`.
+  // Returns the bare project, not `{ project }`.
   return (await resp.json()) as Project;
 }
 

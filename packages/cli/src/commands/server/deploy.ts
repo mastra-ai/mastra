@@ -438,8 +438,7 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
     isFactoryProject,
   );
   const { projectId, projectSlug } = resolved;
-  // Deploys never rename a project: warn when the local name differs, and
-  // show the project under its platform name.
+  // Warn on a stale local name; show the platform name.
   const projectName =
     (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig, configFile: opts.config })) ??
     resolved.projectName;

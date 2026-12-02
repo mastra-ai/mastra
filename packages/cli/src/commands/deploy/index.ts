@@ -855,12 +855,7 @@ type ProjectResolution =
   | { existing: true; projectId: string; projectName: string; projectSlug: string }
   | { existing: false; projectName: string };
 
-/**
- * Whether the project config already links the resolved project, so a deploy
- * doesn't need to rewrite it. Pass the name the project resolved under, not the
- * platform name a mismatch warning shows: a stale local name alone is no reason
- * to overwrite the config (and the name the warning suggests renaming to).
- */
+/** Does the config already link this project? Compare the resolved name, not the platform name, so a stale local name doesn't rewrite the config. */
 export function configLinksResolvedProject(
   projectConfig: { projectId?: string; projectName?: string; projectSlug?: string; organizationId?: string } | null,
   resolved: { projectId: string; projectName: string; projectSlug: string },
@@ -1595,9 +1590,7 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
   // it once and reuses the answer for both the project and the environment.
   let requestedRegion = opts.region;
 
-  // The name the project resolved under, before the platform name replaces
-  // it for display. Whether the config is already linked compares this, so a
-  // stale local name alone doesn't rewrite the config.
+  // Name the project resolved under; the link check below uses it.
   let resolvedProjectName: string | undefined;
 
   if (resolution.existing) {
@@ -1605,8 +1598,7 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
     projectName = resolution.projectName;
     resolvedProjectName = resolution.projectName;
     projectSlug = resolution.projectSlug;
-    // Deploys never rename a project: warn when the local name differs, and
-    // show the project under its platform name.
+    // Warn on a stale local name; show the platform name.
     projectName =
       (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig, configFile: opts.config })) ??
       projectName;

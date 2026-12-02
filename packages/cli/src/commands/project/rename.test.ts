@@ -34,7 +34,7 @@ function json(res: ServerResponse, status: number, body: unknown) {
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'GET' && req.url === '/v1/projects') {
-    // Projects are listed per organization, as the platform does.
+    // Per org, like the platform.
     const org = req.headers['x-organization-id'];
     return json(res, 200, { projects: projects.filter(p => p.organizationId === org) });
   }
@@ -48,7 +48,6 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (rejectWith) return json(res, rejectWith.status, { detail: rejectWith.detail });
     const project = projects.find(p => p.id === id)!;
     project.name = body.name;
-    // The route answers with the project itself.
     return json(res, 200, project);
   }
   json(res, 404, { detail: 'Not found' });
@@ -108,7 +107,7 @@ describe('mastra project rename', () => {
 
     expect(patches).toEqual([{ id: 'proj-1', body: { name: 'new-name' }, org: 'org-1' }]);
     expect(projects[0]!.name).toBe('new-name');
-    // Only the name changes locally; the slug is the platform's and stays.
+    // Only the name changes; the slug stays.
     expect(await readConfig()).toEqual({
       projectId: 'proj-1',
       projectName: 'new-name',
@@ -176,8 +175,7 @@ describe('mastra project rename', () => {
   });
 
   it("runs the deploy warning's suggested command for a project linked in another org", async () => {
-    // The current org is org-1; the config links proj-3 in org-2, as a deploy
-    // from this directory would. The warning suggests --project <id> --config.
+    // Current org is org-1; the config links proj-3 in org-2.
     await linkProject(
       { projectId: 'proj-3', projectName: 'local-name', projectSlug: 'elsewhere', organizationId: 'org-2' },
       'staging.json',
