@@ -910,6 +910,33 @@ describe('AuthStorage multi-account registry', () => {
     ]);
   });
 
+  it('with renewHeld, re-signs in the aimed account when the holder is removed while its name resolves', async () => {
+    const { storage, authPath } = makeStorage();
+    const aimed = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r1', access: 'a1', expires: FUTURE },
+      { label: 'Work' },
+    );
+    const holder = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r2', access: 'a2', expires: FUTURE },
+      { label: 'Home', activate: false },
+    );
+    vi.spyOn(anthropicOAuthProvider, 'getAccountLabel').mockImplementationOnce(async () => {
+      new AuthStorage(authPath).removeAccount(PROVIDER, holder.id);
+      return undefined;
+    });
+
+    const stored = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r2', access: 'a2-new', expires: FUTURE },
+      { replaceAccountId: aimed.id, renewHeld: true, activate: false },
+    );
+
+    expect(stored.id).toBe(aimed.id);
+    expect(storage.listAccounts(PROVIDER).map(a => [a.id, a.access])).toEqual([[aimed.id, 'a2-new']]);
+  });
+
   it('with renewHeld, adds a subscription whose aimed account is gone instead of failing', async () => {
     const { storage } = makeStorage();
     await storage.addAccount(PROVIDER, { refresh: 'r1', access: 'a1', expires: FUTURE });
