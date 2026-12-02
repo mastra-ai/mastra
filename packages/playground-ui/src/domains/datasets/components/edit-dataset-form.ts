@@ -4,7 +4,7 @@ import {
   EditDatasetFormScorers,
   EditDatasetFormScorersSkeleton,
 } from './edit-dataset-form-parts';
-import { SchemaConfigSectionSkeleton } from './schema-config-section';
+import { SchemaConfigSectionSkeleton } from './schema-config/schema-config-section';
 
 /**
  * The dataset edit form as a compound component that never fetches.

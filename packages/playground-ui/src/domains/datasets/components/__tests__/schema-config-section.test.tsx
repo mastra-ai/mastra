@@ -5,8 +5,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { SchemaConfigSection, SchemaConfigSectionSkeleton } from '../schema-config-section';
-import type { DatasetSchemas, SchemaConfigSectionProps } from '../schema-config-section';
+import { SchemaConfigSection, SchemaConfigSectionSkeleton } from '../schema-config/schema-config-section';
+import type { DatasetSchemas, SchemaConfigSectionProps } from '../schema-config/schema-config-section';
 import { workflow } from '@/domains/experiments/components/__tests__/fixtures/target-registries';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
