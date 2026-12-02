@@ -1,5 +1,6 @@
 import { useContext } from 'react';
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, Tooltip } from 'recharts';
+import type { DotItemDotProps } from 'recharts';
 import { MetricsLineChartLegend } from './metrics-line-chart-legend';
 import { MetricsLineChartTooltip } from './metrics-line-chart-tooltip';
 import { ChartSkeleton } from '@/ds/components/ChartSkeleton';
@@ -46,8 +47,19 @@ const LINE_STYLES: Record<MetricsLineChartLineStyle, { width: number; emphasis: 
  * edge where the line starts and stops. A mask sized to each fill's own box.
  */
 const THIN_FILL_FADE = '[&_.recharts-area-area]:mask-x-from-[calc(100%-24px)]';
-/** A lone point draws no line at all, so it gets a dot; lines already bridge gaps (`connectNulls`). */
+/**
+ * A lone point draws no line at all, so it gets a dot. Lines bridge missing values unless
+ * `showGaps` is set; then each point with no reading on either side gets one too.
+ */
 const SPARSE_POINTS = 1;
+
+/** A reading the chart can plot: `null`, `undefined`, `NaN` and text are missing values. */
+const isReading = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+/** A reading with none in the buckets either side of it: with gaps it draws no line, only a dot. */
+function isIsolated(data: Record<string, unknown>[], key: string, index: number) {
+  return isReading(data[index]?.[key]) && !isReading(data[index - 1]?.[key]) && !isReading(data[index + 1]?.[key]);
+}
 
 // Jumps straight to the hovered point, with the dots and the tooltip.
 function HoverLine({ points }: { points?: { x: number; y: number }[] }) {
@@ -80,6 +92,12 @@ export type MetricsLineChartProps = {
   tooltipLabelKey?: string;
   /** Render a visible dot on every point. A series with a single point gets one anyway. */
   showDots?: boolean;
+  /**
+   * Break a series' line and fill where a row has no value for it (`null`, missing or `NaN`),
+   * e.g. a quiet hour in a latency chart, instead of drawing straight across. A point with no
+   * reading on either side gets a dot, so it stays visible. Off by default: lines bridge them.
+   */
+  showGaps?: boolean;
   /**
    * Point markers. `auto`: on a series' lone point (or every point with `showDots`). `hover`:
    * none at rest, only the hovered point's.
@@ -138,6 +156,7 @@ function LinePlot({
   xLabels = 'auto',
   tooltipLabelKey,
   showDots = false,
+  showGaps = false,
   dots = 'auto',
   lineStyle = 'default',
   valueFormatter,
@@ -154,8 +173,18 @@ function LinePlot({
   const withYAxis = showYAxis && !hideYAxis;
   const plotWidth = size.width - (withYAxis ? Y_AXIS_WIDTH : 0);
   const line = LINE_STYLES[lineStyle];
-  const restDot = (s: MetricsLineChartSeries) =>
-    dots === 'auto' && (showDots || isSparse(s.dataKey)) ? { r: 3, fill: s.color, strokeWidth: 0 } : false;
+  const restDot = (s: MetricsLineChartSeries) => {
+    if (dots !== 'auto') return false;
+    const dot = { r: 3, fill: s.color, strokeWidth: 0 };
+    if (showDots || isSparse(s.dataKey)) return dot;
+    if (!showGaps) return false;
+    // Only the points that gaps leave without a line get one.
+    // Recharts passes each point's centre as `cx`/`cy`; its prop type leaves them out.
+    return ({ cx, cy, index }: DotItemDotProps & { cx?: number; cy?: number }) =>
+      isIsolated(data, s.dataKey, index) ? (
+        <circle key={index} cx={cx} cy={cy} {...dot} data-slot="chart-isolated-dot" />
+      ) : null;
+  };
   const activeDot = (s: MetricsLineChartSeries) => ({
     r: 3.5,
     fill: s.color,
@@ -249,7 +278,7 @@ function LinePlot({
             dot: restDot(s),
             activeDot: activeDot(s),
             isAnimationActive: false,
-            connectNulls: true,
+            connectNulls: !showGaps,
           };
           return s.dashed ? (
             <Line key={s.dataKey} {...common} />

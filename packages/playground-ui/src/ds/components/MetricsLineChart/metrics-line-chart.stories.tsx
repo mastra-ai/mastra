@@ -299,3 +299,20 @@ export const Markers: Story = {
     </div>
   ),
 };
+
+// Latency with quiet hours: no requests, so no percentiles. Hour 8 has a reading with a quiet hour
+// either side of it.
+const QUIET_HOURS = new Set([5, 6, 7, 9, 16, 17]);
+const latencyWithQuietHours = requestsByHour.map((row, h) =>
+  QUIET_HOURS.has(h) ? { ...row, p50: null, p95: null, p99: null } : row,
+);
+
+/**
+ * `showGaps`: a bucket with no value (`null`, missing or `NaN`) breaks the line and its fill
+ * instead of drawing straight across it. A reading between two gaps gets a dot so it stays
+ * visible, and the tooltip shows a dash for the missing values.
+ */
+export const Gaps: Story = {
+  args: { data: latencyWithQuietHours, series: percentileSeries, valueFormatter: ms, showGaps: true },
+  render: args => wide(<MetricsLineChart {...args} />),
+};
