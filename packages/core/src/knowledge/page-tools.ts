@@ -57,7 +57,12 @@ import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
-import { KnowledgeNotFoundError, KnowledgeRun, KnowledgeScopePageRefusedError } from './run';
+import {
+  KnowledgeAmbiguousNameError,
+  KnowledgeNotFoundError,
+  KnowledgeRun,
+  KnowledgeScopePageRefusedError,
+} from './run';
 import type { KnowledgeRunContext } from './run';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
 import { encodeKnowledgeScopeId } from './scope-address';
@@ -402,66 +407,122 @@ async function readableScopes(run: KnowledgeRun, addresses: string[]): Promise<K
   return scopes;
 }
 
-/** Resolves `[[mentions]]` among readable pages; unresolved names stay plain text. */
-async function resolveMentions(run: KnowledgeRun, text: string): Promise<{ ids: string[]; unresolved: string[] }> {
+/** The most distinct `[[links]]` one write's feedback checks; the rest are counted as unchecked. */
+const MAX_FEEDBACK_LINKS = 20;
+
+/** A link the run can't resolve to one page: missing or unreadable (no candidates), or an ambiguous name. */
+interface UnresolvedLink {
+  ref: string;
+  candidates?: string[];
+}
+
+/** How `[[links]]` resolve for this run, looking up at most `limit` distinct refs and counting the rest as unchecked. */
+async function checkLinks(
+  run: KnowledgeRun,
+  refs: Iterable<string>,
+  limit = MAX_FEEDBACK_LINKS,
+): Promise<{ ids: string[]; unresolved: UnresolvedLink[]; unchecked: number }> {
   const ids = new Set<string>();
-  const unresolved = new Set<string>();
-  for (const [, raw] of text.matchAll(MENTION)) {
-    const ref = raw!.trim();
+  const unresolved: UnresolvedLink[] = [];
+  const seen = new Set<string>();
+  let unchecked = 0;
+  for (const raw of refs) {
+    const ref = raw.trim();
+    if (!ref || seen.has(ref)) continue;
+    seen.add(ref);
+    if (seen.size > limit) {
+      unchecked++;
+      continue;
+    }
     try {
       ids.add((await run.page(ref)).id);
     } catch (error) {
-      if (!(error instanceof KnowledgeNotFoundError)) throw error;
-      unresolved.add(ref);
+      if (error instanceof KnowledgeAmbiguousNameError) unresolved.push({ ref, candidates: error.candidates });
+      else if (error instanceof KnowledgeNotFoundError) unresolved.push({ ref });
+      else throw error;
     }
   }
-  return { ids: [...ids], unresolved: [...unresolved] };
+  return { ids: [...ids], unresolved, unchecked };
+}
+
+/** Resolves every `[[mention]]` among readable pages, since the ids are stored; unresolved and ambiguous names stay plain text. */
+function resolveMentions(run: KnowledgeRun, text: string) {
+  return checkLinks(
+    run,
+    [...text.matchAll(MENTION)].map(([, ref]) => ref!),
+    Infinity,
+  );
 }
 
 const UNRESOLVED_LINKS_HINT =
-  'Some [[links]] match no page you can read; they stay plain text. Link with the ref a Knowledge result or pinned page shows, e.g. [[org:acme#policies/refund]].';
+  "Some [[links]] don't resolve to one page you can read. Link with the ref a Knowledge result or pinned page shows, e.g. [[org:acme#policies/refund]]; for an ambiguous name, use one of its candidates.";
 
-/** The tool-result fields reporting `unresolved` links, or none when every link resolved. */
-function unresolvedLinksResult(unresolved: string[]): { unresolvedLinks?: string[]; hint?: string } {
-  return unresolved.length ? { unresolvedLinks: unresolved, hint: UNRESOLVED_LINKS_HINT } : {};
+interface LinkFeedback {
+  unresolvedLinks?: UnresolvedLink[];
+  uncheckedLinks?: number;
+  hint?: string;
 }
 
-/** The body's `[[refs]]` that match no page the run can read, checked as the run's own reads would. */
-async function unresolvedBodyLinks(run: KnowledgeRun, body: string | undefined): Promise<string[]> {
-  const unresolved: string[] = [];
-  for (const ref of knowledgeBodyLinkRefs(body).keys()) {
-    try {
-      await run.page(ref);
-    } catch (error) {
-      if (!(error instanceof KnowledgeNotFoundError)) throw error;
-      unresolved.push(ref);
-    }
+/** The tool-result fields reporting links that didn't resolve, or none when every checked link resolved. */
+function linkFeedbackResult(links: { unresolved: UnresolvedLink[]; unchecked: number } | undefined): LinkFeedback {
+  if (!links?.unresolved.length) return {};
+  return {
+    unresolvedLinks: links.unresolved,
+    ...(links.unchecked ? { uncheckedLinks: links.unchecked } : {}),
+    hint: UNRESOLVED_LINKS_HINT,
+  };
+}
+
+/**
+ * Feedback on a write that has already committed: a failure here must not turn the write into an error,
+ * so it is logged and the feedback left out.
+ */
+async function bestEffort<T>(
+  host: KnowledgePageToolHost,
+  what: string,
+  work: () => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await work();
+  } catch (error) {
+    host.warn?.(`Knowledge ${what} feedback failed; the write itself succeeded: ${String(error)}`);
+    return undefined;
   }
-  return unresolved;
 }
 
 /** Lowercase key-shaped segments joined by "/", like "platform/areas/x"; titles such as "CI/CD" don't match. */
 const PATH_LIKE_NAME = /^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+$/;
 
 /**
- * A warning for a page created at the scope root whose name contains "/": the deepest page already at the
- * name's leading segments if the run can read one, else only for key-shaped names, which are almost always
- * a path given as the title.
+ * A warning for `created`, a page at the scope root whose name contains "/": names the deepest page the run
+ * can read at the name's leading segments (never `created` itself), else warns only for key-shaped names,
+ * which are almost always a path given as the title.
  */
-async function rootPathNameWarning(run: KnowledgeRun, scope: KnowledgePage, name: string): Promise<string | undefined> {
+async function rootPathNameWarning(
+  run: KnowledgeRun,
+  scope: KnowledgePage,
+  created: KnowledgePage,
+): Promise<string | undefined> {
+  const name = created.name;
   const segments = name.split('/').map(segment => segment.trim());
   if (segments.length < 2 || segments.some(segment => !segment) || !scope.address) return undefined;
   for (let depth = segments.length - 1; depth > 0; depth--) {
     const section = `${scope.address}#${segments.slice(0, depth).join('/')}`;
+    let found: KnowledgePage;
     try {
-      await run.page(section);
+      found = await run.page(section);
     } catch (error) {
       if (!(error instanceof KnowledgeNotFoundError)) throw error;
       continue;
     }
+    if (found.id === created.id) continue;
     const rest = segments.slice(depth);
-    const key = rest.length === 1 ? `key "${rest[0]}"` : `parent and key for "${rest.join('/')}" under it`;
-    return `"${name}" was created at the root of ${scope.address} with that literal title. Section "${section}" exists: move this page there (op "move", parent "${section}") and give it ${key}, then a title without "/".`;
+    const leaf = rest[rest.length - 1]!;
+    if (rest.length === 1) {
+      return `"${name}" was created at the root of ${scope.address} with that literal title. Section "${section}" exists: move this page there (op "move", parent "${section}") with key "${leaf}", and give it a title without "/".`;
+    }
+    const missing = rest.slice(0, -1);
+    return `"${name}" was created at the root of ${scope.address} with that literal title. Section "${section}" exists, but ${missing.map(key => `"${key}"`).join(', then ')} under it ${missing.length === 1 ? 'does' : 'do'} not: create ${missing.length === 1 ? 'that page' : 'those pages'} there with parent and a one-segment key each, then move this page under the last one with key "${leaf}" and a title without "/".`;
   }
   if (!PATH_LIKE_NAME.test(name)) return undefined;
   return `"${name}" was created at the root of ${scope.address} with that literal title; name is only a title, not a path. To nest, pass parent (the section's ref from a Knowledge result or pinned page) and a one-segment key.`;
@@ -1800,10 +1861,15 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
       const run = await start(host, context, true);
       const { storage, provenance } = run;
-      const done = async (page: KnowledgePage, feedback?: { warning?: string; unresolved?: string[] }) => ({
+      const bodyLinks = (body: string | undefined) =>
+        bestEffort(host, 'link', () => checkLinks(run, knowledgeBodyLinkRefs(body).keys()));
+      const done = async (
+        page: KnowledgePage,
+        feedback?: { warning?: string; links?: Awaited<ReturnType<typeof checkLinks>> },
+      ) => ({
         page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
         ...(feedback?.warning ? { warning: feedback.warning } : {}),
-        ...unresolvedLinksResult(feedback?.unresolved ?? []),
+        ...linkFeedbackResult(feedback?.links),
       });
 
       if (args.op === 'write') {
@@ -1835,7 +1901,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             // Only the name can change a page's ref keys here; its id, path and address stay.
             if (updated.name !== page.name) await refreshKnowledgeLinksTo(storage, [updated]);
           });
-          return done(updated, { unresolved: await unresolvedBodyLinks(run, args.body) });
+          return done(updated, { links: await bodyLinks(args.body) });
         }
         if (!args.scope || !args.name) throw new Error('Creating a page needs scope and name.');
         const scope = await run.targetScope(args.scope, 'contributor', 'Creating a page');
@@ -1878,8 +1944,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           await refreshKnowledgeLinksTo(storage, [created]);
         });
         return done(created, {
-          warning: parent.id === scope.id ? await rootPathNameWarning(run, scope, created.name) : undefined,
-          unresolved: await unresolvedBodyLinks(run, created.body),
+          warning:
+            parent.id === scope.id
+              ? await bestEffort(host, 'placement', () => rootPathNameWarning(run, scope, created))
+              : undefined,
+          links: await bodyLinks(created.body),
         });
       }
 
@@ -2066,7 +2135,7 @@ function noteTool(host: KnowledgePageToolHost) {
         return {
           note: noteSummary(note, await noteMentions(run, note)),
           page: page.id,
-          ...unresolvedLinksResult(mentions.unresolved),
+          ...linkFeedbackResult(mentions),
         };
       }
 
