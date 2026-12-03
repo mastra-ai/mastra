@@ -22,8 +22,15 @@ const screen = useBoardSettingsScreen(factoryId, {
   focus,
   onDeleted: boards => navigateTo(boardAfterDelete(boards, boardId)),
 });
-if (screen.status === 'pending') return <MySkeleton />;
-if (screen.status === 'error') return <MyError error={screen.error} onRetry={screen.actions.onReload} />;
+if (screen.status === 'pending') return <BoardCanvas.Skeleton boardId={boardId} />;
+if (screen.status === 'missing') return <BoardCanvas.Unavailable boardId={boardId} />;
+if (screen.status === 'error') {
+  return (
+    <BoardCanvas.Error boardId={boardId}>
+      <MyLoadError error={screen.error} onRetry={screen.actions.onReload} />
+    </BoardCanvas.Error>
+  );
+}
 <BoardCanvas
   factoryId={factoryId}
   boardId={boardId}
@@ -47,12 +54,15 @@ const host: BoardSettingsHost = { ...links, useLeaveGuard: (boardId, changed) =>
 // After
 const host: BoardSettingsHost = { ...links };
 const edits = useUnsavedEdits();
-// Moving between the board's phases, rules and tests stays; leaving its settings path asks first.
-const blocker = useBlocker(({ currentLocation, nextLocation }) => edits.isDirty() && settingsBoard(nextLocation) !== settingsBoard(currentLocation));
+// Moving between the board's phases, rules and tests stays; leaving its settings page asks first.
+// `settingsPage` is your router's key for the settings page a path shows (undefined off it).
+const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+  edits.blocksLeave(settingsPage(currentLocation.pathname), settingsPage(nextLocation.pathname)),
+);
 <BoardCanvas
   {...props}
   onDirtyChange={edits.onDirtyChange}
-  leaveRequest={blocker.state === 'blocked' ? { onStay: blocker.reset, onLeave: blocker.proceed } : undefined}
+  leaveRequest={boardLeaveRequest(blocker)}
 />;
 ```
 
@@ -120,6 +130,10 @@ function MyTestPanel({ target }: { target: TestFocusTarget }) {
 }
 <PhasePanel runners={useBoardPhaseRunners(factoryId, { phaseOpen: true })} {...props} />
 ```
+
+**`BoardCanvas` parts and `boardLeaveRequest`**
+
+`BoardCanvas.Skeleton`, `BoardCanvas.Unavailable` (the board isn't installed) and `BoardCanvas.Error` (your error view as its child) keep the canvas's tabs in place. `boardLeaveRequest(blocker)` turns any router's navigation blocker into `leaveRequest`.
 
 **`CanvasPanel`, `RuleEditor` and `SaveOutcome`**
 
