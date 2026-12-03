@@ -4,6 +4,8 @@ import { stepCountIs } from '@internal/ai-sdk-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
+import { EventEmitterPubSub } from '../../../../events/event-emitter';
+import type { Processor } from '../../../../processors';
 import { createTool } from '../../../../tools';
 import {
   runLoopScenario,
@@ -20,6 +22,14 @@ import {
  * error path for structured output validation, ensuring consumers get
  * actionable error messages.
  */
+/** Delivers every event as a JSON copy, as a pubsub that reaches other processes does. */
+class JsonEventEmitterPubSub extends EventEmitterPubSub {
+  /** Publishes a JSON round trip of `event`, so no subscriber shares an object with the publisher. */
+  override publish(topic: string, event: any) {
+    return super.publish(topic, JSON.parse(JSON.stringify(event)));
+  }
+}
+
 describeForAllEngines('AIMock loop scenario: structured output validation failure', engine => {
   const getMock = useLoopScenarioAimock();
 
@@ -102,8 +112,15 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
   /**
    * Runs a step that streams the start of an answer and a tool input without its final call, then
    * stops on the length limit, so structured output reports the answer as truncated.
+   * @param options.toolInput - The tool input the model streams
+   * @param options.agentOutputProcessors - Output processors on the agent, which run on the step
+   * @param options.pubsub - The transport of the run's stream, for engines that take one
    */
-  async function runTruncatedStepWithToolInput() {
+  async function runTruncatedStepWithToolInput({
+    toolInput = '{"query":"ad',
+    agentOutputProcessors,
+    pubsub,
+  }: { toolInput?: string; agentOutputProcessors?: Processor[]; pubsub?: EventEmitterPubSub } = {}) {
     let executed = 0;
     const lookup = createTool({
       id: 'lookup',
@@ -123,7 +140,7 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
           { type: 'text-delta', id: 't', delta: '{"name":"Jo' },
           { type: 'text-end', id: 't' },
           { type: 'tool-input-start', id: 'call-1', toolName: 'lookup' },
-          { type: 'tool-input-delta', id: 'call-1', delta: '{"query":"ad' },
+          { type: 'tool-input-delta', id: 'call-1', delta: toolInput },
           { type: 'tool-input-end', id: 'call-1' },
           { type: 'finish', finishReason: 'length', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
         ]),
@@ -141,10 +158,32 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
       tools: { lookup },
       structuredOutput: { schema: z.object({ name: z.string() }) },
       collectChunks: true,
+      ...(agentOutputProcessors ? { agentOutputProcessors } : {}),
+      ...(pubsub ? { pubsub } : {}),
       fixtures: () => {},
     });
     return { output, chunks, executed: () => executed };
   }
+
+  // COR-1547: the reader learns that a step failed structured output from the error the producer
+  // publishes, and then drops the tool inputs it still holds as pending, as plain does. The
+  // structured-output identity of that error does not survive the pubsub, so the stream adapter
+  // registers it again. Here an output processor on the step drops the `tool-call` part, so the
+  // reader holds the streamed input when the error arrives. Without the registration it would turn
+  // that input into a call.
+  it('records no tool call from a pending tool input when the step fails structured output', async () => {
+    const { output, chunks } = await runTruncatedStepWithToolInput({
+      toolInput: '{"query":"ad"}',
+      agentOutputProcessors: [
+        { id: 'drop-tool-calls', processOutputStream: async ({ part }) => (part.type === 'tool-call' ? null : part) },
+      ],
+      pubsub: new JsonEventEmitterPubSub(),
+    });
+
+    expect(chunks.filter(chunk => chunk.type === 'error')).toHaveLength(1);
+    expect(chunks.filter(chunk => chunk.type === 'tool-call')).toEqual([]);
+    expect(await output.toolCalls).toEqual([]);
+  });
 
   // COR-1547 (D1): the failed step ends the run, so a tool input it streamed never runs, as on plain.
   // Before D1 the durable engines ran it with the arguments that had arrived (`{}` here).
