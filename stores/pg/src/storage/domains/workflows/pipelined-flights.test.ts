@@ -585,4 +585,40 @@ describe.each([
       expect(result).toEqual({ acquired: false, record: first.record });
     });
   });
+
+  describe('a storage v2 state update', () => {
+    it('updates in three round trips: fence and lock, the UPDATE, then COMMIT', async () => {
+      const runId = await storedRun({ first: succeeded('e1') });
+      const { current } = await takenOver(runId);
+
+      let updated: Awaited<ReturnType<WorkflowsStorage['updateWorkflowState']>>;
+      const trips = await tripsOf(async () => {
+        updated = await workflows.updateWorkflowState({
+          workflowName,
+          runId,
+          opts: { status: 'success' },
+          fence: current,
+          storageVersion: 2,
+        });
+      });
+
+      expect(trips).toEqual(expected([3, 1, 1]));
+      expect(updated!).toMatchObject({ status: 'success', context: { first: { status: 'success' } } });
+    });
+
+    it("rejects a stale writer's update with one conflict", async () => {
+      const runId = await storedRun();
+      const { stale } = await takenOver(runId);
+
+      sent.length = 0;
+      const { error, conflicts } = await inFenceScope(stale, () =>
+        workflows.updateWorkflowState({ workflowName, runId, opts: { status: 'failed' }, storageVersion: 2 }),
+      );
+
+      expect(isRunFenceConflictError(error)).toBe(true);
+      expect(conflicts).toEqual([stale]);
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1]));
+      expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('running');
+    });
+  });
 });

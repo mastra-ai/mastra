@@ -2332,12 +2332,21 @@ export class WorkflowsPG extends WorkflowsStorage {
     try {
       // Use a transaction with row-level locking to ensure atomicity
       return await this.#db.client.tx(async t => {
-        if (fence) await assertRunFence(t, this.#runOwnersTable(), fence, 'updateWorkflowState');
-
         if (storageVersion !== 1) {
-          const run = await t.oneOrNone<{ header: WorkflowRunHeader }>(
-            `SELECT header FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
-            [workflowName, runId],
+          // Three round trips: the fence check with the lock, the UPDATE, then COMMIT, because
+          // materializing the run may read a state base on `t` after the UPDATE.
+          const [run] = await runFencedFlight(
+            t,
+            this.#runOwnersTable(),
+            fence,
+            'updateWorkflowState',
+            () =>
+              [
+                t.oneOrNone<{ header: WorkflowRunHeader }>(
+                  `SELECT header FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
+                  [workflowName, runId],
+                ),
+              ] as const,
           );
           if (run) {
             const { expectedStatus, ...patch } = opts;
@@ -2357,6 +2366,8 @@ export class WorkflowsPG extends WorkflowsStorage {
             return this.#materializeRun(t, header, entries);
           }
           if (storageVersion === 2) return undefined;
+        } else if (fence) {
+          await assertRunFence(t, this.#runOwnersTable(), fence, 'updateWorkflowState');
         }
 
         const tableName = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.#schema) });
