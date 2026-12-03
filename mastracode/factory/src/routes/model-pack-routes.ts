@@ -365,13 +365,11 @@ function liveSessionModelWriter(controller: ModelCatalog): SessionModelWriter {
         ? session.model.switch(target.modelId, { thinkingLevel: target.thinkingLevel })
         : session.model.switch(target.modelId));
     } catch (error) {
-      // The fallback first: when the pick couldn't be saved, putting it back may fail too.
-      await thread.setSettingOn({
-        threadId,
-        key: MODEL_FALLBACK_STATE_KEY,
-        value: metadata?.[MODEL_FALLBACK_STATE_KEY],
-      });
-      await thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: previous });
+      // Each restore on its own: one failing must not keep the other from running.
+      await Promise.allSettled([
+        thread.setSettingOn({ threadId, key: MODEL_FALLBACK_STATE_KEY, value: metadata?.[MODEL_FALLBACK_STATE_KEY] }),
+        thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: previous }),
+      ]);
       throw error;
     }
   };
