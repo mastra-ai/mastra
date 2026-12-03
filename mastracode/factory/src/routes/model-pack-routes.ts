@@ -359,18 +359,19 @@ function liveSessionModelWriter(controller: ModelCatalog): SessionModelWriter {
     // A pick is a fresh start: the route runs from its first model, whatever fell back before.
     // Cleared before the pick is saved, so a failed clear leaves the previous pick in place.
     await thread.setSettingOn({ threadId, key: MODEL_FALLBACK_STATE_KEY, value: undefined });
-    await thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: target.stored });
     try {
+      await thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: target.stored });
       await (target.thinkingLevel
         ? session.model.switch(target.modelId, { thinkingLevel: target.thinkingLevel })
         : session.model.switch(target.modelId));
     } catch (error) {
-      await thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: previous });
+      // The fallback first: when the pick couldn't be saved, putting it back may fail too.
       await thread.setSettingOn({
         threadId,
         key: MODEL_FALLBACK_STATE_KEY,
         value: metadata?.[MODEL_FALLBACK_STATE_KEY],
       });
+      await thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: previous });
       throw error;
     }
   };
