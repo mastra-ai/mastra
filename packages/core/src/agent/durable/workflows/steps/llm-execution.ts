@@ -1171,6 +1171,63 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const stepInputProcessors = registryEntry?.prepareStep
               ? [...baseInputProcessors, new PrepareStepProcessor({ prepareStep: registryEntry.prepareStep })]
               : baseInputProcessors;
+            // Whether this step can make its chunks final. Processors without their states happen only
+            // when the entry was evicted mid-step; the reader then runs them on unmarked chunks.
+            const publishesFinal = effectiveOutputProcessors.length === 0 || !!registryEntry?.processorStates;
+            let toolResultRunner: ProcessorRunner | undefined;
+            const getToolResultRunner = (): ProcessorRunner => {
+              toolResultRunner ??= new ProcessorRunner({
+                lateSignalSink,
+                inputProcessors: [],
+                outputProcessors: effectiveOutputProcessors,
+                logger: logger as any,
+                agentName: typedInput.agentName ?? typedInput.agentId,
+                agent: registryEntry?.agent,
+                processorStates: registryEntry?.processorStates,
+              });
+              return toolResultRunner;
+            };
+            const outputStreamWriter = pubsub
+              ? {
+                  custom: async (
+                    data: { type: string; data?: unknown; transient?: boolean },
+                    writerOptions?: { messageId?: string },
+                  ) => {
+                    ownership?.throwIfLost();
+                    persistProcessorDataChunk(messageList, writerOptions?.messageId ?? currentMessageId, data);
+                    try {
+                      await emitChunkEvent(pubsub, runId, data as any, true);
+                    } catch (error) {
+                      ownership?.throwIfLost();
+                      throw new DurableChunkPublishError(error);
+                    }
+                  },
+                }
+              : undefined;
+            /**
+             * Publishes what a processor hook other than processOutputStream wrote (processInputStep,
+             * processLLMRequest, processToolResult, processOutputStep, a processor-injected tool).
+             * Plain routes that data through `outputWriter`, which runs the output processors on it,
+             * so it is processed here and published marked processed.
+             */
+            const publishWrittenChunk = async (data: { type: string }) => {
+              if (!pubsub) return;
+              if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
+                await processAndEmitChunk(data as ChunkType, {
+                  runner: getToolResultRunner(),
+                  processorStates: registryEntry.processorStates,
+                  requestContext,
+                  messageList,
+                  streamWriter: outputStreamWriter,
+                  // No tracing context, like plain's outputWriter: the hook that wrote the data owns the span.
+                  emitChunk: async chunk => {
+                    await emitChunkEvent(pubsub, runId, chunk, true);
+                  },
+                });
+                return;
+              }
+              await emitChunkEvent(pubsub, runId, data as ChunkType, publishesFinal || undefined);
+            };
 
             // Match the plain loop: per-step system-message overrides are scoped
             // to one model attempt, while tagged processor-owned buckets remain.
@@ -1179,13 +1236,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             );
 
             if (needsTrailingAssistantGuard(currentModel, stepInputProcessors)) {
-              const inputStepWriter = pubsub
-                ? {
-                    custom: async (data: { type: string }) => {
-                      await emitChunkEvent(pubsub, runId, data as any);
-                    },
-                  }
-                : undefined;
+              const inputStepWriter = pubsub ? { custom: publishWrittenChunk } : undefined;
               const runner = new ProcessorRunner({
                 lateSignalSink,
                 inputProcessors: stepInputProcessors,
@@ -1281,7 +1332,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           // matching how the durable tool-call step builds its writer.
                           outputWriter: pubsub
                             ? async (chunk: any) => {
-                                await emitChunkEvent(pubsub, runId, chunk as ChunkType);
+                                await publishWrittenChunk(chunk as ChunkType);
                               }
                             : undefined,
                         },
@@ -1471,13 +1522,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     processorStates: registryEntry?.processorStates,
                   })
                 : undefined;
-            const requestStepWriter = pubsub
-              ? {
-                  custom: async (data: { type: string }) => {
-                    await emitChunkEvent(pubsub, runId, data as any);
-                  },
-                }
-              : undefined;
+            const requestStepWriter = pubsub ? { custom: publishWrittenChunk } : undefined;
             if (requestStepRunner) {
               try {
                 const requestStepResult = await requestStepRunner.runProcessLLMRequest({
@@ -2020,19 +2065,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             let outputStreamBlocked = false;
             // Tool results of earlier steps a processor held until this stream ended.
             const releasedToolResultIds: string[] = [];
-            let toolResultRunner: ProcessorRunner | undefined;
-            const getToolResultRunner = (): ProcessorRunner => {
-              toolResultRunner ??= new ProcessorRunner({
-                lateSignalSink,
-                inputProcessors: [],
-                outputProcessors: effectiveOutputProcessors,
-                logger: logger as any,
-                agentName: typedInput.agentName ?? typedInput.agentId,
-                agent: registryEntry?.agent,
-                processorStates: registryEntry?.processorStates,
-              });
-              return toolResultRunner;
-            };
             // Persist non-transient data-* chunks into the workflow-side
             // messageList before streaming them (#19375 parity, same as the
             // outputStepWriter below).
@@ -2044,24 +2076,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   ) => {
                     ownership?.throwIfLost();
                     persistProcessorDataChunk(messageList, writerOptions?.messageId ?? currentMessageId, data);
-                    await emitChunkEvent(pubsub, runId, data as any);
-                  },
-                }
-              : undefined;
-            const outputStreamWriter = pubsub
-              ? {
-                  custom: async (
-                    data: { type: string; data?: unknown; transient?: boolean },
-                    writerOptions?: { messageId?: string },
-                  ) => {
-                    ownership?.throwIfLost();
-                    persistProcessorDataChunk(messageList, writerOptions?.messageId ?? currentMessageId, data);
-                    try {
-                      await emitChunkEvent(pubsub, runId, data as any, true);
-                    } catch (error) {
-                      ownership?.throwIfLost();
-                      throw new DurableChunkPublishError(error);
-                    }
+                    await publishWrittenChunk(data);
                   },
                 }
               : undefined;
@@ -3301,7 +3316,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     ) => {
                       ownership?.throwIfLost();
                       persistProcessorDataChunk(messageList, writerOptions?.messageId ?? currentMessageId, data);
-                      await emitChunkEvent(pubsub, runId, data as any);
+                      await publishWrittenChunk(data);
                     },
                   }
                 : undefined;
