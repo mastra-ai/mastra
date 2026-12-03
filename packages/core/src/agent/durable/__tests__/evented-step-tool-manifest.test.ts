@@ -15,6 +15,8 @@ import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import type { AgentConfig } from '../../types';
+import { getRunRegistryEntry } from '../run-registry';
+import type { RunRegistryEntry } from '../types';
 
 type Call = { id: string; toolName: string; text: string };
 type Build = (host: string) => Pick<AgentConfig, 'tools' | 'inputProcessors'>;
@@ -89,7 +91,12 @@ describe('durable tool steps read the step tool manifest', () => {
    * `split`: A starts the run and runs the gated model step, then stops taking steps; B runs the
    * rest. `single`: A runs everything.
    */
-  async function run(build: Build, calls: Call[], layout: Layout, options: { legacy?: boolean } = {}) {
+  async function run(
+    build: Build,
+    calls: Call[],
+    layout: Layout,
+    options: { legacy?: boolean; whileModelStepHeld?: (entry: RunRegistryEntry) => void } = {},
+  ) {
     const storage = new InMemoryStore();
     const pubsub = new EventEmitterPubSub();
     if (options.legacy) {
@@ -125,6 +132,11 @@ describe('durable tool steps read the step tool manifest', () => {
       for await (const chunk of output.fullStream) chunks.push(chunk);
     })();
     await modelStarted;
+    if (options.whileModelStepHeld) {
+      const entry = getRunRegistryEntry(output.runId, a);
+      if (!entry) throw new Error('no run registry entry on A');
+      options.whileModelStepHeld(entry);
+    }
     let stopped: Promise<unknown> = Promise.resolve();
     if (layout === 'split') {
       const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
@@ -266,6 +278,47 @@ describe('durable tool steps read the step tool manifest', () => {
       expect(errors).toEqual([]);
       expect(results).toEqual([{ echoed: 'x' }]);
       expect(ran).toEqual(['B']);
+    }, 30_000);
+  });
+
+  // A process that ran an earlier model step of the run still holds that step's tool snapshot.
+  // Simulated in one process: while the model step is held, A's entry is made to look like an
+  // earlier step's (a different step token, and a tool this step didn't offer).
+  describe('a process whose tool snapshot is from an earlier model step', () => {
+    const secretRuns: string[] = [];
+    const build: Build = host => ({
+      tools: {
+        echo,
+        secret: textTool('secret', text => {
+          secretRuns.push(host);
+          return { secret: text };
+        }),
+      },
+      inputProcessors: [{ id: 'hides-secret', processInputStep: ({ tools }) => ({ tools: { echo: tools!.echo } }) }],
+    });
+    const calls = [{ id: 'call-secret', toolName: 'secret', text: 'x' }];
+    const restoreSecret = (entry: RunRegistryEntry) => {
+      entry.tools = { ...entry.tools, secret: entry.baseTools!.secret! };
+    };
+    afterEach(() => void secretRuns.splice(0));
+
+    it('does not run a tool this step did not offer', async () => {
+      const { results, errors } = await run(build, calls, 'single', {
+        whileModelStepHeld: entry => {
+          restoreSecret(entry);
+          entry.toolsStepToken = 'an-earlier-step';
+        },
+      });
+      expect(secretRuns).toEqual([]);
+      expect(results).toEqual([]);
+      expect(errors).toEqual([expect.objectContaining({ id: 'call-secret', name: 'ToolNotFoundError' })]);
+    }, 30_000);
+
+    // Control: the same snapshot, still marked as this step's, is trusted as before.
+    it("[control] trusts the snapshot when it is this step's", async () => {
+      const { results, errors } = await run(build, calls, 'single', { whileModelStepHeld: restoreSecret });
+      expect(errors).toEqual([]);
+      expect(results).toEqual([{ secret: 'x' }]);
     }, 30_000);
   });
 

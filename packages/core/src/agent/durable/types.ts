@@ -490,6 +490,8 @@ export interface DurableToolCallInput {
   activeTools?: string[] | null;
   /** Every tool offered to the model for that step, by name, with where it came from */
   offeredTools?: Record<string, StepToolOrigin>;
+  /** Token of the model step that offered `offeredTools`; see `RunRegistryEntry.toolsStepToken`. */
+  offeredToolsStep?: string;
   /** First-chunk clock of the step that produced this call, applied when spans end on suspend */
   completionStartTime?: Date;
   /** Time to first token of the same step, applied the same way */
@@ -857,6 +859,11 @@ export interface RunRegistryEntry {
    * adopts the segment it runs in.
    */
   toolsSegment?: string;
+  /**
+   * Token of the last model step this process ran for the run. Its tool calls carry the same
+   * token, so a tool step trusts this entry's tool snapshot only for calls from that step.
+   */
+  toolsStepToken?: string;
   /**
    * The method that started the run (`stream` or `generate`). A warm resume
    * rebuilds `requestTools` for this method, so a streamed run's sub-agents keep

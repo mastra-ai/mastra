@@ -225,6 +225,7 @@ const durableLLMOutputSchema = z.object({
       output: z.any().optional(),
       activeTools: z.array(z.string()).nullable().optional(),
       offeredTools: z.record(z.string(), z.string()).optional(),
+      offeredToolsStep: z.string().optional(),
       requireApproval: z.boolean().optional(),
       hasSuspendSchema: z.boolean().optional(),
       stepSpanData: z.any().optional(),
@@ -982,6 +983,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             let currentActiveTools = execOptions.activeTools;
             let stepProcessorToolOrigins: Readonly<Record<string, string>> | undefined;
             let offeredTools: Record<string, StepToolOrigin> | undefined;
+            const offeredToolsStep = crypto.randomUUID();
             // Per-entry settings shallow-merge over call-time settings, timeout
             // fields included — same precedence as the in-process loop.
             const entrySettings = modelEntry.config.settings;
@@ -1111,6 +1113,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 : undefined;
 
             const registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+            // Tool calls from this step trust this process's tool snapshot only while it is this step's.
+            if (registryEntry) registryEntry.toolsStepToken = offeredToolsStep;
             const selectedRunAbortSignal = registryEntry?.abortSignal ?? abortSignal;
             if (selectedRunAbortSignal) {
               const endAbortedAttempt = () => {
@@ -2543,6 +2547,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       output: payload.output,
                       activeTools: currentActiveTools ?? null,
                       offeredTools,
+                      offeredToolsStep,
                       ...(effectiveTool?.requireApproval ? { requireApproval: true } : {}),
                       ...(effectiveTool?.hasSuspendSchema ? { hasSuspendSchema: true } : {}),
                     });

@@ -147,6 +147,7 @@ const durableToolCallInputSchema = z.object({
   activeTools: z.array(z.string()).nullable().optional(),
   // Tools the model step offered, by name, with their origin (see step-tool-manifest.ts).
   offeredTools: z.record(z.string(), z.string()).optional(),
+  offeredToolsStep: z.string().optional(),
   // Stamps from the step's *effective* tool set so the durable foreach
   // concurrency gate can see approval/suspension capability that the run-start
   // `toolsMetadata` lacks (e.g. tools added by input processors, issue #24377).
@@ -513,7 +514,16 @@ export function createDurableToolCallStep() {
       const pubsub = (params as any)[PUBSUB_SYMBOL] as PubSub | undefined;
 
       const typedInput = inputData as DurableToolCallInput;
-      const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools, offeredTools } = typedInput;
+      const {
+        toolCallId,
+        toolName,
+        args: rawArgs,
+        providerExecuted,
+        output,
+        activeTools,
+        offeredTools,
+        offeredToolsStep,
+      } = typedInput;
       const suspendData = ownToolCallSuspendData(params.suspendData, toolCallId);
 
       // Extract resumeData from tool call arguments (autoResumeSuspendedTools path)
@@ -732,14 +742,16 @@ export function createDurableToolCallStep() {
       // name, then by id). Mirrors the non-durable tool-call step.
       let registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
       const registryModel = registryEntry?.model as { __metadataOnly?: boolean } | undefined;
-      // A hydrated entry means this process ran a model step of this run itself.
-      const hasHydratedRegistryEntry =
+      // A hydrated entry means this process ran a model step of this run. Its tool snapshot belongs
+      // to the last such step, so for a call from another step it is treated like a cold worker's.
+      const ranThisModelStep =
         !!registryEntry &&
         registryEntry.isPlaceholder !== true &&
         !!registryModel &&
-        registryModel.__metadataOnly !== true;
+        registryModel.__metadataOnly !== true &&
+        (offeredToolsStep === undefined || registryEntry.toolsStepToken === offeredToolsStep);
       const hasAuthoritativeToolSnapshot =
-        hasHydratedRegistryEntry && (registryEntry!.baseTools !== undefined || registryEntry!.tools !== undefined);
+        ranThisModelStep && (registryEntry!.baseTools !== undefined || registryEntry!.tools !== undefined);
       const observability = (mastra as Mastra | undefined)?.observability?.getSelectedInstance({ requestContext });
 
       // Tracing context for per-chunk PROCESSOR_RUN spans: the run's AGENT_RUN span (live
@@ -878,10 +890,10 @@ export function createDurableToolCallStep() {
       const activeToolKey = toolKey ?? toolName;
       const isHiddenByActiveTools = effectiveActiveTools !== undefined && !effectiveActiveTools.includes(activeToolKey);
 
-      // The model step saved every tool it offered, even none. On a process that never ran a
-      // model step of this run, only offered tools may run, and an offered tool this process
-      // can't rebuild is named instead of reported as not found.
-      const enforceOfferedTools = offeredTools !== undefined && !hasHydratedRegistryEntry;
+      // The model step saved every tool it offered, even none. On a process that didn't run that
+      // model step, only offered tools may run, and an offered tool this process can't rebuild is
+      // named instead of reported as not found.
+      const enforceOfferedTools = offeredTools !== undefined && !ranThisModelStep;
       const offeredOrigin = enforceOfferedTools ? (offeredTools[activeToolKey] ?? offeredTools[toolName]) : undefined;
 
       if (enforceOfferedTools && !tool && offeredOrigin) {
