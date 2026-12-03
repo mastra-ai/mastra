@@ -13,3 +13,5 @@ const storage = new PostgresStore({
 ```
 
 A pool you pass yourself gets the same behavior when it is created with `new Pool({ pipeline: true })`. It works through PgBouncer in transaction mode. Don't combine it with a pool-level `query_timeout`: a timeout closes the connection and fails every query in flight on it.
+
+The exported `TxClient` type gains an optional `flight` method that sends several statements together. A `TxClient` you wrote yourself keeps working without it; its statements just run one after another.
