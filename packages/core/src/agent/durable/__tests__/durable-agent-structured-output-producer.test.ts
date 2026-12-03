@@ -249,6 +249,46 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(stepFinish.output.steps.at(-1).tripwire.reason).toBe('Answer rejected');
   });
 
+  // A processToolResult tripwire on a provider-executed result stops the step before an answer
+  // exists. Readers of the run topic get that rejection, not a validation error for the narration.
+  it('gives a reader without the schema the tool-result tripwire, not a validation error', async () => {
+    const { tail } = await runTurn(engine, {
+      model: new MockLanguageModelV2({
+        doStream: async () =>
+          modelStream([
+            ...answerParts('Checking inventory...', 1),
+            {
+              type: 'tool-call',
+              toolCallId: 'ws-1',
+              toolName: 'web_search',
+              input: '{"q":"stock"}',
+              providerExecuted: true,
+            },
+            {
+              type: 'tool-result',
+              toolCallId: 'ws-1',
+              toolName: 'web_search',
+              result: { hits: 1 },
+              providerExecuted: true,
+            } as LanguageModelV2StreamPart,
+          ]),
+      }) as LanguageModelV2,
+      structuredOutput: { schema: z.object({ count: z.number() }) },
+      outputProcessors: [
+        {
+          id: 'reject-tool-result',
+          processToolResult: async ({ abort }) => {
+            abort('Tool result rejected');
+          },
+        },
+      ],
+    });
+
+    expect(tail.ofType('tripwire').map(event => event.data.payload.reason)).toEqual(['Tool result rejected']);
+    expect(tail.ofType('error')).toEqual([]);
+    expect(tail.ofType('object-result')).toEqual([]);
+  });
+
   // Data a processor writes while it judges the answer goes out as it is written; the accepted
   // answer's object-result follows it, still before the step-finish. Plain emits the result first,
   // because it does not hold it for processOutputStep (COR-1709).

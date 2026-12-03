@@ -2845,6 +2845,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 pubsub &&
                 objectAccumulator &&
                 !outputStreamBlocked &&
+                // A processToolResult tripwire stopped the stream: the step reports that rejection
+                // below, as plain does, so the text before it must not be judged as the answer.
+                !toolResultTripwire &&
                 !executionAbortSignal?.aborted &&
                 !outputStream.error
               ) {
