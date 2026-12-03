@@ -1109,7 +1109,8 @@ export class Memory extends MastraMemory {
    * `updateThreadMetadata`, which is atomic on adapters that lock the row (such as `@mastra/pg`).
    * `update` receives the latest thread and returns the metadata patch, or `undefined` to skip.
    * A subclass that overrides `getThreadById` or `saveThread` gets a read and a whole-thread save
-   * through those methods instead, which is not atomic.
+   * through those methods instead, which is not atomic. The check looks at the class, so a method
+   * assigned on an instance is not detected.
    *
    * @returns The saved thread, the unchanged thread when `update` skipped, or `null` when the thread
    * does not exist or belongs to another `resourceId`.

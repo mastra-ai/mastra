@@ -107,4 +107,70 @@ describe('MockMemory.updateThreadMetadata', () => {
     expect(memory.external.get('thread-1')?.metadata).toEqual({ tracked: true });
     expect((await store.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({ local: 'row' });
   });
+
+  it('saves through a subclass that only replaces saveThread and leaves the local row alone', async () => {
+    class ExternalSaveMemory extends MockMemory {
+      readonly external = new Map<string, StorageThreadType>();
+      override async saveThread({ thread }: { thread: StorageThreadType }) {
+        this.external.set(thread.id, thread);
+        return thread;
+      }
+    }
+    const memory = new ExternalSaveMemory();
+    const store = (await memory.storage.getStore('memory'))!;
+    const createdAt = new Date();
+    await store.saveThread({
+      thread: {
+        id: 'thread-1',
+        resourceId: 'resource-1',
+        title: 'Thread',
+        metadata: { local: 'row' },
+        createdAt,
+        updatedAt: createdAt,
+      },
+    });
+
+    await memory.updateThreadMetadata({ threadId: 'thread-1', update: () => ({ tracked: true }) });
+
+    expect(memory.external.get('thread-1')?.metadata).toEqual({ local: 'row', tracked: true });
+    expect((await store.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({ local: 'row' });
+  });
+
+  it('reads through a subclass that only replaces getThreadById', async () => {
+    class ExternalReadMemory extends MockMemory {
+      override async getThreadById({ threadId }: { threadId: string }) {
+        const thread = await super.getThreadById({ threadId });
+        return thread ? { ...thread, metadata: { source: 'external' } } : null;
+      }
+    }
+    const memory = new ExternalReadMemory();
+    const store = (await memory.storage.getStore('memory'))!;
+    const createdAt = new Date();
+    await store.saveThread({
+      thread: {
+        id: 'thread-1',
+        resourceId: 'resource-1',
+        title: 'Thread',
+        metadata: { source: 'local' },
+        createdAt,
+        updatedAt: createdAt,
+      },
+    });
+    const seen: unknown[] = [];
+
+    await memory.updateThreadMetadata({
+      threadId: 'thread-1',
+      update: latest => {
+        seen.push(latest.metadata?.source);
+        return { tracked: true };
+      },
+    });
+
+    // The update was built from the subclass's read, not from the storage row.
+    expect(seen).toEqual(['external']);
+    expect((await store.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
+      source: 'external',
+      tracked: true,
+    });
+  });
 });

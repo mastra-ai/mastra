@@ -3961,7 +3961,8 @@ describe('Memory', () => {
       });
     });
 
-    it('writes through a subclass that keeps its threads elsewhere and leaves the local row alone', async () => {
+    // A subclass that replaces getThreadById or saveThread gets a read and a save through them.
+    describe('for a subclass that keeps its threads elsewhere', () => {
       class ExternalThreadsMemory extends Memory {
         readonly external = new Map<string, StorageThreadType>();
 
@@ -3975,24 +3976,118 @@ describe('Memory', () => {
           return thread;
         }
       }
-      const storage = new InMemoryStore();
-      const store = (await storage.getStore('memory'))!;
-      const memory = new ExternalThreadsMemory({ storage, options: { lastMessages: 10, generateTitle: false } });
+
       const createdAt = new Date();
-      const thread = {
+      const base = {
         id: 'external-thread',
         resourceId: 'resource-a',
         title: 'Thread',
         createdAt,
         updatedAt: createdAt,
       };
-      await store.saveThread({ thread: { ...thread, metadata: { local: 'row' } } });
-      await memory.saveThread({ thread: { ...thread, metadata: {} } });
 
-      await memory.updateThreadMetadata({ threadId: 'external-thread', update: () => ({ tracked: true }) });
+      async function setup() {
+        const storage = new InMemoryStore();
+        const store = (await storage.getStore('memory'))!;
+        const memory = new ExternalThreadsMemory({ storage, options: { lastMessages: 10, generateTitle: false } });
+        await store.saveThread({ thread: { ...base, metadata: { local: 'row' } } });
+        await memory.saveThread({ thread: { ...base, metadata: { kept: 'yes', mastra: { other: 1 } } } });
+        const save = vi.spyOn(memory, 'saveThread');
+        const localRow = async () => (await store.getThreadById({ threadId: 'external-thread' }))?.metadata;
+        return { memory, save, localRow };
+      }
 
-      expect(memory.external.get('external-thread')?.metadata).toEqual({ tracked: true });
-      expect((await store.getThreadById({ threadId: 'external-thread' }))?.metadata).toEqual({ local: 'row' });
+      it('merges the patch into its thread at the top level and leaves the local row alone', async () => {
+        const { memory, save, localRow } = await setup();
+
+        await memory.updateThreadMetadata({
+          threadId: 'external-thread',
+          update: () => ({ mastra: { tracked: true } }),
+        });
+
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(memory.external.get('external-thread')?.metadata).toEqual({ kept: 'yes', mastra: { tracked: true } });
+        expect(await localRow()).toEqual({ local: 'row' });
+      });
+
+      it('resolves null and saves nothing for a missing thread', async () => {
+        const { memory, save } = await setup();
+
+        expect(await memory.updateThreadMetadata({ threadId: 'missing', update: () => ({ a: 1 }) })).toBeNull();
+        expect(save).not.toHaveBeenCalled();
+      });
+
+      it('resolves null, skips update and saves nothing for a thread of another resource', async () => {
+        const { memory, save } = await setup();
+        const update = vi.fn(() => ({ a: 1 }));
+
+        const result = await memory.updateThreadMetadata({
+          threadId: 'external-thread',
+          resourceId: 'resource-b',
+          update,
+        });
+
+        expect(result).toBeNull();
+        expect(update).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+      });
+
+      it('saves nothing when update skips', async () => {
+        const { memory, save } = await setup();
+
+        const result = await memory.updateThreadMetadata({ threadId: 'external-thread', update: () => undefined });
+
+        expect(save).not.toHaveBeenCalled();
+        expect(result?.metadata).toEqual({ kept: 'yes', mastra: { other: 1 } });
+      });
+
+      it('saves through a subclass that only replaces saveThread and leaves the local row alone', async () => {
+        class ExternalSaveMemory extends Memory {
+          readonly external = new Map<string, StorageThreadType>();
+          override async saveThread({ thread }: { thread: StorageThreadType }) {
+            this.external.set(thread.id, thread);
+            return thread;
+          }
+        }
+        const storage = new InMemoryStore();
+        const store = (await storage.getStore('memory'))!;
+        const memory = new ExternalSaveMemory({ storage, options: { lastMessages: 10, generateTitle: false } });
+        await store.saveThread({ thread: { ...base, metadata: { local: 'row' } } });
+
+        await memory.updateThreadMetadata({ threadId: 'external-thread', update: () => ({ tracked: true }) });
+
+        expect(memory.external.get('external-thread')?.metadata).toEqual({ local: 'row', tracked: true });
+        expect((await store.getThreadById({ threadId: 'external-thread' }))?.metadata).toEqual({ local: 'row' });
+      });
+
+      it('reads through a subclass that only replaces getThreadById', async () => {
+        class ExternalReadMemory extends Memory {
+          override async getThreadById({ threadId }: { threadId: string }) {
+            const thread = await super.getThreadById({ threadId });
+            return thread ? { ...thread, metadata: { source: 'external' } } : null;
+          }
+        }
+        const storage = new InMemoryStore();
+        const store = (await storage.getStore('memory'))!;
+        const memory = new ExternalReadMemory({ storage, options: { lastMessages: 10, generateTitle: false } });
+        await store.saveThread({ thread: { ...base, metadata: { source: 'local' } } });
+        const seen: unknown[] = [];
+
+        await memory.updateThreadMetadata({
+          threadId: 'external-thread',
+          update: latest => {
+            seen.push(latest.metadata?.source);
+            return { tracked: true };
+          },
+        });
+
+        // The update was built from the subclass's read, not from the storage row.
+        expect(seen).toEqual(['external']);
+        expect((await store.getThreadById({ threadId: 'external-thread' }))?.metadata).toEqual({
+          source: 'external',
+          tracked: true,
+        });
+      });
     });
 
     it('resolves null for a thread that does not exist', async () => {

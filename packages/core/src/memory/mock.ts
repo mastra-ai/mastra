@@ -146,6 +146,7 @@ export class MockMemory extends MastraMemory {
   /**
    * Threads live in this memory's storage, so its `updateThreadMetadata` does the read-modify-write.
    * A subclass that overrides `getThreadById` or `saveThread` gets the default read and save instead.
+   * The check looks at the class, so a method assigned on an instance is not detected.
    * @experimental
    */
   override async updateThreadMetadata(args: {
