@@ -235,6 +235,11 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       expect(first.items.map(e => e.id)).toEqual([...ids].sort().slice(0, 2));
       await item('d', 1);
       await item('early', 0);
+      const tied = (await sequences.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 })).items
+        .filter(e => e.externalId !== 'early')
+        .map(e => e.id);
+      expect(tied).toEqual([...tied].sort());
+      expect(tied.slice(0, 2)).toEqual(first.items.map(e => e.id));
       const rest = await sequences.listItems({
         sequenceId: page.id,
         read: 'all',
@@ -242,10 +247,8 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         limit: 10,
         cursor: first.nextCursor!,
       });
-      const after = rest.items.map(e => e.externalId);
-      expect(after).not.toContain('early');
-      expect(after).toContain('d');
-      expect(new Set([...first.items.map(e => e.externalId), ...after]).size).toBe(4);
+      expect(rest.items.map(e => e.id)).toEqual(tied.slice(2));
+      expect(rest.items.map(e => e.externalId)).toContain('d');
     });
 
     it('reads one parent with the items under it, and leaves deleted items out unless asked', async () => {
