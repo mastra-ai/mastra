@@ -643,14 +643,25 @@ describe('durable preparation', () => {
   // promises (an abort that writes storage while the run reads it, for example). Each getter must
   // settle in as many microtask ticks as the plain async function it was before scopes existed.
   describe('outside a preparation scope', () => {
-    async function ticksToSettle(promise: Promise<unknown>) {
-      let settled = false;
-      void promise.then(() => (settled = true));
+    /**
+     * Counts the microtask ticks until `promise` settles. Gives up after a bound, because a loop
+     * of microtasks never yields to the timers Vitest's own timeout needs, and rethrows a
+     * rejection so a failing getter fails the test.
+     */
+    async function ticksToSettle(promise: Promise<unknown>, maxTicks = 100) {
+      // Typed by assertion: the callbacks assign it, which control-flow narrowing does not see.
+      let outcome = undefined as { rejected: false } | { rejected: true; error: unknown } | undefined;
+      void promise.then(
+        () => (outcome = { rejected: false }),
+        error => (outcome = { rejected: true, error }),
+      );
       let ticks = 0;
-      while (!settled) {
+      while (!outcome) {
+        if (ticks >= maxTicks) throw new Error(`The promise did not settle within ${maxTicks} microtask ticks`);
         await null;
         ticks++;
       }
+      if (outcome.rejected) throw outcome.error;
       return ticks;
     }
 
