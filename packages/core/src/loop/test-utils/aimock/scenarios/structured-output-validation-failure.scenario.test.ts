@@ -1,7 +1,18 @@
+import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
+import { createOpenAI } from '@ai-sdk/openai-v5';
 import { stepCountIs } from '@internal/ai-sdk-v5';
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
-import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+import { EventEmitterPubSub } from '../../../../events/event-emitter';
+import type { Processor } from '../../../../processors';
+import { createTool } from '../../../../tools';
+import {
+  runLoopScenario,
+  useLoopScenarioAimock,
+  describeForAllEngines,
+  isDurableEngineVariant,
+} from '../aimock-scenario';
 
 /**
  * Regression class: structured output schema validation failures.
@@ -11,6 +22,14 @@ import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '.
  * error path for structured output validation, ensuring consumers get
  * actionable error messages.
  */
+/** Delivers every event as a JSON copy, as a pubsub that reaches other processes does. */
+class JsonEventEmitterPubSub extends EventEmitterPubSub {
+  /** Publishes a JSON round trip of `event`, so no subscriber shares an object with the publisher. */
+  override publish(topic: string, event: any) {
+    return super.publish(topic, JSON.parse(JSON.stringify(event)));
+  }
+}
+
 describeForAllEngines('AIMock loop scenario: structured output validation failure', engine => {
   const getMock = useLoopScenarioAimock();
 
@@ -21,12 +40,15 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
       email: z.string().email(),
     });
 
-    const { chunks, output } = await runLoopScenario({
+    const { chunks, output, requests } = await runLoopScenario({
       engine,
       llm: getMock(),
       // Agents now resolve the shared stability error processors, whose retry would change the
       // request/step counts this case asserts. Opt out to keep its subject under test.
       errorProcessors: [],
+      // Model retries are allowed, so a validation failure thrown into the retry path would show up
+      // as more than one request below.
+      maxRetries: 2,
       prompt: 'Extract user data from the text.',
       stopWhen: stepCountIs(1),
       structuredOutput: { schema },
@@ -52,6 +74,231 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
     // The object promise rejects with the same validation error instead of resolving.
     const object = (output as unknown as { object: Promise<unknown> }).object;
     await expect(object).rejects.toThrow('Structured output validation failed');
+
+    // COR-1547 (D1): every engine fails the step on the failure, as plain does. The model is called
+    // once (no model retry or fallback for a validation failure), and the error precedes the step's end.
+    expect(requests).toHaveLength(1);
+    const types = chunks.map(chunk => chunk.type);
+    expect(types.filter(type => type === 'error')).toHaveLength(1);
+    expect(types.indexOf('error')).toBeLessThan(types.indexOf('step-finish'));
+    expect(await output.finishReason).toBe('error');
+  });
+
+  // COR-1547 (D1): sending the request to the next model would only get another answer to the same
+  // prompt, so a validation failure ends the step on the first model, as on plain.
+  it('does not fall back to the next model after a validation failure', async () => {
+    const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${getMock().url.replace(/\/+$/, '')}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      errorProcessors: [],
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema: z.object({ name: z.string().min(3) }) },
+      model: () => [
+        { id: 'primary-model', model: openai.chat('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: openai.chat('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, { content: '{"name":"Jo"}' });
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: '{"name":"Joanna"}' });
+      },
+    });
+
+    await expect(output.object).rejects.toThrow('Structured output validation failed');
+    expect(requests.map(request => (request.body as { model?: string } | undefined)?.model)).toEqual(['primary-model']);
+  });
+
+  /**
+   * Runs a step that streams the start of an answer and a tool input without its final call, then
+   * stops on the length limit, so structured output reports the answer as truncated.
+   * @param options.toolInput - The tool input the model streams
+   * @param options.agentOutputProcessors - Output processors on the agent, which run on the step
+   * @param options.pubsub - The transport of the run's stream, for engines that take one
+   */
+  async function runTruncatedStepWithToolInput({
+    toolInput = '{"query":"ad',
+    agentOutputProcessors,
+    pubsub,
+  }: { toolInput?: string; agentOutputProcessors?: Processor[]; pubsub?: EventEmitterPubSub } = {}) {
+    let executed = 0;
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look something up.',
+      inputSchema: z.object({ query: z.string() }),
+      execute: async () => {
+        executed++;
+        return { found: true };
+      },
+    });
+    const model = new MockLanguageModelV2({
+      doStream: async () => ({
+        stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+          { type: 'stream-start', warnings: [] },
+          { type: 'response-metadata', id: 'r-1', modelId: 'mock', timestamp: new Date(0) },
+          { type: 'text-start', id: 't' },
+          { type: 'text-delta', id: 't', delta: '{"name":"Jo' },
+          { type: 'text-end', id: 't' },
+          { type: 'tool-input-start', id: 'call-1', toolName: 'lookup' },
+          { type: 'tool-input-delta', id: 'call-1', delta: toolInput },
+          { type: 'tool-input-end', id: 'call-1' },
+          { type: 'finish', finishReason: 'length', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+        ]),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    }) as LanguageModelV2;
+
+    const { output, chunks } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      model: () => model,
+      errorProcessors: [],
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(2),
+      tools: { lookup },
+      structuredOutput: { schema: z.object({ name: z.string() }) },
+      collectChunks: true,
+      ...(agentOutputProcessors ? { agentOutputProcessors } : {}),
+      ...(pubsub ? { pubsub } : {}),
+      fixtures: () => {},
+    });
+    return { output, chunks, executed: () => executed };
+  }
+
+  // COR-1547: the reader learns that a step failed structured output from the error the producer
+  // publishes, and then drops the tool inputs it still holds as pending, as plain does. The
+  // structured-output identity of that error does not survive the pubsub, so the stream adapter
+  // registers it again. Here an output processor on the step drops the `tool-call` part, so the
+  // reader holds the streamed input when the error arrives. Without the registration it would turn
+  // that input into a call.
+  it('records no tool call from a pending tool input when the step fails structured output', async () => {
+    const { output, chunks } = await runTruncatedStepWithToolInput({
+      toolInput: '{"query":"ad"}',
+      agentOutputProcessors: [
+        { id: 'drop-tool-calls', processOutputStream: async ({ part }) => (part.type === 'tool-call' ? null : part) },
+      ],
+      pubsub: new JsonEventEmitterPubSub(),
+    });
+
+    expect(chunks.filter(chunk => chunk.type === 'error')).toHaveLength(1);
+    expect(chunks.filter(chunk => chunk.type === 'tool-call')).toEqual([]);
+    expect(await output.toolCalls).toEqual([]);
+  });
+
+  // COR-1547 (D1): the failed step ends the run, so a tool input it streamed never runs, as on plain.
+  // Before D1 the durable engines ran it with the arguments that had arrived (`{}` here).
+  it('runs no tool from a step that failed structured output validation', async () => {
+    const { output, chunks, executed } = await runTruncatedStepWithToolInput();
+
+    expect(chunks.filter(chunk => chunk.type === 'error')).toHaveLength(1);
+    expect(await output.finishReason).toBe('error');
+    expect(executed()).toBe(0);
+  });
+
+  // On plain, the structured-output error reaches the step's stream before its finish, so the
+  // stream drops the pending tool input instead of turning it into a call. A durable step validates
+  // after its model stream ended, and that stream has already turned the input into a `tool-call`
+  // with the arguments that arrived, which the step publishes. The reader's registration of the
+  // structured-output error cannot undo a call that is no longer pending. Tracked in COR-1706.
+  const itFailsOnDurableEngines = isDurableEngineVariant(engine) ? it.fails : it;
+  itFailsOnDurableEngines('records no tool call from a step that failed structured output validation', async () => {
+    const { output, chunks } = await runTruncatedStepWithToolInput();
+
+    expect(chunks.filter(chunk => chunk.type === 'tool-call')).toEqual([]);
+    expect(await output.toolCalls).toEqual([]);
+  });
+
+  // COR-1547 (D1): a caller that cancels while the error processors handle the validation failure
+  // ends the run as cancelled, as on plain: no retry, and no validation error for the cancelled run.
+  it('ends a run cancelled while error processors handle a validation failure as an abort', async () => {
+    const controller = new AbortController();
+    const { chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      errorProcessors: [
+        {
+          id: 'cancel-while-handling',
+          processAPIError: () => {
+            controller.abort();
+          },
+        },
+      ],
+      abortSignal: controller.signal,
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema: z.object({ name: z.string().min(3) }) },
+      collectChunks: true,
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: '{"name":"Jo"}' });
+      },
+    });
+
+    expect(requests).toHaveLength(1);
+    expect(chunks.map(chunk => chunk.type)).toContain('abort');
+    expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+  });
+
+  // COR-1547 (D1): a caller that cancels while the answer is still being validated (a slow async
+  // refinement) ends the run as cancelled, with no error processors configured too: the run must not
+  // report a validation failure the caller no longer waits for.
+  it('ends a run cancelled while its answer is validated as an abort', async () => {
+    const controller = new AbortController();
+    const schema = z.object({ name: z.string() }).refine(async () => {
+      controller.abort();
+      return false;
+    }, 'Name rejected');
+
+    const { chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      errorProcessors: [],
+      abortSignal: controller.signal,
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema },
+      collectChunks: true,
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: '{"name":"Jo"}' });
+      },
+    });
+
+    const types = chunks.map(chunk => chunk.type);
+    expect(requests).toHaveLength(1);
+    expect(types.slice(-2)).toEqual(['abort', 'finish']);
+    expect(types).not.toContain('error');
+    expect(types).not.toContain('object-result');
+  });
+
+  // COR-1547 (D1): an error processor that asks for a retry gets one, as on plain, and the retried
+  // answer becomes the object.
+  it('retries the model when an error processor asks for it after a validation failure', async () => {
+    const schema = z.object({ name: z.string().min(3) });
+    const seen: string[] = [];
+
+    const { output, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      errorProcessors: [
+        {
+          id: 'retry-invalid-structured-output',
+          processAPIError: ({ error, retryCount }) => {
+            seen.push((error as Error).message);
+            return retryCount === 0 ? { retry: true } : undefined;
+          },
+        },
+      ],
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema },
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: '{"name":"Jo"}' });
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: '{"name":"Joanna"}' });
+      },
+    });
+
+    expect(await output.object).toEqual({ name: 'Joanna' });
+    expect(requests).toHaveLength(2);
+    expect(seen).toEqual([expect.stringContaining('Structured output validation failed')]);
   });
 
   it('successfully parses valid structured output from streaming response', async () => {

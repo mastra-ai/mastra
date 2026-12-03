@@ -1,5 +1,7 @@
+import { TTLCache } from '@isaacs/ttlcache';
 import { createRunScope, createRunScopeKey } from '../../../../mastra/run-scope';
 import type { MessageList } from '../../../message-list';
+import { RUN_REGISTRY_TTL_MS } from '../../run-registry';
 import type { RunRegistryEntry } from '../../types';
 
 /**
@@ -19,6 +21,118 @@ export type BackgroundResultRecord = {
 };
 
 const BACKGROUND_RESULTS = createRunScopeKey<Map<string, BackgroundResultRecord>>('durable-background-results');
+
+/**
+ * Runs this process finished, kept apart from the registry: an entry can also disappear because the
+ * registry evicted it (its cap or TTL), which says nothing about the run. Bounded like the registry.
+ */
+const endedRuns = new TTLCache<string, true>({ max: 1000, ttl: RUN_REGISTRY_TTL_MS });
+
+/** Records that this process is ending the run: it publishes FINISH next, after which no reader listens. */
+export function markRunEnded(runId: string): void {
+  endedRuns.set(runId, true);
+}
+
+/** Forgets that a run with this id ended here, for a new run started under the same id. */
+export function clearRunEnded(runId: string): void {
+  endedRuns.delete(runId);
+}
+
+/**
+ * Whether this process has positive evidence that the run ended: it finished the run. A missing
+ * registry entry is not evidence, and another process ending the run is not seen here.
+ */
+export function hasRunEnded(runId: string): boolean {
+  return endedRuns.has(runId);
+}
+
+/**
+ * How long the run waits for a background completion's chunks before it moves past them (the next
+ * step after a background check, or FINISH).
+ */
+export const BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS = 30_000;
+
+let completionPublishTimeoutMs = BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS;
+
+/**
+ * Tests only: shortens the wait for background completion publishes. Without an argument it restores
+ * {@link BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS}.
+ * @internal
+ */
+export function __setCompletionPublishTimeoutForTests(timeoutMs?: number): void {
+  completionPublishTimeoutMs = timeoutMs ?? BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS;
+}
+
+/** A background completion this process is publishing for the run. */
+type PendingCompletion = {
+  /** Settles once its chunks went out or were given up; never rejects. */
+  settled: Promise<void>;
+  /** Gives it up: reports the call's outcome as still processing and drops what follows. */
+  abandon: () => Promise<void>;
+};
+
+const COMPLETION_PUBLISHES = createRunScopeKey<Set<PendingCompletion>>('durable-background-completion-publishes');
+
+/**
+ * Records a background completion's chunks being processed and published in this process. The task's
+ * own hooks do not wait for them, since a processor may itself wait for the task's completion; the run
+ * waits for them instead, through {@link awaitCompletionPublishes}.
+ * @param publish - Settles once the chunks went out or were given up
+ * @param abandon - Called when the run finishes without them
+ */
+export function trackCompletionPublish(
+  entry: RunRegistryEntry,
+  publish: Promise<void>,
+  abandon: () => Promise<void>,
+): void {
+  const scope = (entry.runScope ??= createRunScope());
+  let pending = scope.get(COMPLETION_PUBLISHES);
+  if (!pending) scope.set(COMPLETION_PUBLISHES, (pending = new Set()));
+  // A rejected publish only ends the wait for it; it must not fail the step that waits.
+  const record: PendingCompletion = { settled: publish.catch(() => {}), abandon };
+  pending.add(record);
+  void record.settled.then(() => pending.delete(record));
+}
+
+/**
+ * Waits for the background completions this process is still publishing for the run, so their chunks
+ * reach readers before the run moves past them. A completion that starts publishing during the wait is
+ * waited for too, under the same deadline. Publishes running in another process are not seen here.
+ * @param abandonAtLimit - Before FINISH: give up what is still pending at the limit, so each such call
+ * gets a terminal outcome on the stream before it closes and nothing after it
+ * @returns False when the limit passed first
+ */
+export async function awaitCompletionPublishes(
+  entry: RunRegistryEntry | undefined,
+  { abandonAtLimit = false }: { abandonAtLimit?: boolean } = {},
+): Promise<boolean> {
+  const pending = entry?.runScope?.get(COMPLETION_PUBLISHES);
+  if (!pending?.size) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const deadline = new Promise<void>(resolve => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, completionPublishTimeoutMs);
+    // The wait alone must not keep the process alive.
+    timer.unref?.();
+  });
+  try {
+    // Each settled record leaves the set before Promise.all resolves (its removal was registered
+    // first), so the set holds what is still pending, including publishes that began meanwhile.
+    while (pending.size > 0 && !timedOut) {
+      await Promise.race([Promise.all([...pending].map(record => record.settled)), deadline]);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  const done = pending.size === 0;
+  if (!done && abandonAtLimit) {
+    for (const record of [...pending]) await record.abandon().catch(() => {});
+  }
+  return done;
+}
 
 /** Returns the record for `taskId`, replacing one left by an earlier attempt of the tool-call step. */
 export function recordBackgroundResult(

@@ -275,7 +275,12 @@ import {
   deleteRunRegistryEntry,
   setRunRegistryEntry,
 } from './durable/run-registry';
-import { carrySegmentAutoResume, carrySegmentSpans, openedSegment } from './durable/segment-spans';
+import {
+  carrySegmentAutoResume,
+  carrySegmentCallOutputProcessors,
+  carrySegmentSpans,
+  openedSegment,
+} from './durable/segment-spans';
 import type { SegmentSpanData } from './durable/segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun, durableRunSignalsStore } from './durable/stored-signal-drain';
 import type { DurableStreamAdapterResult, DurableStreamAdapterOptions } from './durable/stream-adapter';
@@ -16402,6 +16407,9 @@ export class Agent<
     }
     carrySegmentSpans(resumeRequestContext, runId, resumeSegment);
     if (runAutoResume !== undefined) carrySegmentAutoResume(resumeRequestContext, runId, runAutoResume);
+    // A cold resume prepared the run again with the resume's options, so this entry says whether this
+    // process's reader applies output processors passed with the resume.
+    carrySegmentCallOutputProcessors(resumeRequestContext, runId, entry.holdsCallOutputProcessors === true);
     const resumeSegmentSpan = entry.resumeAgentSpan ?? entry.agentSpan;
 
     // Same default-false semantics as the initial stream() path.
