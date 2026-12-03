@@ -106,6 +106,15 @@ class ProcessConnection extends LeasingBrokerConnection {
     return lease;
   }
 
+  /** Holds each read of a lease owner this process makes until the promise settles. */
+  holdLeaseRead: Promise<void> | undefined;
+
+  /** Hold the read if the test asked to, as a lease backend that does not answer would. */
+  override async getLeaseOwner(key: string) {
+    if (this.holdLeaseRead) await this.holdLeaseRead;
+    return super.getLeaseOwner(key);
+  }
+
   /** Let the test's `onTransfer` stand in for the transfer, if it set one. */
   override transferLease(key: string, fromOwner: string, toOwner: string, ttlMs: number) {
     const transfer = () => super.transferLease(key, fromOwner, toOwner, ttlMs);
@@ -539,48 +548,93 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
-  // A resume that cannot move the lease to its claim is refused before it dispatches. The run stays parked under the
-  // owner it had and renews it again, so a later resume still finishes it.
-  it.each(['refuses', 'fails'] as const)(
-    'a resume whose lease move the backend %s runs nothing and leaves the run parked and renewing',
-    async failure => {
+  // A resume that cannot move the lease to its claim is refused before it dispatches, and a later resume still finishes
+  // the run. When the move call itself fails, the backend may or may not have changed the lease, so the resume reads
+  // who holds it before deciding what the parked run renews.
+  const ANOTHER_HOLDER = 'another-holder';
+  it.each([
+    // The backend refuses the transfer: the parked owner keeps the lease and renews it.
+    { failure: 'refuses the transfer', after: 'parked renewing' },
+    // The call fails without changing anything: the parked owner keeps the lease and renews it.
+    { failure: 'fails', after: 'parked renewing' },
+    // The read that settles a failed call gets no answer within a renewal interval: nothing is known, so the parked
+    // renewal is restored as before.
+    { failure: 'fails and the owner read gets no answer', after: 'parked renewing' },
+    // The lease was lost meanwhile and is free: the parked renewal is restored, and finding the lease gone it stops.
+    { failure: 'fails after the lease was lost', after: 'parked renewal restored' },
+    // Another run took the thread meanwhile: its lease is left alone, and the parked run renews nothing.
+    { failure: 'fails after another run took the thread', after: 'another holder' },
+  ] as const)(
+    'a resume whose lease move $failure runs nothing and leaves the run parked',
+    async ({ failure, after }) => {
       const c = await cluster({ approval: true });
       const api = await c.boot('api', { workers: false });
       await c.boot('worker', { workers: true });
       const { runId, parkedOwner } = await parkRun(c, api);
       const unavailable = new Error('lease backend unavailable');
+      const leaseRead = Promise.withResolvers<void>();
       let failed = false;
       api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
         if (failed || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
         failed = true;
-        if (failure === 'fails') throw unavailable;
-        return false;
+        if (failure === 'refuses the transfer') return false;
+        if (failure === 'fails and the owner read gets no answer') api.connection.holdLeaseRead = leaseRead.promise;
+        if (failure === 'fails after the lease was lost' || failure === 'fails after another run took the thread') {
+          await c.leases.releaseLease(c.threadKey, parkedOwner);
+        }
+        if (failure === 'fails after another run took the thread') {
+          await c.leases.acquireLease(c.threadKey, ANOTHER_HOLDER, 60_000);
+        }
+        throw unavailable;
       };
 
+      const renewalsBefore = api.connection.renewals.length;
       const refused = api.agent.approveToolCall({ runId, toolCallId: 'call-step' });
-      if (failure === 'refuses') {
+      if (failure === 'refuses the transfer') {
         await expect(refused).rejects.toMatchObject({ name: 'AgentThreadLeaseConflictError' });
       } else {
         await expect(refused).rejects.toThrow(unavailable.message);
       }
+      api.connection.holdLeaseRead = undefined;
+      leaseRead.resolve();
       expect(failed).toBe(true);
       expect(await c.runStatus(runId)).toBe('suspended');
-      expect(await c.leaseOwner()).toBe(parkedOwner);
-      // Renewals of the parked owner go on past a whole TTL.
+      expect(c.executions.map(execution => execution.tool)).toEqual(['inspect']);
+
+      const renewalsAfter = () => api.connection.renewals.slice(renewalsBefore);
       const renewed = () =>
         api.connection.renewAnswers.filter(answer => answer.owner === parkedOwner && answer.renewed);
-      const renewedBefore = renewed().length;
-      await vi.waitFor(() => expect(renewed().length).toBeGreaterThan(renewedBefore + 3), {
-        timeout: 5 * LEASE_TTL_MS,
-      });
-      expect(await c.leaseOwner()).toBe(parkedOwner);
+      if (after === 'parked renewing') {
+        // Renewals of the parked owner go on past a whole TTL.
+        expect(await c.leaseOwner()).toBe(parkedOwner);
+        const renewedBefore = renewed().length;
+        await vi.waitFor(() => expect(renewed().length).toBeGreaterThan(renewedBefore + 3), {
+          timeout: 5 * LEASE_TTL_MS,
+        });
+        expect(await c.leaseOwner()).toBe(parkedOwner);
+      } else if (after === 'parked renewal restored') {
+        // The restored renewal of the parked owner goes out, finds the lease gone and is refused.
+        await vi.waitFor(() =>
+          expect(api.connection.renewAnswers).toContainEqual({ owner: parkedOwner, renewed: false }),
+        );
+      } else {
+        // Nobody in this process renews the thread lease, so the other holder keeps it. Only a bound can show that
+        // no renewal goes out: two renewal intervals, enough for a restored renewal's first tick.
+        await vi
+          .waitFor(() => expect(renewalsAfter()).not.toEqual([]), { timeout: (2 * LEASE_TTL_MS) / 3, interval: 5 })
+          .catch(() => {});
+        expect(renewalsAfter()).toEqual([]);
+        expect(await c.leaseOwner()).toBe(ANOTHER_HOLDER);
+        await c.leases.releaseLease(c.threadKey, ANOTHER_HOLDER);
+      }
 
       const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
       await resumed.done;
       expect(resumed.text()).toEqual([ANSWER]);
-      // `step` ran once, under the second resume, which continued the parked stream.
+      // `step` ran once, under the second resume. It continues the parked stream unless a refused parked renewal
+      // dropped the continuation, in which case it registers a new one.
       expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
-      expect(c.registrations()).toHaveLength(1);
+      expect(c.registrations()).toHaveLength(after === 'parked renewal restored' ? 2 : 1);
       await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
     },
     30_000,
