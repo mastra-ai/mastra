@@ -232,7 +232,7 @@ function checkDeclarationSize(value: unknown, path: string): void {
  * Refuses with {@link KnowledgeSequenceSchemaInvalidError}.
  */
 export function checkKnowledgeSchema(input: unknown, path = 'schema'): KnowledgePropertySchema {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) schemaInvalid(path, 'must be a plain JSON object.');
+  if (!isPlainDataObject(input)) schemaInvalid(path, 'must be a plain JSON object.');
   const schema = input as Record<string, unknown>;
   checkKeys(schema, ['description', 'propertiesSchema', 'types'], path);
   for (const key of ['propertiesSchema', 'types'] as const) {
@@ -390,6 +390,17 @@ export function checkKnowledgeProperties(input: {
 }
 
 /** Refuses a declaration part that isn't plain JSON or nests too deep. */
+/** A plain object whose own keys are all enumerable string data properties, so reading them runs no code. */
+function isPlainDataObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  return Reflect.ownKeys(value).every(key => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+    return typeof key === 'string' && descriptor.enumerable && 'value' in descriptor;
+  });
+}
+
 function checkDeclarationJson(value: unknown, path: string, message: string): void {
   const json = isJsonValue(value, MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH);
   if (json === 'too-deep') schemaInvalid(path, `nests at most ${MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH} levels.`);
