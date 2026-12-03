@@ -11,12 +11,14 @@ type ExpectedStep = NonNullable<TrajectoryExpectation['steps']>[number];
 
 export type TraceDatasetItemDialogProps = {
   traceId?: string;
-  /** The trace's root span: its input and output prefill the item (see `useTraceAsItemData`). */
+  /** The trace's root span: its input and output prefill the item (see `useTraceAsItemData` in `@mastra/react/hooks/traces`). */
   rootSpan?: SpanRecord;
   /** The trace's trajectory: its steps prefill the expected trajectory and tool mocks. */
   trajectory?: Pick<Trajectory, 'steps'>;
-  /** While true the dialog stays closed, so its form is seeded once everything has arrived. */
-  isLoading?: boolean;
+  /**
+   * Open the dialog once the trace data has arrived: its form is seeded from `rootSpan` and `trajectory`
+   * when it opens.
+   */
   isOpen: boolean;
   onClose: () => void;
   renderCreateDatasetDialog?: AddDatasetItemDialogProps['renderCreateDatasetDialog'];
@@ -63,14 +65,14 @@ function toExpectedStep(step: TrajectoryStep): ExpectedStep {
 
 /**
  * Saves a trace as a dataset item, prefilled from its root span and trajectory. It reads nothing
- * itself: the host loads the trace (`useTraceAsItemData`) and the dialog saves through the Mastra
- * client in context, so the trace and the dataset can come from different servers.
+ * itself: the host loads the trace (`useTraceAsItemData` from `@mastra/react/hooks/traces`), opens the dialog once it has arrived, and
+ * the dialog saves through the Mastra client in context, so the trace and the dataset can come from
+ * different servers.
  */
 export function TraceDatasetItemDialog({
   traceId,
   rootSpan,
   trajectory,
-  isLoading = false,
   isOpen,
   onClose,
   renderCreateDatasetDialog,
@@ -81,7 +83,7 @@ export function TraceDatasetItemDialog({
 
   return (
     <AddDatasetItemDialog
-      open={isOpen && !isLoading}
+      open={isOpen}
       onOpenChange={open => {
         if (!open) onClose();
       }}

@@ -17,20 +17,26 @@ Each topic maps to a Google Cloud topic. Subscriptions with a group share a subs
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/google-cloud-pubsub
+npm install @mastra/google-cloud-pubsub @mastra/redis ioredis
 ```
+
+`@mastra/redis` and `ioredis` provide the shared server cache in the usage example.
 
 ## Usage example
 
-Pass a Google Cloud client configuration, such as a project ID.
+Pass a Google Cloud client configuration, such as a project ID. Google Cloud Pub/Sub has no matching server cache, so use any cache that every process shares: `RedisServerCache` from `@mastra/redis` as below, `ValkeyServerCache` from `@mastra/valkey`, or `ConvexServerCache` from `@mastra/convex`. Agent runs keep their numbered stream events and ownership record in that cache, so observing and resuming a run from an offset work through any process.
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
 import { GoogleCloudPubSub } from '@mastra/google-cloud-pubsub'
+import { RedisServerCache } from '@mastra/redis'
+import { Redis } from 'ioredis'
 
 export const mastra = new Mastra({
-  pubsub: new GoogleCloudPubSub({
-    projectId: 'my-project',
+  // Without a project ID, the client reads it from Application Default Credentials.
+  pubsub: new GoogleCloudPubSub({ projectId: process.env.GCP_PROJECT_ID }),
+  cache: new RedisServerCache({
+    client: new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379'),
   }),
 })
 ```

@@ -1,59 +1,85 @@
-import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
-import { useScorers, useTriggerScorer } from '@mastra/react/hooks/scores';
+import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { is404NotFoundError } from '@mastra/react/hooks/query';
+import { useScorers, useTraceSpanScores, useTriggerScorer } from '@mastra/react/hooks/scores';
+import {
+  useCreateFeedback,
+  useFetchTraceSpans,
+  useOpenTraceUsage,
+  useSpanDetail,
+  useThreadHasOtherTraces,
+  useTraceAsItemData,
+  useTraceFeedback,
+  useTraceFilterSuggestions,
+  useTraceMetadataFilterFields,
+  useTraceOrBranchSpans,
+  useTraceSpans,
+  useTraceUsage,
+  useTracesCapabilities,
+  useTracesHistogram,
+  useTracesListSource,
+} from '@mastra/react/hooks/traces';
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
-import { useDownloadTraceJson } from '../../../hooks/use-download-trace-json';
-import { useOpenTraceQuery } from '../../../hooks/use-open-trace-query';
 import { useStudioTraceNavigation } from '../../../hooks/use-studio-trace-navigation';
 import { useTraceColumnPreferences } from '../../../hooks/use-trace-column-preferences';
-import { useTracesDiscoveryQuery } from '../../../hooks/use-traces-discovery-query';
-import { useTracesFilterSuggestionsQuery } from '../../../hooks/use-traces-filter-suggestions-query';
-import { useTracesHistogramQuery } from '../../../hooks/use-traces-histogram-query';
-import { useTracesListQuery } from '../../../hooks/use-traces-list-query';
-import { useTracesUsageQuery } from '../../../hooks/use-traces-usage-query';
-import type { TraceColumnPreferences } from '../../../trace-list-columns';
-import { LiveSpanInput, LiveSpanOutput, LiveTraceMessages } from '../../live-parts';
-import { SpanFeedbackTab } from '../../span-feedback-tab';
-import { TraceFeedbackTab } from '../../trace-feedback-tab';
-import { TraceThreadPanel } from '../../trace-thread-panel';
-import { TracesExplorer, resolveTraceUsageColumns, resolveTracesSupport } from '../index';
+import { useTracesDiscoveryRequest } from '../../../hooks/use-traces-discovery-request';
+import { useTracesFilterSuggestionsRequest } from '../../../hooks/use-traces-filter-suggestions-request';
+import { useTracesHistogramRequest } from '../../../hooks/use-traces-histogram-request';
+import { useTracesListRequest } from '../../../hooks/use-traces-list-request';
+import type { TraceUsageSummary } from '../../../trace-list-columns';
+import { FeedbackThread } from '../../feedback-thread';
+import { SpanDataPanel, SpanDataPanelError, SpanDataPanelNotFound, SpanDataPanelSkeleton } from '../../span-data-panel';
+import { TracePanel, useTracePanel } from '../../trace-panel';
+import { getTraceThreadId } from '../../trace-thread-context';
+import { TraceThreadPanelView } from '../../trace-thread-panel-view';
+import { TracesPageSkeleton } from '../../traces-page-skeleton';
+import {
+  TracesExplorer,
+  resolveTraceUsageColumns,
+  resolveTracesSupport,
+  useTraceUsageColumns,
+  useTracesColumns,
+  useTracesConfig,
+  useTracesExplorerPanel,
+  useTracesList,
+  useTracesSelection,
+} from '../index';
 import type {
-  TracesExplorerCapabilities,
   TracesExplorerFeatures,
-  TracesExplorerPanelDatasetDialogArgs,
-  TracesExplorerPanelProps,
+  TracesExplorerLayoutProps,
   TracesExplorerRootProps,
   TracesExplorerScope,
-  TracesExplorerTraces,
   TracesFilters,
   TracesMetricsSupport,
   TracesRootSource,
   TracesSelection,
 } from '../index';
 import { TraceDatasetItemDialog } from '@/domains/observability/components/trace-dataset-item-dialog';
-import { useTraceAsItemData } from '@/domains/observability/hooks/use-trace-as-item-data';
+import { useObservabilitySavedViews } from '@/domains/observability/saved-views';
+import type { UseObservabilitySavedViewsArgs } from '@/domains/observability/saved-views';
+import { useHostSavedViewRecords } from '@/domains/observability/saved-views/__tests__/fixtures/use-host-saved-view-records';
 import { ScoreAsItemDialog } from '@/domains/scores/components/score-as-item-dialog';
 import { TraceScoresList } from '@/domains/scores/components/trace-scores-list';
+import { downloadJson } from '@/lib/file';
 import { useLinkComponent } from '@/lib/framework';
 
 /*
- * The traces explorer composed as Studio's traces page composes it: the Studio data hooks (`use-*-query`,
- * through the Mastra client) feed the explorer's parts, which never fetch themselves. The root's records
- * (capabilities, list, discovery) load with the page; each part's records load in the part wrapper, so
- * they wait for the body to show, like the part. Specs that check Studio end to end render it against MSW.
+ * The traces explorer composed as Studio's traces page composes it: the data hooks of
+ * `@mastra/react/hooks/traces` (through the Mastra client), asked what the explorer's request hooks derive,
+ * feed the explorer's parts, which never fetch themselves. Each component that
+ * calls a data hook picks, right there, the part's skeleton while it loads, its error part when it failed,
+ * or the part with the records: `StudioTracesExplorer` for the capabilities, the list and the filter fields,
+ * each Studio part below for the records it draws. Specs that check Studio end to end render it against MSW.
  */
 
-/** What the part wrappers read their queries from: the page's state and the root's records. */
+/** What the Studio parts build their requests from: the page's state, never a request's state. */
 type StudioInputs = {
   selection: TracesSelection;
   filters: TracesFilters;
-  capabilities: TracesExplorerCapabilities;
+  capabilities: GetObservabilityCapabilitiesResponse;
   features?: TracesExplorerFeatures;
   rootSource?: TracesRootSource;
-  columns: TraceColumnPreferences;
-  metricsSupport: TracesMetricsSupport;
   traceHref?: (traceId: string) => string;
-  traces: TracesExplorerTraces;
 };
 
 const StudioInputsContext = createContext<StudioInputs | null>(null);
@@ -64,6 +90,9 @@ const useStudioInputs = () => {
   return inputs;
 };
 
+/** What a host's own list error gets: the error, a retry, and whether a request is in flight. */
+export type StudioErrorRenderArgs = { error: Error; refetch: () => void; isFetching: boolean };
+
 export type StudioTracesExplorerProps = Pick<
   TracesExplorerRootProps,
   'selection' | 'filters' | 'onChange' | 'sort' | 'onSortChange' | 'rootSource' | 'feedbackOptions' | 'initialFilters'
@@ -73,9 +102,23 @@ export type StudioTracesExplorerProps = Pick<
   features?: TracesExplorerFeatures;
   /** Builds the href of the dedicated trace page; without it the drawer offers no "Open trace page". */
   traceHref?: (traceId: string) => string;
-  children: ReactNode;
+  /** The page frame (breadcrumbs, tabs, pinned controls); omitted, the bare body, as under a shared layout. */
+  frame?: Omit<TracesExplorerLayoutProps, 'children'>;
+  /** Controls above the list, e.g. `<StudioFilterBar />`. */
+  toolbar?: ReactNode;
+  /** Between the toolbar and the list, e.g. `<StudioHistogram />`. */
+  chart?: ReactNode;
+  /** Renders the list error; defaults to `TracesExplorer.ListError`. */
+  renderError?: (args: StudioErrorRenderArgs) => ReactNode;
+  /** Next to the list, e.g. `<StudioPanel />`. */
+  children?: ReactNode;
 };
 
+/**
+ * The explorer with Studio's records. It calls the data hooks of the page (capabilities, list, filter
+ * fields) and picks every state right here: the page skeleton until the capabilities answer, the body's
+ * skeleton until the fields are discovered, the list's skeleton, its error and its paging footer.
+ */
 export function StudioTracesExplorer({
   selection,
   filters,
@@ -89,32 +132,85 @@ export function StudioTracesExplorer({
   feedbackOptions,
   initialFilters,
   traceHref,
+  frame,
+  toolbar,
+  chart,
+  renderError,
   children,
 }: StudioTracesExplorerProps) {
-  const { data, isLoading } = useObservabilityCapabilities();
-  const capabilities = { data, isLoading };
+  const capabilities = useTracesCapabilities();
   const columns = useTraceColumnPreferences();
-  const traces = useTracesListQuery({
-    filters,
-    sort,
-    columns: columns.preferences,
-    capabilities,
-    features,
-    rootSource,
+  const list = useTracesListSource(
+    useTracesListRequest({
+      filters,
+      sort,
+      columns: columns.preferences,
+      capabilities: capabilities.data,
+      features,
+      rootSource,
+    }),
+  );
+  const discovery = useTraceMetadataFilterFields(
+    useTracesDiscoveryRequest({ filters, capabilities: capabilities.data, features }),
+  );
+  const { usageEnabled } = resolveTraceUsageColumns(
+    columns.preferences,
+    metricsSupport,
+    resolveTracesSupport(capabilities.data, features),
+  );
+  const { data: usage } = useTraceUsage({
+    traceIds: (list.data ?? []).map(trace => trace.traceId),
+    enabled: usageEnabled && !!list.data,
+    // Refreshes with the list's polling.
+    autoRefetch: list.autoRefetch,
   });
-  const discovery = useTracesDiscoveryQuery({ filters, capabilities, features });
+
+  if (capabilities.isLoading) return <TracesPageSkeleton columnPreferences={columns.preferences} />;
 
   const inputs: StudioInputs = {
     selection,
     filters,
-    capabilities,
+    capabilities: capabilities.data,
     features,
     rootSource,
-    columns: columns.preferences,
-    metricsSupport,
     traceHref,
-    traces,
   };
+  // A failed page waits for the reader's retry, instead of asking again on every scroll.
+  const canLoadMore = list.hasNextPage && !list.error && !list.isFetching;
+  // The rows loaded before a failed page stay above its retry.
+  const pageFailed = list.isFetchNextPageError && !list.isFetching;
+  const footer = (
+    <>
+      {list.isFetchingNextPage && <TracesExplorer.LoadingMore />}
+      {pageFailed && <TracesExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
+      {canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
+    </>
+  );
+  const listError =
+    list.error &&
+    !list.isFetchNextPageError &&
+    (renderError ? (
+      renderError({ error: list.error, refetch: list.refetch, isFetching: list.isFetching })
+    ) : (
+      <TracesExplorer.ListError error={list.error} />
+    ));
+  const tracesList = (
+    <TracesExplorer.List>
+      <TracesExplorer.ListHeader />
+      <TracesExplorer.ListEmpty />
+      <TracesExplorer.ListRows usage={usage} />
+      {footer}
+    </TracesExplorer.List>
+  );
+  const listSlot = list.isLoading ? <TracesExplorer.ListSkeleton /> : tracesList;
+  const body = discovery.isLoading ? (
+    <TracesExplorer.Skeleton />
+  ) : (
+    <TracesExplorer.Body toolbar={toolbar} chart={chart} fallback={listError}>
+      {listSlot}
+      {children}
+    </TracesExplorer.Body>
+  );
 
   return (
     <StudioInputsContext.Provider value={inputs}>
@@ -126,8 +222,8 @@ export function StudioTracesExplorer({
         onSortChange={onSortChange}
         columns={columns.preferences}
         onColumnsChange={columns.setPreferences}
-        capabilities={capabilities}
-        traces={traces}
+        capabilities={capabilities.data}
+        traces={list.data}
         discovery={discovery}
         scope={scope}
         metricsSupport={metricsSupport}
@@ -136,84 +232,315 @@ export function StudioTracesExplorer({
         feedbackOptions={feedbackOptions}
         initialFilters={initialFilters}
       >
-        {children}
+        {frame ? (
+          // The pinned controls wait with the body for the filter fields; the tabs do not.
+          <TracesExplorer.Layout {...frame} actionRow={discovery.isLoading ? undefined : frame.actionRow}>
+            {body}
+          </TracesExplorer.Layout>
+        ) : (
+          body
+        )}
       </TracesExplorer>
     </StudioInputsContext.Provider>
   );
 }
 
+/** `TracesExplorer.SavedViews` with the views of the store above, over the explorer's columns. */
+export function StudioSavedViews(urlState: Pick<UseObservabilitySavedViewsArgs, 'searchParams' | 'setSearchParams'>) {
+  const columns = useTracesColumns();
+  const store = useHostSavedViewRecords('traces');
+  const views = useObservabilitySavedViews({ page: 'traces', store, ...urlState, columns });
+  if (!views) return null;
+  return <TracesExplorer.SavedViews views={views} />;
+}
+
 /** `TracesExplorer.FilterBar` with Studio's suggestions. */
 export function StudioFilterBar() {
   const { filters, capabilities, features } = useStudioInputs();
-  const suggestions = useTracesFilterSuggestionsQuery({ filters, capabilities, features });
+  const suggestions = useTraceFilterSuggestions(useTracesFilterSuggestionsRequest({ filters, capabilities, features }));
   return <TracesExplorer.FilterBar suggestions={suggestions} />;
 }
 
-/** `TracesExplorer.Histogram` with Studio's counts. */
+/** `TracesExplorer.Histogram` with Studio's counts, or its skeleton or error. */
 export function StudioHistogram() {
   const { filters, capabilities, features, rootSource } = useStudioInputs();
-  return <TracesExplorer.Histogram data={useTracesHistogramQuery({ filters, capabilities, features, rootSource })} />;
-}
-
-/** `TracesExplorer.List` with Studio's usage. */
-export function StudioList() {
-  const { capabilities, features, columns, metricsSupport, traces } = useStudioInputs();
-  const { usageEnabled } = resolveTraceUsageColumns(
-    columns,
-    metricsSupport,
-    resolveTracesSupport(capabilities, features),
+  const { data, isLoading, isUpdating, error } = useTracesHistogram(
+    useTracesHistogramRequest({ filters, capabilities, features, rootSource }),
   );
-  const usage = useTracesUsageQuery({ traceIds: traces.rows.map(row => row.traceId), enabled: usageEnabled });
-  return <TracesExplorer.List usage={usage} />;
+  if (isLoading) return <TracesExplorer.HistogramSkeleton />;
+  if (error) return <TracesExplorer.HistogramError />;
+  // The store can't count these filters: no chart.
+  if (!data) return null;
+  const chart = <TracesExplorer.Histogram data={data} />;
+  if (isUpdating) return <TracesExplorer.HistogramUpdating>{chart}</TracesExplorer.HistogramUpdating>;
+  return chart;
 }
 
-/** `TracesExplorer.Panel` with Studio's records, adapters and navigation; `props` override them. */
-export function StudioPanel(props: Partial<TracesExplorerPanelProps>) {
-  const { selection, capabilities, features, columns, metricsSupport, traceHref, traces } = useStudioInputs();
-  const support = resolveTracesSupport(capabilities, features);
-  const trace = useOpenTraceQuery({ selection, traces, capabilities, features, columns, metricsSupport });
-  const studioNavigation = useStudioTraceNavigation();
-  const { navigate, paths } = useLinkComponent();
-  const scorers = useScorers();
-  const triggerScorer = useTriggerScorer();
-  const download = useDownloadTraceJson();
+export type StudioPanelProps = {
+  /** The host's own span view in place of the explorer's span tree. */
+  spans?: ReactNode;
+  /** Offers "Add to dataset" with the dataset dialog. Defaults to on. */
+  withDatasetDialog?: boolean;
+  /** Keeps the span column open with no span selected. */
+  keepSpan?: boolean;
+};
 
+/**
+ * `TracesExplorer.Panel` composed the way Studio composes it, each slot loading what it draws through the
+ * Mastra client and picking its skeleton, error or part.
+ */
+export function StudioPanel({ spans: ownSpans, withDatasetDialog = true, keepSpan }: StudioPanelProps) {
+  const { selection, capabilities, features, traceHref } = useStudioInputs();
+  const support = resolveTracesSupport(capabilities, features);
+  const { usageEnabled } = useTraceUsageColumns();
+  const { rows } = useTracesList();
+  const trace = useTraceOrBranchSpans({ traceId: selection.traceId ?? null, listMode: 'traces', anchorSpanId: null });
+  const usage = useOpenTraceUsage({
+    traceId: selection.traceId,
+    listedTraceIds: (rows ?? []).map(row => row.traceId),
+    enabled: usageEnabled && !!rows,
+  });
+  const studioNavigation = useStudioTraceNavigation();
+  const { navigate } = useLinkComponent();
+  const navigation = {
+    ...studioNavigation,
+    onOpenTrace: traceHref ? (id: string) => navigate(traceHref(id)) : undefined,
+  };
   return (
     <TracesExplorer.Panel
-      trace={trace}
-      spans={<TracesExplorer.Spans traceSpans={trace?.fullTrace?.spans} />}
-      navigation={{ ...studioNavigation, onOpenTrace: traceHref ? traceId => navigate(traceHref(traceId)) : undefined }}
-      scorers={scorers.data}
-      isLoadingScorers={scorers.isLoading}
-      onTriggerScorer={triggerScorer.mutateAsync}
-      onDownload={download.download}
-      isDownloading={download.isPending}
-      renderMessages={messages => <LiveTraceMessages {...messages} />}
-      spanInput={<LiveSpanInput />}
-      spanOutput={<LiveSpanOutput />}
-      renderFeedback={feedback => <TraceFeedbackTab {...feedback} />}
-      renderSpanFeedback={feedback => <SpanFeedbackTab {...feedback} />}
-      renderScores={({ traceId, rootSpanId, onScoreSelect }) => (
-        <TraceScoresList traceId={traceId} spanId={rootSpanId} onScoreSelect={onScoreSelect} />
-      )}
-      renderThread={thread => (
-        <TraceThreadPanel
-          {...thread}
-          withQueryTrace={support.withQueryTrace}
-          withFeedback={support.withFeedback}
-          onOpenScore={() => {}}
-        />
-      )}
-      renderDatasetDialog={dialog => <StudioTraceDatasetItemDialog {...dialog} />}
-      onOpenScoreTrace={(traceId, spanId) => navigate(paths.traceLink(traceId, spanId))}
-      renderScoreDatasetDialog={dialog => <ScoreAsItemDialog {...dialog} />}
-      {...props}
+      spans={trace.spans}
+      anchorSpanId={trace.anchorSpanId}
+      navigation={navigation}
+      keepSpan={keepSpan}
+    >
+      <TracesExplorer.PanelFrame
+        header={
+          <TracePanel.Header
+            navigation={<TracesExplorer.PanelNavigation />}
+            title={<TracePanel.TraceId />}
+            actions={
+              <>
+                <TracePanel.ScoreButton />
+                {withDatasetDialog && <TracesExplorer.DatasetButton />}
+                <TracePanel.OpenPageButton />
+                <StudioDownloadButton />
+                <TracePanel.CloseButton />
+              </>
+            }
+          />
+        }
+        summary={<StudioSummary usage={usage} />}
+        body={
+          <TracePanel.Body
+            side={<StudioSide withFeedback={support.withFeedback} />}
+            main={
+              <TracePanel.Main
+                toolbar={
+                  <TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />
+                }
+                notices={<TracePanel.RootError />}
+                spans={ownSpans ?? <StudioSpans />}
+              />
+            }
+            span={<StudioSpanDetail />}
+          />
+        }
+        dialogs={<StudioScoreDialog />}
+      />
+      <StudioThreadDrawer />
+      <StudioScoreDrawer />
+      {withDatasetDialog && <StudioDatasetDialog />}
+    </TracesExplorer.Panel>
+  );
+}
+
+/** The open trace's spans with their payloads, shared by the parts that enrich their view with them. */
+function useFullTrace() {
+  const { traceId } = useTracePanel();
+  return useTraceSpans({ traceId, passive: true, queryOptions: { enabled: !!traceId } });
+}
+
+/** The summary row, held by its skeleton until the trace lands. */
+function StudioSummary({ usage }: { usage?: TraceUsageSummary }) {
+  const { isLoading } = useFullTrace();
+  if (isLoading) return <TracePanel.SummarySkeleton />;
+  return (
+    <TracePanel.Summary
+      entity={<TracePanel.Entity />}
+      status={<TracePanel.Status />}
+      stats={<TracePanel.Stats usage={usage} />}
     />
   );
 }
 
-/** Studio's dataset dialog: the trace loads once the dialog opens, and the dialog gets it as props. */
-function StudioTraceDatasetItemDialog({ traceId, rootSpanId, isOpen, onClose }: TracesExplorerPanelDatasetDialogArgs) {
+function StudioSpans() {
+  const { data, isLoading, error } = useFullTrace();
+  if (isLoading) return <TracePanel.SpansSkeleton />;
+  if (error) return <TracePanel.SpansError error={error} />;
+  return <TracesExplorer.Spans traceSpans={data?.spans} />;
+}
+
+function StudioMessages() {
+  const { highlightSpans } = useTracesSelection();
+  const { data, isLoading, error } = useFullTrace();
+  if (isLoading) return <TracePanel.MessagesSkeleton />;
+  if (error) return <TracePanel.MessagesError error={error} />;
+  if (!data) return null;
+  return <TracePanel.Messages spans={data.spans} onHighlightSpans={highlightSpans} />;
+}
+
+function StudioSide({ withFeedback }: { withFeedback: boolean }) {
+  const { traceId, rootSpan, anchorSpanId } = useTracePanel();
+  const { selectScore } = useTracesSelection();
+  const trace = useFullTrace();
+  const threadId = getTraceThreadId(rootSpan, anchorSpanId);
+  const threadHasOtherTraces = useThreadHasOtherTraces({ threadId, queryOptions: { enabled: !!threadId } });
+  const feedback = useTraceFeedback({ traceId, queryOptions: { enabled: withFeedback && !!traceId } });
+  if (trace.isLoading) return <TracePanel.SideSkeleton />;
+  return (
+    <TracePanel.Side actions={threadHasOtherTraces && <TracesExplorer.OpenFullThreadButton />}>
+      {threadId && (
+        <TracePanel.SideView value="messages">
+          <StudioMessages />
+        </TracePanel.SideView>
+      )}
+      {withFeedback && (
+        <TracePanel.SideView value="feedback" count={feedback.data?.pagination?.total}>
+          <StudioFeedback />
+        </TracePanel.SideView>
+      )}
+      {rootSpan && (
+        <TracePanel.SideView value="scores">
+          <TraceScoresList traceId={traceId} spanId={rootSpan.spanId} onScoreSelect={selectScore} />
+        </TracePanel.SideView>
+      )}
+    </TracePanel.Side>
+  );
+}
+
+function StudioFeedback() {
+  const { traceId } = useTracePanel();
+  const { feedbackOptions } = useTracesConfig();
+  const create = useCreateFeedback({
+    traceId,
+    contextMode: feedbackOptions?.contextMode,
+    feedbackUserId: feedbackOptions?.feedbackUserId,
+  });
+  return (
+    // Keyed by trace, so a draft typed for one trace never carries into the next.
+    <FeedbackThread key={traceId}>
+      <FeedbackThread.Composer onSubmit={text => create.mutateAsync({ text })} />
+      <StudioFeedbackList />
+    </FeedbackThread>
+  );
+}
+
+/** The trace's page of feedback under the composer: it loads the page, so it picks the state. */
+function StudioFeedbackList() {
+  const { traceId } = useTracePanel();
+  const feedback = useTraceFeedback({ traceId, queryOptions: { enabled: !!traceId } });
+  if (feedback.isLoading) return <FeedbackThread.ListSkeleton />;
+  if (feedback.error) return <FeedbackThread.ListError onRetry={() => void feedback.refetch()} />;
+  if (!feedback.data) return null;
+  return <FeedbackThread.Items items={feedback.data.feedback} />;
+}
+
+/** The record of the span open in the panel. */
+function useOpenSpanDetail() {
+  const { traceId, selectedSpanId } = useTracePanel();
+  return useSpanDetail({
+    traceId,
+    spanId: selectedSpanId,
+    queryOptions: { enabled: !!traceId && !!selectedSpanId },
+  });
+}
+
+function StudioSpanDetail() {
+  const { data } = useOpenSpanDetail();
+  const traceSpans = useFullTrace().data?.spans;
+  return (
+    <TracePanel.SpanDetail span={data?.span} fallback={<StudioSpanDetailState />}>
+      <SpanDataPanel.Tab value="details">
+        <SpanDataPanel.Details />
+      </SpanDataPanel.Tab>
+      <SpanDataPanel.Tab value="input">
+        <SpanDataPanel.Input />
+      </SpanDataPanel.Tab>
+      <SpanDataPanel.Tab value="output">
+        <SpanDataPanel.Output traceSpans={traceSpans} />
+      </SpanDataPanel.Tab>
+    </TracePanel.SpanDetail>
+  );
+}
+
+/** Where the open span's tabs go before its record lands: loading, failed, or unknown to the store. */
+function StudioSpanDetailState() {
+  const { isLoading, error } = useOpenSpanDetail();
+  if (isLoading) return <SpanDataPanelSkeleton />;
+  if (error && !is404NotFoundError(error)) return <SpanDataPanelError error={error} />;
+  return <SpanDataPanelNotFound />;
+}
+
+function StudioScoreDialog() {
+  return (
+    <TracePanel.ScoreDialog>
+      <StudioScorerPicker />
+    </TracePanel.ScoreDialog>
+  );
+}
+
+/** Mounted only while the dialog is open, so the scorers load when the reader asks to score. */
+function StudioScorerPicker() {
+  const scorers = useScorers();
+  const triggerScorer = useTriggerScorer();
+  if (scorers.isLoading) return <TracePanel.ScorerPickerSkeleton />;
+  if (scorers.error) return <TracePanel.ScorerPickerError />;
+  if (!scorers.data) return null;
+  return <TracePanel.ScorerPicker scorers={scorers.data} onTriggerScorer={triggerScorer.mutateAsync} />;
+}
+
+/** Studio's download (its `useDownloadTraceJson`), less the toasts. */
+function StudioDownloadButton() {
+  const fetchTraceSpans = useFetchTraceSpans();
+  const download = async (traceId: string) => downloadJson(`trace-${traceId}.json`, await fetchTraceSpans(traceId));
+  return <TracePanel.DownloadButton onDownload={download} />;
+}
+
+/** The trace's thread, stacked above the trace drawer; its turns are Studio's own composition, not under test here. */
+function StudioThreadDrawer() {
+  const { thread } = useTracesExplorerPanel();
+  return <TraceThreadPanelView {...thread} />;
+}
+
+function StudioScoreDrawer() {
+  const { traceId, rootSpan } = useTracePanel();
+  const { navigate, paths } = useLinkComponent();
+  const { data } = useTraceSpanScores({
+    traceId,
+    spanId: rootSpan?.spanId,
+    queryOptions: { enabled: !!traceId && !!rootSpan },
+  });
+  return (
+    <TracesExplorer.ScoreDrawer
+      scores={data?.scores}
+      onOpenTrace={(id, spanId) => navigate(paths.traceLink(id, spanId))}
+      renderDatasetDialog={dialog => <ScoreAsItemDialog {...dialog} />}
+    />
+  );
+}
+
+/** Studio's dataset dialog: the trace loads once the dialog is asked for, which opens once it has. */
+function StudioDatasetDialog() {
+  const { datasetDialog } = useTracesExplorerPanel();
+  const { isOpen, traceId, rootSpanId, onClose } = datasetDialog;
   const data = useTraceAsItemData({ traceId, rootSpanId, enabled: isOpen });
-  return <TraceDatasetItemDialog {...data} traceId={traceId} isOpen={isOpen} onClose={onClose} />;
+  return (
+    <TraceDatasetItemDialog
+      rootSpan={data.rootSpan}
+      trajectory={data.trajectory}
+      traceId={traceId}
+      isOpen={isOpen && !data.isLoading}
+      onClose={onClose}
+    />
+  );
 }

@@ -21,7 +21,13 @@
     "xiaomi/mimo-v2.6-pro"
   ],
   "reasoning": {
-    "reflection/beam-1.0-501b-a23b": [
+    "tencent/hy4-preview": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high"]
+      }
+    ],
+    "minimax/minimax-m3.1-flash": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
@@ -37,16 +43,10 @@
         "type": "toggle"
       }
     ],
-    "minimax/minimax-m3.1-flash": [
+    "reflection/beam-1.0-501b-a23b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "tencent/hy4-preview": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
       }
     ],
     "deepseek/deepseek-v4.1-flash-1017": [
