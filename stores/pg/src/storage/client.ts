@@ -228,17 +228,20 @@ export interface TxClient {
    * the statements behind a failed one never replace it.
    *
    * A statement issued after `fn` returned, while the flight is still open, throws, and so do a
-   * nested flight and a savepoint inside a flight. Without pipelining, and in a transaction with a
-   * `deadlineAt`, the statements run one after another; members behind a failing one still run
-   * and are rolled back with the transaction. The transaction's `COMMIT` or `ROLLBACK` waits for
-   * the flight, so a member that never settles holds the transaction open.
+   * nested flight and a savepoint inside a flight. Once the flight issued a statement, such a
+   * refusal, or a throw from `fn`, also makes the transaction roll back, even when the caller
+   * catches it. Without pipelining, and in a transaction with a `deadlineAt`, the statements run
+   * one after another; members behind a failing one still run and are rolled back with the
+   * transaction. The transaction's `COMMIT` or `ROLLBACK` waits for the flight, so a member that
+   * never settles holds the transaction open.
    *
    * With `commit: true` the flight sends `COMMIT` behind its statements and ends the transaction;
    * see {@link FlightOptions.commit}.
    *
-   * Optional, so a `TxClient` written by hand without it still fits; the transactions of this
-   * package's `DbClient`s always have it. Call it through {@link runFlight}, which falls back to
-   * running the members one after another on a client without it.
+   * Optional, so a `TxClient` written by hand without it still fits. The transactions that this
+   * package's `tx()` passes to its callback always have it. Code that receives a `TxClient` from
+   * elsewhere checks for `flight` and, when it is missing, issues and awaits the statements itself,
+   * in whatever order that client runs them.
    *
    * @example
    * ```ts
@@ -493,7 +496,14 @@ async function endedByFlight(txClient: TransactionClient): Promise<boolean> {
 /** Whether `pg` sends `value` as it is: an object would go through `JSON.stringify` or `toPostgres`, which can throw. */
 function isSerialized(value: unknown): boolean {
   if (Array.isArray(value)) return value.every(isSerialized);
-  return value === null || typeof value !== 'object' || value instanceof Date || ArrayBuffer.isView(value);
+  return value === null || typeof value !== 'object' || isPlainDate(value) || ArrayBuffer.isView(value);
+}
+
+/** A `Date` whose methods `pg` calls to encode it are `Date`'s own, so encoding it cannot throw. */
+function isPlainDate(value: object): boolean {
+  return (
+    value instanceof Date && Object.getPrototypeOf(value) === Date.prototype && Reflect.ownKeys(value).length === 0
+  );
 }
 
 /**
@@ -706,14 +716,18 @@ export class TransactionClient implements TxClient {
     if (this.#flightCommit) throw new Error('A commit flight ended this transaction; it takes no more statements.');
     const flight = this.#flight;
     if (flight && !flight.accepting) {
-      throw new Error(
-        'A flight is open on this transaction: until it settles, only the statements its function issues synchronously can run.',
+      throw this.#refuse(
+        new Error(
+          'A flight is open on this transaction: until it settles, only the statements its function issues synchronously can run.',
+        ),
       );
     }
     // pg refuses values that are not an array on the client side, without telling the server.
     if (flight?.commit && ((values !== undefined && !Array.isArray(values)) || !isSerialized(values))) {
-      throw new Error(
-        'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
+      throw this.#refuse(
+        new Error(
+          'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
+        ),
       );
     }
     const result = flight?.direct
@@ -762,7 +776,9 @@ export class TransactionClient implements TxClient {
       return Promise.reject(new Error('A commit flight ended this transaction; it takes no more flights.'));
     }
     if (this.#flight) {
-      return Promise.reject(new Error('A flight cannot start while another flight on the same transaction is open.'));
+      return Promise.reject(
+        this.#refuse(new Error('A flight cannot start while another flight on the same transaction is open.')),
+      );
     }
     if (options?.commit && this.#openSavepoints > 0) {
       return Promise.reject(
@@ -788,7 +804,7 @@ export class TransactionClient implements TxClient {
     // A failure kept from before the flight refuses the commit, and stays kept: a caller that catches
     // this too still gets the rollback from tx's drain(), as without flights.
     if (flight.commit && this.#error) throw this.#error.value;
-    let members: T;
+    let members: T | undefined;
     let committing: Promise<CommitReply> | undefined;
     flight.accepting = true;
     try {
@@ -798,6 +814,13 @@ export class TransactionClient implements TxClient {
         // With pipelining, COMMIT goes with the statements; the server answers it with ROLLBACK when one failed.
         if (flight.direct) committing = this.#sendCommit();
       }
+    } catch (error) {
+      // The statements fn issued stay in the transaction. Keep the error, so a caller that catches it
+      // still gets tx's rollback, as for a failed statement, instead of a commit of half a flight.
+      if (flight.statements.length) this.#error ??= { value: error };
+      // Nothing awaits the members once the flight throws here; a rejecting one would go unhandled.
+      for (const member of members ?? []) Promise.resolve(member).catch(() => undefined);
+      throw error;
     } finally {
       flight.accepting = false;
       if (flight.direct && (flight.statements.length || committing)) {
@@ -813,7 +836,7 @@ export class TransactionClient implements TxClient {
         });
       }
     }
-    const outcomes = await Promise.allSettled(members);
+    const outcomes = await Promise.allSettled(members!);
     const failed = outcomes.find(outcome => outcome.status === 'rejected');
     // Without pipelining, COMMIT waits for the statements and is not sent when one failed.
     if (flight.commit && !flight.direct && !failed) {
@@ -827,6 +850,16 @@ export class TransactionClient implements TxClient {
       assertCommitted(reply.result);
     }
     return outcomes.map(outcome => (outcome as PromiseFulfilledResult<unknown>).value) as FlightResults<T>;
+  }
+
+  /**
+   * An error refusing something while a flight is open, kept so `drain()` rethrows it: the open
+   * flight's statements may already be sent, and a caller that catches the refusal must not get a
+   * commit of part of the flight.
+   */
+  #refuse(error: Error): Error {
+    if (this.#flight) this.#error ??= { value: error };
+    return error;
   }
 
   /** Sends a commit flight's `COMMIT` behind its statements; from then on the transaction takes no statement. */
@@ -854,7 +887,10 @@ type CommitReply = { result: QueryResult } | { error: unknown };
  */
 function assertCommitMembers(members: readonly Promise<unknown>[], statements: readonly Promise<unknown>[]): void {
   const issued = new Set(statements);
-  if (members.length !== issued.size || !members.every(member => issued.delete(member))) {
+  // An index loop, not every(): every() skips the holes of a sparse array.
+  let matched = members.length === issued.size;
+  for (let index = 0; matched && index < members.length; index++) matched = issued.delete(members[index]!);
+  if (!matched) {
     throw new Error(
       'A commit flight must return exactly the promises of the statements it issues, one per statement, with nothing wrapped around them.',
     );
