@@ -76,10 +76,16 @@ export interface SerializableToolMetadata {
   id: string;
   /** Tool's name (key in the tools record) */
   name: string;
-  /** Tool's description */
+  /**
+   * Tool's description.
+   * No longer written to `workflowInput.toolsMetadata`; present only on runs stored before that change.
+   */
   description?: string;
-  /** JSON Schema for the tool's input parameters */
-  inputSchema: JSONSchema7;
+  /**
+   * JSON Schema for the tool's input parameters.
+   * No longer written to `workflowInput.toolsMetadata`; present only on runs stored before that change.
+   */
+  inputSchema?: JSONSchema7;
   /** Whether the tool requires human approval before execution */
   requireApproval?: boolean;
   /** Whether the tool has a suspend schema for custom suspension */

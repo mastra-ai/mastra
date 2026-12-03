@@ -26,7 +26,10 @@ import type {
  * Extract serializable metadata from a CoreTool
  * This strips out the execute function and converts the schema to JSON Schema
  */
-export function serializeToolMetadata(name: string, tool: CoreTool): SerializableToolMetadata {
+export function serializeToolMetadata(
+  name: string,
+  tool: CoreTool,
+): SerializableToolMetadata & { inputSchema: JSONSchema7 } {
   // Extract JSON Schema from the parameters
   let inputSchema: JSONSchema7 = { type: 'object' };
 
