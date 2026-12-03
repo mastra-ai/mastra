@@ -2244,6 +2244,27 @@ describe('createLLMExecutionStep gateway provider tools', () => {
 
     expect(primaryStream).toHaveBeenCalledTimes(1);
     expect(fallbackStream).toHaveBeenCalledTimes(2);
+
+    // When the list came back in another order, the entries now ahead of the restored model
+    // were not tried yet: if the restored model fails, they still get their turn.
+    const healthyStream = vi.fn().mockResolvedValueOnce({
+      stream: convertArrayToReadableStream([
+        { type: 'text-delta', textDelta: 'Completed on the model ahead' },
+        { type: 'finish', finishReason: 'stop', usage: testUsage },
+      ]),
+      request: {},
+      response: { headers: undefined },
+      warnings: [],
+    });
+    const reorderedInput = createIterationInput();
+    reorderedInput.fallbackModelId = 'secondary-model';
+    const reorderedRun = await stepWithModels([
+      modelConfig('primary-model', healthyStream),
+      modelConfig('secondary-model', primaryStream),
+    ]).execute(createExecuteParams(reorderedInput));
+
+    expect(healthyStream).toHaveBeenCalledTimes(1);
+    expect(reorderedRun.stepResult.reason).toBe('stop');
   });
 
   it('does not signal a processor retry when aborted during the retry delay', async () => {
