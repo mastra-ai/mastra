@@ -385,7 +385,9 @@ test("stores the user's new city", async () => {
 
 ## Create a recall scorer
 
-Datasets, experiments, and live scoring need a scorer that grades recall on any conversation, including ones your tests don't cover. This scorer asks an LLM judge whether the reply uses facts the user already gave, without asking for them again or contradicting them. `type: 'agent'` lets the same scorer run in experiments and on live agent traffic:
+Datasets, experiments, and live scoring need a scorer that grades recall on any conversation, including ones your tests don't cover. This scorer asks an LLM judge whether the reply uses what the agent knew about the user, without asking again or contradicting it. `type: 'agent'` lets the same scorer run in experiments and on live agent traffic.
+
+The judge sees the same memory the agent saw. Mastra adds working memory to the agent's input as a system message tagged `memory`, and the scorer reads it from `run.input` rather than from storage, which can change after the run. When a dataset item has a `groundTruth`, the judge also requires the reply to include it:
 
 ```typescript title="src/mastra/scorers/recall.ts"
 import { createScorer } from '@mastra/core/evals'
@@ -411,19 +413,32 @@ export const recallScorer = createScorer({
       recalled: z.boolean(),
       reason: z.string(),
     }),
-    createPrompt: ({ run }) => `
+    createPrompt: ({ run }) => {
+      const memoryContext = run.input?.taggedSystemMessages?.memory
+        ?.map(message => message.content)
+        .join('\n')
+
+      return `
+What the agent knew about the customer:
+${memoryContext || '(nothing)'}
+
 Earlier conversation:
 ${getConversationHistoryFromRunInput(run.input) ?? '(none)'}
 
 Customer message:
 ${getUserMessageFromRunInput(run.input)}
 
+Expected fact:
+${run.groundTruth ?? '(none)'}
+
 Agent reply:
 ${getAssistantMessageFromRunOutput(run.output)}
 
-Does the reply use facts the customer already gave, without asking for them again or contradicting them?
-If the customer gave no relevant facts, answer true when the reply doesn't invent any.
-`,
+Does the reply use what the agent knew and the earlier conversation, without asking for it again or contradicting it?
+If there is an expected fact, the reply must include it.
+If the agent knew nothing relevant, answer true only when the reply says it doesn't know and doesn't invent anything.
+`
+    },
   })
   .generateScore(({ results }) => (results.analyzeStepResult.recalled ? 1 : 0))
   .generateReason(({ results }) => results.analyzeStepResult.reason)
