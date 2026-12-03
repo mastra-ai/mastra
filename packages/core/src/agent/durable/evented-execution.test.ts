@@ -19,6 +19,7 @@ import { WorkflowEventProcessor } from '../../workflows/evented/workflow-event-p
 import { Agent } from '../agent';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from '../run-ownership';
 import { AgentThreadLeaseConflictError, agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { agentThreadStreamTopic } from '../thread-stream-topic';
 import { DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds } from './constants';
 import { createEventedAgent } from './create-evented-agent';
 import {
@@ -2784,5 +2785,58 @@ describe('publishProducedRunEnd', () => {
     ],
   ])('ends nothing for %s', async (_, event) => {
     expect(await readsOfMastra(event)).toEqual([]);
+  });
+});
+
+describe('stopAbandonedDurableExecution', () => {
+  const runId = 'run-abandoned';
+  const claim = {
+    executionId: 'execution-1',
+    generation: 3,
+    agentId: 'agent',
+    threadId: 'thread-1',
+    resourceId: 'user-1',
+    threadStream: { streamId: 'stream-1', mode: 'produced' as const, threadId: 'thread-1', resourceId: 'user-1' },
+  };
+
+  /** The thread events published for an abandoned root terminal, `published` as the processor reports it. */
+  async function threadEventsOf(published: boolean) {
+    const pubsub = new EventEmitterPubSub();
+    const events: any[] = [];
+    await pubsub.subscribe(agentThreadStreamTopic('user-1', 'thread-1'), (event: Event) => events.push(event.data));
+    // Only what the abandon path reads: an agent without a pubsub of its own and no storage, so it writes through the
+    // Mastra pubsub.
+    const mastra = {
+      pubsub,
+      getAgentById: () => ({ getPubSub: () => undefined }),
+      getLogger: () => undefined,
+      getStorage: () => undefined,
+      __getRunScope: () => undefined,
+    };
+    const context = new RequestContext();
+    setExecutionClaim(context, runId, claim as never);
+    const event = {
+      type: 'workflow.fail',
+      runId,
+      data: {
+        workflowId: DurableStepIds.AGENTIC_LOOP,
+        requestContext: context.toJSON(),
+        prevResult: { status: 'failed', error: { message: 'stuck' } },
+      },
+    } as unknown as Event;
+    await stopAbandonedDurableExecution(mastra as never, event, published);
+    await pubsub.flush();
+    return events;
+  }
+
+  // No delivery is left to settle the run and no run-stream terminal goes out, so this is the stream's only end.
+  it('ends a produced stream as failed when the processor published no terminal for the run', async () => {
+    expect((await threadEventsOf(false)).filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ runId, streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  it('ends nothing when the processor published a terminal, whose delivery settles the run', async () => {
+    expect(await threadEventsOf(true)).toEqual([]);
   });
 });
