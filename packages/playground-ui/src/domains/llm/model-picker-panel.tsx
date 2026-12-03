@@ -290,9 +290,7 @@ export function ModelPickerPanel({
           scrollAreaViewportClassName={cn(modelPickerStyles.listViewport, sheet && 'max-h-[45dvh]')}
         >
           <CommandEmpty className={modelPickerStyles.empty}>No matching model.</CommandEmpty>
-          {leadingOption &&
-          !browsingMore &&
-          leadingOption.label.toLowerCase().includes(deferredQuery.trim().toLowerCase()) ? (
+          {leadingOption && isLeadingOptionShown(leadingOption.label, deferredQuery, browsingMore) ? (
             <CommandGroup>
               <CommandItem value={`leading:${leadingOption.label}`} onSelect={leadingOption.onSelect}>
                 {leadingOption.icon ? (
@@ -370,4 +368,11 @@ export function ModelPickerPanel({
       {settings ? <div className={cn('shrink-0 border-t border-border p-3', sheet && 'px-4')}>{settings}</div> : null}
     </>
   );
+}
+
+/** The leading option heads the list and stays while a search matches it. Browsing more providers hides it. */
+function isLeadingOptionShown(label: string, query: string, browsingMore: boolean) {
+  const search = query.trim().toLowerCase();
+  if (!search) return !browsingMore;
+  return label.toLowerCase().includes(search);
 }

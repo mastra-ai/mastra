@@ -273,6 +273,24 @@ describe('ModelPicker', () => {
       ).toEqual(['All', 'Anthropic', 'OpenAI', '41 more providers']);
     });
 
+    it('keeps a leading option a search matches while browsing more providers', () => {
+      render(
+        <ModelPicker
+          providers={catalog}
+          onValueChange={() => {}}
+          leadingOption={{ label: 'Auto', selected: true, onSelect: () => {} }}
+          aria-label="Observer model"
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Observer model' }));
+
+      fireEvent.click(screen.getByRole('button', { name: '41 more providers' }));
+      expect(optionNames(screen.getByRole('listbox'))).not.toContain('Auto');
+      fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: 'aut' } });
+
+      expect(optionNames(screen.getByRole('listbox'))).toEqual(['Auto']);
+    });
+
     it('browses the other providers and opens the models of the one picked', () => {
       const list = openPicker(catalog);
 
