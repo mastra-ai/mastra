@@ -6,8 +6,8 @@ import type {
   IntakeRouteListResponse,
 } from '@mastra/client-js';
 import { useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
+import { useRef, useState } from 'react';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
