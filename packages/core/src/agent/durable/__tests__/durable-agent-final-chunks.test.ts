@@ -260,7 +260,9 @@ describe('a worker that cannot rebuild what the run needs', () => {
         tools: { lookup: gatedLookup(gate) },
         // B's workspace store fails every lookup but those the tool build makes. The rebuild looks the
         // workspace up again after it resolved the agent's models, so it fails at that point, where the
-        // step would otherwise go on with a live model and no processors.
+        // step would otherwise go on with a live model and no processors. The check keys on Agent's
+        // private convertTools: if it is renamed, the tool build fails first, before the model list
+        // resolves, and the case without processors fails with "Could not find config for provider".
         workspace: () => {
           if (host === 'B' && !new Error().stack?.includes('convertTools')) {
             throw new Error('workspace store unreachable');
