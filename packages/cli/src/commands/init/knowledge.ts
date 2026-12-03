@@ -338,7 +338,6 @@ export async function enableKnowledge({
     .readFile(path.join(process.cwd(), 'package.json'), 'utf8')
     .then(content => JSON.parse(content) as Record<string, Record<string, string> | undefined>)
     .catch(() => ({}) as Record<string, undefined>);
-  // Missing packages get installed, and ones older than the first release with Knowledge get upgraded.
   const installedVersion = async (name: string) => {
     const installed = await fs
       .readFile(path.join(process.cwd(), 'node_modules', name, 'package.json'), 'utf8')
@@ -347,41 +346,47 @@ export async function enableKnowledge({
     const declared = manifest.dependencies?.[name] ?? manifest.devDependencies?.[name];
     return installed ?? (declared && semver.validRange(declared) ? semver.minVersion(declared)?.version : declared);
   };
-  const packageChanges: Array<{ name: string; from?: string; min?: string }> = [];
   const requirements: Array<[name: string, min: string]> = [
     ['@mastra/core', KNOWLEDGE_MIN_VERSION],
     ['@mastra/server', KNOWLEDGE_MIN_VERSION],
     ...plan.storagePackages.map((name): [string, string] => [name, KNOWLEDGE_STORE_VERSIONS[name]!]),
   ];
   const versions = new Map<string, string | undefined>();
+  const outdated: Array<{ name: string; version: string; min: string }> = [];
   for (const [name, min] of requirements) {
     const version = await installedVersion(name);
     versions.set(name, version);
     const coerced = version ? semver.coerce(version) : null;
-    if (version === undefined ? name === '@mastra/server' : coerced && semver.lt(coerced, min)) {
-      packageChanges.push({ name, from: version, min });
-    }
+    if (version && coerced && semver.lt(coerced, min)) outdated.push({ name, version, min });
   }
-  const needsPackages = packageChanges.length > 0;
-  // Newer releases of these packages expect a matching Core, so when any of them moves, move them all together.
-  if (needsPackages) {
-    for (const [name] of requirements) {
-      const from = versions.get(name);
-      if (from && !packageChanges.some(change => change.name === name)) packageChanges.push({ name, from });
-    }
+  // Upgrading is left to the user, so a project on releases that predate Knowledge stops here, before any edits.
+  if (outdated.length) {
+    const upgrade = requirements
+      .filter(([name]) => versions.get(name) !== undefined)
+      .map(([name]) => `${name}@${versionTag ?? 'latest'}`);
+    const add = depService.packageManager === 'npm' ? 'install' : 'add';
+    p.log.error(
+      [
+        'Knowledge needs newer Mastra packages:',
+        ...outdated.map(({ name, version, min }) => `  ${color.cyan(name)} ${version} (needs ${min} or later)`),
+        '',
+        `Upgrade them, then run ${color.cyan('mastra init --knowledge')} again:`,
+        `  ${color.cyan(`${depService.packageManager} ${add} ${upgrade.join(' ')}`)}`,
+      ].join('\n'),
+    );
+    return { applied: false, manual: false, agentUpdated: false, outcome: 'outdated' } as const;
   }
+  // @mastra/server is released in step with @mastra/core, so the matching version always fits the installed Core.
+  const coreVersion = versions.get('@mastra/core');
+  const serverPackage = versions.get('@mastra/server')
+    ? undefined
+    : `@mastra/server@${coreVersion && semver.valid(coreVersion) ? coreVersion : (versionTag ?? 'latest')}`;
 
   const indexChanged = plan.content !== indexSource;
-  const hasChanges = needsPackages || indexChanged || agentContent !== undefined;
+  const hasChanges = serverPackage !== undefined || indexChanged || agentContent !== undefined;
   // Only rendered when someone will read it, so `--yes` skips the diff entirely.
   const describeChanges = () => [
-    ...packageChanges.map(({ name, from, min }) =>
-      !from
-        ? `Install ${color.cyan(name)}`
-        : min
-          ? `Upgrade ${color.cyan(name)} from ${from} (Knowledge needs ${min} or later)`
-          : `Upgrade ${color.cyan(name)} from ${from} (to stay compatible with the other upgrades)`,
-    ),
+    ...(serverPackage ? [`Install ${color.cyan(serverPackage)}`] : []),
     ...(indexChanged ? [`${color.cyan(relative(indexPath))}\n${renderDiff(indexSource, plan.content)}`] : []),
     ...(agentContent ? [`${color.cyan(relative(agentPath))}\n${renderDiff(agentSource!, agentContent)}`] : []),
   ];
@@ -432,9 +437,7 @@ export async function enableKnowledge({
     return { applied: false, manual: plan.manual.length > 0, agentUpdated: false, outcome } as const;
   }
 
-  if (needsPackages) {
-    await depService.installPackages(packageChanges.map(({ name }) => `${name}@${versionTag ?? 'latest'}`));
-  }
+  if (serverPackage) await depService.installPackages([serverPackage]);
   if (indexChanged) await fs.writeFile(indexPath, plan.content, 'utf8');
   if (agentContent) await fs.writeFile(agentPath, agentContent, 'utf8');
   const updated = [...(indexChanged ? [indexPath] : []), ...(agentContent ? [agentPath] : [])];

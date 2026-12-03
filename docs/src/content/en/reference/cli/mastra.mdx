@@ -1194,7 +1194,7 @@ Set the platform project name to use when Mastra Observability is enabled.
 Add local [Knowledge](/docs/knowledge/overview) to the project.
 
 - In a new project, `mastra init --knowledge` sets up Knowledge in the files it generates. They're new, so it doesn't ask first.
-- In a project that's already initialized, the CLI works out what `src/mastra/index.ts` is missing (a Knowledge instance, its Studio routes, or both), shows the lines it will add there and to the starter agent, and asks before changing anything. Once you agree, it installs `@mastra/server` if the project needs it and adds the lines. When part of the config can't be edited safely, the CLI leaves that part unchanged and prints the code to add.
+- In a project that's already initialized, the CLI works out what `src/mastra/index.ts` is missing (a Knowledge instance, its Studio routes, or both), shows the lines it will add there and to the starter agent, and asks before changing anything. Once you agree, it installs `@mastra/server` if the project needs it and adds the lines. When part of the config can't be edited safely, the CLI leaves that part unchanged and prints the code to add. If `@mastra/core`, `@mastra/server`, or your storage adapter is older than the first release with Knowledge, the CLI changes nothing and prints the command to upgrade them.
 
 #### `--yes`
 

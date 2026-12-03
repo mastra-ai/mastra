@@ -61,6 +61,7 @@ export const initProject = async (args: InitArgs) => {
         const agentFile = existsSync(path.join(mastraDir, 'agents', 'agent.ts')) ? 'agent.ts' : 'weather-agent.ts';
         const { outcome } = await enableKnowledge({ dirPath: mastraDir, versionTag, agentFile, yes: args.yes });
         analytics.trackEvent('cli_knowledge_outcome', { command: 'init', outcome });
+        if (outcome === 'outdated') process.exitCode = 1;
         return;
       }
 

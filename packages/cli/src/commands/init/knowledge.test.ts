@@ -13,6 +13,7 @@ import { enableKnowledge, planMastraKnowledge, renderDiff } from './knowledge';
 vi.mock('@clack/prompts', () => ({
   note: vi.fn(),
   confirm: vi.fn(),
+  log: { error: vi.fn() },
   spinner: () => ({ start: vi.fn(), stop: vi.fn() }),
 }));
 vi.mock('../auth/credentials', () => ({ isInteractive: vi.fn(() => false) }));
@@ -200,20 +201,36 @@ describe('mastra init --knowledge', () => {
   });
 
   it.each([
-    [{}, true],
-    [{ devDependencies: { '@mastra/server': 'latest' } }, false],
-  ])('installs @mastra/server only when package.json lacks it (%j)', async (manifest, installs) => {
+    [{}, '@mastra/server@alpha'],
+    [{ dependencies: { '@mastra/core': '^1.86.0' } }, '@mastra/server@1.86.0'],
+    [{ devDependencies: { '@mastra/server': 'latest' } }, undefined],
+  ])('installs @mastra/server only when package.json lacks it (%j)', async (manifest, installed) => {
     const install = vi.spyOn(DepsService.prototype, 'installPackages').mockResolvedValue(undefined as never);
     const dirPath = await createProject(MASTRA_INDEX);
     await fs.writeFile(path.join(dirPath, '..', '..', 'package.json'), JSON.stringify(manifest));
 
     await enableKnowledge({ dirPath, versionTag: 'alpha', yes: true });
 
-    if (installs) expect(install).toHaveBeenCalledWith(['@mastra/server@alpha']);
+    if (installed) expect(install).toHaveBeenCalledWith([installed]);
     else expect(install).not.toHaveBeenCalled();
   });
 
-  it('upgrades @mastra/core and @mastra/server when they predate Knowledge', async () => {
+  it('shows the @mastra/server install, matched to the installed Core, in the preview', async () => {
+    const dirPath = await createProject(MASTRA_INDEX);
+    await fs.writeFile(
+      path.join(dirPath, '..', '..', 'package.json'),
+      JSON.stringify({ dependencies: { '@mastra/core': '1.90.0' } }),
+    );
+
+    await enableKnowledge({ dirPath });
+
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining('Install @mastra/server@1.90.0'),
+      'Knowledge (alpha)',
+    );
+  });
+
+  it('stops before changing anything when @mastra/core or @mastra/server predate Knowledge', async () => {
     const install = vi.spyOn(DepsService.prototype, 'installPackages').mockResolvedValue(undefined as never);
     const dirPath = await createProject(MASTRA_INDEX);
     await fs.writeFile(
@@ -221,29 +238,14 @@ describe('mastra init --knowledge', () => {
       JSON.stringify({ dependencies: { '@mastra/core': '^1.80.0', '@mastra/server': '1.80.0' } }),
     );
 
-    await enableKnowledge({ dirPath, yes: true });
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ outcome: 'outdated' });
 
-    expect(install).toHaveBeenCalledWith(['@mastra/core@latest', '@mastra/server@latest']);
-    expect(prompts.note).toHaveBeenCalledWith(expect.stringContaining('Updated'), 'Knowledge (alpha)');
-  });
-
-  it('shows the upgrade in the preview', async () => {
-    const dirPath = await createProject(MASTRA_INDEX);
-    await fs.writeFile(
-      path.join(dirPath, '..', '..', 'package.json'),
-      JSON.stringify({ dependencies: { '@mastra/core': '1.90.0', '@mastra/server': '1.80.0' } }),
-    );
-
-    await enableKnowledge({ dirPath });
-
-    expect(prompts.note).toHaveBeenCalledWith(
-      expect.stringContaining('Upgrade @mastra/server from 1.80.0 (Knowledge needs 1.82.0 or later)'),
-      'Knowledge (alpha)',
-    );
-    expect(prompts.note).toHaveBeenCalledWith(
-      expect.stringContaining('Upgrade @mastra/core from 1.90.0 (to stay compatible with the other upgrades)'),
-      'Knowledge (alpha)',
-    );
+    expect(install).not.toHaveBeenCalled();
+    expect(await readIndex(dirPath)).toBe(MASTRA_INDEX);
+    const message = vi.mocked(prompts.log.error).mock.calls[0]![0];
+    expect(message).toContain('@mastra/core 1.80.0 (needs 1.82.0 or later)');
+    expect(message).toContain('@mastra/server 1.80.0 (needs 1.82.0 or later)');
+    expect(message).toContain('install @mastra/core@latest @mastra/server@latest');
   });
 
   it('leaves Knowledge for the user when the Mastra storage cannot hold it', async () => {
@@ -290,7 +292,7 @@ describe('mastra init --knowledge', () => {
     );
   });
 
-  it('upgrades Core and Server along with a storage adapter that predates Knowledge', async () => {
+  it('stops before changing anything when the storage adapter predates Knowledge', async () => {
     const install = vi.spyOn(DepsService.prototype, 'installPackages').mockResolvedValue(undefined as never);
     const index = `import { LibSQLStore } from '@mastra/libsql';\n${MASTRA_INDEX.replace(
       '  agents: { agent },',
@@ -304,20 +306,15 @@ describe('mastra init --knowledge', () => {
       }),
     );
 
-    await enableKnowledge({ dirPath });
-    expect(prompts.note).toHaveBeenCalledWith(
-      expect.stringContaining('Upgrade @mastra/libsql from 1.28.0 (Knowledge needs 1.29.0 or later)'),
-      'Knowledge (alpha)',
-    );
-    // A newer adapter needs a newer Core, so Core and Server move with it.
-    expect(prompts.note).toHaveBeenCalledWith(
-      expect.stringContaining('Upgrade @mastra/core from 1.86.0 (to stay compatible with the other upgrades)'),
-      'Knowledge (alpha)',
-    );
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ outcome: 'outdated' });
 
-    await enableKnowledge({ dirPath, yes: true });
-    expect(install).toHaveBeenCalledWith(['@mastra/libsql@latest', '@mastra/core@latest', '@mastra/server@latest']);
-    expect(await readIndex(dirPath)).toContain(KNOWLEDGE_ENTRY);
+    expect(install).not.toHaveBeenCalled();
+    expect(await readIndex(dirPath)).toBe(index);
+    const message = vi.mocked(prompts.log.error).mock.calls[0]![0];
+    expect(message).toContain('@mastra/libsql 1.28.0 (needs 1.29.0 or later)');
+    expect(message).not.toContain('@mastra/core 1.86.0');
+    // A newer adapter can need a newer Core, so the suggested command upgrades them together.
+    expect(message).toContain('install @mastra/core@latest @mastra/server@latest @mastra/libsql@latest');
   });
 
   it('adds the routes to an existing apiRoutes list, keeping custom routes', async () => {
