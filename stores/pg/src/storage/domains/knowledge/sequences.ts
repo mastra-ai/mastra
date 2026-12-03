@@ -135,18 +135,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #t: ReturnType<typeof tables>;
-  /** Whether the page store would return this page under `read`: live and in a readable scope. */
-  readonly #readable: (pageId: string, read: KnowledgeReadScope) => Promise<boolean>;
 
-  constructor(config: {
-    client: DbClient;
-    schemaName?: string;
-    readable: (pageId: string, read: KnowledgeReadScope) => Promise<boolean>;
-  }) {
+  constructor(config: { client: DbClient; schemaName?: string }) {
     this.#client = config.client;
     this.#schemaName = config.schemaName;
     this.#t = tables(config.schemaName);
-    this.#readable = config.readable;
   }
 
   async init(): Promise<void> {
@@ -488,17 +481,25 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     });
   }
 
+  /** The sequence mark, only when its page is live and readable: checked in the same query as the read. */
+  #readableSequence(alias: string, read: KnowledgeReadScope, params: Params): string {
+    const filter = new ReadFilter(read, params, this.#t.pages);
+    return `JOIN ${this.#t.pages} p ON p."id" = ${alias}."pageId" AND p."deletedAt" IS NULL JOIN ${this.#t.pages} s ON s."id" = p."scopeId" AND ${filter.readable('s')}`;
+  }
+
   async getItem(input: {
     sequenceId: string;
     id: string;
     read: KnowledgeReadScope;
   }): Promise<KnowledgeSequenceItemRecord | null> {
+    const params = new Params();
+    const sequence = params.add(input.sequenceId);
+    const id = params.add(input.id);
     const row = await this.#client.oneOrNone(
-      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" WHERE e."sequenceId" = $1 AND e."id" = $2`,
-      [input.sequenceId, input.id],
+      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${this.#readableSequence('t', input.read, params)} WHERE e."sequenceId" = ${sequence} AND e."id" = ${id}`,
+      params.values,
     );
-    if (!row || !(await this.#readable(input.sequenceId, input.read))) return null;
-    return toItem(row);
+    return row ? toItem(row) : null;
   }
 
   async listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage> {
@@ -510,33 +511,38 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     } = await loadCore();
     checkKnowledgeSequenceReadLimit(input.limit);
     const typeFilter = knowledgeSequenceTypeFilter(input);
-    const marked = await this.#client.oneOrNone(`SELECT "orderBy" FROM ${this.#t.sequences} WHERE "pageId" = $1`, [
-      input.sequenceId,
-    ]);
-    const orderBy: KnowledgeSequenceOrderBy = marked?.orderBy ?? 'timeline';
+    const params = new Params();
+    const sequence = params.add(input.sequenceId);
+    const where = [`e."sequenceId" = ${sequence}`];
+    const readable = this.#readableSequence('t', input.read, params);
+    const marked = await this.#client.oneOrNone(
+      `SELECT t."orderBy" FROM ${this.#t.sequences} t ${readable} WHERE t."pageId" = ${sequence}`,
+      params.values,
+    );
+    // Nothing about a sequence the caller can't read is revealed, its ordering included.
+    if (!marked) return { items: [], nextCursor: null };
+    const orderBy: KnowledgeSequenceOrderBy = marked.orderBy;
     const after = input.cursor ? decodeKnowledgeSequenceCursor(input.cursor, orderBy) : undefined;
-    if (!marked || !(await this.#readable(input.sequenceId, input.read))) return { items: [], nextCursor: null };
-    const key = orderBy === 'position' ? '"position"' : '"occurredAt"';
+    const key = orderBy === 'position' ? 'e."position"' : 'e."occurredAt"';
     const desc = (input.order ?? (orderBy === 'position' ? 'asc' : 'desc')) === 'desc';
-    const args: unknown[] = [input.sequenceId];
-    const arg = (value: unknown) => `$${args.push(value)}`;
-    const where = [`"sequenceId" = $1`];
-    if (!input.includeDeleted) where.push(`"deletedAt" IS NULL`);
-    if (input.since) where.push(`"occurredAt" >= ${arg(input.since.getTime())}`);
-    if (input.until) where.push(`"occurredAt" < ${arg(input.until.getTime())}`);
+    const arg = (value: unknown) => params.add(value);
+    if (!input.includeDeleted) where.push(`e."deletedAt" IS NULL`);
+    if (input.since) where.push(`e."occurredAt" >= ${arg(input.since.getTime())}`);
+    if (input.until) where.push(`e."occurredAt" < ${arg(input.until.getTime())}`);
     if (input.externalParentId !== undefined) {
       const parent = arg(input.externalParentId);
-      where.push(`("externalId" = ${parent} OR "externalParentId" = ${parent})`);
+      where.push(`(e."externalId" = ${parent} OR e."externalParentId" = ${parent})`);
     }
-    if (typeFilter) where.push(typeSql('', typeFilter, arg));
+    if (typeFilter) where.push(typeSql('e.', typeFilter, arg));
     if (after) {
       const value = after.orderBy === 'position' ? after.position : after.occurredAt;
-      where.push(`(${key}, "id") ${desc ? '<' : '>'} (${arg(value)}, ${arg(after.id)})`);
+      where.push(`(${key}, e."id") ${desc ? '<' : '>'} (${arg(value)}, ${arg(after.id)})`);
     }
     const dir = desc ? 'DESC' : 'ASC';
+    // Readability is checked again in the item query, so a page moved or deleted since returns nothing.
     const rows = await this.#client.any(
-      `SELECT * FROM ${this.#t.items} WHERE ${where.join(' AND ')} ORDER BY ${key} ${dir}, "id" ${dir} LIMIT ${arg(input.limit + 1)}`,
-      args,
+      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${readable} WHERE ${where.join(' AND ')} ORDER BY ${key} ${dir}, e."id" ${dir} LIMIT ${arg(input.limit + 1)}`,
+      params.values,
     );
     const items = rows.slice(0, input.limit).map(toItem);
     const last = items[items.length - 1];

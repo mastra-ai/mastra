@@ -281,6 +281,15 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         sequences.listItems({ sequenceId: page.id, read, limit: 10 }).then(r => r.items.length);
       expect(await list(acme)).toBe(1);
       expect(await list({ addresses: ['org:other'], prefixes: [], children: [] })).toBe(0);
+      // A cursor for the other ordering must not reveal how a sequence the caller can't read is ordered.
+      await expect(
+        sequences.listItems({
+          sequenceId: page.id,
+          read: { addresses: ['org:other'], prefixes: [], children: [] },
+          limit: 10,
+          cursor: 'pa_x',
+        }),
+      ).resolves.toEqual({ items: [], nextCursor: null });
 
       const moved = await store.movePage({
         id: page.id,

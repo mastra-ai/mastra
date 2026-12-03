@@ -397,7 +397,6 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     const typeFilter = knowledgeSequenceTypeFilter(input);
     const sequence = this.#s.sequences.get(input.sequenceId);
     if (!sequence || !this.lookup(input.sequenceId, input.read)?.readable) {
-      if (input.cursor) decodeKnowledgeSequenceCursor(input.cursor, sequence?.orderBy ?? 'timeline');
       return { items: [], nextCursor: null };
     }
     const cursor = input.cursor ? decodeKnowledgeSequenceCursor(input.cursor, sequence.orderBy) : undefined;

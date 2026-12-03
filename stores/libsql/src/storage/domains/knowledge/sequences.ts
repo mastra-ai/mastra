@@ -112,6 +112,15 @@ const toSequence = (row: Row): KnowledgeSequenceRecord => ({
 });
 
 /** The `types`/`untyped` filter as a predicate on `type`. */
+/** Joins `alias`'s sequence page, only when it is live and readable under `read`. */
+function readableSequence(alias: string, read: KnowledgeReadScope): { sql: string; args: InValue[] } {
+  const readable = pageReadable('p', read);
+  return {
+    sql: `JOIN "${PAGES}" p ON p.id = ${alias}.pageId AND p.deletedAt IS NULL AND ${readable.sql}`,
+    args: readable.args,
+  };
+}
+
 function typeSql(alias: string, filter: { types: string[]; untyped: boolean }): { sql: string; args: InValue[] } {
   const terms: string[] = [];
   const args: InValue[] = [];
@@ -131,17 +140,10 @@ function typeSql(alias: string, filter: { types: string[]; untyped: boolean }): 
 export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   readonly #read: Executor;
   readonly #transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
-  /** Whether the page store would return this page under `read`: live and in a readable scope. */
-  readonly #readable: (pageId: string, read: KnowledgeReadScope) => Promise<boolean>;
 
-  constructor(config: {
-    read: Executor;
-    transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
-    readable: (pageId: string, read: KnowledgeReadScope) => Promise<boolean>;
-  }) {
+  constructor(config: { read: Executor; transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R> }) {
     this.#read = config.read;
     this.#transaction = config.transaction;
-    this.#readable = config.readable;
   }
 
   /** Statements for the Knowledge store's reset batch: drop the sequence tables. */
@@ -514,12 +516,12 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     id: string;
     read: KnowledgeReadScope;
   }): Promise<KnowledgeSequenceItemRecord | null> {
+    const readable = readableSequence('t', input.read);
     const { rows } = await this.#read.execute({
-      sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId WHERE e.sequenceId = ? AND e.id = ?`,
-      args: [input.sequenceId, input.id],
+      sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId ${readable.sql} WHERE e.sequenceId = ? AND e.id = ?`,
+      args: [...readable.args, input.sequenceId, input.id],
     });
-    if (!rows[0] || !(await this.#readable(input.sequenceId, input.read))) return null;
-    return toItem(rows[0]);
+    return rows[0] ? toItem(rows[0]) : null;
   }
 
   async listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage> {
@@ -531,48 +533,49 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     } = await loadCore();
     checkKnowledgeSequenceReadLimit(input.limit);
     const typeFilter = knowledgeSequenceTypeFilter(input);
+    const readable = readableSequence('t', input.read);
     const marked = (
       await this.#read.execute({
-        sql: `SELECT "orderBy" FROM "${T.sequences}" WHERE pageId = ?`,
-        args: [input.sequenceId],
+        sql: `SELECT t."orderBy" FROM "${T.sequences}" t ${readable.sql} WHERE t.pageId = ?`,
+        args: [...readable.args, input.sequenceId],
       })
     ).rows[0];
-    const orderBy = (marked ? String(marked.orderBy) : 'timeline') as KnowledgeSequenceOrderBy;
+    // Nothing about a sequence the caller can't read is revealed, its ordering included.
+    if (!marked) return { items: [], nextCursor: null };
+    const orderBy = String(marked.orderBy) as KnowledgeSequenceOrderBy;
     const after = input.cursor ? decodeKnowledgeSequenceCursor(input.cursor, orderBy) : undefined;
-    if (!marked || !(await this.#readable(input.sequenceId, input.read))) {
-      return { items: [], nextCursor: null };
-    }
-    const key = orderBy === 'position' ? 'position' : 'occurredAt';
+    const key = orderBy === 'position' ? 'e.position' : 'e.occurredAt';
     const desc = (input.order ?? (orderBy === 'position' ? 'asc' : 'desc')) === 'desc';
-    const where = ['sequenceId = ?'];
-    const args: InValue[] = [input.sequenceId];
-    if (!input.includeDeleted) where.push('deletedAt IS NULL');
+    const where = ['e.sequenceId = ?'];
+    const args: InValue[] = [...readable.args, input.sequenceId];
+    if (!input.includeDeleted) where.push('e.deletedAt IS NULL');
     if (input.since) {
-      where.push('occurredAt >= ?');
+      where.push('e.occurredAt >= ?');
       args.push(input.since.getTime());
     }
     if (input.until) {
-      where.push('occurredAt < ?');
+      where.push('e.occurredAt < ?');
       args.push(input.until.getTime());
     }
     if (input.externalParentId !== undefined) {
-      where.push('(externalId = ? OR externalParentId = ?)');
+      where.push('(e.externalId = ? OR e.externalParentId = ?)');
       args.push(input.externalParentId, input.externalParentId);
     }
     if (typeFilter) {
-      const filter = typeSql('', typeFilter);
+      const filter = typeSql('e.', typeFilter);
       where.push(filter.sql);
       args.push(...filter.args);
     }
     if (after) {
       const op = desc ? '<' : '>';
       const value = after.orderBy === 'position' ? after.position : after.occurredAt;
-      where.push(`(${key} ${op} ? OR (${key} = ? AND id ${op} ?))`);
+      where.push(`(${key} ${op} ? OR (${key} = ? AND e.id ${op} ?))`);
       args.push(value, value, after.id);
     }
     const dir = desc ? 'DESC' : 'ASC';
+    // Readability is checked again in the item query, so a page moved or deleted since returns nothing.
     const { rows } = await this.#read.execute({
-      sql: `SELECT * FROM "${T.items}" WHERE ${where.join(' AND ')} ORDER BY ${key} ${dir}, id ${dir} LIMIT ?`,
+      sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId ${readable.sql} WHERE ${where.join(' AND ')} ORDER BY ${key} ${dir}, e.id ${dir} LIMIT ?`,
       args: [...args, input.limit + 1],
     });
     const items = rows.slice(0, input.limit).map(toItem);
