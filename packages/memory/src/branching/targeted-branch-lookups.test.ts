@@ -1,8 +1,12 @@
-import { MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY, MASTRA_THREAD_BRANCH_STATE_METADATA_KEY } from '@mastra/core/memory';
+import {
+  MASTRA_THREAD_BRANCH_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_STATE_METADATA_KEY,
+} from '@mastra/core/memory';
 import type { MastraDBMessage } from '@mastra/core/memory';
 import { InMemoryStore } from '@mastra/core/storage';
 import type { MemoryStorage, StorageListThreadsInput } from '@mastra/core/storage';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Memory } from '../index';
 
@@ -156,5 +160,102 @@ describe('branch bookkeeping uses targeted thread lookups', () => {
     await expect(
       memory.listThreads({ filter: { metadata: { [MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY]: 'root' } } }),
     ).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
+  });
+});
+
+describe('thread lists stay bounded', () => {
+  let memory: Memory;
+  let store: MemoryStorage;
+  let listInputs: StorageListThreadsInput[];
+
+  async function markPending(threadId: string) {
+    const raw = (await store.getThreadById({ threadId }))!;
+    const metadata = raw.metadata!;
+    await store.updateThread({
+      id: threadId,
+      title: raw.title ?? '',
+      metadata: {
+        ...metadata,
+        [MASTRA_THREAD_BRANCH_METADATA_KEY]: {
+          ...(metadata[MASTRA_THREAD_BRANCH_METADATA_KEY] as object),
+          state: 'pending',
+        },
+        [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'pending',
+      },
+    });
+  }
+
+  async function readAllPages(perPage: number) {
+    const pages = [];
+    for (let page = 0; ; page += 1) {
+      const result = await memory.listThreads({ filter: { resourceId }, page, perPage });
+      pages.push(result);
+      if (!result.hasMore) return pages;
+    }
+  }
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-02-01T00:00:00.000Z') });
+    memory = new Memory({ storage: new InMemoryStore() });
+    store = (await memory.storage.getStore('memory'))!;
+    await memory.createThread({ threadId: 'root', resourceId });
+    await memory.saveMessages({ messages: [message('fork', 'root', forkTime)] });
+    for (let index = 0; index < 6; index += 1) {
+      vi.advanceTimersByTime(1);
+      await memory.createThread({ threadId: `plain-${index}`, resourceId });
+    }
+    listInputs = [];
+    const listThreads = store.listThreads.bind(store);
+    vi.spyOn(store, 'listThreads').mockImplementation(async input => {
+      listInputs.push(input);
+      return listThreads(input);
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reads only the requested page of a list without branches', async () => {
+    const expected = (await store.listThreads({ filter: { resourceId }, perPage: false })).threads.map(t => t.id);
+    listInputs.length = 0;
+
+    const pages = await readAllPages(3);
+
+    expect(pages.flatMap(page => page.threads.map(thread => thread.id))).toEqual(expected);
+    expect(pages.map(page => [page.total, page.hasMore])).toEqual([
+      [7, true],
+      [7, true],
+      [7, false],
+    ]);
+    expect(listInputs.every(input => input.perPage !== false && input.perPage! <= 3)).toBe(true);
+  });
+
+  it('hides pending branches with exact totals and page boundaries', async () => {
+    const branches = [];
+    for (let index = 0; index < 4; index += 1) {
+      vi.advanceTimersByTime(1);
+      branches.push(await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' }));
+    }
+    await markPending(branches[1]!.thread.id);
+    await markPending(branches[2]!.thread.id);
+    const pendingIds = [branches[1]!.thread.id, branches[2]!.thread.id];
+    const expected = (await store.listThreads({ filter: { resourceId }, perPage: false })).threads
+      .map(t => t.id)
+      .filter(id => !pendingIds.includes(id));
+    expect(expected).toHaveLength(9);
+    listInputs.length = 0;
+
+    const pages = await readAllPages(4);
+
+    expect(pages.flatMap(page => page.threads.map(thread => thread.id))).toEqual(expected);
+    expect(pages.map(page => [page.threads.length, page.total, page.hasMore])).toEqual([
+      [4, 9, true],
+      [4, 9, true],
+      [1, 9, false],
+    ]);
+    // Page n reads through its own end plus the two hidden rows, never the whole list.
+    expect(listInputs.every(input => input.perPage !== false)).toBe(true);
+    expect(Math.max(...listInputs.map(input => input.perPage as number))).toBe(2 * 4 + 4 + 2);
   });
 });
