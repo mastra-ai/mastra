@@ -63,7 +63,7 @@ function TimeseriesView({ widget, view, heading: own, page, onDrilldown, alert, 
   // Drilldown, then the alert, then the expand link and the host's actions.
   const heading = withAction(
     own,
-    alertAction(alert, widget, view, { page, values: timeseriesAlertValues(view.options) }),
+    alertAction(alert, widget, view, { page, values: timeseriesAlertValues(view.options) }, own),
   );
   const { options } = view;
   const sent = results.filter(r => r !== undefined);

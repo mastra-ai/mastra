@@ -55,12 +55,18 @@ export function ScoresWidget({
       heading={withAction(
         heading,
         // The scorers' means over the range: what the card's lines average to.
-        alertAction(alert, widget, view, {
-          page: gate.page,
-          values: [
-            { label: view.label?.trim() || widget.title?.trim() || 'Scores', value: { query: view.options.average } },
-          ],
-        }),
+        alertAction(
+          alert,
+          widget,
+          view,
+          {
+            page: gate.page,
+            values: [
+              { label: view.label?.trim() || widget.title?.trim() || 'Scores', value: { query: view.options.average } },
+            ],
+          },
+          heading,
+        ),
       )}
       view={view}
       page={gate.page}

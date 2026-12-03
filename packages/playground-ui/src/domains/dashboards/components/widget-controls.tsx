@@ -18,9 +18,13 @@ import { IconBell2 } from '@/ds/icons/central/IconBell2';
 import { IconExpand45 } from '@/ds/icons/central/IconExpand45';
 import { cn } from '@/lib/utils';
 
+/** The alert actions' tooltip: the card's heading beside them names what they alert on. */
+const ALERT_TOOLTIP = 'Create alert';
+
 /**
  * Opens the host's alert editor for a view (`href`), or, disabled, says why the view can't become
- * an alert. `label` names the view ("Create alert from Agent runs").
+ * an alert. `label` names the view for screen readers ("Create alert from Agent runs"); the tooltip
+ * says `Create alert` only.
  */
 export function AlertAction({
   action,
@@ -33,7 +37,12 @@ export function AlertAction({
 }) {
   if ('href' in action) {
     return (
-      <MetricsCard.Action label={label} className={onCardHover} render={<LinkComponent href={action.href} />}>
+      <MetricsCard.Action
+        label={label}
+        tooltip={ALERT_TOOLTIP}
+        className={onCardHover}
+        render={<LinkComponent href={action.href} />}
+      >
         <IconBell2 />
       </MetricsCard.Action>
     );
@@ -76,7 +85,13 @@ export function AlertMenu({
   }
   return (
     <DropdownMenu>
-      <DropdownMenu.Trigger variant="ghost" size="icon-sm" tooltip={label} aria-label={label} className={onCardHover}>
+      <DropdownMenu.Trigger
+        variant="ghost"
+        size="icon-sm"
+        tooltip={ALERT_TOOLTIP}
+        aria-label={label}
+        className={onCardHover}
+      >
         <IconBell2 />
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end" className="max-w-80">
@@ -131,7 +146,10 @@ function DisabledAlertAction({ label, reason }: { label: string; reason: string 
   );
 }
 
-/** Opens the host's fuller view of the widget (e.g. its query page), named after the card's `title`. Waits for the card's hover. */
+/**
+ * Opens the host's fuller view of the widget (e.g. its query page), named after the card's `title`
+ * for screen readers; the tooltip says `Expand` only. Waits for the card's hover.
+ */
 export function ExpandAction({
   title,
   href,
@@ -142,7 +160,12 @@ export function ExpandAction({
   LinkComponent: DashboardExpand['LinkComponent'];
 }) {
   return (
-    <MetricsCard.Action label={`Expand ${title}`} className={onCardHover} render={<LinkComponent href={href} />}>
+    <MetricsCard.Action
+      label={`Expand ${title}`}
+      tooltip="Expand"
+      className={onCardHover}
+      render={<LinkComponent href={href} />}
+    >
       <IconExpand45 />
     </MetricsCard.Action>
   );
