@@ -228,17 +228,20 @@ export interface TxClient {
    * the statements behind a failed one never replace it.
    *
    * A statement issued after `fn` returned, while the flight is still open, throws, and so do a
-   * nested flight and a savepoint inside a flight. Without pipelining, and in a transaction with a
-   * `deadlineAt`, the statements run one after another; members behind a failing one still run
-   * and are rolled back with the transaction. The transaction's `COMMIT` or `ROLLBACK` waits for
-   * the flight, so a member that never settles holds the transaction open.
+   * nested flight and a savepoint inside a flight. Once the flight issued a statement, such a
+   * refusal, or a throw from `fn`, also makes the transaction roll back, even when the caller
+   * catches it. Without pipelining, and in a transaction with a `deadlineAt`, the statements run
+   * one after another; members behind a failing one still run and are rolled back with the
+   * transaction. The transaction's `COMMIT` or `ROLLBACK` waits for the flight, so a member that
+   * never settles holds the transaction open.
    *
    * With `commit: true` the flight sends `COMMIT` behind its statements and ends the transaction;
    * see {@link FlightOptions.commit}.
    *
-   * Optional, so a `TxClient` written by hand without it still fits; the transactions of this
-   * package's `DbClient`s always have it. Call it through {@link runFlight}, which falls back to
-   * running the members one after another on a client without it.
+   * Optional, so a `TxClient` written by hand without it still fits. The transactions that this
+   * package's `tx()` passes to its callback always have it. Code that receives a `TxClient` from
+   * elsewhere checks for `flight` and, when it is missing, issues and awaits the statements itself,
+   * in whatever order that client runs them.
    *
    * @example
    * ```ts
