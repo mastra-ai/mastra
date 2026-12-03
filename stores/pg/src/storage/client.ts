@@ -295,6 +295,19 @@ export async function runFlight<const T extends readonly Promise<unknown>[]>(
   return settleInPositionOrder(fn());
 }
 
+/** Transaction clients whose flights send their statements together; see {@link sendsFlightsTogether}. */
+const directFlights = new WeakSet<object>();
+
+/**
+ * Whether a flight on `t` sends its statements to the server together: `t` is a transaction's
+ * client on a pipelined connection, with no `deadlineAt`, and not a pinned client's. Anywhere else a
+ * flight runs its statements one after another, so a statement sent only in case it is needed costs
+ * a round trip of its own; domain code checks this before sending one. Internal to the package.
+ */
+export function sendsFlightsTogether(t: Omit<TxClient, 'batch'>): boolean {
+  return directFlights.has(t);
+}
+
 /**
  * Waits for every member to settle, then throws the rejection that is first in position order or
  * returns the results in position order.
@@ -585,7 +598,7 @@ export class TransactionClient implements TxClient {
       <T>(read: (result: QueryResult, query: string) => T) =>
       (query: string, values?: QueryValues): Promise<T> =>
         this.#statement(query, values, read, true);
-    trustedViews.set(this, {
+    const trusted = {
       none: statement(() => null),
       one: statement(oneRow),
       oneOrNone: statement(oneOrNoneRow),
@@ -595,7 +608,12 @@ export class TransactionClient implements TxClient {
       query: statement(result => result),
       batch: promises => this.batch(promises),
       flight: (fn, flightOptions) => this.flight(fn, flightOptions),
-    } as TxClient);
+    } as TxClient;
+    trustedViews.set(this, trusted);
+    if (this.#direct) {
+      directFlights.add(this);
+      directFlights.add(trusted);
+    }
   }
 
   /** The reply to the `COMMIT` a commit flight sent, or `undefined` when no flight sent one. */

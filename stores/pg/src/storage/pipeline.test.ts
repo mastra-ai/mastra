@@ -8,8 +8,10 @@ import {
   PinnedClientAdapter,
   PoolAdapter,
   runFlight,
+  sendsFlightsTogether,
   TransactionDeadlineError,
   TransactionRolledBackError,
+  trustedTransactionClient,
 } from './client';
 import type { DbClient, TransactionClient, TxClient } from './client';
 import type { Queryable } from './db/run-fencing';
@@ -294,6 +296,20 @@ describe.each([
   it('sends a BEGIN that sets read committed with the first flight of a transaction that only reads until then', async () => {
     await db.tx(reads, { isolationLevel: 'read committed', readOnlyUntilBegin: true });
     expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
+  });
+
+  it('tells domain code whether a flight sends its statements together', async () => {
+    expect(await db.tx(async t => sendsFlightsTogether(t))).toBe(pipeline);
+    expect(await db.tx(async t => sendsFlightsTogether(trustedTransactionClient(t)))).toBe(pipeline);
+    // A deadline and a pinned client run flights one statement at a time.
+    expect(await db.tx(async t => sendsFlightsTogether(t), { deadlineAt: Date.now() + 10_000 })).toBe(false);
+    const client = await pool.connect();
+    try {
+      expect(await new PinnedClientAdapter(pool, client).tx(async t => sendsFlightsTogether(t))).toBe(false);
+    } finally {
+      client.release();
+    }
+    expect(sendsFlightsTogether(txClientWithoutFlight({} as TxClient))).toBe(false);
   });
 
   it('refuses a commit flight while BEGIN is unconfirmed', async () => {
