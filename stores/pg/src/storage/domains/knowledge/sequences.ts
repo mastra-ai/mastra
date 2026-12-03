@@ -626,15 +626,19 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     items: KnowledgeSequenceItemRemoveInput[];
   }): Promise<KnowledgeSequenceItemRemoveResult[]> {
     if (input.items.length === 0) return [];
-    const { planKnowledgeSequenceItemRemoves } = await loadCore();
+    const { planKnowledgeSequenceItemRemoves, KnowledgeSequenceItemInvalidError } = await loadCore();
     const { sequenceId } = input;
     return this.#client.tx(async tx => {
       await this.#lockLive(tx, sequenceId);
-      const before = await this.#items(
-        tx,
-        sequenceId,
-        input.items.map(item => item.externalId),
-      );
+      const before = await this.#items(tx, sequenceId, input.items.map(item => item.externalId).filter(bindable));
+      const unbindable = input.items.findIndex(item => !bindable(item.externalId));
+      if (unbindable !== -1) {
+        planKnowledgeSequenceItemRemoves(sequenceId, input.items.slice(0, unbindable), before);
+        throw new KnowledgeSequenceItemInvalidError(
+          'externalId',
+          'A sequence item ID cannot contain a NUL character on PostgreSQL.',
+        );
+      }
       const { results, writes } = planKnowledgeSequenceItemRemoves(sequenceId, input.items, before);
       return storedResults(results, await this.#write(tx, writes));
     });

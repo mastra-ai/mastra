@@ -193,6 +193,37 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect(read.items).toEqual([]);
   });
 
+  it('reports the first removal refusal before a later NUL ID and leaves retries usable', async () => {
+    const sequenceId = await sequence('remove-nul');
+    await store.sequences!.upsertItems({ sequenceId, items: items(1, 'kept') });
+    const result = await store
+      .sequences!.removeItems({
+        sequenceId,
+        items: [
+          { externalId: 'kept-0', writtenBy: 'slack' },
+          { externalId: 'page:reserved', writtenBy: 'slack' },
+          { externalId: 'bad\u0000id', writtenBy: 'slack' },
+        ],
+      })
+      .catch(error => error);
+    expect(result.name).toBe('KnowledgeSequencePageItemError');
+    const bad = await store
+      .sequences!.removeItems({
+        sequenceId,
+        items: [{ externalId: 'bad\u0000id', writtenBy: 'slack' }],
+      })
+      .catch(error => error);
+    expect(bad.name).toBe('KnowledgeSequenceItemInvalidError');
+    expect(bad.code).not.toBe('25P02');
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.externalId),
+    ).toEqual(['kept-0']);
+    expect(
+      (await store.sequences!.removeItems({ sequenceId, items: [{ externalId: 'kept-0', writtenBy: 'slack' }] }))[0]!
+        .status,
+    ).toBe('removed');
+  });
+
   it('removes 200 items in the formula', async () => {
     const sequenceId = await sequence('remove');
     await store.sequences!.upsertItems({ sequenceId, items: items(200, 'r') });
