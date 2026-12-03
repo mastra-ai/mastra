@@ -388,18 +388,6 @@ for await (const chunk of stream) {
     "outputCost": 1.2
   },
   {
-    "model": "deepinfra/microsoft/phi-4",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 16384,
-    "maxOutput": 16384,
-    "inputCost": 0.07,
-    "outputCost": 0.14
-  },
-  {
     "model": "deepinfra/MiniMaxAI/MiniMax-M3",
     "imageInput": true,
     "audioInput": false,
@@ -767,7 +755,7 @@ for await (const chunk of stream) {
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
-    "maxOutput": 32768,
+    "maxOutput": 131072,
     "inputCost": 0.15,
     "outputCost": 1.875
   },
@@ -808,28 +796,16 @@ for await (const chunk of stream) {
     "outputCost": 4.24
   },
   {
-    "model": "deepinfra/Sao10K/L3-8B-Lunaris-v1-Turbo",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 8192,
-    "maxOutput": 7372,
-    "inputCost": 0.04,
-    "outputCost": 0.05
-  },
-  {
-    "model": "deepinfra/Sao10K/L3.1-70B-Euryale-v2.2",
-    "imageInput": false,
+    "model": "deepinfra/RadixArk/DaisyRose-27B",
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 131072,
-    "maxOutput": 16384,
-    "inputCost": 0.85,
-    "outputCost": 0.85
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.15,
+    "outputCost": 1.875
   },
   {
     "model": "deepinfra/tencent/Hy4",
@@ -875,7 +851,7 @@ for await (const chunk of stream) {
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 131072,
+    "maxOutput": 262144,
     "inputCost": 0.285,
     "outputCost": 0.95
   },

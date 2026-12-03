@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Agent, MastraDBMessage } from '@mastra/core/agent';
+import type { WaitUntilFn } from '@mastra/core/channels';
 import type { Mastra } from '@mastra/core/mastra';
 import { stripClientAuthoredTurnMarks } from '@mastra/core/memory';
 import type { MastraMemory } from '@mastra/core/memory';
@@ -54,7 +55,7 @@ import {
   throwThreadBranchNotFound,
 } from './thread-branching';
 import { createThreadBranchError } from './thread-branching-compat';
-import { enforceThreadAccess, getEffectiveResourceId, getEffectiveThreadId } from './utils';
+import { enforceThreadAccess, getEffectiveResourceId, getEffectiveThreadId, getServerlessOptions } from './utils';
 
 type AgentExecutionInput = Parameters<Agent['generate']>[0];
 type ResolvedAgentModel = Awaited<ReturnType<Agent['getModel']>>;
@@ -423,6 +424,7 @@ async function executeGenerate({
   input,
   requestContext,
   abortSignal,
+  waitUntil,
   threadContext,
 }: {
   agent: Agent;
@@ -434,6 +436,7 @@ async function executeGenerate({
   input: AgentExecutionInput;
   requestContext: RequestContext;
   abortSignal: AbortSignal;
+  waitUntil?: WaitUntilFn;
   threadContext: ThreadExecutionContext | null;
 }) {
   const executionMemory = createExecutionMemory(threadContext);
@@ -448,6 +451,7 @@ async function executeGenerate({
     structuredOutput,
     providerOptions,
     ...(executionMemory ?? {}),
+    serverless: getServerlessOptions(waitUntil),
   };
 
   if (resolvedModel.specificationVersion === 'v1') {
@@ -490,6 +494,7 @@ async function executeStream({
   input,
   requestContext,
   abortSignal,
+  waitUntil,
   threadContext,
 }: {
   agent: Agent;
@@ -501,6 +506,7 @@ async function executeStream({
   input: AgentExecutionInput;
   requestContext: RequestContext;
   abortSignal: AbortSignal;
+  waitUntil?: WaitUntilFn;
   threadContext: ThreadExecutionContext | null;
 }) {
   const executionMemory = createExecutionMemory(threadContext);
@@ -515,6 +521,7 @@ async function executeStream({
     structuredOutput,
     providerOptions,
     ...(executionMemory ?? {}),
+    serverless: getServerlessOptions(waitUntil),
   };
 
   if (resolvedModel.specificationVersion === 'v1') {
@@ -1031,7 +1038,7 @@ export const CREATE_RESPONSE_ROUTE = createRoute({
   tags: ['Responses'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ mastra, requestContext, abortSignal, ...body }) => {
+  handler: async ({ mastra, requestContext, abortSignal, waitUntil, ...body }) => {
     try {
       const {
         agent,
@@ -1060,6 +1067,7 @@ export const CREATE_RESPONSE_ROUTE = createRoute({
           input: executionInput,
           requestContext,
           abortSignal,
+          waitUntil,
           threadContext,
         });
 
@@ -1093,6 +1101,7 @@ export const CREATE_RESPONSE_ROUTE = createRoute({
         input: executionInput,
         requestContext,
         abortSignal,
+        waitUntil,
         threadContext,
       });
 

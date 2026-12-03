@@ -9,6 +9,7 @@ import type {
   GatewayAuthResult,
 } from '../llm/model/gateways';
 import { defaultGateways } from '../llm/model/gateways/defaults';
+import { gatewayChatModelCatalogs } from '../llm/model/gateways/mastra';
 import { InMemoryStore } from '../storage/mock';
 import { AgentController } from './agent-controller';
 import { createMockWorkspace } from './test-utils';
@@ -235,6 +236,8 @@ describe('AgentController.listAvailableModels catalog refresh', () => {
   const MODELS_DEV_URL = 'https://models.dev/api.json';
   let modelsDev: { calls: number; respond: () => Promise<Response> };
   let netlify: { calls: number; respond: () => Promise<Response> };
+  let mastraGateway: { calls: number; respond: () => Promise<Response> };
+  const mastraModels = (ids: string[]) => Response.json({ data: ids.map(id => ({ id, endpoints: ['chat'] })) });
 
   function modelsDevCatalog(models: string[]): Response {
     return Response.json({
@@ -267,6 +270,8 @@ describe('AgentController.listAvailableModels catalog refresh', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     modelsDev = { calls: 0, respond: async () => modelsDevCatalog(['rocket-1']) };
     netlify = { calls: 0, respond: async () => Response.json({ providers: {} }) };
+    mastraGateway = { calls: 0, respond: async () => mastraModels(['openai/gpt-5']) };
+    gatewayChatModelCatalogs.clear();
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -274,6 +279,10 @@ describe('AgentController.listAvailableModels catalog refresh', () => {
         if (url === MODELS_DEV_URL) {
           modelsDev.calls += 1;
           return modelsDev.respond();
+        }
+        if (url === 'https://gateway-api.mastra.ai/v1/models') {
+          mastraGateway.calls += 1;
+          return mastraGateway.respond();
         }
         if (url.startsWith('https://api.netlify.com/')) {
           netlify.calls += 1;
@@ -289,6 +298,61 @@ describe('AgentController.listAvailableModels catalog refresh', () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     delete process.env.ACME_CLOUD_API_KEY;
+    delete process.env.MASTRA_GATEWAY_API_KEY;
+    delete process.env.MASTRA_GATEWAY_VERSION;
+  });
+
+  describe('with a Mastra Gateway key', () => {
+    const hasModel = (models: AvailableModel[], id: string) => models.some(model => model.id.endsWith(id));
+
+    beforeEach(() => {
+      process.env.MASTRA_GATEWAY_API_KEY = 'mskv2_org-key';
+    });
+
+    it('shows a new Gateway list as soon as its background download finishes', async () => {
+      const controller = createController(createFakeGateway());
+      expect(hasModel(await controller.listAvailableModels(), 'openai/gpt-5')).toBe(true);
+
+      const download = Promise.withResolvers<Response>();
+      mastraGateway.respond = () => download.promise;
+      advance(6 * 60_000);
+      expect(hasModel(await withinOneSecond(controller.listAvailableModels()), 'openai/gpt-6')).toBe(false);
+      expect(mastraGateway.calls).toBe(2);
+
+      download.resolve(mastraModels(['openai/gpt-5', 'openai/gpt-6']));
+      await vi.waitFor(async () => {
+        expect(hasModel(await controller.listAvailableModels(), 'openai/gpt-6')).toBe(true);
+      });
+    });
+
+    it('a Gateway list downloaded for another key does not rebuild this catalog', async () => {
+      const gateway = createFakeGateway();
+      const controller = createController(gateway);
+      await controller.listAvailableModels();
+      // The first build sees this key's own list land mid-build, so the next call rebuilds once.
+      await controller.listAvailableModels();
+      expect(gateway.fetchProviders).toHaveBeenCalledTimes(2);
+
+      // Another tenant's key (managed agents serve many) stores its own list.
+      await gatewayChatModelCatalogs.get('https://gateway-api.mastra.ai\nanother-key', async () => ['openai/gpt-6']);
+      await controller.listAvailableModels();
+
+      expect(gateway.fetchProviders).toHaveBeenCalledTimes(2);
+    });
+
+    it('after invalidation, downloads the Gateway list again', async () => {
+      const controller = createController(createFakeGateway());
+      await controller.listAvailableModels();
+
+      mastraGateway.respond = async () => mastraModels(['openai/gpt-5', 'openai/gpt-6']);
+      controller.invalidateAvailableModelsCache();
+      await controller.listAvailableModels();
+
+      await vi.waitFor(async () => {
+        expect(hasModel(await controller.listAvailableModels(), 'openai/gpt-6')).toBe(true);
+      });
+      expect(mastraGateway.calls).toBe(2);
+    });
   });
 
   it('reopening the model list later does not download models.dev again', async () => {

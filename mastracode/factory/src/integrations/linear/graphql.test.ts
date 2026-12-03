@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   collectIssueComments,
   createComment,
+  editIssue,
   getIssue,
   getViewer,
   isLinearNotFound,
@@ -374,6 +375,15 @@ describe('Linear GraphQL operations', () => {
 });
 
 describe('Linear GraphQL errors', () => {
+  it.each([{ success: false }, { success: true, issue: null }, null])(
+    'does not report an edit as successful without a confirmed issue (%j)',
+    async issueUpdate => {
+      const transport = fakeTransport({ data: { issueUpdate } });
+      await expect(editIssue({ transport, id: 'issue-1', teamId: 'team-1' }, { title: 'Changed' })).rejects.toThrow(
+        'Linear did not confirm the issue update.',
+      );
+    },
+  );
   it('maps errors[] to a typed error carrying the extension code', async () => {
     const transport = fakeTransport({
       errors: [{ message: 'Rate limit exceeded', extensions: { code: 'RATELIMITED' } }],

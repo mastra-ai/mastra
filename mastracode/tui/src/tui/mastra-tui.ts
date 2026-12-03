@@ -7,6 +7,7 @@ import type { ChildProcess } from 'node:child_process';
 import type { Component } from '@earendil-works/pi-tui';
 import type { BackgroundCompletionEvent } from '@mastra/code-sdk/agents/background-completion-events';
 import { onEmbedderPackageMissing } from '@mastra/code-sdk/agents/fastembed-subprocess';
+import { pluginSkillRootsOf } from '@mastra/code-sdk/agents/plugin-skill-roots';
 import { getOAuthProviders } from '@mastra/code-sdk/auth/storage';
 import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/model-fallback';
 import type { PendingModelFallback } from '@mastra/code-sdk/model-fallback';
@@ -94,7 +95,7 @@ import type { MastraTUIOptions, TUIState } from './state.js';
 import { createTUIState, getGithubPrSubscriptionsFromMetadata } from './state.js';
 import { updateStatusLine } from './status-line.js';
 import { theme } from './theme.js';
-import { resumeThreadOnStartup } from './thread-startup.js';
+import { resumeThreadOnStartup, startNewThreadOnStartup } from './thread-startup.js';
 import { setCurrentThreadTitle } from './thread-title.js';
 import { offerUpdate } from './update-flow.js';
 
@@ -777,6 +778,7 @@ export class MastraTUI {
     const activePlugins = plugins.filter(plugin => plugin.status === 'active');
     this.state.session.state.set({
       pluginSkillPaths: activePlugins.flatMap(plugin => plugin.skillPaths ?? []),
+      pluginSkillRoots: pluginSkillRootsOf(activePlugins),
       pluginCommandPaths: activePlugins.flatMap(plugin => plugin.commandPaths ?? []),
       pluginInstructions: activePlugins.flatMap(plugin => (plugin.instructions ? [plugin.instructions] : [])),
     });
@@ -846,11 +848,9 @@ export class MastraTUI {
     this.state.ui.start();
 
     // Resume the latest unlocked thread for this directory.
-    const startupResumeIssue = await resumeThreadOnStartup(
-      this.state,
-      this.state.options.resumeThreadId,
-      () => !this.stopped,
-    );
+    const startupResumeIssue = this.state.options.startNewThread
+      ? await startNewThreadOnStartup(this.state)
+      : await resumeThreadOnStartup(this.state, this.state.options.resumeThreadId, () => !this.stopped);
     if (this.stopped) return;
     // A --pack startup applies to whatever thread startup selected, including a
     // resumed one — it overrides the thread's sticky pack for this session.
