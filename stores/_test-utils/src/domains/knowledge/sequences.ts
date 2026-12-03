@@ -7,8 +7,6 @@ import {
   KnowledgeSequenceNotFoundError,
   KnowledgeSequenceOrderByChangeError,
   KnowledgeSequencePageItemError,
-  KnowledgeSequenceParentNestedError,
-  KnowledgeSequenceParentNotFoundError,
   KnowledgeSequencePurgeRefusedError,
   KnowledgeSequenceSchemaInvalidError,
   KnowledgeSequenceTooManyChildrenError,
@@ -135,14 +133,12 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
 
     it('creates an item, then is inert on an identical replay', async () => {
       const { item } = await setup();
-      const created = await item('1', 0, { author: { sourceId: 'U1', name: 'Ada' }, editedAt: null });
+      const created = await item('1', 0, { editedAt: null });
       expect(created.status).toBe('created');
       expect(created.item).toMatchObject({
         externalId: '1',
         body: 'message 1',
         version: 1,
-        author: { sourceId: 'U1', name: 'Ada' },
-        externalParentId: null,
         title: null,
         links: [],
         properties: null,
@@ -152,7 +148,10 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         writtenBy: importer,
       });
       expect(created.item.occurredAt?.getTime()).toBe(at(0).getTime());
-      const replay = await item('1', 0, { author: { sourceId: 'U1', name: 'Ada' } });
+      // Items carry no message-shaped fields; a source's author or thread goes in typed properties.
+      expect(created.item).not.toHaveProperty('author');
+      expect(created.item).not.toHaveProperty('externalParentId');
+      const replay = await item('1', 0);
       expect(replay).toEqual({ status: 'unchanged', item: created.item });
     });
 
@@ -251,32 +250,6 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       expect(rest.items.map(e => e.externalId)).toContain('d');
     });
 
-    it('reads one parent with the items under it, and leaves deleted items out unless asked', async () => {
-      const { item, sequences, page } = await setup();
-      await item('root', 0);
-      await item('other', 1);
-      await item('r1', 2, { externalParentId: 'root' });
-      await item('r2', 9, { externalParentId: 'root' });
-      await sequences.removeItem({ sequenceId: page.id, externalId: 'r1', writtenBy: importer });
-      const thread = await sequences.listItems({
-        sequenceId: page.id,
-        read: 'all',
-        externalParentId: 'root',
-        order: 'asc',
-        limit: 10,
-      });
-      expect(thread.items.map(e => e.externalId)).toEqual(['root', 'r2']);
-      const withDeleted = await sequences.listItems({
-        sequenceId: page.id,
-        read: 'all',
-        externalParentId: 'root',
-        order: 'asc',
-        limit: 10,
-        includeDeleted: true,
-      });
-      expect(withDeleted.items.map(e => e.externalId)).toEqual(['root', 'r1', 'r2']);
-    });
-
     it('reads items only through a live sequence page readable under the read scope, which follows a move', async () => {
       const { store, item, sequences, page, other } = await setup();
       await item('1', 0);
@@ -308,14 +281,9 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       await expect(item('2', 1)).rejects.toBeInstanceOf(KnowledgeSequenceNotFoundError);
     });
 
-    it('stores only the author fields and its own copy of a removal date', async () => {
+    it('stores its own copy of a removal date', async () => {
       const { item, sequences, page } = await setup();
-      const author = { sourceId: 'u1', extra: 'not stored' } as unknown as { sourceId: string };
-      const { item: written } = await item('1', 0, { author });
-      expect(written.author).toStrictEqual({ sourceId: 'u1' });
-      expect((await sequences.getItem({ sequenceId: page.id, id: written.id, read: 'all' }))?.author).toStrictEqual({
-        sourceId: 'u1',
-      });
+      const { item: written } = await item('1', 0);
 
       const deletedAt = at(5);
       await sequences.removeItem({ sequenceId: page.id, externalId: '1', writtenBy: importer, deletedAt });
@@ -517,7 +485,6 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         { type: 'Build' },
         { type: '-build' },
         { type: 'b'.repeat(65) },
-        { externalParentId: 'self' },
       ];
       for (const extra of refused) {
         await expect(item('self', 0, extra), JSON.stringify(extra).slice(0, 80)).rejects.toBeInstanceOf(
@@ -579,51 +546,6 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         status: 'created',
         item: { properties: { a: null, b: [1, 'x', null, { c: true }], d: { c: true } } },
       });
-    });
-
-    it('takes a parent only from the same sequence, one level deep, and a deleted parent still counts', async () => {
-      const { store, scope, item, sequences, page } = await setup();
-      const other = await store.createPage({ parentId: scope.id, key: 'other', name: '#other', provenance: host });
-      await sequences.markSequence({ pageId: other.id });
-      await sequences.upsertItem({
-        resolvedSchema: null,
-        sequenceId: other.id,
-        externalId: 'elsewhere',
-        occurredAt: at(0),
-        body: 'x',
-        writtenBy: importer,
-      });
-
-      await expect(item('orphan', 1, { externalParentId: 'nobody' })).rejects.toBeInstanceOf(
-        KnowledgeSequenceParentNotFoundError,
-      );
-      await expect(item('orphan', 1, { externalParentId: 'elsewhere' })).rejects.toBeInstanceOf(
-        KnowledgeSequenceParentNotFoundError,
-      );
-
-      await item('root', 0);
-      await item('reply', 1, { externalParentId: 'root' });
-      await expect(item('deeper', 2, { externalParentId: 'reply' })).rejects.toBeInstanceOf(
-        KnowledgeSequenceParentNestedError,
-      );
-      // An item with replies can't become a reply itself.
-      await item('top', 3);
-      await expect(item('root', 0, { externalParentId: 'top', editedAt: at(4) })).rejects.toBeInstanceOf(
-        KnowledgeSequenceParentNestedError,
-      );
-
-      await sequences.removeItem({ sequenceId: page.id, externalId: 'root', writtenBy: importer });
-      expect((await item('late', 5, { externalParentId: 'root' })).status).toBe('created');
-      const under = await sequences.listItems({
-        sequenceId: page.id,
-        read: 'all',
-        externalParentId: 'root',
-        order: 'asc',
-        limit: 10,
-      });
-      expect(under.items.map(e => e.externalId)).toEqual(['reply', 'late']);
-      const live = await sequences.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 });
-      expect(live.items.map(e => e.externalId)).toEqual(['reply', 'top', 'late']);
     });
 
     it('filters reads and search by type before the limit, with full pages and no item skipped', async () => {
@@ -773,30 +695,21 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(stored.get('edited')).toEqual(results[2]!.item);
       });
 
-      it('takes a parent written earlier in the same call, and writes nothing when any item is refused', async () => {
+      it('writes nothing when any item is refused', async () => {
         const { page, sequences } = await setup();
-        const results = await sequences.upsertItems({
-          sequenceId: page.id,
-          items: [body('root', 0), body('reply', 1, { externalParentId: 'root' })],
-        });
+        const results = await sequences.upsertItems({ sequenceId: page.id, items: [body('a', 0), body('b', 1)] });
         expect(results.map(result => result.status)).toEqual(['created', 'created']);
         await expect(
           sequences.upsertItems({
             sequenceId: page.id,
-            items: [body('fine', 2), body('orphan', 3, { externalParentId: 'nope' })],
+            items: [body('fine', 2), body('bad', 3, { title: 'two\nlines' })],
           }),
-        ).rejects.toBeInstanceOf(KnowledgeSequenceParentNotFoundError);
-        await expect(
-          sequences.upsertItems({
-            sequenceId: page.id,
-            items: [body('fine', 2), body('deeper', 3, { externalParentId: 'reply' })],
-          }),
-        ).rejects.toBeInstanceOf(KnowledgeSequenceParentNestedError);
+        ).rejects.toBeInstanceOf(KnowledgeSequenceItemInvalidError);
         await expect(
           sequences.upsertItems({ sequenceId: page.id, items: [body('fine', 2), body('page:x', 3)] }),
         ).rejects.toBeInstanceOf(KnowledgeSequencePageItemError);
         const read = await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10, order: 'asc' });
-        expect(read.items.map(i => i.externalId)).toEqual(['root', 'reply']);
+        expect(read.items.map(i => i.externalId)).toEqual(['a', 'b']);
       });
 
       it('reports the first refusal in input order, as single upserts in turn would', async () => {
@@ -804,39 +717,17 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await expect(
           sequences.upsertItems({
             sequenceId: page.id,
-            items: [body('orphan', 0, { externalParentId: 'nope' }), body('bad', 1, { title: 'two\nlines' })],
+            items: [body('page:x', 0), body('bad', 1, { title: 'two\nlines' })],
           }),
-        ).rejects.toBeInstanceOf(KnowledgeSequenceParentNotFoundError);
+        ).rejects.toBeInstanceOf(KnowledgeSequencePageItemError);
         await expect(
           sequences.upsertItems({
             sequenceId: page.id,
-            items: [
-              body('fine', 0),
-              body('bad', 1, { title: 'two\nlines' }),
-              body('orphan', 2, { externalParentId: 'nope' }),
-            ],
+            items: [body('fine', 0), body('bad', 1, { title: 'two\nlines' }), body('page:x', 2)],
           }),
         ).rejects.toBeInstanceOf(KnowledgeSequenceItemInvalidError);
         const read = await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10 });
         expect(read.items).toEqual([]);
-      });
-
-      it('refuses an item gaining a parent while an earlier item in the call is under it', async () => {
-        const { page, sequences } = await setup();
-        await sequences.upsertItems({ sequenceId: page.id, items: [body('a', 0), body('b', 1), body('c', 2)] });
-        await expect(
-          sequences.upsertItems({
-            sequenceId: page.id,
-            items: [body('c', 2, { externalParentId: 'b' }), body('b', 1, { externalParentId: 'a' })],
-          }),
-        ).rejects.toBeInstanceOf(KnowledgeSequenceParentNestedError);
-        // Once the stored reply moves away from `b`, `b` may go under `a` in the same call.
-        await sequences.upsertItems({ sequenceId: page.id, items: [body('c', 2, { externalParentId: 'b' })] });
-        const moved = await sequences.upsertItems({
-          sequenceId: page.id,
-          items: [body('c', 2, { externalParentId: 'a' }), body('b', 1, { externalParentId: 'a' })],
-        });
-        expect(moved.map(result => result.status)).toEqual(['updated', 'updated']);
       });
 
       it('places anchored items in one call exactly where one call per item puts them', async () => {
@@ -1499,7 +1390,6 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           externalId: 'reply',
           body: 'about Goes',
           occurredAt: at(5),
-          externalParentId: `page:${goes.id}`,
           writtenBy: importer,
         });
         expect(reply.status).toBe('created');
@@ -1513,9 +1403,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
             .map(i => i.pageId)
             .sort(),
         ).toEqual([leaves.id, goes.id].sort());
-        expect((await read()).find(i => i.externalId === 'reply')).toMatchObject({
-          externalParentId: `page:${goes.id}`,
-        });
+        expect((await read()).find(i => i.externalId === 'reply')).toMatchObject({ body: 'about Goes' });
         const moved = await pageOf(leaves.id);
         await store.movePage({ id: moved.id, parentId: list.id, expectedVersion: moved.version, provenance: host });
         await consistent();

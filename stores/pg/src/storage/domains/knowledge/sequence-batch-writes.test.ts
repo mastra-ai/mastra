@@ -181,8 +181,8 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect(read.items).toEqual([]);
   });
 
-  it('reports an earlier unstorable mutation before a later missing-parent refusal', async () => {
-    const sequenceId = await sequence('nul-then-orphan');
+  it('reports an earlier unstorable mutation before a later invalid-item refusal', async () => {
+    const sequenceId = await sequence('nul-then-invalid');
     const [first, second] = items(2, 'o');
     const single = await store.sequences!.upsertItem({ sequenceId, ...first!, body: 'a\u0000b' }).catch(e => e);
     const batch = await store
@@ -190,18 +190,18 @@ describe('PostgreSQL bulk sequence item writes', () => {
         sequenceId,
         items: [
           { ...first!, body: 'a\u0000b' },
-          { ...second!, externalParentId: 'missing' },
+          { ...second!, title: 'two\nlines' },
         ],
       })
       .catch(e => e);
     expect(batch).toBeInstanceOf(Error);
-    expect(batch.name).not.toBe('KnowledgeSequenceParentNotFoundError');
+    expect(batch.name).not.toBe('KnowledgeSequenceItemInvalidError');
     expect(batch.message).toBe(single.message);
-    // Ordinary batches don't pay for it: an orphan alone still refuses as a missing parent.
-    const orphan = await store
-      .sequences!.upsertItems({ sequenceId, items: [{ ...second!, externalParentId: 'missing' }] })
+    // Ordinary batches don't pay for it: the invalid item alone still refuses as invalid.
+    const invalid = await store
+      .sequences!.upsertItems({ sequenceId, items: [{ ...second!, title: 'two\nlines' }] })
       .catch(e => e);
-    expect(orphan.name).toBe('KnowledgeSequenceParentNotFoundError');
+    expect(invalid.name).toBe('KnowledgeSequenceItemInvalidError');
     const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
     expect(read.items).toEqual([]);
   });
@@ -218,10 +218,10 @@ describe('PostgreSQL bulk sequence item writes', () => {
         ...row,
         body: i === nulAt ? 'a\u0000b' : `C:\\u0000\\path ${i}`,
       }));
-      rows[40] = { ...rows[40]!, externalParentId: 'missing' };
+      rows[40] = { ...rows[40]!, title: 'two\nlines' };
       const expected =
         nulAt < 0
-          ? 'KnowledgeSequenceParentNotFoundError'
+          ? 'KnowledgeSequenceItemInvalidError'
           : (await store.sequences!.upsertItem({ sequenceId, ...rows[nulAt]! }).catch(e => e)).message;
       let error: Error | undefined;
       const statements = await statementsFor(async () => {
@@ -229,24 +229,23 @@ describe('PostgreSQL bulk sequence item writes', () => {
       });
       expect(error).toBeInstanceOf(Error);
       expect(nulAt < 0 ? error!.name : error!.message).toBe(expected);
-      // The lock, one items read, a children read, and at most one cast per suspect mutation: no replans.
-      expect(statements).toBeLessThanOrEqual(3 + 40);
+      // The lock, one items read, and at most one cast per suspect mutation: no replans.
+      expect(statements).toBeLessThanOrEqual(2 + 40);
       const read = await store.sequences!.listItems({ sequenceId, read: 'all', includeDeleted: true, limit: 100 });
       expect(read.items).toEqual([]);
     },
   );
 
-  it('reports an earlier missing parent before a later item, parent or anchor ID PostgreSQL cannot bind', async () => {
-    const sequenceId = await sequence('orphan-then-nul-id');
+  it('reports an earlier invalid item before a later item or anchor ID PostgreSQL cannot bind', async () => {
+    const sequenceId = await sequence('invalid-then-nul-id');
     const [first, second, third] = items(3, 'n');
-    const orphan = { ...first!, externalParentId: 'missing' };
+    const invalid = { ...first!, title: 'two\nlines' };
     for (const later of [
       { ...second!, externalId: 'n\u0000id' },
-      { ...second!, externalParentId: 'p\u0000id' },
       { ...third!, position: undefined, after: 'a\u0000id' },
     ]) {
-      const batch = await store.sequences!.upsertItems({ sequenceId, items: [orphan, later] }).catch(e => e);
-      expect(batch.name).toBe('KnowledgeSequenceParentNotFoundError');
+      const batch = await store.sequences!.upsertItems({ sequenceId, items: [invalid, later] }).catch(e => e);
+      expect(batch.name).toBe('KnowledgeSequenceItemInvalidError');
     }
     // Alone, the unbindable ID is still refused, by the driver's own error and not an aborted transaction.
     const alone = await store

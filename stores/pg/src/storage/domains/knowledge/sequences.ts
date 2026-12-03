@@ -62,9 +62,6 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "writtenAt" timestamptz NOT NULL,
       "editedAt" timestamptz,
       "deletedAt" timestamptz,
-      "authorSourceId" text,
-      "authorName" text,
-      "externalParentId" text COLLATE "C",
       "type" text COLLATE "C",
       "title" text,
       "body" text,
@@ -79,7 +76,6 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     )`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_order ON ${t.items} ("sequenceId", "occurredAt", "id")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
-    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_parent ON ${t.items} ("sequenceId", "externalParentId", "occurredAt", "id") WHERE "externalParentId" IS NOT NULL`,
   ];
 }
 
@@ -105,11 +101,6 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   writtenAt: new Date(row.writtenAt),
   editedAt: date(row.editedAt),
   deletedAt: date(row.deletedAt),
-  author:
-    row.authorSourceId === null
-      ? null
-      : { sourceId: row.authorSourceId, ...(row.authorName === null ? {} : { name: row.authorName }) },
-  externalParentId: row.externalParentId ?? null,
   type: row.type ?? null,
   title: row.title ?? null,
   body: row.body ?? null,
@@ -131,9 +122,6 @@ const PG_SEQUENCE_ITEM_COLUMNS = [
   'writtenAt',
   'editedAt',
   'deletedAt',
-  'authorSourceId',
-  'authorName',
-  'externalParentId',
   'type',
   'title',
   'body',
@@ -170,17 +158,7 @@ function mayBeUnstorable(value: unknown): boolean {
 async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemUpsertResult[]): Promise<void> {
   for (const { status, item } of results) {
     if ((status !== 'created' && status !== 'updated') || !mayBeUnstorable(item)) continue;
-    const text = [
-      item.externalId,
-      item.externalParentId,
-      item.type,
-      item.title,
-      item.body,
-      item.author?.sourceId,
-      item.author?.name,
-      item.writtenBy,
-      item.placementIdentity,
-    ].join('');
+    const text = [item.externalId, item.type, item.title, item.body, item.writtenBy, item.placementIdentity].join('');
     await tx.one('SELECT $1::text, $2::jsonb, $3::jsonb', [
       text,
       JSON.stringify(item.links),
@@ -306,9 +284,6 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           item.writtenAt,
           item.editedAt,
           item.deletedAt,
-          item.author?.sourceId ?? null,
-          item.author?.name ?? null,
-          item.externalParentId,
           item.type,
           item.title,
           item.body,
@@ -321,7 +296,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         ];
         const at = values.length;
         values.push(...row);
-        return `(${row.map((_, i) => `$${at + i + 1}${i === 14 || i === 15 ? '::jsonb' : ''}`).join(', ')}, NULL)`;
+        return `(${row.map((_, i) => `$${at + i + 1}${i === 11 || i === 12 ? '::jsonb' : ''}`).join(', ')}, NULL)`;
       });
       const stored = await tx.any(
         `INSERT INTO ${this.#t.items} (${PG_SEQUENCE_ITEM_COLUMNS.map(column => `"${column}"`).join(', ')}, "pageId")
@@ -540,13 +515,6 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       const sequence = await this.#lockLive(tx, sequenceId);
       const reads: Parameters<typeof planKnowledgeSequenceItemUpserts>[2] = {
         items: externalIds => this.#items(tx, sequenceId, externalIds.filter(bindable)),
-        children: async externalIds =>
-          (
-            await tx.any(
-              `SELECT "externalId", "externalParentId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalParentId" = ANY($2::text[])`,
-              [sequenceId, externalIds.filter(bindable)],
-            )
-          ).map(row => ({ externalId: row.externalId, externalParentId: row.externalParentId })),
         holders: async positions =>
           (
             await tx.any(
@@ -720,10 +688,6 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     if (!input.includeDeleted) where.push(`e."deletedAt" IS NULL`);
     if (input.since) where.push(`e."occurredAt" >= ${arg(input.since.getTime())}`);
     if (input.until) where.push(`e."occurredAt" < ${arg(input.until.getTime())}`);
-    if (input.externalParentId !== undefined) {
-      const parent = arg(input.externalParentId);
-      where.push(`(e."externalId" = ${parent} OR e."externalParentId" = ${parent})`);
-    }
     if (typeFilter) where.push(typeSql('e.', typeFilter, arg));
     if (after) {
       const value = after.orderBy === 'position' ? after.position : after.occurredAt;

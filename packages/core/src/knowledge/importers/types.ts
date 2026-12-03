@@ -80,10 +80,6 @@ export interface KnowledgeImportSequenceItem {
   occurredAt?: string;
   /** When the source last edited it. */
   editedAt?: string;
-  /** Who wrote it at the source. */
-  author?: { sourceId: string; name?: string };
-  /** The `externalId` of the root item it sits under, such as a reply's message. */
-  externalParentId?: string;
   /** Its kind, e.g. `deploy`, matching a type its item schema declares, or free-form. */
   type?: string;
   /** One line. */

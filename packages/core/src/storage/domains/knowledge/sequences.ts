@@ -27,12 +27,6 @@ export { parseKnowledgeSequenceTime };
 /** At most this many items come back from one read; more continue by cursor. */
 export const MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT = 100;
 
-export interface KnowledgeSequenceItemAuthor {
-  /** The person's ID at the source. */
-  sourceId: string;
-  name?: string;
-}
-
 /** At most this many links on one item. */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS = 10;
 /** At most this many characters in an item's one-line title (and a link's title). */
@@ -104,12 +98,6 @@ export interface KnowledgeSequenceItemRecord {
    * kept, so a replay can't bring it back.
    */
   deletedAt: Date | null;
-  author: KnowledgeSequenceItemAuthor | null;
-  /**
-   * The `externalId` of the item this one sits under, on the same sequence. One level: a parent has
-   * no parent of its own.
-   */
-  externalParentId: string | null;
   /** The item's kind, e.g. `deploy`; null when untyped. A delete keeps it. */
   type: string | null;
   /** One line. */
@@ -147,9 +135,6 @@ export interface UpsertKnowledgeSequenceItemInput {
   /** Required on a `timeline` sequence. */
   occurredAt?: Date | null;
   editedAt?: Date | null;
-  author?: KnowledgeSequenceItemAuthor | null;
-  /** Refused with {@link KnowledgeSequenceParentNotFoundError} unless it names an item of this sequence. */
-  externalParentId?: string | null;
   type?: string | null;
   /** One line, at most {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters. */
   title?: string | null;
@@ -204,8 +189,6 @@ export interface ListKnowledgeSequenceItemsInput {
   since?: Date;
   /** `occurredAt < until`. */
   until?: Date;
-  /** Only the item with this `externalId` and the items under it. */
-  externalParentId?: string;
   /**
    * Along the sequence's order, descending or ascending. Defaults to `desc` (newest first) on a
    * `timeline` sequence and `asc` (first position first) on a `position` one.
@@ -368,28 +351,6 @@ export class KnowledgeSequenceNotFoundError extends Error {
   }
 }
 
-/** `externalParentId` names no item of the item's own sequence. Nothing was written. */
-export class KnowledgeSequenceParentNotFoundError extends Error {
-  constructor(
-    readonly sequenceId: string,
-    readonly externalParentId: string,
-  ) {
-    super(`Knowledge sequence ${sequenceId} has no item ${JSON.stringify(externalParentId)} to put an item under.`);
-    this.name = 'KnowledgeSequenceParentNotFoundError';
-  }
-}
-
-/** Items nest one level: the parent is itself under another item, or the item has items under it. Nothing was written. */
-export class KnowledgeSequenceParentNestedError extends Error {
-  constructor(
-    readonly sequenceId: string,
-    readonly externalId: string,
-  ) {
-    super(`Knowledge sequence items nest one level only; ${JSON.stringify(externalId)} can't go there.`);
-    this.name = 'KnowledgeSequenceParentNestedError';
-  }
-}
-
 /** Items of a sequence are only purged once its page has been deleted longer than the caller's cutoff. */
 export class KnowledgeSequencePurgeRefusedError extends Error {
   constructor(readonly pageId: string) {
@@ -421,8 +382,7 @@ export abstract class KnowledgeSequencesStorage {
    * Upserts by `(sequenceId, externalId)`. Unchanged fields are `unchanged` and write nothing. The
    * sequence must be live; properties are checked against the input's `resolvedSchema` (required;
    * `KnowledgeSchemaRequiredError` when left out). Refuses with {@link KnowledgeSequenceItemInvalidError},
-   * {@link KnowledgeSequenceParentNotFoundError}, {@link KnowledgeSequenceParentNestedError}, or
-   * {@link KnowledgeSequencePageItemError} for a page item's `externalId`.
+   * or {@link KnowledgeSequencePageItemError} for a page item's `externalId`.
    *
    * Page items aren't written here: the page store writes them as child pages are created, moved in,
    * out or within the sequence, merged or deleted, in the same transaction as the page.
@@ -523,9 +483,6 @@ export function sameKnowledgeSequenceItem(
     (stored.occurredAt?.getTime() ?? null) === (input.occurredAt?.getTime() ?? null) &&
     stored.position === position &&
     (stored.editedAt?.getTime() ?? null) === (input.editedAt?.getTime() ?? null) &&
-    stored.author?.sourceId === input.author?.sourceId &&
-    (stored.author?.name ?? null) === (input.author?.name ?? null) &&
-    stored.externalParentId === next.externalParentId &&
     stored.type === next.type &&
     stored.title === next.title &&
     stored.body === next.body &&
@@ -600,9 +557,8 @@ function canonicalJson(root: unknown): string {
 /** The stored form of an item's optional fields: absent and empty both become null (or no links). */
 export function knowledgeSequenceItemContent(
   input: UpsertKnowledgeSequenceItemInput,
-): Pick<KnowledgeSequenceItemRecord, 'externalParentId' | 'type' | 'title' | 'body' | 'links' | 'properties'> {
+): Pick<KnowledgeSequenceItemRecord, 'type' | 'title' | 'body' | 'links' | 'properties'> {
   return {
-    externalParentId: input.externalParentId || null,
     type: input.type ?? null,
     title: input.title || null,
     body: input.body || null,
@@ -665,7 +621,7 @@ export function checkKnowledgeSequenceItemInput(
       throw new TypeError(`A sequence item's ${name} must be a valid Date.`);
     }
   }
-  const { title, links, properties, type, externalParentId } = input;
+  const { title, links, properties, type } = input;
   if (title && (title.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE || /[\r\n]/.test(title))) {
     invalid('title', `must be one line of at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`);
   }
@@ -706,8 +662,6 @@ export function checkKnowledgeSequenceItemInput(
   if (type != null && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type)) {
     invalid('type', 'must be lowercase letters, digits, "_" or "-", starting with a letter or digit, at most 64.');
   }
-  if (externalParentId && externalParentId === input.externalId)
-    invalid('externalParentId', "can't be the item itself.");
   const content = knowledgeSequenceItemContent(input);
   if (!content.title && !content.body && content.links.length === 0 && !content.properties) {
     invalid('content', 'needs a title, body, link or property.');
@@ -846,8 +800,6 @@ export function decodeKnowledgeSequenceCursor(
 export interface KnowledgeSequenceItemReads {
   /** Stored items among `externalIds`, deleted ones included. */
   items(externalIds: string[]): Promise<KnowledgeSequenceItemRecord[]>;
-  /** Stored items under any of `externalIds`: their `externalId` and `externalParentId`. */
-  children(externalIds: string[]): Promise<Array<Pick<KnowledgeSequenceItemRecord, 'externalId' | 'externalParentId'>>>;
   /** Stored items holding any of `positions`. */
   holders(positions: string[]): Promise<Array<{ position: string; externalId: string }>>;
   /** The highest stored position, or null. */
@@ -888,7 +840,6 @@ export function copyKnowledgeSequenceItem(item: KnowledgeSequenceItemRecord): Kn
     writtenAt: new Date(item.writtenAt),
     editedAt: item.editedAt && new Date(item.editedAt),
     deletedAt: item.deletedAt && new Date(item.deletedAt),
-    author: item.author && { ...item.author },
     links: item.links.map(link => ({ ...link })),
     properties: item.properties === null ? null : JSON.parse(JSON.stringify(item.properties)),
   };
@@ -924,7 +875,6 @@ export async function planKnowledgeSequenceItemUpserts(
   const wanted = new Set<string>();
   for (const input of valid) {
     wanted.add(input.externalId);
-    if (input.externalParentId) wanted.add(input.externalParentId);
     if (input.after !== undefined) wanted.add(input.after);
     if (input.before !== undefined) wanted.add(input.before);
   }
@@ -974,12 +924,6 @@ export async function planKnowledgeSequenceItemUpserts(
   const storedAt = new Map(
     [...now.values()].flatMap(item => (item.position ? [[item.position, item.externalId]] : [])),
   );
-  const gaining = [
-    ...new Set(
-      valid.filter(input => input.externalParentId && now.has(input.externalId)).map(input => input.externalId),
-    ),
-  ];
-  const storedChildren = gaining.length > 0 ? await reads.children(gaining) : [];
   const positioned = sequence.orderBy === 'position';
   const explicit = positioned
     ? [...new Set(valid.flatMap(input => (input.position === undefined ? [] : [input.position])))]
@@ -1088,20 +1032,6 @@ export async function planKnowledgeSequenceItemUpserts(
       },
       taken: async position => taken(position, input.externalId),
     });
-  const checkParent = (externalId: string, externalParentId: string | null) => {
-    if (!externalParentId) return;
-    const parent = now.get(externalParentId);
-    if (!parent) throw new KnowledgeSequenceParentNotFoundError(sequenceId, externalParentId);
-    if (parent.externalParentId) throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-    for (const [child, item] of now) if (child !== externalId && item.externalParentId === externalId) return nested();
-    // A stored child the call hasn't touched is still under it.
-    for (const child of storedChildren) {
-      if (child.externalParentId === externalId && !now.has(child.externalId)) return nested();
-    }
-    function nested(): never {
-      throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-    }
-  };
 
   const planned: KnowledgeSequenceItemUpsertResult[] = [];
   const results = {
@@ -1128,9 +1058,6 @@ export async function planKnowledgeSequenceItemUpserts(
       occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
       position,
       editedAt: input.editedAt ? new Date(input.editedAt) : null,
-      author: input.author
-        ? { sourceId: input.author.sourceId, ...(input.author.name == null ? {} : { name: input.author.name }) }
-        : null,
       ...knowledgeSequenceItemContent(input),
       writtenBy: input.writtenBy,
       pageId: null,
@@ -1139,7 +1066,6 @@ export async function planKnowledgeSequenceItemUpserts(
     let item: KnowledgeSequenceItemRecord;
     let status: 'created' | 'updated';
     if (!stored) {
-      checkParent(input.externalId, fields.externalParentId);
       item = {
         id: createKnowledgeUlid(),
         sequenceId,
@@ -1155,7 +1081,6 @@ export async function planKnowledgeSequenceItemUpserts(
         results.push({ status: 'unchanged', item: copyKnowledgeSequenceItem(stored) });
         continue;
       }
-      checkParent(input.externalId, fields.externalParentId);
       item = { ...stored, ...fields, deletedAt: null, version: stored.version + 1 };
       // An item the call created stays `created` in the store's eyes; only its result says `updated`.
       status = 'updated';
