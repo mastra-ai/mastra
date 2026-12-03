@@ -13,17 +13,24 @@ import { useModelCredential } from '../../hooks/useModelCredential';
 import { sessionDefaultsAnchor } from '../../services/sessionSettings';
 import { ModelCredential } from './ModelCredential';
 import { ModelCredentialSummary } from './ModelCredentialSummary';
-import { ModelPackSection } from './ModelPackSection';
 import { ModelProviderMark } from './ModelProviderMark';
 import { SessionThinkingIcon } from './SessionThinkingIcon';
 import { SessionThinkingSettings } from './SessionThinkingSettings';
 import { useOrganizationScopedFactory } from './useOrganizationScopedFactory';
 import { useSessionThinking } from './useSessionThinking';
-import { catalogModelPickerValue, findPickerModel, modelPickerProviders, ProviderBrandIcon } from '@/domains/factory';
+import {
+  catalogModelPickerValue,
+  findPickerModel,
+  ModelPackSection,
+  modelPickerProviders,
+  ProviderBrandIcon,
+} from '@/domains/factory';
 import { ModelPicker as SharedModelPicker } from '@/domains/llm';
 import { Metadata } from '@/ds/components/Metadata';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { toast } from '@/ds/components/Toaster';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
+import { IconArrowsRepeatRightLeft } from '@/ds/icons/central/IconArrowsRepeatRightLeft';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
 import { formatModelName } from '@/utils/model';
 
@@ -198,7 +205,7 @@ export function ModelPicker() {
   const { modelsQuery, activeModelId, selectedPack, scopeLoading, switchable, busy } = modelSwitch;
   const { modelLockedReason } = useChatSessionContext();
   const { status } = useChatConnection();
-  const { isLoading, error } = useChatModels();
+  const { isLoading, error, fallbackModelId } = useChatModels();
   const { factoryProjectId: factoryId, LinkComponent, links } = useSessionHost();
   const organizationScoped = useOrganizationScopedFactory();
 
@@ -218,7 +225,9 @@ export function ModelPicker() {
     );
   }
 
+  const displayedModelId = fallbackModelId ?? activeModelId;
   const label = activeModelId ? formatModelName(activeModelId) : 'No model';
+  const fallbackNotice = fallbackModelId ? `Fallback: ${label} unavailable` : undefined;
   const notConfigured =
     !scopeLoading &&
     Boolean(activeModelId) &&
@@ -226,16 +235,24 @@ export function ModelPicker() {
     !modelsQuery.data.some(model => model.id === activeModelId);
   const trigger = (
     <>
-      <ModelProviderMark modelId={activeModelId} provider={activeModelId?.split('/')[0]} />
+      <ModelProviderMark modelId={displayedModelId} provider={displayedModelId?.split('/')[0]} />
       <Metadata
         singleLine
         className="max-w-48 max-sm:max-w-28"
         data-composer-line-hidden={notConfigured ? undefined : ''}
       >
         {selectedPack && <Metadata.Item className="shrink-0">{selectedPack.name}</Metadata.Item>}
-        <Metadata.Item>{label}</Metadata.Item>
+        <Metadata.Item>{fallbackModelId ? formatModelName(fallbackModelId) : label}</Metadata.Item>
         {notConfigured && <Metadata.Item className="shrink-0">not configured</Metadata.Item>}
       </Metadata>
+      {fallbackNotice && (
+        <Tooltip>
+          <TooltipTrigger render={<span role="img" aria-label={fallbackNotice} className="flex shrink-0" />}>
+            <IconArrowsRepeatRightLeft aria-hidden className="size-icon-sm text-warning-foreground" />
+          </TooltipTrigger>
+          <TooltipContent>{fallbackNotice}</TooltipContent>
+        </Tooltip>
+      )}
       <span className="flex shrink-0" data-composer-line-hidden>
         <SessionThinkingIcon modelId={activeModelId} switchingModel={busy} />
       </span>

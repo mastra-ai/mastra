@@ -11,6 +11,7 @@ import { chromium } from 'playwright-core';
 import type { Browser } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import { MastraPlatform } from '../mastra-platform';
 import { PlatformBrowser } from './index';
 
 interface Call {
@@ -160,6 +161,17 @@ describe.skipIf(!canLaunch)('PlatformBrowser with a real browser', () => {
     await browser.close();
     browser = undefined;
     expect(ended()).toEqual(['brs_1']);
+  });
+
+  it('starts browsers in the project createBrowser is called on', async () => {
+    const platform = new MastraPlatform({ accessToken: 'tok_secret', projectId: 'proj_other' });
+    browser = platform.getProject('proj_1').createBrowser({ environmentId: 'env_1', scope: 'shared' });
+    await browser.launch();
+    const page = await (await browser.getManagerForThread('thread-a')).getPage();
+    await page.goto('data:text/html,<title>from the project</title>');
+    expect(await page.title()).toBe('from the project');
+    expect(created().map(call => call.body)).toEqual([{ environmentId: 'env_1' }]);
+    expect(calls.every(call => call.authorization === 'Bearer tok_secret')).toBe(true);
   });
 });
 

@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ComponentProps } from 'react';
+import { useLinkOpensView } from '../nav-stack/use-link-opens-view';
 import type { SidebarState } from '../root/sidebar-context';
 import { useMaybeSidebarState } from '../root/sidebar-context';
 import { navItemClasses, navItemLayoutClasses, navRowSurfaceClasses } from './sidebar-nav-item-classes';
@@ -19,6 +20,7 @@ export type SidebarLink = {
   isActive?: boolean;
   variant?: 'default' | 'featured';
   tooltipMsg?: string;
+  /** Shows the caret for a link that opens another sidebar view. Unset, it follows the nav stack's `viewForUrl`. */
   opensView?: boolean;
   /** @deprecated Prefer nested `children`; accepted for callers still rendering manual sublinks. */
   indent?: boolean;
@@ -79,16 +81,28 @@ export function SidebarNavLink({
   const isFeatured = link?.variant === 'featured';
   const level = levelProp ?? (link?.indent ? 1 : 0);
   const rowAction = isCollapsed ? undefined : action;
+  const leadsIntoView = useLinkOpensView(link?.url);
+  const opensView = link?.opensView ?? leadsIntoView;
 
   const itemClassName = rowAction
     ? cn(navItemLayoutClasses({ level, size }), 'flex-1 pr-1')
-    : cn(navItemClasses({ isActive, isCollapsed, isFeatured, level, size }), link?.opensView && !isCollapsed && 'pr-1');
+    : cn(navItemClasses({ isActive, isCollapsed, isFeatured, level, size }), opensView && !isCollapsed && 'pr-1');
 
   return (
     <li {...props} className={cn('relative flex min-w-0 flex-col', className)}>
       <NavRowBody action={rowAction} surfaceClassName={navRowSurfaceClasses({ isActive, isFeatured })}>
         <NavRowTooltip label={navTooltipLabel(link, isCollapsed)}>
-          {navInteractiveRow({ render, asChild, children, link, state, Link, isActive, className: itemClassName })}
+          {navInteractiveRow({
+            render,
+            asChild,
+            children,
+            link,
+            state,
+            Link,
+            isActive,
+            opensView,
+            className: itemClassName,
+          })}
         </NavRowTooltip>
       </NavRowBody>
       {!isCollapsed && subItems}
@@ -104,6 +118,7 @@ function navInteractiveRow({
   state,
   Link,
   isActive,
+  opensView,
   className,
 }: {
   render?: React.ReactElement<SlottedNavChildProps>;
@@ -113,15 +128,14 @@ function navInteractiveRow({
   state: SidebarState;
   Link: LinkComponent;
   isActive?: boolean;
+  opensView: boolean;
   className: string;
 }) {
   // The current row is announced, not merely tinted: its fill is the only thing that says
   // "you are here", and a fill says nothing to a screen reader.
   const current = isActive ? ('page' as const) : undefined;
   const caret =
-    link?.opensView && state !== 'collapsed' ? (
-      <IconChevronRightMedium aria-hidden="true" className="!size-3.5" />
-    ) : null;
+    opensView && state !== 'collapsed' ? <IconChevronRightMedium aria-hidden="true" className="!size-3.5" /> : null;
 
   if (render || asChild) {
     const slotted = render ?? children;

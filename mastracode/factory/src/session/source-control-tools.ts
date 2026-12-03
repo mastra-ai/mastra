@@ -6,6 +6,7 @@ import type { WorkspaceSandbox } from '@mastra/core/workspace';
 
 import { z } from 'zod';
 import { getFactoryAuthOrgId, getFactoryAuthUserFromContext, getFactoryAuthUserId } from '../auth.js';
+import type { IntegrationConnection } from '../capabilities/connection.js';
 import type { CommitCheck, CommitCheckStatus, VersionControl } from '../capabilities/version-control.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import {
@@ -257,6 +258,15 @@ export async function createSourceControlTools({
     selfReviewApprovedHead(target: ChangeTarget): Promise<string | null | undefined>;
     /** Records `target` as the card's repository when the card names none. */
     recordRepository(sourceControl: SourceControlStorageHandle, target: ChangeTarget): Promise<void>;
+    /**
+     * The connection a brokered review must be authored with, resolved for the
+     * session at call time. Only GitHub consults it: a verdict posted in an
+     * active Review session must come from the configured reviewer credential,
+     * while a missing binding or credential returns `undefined` and the review
+     * goes out as the App. A binding or credential lookup that fails throws, so
+     * a review is never silently published as the wrong identity.
+     */
+    reviewConnection?(input: { providerId: string; orgId: string }): Promise<IntegrationConnection | undefined>;
   };
 }): Promise<IntegrationTools> {
   if (!requestContext || typeof (requestContext as { get?: unknown }).get !== 'function') return {};
@@ -692,8 +702,17 @@ export async function createSourceControlTools({
             );
           }
         }
+        // GitHub only: an active Review session signs its verdict with the
+        // configured reviewer credential, resolved after the head check so a
+        // stale review never consults it. A throw here means the binding or
+        // credential could not be resolved, and nothing is posted.
+        const reviewConnection =
+          target.provider.id === 'github' && workItem?.reviewConnection
+            ? await workItem.reviewConnection({ providerId: target.provider.id, orgId: target.orgId })
+            : undefined;
         const base = {
           ...(await reference(target)),
+          ...(reviewConnection ? { connection: reviewConnection } : {}),
           pullRequestId: changeRequestId(input.changeRequestId),
           ...(input.commitId !== undefined
             ? { commitId: input.commitId }

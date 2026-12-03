@@ -1,12 +1,10 @@
+import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useMastraClient } from '@mastra/react';
 import { createTraceQueryValuesResolver, useEntityNames, useEnvironments } from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
 import { getSelectedEntityOption } from '../components/traces-explorer/traces-explorer-actions';
 import type { TracesFilters } from '../components/traces-explorer/traces-explorer-actions';
-import type {
-  TracesExplorerCapabilities,
-  TracesExplorerFilterSuggestions,
-} from '../components/traces-explorer/traces-explorer-data';
+import type { TracesExplorerFilterSuggestions } from '../components/traces-explorer/traces-explorer-data';
 import { resolveTracesSupport, sanitizeTracesFiltersFor } from '../components/traces-explorer/traces-explorer-support';
 import type { TracesExplorerFeatures } from '../components/traces-explorer/traces-explorer-support';
 import type { TraceQueryRelatedScope } from '../trace-query-filters';
@@ -17,7 +15,8 @@ const NO_NAMES: string[] = [];
 
 export type UseTracesFilterSuggestionsQueryArgs = {
   filters: TracesFilters;
-  capabilities: TracesExplorerCapabilities;
+  /** The store's capabilities; `undefined` while they load. */
+  capabilities?: GetObservabilityCapabilitiesResponse;
   features?: TracesExplorerFeatures;
 };
 

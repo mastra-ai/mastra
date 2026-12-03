@@ -7,7 +7,7 @@ description: "Browse OpenAI model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/openai.svg" alt="OpenAI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />OpenAI
 
-Access 46 OpenAI models through Mastra's model router. Authentication is handled automatically using the `OPENAI_API_KEY` environment variable.
+Access 43 OpenAI models through Mastra's model router. Authentication is handled automatically using the `OPENAI_API_KEY` environment variable.
 
 Learn more in the [OpenAI documentation](https://platform.openai.com/docs/models).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "openai/chatgpt-image-latest"
+  model: "openai/gpt-4.1"
 });
 
 // Generate a response
@@ -132,8 +132,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 4,
-    "outputCost": 20
+    "inputCost": 5,
+    "outputCost": 30
   },
   {
     "model": "openai/gpt-5.6-luna",
@@ -156,8 +156,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 4,
-    "outputCost": 20
+    "inputCost": 5,
+    "outputCost": 30
   },
   {
     "model": "openai/gpt-5.6-terra",
@@ -304,30 +304,6 @@ for await (const chunk of stream) {
     "outputCost": 10
   },
   {
-    "model": "openai/gpt-daybreak-blue-latest",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1050000,
-    "maxOutput": 128000,
-    "inputCost": 4,
-    "outputCost": 20
-  },
-  {
-    "model": "openai/gpt-daybreak-red-latest",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 12.5,
-    "outputCost": 75
-  },
-  {
     "model": "openai/text-embedding-3-large",
     "imageInput": false,
     "audioInput": false,
@@ -379,7 +355,7 @@ const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
   model: {
-    id: "openai/chatgpt-image-latest",
+    id: "openai/gpt-4.1",
     apiKey: process.env.OPENAI_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -400,7 +376,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
       ? "openai/text-embedding-ada-002"
-      : "openai/chatgpt-image-latest";
+      : "openai/gpt-4.1";
   }
 });
 ```

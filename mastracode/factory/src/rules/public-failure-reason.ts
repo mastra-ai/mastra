@@ -74,6 +74,7 @@ export const FACTORY_ERROR_NAMES: ReadonlySet<string> = new Set([
   'LinearReauthRequiredError',
   'MastraGatewayError',
   'MaterializeError',
+  'OAuthAccountLimitError',
   'PlatformConnectionNotConnectedError',
   'PullRequestClosedError',
   'RealtimeSessionError',

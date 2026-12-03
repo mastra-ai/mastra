@@ -25,11 +25,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "claude-haiku-4.5": [
-      {
-        "type": "toggle"
-      }
-    ],
     "claude-opus-5": [
       {
         "type": "effort",
@@ -49,6 +44,11 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "claude-haiku-4.5": [
+      {
+        "type": "toggle"
       }
     ]
   }

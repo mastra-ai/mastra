@@ -1,7 +1,7 @@
 import type { InstalledPhaseInfo } from '@mastra/client-js';
 import { useBoardQuery, useSaveBoardMutation } from '@mastra/react/hooks/factory';
 import { withAutoStart } from '../rules/board-draft';
-import { startsText } from '../rules/phase-summary';
+import { onItsOwn, startsText } from '../rules/phase-summary';
 import { StartsToggle } from './starts-toggle';
 
 /**
@@ -26,12 +26,14 @@ export function AutoStartSwitch({
   const asked = save.isPending ? save.variables.phases.find(candidate => candidate.key === phase.id) : undefined;
   const saved = board?.phases.find(candidate => candidate.key === phase.id);
   const autoStart = (asked ?? saved ?? phase).autoStart ?? false;
+  const autoStartWhen = (saved ?? phase).autoStartWhen;
 
   return (
     <StartsToggle
       label={label}
       autoStart={autoStart}
-      starts={startsText({ autoStart, autoStartWhen: (saved ?? phase).autoStartWhen })}
+      starts={startsText({ autoStart, autoStartWhen })}
+      toggle={autoStart ? onItsOwn('Start automatically', autoStartWhen) : 'Start automatically'}
       pending={save.isPending}
       failed={save.isError}
       onChange={
