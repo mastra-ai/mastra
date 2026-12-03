@@ -16496,6 +16496,8 @@ export class Agent<
         {
           continuation: closeOnSuspend ? undefined : 'across-suspension',
           generation: executionFence.generation,
+          // This resume dispatches nothing without the registration, so a failed one leaves the run parked.
+          discardIfUnregistered: true,
           ownershipLost: () => executionFence.isLost(),
           stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
           signalsStore: persistedInput?.signalsStored

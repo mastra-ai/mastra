@@ -921,9 +921,9 @@ type AgentThreadRuntimeState = {
    */
   shutdownStreams: Map<string, 'ending' | 'ended'>;
   /**
-   * Streams whose `run-registered` publish failed. Followers never learned of them, so their parts stay off the
-   * thread, and their end is announced as `run-discarded`: a `run-completed` would end the run for followers,
-   * although a resume whose registration failed leaves the run parked.
+   * Streams registered with `discardIfUnregistered` whose `run-registered` publish failed. Followers never learned of
+   * them, so their parts stay off the thread, and their end is announced as `run-discarded`: a `run-completed` would
+   * end the run for followers, although a resume whose registration failed leaves the run parked.
    */
   unregisteredStreamIds: Set<string>;
   threadEventListeners: Set<ThreadEventListenerRegistration>;
@@ -1003,6 +1003,12 @@ type AgentThreadStreamRegistrationOptions = AgentThreadRunClaim & {
    * resume claims a later generation but follows a cleanly suspended half.
    */
   generation?: number;
+  /**
+   * When the `run-registered` publish fails, keep the stream off the thread: none of its parts go out, and its end is
+   * announced as `run-discarded`. Only for a caller that runs nothing without the registration, such as a durable
+   * resume, whose run stays parked: any other run executes anyway, and followers show it from its first part.
+   */
+  discardIfUnregistered?: boolean;
 };
 
 /** What a non-strict registration resolves with once its `run-registered` event is published. */
@@ -6804,7 +6810,7 @@ export class AgentThreadStreamRuntime {
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
       }).catch(error => {
         // Marked before the broadcast starts (it starts once this settles), so none of the stream's parts go out.
-        state.unregisteredStreamIds.add(streamId);
+        if (registrationOptions?.discardIfUnregistered) state.unregisteredStreamIds.add(streamId);
         throw error;
       });
       return { streamId };

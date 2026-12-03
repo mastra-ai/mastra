@@ -178,8 +178,11 @@ async function cluster({ approval = false, hangIn = [] as string[] } = {}) {
   });
   const instances: Array<{ mastra: { shutdown: () => Promise<void> }; revive: () => void }> = [];
 
-  /** Boot a process: a fresh module registry sharing only storage and the broker. */
-  async function boot(name: string, { workers }: { workers: boolean }) {
+  /**
+   * Boot a process: a fresh module registry sharing only storage and the broker. Its agent runs on the evented engine,
+   * or with `durable: false` as a plain agent.
+   */
+  async function boot(name: string, { workers, durable = true }: { workers: boolean; durable?: boolean }) {
     vi.resetModules();
     const { Mastra } = await import('../../mastra');
     const { Agent } = await import('../agent');
@@ -218,7 +221,7 @@ async function cluster({ approval = false, hangIn = [] as string[] } = {}) {
     });
     const mastra = new Mastra({
       agents: { agent },
-      durable: { executionEngine: 'evented' as const },
+      ...(durable ? { durable: { executionEngine: 'evented' as const } } : {}),
       storage: process.storage,
       pubsub: process.pubsub,
       ...(workers ? {} : { workers: false }),
@@ -913,6 +916,25 @@ describe('thread identity on durable execution claims', () => {
     expect(resumed.text()).toEqual([ANSWER]);
     expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
+
+  // Only a durable resume keeps a stream whose registration failed off the thread. A plain agent's run executes
+  // whether or not its `run-registered` publish succeeds, so followers still show it from its first part and get its
+  // real end.
+  it('a plain agent run whose thread registration fails still reaches followers with its parts and its end', async () => {
+    const c = await cluster();
+    const api = await c.boot('api', { workers: false, durable: false });
+    const observer = await c.boot('observer', { workers: false });
+    const follower = await follow(observer.agent, c.threadId);
+    c.openTools();
+    const refused = new Error('the broker refused the registration');
+    api.connection.failThreadEvent = { type: 'run-registered', error: refused };
+
+    await expect(startRun(api.agent, c.threadId)).rejects.toThrow(refused.message);
+    await vi.waitFor(() => expect(follower.statuses()).toEqual(['success']), { timeout: 10_000 });
+    expect(follower.texts()).toEqual([ANSWER]);
+    expect(follower.parts.map(part => part.type)).toContain('tool-call');
+    expect(c.executions.map(execution => `${execution.process}:${execution.tool}`)).toEqual(['api:inspect']);
   }, 30_000);
 
   it('a run recovered in another process carries its new stream on the claim and holds the lease under it', async () => {
