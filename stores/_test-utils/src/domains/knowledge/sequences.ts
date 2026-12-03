@@ -305,6 +305,22 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       await expect(item('2', 1)).rejects.toBeInstanceOf(KnowledgeSequenceNotFoundError);
     });
 
+    it('stores only the author fields and its own copy of a removal date', async () => {
+      const { item, sequences, page } = await setup();
+      const author = { sourceId: 'u1', extra: 'not stored' } as unknown as { sourceId: string };
+      const { item: written } = await item('1', 0, { author });
+      expect(written.author).toStrictEqual({ sourceId: 'u1' });
+      expect((await sequences.getItem({ sequenceId: page.id, id: written.id, read: 'all' }))?.author).toStrictEqual({
+        sourceId: 'u1',
+      });
+
+      const deletedAt = at(5);
+      await sequences.removeItem({ sequenceId: page.id, externalId: '1', writtenBy: importer, deletedAt });
+      deletedAt.setTime(0);
+      const removed = await sequences.getItem({ sequenceId: page.id, id: written.id, read: 'all' });
+      expect(removed?.deletedAt?.getTime()).toBe(at(5).getTime());
+    });
+
     it('gets one item by store id through its readable sequence, deleted ones included', async () => {
       const { store, item, sequences, page, scope } = await setup();
       const { item: one } = await item('1', 0);

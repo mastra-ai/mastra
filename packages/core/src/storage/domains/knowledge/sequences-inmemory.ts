@@ -317,7 +317,9 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
       position,
       editedAt: input.editedAt ? new Date(input.editedAt) : null,
-      author: input.author ? { ...input.author } : null,
+      author: input.author
+        ? { sourceId: input.author.sourceId, ...(input.author.name == null ? {} : { name: input.author.name }) }
+        : null,
       ...copy(knowledgeSequenceItemContent(input)),
       writtenBy: input.writtenBy,
       pageId: null,
@@ -375,7 +377,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       body: null,
       links: [],
       properties: null,
-      deletedAt: input.deletedAt ?? new Date(),
+      deletedAt: input.deletedAt ? new Date(input.deletedAt) : new Date(),
       writtenBy: input.writtenBy,
       version: stored.version + 1,
     };
