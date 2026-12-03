@@ -449,7 +449,7 @@ mastra project rename my-new-name
 mastra project rename my-new-name --project my-app
 ```
 
-The project is resolved in order from: the `--project` flag, an explicit `--config` file, the `MASTRA_PROJECT_ID` environment variable, and the `.mastra-project.json` in the current directory. If `--config` names a file that doesn't link a project, the command fails instead of falling back. A `--project` name must match exactly one project; use its ID or slug otherwise.
+The project is resolved in order from: the `--project` flag, an explicit `--config` file, the `MASTRA_PROJECT_ID` environment variable, and the `.mastra-project.json` in the current directory. If `--config` names a file that doesn't link a project and you don't pass `--project`, the command fails instead of falling back. With `--project`, it renames that project and leaves the file unchanged. A `--project` name must match exactly one project; use its ID or slug otherwise.
 
 The organization is `MASTRA_ORG_ID` if set, otherwise the linked config's `organizationId` when the project comes from that config or `--project` names it (by ID or slug), otherwise your current organization.
 

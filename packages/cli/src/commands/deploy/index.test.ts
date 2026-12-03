@@ -356,6 +356,21 @@ describe('environment deploy upload', () => {
     });
   });
 
+  it("leaves out x-project-name when the platform name can't be a header", async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ deploy: { id: 'deploy-1', uploadUrl: 'https://u' } })))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    await uploadToEnvironment('token', 'org-1', 'project-1', 'environment-1', Buffer.from('zip'), {
+      projectName: '应用',
+    });
+
+    const headers = fetchMock.mock.calls[0]![1].headers as Record<string, string>;
+    expect(headers).not.toHaveProperty('x-project-name');
+    expect(() => new Headers(headers)).not.toThrow();
+  });
+
   it('surfaces a 413 detail verbatim and does not upload', async () => {
     const detail = 'Deploy bundle is 662 MB, over the 500 MB limit. Check .mastra/output for stray files.';
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail }), { status: 413 }));

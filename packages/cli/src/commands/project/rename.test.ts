@@ -220,6 +220,15 @@ describe('mastra project rename', () => {
     expect(patches).toEqual([]);
   });
 
+  it('renames the --project project when --config links nothing, leaving that file alone', async () => {
+    await writeFile(join(dir, 'empty.json'), '{}');
+
+    await projectRenameAction('renamed', { project: 'proj-2', config: 'empty.json' });
+
+    expect(patches).toEqual([{ id: 'proj-2', body: { name: 'renamed' }, org: 'org-1' }]);
+    expect(await readConfig('empty.json')).toEqual({});
+  });
+
   it("uses the linked config's organization, not the current one", async () => {
     await linkProject({ projectId: 'proj-3', projectName: 'elsewhere', organizationId: 'org-2' });
 

@@ -46,6 +46,7 @@ import {
 import { fetchEnvironments, fetchProjects, createEnvironment } from '../env/platform-api.js';
 import type { Environment } from '../env/platform-api.js';
 import { warnOnProjectNameMismatch } from '../project/name-mismatch.js';
+import { projectNameHeader } from '../project/project-name-header.js';
 import { createServerProject } from '../server/platform-api.js';
 import type { ServerProjectRegion } from '../server/platform-api.js';
 import { getDeployEnvFiles, loadDeployEnvFromDotenv, readEnvVars, getMastraVersion } from '../studio/deploy.js';
@@ -1194,8 +1195,9 @@ export async function uploadToEnvironment(
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
     'x-organization-id': orgId,
-    'x-project-name': opts.projectName,
   };
+  const projectNameValue = projectNameHeader(opts.projectName);
+  if (projectNameValue) createHeaders['x-project-name'] = projectNameValue;
   if (opts.gitBranch) createHeaders['x-git-branch'] = opts.gitBranch;
   if (opts.mastraVersion) createHeaders['x-mastra-version'] = opts.mastraVersion;
 
