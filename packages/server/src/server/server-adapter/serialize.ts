@@ -60,8 +60,9 @@ const NESTED_CHUNK_FIELD: Record<string, string> = {
  *
  * A tool writes its own values and forwards a sub-agent's or nested workflow's chunks through the same
  * writer, so a nested chunk's shape says nothing about who wrote it. Inside a nested chunk, only a live
- * `Error` is rewritten: a tool's own plain value is sent as written, whatever its shape. Core already
- * forwards nested errors in their public form; this covers a core that does not.
+ * `Error` is rewritten: a tool's own plain value is sent as written, whatever its shape. Core forwards a
+ * child's errors in their public form, durable ones included; this covers a live `Error` any other path
+ * hands over.
  */
 function withPublicErrors(chunk: unknown, nested = false, above?: WeakSet<object>): unknown {
   // A chunk already walked above this one is a cycle in a tool's own value; `safeStringify` marks it.
