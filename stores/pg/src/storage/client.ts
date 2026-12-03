@@ -297,10 +297,12 @@ export interface FlightOptions {
    * that statement's error. A connection error or a `query_timeout` during a pipelined commit flight
    * leaves the outcome unknown: the statements and `COMMIT` may already be with the server, which may
    * commit them, and the flight throws the connection error. A lost reply to `COMMIT` is just as
-   * unknown without flights; here the window also covers the flight's statements. When the flight succeeded, `tx` sends no
-   * `COMMIT` of its own, and a later throw from the callback leaves the transaction committed. Any
-   * statement or flight on the transaction after a commit flight throws. Without pipelining,
-   * `COMMIT` follows the statements once they all succeeded, and is not sent otherwise.
+   * unknown without flights; here the window also covers the flight's statements.
+   *
+   * When the flight succeeded, `tx` sends no `COMMIT` of its own, and a later throw from the
+   * callback leaves the transaction committed. Any statement or flight on the transaction after a
+   * commit flight throws. Without pipelining, `COMMIT` follows the statements once they all
+   * succeeded, and is not sent otherwise.
    *
    * Not inside a savepoint: `COMMIT` ends the whole transaction, not the savepoint, so a commit flight
    * started while a savepoint is open throws before it sends anything.
