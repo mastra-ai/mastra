@@ -6,9 +6,11 @@ import type { MastraWorker } from '@mastra/core/worker';
 import type { Intake, IntakeSource } from '../../../capabilities/intake.js';
 import { factoryWorkItemUrl } from '../../../links.js';
 import { loose } from '../../../routes/route.js';
+import type { StoredBoardScope } from '../../../storage/domains/boards/base.js';
 import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
 import type { WorkItemsStorage } from '../../../storage/domains/work-items/base.js';
 import type { FactoryRunEndInput } from '../../../tools/reports.js';
+import { ALERT_TRIAGE_CONTEXT, setUpAlertTriage } from '../../alerts/board.js';
 import { AlertReadClient, buildAlertReadTools } from '../../alerts/read-tools.js';
 import type { AlertReadToken } from '../../alerts/read-tools.js';
 import { ALERT_INTEGRATION_ID, attachPlatformAlertRules } from '../../alerts/rules.js';
@@ -68,6 +70,8 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
   #status: AlertSlackStatus | undefined;
 
   readonly intake: Intake = {
+    // Binding sets the project's Work board up for alert triage.
+    bindingRequiresAdmin: true,
     // One alert source feeds several Factory projects, each taking the alerts its labels match.
     bindingLabelFilters: true,
     listSources: () => this.#listSources(),
@@ -140,19 +144,25 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
     };
   }
 
-  /** An alert card's run is linked to the alert's Slack thread, and the thread hears that it started. */
+  /**
+   * An alert card's triage run is linked to the alert's Slack thread, and the thread hears that it
+   * started. Runs in other seats (the pull request's review) stay out of the thread.
+   */
   async beforeWorkItemRun({
     item,
     binding,
     thread,
   }: Parameters<NonNullable<FactoryIntegration['beforeWorkItemRun']>>[0]) {
+    if (binding.role !== ALERT_TRIAGE_CONTEXT) return;
+    // The run doesn't wait on this hook forever; if the run ends first, its end stands.
+    const startedAt = new Date();
     if (!(await bindAlertRunThread({ item, binding, thread }))) return;
-    await this.#status?.runStarted(item);
+    await this.#status?.runStarted(item, startedAt);
   }
 
   /** A run that ended without concluding, or failed, says so on the alert's status. */
   async afterWorkItemRun(input: FactoryRunEndInput): Promise<void> {
-    if (!this.#status || !this.#workItems) return;
+    if (!this.#status || !this.#workItems || input.role !== ALERT_TRIAGE_CONTEXT) return;
     const card = await this.#workItems.get({ orgId: input.orgId, id: input.workItemId });
     if (card?.externalSource?.integrationId !== ALERT_INTEGRATION_ID) return;
     await this.#status.runEnded(card, input.outcome);
@@ -194,11 +204,18 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
             onRecovered: async (card, at) => {
               await status.recovered(card, at);
             },
+            onFiring: async card => {
+              await status.refired(card);
+            },
           }
         : {},
     );
     if (!ingest) return [];
     const { projects, intake, generic } = ctx.storage;
+    const boardSetup = ctx.runtime?.boardSetup;
+    const logger = {
+      warn: (msg: string, meta?: Record<string, unknown>) => console.warn(`[mastra-alerts] ${msg}`, meta),
+    };
     const sync = createAlertSync({
       organizationId: async () => (await this.connection())?.organizationId ?? null,
       listEvents: afterEventId => {
@@ -219,6 +236,8 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
       ingest,
       workItemUrl: ({ factoryProjectId, workItemId }) => factoryWorkItemUrl({ factoryProjectId, workItemId }),
       ...(status ? { canReplyInThread: (thread: { teamId: string; channelId: string }) => status.covers(thread) } : {}),
+      logger,
+      ...(boardSetup ? { projectBound: (scope: StoredBoardScope) => setUpAlertTriage(boardSetup, scope, logger) } : {}),
     });
     return [new IssueReconcileWorker({ integrationId: this.id, reconcile: sync, intervalMs: this.#pollIntervalMs })];
   }
@@ -261,12 +280,23 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
               403,
             );
           }
+          // The org that owns this Factory's credential, known without writing: its current
+          // connection, else the org Platform deployed it for. Unknown, nothing is connected, since
+          // the PUT would connect the credential's org whichever admin asked.
           const existing = await this.connection();
           const ownerOrgId = existing?.organizationId ?? process.env.MASTRA_ORGANIZATION_ID?.trim();
-          if (ownerOrgId && ownerOrgId !== who.orgId) {
+          if (!ownerOrgId) {
+            return c.json(
+              {
+                error: 'organization_unknown',
+                message: "This Factory doesn't know which organization it belongs to; set MASTRA_ORGANIZATION_ID.",
+              },
+              409,
+            );
+          }
+          if (ownerOrgId !== who.orgId) {
             return c.json({ error: 'This Factory reports alerts for another organization' }, 403);
           }
-          // The PUT can only connect the org that owns this Factory's credential, which the check below confirms.
           const connection = await this.connect();
           if (connection.organizationId !== who.orgId) {
             return c.json({ error: 'This Factory reports alerts for another organization' }, 403);

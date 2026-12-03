@@ -26,6 +26,15 @@ describe('runIntegrationHook', () => {
     expect(console.warn).toHaveBeenCalledWith("[factory] Integration 'slack' run-end hook failed:", expect.any(Error));
   });
 
+  it('logs a hook that throws before returning a promise', async () => {
+    await expect(
+      runIntegrationHook('slack', 'run-end', () => {
+        throw new Error('sync boom');
+      }),
+    ).resolves.toBeUndefined();
+    expect(console.warn).toHaveBeenCalledWith("[factory] Integration 'slack' run-end hook failed:", expect.any(Error));
+  });
+
   it('goes on without a hook that never settles', async () => {
     let finished = false;
     const waiting = runIntegrationHook('slack', 'run-start', () => new Promise<void>(() => undefined)).then(() => {

@@ -35,6 +35,12 @@ export interface AlertProjectCursor {
    */
   gap?: { until: string; closed: string[] };
   /**
+   * Set once `projectBound` has set the project's board up for alerts. Kept apart from `after`, so a
+   * project that was bound before the setup existed still gets it, once, without losing its place.
+   * A rebind (see `boundAt`) sets the board up again.
+   */
+  boardSetUp?: true;
+  /**
    * Set while the scan of a newly bound project is under way, a few pages per sync: the last event
    * read and the incidents open as of it. A rebind scans from its place and also collects `closed`.
    * Its pages finish before the project is fed.
@@ -52,7 +58,7 @@ export interface AlertSyncCursor {
   projects?: Record<string, AlertProjectCursor>;
 }
 
-export type AlertBinding = Pick<IntakeSourceBinding, 'factoryProjectId' | 'labels' | 'createdAt'>;
+export type AlertBinding = Pick<IntakeSourceBinding, 'factoryProjectId' | 'labels' | 'createdAt' | 'approvedAt'>;
 
 export interface AlertSyncDeps {
   /** The Platform org this Factory is connected to, or null when it is not. */
@@ -63,7 +69,10 @@ export interface AlertSyncDeps {
   saveCursor: (cursor: AlertSyncCursor) => Promise<void>;
   listProjects: () => Promise<ReadonlyArray<{ id: string; orgId: string }>>;
   intakeEnabled: (orgId: string) => Promise<boolean>;
-  /** Projects of `orgId` that take Mastra Alerts, with the labels each takes. */
+  /**
+   * Projects of `orgId` bound to Mastra Alerts, with the labels each takes. Only bindings an
+   * organization admin approved are fed or set up; the rest stay inert, as if unbound.
+   */
   bindings: (orgId: string) => Promise<AlertBinding[]>;
   ingest: (input: PlatformAlertRulesIngress) => Promise<PlatformAlertIngestResult>;
   /** The card's web address; undefined when this Factory has none, which skips the ack. */
@@ -73,6 +82,12 @@ export interface AlertSyncDeps {
    * `platform`, so the Alerts app posts the work-item link instead.
    */
   canReplyInThread?: (thread: { teamId: string; channelId: string }) => Promise<boolean>;
+  /**
+   * Sets a project up for alerts the first time it is bound (and again after it was unbound),
+   * before any of its events are applied. A throw leaves the project unstarted, so the next pass
+   * tries again.
+   */
+  projectBound?: (scope: { orgId: string; factoryProjectId: string }) => Promise<void>;
   /** A card create the dispatcher hasn't filed holds the cursor; past this many ticks, move on. */
   maxPendingTicks?: number;
   /** Pages of the log a newly bound project's open-incident scan reads per sync. */
@@ -160,7 +175,9 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
     const owned = new Set((await deps.listProjects()).filter(p => p.orgId === orgId).map(p => p.id));
     const bindings =
       owned.size > 0 && (await deps.intakeEnabled(orgId))
-        ? (await deps.bindings(orgId)).filter(binding => owned.has(binding.factoryProjectId))
+        ? (await deps.bindings(orgId)).filter(
+            binding => owned.has(binding.factoryProjectId) && binding.approvedAt !== null,
+          )
         : [];
     const cursor = await deps.loadCursor();
     const projects: Record<string, AlertProjectCursor> = {};
@@ -178,6 +195,21 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
       const boundAt = new Date(binding.createdAt).toISOString();
       let place = projects[factoryProjectId];
       const rebound = place?.boundAt !== undefined && place.boundAt !== boundAt;
+      // A rebound project's board is set up again.
+      const setUp = deps.projectBound && (!place?.boardSetUp || rebound);
+      if (setUp) {
+        try {
+          await deps.projectBound!({ orgId, factoryProjectId });
+        } catch (error) {
+          // Tried again next pass; until then the project takes no alerts, so none skip its triage.
+          summary.failed++;
+          summary.errors.push({
+            projectId: factoryProjectId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+      }
       if (!place) {
         place = { after: null, boundAt, scan: { through: null, open: [] } };
         projects[factoryProjectId] = place;
@@ -189,6 +221,10 @@ export function createAlertSync(deps: AlertSyncDeps): () => Promise<IssueReconci
         await save();
       } else if (!place.boundAt) {
         place.boundAt = boundAt;
+        await save();
+      }
+      if (setUp) {
+        place.boardSetUp = true;
         await save();
       }
       if (place.scan) {

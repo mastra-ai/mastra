@@ -12,6 +12,7 @@ export * from './activity';
 export * from './rules';
 export * from './card';
 export * from './board-page';
+export * from './new-board';
 export * from './settings';
 export * from './card-panel';
 export * from './sessions-nav';

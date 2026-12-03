@@ -247,6 +247,7 @@ import {
   DurableExecutionFenceError,
   EXECUTION_UNVERIFIED_ERROR_ID,
   fencePubSub,
+  getExecutionClaim,
   setExecutionClaim,
   executionLeaseKey,
   readRunGeneration,
@@ -14546,6 +14547,13 @@ export class Agent<
             this.clearPubsubTopic(runId, registryEntry);
         }
       };
+      // A recovered stream whose *setup* fails (e.g. its pubsub subscription
+      // rejects) never reaches the destructure below, but onError still arms the
+      // auto-cleanup timer from inside that failure. Track the recovered output
+      // separately so the release closure can skip revoking a continuation that
+      // was never created — same guard #setupRecoveredStream uses for the
+      // partially-built stream it discards.
+      let cleanupOutput: MastraModelOutput<TOutput> | undefined;
       // Single cleanup path for the auto-cleanup timer, the explicit cleanup(),
       // and the recovery error paths. Revokes continuation before unsubscribing
       // the pubsub reader, then tears down the owned registry entries. Runs at
@@ -14553,7 +14561,9 @@ export class Agent<
       const runCleanup = createRunCleanup({
         scheduleTimer: cleanup => this.scheduleReaderCleanup(executionFence, cleanup),
         release: () => {
-          agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
+          if (cleanupOutput) {
+            agentThreadStreamRuntime.closeRunContinuation(cleanupOutput, this.getPubSub());
+          }
           streamCleanup?.();
           cleanupOwnedRegistryState();
         },
@@ -14593,6 +14603,12 @@ export class Agent<
       });
       const { output, cleanup: createdStreamCleanup, ready } = stream;
       streamCleanup = createdStreamCleanup;
+      // Now that the recovered output exists, let the cleanup closure above
+      // revoke its continuation.
+      cleanupOutput = output;
+      // The recovery's strict registration has resolved, so the claim can name its stream before restartRun
+      // dispatches the workflow.
+      this.#setClaimThreadStream(requestContext, runId, executionFence, threadRegistration?.streamId);
       const recoveryPubsub = this.fenceRunPubSub(executionFence, abortController);
 
       // 5. Re-drive the workflow from the persisted snapshot in the background
@@ -14975,6 +14991,23 @@ export class Agent<
     }
   }
 
+  /**
+   * Record on this execution's claim the thread stream its process registered. Call it before the workflow is
+   * dispatched: the claim travels on every workflow event of the run, so a process that never saw the registration
+   * learns the stream from it. A claim another execution of the run put on the context is left alone.
+   */
+  #setClaimThreadStream(
+    requestContext: RequestContext | undefined,
+    runId: string,
+    executionFence: ExecutionFence,
+    streamId: string | undefined,
+  ): void {
+    if (!requestContext || streamId === undefined) return;
+    const current = getExecutionClaim(requestContext, runId);
+    if (current && current.executionId !== executionFence.executionId) return;
+    setExecutionClaim(requestContext, runId, { ...(current ?? executionFence.claim), threadStream: { streamId } });
+  }
+
   async #executeBackgroundWorkflow(runId: string, workflowInput: DurableAgenticWorkflowInput): Promise<void> {
     // Captured now: a later resume() replaces the registry's fence before this
     // segment's background promise settles.
@@ -15028,8 +15061,13 @@ export class Agent<
             );
           throw error;
         }
+        // Keep the thread stream the start recorded before dispatch, unless a later execution's claim replaced it.
+        const recorded = getExecutionClaim(entry.requestContext, runId);
         setExecutionClaim(entry.requestContext, runId, {
           ...executionFence.claim,
+          ...(recorded?.executionId === executionFence.executionId && recorded.threadStream
+            ? { threadStream: recorded.threadStream }
+            : {}),
           threadId,
           resourceId,
         });
@@ -15465,7 +15503,8 @@ export class Agent<
       // Wait for the stream subscription to prevent publishing before it is ready.
       const workflowExecution = executionFence.run(() =>
         Promise.all([ready, threadRegistration])
-          .then(async () => {
+          .then(async ([, registered]) => {
+            this.#setClaimThreadStream(requestContext, runId, executionFence, registered?.streamId);
             if (await this.redeliverDeadlineError(registryEntry, executionFence)) return;
             // Emit 'start' chunk before the workflow begins (matches regular agent's stream.ts).
             // Only initial generate()/stream() emits 'start'; resume() does not.
@@ -16191,7 +16230,9 @@ export class Agent<
       // A parked run that lost its thread lease must hold it again before the segment runs. Later
       // registration fails open, so take it here: a successor that now holds the thread refuses this
       // resume instead of running beside it, and the run stays parked.
-      await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub());
+      // The lease also moves to this resume's claim generation here, before the stream continues and the workflow is
+      // dispatched, so the parked renewal is stopped before anything marks the run running again.
+      await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub(), executionFence.generation);
 
       await this.loadRecalledMessages(runId, coldSnapshot, resumeRequestContext);
       // A rejected resume must not replace the context of the active segment.
@@ -16256,6 +16297,9 @@ export class Agent<
     let streamCleanup: (() => void) | undefined;
     // Set when a concurrent resume ran the run first: the topic is that resume's.
     let lostResumeRace = false;
+    // Set when the resume's thread registration failed before anything was dispatched. The run stays parked for its
+    // next resume, which reads the same topic.
+    let registrationFailure: { error: unknown } | undefined;
 
     // Single cleanup path for both the auto-cleanup timer and the explicit
     // cleanup(). Revokes continuation before unsubscribing the pubsub reader,
@@ -16275,6 +16319,7 @@ export class Agent<
             if (
               !this.#unverifiedReaderFences.has(executionFence) &&
               !lostResumeRace &&
+              !registrationFailure &&
               (globalEntryForAbort?.executionFence ?? executionFence).ownsRunTopics()
             ) {
               this.clearPubsubTopic(runId, globalEntryForAbort);
@@ -16433,9 +16478,55 @@ export class Agent<
     // Wait for subscription to be ready, then resume workflow
     const requestContext = resolvedOptions.requestContext;
 
+    const resumeStreamOptions: AgentExecutionOptions<TOutput> = {
+      ...resolvedOptions,
+      runId,
+      autoResumeSuspendedTools: runAutoResume,
+    } as AgentExecutionOptions<TOutput>;
+    // Continue or register the thread stream before the workflow is dispatched, as a first start does: a worker in
+    // another process can publish the resumed segment's first event as soon as the resume is dispatched, and the
+    // claim has to name the stream that output belongs to. Resolves with that stream's id, or `undefined` when the
+    // run has no thread.
+    const threadRegistration = (async (): Promise<string | undefined> => {
+      const continued = agentThreadStreamRuntime.continueRun(
+        this as unknown as Agent<any, any, any, any>,
+        output,
+        resumeStreamOptions,
+        this.getPubSub(),
+        { generation: executionFence.generation, ownershipLost: () => executionFence.isLost() },
+      );
+      if (continued) return agentThreadStreamRuntime.getThreadRunStreamId(runId, this.getPubSub());
+      const registered = await agentThreadStreamRuntime.registerRun(
+        this as unknown as Agent<any, any, any, any>,
+        output,
+        resumeStreamOptions,
+        this.getPubSub(),
+        {
+          continuation: closeOnSuspend ? undefined : 'across-suspension',
+          generation: executionFence.generation,
+          // This resume dispatches nothing without the registration, so a failed one leaves the run parked.
+          discardIfUnregistered: true,
+          ownershipLost: () => executionFence.isLost(),
+          stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
+          signalsStore: persistedInput?.signalsStored
+            ? await durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
+            : undefined,
+          resolveSignalsStore: persistedInput?.signalsStored
+            ? () => durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
+            : undefined,
+        },
+      );
+      return registered?.streamId;
+    })().catch(error => {
+      registrationFailure = { error };
+      throw error;
+    });
+
     const workflowExecution = executionFence.run(() =>
-      ready
-        .then(async () => {
+      Promise.all([ready, threadRegistration])
+        .then(async ([, threadStreamId]) => {
+          // The claim was set before the stream existed; it now names the stream, still ahead of the dispatch.
+          this.#setClaimThreadStream(resumeRequestContext, runId, executionFence, threadStreamId);
           if (await this.redeliverDeadlineError(entry, executionFence)) return;
           // Looked up inside the chain so a throw settles (releases) the claim.
           const workflow = this.getWorkflow();
@@ -16533,11 +16624,21 @@ export class Agent<
             detachResumeStream();
           }
         })
-        .catch(error =>
-          this.settleExecution(runId, executionFence, {
+        .catch(async error => {
+          if (registrationFailure?.error === error) {
+            // Nothing was dispatched and the run is still parked. Release the claim without writing run state and fail
+            // only this caller's stream: a run-level error would tell the run's followers that it failed, although its
+            // next resume can still finish it.
+            await executionFence.settle(async () => {});
+            const failure = error instanceof Error ? error : new Error(String(error));
+            for (const span of ownResumeSpans) span?.error({ error: failure, endSpan: true });
+            await failResumeStream(failure);
+            return;
+          }
+          return this.settleExecution(runId, executionFence, {
             error: this.executionEngine.workflowExecutionError(error, 'Workflow resume failed'),
-          }),
-        )
+          });
+        })
         .finally(detachExternalAbort),
     );
     const trackedResumeEntry = getRunRegistryEntry(runId, this.#mastra);
@@ -16545,39 +16646,8 @@ export class Agent<
       trackedResumeEntry.workflowExecution = workflowExecution;
     }
     void workflowExecution.then(releaseResumeMarker, releaseResumeMarker);
-
-    const resumeStreamOptions: AgentExecutionOptions<TOutput> = {
-      ...resolvedOptions,
-      runId,
-      autoResumeSuspendedTools: runAutoResume,
-    } as AgentExecutionOptions<TOutput>;
-    const continued = agentThreadStreamRuntime.continueRun(
-      this as unknown as Agent<any, any, any, any>,
-      output,
-      resumeStreamOptions,
-      this.getPubSub(),
-      { generation: executionFence.generation, ownershipLost: () => executionFence.isLost() },
-    );
-    if (!continued) {
-      await agentThreadStreamRuntime.registerRun(
-        this as unknown as Agent<any, any, any, any>,
-        output,
-        resumeStreamOptions,
-        this.getPubSub(),
-        {
-          continuation: closeOnSuspend ? undefined : 'across-suspension',
-          generation: executionFence.generation,
-          ownershipLost: () => executionFence.isLost(),
-          stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
-          signalsStore: persistedInput?.signalsStored
-            ? await durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
-            : undefined,
-          resolveSignalsStore: persistedInput?.signalsStored
-            ? () => durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
-            : undefined,
-        },
-      );
-    }
+    // A failed registration also fails the dispatch above; the caller still learns of it here, as before.
+    await threadRegistration;
 
     // Route the explicit cleanup through the shared performCleanup() so it and
     // the auto-cleanup timer release the same resources.
