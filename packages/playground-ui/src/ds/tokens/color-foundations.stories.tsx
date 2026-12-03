@@ -12,7 +12,7 @@ import { SERIES_HUES } from '@/domains/metrics/lib/series-colors';
 import { cn } from '@/lib/utils';
 
 const meta = {
-  title: 'Foundations/Color',
+  title: 'Design System/Foundations/Color',
   parameters: {
     layout: 'fullscreen',
     docs: {
@@ -458,7 +458,7 @@ export const Semantic: Story = {
       <FoundationPage
         eyebrow="Color"
         title="Semantic"
-        description="Surface, text and line roles. Status and badge roles live in Foundations/Status."
+        description="Surface, text and line roles. Status and badge roles live in Design System/Foundations/Status."
       >
         <FoundationSection label="Surfaces" description="Containers, outer to inner.">
           <TokenTable rows={surfaceRows} theme={theme} />

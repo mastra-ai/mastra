@@ -241,7 +241,7 @@ function ModelsPicker({ initial, maxLines }: { initial: Model[]; maxLines?: numb
 }
 
 const meta: Meta = {
-  title: 'Composite/Combobox/Parts',
+  title: 'Design System/Composite/Combobox/Parts',
   parameters: { layout: 'centered' },
   decorators: [Story => <div className="w-80">{Story()}</div>],
 };

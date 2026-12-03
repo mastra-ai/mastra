@@ -35,10 +35,12 @@ export function getProviderPageMetadata(providerName: string, models: ModelPageD
   };
 }
 
-export function getGatewayPageMetadata(gatewayName: string, modelCount: number) {
+export function getGatewayPageMetadata(gatewayName: string, modelCount: number, description?: string) {
   return {
     title: `${gatewayName} | Models`,
-    description: `Browse ${modelCount} ${gatewayName} model IDs and learn how to configure authentication and use the gateway in TypeScript with Mastra's model router.`,
+    description:
+      description ??
+      `Browse ${modelCount} ${gatewayName} model IDs and learn how to configure authentication and use the gateway in TypeScript with Mastra's model router.`,
   };
 }
 

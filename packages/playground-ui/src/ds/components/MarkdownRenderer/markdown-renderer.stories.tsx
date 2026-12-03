@@ -4,7 +4,7 @@ import { TooltipProvider } from '../Tooltip';
 import { MarkdownRenderer } from './markdown-renderer';
 
 const meta: Meta<typeof MarkdownRenderer> = {
-  title: 'Composite/MarkdownRenderer',
+  title: 'Design System/Composite/MarkdownRenderer',
   component: MarkdownRenderer,
   decorators: [
     Story => (

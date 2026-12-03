@@ -3,7 +3,7 @@ import { Skeleton } from './skeleton';
 import { SkeletonText } from './skeleton-text';
 
 const meta: Meta<typeof Skeleton> = {
-  title: 'Elements/Skeleton',
+  title: 'Design System/Elements/Skeleton',
   component: Skeleton,
   parameters: {
     layout: 'centered',

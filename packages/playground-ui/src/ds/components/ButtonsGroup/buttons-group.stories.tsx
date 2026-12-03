@@ -14,7 +14,7 @@ import { IconScissors1 } from '@/ds/icons/central/IconScissors1';
 import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 
 const meta: Meta<typeof ButtonsGroup> = {
-  title: 'Composite/ButtonsGroup',
+  title: 'Design System/Composite/ButtonsGroup',
   component: ButtonsGroup,
   parameters: {
     layout: 'centered',
