@@ -3842,8 +3842,10 @@ describe('ProcessorRunner', () => {
       const requestContext = new RequestContext();
       requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
 
-      const reads = vi.spyOn(memory, 'getThreadById');
-      const saves = vi.spyOn(memory, 'saveThread');
+      // Observed on the store: spies on the memory's own thread methods would themselves select the
+      // read-and-save path, since the effective methods are no longer MockMemory's.
+      const reads = vi.spyOn(store, 'getThreadById');
+      const saves = vi.spyOn(store, 'saveThread');
       const metadataUpdates = vi.spyOn(store, 'updateThreadMetadata');
 
       const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
@@ -3880,7 +3882,8 @@ describe('ProcessorRunner', () => {
         resourceId: 'resource-1',
       });
 
-      expect(reads).toHaveBeenCalledTimes(1);
+      // One read shared by the step, one inside the storage's own update.
+      expect(reads).toHaveBeenCalledTimes(2);
       expect(metadataUpdates).toHaveBeenCalledTimes(1);
       expect(saves).not.toHaveBeenCalled();
       expect(sent[1]).toMatchObject({ skipped: true, reason: 'unchanged' });
@@ -3904,12 +3907,15 @@ describe('ProcessorRunner', () => {
         const order: string[] = [];
         let stepWriteSeen = false;
         let stepWriting = false;
+        let insideStepWrite = false;
         // Holds the step's tracking write open until the test lets it land.
         const holdStepWrite = async <T>(write: () => Promise<T>) => {
           stepWriteSeen = true;
           stepWriteStarted.resolve();
           await releaseStepWrite.promise;
+          insideStepWrite = true;
           const written = await write();
+          insideStepWrite = false;
           order.push('step write landed');
           stepWriteDone.resolve();
           return written;
@@ -3932,16 +3938,20 @@ describe('ProcessorRunner', () => {
         vi.spyOn(store, 'updateThreadMetadata').mockImplementation(args =>
           stepWriteSeen ? updateThreadMetadata(args) : holdStepWrite(() => updateThreadMetadata(args)),
         );
-        const saveThread = memory.saveThread.bind(memory);
-        vi.spyOn(memory, 'saveThread').mockImplementation(async args => {
+        // MockMemory's thread methods are observed on its store: spies on the memory itself would
+        // make it take the read-and-save path. ThreadApiMemory takes that path anyway.
+        const threadMethods: any = threadHome === 'in its storage' ? store : memory;
+        const saveThread = threadMethods.saveThread.bind(threadMethods);
+        vi.spyOn(threadMethods, 'saveThread').mockImplementation(async (args: any) => {
           if (!stepWriteSeen && threadHome === 'behind its own API') return holdStepWrite(() => saveThread(args));
           // A whole-thread save made during the step's write lands after it, as a slower write would.
           if (stepWriting) await stepWriteDone.promise;
           return saveThread(args);
         });
-        const getThreadById = memory.getThreadById.bind(memory);
-        vi.spyOn(memory, 'getThreadById').mockImplementation(args => {
-          if (stepWriting) order.push('late read');
+        const getThreadById = threadMethods.getThreadById.bind(threadMethods);
+        vi.spyOn(threadMethods, 'getThreadById').mockImplementation((args: any) => {
+          // The storage update reads the row itself; only reads outside the step's write count.
+          if (stepWriting && !insideStepWrite) order.push('late read');
           return getThreadById(args);
         });
 

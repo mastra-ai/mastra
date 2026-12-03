@@ -136,6 +136,71 @@ describe('MockMemory.updateThreadMetadata', () => {
     expect((await store.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({ local: 'row' });
   });
 
+  it('saves through a saveThread set as a class field and leaves the local row alone', async () => {
+    class FieldSaveMemory extends MockMemory {
+      readonly external = new Map<string, StorageThreadType>();
+      override saveThread = async ({ thread }: { thread: StorageThreadType }) => {
+        this.external.set(thread.id, thread);
+        return thread;
+      };
+    }
+    const memory = new FieldSaveMemory();
+    const store = (await memory.storage.getStore('memory'))!;
+    const createdAt = new Date();
+    await store.saveThread({
+      thread: {
+        id: 'thread-1',
+        resourceId: 'resource-1',
+        title: 'Thread',
+        metadata: { local: 'row' },
+        createdAt,
+        updatedAt: createdAt,
+      },
+    });
+
+    await memory.updateThreadMetadata({ threadId: 'thread-1', update: () => ({ tracked: true }) });
+
+    expect(memory.external.get('thread-1')?.metadata).toEqual({ local: 'row', tracked: true });
+    expect((await store.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({ local: 'row' });
+  });
+
+  it('reads through a getThreadById set as a class field', async () => {
+    class FieldReadMemory extends MockMemory {
+      override getThreadById = async ({ threadId }: { threadId: string }) => {
+        const thread = await MockMemory.prototype.getThreadById.call(this, { threadId });
+        return thread ? { ...thread, metadata: { source: 'external' } } : null;
+      };
+    }
+    const memory = new FieldReadMemory();
+    const store = (await memory.storage.getStore('memory'))!;
+    const createdAt = new Date();
+    await store.saveThread({
+      thread: {
+        id: 'thread-1',
+        resourceId: 'resource-1',
+        title: 'Thread',
+        metadata: { source: 'local' },
+        createdAt,
+        updatedAt: createdAt,
+      },
+    });
+    const seen: unknown[] = [];
+
+    await memory.updateThreadMetadata({
+      threadId: 'thread-1',
+      update: latest => {
+        seen.push(latest.metadata?.source);
+        return { tracked: true };
+      },
+    });
+
+    expect(seen).toEqual(['external']);
+    expect((await store.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
+      source: 'external',
+      tracked: true,
+    });
+  });
+
   it('reads through a subclass that only replaces getThreadById', async () => {
     class ExternalReadMemory extends MockMemory {
       override async getThreadById({ threadId }: { threadId: string }) {

@@ -3944,7 +3944,9 @@ describe('Memory', () => {
         },
       });
       const storageUpdate = vi.spyOn(store, 'updateThreadMetadata');
-      const wholeSave = vi.spyOn(memory, 'saveThread');
+      // Observed on the store: a spy on the memory's own saveThread would itself select the
+      // read-and-save path, since the effective method is no longer Memory's.
+      const wholeSave = vi.spyOn(store, 'saveThread');
 
       const updated = await memory.updateThreadMetadata({
         threadId: 'metadata-thread',
@@ -4058,6 +4060,53 @@ describe('Memory', () => {
 
         expect(memory.external.get('external-thread')?.metadata).toEqual({ local: 'row', tracked: true });
         expect((await store.getThreadById({ threadId: 'external-thread' }))?.metadata).toEqual({ local: 'row' });
+      });
+
+      it('saves through a saveThread set as a class field and leaves the local row alone', async () => {
+        class FieldSaveMemory extends Memory {
+          readonly external = new Map<string, StorageThreadType>();
+          override saveThread = async ({ thread }: { thread: StorageThreadType }) => {
+            this.external.set(thread.id, thread);
+            return thread;
+          };
+        }
+        const storage = new InMemoryStore();
+        const store = (await storage.getStore('memory'))!;
+        const memory = new FieldSaveMemory({ storage, options: { lastMessages: 10, generateTitle: false } });
+        await store.saveThread({ thread: { ...base, metadata: { local: 'row' } } });
+
+        await memory.updateThreadMetadata({ threadId: 'external-thread', update: () => ({ tracked: true }) });
+
+        expect(memory.external.get('external-thread')?.metadata).toEqual({ local: 'row', tracked: true });
+        expect((await store.getThreadById({ threadId: 'external-thread' }))?.metadata).toEqual({ local: 'row' });
+      });
+
+      it('reads through a getThreadById set as a class field', async () => {
+        class FieldReadMemory extends Memory {
+          override getThreadById = async ({ threadId }: { threadId: string }) => {
+            const thread = await Memory.prototype.getThreadById.call(this, { threadId });
+            return thread ? { ...thread, metadata: { source: 'external' } } : null;
+          };
+        }
+        const storage = new InMemoryStore();
+        const store = (await storage.getStore('memory'))!;
+        const memory = new FieldReadMemory({ storage, options: { lastMessages: 10, generateTitle: false } });
+        await store.saveThread({ thread: { ...base, metadata: { source: 'local' } } });
+        const seen: unknown[] = [];
+
+        await memory.updateThreadMetadata({
+          threadId: 'external-thread',
+          update: latest => {
+            seen.push(latest.metadata?.source);
+            return { tracked: true };
+          },
+        });
+
+        expect(seen).toEqual(['external']);
+        expect((await store.getThreadById({ threadId: 'external-thread' }))?.metadata).toEqual({
+          source: 'external',
+          tracked: true,
+        });
       });
 
       it('reads through a subclass that only replaces getThreadById', async () => {
