@@ -169,7 +169,8 @@ export class KnowledgeSemanticIndex {
    * leading `items` handled (`knowledgeStoredItems`) and of vectors written (`knowledgeEmbeddedItems`)
    * on the error, so a caller resuming after a rate limit doesn't embed them again. A failed cleanup
    * doesn't hold back live items: it throws once they are stored, naming the items it couldn't drop
-   * (`knowledgeCleanupFailed`).
+   * (`knowledgeCleanupFailed`). When an embed fails too, its error carries those names and the
+   * cleanup error (`knowledgeCleanupError`) as well.
    */
   async indexItems(sequenceId: string, items: KnowledgeSequenceItemRecord[]): Promise<number> {
     const texts = items.map(itemText);
@@ -221,6 +222,10 @@ export class KnowledgeSemanticIndex {
         Object.assign(error, {
           knowledgeStoredItems: live[stored.length]!.at,
           knowledgeEmbeddedItems: stored.length,
+          ...(cleanup !== undefined && {
+            knowledgeCleanupFailed: gone.map(item => item.id),
+            knowledgeCleanupError: cleanup,
+          }),
         });
       }
       throw error;

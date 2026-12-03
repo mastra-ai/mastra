@@ -67,6 +67,8 @@ type EmbedderState = {
   rateLimited?: number;
   /** Calls after this many answer 429 until it's cleared. */
   rateLimitAfter?: number;
+  /** Texts containing this word answer 429 until it's cleared. */
+  rateLimitOn?: string;
   /** Calls that returned a vector. */
   succeeded?: number;
   dimension?: number;
@@ -83,7 +85,8 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
       state.calls++;
       if (
         (state.rateLimited && state.rateLimited-- > 0) ||
-        (state.rateLimitAfter !== undefined && state.calls > state.rateLimitAfter)
+        (state.rateLimitAfter !== undefined && state.calls > state.rateLimitAfter) ||
+        (state.rateLimitOn && values.some(v => v.includes(state.rateLimitOn!)))
       ) {
         throw new APICallError({
           message: 'Too many requests',
@@ -593,6 +596,73 @@ describe('Knowledge reembed()', () => {
       expect(itemVectors()).toEqual(ids);
       expect(result.embedded.items).toBe(2);
       expect(result.failed).toEqual([expect.objectContaining({ kind: 'item', id: child.id })]);
+    });
+
+    it('resumes after a rate limit without skipping a live item when an already-embedded item is removed', async () => {
+      const { page } = await seedSequence(100);
+      const store = (await storage.getStore('knowledge'))!;
+      state.rateLimitAfter = state.calls + 30;
+      const first = await knowledge.reembed({ scope: 'org:acme' });
+      expect(first.rateLimited).toBe(true);
+      expect(first.embedded.items).toBeGreaterThan(0);
+      // Latest first: m99 is listed first, so the first call has embedded it.
+      await store.sequences!.removeItems({ sequenceId: page.id, items: [{ externalId: 'm99', writtenBy: 'test' }] });
+
+      state.rateLimitAfter = undefined;
+      let cursor = first.nextCursor;
+      while (cursor) cursor = (await knowledge.reembed({ scope: 'org:acme', cursor })).nextCursor;
+
+      const live = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 100 });
+      expect(live.items).toHaveLength(99);
+      const vectors = new Set(itemVectors());
+      expect(
+        live.items.filter(item => !vectors.has(`item:${page.id}/${item.id}`)).map(item => item.externalId),
+      ).toEqual([]);
+    });
+
+    it('reports a failed vector cleanup and a failed embed from the same listing', async () => {
+      const { page } = await seedSequence(2, n => (n === 0 ? 'refuse me' : `Message ${n}`));
+      await plain.upsertPage({ scope: 'org:acme', path: 'feed/child', name: 'Child', body: 'A child page' });
+      const store = (await storage.getStore('knowledge'))!;
+      const listing = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 100 });
+      const child = listing.items.find(entry => entry.externalId.startsWith('page:'))!;
+      const refused = listing.items.find(entry => entry.externalId === 'm0')!;
+      vector.deleteVectors = async () => {
+        throw new Error('delete by id unsupported');
+      };
+      state.reject = 'refuse';
+
+      const result = await knowledge.reembed({ scope: 'org:acme' });
+
+      expect(result.embedded.items).toBe(1);
+      expect(
+        result.failed
+          .filter(f => f.kind === 'item')
+          .map(f => f.id)
+          .sort(),
+      ).toEqual([child.id, refused.id].sort());
+    });
+
+    it('reports a failed vector cleanup once when a rate limit stops the same listing', async () => {
+      const { page } = await seedSequence(3, n => (n === 0 ? 'slow down' : `Message ${n}`));
+      await plain.upsertPage({ scope: 'org:acme', path: 'feed/child', name: 'Child', body: 'A child page' });
+      const store = (await storage.getStore('knowledge'))!;
+      const listing = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 100 });
+      const child = listing.items.find(entry => entry.externalId.startsWith('page:'))!;
+      vector.deleteVectors = async () => {
+        throw new Error('delete by id unsupported');
+      };
+      state.rateLimitOn = 'slow down';
+      let result = await knowledge.reembed({ scope: 'org:acme' });
+      expect(result.rateLimited).toBe(true);
+      const failed = [...result.failed];
+      state.rateLimitOn = undefined;
+      while (result.nextCursor) {
+        result = await knowledge.reembed({ scope: 'org:acme', cursor: result.nextCursor });
+        failed.push(...result.failed);
+      }
+
+      expect(failed.filter(f => f.kind === 'item').map(f => f.id)).toEqual([child.id]);
     });
   });
 

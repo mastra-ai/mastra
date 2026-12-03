@@ -1,3 +1,4 @@
+import { encodeKnowledgeSequenceCursor } from '../storage/domains/knowledge';
 import type { KnowledgePage, KnowledgeStorage } from '../storage/domains/knowledge';
 import { KNOWLEDGE_MAX_PAGE_CHUNKS } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
@@ -43,10 +44,10 @@ type ScopePath = Array<{ p: string | null; c?: string }>;
  * Progress inside the page (or scope page) the position points at, kept when a 429 stops a call
  * part way through it: `bc` body chunks already stored, `body` once the whole page is embedded, then
  * notes from listing cursor `nc` with `ns` of that listing already handled, then, on a sequence page,
- * `notes` once its notes are done and items from listing cursor `ic` with `is` of that listing
- * already handled.
+ * `notes` once its notes are done and items after item cursor `ic`. `ic` names the last item
+ * handled, not a row count, so removing an item between calls can't make the resume skip one.
  */
-type Progress = { body: boolean; bc?: number; nc?: string; ns: number; notes?: true; ic?: string; is?: number };
+type Progress = { body: boolean; bc?: number; nc?: string; ns: number; notes?: true; ic?: string };
 
 type Position = (
   | { scope?: string; phase: 'scope-notes' }
@@ -150,7 +151,7 @@ export async function reembedKnowledge(
     if (!sequences || !(await sequences.getSequence({ pageId }))) return;
     do {
       const listing = await sequences.listItems({ sequenceId: pageId, read: 'all', limit: ITEM_PAGE, cursor: item.ic });
-      const items = listing.items.slice(item.is ?? 0);
+      const items = listing.items;
       try {
         result.embedded.items += await index.indexItems(pageId, items);
       } catch (error) {
@@ -158,18 +159,32 @@ export async function reembedKnowledge(
           knowledgeStoredItems?: number;
           knowledgeEmbeddedItems?: number;
           knowledgeCleanupFailed?: string[];
+          knowledgeCleanupError?: unknown;
         };
         result.embedded.items += e?.knowledgeEmbeddedItems ?? 0;
+        const handled = e?.knowledgeStoredItems ?? 0;
+        const cleanupFailed = new Set(e?.knowledgeCleanupFailed);
+        const hasCleanupError = typeof error === 'object' && error !== null && 'knowledgeCleanupError' in error;
+        const cleanupError = message(hasCleanupError ? e.knowledgeCleanupError : error);
+        const failCleanup = (entries: typeof items) => {
+          for (const entry of entries) {
+            if (cleanupFailed.has(entry.id)) result.failed.push({ kind: 'item', id: entry.id, error: cleanupError });
+          }
+        };
         if (isRateLimit(error)) {
-          // Keep the items already stored, so a quota window smaller than one listing still moves on.
-          item = { ...item, is: (item.is ?? 0) + (e?.knowledgeStoredItems ?? 0) };
+          // Items after `handled` are retried on resume; report the cleanup failures before it now.
+          failCleanup(items.slice(0, handled));
+          // Resume after the last item handled, so a quota window smaller than one listing still moves on.
+          if (handled) item = { ...item, ic: encodeKnowledgeSequenceCursor(items[handled - 1]!) };
           throw new RateLimited();
         }
-        const failedIds = e?.knowledgeCleanupFailed ?? items.slice(e?.knowledgeStoredItems ?? 0).map(entry => entry.id);
-        for (const id of failedIds) result.failed.push({ kind: 'item', id, error: message(error) });
+        failCleanup(items);
+        for (const entry of items.slice(handled)) {
+          if (!cleanupFailed.has(entry.id)) result.failed.push({ kind: 'item', id: entry.id, error: message(error) });
+        }
       }
       if (!listing.nextCursor) break;
-      item = { ...item, ic: listing.nextCursor, is: undefined };
+      item = { ...item, ic: listing.nextCursor };
     } while (true);
   };
 
