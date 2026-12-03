@@ -4,6 +4,7 @@ import { createContext } from 'react';
 
 export interface ChatModelsApi {
   activeModelId: string | undefined;
+  fallbackModelId?: string;
   modelPacks: readonly ModelPack[];
   defaultModelPack: ModelPack | undefined;
   selectedPack: ModelPack | undefined;

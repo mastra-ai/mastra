@@ -7,7 +7,7 @@ description: "Browse Hugging Face model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/huggingface.svg" alt="Hugging Face logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Hugging Face
 
-Access 104 Hugging Face models through Mastra's model router. Authentication is handled automatically using the `HF_TOKEN` environment variable.
+Access 105 Hugging Face models through Mastra's model router. Authentication is handled automatically using the `HF_TOKEN` environment variable.
 
 Learn more in the [Hugging Face documentation](https://huggingface.co).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "huggingface/ByteDance-Seed/UI-TARS-1.5-7B"
+  model: "huggingface/Amazon-FMR/Ergo"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "huggingface/Amazon-FMR/Ergo",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.9,
+    "outputCost": 2.7
+  },
   {
     "model": "huggingface/anthracite-org/magnum-v4-72b",
     "imageInput": false,
@@ -104,18 +116,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 8192,
     "inputCost": 0.32,
     "outputCost": 0.89
-  },
-  {
-    "model": "huggingface/deepseek-ai/DeepSeek-V3-0324",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 131072,
-    "maxOutput": 131072,
-    "inputCost": 1,
-    "outputCost": 2.625
   },
   {
     "model": "huggingface/deepseek-ai/DeepSeek-V3.1",
@@ -210,8 +210,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.14,
-    "outputCost": 0.42
+    "inputCost": 0.051,
+    "outputCost": 0.48
   },
   {
     "model": "huggingface/deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -474,8 +474,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 131072,
     "maxOutput": 131072,
-    "inputCost": 0.3,
-    "outputCost": 1.2
+    "inputCost": 0.25,
+    "outputCost": 1.1
   },
   {
     "model": "huggingface/meta-models/Muse-Spark-Open-816B-A42B",
@@ -546,8 +546,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 512000,
-    "inputCost": 0.075,
-    "outputCost": 0.3
+    "inputCost": 0.11,
+    "outputCost": 0.44
   },
   {
     "model": "huggingface/mistralai/Mistral-Large-4-1T-A52B",
@@ -560,18 +560,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 0.7,
     "outputCost": 2.1
-  },
-  {
-    "model": "huggingface/moondream/moondream3.1-9B-A2B",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": true,
-    "contextWindow": 32000,
-    "maxOutput": 4096,
-    "inputCost": 0.3,
-    "outputCost": 2.5
   },
   {
     "model": "huggingface/moonshotai/Kimi-K2.5",
@@ -1042,6 +1030,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.35
   },
   {
+    "model": "huggingface/Qwen/Qwen3.8-Flash-Next",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 131072,
+    "inputCost": 0.15,
+    "outputCost": 0.5
+  },
+  {
     "model": "huggingface/RadixArk/DaisyRose-27B",
     "imageInput": true,
     "audioInput": false,
@@ -1186,8 +1186,20 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.5
   },
   {
-    "model": "huggingface/XiaomiMiMo/MiMo-V2.6-Flash-RL",
+    "model": "huggingface/XiaomiMiMo/MiMo-V2.6-Flash-MOPD",
     "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.25,
+    "outputCost": 0.5
+  },
+  {
+    "model": "huggingface/XiaomiMiMo/MiMo-V2.6-Flash-RL",
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
@@ -1199,7 +1211,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "huggingface/XiaomiMiMo/MiMo-V2.6-Pro-RL",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
@@ -1266,8 +1278,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.5625,
-    "outputCost": 1.8
+    "inputCost": 0.0069,
+    "outputCost": 2.61
   },
   {
     "model": "huggingface/zai-org/GLM-5.3",
@@ -1310,7 +1322,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://router.huggingface.co/v1",
-    id: "huggingface/ByteDance-Seed/UI-TARS-1.5-7B",
+    id: "huggingface/Amazon-FMR/Ergo",
     apiKey: process.env.HF_TOKEN,
     headers: {
       "X-Custom-Header": "value"
@@ -1331,7 +1343,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
       ? "huggingface/zai-org/GLM-5.3-Flash"
-      : "huggingface/ByteDance-Seed/UI-TARS-1.5-7B";
+      : "huggingface/Amazon-FMR/Ergo";
   }
 });
 ```

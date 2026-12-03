@@ -365,6 +365,8 @@ The command runs `mastra build` and zips the output before uploading it to the s
 
 Organization, project, and environment are resolved in order from: environment variable (`MASTRA_ORG_ID`, `MASTRA_PROJECT_ID`), CLI flag (`--org`, `--project`, `--env`), `.mastra-project.json` config file, current org from credentials, and lastly interactive prompt. On first deploy, the CLI saves the resolved org and project IDs to `.mastra-project.json` so subsequent deploys skip the prompts.
 
+A deploy never renames the project. If `projectName` in `.mastra-project.json` differs from the project's name on the platform, the CLI warns and deploys under the platform name. To rename the project, use [`mastra project rename`](#mastra-project-rename).
+
 After confirmation, the CLI creates a missing project from the `package.json` `name` field and creates a missing target environment, defaulting to `type: staging` for anything other than `production`. Combined with `--yes`, this creates and deploys everything in one non-interactive command:
 
 ```bash
@@ -435,6 +437,39 @@ export MASTRA_ORG_ID="..."
 export MASTRA_PROJECT_ID="..."
 mastra deploy --env staging --yes
 ```
+
+## `mastra project rename`
+
+Renames your project on the Mastra platform. The project's slug and URLs stay the same, so existing links keep working.
+
+Requires authentication via [`mastra auth login`](#mastra-auth-login) or a `MASTRA_API_TOKEN` environment variable.
+
+```bash
+mastra project rename my-new-name
+mastra project rename my-new-name --project my-app
+```
+
+The project is resolved in order from: the `--project` flag, an explicit `--config` file, the `MASTRA_PROJECT_ID` environment variable, and the `.mastra-project.json` in the current directory. If `--config` names a file that doesn't link a project and you don't pass `--project`, the command fails instead of falling back. With `--project`, it renames that project and leaves the file unchanged. A `--project` name must match exactly one project; use its ID or slug otherwise.
+
+The organization is `MASTRA_ORG_ID` if set, otherwise the linked config's `organizationId` when the project comes from that config or `--project` names it (by ID or slug), otherwise your current organization.
+
+After a rename, the CLI updates `projectName` in the config file it read (`--config`, or `.mastra-project.json`) when that file links the renamed project. If the platform rejects the name, the CLI prints its error and changes nothing.
+
+### Arguments
+
+#### `<new-name>`
+
+The project's new name.
+
+### Flags
+
+#### `--project`
+
+Project to rename, by ID, slug, or name. Takes precedence over `--config` and the `MASTRA_PROJECT_ID` environment variable.
+
+#### `-c, --config`
+
+Path to the project config file. Defaults to `.mastra-project.json`.
 
 ## `mastra env`
 
@@ -1140,7 +1175,7 @@ Don't include example code. Useful when using the `--default` flag.
 
 #### `--mcp`
 
-Configure your code editor with Mastra's MCP server. Choose from: `"cursor" | "cursor-global" | "windsurf" | "vscode"`.
+Configure your code editor with Mastra's MCP server. Choose from: `"cursor" | "cursor-global" | "windsurf" | "vscode" | "antigravity"`. `antigravity` writes the global `~/.gemini/antigravity/mcp_config.json`, so the server is available in every Antigravity project.
 
 #### `--observability`
 

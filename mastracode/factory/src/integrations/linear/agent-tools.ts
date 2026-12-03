@@ -18,10 +18,25 @@ import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
+import { editIssue, LinearGraphqlError, listWorkflowStates } from './graphql.js';
+import type { LinearIssuePatch } from './graphql.js';
 import type { LinearIntegration } from './integration.js';
 import { LinearReauthRequiredError } from './integration.js';
 
-function createLinearGetIssueTool(linear: LinearIntegration, orgId: string, workspaceUrlKey: string | null) {
+type LinearAgentIntegration = Pick<
+  LinearIntegration,
+  | 'authEnabled'
+  | 'resolveOrgId'
+  | 'checkConnection'
+  | 'loadConnection'
+  | 'getFreshAccessToken'
+  | 'canPostComments'
+  | 'canEditIssues'
+  | 'resolveIssueTarget'
+  | 'intake'
+>;
+
+function createLinearGetIssueTool(linear: LinearAgentIntegration, orgId: string, workspaceUrlKey: string | null) {
   // The URL pattern lets the agent link a ticket it mentions without fetching it first.
   const linkHint = workspaceUrlKey
     ? ` Issues in this workspace link as https://linear.app/${workspaceUrlKey}/issue/<identifier> (e.g. https://linear.app/${workspaceUrlKey}/issue/ENG-123).`
@@ -57,14 +72,17 @@ function createLinearGetIssueTool(linear: LinearIntegration, orgId: string, work
   });
 }
 
-function createLinearCommentTool(linear: LinearIntegration, orgId: string) {
+function createLinearCommentTool(linear: LinearAgentIntegration, orgId: string) {
   return createTool({
     id: 'linear_create_comment',
     description:
       'Post a comment on a Linear issue (e.g. to report investigation findings, link a PR, or ask a clarifying question). The comment is posted as the connected Linear integration, so make clear it comes from the agent.',
     inputSchema: z.object({
       issue: z.string().min(1).describe('The Linear issue identifier (e.g. "ENG-123") or issue UUID.'),
-      body: z.string().min(1).describe(
+      body: z
+        .string()
+        .min(1)
+        .describe(
           'The comment body, as Linear-flavored markdown. Linear does not render HTML (no <details>, <summary> or <!-- comments -->); for a collapsible section, open it with a "+++ Section title" line and close it with a lone "+++" line.',
         ),
     }),
@@ -99,7 +117,7 @@ function createLinearCommentTool(linear: LinearIntegration, orgId: string) {
   });
 }
 
-function createLinearListProjectsTool(linear: LinearIntegration, orgId: string) {
+function createLinearListProjectsTool(linear: LinearAgentIntegration, orgId: string) {
   return createTool({
     id: 'linear_list_projects',
     description:
@@ -141,14 +159,17 @@ function createLinearListProjectsTool(linear: LinearIntegration, orgId: string) 
   });
 }
 
-function createLinearListIssuesTool(linear: LinearIntegration, orgId: string) {
+function createLinearListIssuesTool(linear: LinearAgentIntegration, orgId: string) {
   return createTool({
     id: 'linear_list_issues',
     description:
       'List the open issues (triage, backlog, todo and in progress; completed and canceled are left out) in one Linear project or team, most recently updated first. Get the source id from linear_list_projects, and read an issue in full with linear_get_issue. Pass nextCursor back as cursor for the next page.',
     inputSchema: z.object({
       source: z.string().min(1).describe('The project or team source id returned by linear_list_projects.'),
-      labels: z.array(z.string().trim().min(1)).optional().describe('Only return issues carrying one of these label names.'),
+      labels: z
+        .array(z.string().trim().min(1))
+        .optional()
+        .describe('Only return issues carrying one of these label names.'),
       cursor: z.string().optional().describe('The nextCursor from a previous call, to fetch the next page.'),
     }),
     execute: async ({ source, labels, cursor }: { source: string; labels?: string[]; cursor?: string }) => {
@@ -187,6 +208,107 @@ function createLinearListIssuesTool(linear: LinearIntegration, orgId: string) {
   });
 }
 
+const issueTargetSchema = z.object({
+  issue: z.string().trim().min(1).describe('The Linear issue identifier (e.g. "ENG-123") or issue UUID.'),
+  sourceId: z.string().trim().min(1).optional().describe('Project or team source id from linear_list_projects.'),
+});
+
+const editIssueSchema = issueTargetSchema
+  .extend({
+    state: z.string().trim().min(1).optional().describe('The state name from linear_list_issue_states.'),
+    title: z.string().trim().min(1).optional(),
+    description: z.string().nullable().optional().describe('Linear markdown. Pass null to clear the description.'),
+  })
+  .refine(input => input.state !== undefined || input.title !== undefined || input.description !== undefined, {
+    message: 'Provide a state, title, or description to update.',
+  });
+
+const reconnectForIssueEdits = 'Reconnect Linear in Settings to grant issue update permissions.';
+
+function issueToolError(action: string, error: unknown) {
+  return {
+    error:
+      error instanceof LinearReauthRequiredError
+        ? error.message
+        : `Failed to ${action}: ${error instanceof Error ? error.message : String(error)}`,
+  };
+}
+
+function createLinearListIssueStatesTool(linear: LinearAgentIntegration, orgId: string) {
+  return createTool({
+    id: 'linear_list_issue_states',
+    description:
+      'List the available workflow states for a Linear issue’s team. Use the issue UUID or pass a source id when multiple workspaces are connected.',
+    inputSchema: issueTargetSchema,
+    execute: async ({ issue, sourceId }) => {
+      try {
+        const connection = await linear.loadConnection(orgId);
+        if (!connection) return { error: 'Connect Linear in Settings to list issue states.' };
+        const target = await linear.resolveIssueTarget(connection, issue, sourceId);
+        if (!target) return { error: `Linear issue "${issue}" was not found in this workspace.` };
+        const states = await listWorkflowStates(target.transport, target.teamId);
+        return { states: states.map(({ id, name, type }) => ({ id, name, type })) };
+      } catch (error) {
+        return issueToolError('list Linear issue states', error);
+      }
+    },
+  });
+}
+
+function createLinearEditIssueTool(linear: LinearAgentIntegration, orgId: string) {
+  return createTool({
+    id: 'linear_edit_issue',
+    description:
+      'Update a Linear issue’s title, markdown description, or workflow state by name. Omit fields you want to keep. Use the issue UUID or pass a source id when multiple workspaces are connected.',
+    inputSchema: editIssueSchema,
+    execute: async ({ issue, sourceId, state, title, description }) => {
+      try {
+        const connection = await linear.loadConnection(orgId);
+        if (!connection) return { error: 'Connect Linear in Settings to edit issues.' };
+        if (!linear.canEditIssues(connection)) return { error: reconnectForIssueEdits };
+        const target = await linear.resolveIssueTarget(connection, issue, sourceId);
+        if (!target) return { error: `Linear issue "${issue}" was not found in this workspace.` };
+        const patch: LinearIssuePatch = {
+          ...(title === undefined ? {} : { title }),
+          ...(description === undefined ? {} : { description }),
+        };
+        if (state !== undefined) {
+          const states = await listWorkflowStates(target.transport, target.teamId);
+          const matches = states.filter(candidate => candidate.name.toLowerCase() === state.toLowerCase());
+          if (matches.length !== 1) {
+            const problem = matches.length ? 'is ambiguous' : 'was not found';
+            return { error: `Linear state "${state}" ${problem}.`, availableStates: states.map(({ name }) => name) };
+          }
+          patch.stateId = matches[0]!.id;
+        }
+        try {
+          const updated = await editIssue(target, patch);
+          return {
+            identifier: updated.identifier,
+            url: updated.url,
+            state: updated.state,
+            ...(title === undefined ? {} : { title: updated.title }),
+            ...(description === undefined ? {} : { description: updated.description }),
+          };
+        } catch (error) {
+          if (
+            error instanceof LinearGraphqlError &&
+            (error.code?.toLowerCase() === 'insufficient_scope' ||
+              /\b(?:insufficient scopes?|missing (?:required )?(?:oauth )?scopes?|required (?:oauth )?scope[^.]*\bissues:create)\b/i.test(
+                error.message,
+              ))
+          ) {
+            return { error: reconnectForIssueEdits };
+          }
+          throw error;
+        }
+      } catch (error) {
+        return issueToolError('edit Linear issue', error);
+      }
+    },
+  });
+}
+
 /**
  * Async `extraTools` provider: expose Linear tools only when the session's
  * project belongs to an org with an active Linear connection.
@@ -197,7 +319,7 @@ export async function buildLinearAgentTools({
 }: {
   requestContext: RequestContext;
   /** The integration instance providing the Linear API client. */
-  linear: LinearIntegration;
+  linear: LinearAgentIntegration;
 }): Promise<
   Record<
     string,
@@ -205,12 +327,15 @@ export async function buildLinearAgentTools({
     | ReturnType<typeof createLinearCommentTool>
     | ReturnType<typeof createLinearListProjectsTool>
     | ReturnType<typeof createLinearListIssuesTool>
+    | ReturnType<typeof createLinearListIssueStatesTool>
+    | ReturnType<typeof createLinearEditIssueTool>
   >
 > {
   if (!linear.authEnabled) return {};
 
   const ctx = requestContext.get('controller') as
-    AgentControllerRequestContext<{ factoryProjectId?: string }> | undefined;
+    | AgentControllerRequestContext<{ factoryProjectId?: string }>
+    | undefined;
   if (!ctx) return {};
 
   // Prefer the Factory recorded on the session. Factory sessions run under the
@@ -226,6 +351,8 @@ export async function buildLinearAgentTools({
 
   return {
     linear_get_issue: createLinearGetIssueTool(linear, orgId, check.workspaceUrlKey),
+    linear_list_issue_states: createLinearListIssueStatesTool(linear, orgId),
+    linear_edit_issue: createLinearEditIssueTool(linear, orgId),
     linear_list_projects: createLinearListProjectsTool(linear, orgId),
     linear_list_issues: createLinearListIssuesTool(linear, orgId),
     // Only offered when the granted OAuth scope allows posting comments —

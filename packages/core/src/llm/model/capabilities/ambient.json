@@ -21,12 +21,13 @@
     "qwen/qwen3.8-27b"
   ],
   "reasoning": {
-    "minimax/minimax-m3": [
+    "ambient/large": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ],
-    "google/gemma-4-26b-a4b-it": [
+    "minimax/minimax-m3": [
       {
         "type": "toggle"
       }
@@ -54,10 +55,9 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "ambient/large": [
+    "google/gemma-4-26b-a4b-it": [
       {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "toggle"
       }
     ]
   }

@@ -194,7 +194,7 @@ await pubsub.subscribeFromOffset('my-topic', 42, event => {
     name: 'deliversAcrossProcesses',
     type: 'boolean',
     description:
-      'Whether a published event can reach a subscriber in another process. Defaults to `true`, so Mastra coordinates runs with other processes unless the implementation says otherwise. Return `false` only when every subscriber lives in the publishing process, as `EventEmitterPubSub` does.',
+      'Whether a published event can reach a subscriber in another process. Defaults to `true`, so Mastra coordinates runs with other processes unless the implementation says otherwise. Return `false` only when every subscriber lives in the publishing process, as `EventEmitterPubSub` does. With `true`, set a server cache that every process shares on `Mastra`, because agent runs keep their stream events and ownership record there.',
   },
   {
     name: 'redeliversUnacked',
