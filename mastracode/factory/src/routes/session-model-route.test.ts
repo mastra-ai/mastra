@@ -140,14 +140,16 @@ describe('PUT /web/config/session-model', () => {
     expect(live.settings.get(MODEL_FALLBACK_STATE_KEY)).toBeUndefined();
   });
 
-  it('restores the previous selection when the model switch fails', async () => {
+  it('restores the previous selection and its fallback when the model switch fails', async () => {
     const live = liveSession({ failSwitch: true });
     live.settings.set('factoryModelSelection', { kind: 'model' });
+    live.settings.set(MODEL_FALLBACK_STATE_KEY, { toModelId: 'openai/gpt-5.6-sol' });
     const { app } = await setupSessionModelRoutes('user', 'org', live.getSession);
 
     const failed = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
     expect(failed.status).toBe(500);
     expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'model' });
+    expect(live.settings.get(MODEL_FALLBACK_STATE_KEY)).toEqual({ toModelId: 'openai/gpt-5.6-sol' });
   });
 
   it('keeps the previous pick when the fallback record cannot be cleared', async () => {

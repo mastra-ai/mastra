@@ -531,7 +531,9 @@ export async function startHostModelRouteOnRecentFallback(requestContext: Reques
   const controller = requestContext.get('controller') as
     | Pick<AgentControllerRequestContext, 'getThreadSetting' | 'threadId'>
     | undefined;
-  const pending = parsePendingModelFallback(await controller?.getThreadSetting?.(MODEL_FALLBACK_STATE_KEY));
+  // The record only saves a call to a failing model: when it can't be read, run the route from its start.
+  const stored = await controller?.getThreadSetting?.(MODEL_FALLBACK_STATE_KEY).catch(() => undefined);
+  const pending = parsePendingModelFallback(stored);
   const start = hostRouteStart(entries, pendingFallbackOfThread(pending, controller?.threadId));
   if (start > 0) requestContext.set(HOST_MODEL_ROUTE_START_CONTEXT_KEY, start);
 }
