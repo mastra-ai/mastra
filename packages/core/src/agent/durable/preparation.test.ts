@@ -55,25 +55,49 @@ function deferred() {
   return { promise, resolve };
 }
 
+/** Lets every pending promise chain settle, so a rejection raised before it has reached its awaiter. */
+const drainPendingPromises = () => new Promise<void>(resolve => setImmediate(resolve));
+
 /**
- * Holds each named caller until every name has arrived, then lets them all through. Resolvers
- * that wait on it only finish when they all ran at the same time; resolved one after another,
- * the first never returns and the test times out.
+ * Holds each named caller until every name has arrived, then lets them all through. When not all
+ * of them arrived once the pending promises after the first arrival drained, it lets them through
+ * anyway, so resolvers that run one after another fail the test's check of `startedBeforeRelease`
+ * instead of waiting for each other forever.
  */
 function createLatch(names: string[]) {
   const arrived = new Set<string>();
   const open = deferred();
+  let startedBeforeRelease: Set<string> | undefined;
+  const release = () => {
+    startedBeforeRelease ??= new Set(arrived);
+    open.resolve();
+  };
   return {
+    get startedBeforeRelease() {
+      return startedBeforeRelease;
+    },
     arrive: async (name: string) => {
+      if (arrived.size === 0) void drainPendingPromises().then(release);
       arrived.add(name);
-      if (names.every(expected => arrived.has(expected))) open.resolve();
+      if (names.every(expected => arrived.has(expected))) release();
       await open.promise;
     },
   };
 }
 
-/** Lets every pending promise chain settle, so a rejection raised before it has reached its awaiter. */
-const drainPendingPromises = () => new Promise<void>(resolve => setImmediate(resolve));
+/** Runs `run` and returns every rejection that went unhandled while it ran. */
+async function collectUnhandledRejections(run: () => Promise<void>) {
+  const unhandled: unknown[] = [];
+  const listener = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', listener);
+  try {
+    await run();
+    await drainPendingPromises();
+  } finally {
+    process.off('unhandledRejection', listener);
+  }
+  return unhandled;
+}
 
 describe('durable preparation', () => {
   let basePath: string;
@@ -563,8 +587,9 @@ describe('durable preparation', () => {
     expect(prepareTools?.endedWith).toMatchObject({ output: { toolCount: 1 } });
   });
 
-  // Each case waits on a resolver that another one releases. Resolved one after another, they never
-  // finish, so the bound turns that into a failure without waiting for the project's 120 s timeout.
+  // Several cases wait on a resolver that another one releases. Resolved one after another, they
+  // never finish, so the bound turns that into a failure without waiting for the project's 120 s
+  // timeout.
   describe('independent resolvers', { timeout: 15_000 }, () => {
     it('resolves the model, instructions, workspace and memory of a preparation at the same time', async () => {
       const latch = createLatch(['model', 'instructions', 'workspace', 'memory']);
@@ -597,6 +622,7 @@ describe('durable preparation', () => {
         options: { memory: memoryOptions },
       });
 
+      expect(latch.startedBeforeRelease).toEqual(new Set(['model', 'instructions', 'workspace', 'memory']));
       expect(registryEntry.workspace).toBe(workspace);
       expect(registryEntry.memory).toBe(memory);
     });
@@ -625,6 +651,7 @@ describe('durable preparation', () => {
 
       const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello' });
 
+      expect(latch.startedBeforeRelease).toEqual(new Set(['input', 'output', 'error']));
       expect(registryEntry.llmRequestInputProcessors).toContain(marker);
     });
 
@@ -789,9 +816,13 @@ describe('durable preparation', () => {
         },
       });
 
-      await expect(prepareForDurableExecution({ agent, messages: 'Hello' })).rejects.toThrow(
-        'instructions unavailable',
-      );
+      const unhandled = await collectUnhandledRejections(async () => {
+        await expect(prepareForDurableExecution({ agent, messages: 'Hello' })).rejects.toThrow(
+          'instructions unavailable',
+        );
+      });
+
+      expect(unhandled).toEqual([]);
     });
 
     it('throws the error of the processor list that resolves first when two lists fail', async () => {
@@ -812,9 +843,13 @@ describe('durable preparation', () => {
         },
       });
 
-      await expect(prepareForDurableExecution({ agent, messages: 'Hello' })).rejects.toThrow(
-        'input processors unavailable',
-      );
+      const unhandled = await collectUnhandledRejections(async () => {
+        await expect(prepareForDurableExecution({ agent, messages: 'Hello' })).rejects.toThrow(
+          'input processors unavailable',
+        );
+      });
+
+      expect(unhandled).toEqual([]);
     });
 
     it('puts the agent instructions before the workspace instructions when the workspace resolves first', async () => {
