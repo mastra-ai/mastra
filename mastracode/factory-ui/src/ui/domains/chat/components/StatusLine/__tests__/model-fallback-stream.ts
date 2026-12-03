@@ -3,12 +3,15 @@ import { http, HttpResponse } from 'msw';
 
 export function modelFallbackStream(api: string) {
   const encoder = new TextEncoder();
-  const { promise: connected, resolve } = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+  let onConnect: (controller: ReadableStreamDefaultController<Uint8Array>) => void;
+  const connected = new Promise<ReadableStreamDefaultController<Uint8Array>>(resolve => {
+    onConnect = resolve;
+  });
   return {
     handler: http.get(
       `${api}/sessions/:sessionId/stream`,
       () =>
-        new HttpResponse(new ReadableStream<Uint8Array>({ start: resolve }), {
+        new HttpResponse(new ReadableStream<Uint8Array>({ start: controller => onConnect(controller) }), {
           headers: { 'Content-Type': 'text/event-stream' },
         }),
     ),
