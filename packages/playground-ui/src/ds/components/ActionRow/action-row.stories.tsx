@@ -13,7 +13,7 @@ import { SegmentedControl, SegmentedControlItem } from '../SegmentedControl';
 import { ActionRow } from './index';
 
 const meta: Meta<typeof ActionRow> = {
-  title: 'Layout/ActionRow',
+  title: 'Design System/Layout/ActionRow',
   component: ActionRow,
   parameters: { layout: 'padded' },
 };

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { ClampedText } from './clamped-text';
 
 const meta: Meta<typeof ClampedText> = {
-  title: 'Elements/ClampedText',
+  title: 'Design System/Elements/ClampedText',
   component: ClampedText,
   decorators: [
     Story => (

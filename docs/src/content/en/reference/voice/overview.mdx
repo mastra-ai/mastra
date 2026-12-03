@@ -152,33 +152,6 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
     Visit the [Google Voice Reference](/integrations/voice/google#speech) for more information on the Google voice provider.
   </TabItem>
 
-  <TabItem value="cloudflare" label="Cloudflare">
-    ```typescript
-    import { Agent } from '@mastra/core/agent'
-    import { CloudflareVoice } from '@mastra/voice-cloudflare'
-    import { playAudio } from '@mastra/node-audio'
-
-    const voiceAgent = new Agent({
-      id: 'voice-agent',
-      name: 'Voice Agent',
-      instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
-      voice: new CloudflareVoice(),
-    })
-
-    const { text } = await voiceAgent.generate('What color is the sky?')
-
-    // Convert text to speech to an Audio Stream
-    const audioStream = await voiceAgent.voice.speak(text, {
-      speaker: 'default', // Optional: specify a speaker
-    })
-
-    playAudio(audioStream)
-    ```
-
-    Visit the [Cloudflare Voice Reference](/integrations/voice/cloudflare) for more information on the Cloudflare voice provider.
-  </TabItem>
-
   <TabItem value="deepgram" label="Deepgram">
     ```typescript
     import { Agent } from '@mastra/core/agent'

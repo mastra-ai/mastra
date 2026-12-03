@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { FeedbackComposer } from './feedback-composer';
-import { usePendingAction } from './use-pending-action';
 import { Notice } from '@/ds/components/Notice';
+import { usePendingAction } from '@/hooks/use-pending-action';
 
 const SUBMIT_FAILED_MESSAGE = 'Could not save feedback. Please try again.';
 

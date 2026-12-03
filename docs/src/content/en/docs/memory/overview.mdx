@@ -59,35 +59,17 @@ Use memory when your agent needs to maintain multi-turn conversations that refer
   </StepItem>
 
   <StepItem>
-    Add the storage provider to your main Mastra instance to enable memory across all configured agents.
+    Create an agent with a `Memory` instance. Set `OPENAI_API_KEY` to run this example or choose a model from another [configured provider](/models/environment-variables).
 
-    <Inject>
-      **For AI agents:** Important: Add `id` to `LibSQLStore`.
-    </Inject>
-
-    ```typescript {2,5-8} title="src/mastra/index.ts"
-    import { Mastra } from '@mastra/core'
-    import { LibSQLStore } from '@mastra/libsql'
-
-    export const mastra = new Mastra({
-      storage: new LibSQLStore({
-        id: 'mastra-storage',
-        url: ':memory:',
-      }),
-    })
-    ```
-  </StepItem>
-
-  <StepItem>
-    Create a `Memory` instance and pass it to the agent's `memory` option.
-
-    ```typescript {2,7-11} title="src/mastra/agents/memory-agent.ts"
+    ```typescript {8-12} title="src/mastra/agents/memory-agent.ts"
     import { Agent } from '@mastra/core/agent'
     import { Memory } from '@mastra/memory'
 
     export const memoryAgent = new Agent({
       id: 'memory-agent',
       name: 'Memory Agent',
+      instructions: 'Help the user and remember details they share.',
+      model: '__GATEWAY_OPENAI_MODEL__',
       memory: new Memory({
         options: {
           lastMessages: 20,
@@ -97,6 +79,28 @@ Use memory when your agent needs to maintain multi-turn conversations that refer
     ```
 
     Visit [Memory Class](/reference/memory/memory-class) for a full list of configuration options.
+  </StepItem>
+
+  <StepItem>
+    Register the agent and configure storage on your Mastra instance.
+
+    <Inject>
+      **For AI agents:** Important: Add `id` to `LibSQLStore`.
+    </Inject>
+
+    ```typescript {6-10} title="src/mastra/index.ts"
+    import { Mastra } from '@mastra/core'
+    import { LibSQLStore } from '@mastra/libsql'
+    import { memoryAgent } from './agents/memory-agent'
+
+    export const mastra = new Mastra({
+      agents: { memoryAgent },
+      storage: new LibSQLStore({
+        id: 'mastra-storage',
+        url: ':memory:',
+      }),
+    })
+    ```
   </StepItem>
 
   <StepItem>
