@@ -114,7 +114,7 @@ export class BrowserContextProcessor {
 
     const refreshedState = await ctx.getState?.();
     let browserState = getBrowserState(refreshedState ? { ...ctx, ...refreshedState } : ctx);
-    const shouldRefreshSnapshot = Boolean(args.lastSnapshot && !args.contextWindow.hasSnapshot);
+    const shouldRefreshSnapshot = !args.contextWindow.hasSnapshot;
     const previousState =
       getMostRecentBrowserState(args.activeStateSignals) ?? getBrowserStateFromSignal(args.lastSnapshot);
 

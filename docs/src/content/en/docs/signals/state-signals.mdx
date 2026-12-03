@@ -29,7 +29,7 @@ When the producer detects a change, send these fields:
 
 - `id`: the name of the state, such as `browser`.
 - `mode`: `snapshot` for the full state or `delta` for changes.
-- `cacheKey`: a version identifier used to skip duplicate updates.
+- `cacheKey`: a version identifier. Mastra uses it to skip a duplicate update returned by a processor. Direct `sendStateSignal()` calls don't skip duplicates.
 - `contents`: the text the model reads.
 - `value`: optional structured data for your application and processors. It isn't automatically shown to the model.
 
@@ -69,7 +69,7 @@ export const browserStateProcessor: Processor = {
     const browser = readCurrentBrowserState()
     const previous = readMostRecentBrowserState(args.activeStateSignals)
     const changed = previous ? diffBrowserState(previous, browser) : browser
-    const shouldRefreshSnapshot = Boolean(args.lastSnapshot && !args.contextWindow.hasSnapshot)
+    const shouldRefreshSnapshot = !args.contextWindow.hasSnapshot
 
     if (previous && Object.keys(changed).length === 0 && !shouldRefreshSnapshot) {
       return
@@ -88,7 +88,7 @@ export const browserStateProcessor: Processor = {
 }
 ```
 
-The browser-reading, comparison, cache-key, and description helpers in this example are application code you supply. Mastra provides `lastSnapshot` and `deltasSinceSnapshot`, loading them from message history if needed. Your processor uses them to decide what changed and what text to send.
+The browser-reading, comparison, cache-key, and description helpers in this example are application code you supply. Mastra provides `lastSnapshot` and `deltasSinceSnapshot` from the active window. Your processor uses them to decide what changed and what text to send.
 
 ## Built-in uses
 

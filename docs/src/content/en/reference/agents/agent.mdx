@@ -576,7 +576,7 @@ const result = await agent.sendStateSignal(
           {
             name: 'cacheKey',
             type: 'string',
-            description: 'Producer-owned key Mastra uses to skip duplicate state for the same lane and mode.',
+            description: 'Producer-owned key for the state. `sendStateSignal()` stores every update, including one with the same key; processors use the key to skip duplicates.',
           },
           {
             name: 'contents',

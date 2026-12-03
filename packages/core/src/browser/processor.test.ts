@@ -218,7 +218,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open. 2 open tabs.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: { open: true, activeUrl: 'https://example.com', pageTitle: 'Example', tabCount: 2 },
         },
       });
@@ -281,7 +281,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: first!.contents as string,
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: first!.cacheKey, version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: first!.cacheKey, mode: 'snapshot', version: 1 },
           browser: first!.value,
         },
       });
@@ -302,7 +302,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: first!.contents as string,
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: first!.cacheKey, version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: first!.cacheKey, mode: 'snapshot', version: 1 },
           browser: first!.value,
         },
       });
@@ -317,7 +317,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: { open: true, sessionId: 'agent-browser-1' },
         },
       });
@@ -336,7 +336,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: { open: true, sessionId: 'agent-browser-1' },
         },
       });
@@ -355,7 +355,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open. Session ID: agent-browser-1.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'open', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'open', mode: 'snapshot', version: 1 },
           browser: { open: true, sessionId: 'agent-browser-1' },
         },
       });
@@ -390,7 +390,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'The browser was closed because the chat process restarted.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: { processId: 'old-process', open: false, closeReason: 'process_restart' },
         },
       });
@@ -409,7 +409,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is closed.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: { open: false, closeReason: 'agent' },
         },
       });
@@ -475,7 +475,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: { open: true, activeUrl: 'https://example.com' },
         },
       });
@@ -495,7 +495,7 @@ describe('BrowserContextProcessor', () => {
         contents:
           'The browser was closed because the chat process restarted. Active tab URL: https://example.com/. 1 open tab.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'closed', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'closed', mode: 'snapshot', version: 1 },
           value: { processId: 'previous-process', open: false, activeUrl: 'https://example.com/', tabCount: 1 },
         },
       });
@@ -523,6 +523,55 @@ describe('BrowserContextProcessor', () => {
             activeUrlChangeSource: 'agent',
             tabCount: 1,
           }),
+        }),
+      );
+    });
+
+    it('emits a fresh snapshot when only a delta is left in the window', async () => {
+      const remainingDelta = createSignal({
+        type: 'state',
+        contents: 'Active tab URL: https://example.com.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'delta', version: 2 },
+          value: { open: true, activeUrl: 'https://example.com', tabCount: 1 },
+        },
+      });
+
+      const result = await processor.computeStateSignal(
+        createStateArgs(
+          { provider: 'agent-browser', isOpen: true, currentUrl: 'https://next.example.com', tabCount: 1 },
+          [remainingDelta as any],
+        ),
+      );
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          mode: 'snapshot',
+          contents: expect.stringContaining('Browser is open.'),
+          value: expect.objectContaining({ activeUrl: 'https://next.example.com' }),
+        }),
+      );
+    });
+
+    it('tells the model the browser closed after a restart when only a delta is left in the window', async () => {
+      const remainingDelta = createSignal({
+        type: 'state',
+        contents: 'Active tab URL: https://example.com.',
+        metadata: {
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'delta', version: 2 },
+          value: { processId: 'previous-process', open: true, activeUrl: 'https://example.com', tabCount: 1 },
+        },
+      });
+
+      const result = await processor.computeStateSignal(
+        createStateArgs({ provider: 'agent-browser', isOpen: false }, [remainingDelta as any]),
+      );
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          mode: 'snapshot',
+          contents: expect.stringContaining('The browser was closed because the chat process restarted.'),
+          value: expect.objectContaining({ open: false, closeReason: 'process_restart' }),
         }),
       );
     });
@@ -557,7 +606,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: { open: true, activeUrl: 'https://example.com' },
         },
       });
@@ -574,7 +623,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           value: { processId: 'previous-process', open: true, activeUrl: 'https://example.com' },
         },
       });
@@ -601,7 +650,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: snapshot!.contents,
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, mode: 'snapshot', version: 1 },
           browser: snapshot!.metadata!.browser,
         },
       });
@@ -628,7 +677,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: snapshot!.contents,
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, mode: 'snapshot', version: 1 },
           browser: snapshot!.metadata!.browser,
         },
       });
@@ -653,7 +702,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open. Active tab URL: https://example.com. 1 open tab.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           value: { processId: 'previous-process', open: true, activeUrl: 'https://example.com', tabCount: 1 },
         },
       });
@@ -713,7 +762,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: { open: true },
         },
       });
@@ -736,7 +785,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open. Active tab URL: https://example.com.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: { open: true, activeUrl: 'https://example.com' },
         },
       });
@@ -771,7 +820,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: snapshot!.contents,
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, mode: 'snapshot', version: 1 },
           browser: snapshot!.metadata!.browser,
         },
       });
@@ -805,7 +854,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: snapshot!.contents,
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, mode: 'snapshot', version: 1 },
           browser: snapshot!.metadata!.browser,
         },
       });
@@ -852,7 +901,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: snapshot!.contents,
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, mode: 'snapshot', version: 1 },
           browser: snapshot!.metadata!.browser,
         },
       });
@@ -917,7 +966,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: snapshot!.contents,
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, mode: 'snapshot', version: 1 },
           browser: snapshot!.metadata!.browser,
         },
       });
@@ -982,7 +1031,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: snapshot!.contents,
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: snapshot!.cacheKey, mode: 'snapshot', version: 1 },
           browser: snapshot!.metadata!.browser,
         },
       });
@@ -1025,7 +1074,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open. Active tab URL: https://example.com.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: {
             processId: 'browser-process',
             open: true,
@@ -1061,7 +1110,7 @@ describe('BrowserContextProcessor', () => {
         type: 'state',
         contents: 'Browser is open. Active tab URL: https://example.com.',
         metadata: {
-          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', version: 1 },
+          state: { id: 'browser', threadId: 'thread-1', cacheKey: 'old', mode: 'snapshot', version: 1 },
           browser: { open: true, activeUrl: 'https://example.com' },
         },
       });

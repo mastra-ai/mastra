@@ -695,7 +695,7 @@ Return a state signal to store it, or `undefined` or `void` when nothing changed
 
 #### Deduplication
 
-Mastra reads the current state from the newest state signal for the lane in the active message window. It writes nothing to the thread. When a returned state signal has the same `cacheKey` and mode as that signal, Mastra skips it instead of storing a duplicate. The next version is one more than that signal's version. If the lane has left the active window, Mastra stores the signal again at version 1, so the model keeps seeing the state. State signals can't be transient because this state is read from stored history.
+Mastra reads the current state from the newest state signal for the lane in the active message window. Mastra stores each state signal it doesn't skip as a thread message, and doesn't write the thread record or its metadata. When a returned state signal has the same `cacheKey` and mode as that signal, Mastra skips it instead of storing a duplicate. The next version is one more than that signal's version. If no state signal for the lane is left in the active window, Mastra stores the signal again at version 1. The model then sees the state again. State signals can't be transient because this state is read from stored history.
 
 #### Use cases
 
