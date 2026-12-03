@@ -45,7 +45,7 @@ import type {
   VersionControl,
 } from '../../../capabilities/version-control.js';
 import { loose } from '../../../routes/route.js';
-import { pullRequestAssigneeUserId } from '../../../session/pull-request-assignees.js';
+import { slackPullRequestRequester } from '../../../session/pull-request-assignees.js';
 import type { IntegrationStorageHandle } from '../../../storage/domains/integrations/base.js';
 import type {
   SourceControlInstallation,
@@ -79,6 +79,7 @@ import type { ReconcileIssueState, ReconcilePullRequestState } from '../../githu
 import type { GitIdentity } from '../../github/sandbox.js';
 import {
   createGithubSubscriptionTools,
+  parseConfirmedCreatedPullRequest,
   parseCreatedPullRequest,
   subscribeCurrentSessionToPullRequest,
 } from '../../github/session-subscriptions.js';
@@ -1234,14 +1235,20 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       'auto-gh-pr-create',
       this as unknown as GithubIntegration,
       async target => {
-        if (toolContext.toolName !== 'execute_command') return;
+        const requester = slackPullRequestRequester(requestContext);
+        if (
+          toolContext.toolName !== 'execute_command' ||
+          !requester ||
+          parseConfirmedCreatedPullRequest(toolContext) !== pullRequestUrl
+        )
+          return;
         await this.#assignPullRequest(
           {
             connection: { type: 'app-installation', installationId: Number(target.installation.externalId) },
             sourceId: target.repository.slug,
           },
           target.number,
-          pullRequestAssigneeUserId(requestContext),
+          requester.userId,
           pullRequestUrl,
         );
       },

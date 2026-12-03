@@ -381,12 +381,32 @@ export function createGithubSubscriptionTools(requestContext: RequestContext, gi
 
 const GITHUB_PULL_REQUEST_URL = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+\/?$/;
 
-export function parseCreatedPullRequest(context: {
+type PullRequestToolResult = {
   toolName: string;
   input: unknown;
   output?: unknown;
   error?: unknown;
-}) {
+};
+
+/** Only an isolated, successful creation command may cause GitHub writes. */
+export function parseConfirmedCreatedPullRequest(context: PullRequestToolResult): string | undefined {
+  if (context.error) return undefined;
+  if (context.toolName === 'source_control_create_change_request') return parseCreatedPullRequest(context);
+  if (context.toolName !== 'execute_command') return undefined;
+  const command = (context.input as { command?: unknown } | undefined)?.command;
+  const output = context.output as { exitCode?: unknown; stdout?: unknown } | undefined;
+  if (typeof command !== 'string' || output?.exitCode !== 0 || typeof output.stdout !== 'string') return undefined;
+  // Literal arguments only: no command lists, pipelines, redirects, substitutions or heredocs.
+  // Heuristic detection below can still subscribe to compound commands, but cannot assign.
+  const argumentsOnly = command.trim().match(/^gh[ \t]+pr[ \t]+create((?:[ \t]+[\s\S]*)?)$/)?.[1];
+  if (argumentsOnly === undefined) return undefined;
+  const literalArguments = /^(?:[ \t]+(?:'[^']*'|"(?:\\.|[^"\\$`])*"|\\[^\n]|[^\s'"\\$`;&|<>()#])+)*[ \t]*$/;
+  if (!literalArguments.test(argumentsOnly)) return undefined;
+  const url = output.stdout.trim();
+  return GITHUB_PULL_REQUEST_URL.test(url) ? url.replace(/\/$/, '') : undefined;
+}
+
+export function parseCreatedPullRequest(context: PullRequestToolResult) {
   if (context.error) return undefined;
   // The provider-neutral change-request tool reports the created PR directly;
   // subscribe on it exactly as on a successful `gh pr create`.
