@@ -6,7 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './popover';
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 
 const meta: Meta<typeof Popover> = {
-  title: 'Feedback/Popover',
+  title: 'Design System/Feedback/Popover',
   component: Popover,
   parameters: {
     layout: 'centered',
