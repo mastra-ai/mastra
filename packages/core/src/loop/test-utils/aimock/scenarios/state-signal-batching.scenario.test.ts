@@ -439,7 +439,7 @@ describeForAllEngines('AIMock loop scenario: state signal tracking is written on
     expect(Object.keys(stateSignalsOf(memory.remoteThreads.get(threadId))).sort()).toEqual([...FIVE_LANES].sort());
   });
 
-  // The second case is the Factory review's probe: a copy that kept the remote thread's creation time.
+  // The second case is a local copy that kept the remote thread's id, resource and creation time.
   it.each([
     ['an older creation time', new Date('2026-01-01T00:00:00Z')],
     ['the same creation time', REMOTE_CREATED_AT],
