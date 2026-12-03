@@ -294,3 +294,112 @@ describe('agent stream events: plain Agent vs default and evented engine parity'
     `);
   });
 });
+
+// COR-1690 phase 2, step 4: a reader without the run's processors (another process, later a thread
+// stream writer) sees what the caller sees only if every chunk is final where it is produced. The
+// exceptions are `start`, which the starting process publishes, and `step-finish`, whose processors
+// need the state of the process that ran the model step after the tools ran (COR-1401).
+describe('durable steps publish every chunk of their run final', () => {
+  const getMock = useLoopScenarioAimock();
+
+  it.each([
+    { engine: 'durable' as const, processors: true },
+    { engine: 'durable' as const, processors: false },
+    { engine: 'evented' as const, processors: true },
+    { engine: 'evented' as const, processors: false },
+  ])('$engine, with an agent output processor: $processors', async ({ engine, processors }) => {
+    getMock().clearFixtures();
+    getMock().resetMatchCounts();
+    const pubsub = new RecordingPubSub();
+    let rejected = false;
+    const passThrough = {
+      id: 'pass-through',
+      processDataParts: true,
+      processOutputStream: async ({ part }: { part: any }) => part,
+      // Rejects the first answer once, so the retried attempt starts with a feedback signal.
+      processOutputStep: async ({ abort, messageList }: { abort: any; messageList: any }) => {
+        if (!rejected) {
+          rejected = true;
+          abort('Look it up first', { retry: true });
+        }
+        return messageList;
+      },
+    };
+    // Every case's run gets the same id from the test id generator, and the process keeps a resume's
+    // in-flight marker by run and tool call id beyond an evented run's end, so each case uses its own.
+    const approveCallId = `call_approve_${engine}_${processors}`;
+    const toolCalls = {
+      toolCalls: [
+        { id: 'call_lookup', name: 'lookup', arguments: { q: 'x' } },
+        // A tool the agent does not have: its error is published by the step that never ran it.
+        { id: 'call_missing', name: 'missing', arguments: {} },
+        { id: approveCallId, name: 'approve', arguments: { q: 'x' } },
+      ],
+    };
+    const { output, agent } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      pubsub,
+      prompt: 'Look it up, then answer.',
+      errorProcessors: [],
+      maxSteps: 5,
+      structuredOutput: { schema: z.object({ answer: z.string() }) },
+      requireToolApproval: ({ toolName }) => toolName === 'approve',
+      ...(processors ? { agentOutputProcessors: [passThrough], maxProcessorRetries: 1 } : {}),
+      tools: {
+        lookup: createTool({
+          id: 'lookup',
+          description: 'Look something up',
+          inputSchema: z.object({ q: z.string() }),
+          outputSchema: z.object({ value: z.string() }),
+          execute: async (_input, context) => {
+            await context?.writer?.custom({ type: 'data-lookup-progress', data: { done: true } });
+            return { value: 'FOUND' };
+          },
+        }),
+        approve: lookup(),
+      },
+      fixtures: llm => {
+        const first = processors ? 1 : 0;
+        if (processors) llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: '{"answer":"draft"}' });
+        llm.on({ endpoint: 'chat', sequenceIndex: first }, toolCalls);
+        llm.on({ endpoint: 'chat', sequenceIndex: first + 1 }, { content: '{"answer":"FOUND"}' });
+      },
+    });
+
+    const topic = AGENT_STREAM_TOPIC(output.runId);
+    const published = () => pubsub.published.get(topic) ?? [];
+    await vi.waitFor(() => expect(published().some(e => e.type === AgentStreamEventTypes.SUSPENDED)).toBe(true));
+    // SUSPENDED is published before the run finishes parking, and a resume before that is refused.
+    const resumed = await vi.waitFor(() =>
+      (agent as any).approveToolCall({ runId: output.runId, toolCallId: approveCallId }),
+    );
+    for await (const _chunk of (resumed.output ?? resumed).fullStream) {
+      // drain
+    }
+    await vi.waitFor(() => expect(published().some(e => e.type === AgentStreamEventTypes.FINISH)).toBe(true));
+    await pubsub.flush();
+
+    const chunks = published().filter(
+      e => e.type === AgentStreamEventTypes.CHUNK || e.type === AgentStreamEventTypes.STEP_START,
+    );
+    const types = chunks.map(e => (e.data as any)?.type);
+    // The scenario reaches every site group it is meant to cover.
+    expect(types).toEqual(
+      expect.arrayContaining([
+        'tool-error',
+        'tool-call-approval',
+        'tool-call-resumed',
+        'data-lookup-progress',
+        'object-result',
+        ...(processors ? ['data-signal'] : []),
+      ]),
+    );
+    const unmarked = chunks
+      .filter(e => !e.outputProcessed)
+      .map(e => (e.data as any)?.type)
+      .filter(type => type !== 'start' && type !== 'step-finish');
+    expect(unmarked).toEqual([]);
+    pubsub.close();
+  });
+});
