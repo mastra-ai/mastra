@@ -1,9 +1,9 @@
 import type { PlanResume } from '@mastra/client-js';
 
-import { isPlanReadablePath, usePlanFile } from '@mastra/react/hooks/factory';
-import { useThreadWorkspacePath } from '../../workspace-viewer/hooks/useThreadWorkspacePath';
+import { isPlanReadablePath } from '@mastra/react/hooks/factory';
 import { parsePlanMarkdown, resolveInlinePlan } from '../components/submit-plan-source';
 import { isEndedPrompt } from '../context/ChatSessionActionsContext';
+import { useSessionHost } from '../context/SessionHostContext';
 import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatTranscript } from '../context/useChatTranscript';
 import type { TimelineEntry } from '../services/transcript';
@@ -18,30 +18,29 @@ function pendingSubmitPlan(entries: TimelineEntry[]) {
 
 export function usePendingPlanFeedback() {
   const { transcript, resolvePrompt } = useChatTranscript();
+  const { data } = useSessionHost();
   const prompt = pendingSubmitPlan(transcript.entries);
-  const inline = resolveInlinePlan(prompt?.suspendPayload, undefined);
-  const workspace = useThreadWorkspacePath();
-  const fetchable = inline.plan === undefined && isPlanReadablePath(inline.path);
-  const file = usePlanFile(workspace.workspacePath, inline.path, prompt?.toolCallId, {
-    enabled: Boolean(prompt) && fetchable,
-  });
-  const fetched = fetchable && file.data?.content !== undefined ? parsePlanMarkdown(file.data.content) : undefined;
-  const loading =
-    Boolean(prompt) &&
-    fetchable &&
-    !fetched &&
-    !file.isError &&
-    (workspace.isPending || (Boolean(workspace.workspacePath) && file.isPending));
   const { respondToSuspension, replying } = useChatSessionActions();
+
+  /** The plan the feedback answers: inline on the call, else read from the file it points at. */
+  const rejectedPlan = async (toolCallId: string) => {
+    const inline = resolveInlinePlan(prompt?.suspendPayload, undefined);
+    if (inline.plan !== undefined || !inline.path || !isPlanReadablePath(inline.path) || !data.readPlanFile) {
+      return { path: inline.path, title: inline.title, plan: inline.plan };
+    }
+    // A plan file that can't be read still lets the feedback through, without the plan.
+    const content = await data.readPlanFile({ path: inline.path, toolCallId }).catch(() => undefined);
+    const fetched = content === undefined ? undefined : parsePlanMarkdown(content);
+    return { path: inline.path, title: inline.title ?? fetched?.title, plan: fetched?.plan };
+  };
 
   const submitFeedback = async (feedback: string) => {
     if (!prompt || !feedback.trim()) return;
-    const title = inline.title ?? fetched?.title;
-    const plan = inline.plan ?? fetched?.plan;
+    const { path, title, plan } = await rejectedPlan(prompt.toolCallId);
     const resumeData: PlanResume = {
       action: 'rejected',
       feedback: feedback.trim(),
-      ...(inline.path ? { path: inline.path } : {}),
+      ...(path ? { path } : {}),
       ...(title ? { title } : {}),
       ...(plan ? { plan } : {}),
     };
@@ -58,7 +57,6 @@ export function usePendingPlanFeedback() {
 
   return {
     pending: Boolean(prompt),
-    loading,
     isSubmitting: replying,
     submitFeedback,
   };
