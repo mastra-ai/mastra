@@ -49,7 +49,8 @@ function BoardRouting({ factoryId, boardId }: { factoryId: string; boardId: stri
   if (screen.status === 'error')
     return <RoutingPage.Error boardId={boardId} notRouted={notRouted} focusPanel={focusPanel} />;
   if (screen.status === 'pending') {
-    return <RoutingPage.Skeleton boardId={boardId} notRouted={notRouted} focusPanel={focusPanel} />;
+    // The side panel waits for the page, so a rule's unsaved edit never remounts as the page loads in under it.
+    return <RoutingPage.Skeleton boardId={boardId} notRouted={notRouted} />;
   }
   return (
     <RoutingPage
