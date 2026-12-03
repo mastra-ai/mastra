@@ -8,7 +8,8 @@ import type {
   RunQueueResponse,
   SessionActivityResponse,
 } from '@mastra/client-js';
-import { useQuery } from '@tanstack/react-query';
+import { useDraftCard, useSessionCard } from '@mastra/react/hooks/factory';
+import { skipToken, useQuery } from '@tanstack/react-query';
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
@@ -29,7 +30,6 @@ import { ManagedAgentSessionProvider } from '../../session/thread/managed-agent/
 import { CardDraftView } from '../card-draft-view';
 import type { CardDraftStart } from '../card-draft-view';
 import { CardSessionFrame } from '../session-frame';
-import { useSessionCard } from '../use-session-card';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -85,11 +85,16 @@ function useStaticQuery<T>(key: string, data: T) {
   return useQuery({ queryKey: ['test-host', key], queryFn: () => data });
 }
 
+/** Host data the host doesn't have: never fetched, so never an error. */
+function useAbsentQuery<T>(key: string) {
+  return useQuery<T | undefined>({ queryKey: ['test-host', key], queryFn: skipToken });
+}
+
 // A host with no repository, no pull request subscriptions and no project record, as a managed app.
 const data: SessionHostData = {
-  useProject: () => useStaticQuery('project', undefined),
+  useProject: () => useAbsentQuery('project'),
   useProjects: () => useStaticQuery('projects', []),
-  useProjectSettings: () => useStaticQuery('settings', undefined),
+  useProjectSettings: () => useAbsentQuery('settings'),
   useViewer: () => useStaticQuery('viewer', { authEnabled: false }),
   useUserSession: () =>
     useQuery({ queryKey: ['test-host', 'session'], queryFn: () => Promise.reject(new Error('none')), enabled: false }),
@@ -176,7 +181,7 @@ function serveCard(served: WireCard) {
   );
 }
 
-function renderFrame(host: SessionHost, children: ReactNode) {
+function renderHost(host: SessionHost, children: ReactNode) {
   return renderWithProviders(
     <SessionHostContext.Provider value={host}>
       <SidebarProvider>
@@ -187,9 +192,7 @@ function renderFrame(host: SessionHost, children: ReactNode) {
             threadId={host.threadId}
             baseUrl={TEST_BASE_URL}
           >
-            <CardPanelHostContext.Provider value={cardPanelHost}>
-              <CardSessionFrame>{children}</CardSessionFrame>
-            </CardPanelHostContext.Provider>
+            <CardPanelHostContext.Provider value={cardPanelHost}>{children}</CardPanelHostContext.Provider>
           </ManagedAgentSessionProvider>
         </OverlaysProvider>
       </SidebarProvider>
@@ -201,23 +204,30 @@ const draftStart = (): CardDraftStart => ({ ready: true, start: vi.fn(), ownsSes
 
 const draftHost = () => sessionHost({ routeKind: 'card-draft', workItemId: 'w1', draftSessionId: 'draft-1' });
 
+function CardDraftPage() {
+  const draft = useDraftCard(FP, 'w1');
+  return (
+    <CardSessionFrame draft={draft}>
+      <CardDraftView draft={draft} start={draftStart()} emptyThreadState={<p>No messages yet</p>} />
+    </CardSessionFrame>
+  );
+}
+
 describe('card session', () => {
   it('opens a card with no session on its draft, under the card stage bar', async () => {
     serveCard(card);
-    renderFrame(
-      draftHost(),
-      <CardDraftView workItemId="w1" start={draftStart()} emptyThreadState={<p>No messages yet</p>} />,
-    );
+    renderHost(draftHost(), <CardDraftPage />);
 
     expect(await screen.findByRole('heading', { name: 'Fix the login redirect' })).toBeTruthy();
     expect(screen.getByText('No session yet. Your first message starts one.')).toBeTruthy();
-    expect(within(await screen.findByRole('group', { name: 'Card stage' })).getByText('Backlog')).toBeTruthy();
+    const stageBar = await screen.findByRole('group', { name: 'Card stage' });
+    expect(within(stageBar).getByRole('button', { name: 'Change stage from Backlog' })).toBeTruthy();
   });
 
   it("opens the card's session when someone else already started it", async () => {
     serveCard({ ...card, sessions: { chat: { sessionId: 'session-2', threadId: 'thread-2' } } });
     const host = draftHost();
-    renderFrame(host, <CardDraftView workItemId="w1" start={draftStart()} emptyThreadState={<p>No messages yet</p>} />);
+    renderHost(host, <CardDraftPage />);
 
     await waitFor(() =>
       expect(host.navigate).toHaveBeenCalledWith('/sessions/thread-2', {
@@ -240,8 +250,14 @@ describe('card session', () => {
         },
       },
     });
-    renderFrame(host, <SessionView emptyState={<p>No messages yet</p>} />);
+    renderHost(
+      host,
+      <CardSessionFrame>
+        <SessionView emptyState={<p>No messages yet</p>} />
+      </CardSessionFrame>,
+    );
 
-    expect(within(await screen.findByRole('group', { name: 'Card stage' })).getByText('Backlog')).toBeTruthy();
+    const stageBar = await screen.findByRole('group', { name: 'Card stage' });
+    expect(within(stageBar).getByRole('button', { name: 'Change stage from Backlog' })).toBeTruthy();
   });
 });

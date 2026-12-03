@@ -1,7 +1,7 @@
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { CardDraftView, useDraftCard } from '@mastra/playground-ui/domains/factory/card-session';
+import { CardDraftView } from '@mastra/playground-ui/domains/factory/card-session';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
-import { useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
+import { useDraftCard, useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
 import { Link, useParams } from 'react-router';
 import { ConfigurationErrorNotice, DraftStart } from '../domains/chat/components/DraftStart';
 import { EmptyThreadState } from '../domains/chat/components/EmptyThreadState';
@@ -13,7 +13,8 @@ import { settingsSectionPath } from '../domains/settings/settingsSections';
 export function CardDraftPage({ workItemId }: { workItemId: string }) {
   const { factoryId = '', workItemId: routedWorkItemId } = useParams<{ factoryId: string; workItemId?: string }>();
   const guards = useDraftModelGuards(factoryId, 'factory');
-  const { item } = useDraftCard(factoryId, workItemId);
+  const draft = useDraftCard(factoryId, workItemId);
+  const { item } = draft;
   const factory = guards.activeFactory;
   const unconfigured = guards.missingModel || guards.missingCredential !== undefined;
   const drafting = Boolean(routedWorkItemId && item && factory && !unconfigured);
@@ -26,7 +27,7 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
 
   return (
     <CardDraftView
-      workItemId={workItemId}
+      draft={draft}
       start={draftStart}
       emptyThreadState={<EmptyThreadState />}
       pending={!factory}

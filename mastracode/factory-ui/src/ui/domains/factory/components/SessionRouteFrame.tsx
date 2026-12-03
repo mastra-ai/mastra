@@ -1,4 +1,6 @@
 import { CardSessionFrame } from '@mastra/playground-ui/domains/factory/card-session';
+import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import { useDraftCard } from '@mastra/react/hooks/factory';
 import type { ReactNode } from 'react';
 import { useParams } from 'react-router';
 
@@ -13,9 +15,12 @@ import { ThreadSubscriptionsRefresh } from './ThreadSubscriptionsRefresh';
 export function SessionRouteFrame({ children }: { children: ReactNode }) {
   const { factoryId = '' } = useParams<{ factoryId: string }>();
   const { session, isUserThread, title, loading } = useOpenSession();
+  const { workItemId } = useSessionHost();
+  const draft = useDraftCard(factoryId, workItemId);
   return (
     <RouterCardPanelHost factoryId={factoryId}>
       <CardSessionFrame
+        draft={workItemId ? draft : undefined}
         renderViewer={renderFactoryWorkspaceViewer}
         session={{ title, loading, userThread: isUserThread }}
         contextMenu={(sessions, openSessionId) =>

@@ -1,5 +1,6 @@
 import { cardThreadSession } from '@internal/factory-contract';
 import type { WorkItem } from '@internal/factory-contract';
+import type { DraftCard } from '@mastra/react/hooks/factory';
 import { useEffect, useEffectEvent } from 'react';
 import type { ReactNode } from 'react';
 
@@ -9,7 +10,6 @@ import { SessionView } from '../session/thread/chat/components/SessionView';
 import type { DraftSessionStart } from '../session/thread/chat/context/DraftSessionStartContext';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
 import { useContinueIntoThread } from '../session/thread/chat/context/transcriptKey';
-import { useDraftCard } from './use-draft-card';
 import { Button, buttonVariants } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { Skeleton } from '@/ds/components/Skeleton';
@@ -25,8 +25,8 @@ export interface CardDraftStart extends DraftSessionStart {
 }
 
 export interface CardDraftViewProps {
-  /** The card the page drafts for; the host keeps it while the started thread takes over the route. */
-  workItemId: string;
+  /** The card the page drafts for, from `useDraftCard`. The host keeps it once the started thread owns the route. */
+  draft: DraftCard;
   start: CardDraftStart;
   /** Shown in the started thread before its first message lands. */
   emptyThreadState: ReactNode;
@@ -46,7 +46,7 @@ export interface CardDraftViewProps {
  * already has a session someone else started opens that session instead.
  */
 export function CardDraftView({
-  workItemId,
+  draft: { card, item, board },
   start,
   emptyThreadState,
   pending = false,
@@ -56,7 +56,6 @@ export function CardDraftView({
 }: CardDraftViewProps) {
   const { factoryProjectId, workItemId: routedWorkItemId, LinkComponent, links, data } = useSessionHost();
   const currentUserId = data.useViewer().data?.user?.userId;
-  const { card, item, board } = useDraftCard(factoryProjectId, workItemId);
   const continueIntoThread = useContinueIntoThread();
   const cardSession = item && cardThreadSession(item, board?.phases, currentItemStage(item, board) ?? '');
   const openedSession =

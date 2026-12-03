@@ -16,7 +16,7 @@ import {
   useUserSessionQuery,
   useWorkspacesQuery,
 } from '../../../../hooks/useWorkspaces';
-import { useSessionCard } from '@mastra/playground-ui/domains/factory/card-session';
+import { useSessionCard } from '@mastra/react/hooks/factory';
 import { useSessionRepository } from '../../factory/hooks/useSessionRepository';
 import {
   pullRequestSubscriptionsQuery,

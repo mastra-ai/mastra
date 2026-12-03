@@ -1,16 +1,17 @@
+import type { DraftCard } from '@mastra/react/hooks/factory';
+
 import { SessionCardStageBar } from '../card-panel/session-card-stage-bar';
 import { PanelSubject } from '../session/session-panel';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
 import { CardDraftOverview } from './card-draft-overview';
 import type { SessionFrameSlots } from './session-frame';
-import { useDraftCard } from './use-draft-card';
 
-/** The header and panel of a card's draft: the card's stage bar, and the card. Undefined off a draft. */
-export function useCardDraftFrame(): SessionFrameSlots | undefined {
+/** The header and panel of `draft`'s page: the card's stage bar, and the card. Undefined off a draft. */
+export function useCardDraftFrame(draft: DraftCard | undefined): SessionFrameSlots | undefined {
   const { factoryProjectId, workItemId, data } = useSessionHost();
-  const { catalog, item, board } = useDraftCard(factoryProjectId, workItemId);
   const currentUserId = data.useViewer().data?.user?.userId;
-  if (!workItemId || !factoryProjectId) return undefined;
+  if (!draft || !workItemId || !factoryProjectId) return undefined;
+  const { catalog, item, board } = draft;
 
   return {
     panel: item

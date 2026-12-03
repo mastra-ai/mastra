@@ -47,7 +47,7 @@ export function RouterCardPanelHost({ factoryId, children }: { factoryId: string
         return {
           repository: linkedSessionRepository(factory.data, resolved).repository,
           loading: factory.isPending || lookup.isPending,
-          failed: lookup.isError,
+          failed: factory.isError || lookup.isError,
         };
       },
       cardRunState: (item, boards) => <CardRunState item={item} factoryId={factoryId} boards={boards} />,

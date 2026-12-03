@@ -1,3 +1,4 @@
+import type { DraftCard } from '@mastra/react/hooks/factory';
 import type { ReactNode } from 'react';
 
 import { ChatPageLayout } from '../session/frame/chat-page-layout';
@@ -48,12 +49,18 @@ export function SessionFrame({
  * mounted. Needs a `CardPanelHostContext` above it.
  */
 export function CardSessionFrame({
+  draft,
   renderViewer,
   children,
   ...options
-}: CardSessionFrameOptions & { renderViewer?: WorkspaceViewerRenderer; children: ReactNode }) {
+}: CardSessionFrameOptions & {
+  /** The card the route drafts a session for, from `useDraftCard`; absent off a card's draft. */
+  draft?: DraftCard;
+  renderViewer?: WorkspaceViewerRenderer;
+  children: ReactNode;
+}) {
   const thread = useCardSessionFrame(options);
-  const slots = useCardDraftFrame() ?? thread;
+  const slots = useCardDraftFrame(draft) ?? thread;
   return (
     <SessionFrame slots={slots} renderViewer={renderViewer}>
       {children}
