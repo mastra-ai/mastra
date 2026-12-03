@@ -25,6 +25,7 @@ import type {
   StorageConditionalField,
   StorageDefaultOptions,
   StorageModelConfig,
+  StorageModelListEntry,
   AgentInstructionBlock,
   StoredProcessorGraph,
   StorageWorkspaceRef,
@@ -48,6 +49,16 @@ import type { StorageAdapter } from './base';
 import { EditorMCPNamespace } from './mcp';
 import { createVersionFromSnapshotUpdate, getProvidedSnapshotFields } from './versioned-update';
 import { computeInlineWorkspaceIdentity } from './workspace-identity';
+
+/** The fallback entry an Agent runs for a saved model-list entry. */
+function runtimeModelListEntry(entry: StorageModelListEntry) {
+  return {
+    id: entry.id,
+    model: `${entry.provider}/${entry.modelId}`,
+    enabled: entry.enabled,
+    maxRetries: entry.maxRetries,
+  };
+}
 
 type AgentEditorConfig =
   | false
@@ -1143,6 +1154,9 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       model = `${staticModelConfig.provider}/${staticModelConfig.name}`;
     }
 
+    // A saved model list is the order the agent runs its models in, so it wins over `model`, which stays its head.
+    const modelList = storedAgent.modelList?.length ? storedAgent.modelList.map(runtimeModelListEntry) : undefined;
+
     // Default options (object): accumulate by merging from all matching variants.
     // When the model is conditional, defaultOptions must also be dynamic so that
     // model-level settings (temperature, topP, etc.) are forwarded at request time.
@@ -1246,7 +1260,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       description: storedAgent.description,
       metadata: storedAgent.metadata,
       instructions: instructions ?? '',
-      model,
+      model: modelList ?? model,
       memory,
       tools,
       workflows,
