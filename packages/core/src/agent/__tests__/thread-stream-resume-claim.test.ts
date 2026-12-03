@@ -113,6 +113,15 @@ class ProcessConnection extends LeasingBrokerConnection {
   }
 }
 
+/**
+ * Whether a lease transfer is a resume moving the thread lease to its claim's generation. Matched on the owner it moves
+ * to, so a hook does not depend on which owner held the lease at the moment the resume moved it. A retake's handoff
+ * from its temporary token is not a resume.
+ */
+function isResumeMove(fromOwner: string, toOwner: string, parkedOwner: string): boolean {
+  return !isRetakeOwner(fromOwner) && toOwner !== parkedOwner && ownerGeneration(toOwner) !== undefined;
+}
+
 /** Whether a thread lease owner is a retake's temporary token, in the owner format every process writes. */
 function isRetakeOwner(owner: string): boolean {
   const prefix = 'mastra:thread-lease:';
@@ -417,8 +426,8 @@ describe('thread identity on durable execution claims', () => {
     const { runId, parkedOwner } = await parkRun(c, api);
     const renewIntervalMs = LEASE_TTL_MS / 3;
     let sentDuringMove: string[] | undefined;
-    api.connection.onTransfer = async (fromOwner, _toOwner, transfer) => {
-      if (fromOwner !== parkedOwner) return transfer();
+    api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
+      if (!isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
       const sentBefore = api.connection.renewals.length;
       const answeredBefore = api.connection.renewAnswers.length;
       const transferred = await transfer();
@@ -541,8 +550,8 @@ describe('thread identity on durable execution claims', () => {
       const { runId, parkedOwner } = await parkRun(c, api);
       const unavailable = new Error('lease backend unavailable');
       let failed = false;
-      api.connection.onTransfer = async (fromOwner, _toOwner, transfer) => {
-        if (failed || fromOwner !== parkedOwner) return transfer();
+      api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
+        if (failed || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
         failed = true;
         if (failure === 'fails') throw unavailable;
         return false;
@@ -698,8 +707,8 @@ describe('thread identity on durable execution claims', () => {
     await c.boot('worker', { workers: true });
     const { runId, parkedOwner } = await parkRun(c, api);
     let lostReply = false;
-    api.connection.onTransfer = async (fromOwner, _toOwner, transfer) => {
-      if (lostReply || fromOwner !== parkedOwner) return transfer();
+    api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
+      if (lostReply || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
       lostReply = true;
       await transfer();
       throw new Error('the connection dropped before the reply');
