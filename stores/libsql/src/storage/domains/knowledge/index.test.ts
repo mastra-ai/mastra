@@ -18,6 +18,7 @@ import {
   createKnowledgePageStoreTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
+  createKnowledgeUnicodeCaseSearchTests,
   knowledgeStoreThroughTransactions,
 } from '@internal/storage-test-utils';
 import { createClient } from '@libsql/client';
@@ -71,8 +72,13 @@ createKnowledgeSequenceTests(async () => {
   return store;
 });
 
+createKnowledgeUnicodeCaseSearchTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
+
 describe('through transaction views', () => {
   createKnowledgePageStoreTests(() =>
+    knowledgeStoreThroughTransactions(new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' })),
+  );
+  createKnowledgeUnicodeCaseSearchTests(() =>
     knowledgeStoreThroughTransactions(new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' })),
   );
 });
@@ -356,4 +362,43 @@ createKnowledgeImporterExportDDLTests(async () => {
       rmSync(dir, { recursive: true, force: true });
     },
   };
+});
+
+describe('KnowledgeLibSQL clear-all', () => {
+  it('clears sequences and pages together, so a failed page clear keeps every sequence', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'knowledge-clear-atomic-'));
+    const url = `file:${join(dir, 'knowledge.db')}`;
+    const storage = new LibSQLStore({ id: 'clear-atomic', url });
+    const client = createClient({ url });
+    try {
+      const knowledge = (await storage.getStore('knowledge'))!;
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:acme',
+        declaration: 'org:$orgId',
+        name: 'Acme',
+        provenance: { author: 'host' },
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Events', provenance: { author: 'host' } });
+      await knowledge.sequences!.markSequence({ pageId: page.id });
+      await knowledge.sequences!.upsertItem({
+        resolvedSchema: null,
+        sequenceId: page.id,
+        externalId: '1',
+        body: 'Kept',
+        occurredAt: new Date(0),
+        writtenBy: 'importer:slack',
+      });
+      await client.execute(
+        `CREATE TRIGGER refuse_clear BEFORE DELETE ON mastra_knowledge_pages BEGIN SELECT RAISE(ABORT, 'page clear refused'); END`,
+      );
+      await expect(knowledge.dangerouslyClearAll()).rejects.toThrow('page clear refused');
+      expect(await knowledge.sequences!.getSequence({ pageId: page.id })).not.toBeNull();
+      const items = await knowledge.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 10 });
+      expect(items.items.map(item => item.body)).toEqual(['Kept']);
+    } finally {
+      client.close();
+      await storage.close?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

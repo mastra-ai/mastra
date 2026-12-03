@@ -1313,7 +1313,7 @@ export function createDurableAgentStream<OUTPUT = undefined>(
           // Replay may already have delivered the run's terminal event.
           releaseTerminalSubscription();
         })
-        .catch(error => {
+        .catch(async error => {
           void pubsub.unsubscribe(topic, subscribedCallback).catch(unsubscribeError => {
             logError(`[DurableAgentStream] Failed to unsubscribe from ${topic}:`, unsubscribeError);
           });
@@ -1325,6 +1325,14 @@ export function createDurableAgentStream<OUTPUT = undefined>(
           // Replay may have queued chunks before the subscription failed; keep them.
           if ((ctrl.desiredSize ?? 0) > 0) safeError(ctrl, error);
           else pendingRejection = error;
+          // A failed subscription is a terminal error, so notify through the same
+          // contained callback the other terminal error paths use (see deliverError).
+          // Owning the error here keeps a throwing callback from masking the original.
+          try {
+            await onError?.({ error });
+          } catch (callbackError) {
+            logError(`[DurableAgentStream] onError callback error:`, callbackError);
+          }
         });
     },
     pull(ctrl) {

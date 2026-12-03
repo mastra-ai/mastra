@@ -113,6 +113,15 @@ const toSequence = (row: Row): KnowledgeSequenceRecord => ({
 });
 
 /** The `types`/`untyped` filter as a predicate on `type`. */
+/** Joins `alias`'s sequence page, only when it is live and readable under `read`. */
+function readableSequence(alias: string, read: KnowledgeReadScope): { sql: string; args: InValue[] } {
+  const readable = pageReadable('p', read);
+  return {
+    sql: `JOIN "${PAGES}" p ON p.id = ${alias}.pageId AND p.deletedAt IS NULL AND ${readable.sql}`,
+    args: readable.args,
+  };
+}
+
 function typeSql(alias: string, filter: { types: string[]; untyped: boolean }): { sql: string; args: InValue[] } {
   const terms: string[] = [];
   const args: InValue[] = [];
@@ -132,17 +141,10 @@ function typeSql(alias: string, filter: { types: string[]; untyped: boolean }): 
 export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   readonly #read: Executor;
   readonly #transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
-  /** Whether the page store would return this page under `read`: live and in a readable scope. */
-  readonly #readable: (pageId: string, read: KnowledgeReadScope) => Promise<boolean>;
 
-  constructor(config: {
-    read: Executor;
-    transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
-    readable: (pageId: string, read: KnowledgeReadScope) => Promise<boolean>;
-  }) {
+  constructor(config: { read: Executor; transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R> }) {
     this.#read = config.read;
     this.#transaction = config.transaction;
-    this.#readable = config.readable;
   }
 
   /** Statements for the Knowledge store's reset batch: drop the sequence tables. */
@@ -150,12 +152,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return [`DROP TABLE IF EXISTS "${T.items}"`, `DROP TABLE IF EXISTS "${T.sequences}"`];
   }
 
-  async clearAll(): Promise<void> {
-    await this.#transaction(async tx => {
-      await tx.execute(`DELETE FROM "${T.items}"`);
-      await tx.execute(`DELETE FROM "${T.sequences}"`);
-    });
-  }
+  /** Tables a clear-all empties in the same transaction as the page tables. */
+  readonly clearTables: string[] = [`"${T.items}"`, `"${T.sequences}"`];
 
   async #page(tx: Executor, pageId: string): Promise<{ deletedAt: number | null } | undefined> {
     const row = (await tx.execute({ sql: `SELECT deletedAt FROM "${PAGES}" WHERE id = ?`, args: [pageId] })).rows[0];
@@ -303,7 +301,12 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
    * `reposition` (no position was asked for) appends the page after every item, writing the key to the
    * page too; otherwise its key must be one no other item holds. Throwing rolls the page write back.
    */
-  async pagePlaced(tx: Executor, pageId: string, from: string | null, options: { reposition?: boolean } = {}) {
+  async pagePlaced(
+    tx: Executor,
+    pageId: string,
+    from: string | null,
+    options: { reposition?: boolean; actor?: string } = {},
+  ) {
     const page = (
       await tx.execute({
         sql: `SELECT parentId, isScope, deletedAt, updatedBy FROM "${PAGES}" WHERE id = ?`,
@@ -328,7 +331,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       const deletedAt = page.deletedAt === null ? Date.now() : Date.parse(String(page.deletedAt));
       await tx.execute({
         sql: `UPDATE "${T.items}" SET title = NULL, deletedAt = ?, writtenBy = ?, version = version + 1 WHERE sequenceId = ? AND externalId = ? AND deletedAt IS NULL`,
-        args: [deletedAt, String(JSON.parse(String(page.updatedBy)).author), sequenceId, externalId],
+        args: [deletedAt, options.actor ?? String(JSON.parse(String(page.updatedBy)).author), sequenceId, externalId],
       });
     }
   }
@@ -338,13 +341,14 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     sequenceId: string,
     orderBy: KnowledgeSequenceOrderBy,
     pageId: string,
-    options: { reposition?: boolean } = {},
+    options: { reposition?: boolean; actor?: string } = {},
   ): Promise<void> {
     const {
       createKnowledgeUlid,
       knowledgePositionBetween,
       knowledgeSequenceItemSearchText,
       knowledgeSequencePageItemId,
+      checkKnowledgeSequencePagePosition,
       refuseKnowledgeSequencePagePosition,
     } = await loadCore();
     const externalId = knowledgeSequencePageItemId(pageId);
@@ -368,6 +372,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         await tx.execute({ sql: `UPDATE "${PAGES}" SET position = ? WHERE id = ?`, args: [position, pageId] });
       } else {
         position = String(page.position);
+        checkKnowledgeSequencePagePosition(position);
         const taken = await tx.execute({
           sql: `SELECT 1 FROM "${T.items}" WHERE ${others} AND position = ? LIMIT 1`,
           args: [sequenceId, externalId, position],
@@ -379,7 +384,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const title = String(page.name);
     // A page item is found by its page's name, like any item by its title.
     const searchText = knowledgeSequenceItemSearchText({ title, body: null, links: [], properties: null });
-    const writtenBy = String(JSON.parse(String(page.updatedBy)).author);
+    const writtenBy = options.actor ?? String(JSON.parse(String(page.updatedBy)).author);
     const stored = await this.#item(tx, sequenceId, externalId);
     if (!stored) {
       await tx.execute({
@@ -453,6 +458,13 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       checkKnowledgeSequenceItemInput(input, sequence);
       const { orderBy } = sequence;
       const stored = await this.#item(tx, input.sequenceId, input.externalId);
+      // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
+      if (stored?.deletedAt && !input.restore) {
+        return { status: 'ignored' as const, reason: 'deleted' as const, item: stored };
+      }
+      if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
+        return { status: 'ignored' as const, reason: 'stale' as const, item: stored };
+      }
       const position = orderBy === 'position' ? await this.#position(tx, input, stored) : null;
       const content = knowledgeSequenceItemContent(input);
       const fields = [
@@ -479,13 +491,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         });
         return { status: 'created' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
       }
-      if (stored.deletedAt && !input.restore)
-        return { status: 'ignored' as const, reason: 'deleted' as const, item: stored };
-      if (!stored.deletedAt) {
-        if (sameKnowledgeSequenceItem(stored, input, position)) return { status: 'unchanged' as const, item: stored };
-        if (isStaleKnowledgeSequenceEdit(stored, input)) {
-          return { status: 'ignored' as const, reason: 'stale' as const, item: stored };
-        }
+      if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
+        return { status: 'unchanged' as const, item: stored };
       }
       await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
       await tx.execute({
@@ -522,12 +529,12 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     id: string;
     read: KnowledgeReadScope;
   }): Promise<KnowledgeSequenceItemRecord | null> {
+    const readable = readableSequence('t', input.read);
     const { rows } = await this.#read.execute({
-      sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId WHERE e.sequenceId = ? AND e.id = ?`,
-      args: [input.sequenceId, input.id],
+      sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId ${readable.sql} WHERE e.sequenceId = ? AND e.id = ?`,
+      args: [...readable.args, input.sequenceId, input.id],
     });
-    if (!rows[0] || !(await this.#readable(input.sequenceId, input.read))) return null;
-    return toItem(rows[0]);
+    return rows[0] ? toItem(rows[0]) : null;
   }
 
   async listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage> {
@@ -539,48 +546,49 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     } = await loadCore();
     checkKnowledgeSequenceReadLimit(input.limit);
     const typeFilter = knowledgeSequenceTypeFilter(input);
+    const readable = readableSequence('t', input.read);
     const marked = (
       await this.#read.execute({
-        sql: `SELECT "orderBy" FROM "${T.sequences}" WHERE pageId = ?`,
-        args: [input.sequenceId],
+        sql: `SELECT t."orderBy" FROM "${T.sequences}" t ${readable.sql} WHERE t.pageId = ?`,
+        args: [...readable.args, input.sequenceId],
       })
     ).rows[0];
-    const orderBy = (marked ? String(marked.orderBy) : 'timeline') as KnowledgeSequenceOrderBy;
+    // Nothing about a sequence the caller can't read is revealed, its ordering included.
+    if (!marked) return { items: [], nextCursor: null };
+    const orderBy = String(marked.orderBy) as KnowledgeSequenceOrderBy;
     const after = input.cursor ? decodeKnowledgeSequenceCursor(input.cursor, orderBy) : undefined;
-    if (!marked || !(await this.#readable(input.sequenceId, input.read))) {
-      return { items: [], nextCursor: null };
-    }
-    const key = orderBy === 'position' ? 'position' : 'occurredAt';
+    const key = orderBy === 'position' ? 'e.position' : 'e.occurredAt';
     const desc = (input.order ?? (orderBy === 'position' ? 'asc' : 'desc')) === 'desc';
-    const where = ['sequenceId = ?'];
-    const args: InValue[] = [input.sequenceId];
-    if (!input.includeDeleted) where.push('deletedAt IS NULL');
+    const where = ['e.sequenceId = ?'];
+    const args: InValue[] = [...readable.args, input.sequenceId];
+    if (!input.includeDeleted) where.push('e.deletedAt IS NULL');
     if (input.since) {
-      where.push('occurredAt >= ?');
+      where.push('e.occurredAt >= ?');
       args.push(input.since.getTime());
     }
     if (input.until) {
-      where.push('occurredAt < ?');
+      where.push('e.occurredAt < ?');
       args.push(input.until.getTime());
     }
     if (input.externalParentId !== undefined) {
-      where.push('(externalId = ? OR externalParentId = ?)');
+      where.push('(e.externalId = ? OR e.externalParentId = ?)');
       args.push(input.externalParentId, input.externalParentId);
     }
     if (typeFilter) {
-      const filter = typeSql('', typeFilter);
+      const filter = typeSql('e.', typeFilter);
       where.push(filter.sql);
       args.push(...filter.args);
     }
     if (after) {
       const op = desc ? '<' : '>';
       const value = after.orderBy === 'position' ? after.position : after.occurredAt;
-      where.push(`(${key} ${op} ? OR (${key} = ? AND id ${op} ?))`);
+      where.push(`(${key} ${op} ? OR (${key} = ? AND e.id ${op} ?))`);
       args.push(value, value, after.id);
     }
     const dir = desc ? 'DESC' : 'ASC';
+    // Readability is checked again in the item query, so a page moved or deleted since returns nothing.
     const { rows } = await this.#read.execute({
-      sql: `SELECT * FROM "${T.items}" WHERE ${where.join(' AND ')} ORDER BY ${key} ${dir}, id ${dir} LIMIT ?`,
+      sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId ${readable.sql} WHERE ${where.join(' AND ')} ORDER BY ${key} ${dir}, e.id ${dir} LIMIT ?`,
       args: [...args, input.limit + 1],
     });
     const items = rows.slice(0, input.limit).map(toItem);
@@ -639,7 +647,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     deletedBefore: Date;
     limit: number;
   }): Promise<KnowledgeSequencePurgeResult> {
-    const { KnowledgeSequencePurgeRefusedError } = await loadCore();
+    const { checkKnowledgeSequencePurge, KnowledgeSequencePurgeRefusedError } = await loadCore();
+    checkKnowledgeSequencePurge(input);
     return this.#transaction(async tx => {
       const page = await this.#page(tx, input.sequenceId);
       if (page && !(page.deletedAt !== null && page.deletedAt < input.deletedBefore.getTime())) {

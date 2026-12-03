@@ -91,6 +91,24 @@ describe('checkKnowledgeSchema', () => {
     }
   });
 
+  it('refuses a non-plain schema object before reading any of its fields', () => {
+    let reads = 0;
+    const withGetter = Object.defineProperty({}, 'description', {
+      enumerable: true,
+      get: () => {
+        reads++;
+        return 'x';
+      },
+    });
+    class Schema {
+      description = 'x';
+    }
+    for (const input of [new Date(), new Map(), new Schema(), withGetter]) {
+      expect(refusal(() => checkKnowledgeSchema(input)).path).toBe('schema');
+    }
+    expect(reads).toBe(0);
+  });
+
   it('refuses a deeply nested schema with a schema error, not a stack overflow', () => {
     const nested = (depth: number) => {
       let value: Record<string, unknown> = {};

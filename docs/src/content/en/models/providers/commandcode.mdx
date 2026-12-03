@@ -7,7 +7,7 @@ description: "Browse CommandCode model IDs, capabilities, context windows, and p
 
 # <img src="https://models.dev/logos/commandcode.svg" alt="CommandCode logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />CommandCode
 
-Access 93 CommandCode models through Mastra's model router. Authentication is handled automatically using the `CMD_API_KEY` environment variable.
+Access 90 CommandCode models through Mastra's model router. Authentication is handled automatically using the `CMD_API_KEY` environment variable.
 
 Learn more in the [CommandCode documentation](https://commandcode.ai/docs/provider).
 
@@ -754,18 +754,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.64
   },
   {
-    "model": "commandcode/poolside/laguna-s-2.1-free",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 32768,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
     "model": "commandcode/Qwen/Qwen3.6-Plus",
     "imageInput": true,
     "audioInput": false,
@@ -821,7 +809,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
-    "maxOutput": 32768,
+    "maxOutput": 131072,
     "inputCost": 0.4,
     "outputCost": 3
   },
@@ -884,18 +872,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.15,
     "outputCost": 0.47
-  },
-  {
-    "model": "commandcode/reflection/beam:free",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": null,
-    "outputCost": null
   },
   {
     "model": "commandcode/sakana/fugu-ultra",

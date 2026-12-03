@@ -354,6 +354,80 @@ describe('GET /auth/sso/callback — cross-origin redirect', () => {
   });
 });
 
+describe('SSO post-login redirect targets', () => {
+  const offOrigin = [
+    '//other.example/x',
+    '/\\other.example/x',
+    '/\t/other.example/x',
+    'agents',
+    'ftp://other.example/x',
+  ];
+
+  it.each(offOrigin)('login stores / for %j', async target => {
+    const mockAuth = createMockSSOProvider();
+    const mastra = createMastraWithAuth(mockAuth);
+    const ctx = {
+      ...createTestServerContext({ mastra }),
+      request: new Request('https://app.example.com/api/auth/sso/login'),
+      redirect_uri: target,
+    };
+
+    await GET_SSO_LOGIN_ROUTE.handler(ctx as any);
+
+    const stateArg = (mockAuth.getLoginUrl as any).mock.calls[0][1] as string;
+    expect(decodeURIComponent(stateArg.split('|', 2)[1]!)).toBe('/');
+  });
+
+  it('login keeps a same-origin path', async () => {
+    const mockAuth = createMockSSOProvider();
+    const mastra = createMastraWithAuth(mockAuth);
+    const ctx = {
+      ...createTestServerContext({ mastra }),
+      request: new Request('https://app.example.com/api/auth/sso/login'),
+      redirect_uri: '/agents/a1?tab=chat',
+    };
+
+    await GET_SSO_LOGIN_ROUTE.handler(ctx as any);
+
+    const stateArg = (mockAuth.getLoginUrl as any).mock.calls[0][1] as string;
+    expect(decodeURIComponent(stateArg.split('|', 2)[1]!)).toBe('/agents/a1?tab=chat');
+  });
+
+  it.each([...offOrigin, '@other.example/x', '.other.example/x', ':8080/x'])(
+    'callback redirects to the origin root for %j',
+    async target => {
+      const mastra = createMastraWithAuth(createMockSSOProvider());
+      const state = `some-uuid|${encodeURIComponent(target)}`;
+      const ctx = {
+        ...createTestServerContext({ mastra }),
+        request: new Request(`https://app.example.com/api/auth/sso/callback?code=c&state=${encodeURIComponent(state)}`),
+        code: 'c',
+        state,
+      };
+
+      const response = (await GET_SSO_CALLBACK_ROUTE.handler(ctx as any)) as Response;
+
+      expect(response.status).toBe(302);
+      expect(response.headers.get('Location')).toBe('https://app.example.com/');
+    },
+  );
+
+  it('callback keeps a same-origin path', async () => {
+    const mastra = createMastraWithAuth(createMockSSOProvider());
+    const state = `some-uuid|${encodeURIComponent('/agents/a1?tab=chat')}`;
+    const ctx = {
+      ...createTestServerContext({ mastra }),
+      request: new Request(`https://app.example.com/api/auth/sso/callback?code=c&state=${encodeURIComponent(state)}`),
+      code: 'c',
+      state,
+    };
+
+    const response = (await GET_SSO_CALLBACK_ROUTE.handler(ctx as any)) as Response;
+
+    expect(response.headers.get('Location')).toBe('https://app.example.com/agents/a1?tab=chat');
+  });
+});
+
 // =============================================================================
 // Issue #5: Capabilities handler should pass routePrefix to buildCapabilities
 // =============================================================================

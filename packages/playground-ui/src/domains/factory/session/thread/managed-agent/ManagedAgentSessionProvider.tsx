@@ -32,6 +32,7 @@ import { initialChatRuntime, runtimeReducer } from '../chat/services/runtime';
 import type { GoalSnapshot } from '../chat/services/runtime';
 import { chatSessionPhase } from '../chat/services/sessionStatus';
 import { managedAgentTranscript } from './managedAgentTranscript';
+import { browserTimeZoneAttributes } from '@/domains/agents/chat/browser-time-zone';
 import type { PendingImage } from '@/domains/chat/transcript';
 import { createLocalMessageId } from '@/domains/chat/transcript/services/transcript';
 import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript';
@@ -185,6 +186,7 @@ export function ManagedAgentSessionProvider({
       const sendModelId = sendModel.modelId ?? activeModelId;
       await chat.sendMessage({
         message: outgoing.text,
+        ...browserTimeZoneAttributes(),
         threadId: sendThreadId,
         onChunk,
         ...(sendModel.modelId ? { model: sendModel.modelId } : {}),
@@ -399,7 +401,12 @@ export function ManagedAgentSessionProvider({
     createThread: createThreadMutation.mutateAsync,
     switchingThread: false,
     followUp: threadId
-      ? text => client.getAgent(agentId).queueMessage({ message: text, resourceId, threadId })
+      ? text => {
+          const { attributes } = browserTimeZoneAttributes();
+          return client
+            .getAgent(agentId)
+            .queueMessage({ message: attributes ? { contents: text, attributes } : text, resourceId, threadId });
+        }
       : undefined,
     goal: threadId
       ? {

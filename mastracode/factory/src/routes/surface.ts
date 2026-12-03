@@ -28,6 +28,7 @@ import {
   reviewedChangeRequest,
 } from '../boards/index.js';
 import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
+import type { IntegrationBoardSetup } from '../boards/integration-board-setup.js';
 import { legacyPlanRoleFor, workLaneForRole } from '../boards/legacy-plan-role.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardCache, ProjectBoardSource } from '../boards/project-boards.js';
@@ -164,7 +165,7 @@ export interface FactoryApiRoutesDeps {
   knowledgeScopes?: string[];
   /** Resolved Factory rule set, threaded from the host (no service locator). */
   configVersion: string;
-  /** Each project's boards; integrations use the code boards (`codeRegistry`). */
+  /** Board source for project routes and integration events. */
   boardRegistry: BoardRegistry | ProjectBoardSource;
   /** Forces an evaluator on every project; without it each project uses its own setting. */
   intakeEvaluator?: IntakeEvaluator;
@@ -610,6 +611,7 @@ export function buildIntegrationContext(
     keptCards?: CardSource;
     /** Which items intake turned away, so integrations run intake again when one changes. */
     notRouted?: NotRoutedLookup;
+    boardSetup?: IntegrationBoardSetup;
     factoryReady: boolean;
     domains: Pick<
       FactoryApiRoutesDeps['domains'],
@@ -665,6 +667,7 @@ export function buildIntegrationContext(
             boards: deps.boardRegistry,
             ...(deps.keptCards ? { keptCards: deps.keptCards } : {}),
             ...(deps.notRouted ? { notRouted: deps.notRouted } : {}),
+            ...(deps.boardSetup ? { boardSetup: deps.boardSetup } : {}),
           },
         }
       : {}),
@@ -847,8 +850,6 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
     const context = buildIntegrationContext(
       {
         ...deps,
-        // Integrations evaluate code behaviors and place new cards with the code boards.
-        boardRegistry: toBoardSource(deps.boardRegistry).codeRegistry,
         ...(deps.storedBoards ? { notRouted: deps.storedBoards.storage } : {}),
         stateSigner: deps.stateSigner,
         emitAudit,
@@ -981,6 +982,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
       modelDefaults: deps.domains.modelDefaults,
       sourceControlSessions,
       workItems: deps.domains.workItems,
+      boards: deps.boardRegistry,
       memorySettings: deps.domains.memorySettings,
       factoryProjects: deps.domains.projects,
       customProviders: deps.domains.customProviders,

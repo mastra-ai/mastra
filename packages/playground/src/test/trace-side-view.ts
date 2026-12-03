@@ -1,4 +1,4 @@
-import { fireEvent, within } from '@testing-library/react';
+import { fireEvent, waitFor, within } from '@testing-library/react';
 
 /** The trace panel's side column (Messages / Feedback / Scores). */
 export const traceSideColumn = (container?: HTMLElement) => {
@@ -9,11 +9,15 @@ export const traceSideColumn = (container?: HTMLElement) => {
 };
 
 /**
- * Picks a view (Messages / Feedback / Scores) in the trace panel's side column tabs.
- * The tabs only render once the trace spans have loaded, so this waits for them.
+ * A tab of the trace panel's side column. The host holds the column with its skeleton until the trace
+ * spans land, then swaps in the tabs, so the column is looked up again on every try.
  */
+export const findTraceSideTab = (name: RegExp, container?: HTMLElement) =>
+  waitFor(() => within(traceSideColumn(container)).getByRole('tab', { name }));
+
+/** Picks a view (Messages / Feedback / Scores) in the trace panel's side column tabs. */
 export const pickTraceSideView = async (name: RegExp, container?: HTMLElement) => {
-  fireEvent.click(await within(traceSideColumn(container)).findByRole('tab', { name }));
+  fireEvent.click(await findTraceSideTab(name, container));
 };
 
 /** Accessible name of the currently selected side column view. */

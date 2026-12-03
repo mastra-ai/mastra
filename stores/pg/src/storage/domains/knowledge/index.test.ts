@@ -11,6 +11,7 @@ import {
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
+  createKnowledgeUnicodeCaseSearchTests,
   knowledgeStoreThroughTransactions,
 } from '@internal/storage-test-utils';
 import { parseKnowledgeSequenceTime } from '@mastra/core/storage';
@@ -33,6 +34,78 @@ afterAll(async () => {
 });
 
 describe('KnowledgePG storage isolation', () => {
+  it('clears sequences and pages together, so a failed page clear keeps every sequence', async () => {
+    const schemaName = 'knowledge_clear_atomic_test';
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    try {
+      const store = new PostgresStore({ id: 'clear-atomic', pool, schemaName });
+      const knowledge = (await store.getStore('knowledge'))!;
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:acme',
+        declaration: 'org:$orgId',
+        name: 'Acme',
+        provenance: { author: 'host' },
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Events', provenance: { author: 'host' } });
+      await knowledge.sequences!.markSequence({ pageId: page.id });
+      await knowledge.sequences!.upsertItem({
+        resolvedSchema: null,
+        sequenceId: page.id,
+        externalId: '1',
+        body: 'Kept',
+        occurredAt: new Date(0),
+        writtenBy: 'importer:slack',
+      });
+      await pool.query(
+        `CREATE FUNCTION "${schemaName}".refuse_clear() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'page clear refused'; END $$`,
+      );
+      await pool.query(
+        `CREATE TRIGGER refuse_clear BEFORE TRUNCATE ON "${schemaName}".mastra_knowledge_pages EXECUTE FUNCTION "${schemaName}".refuse_clear()`,
+      );
+      await expect(knowledge.dangerouslyClearAll()).rejects.toThrow('page clear refused');
+      expect(await knowledge.sequences!.getSequence({ pageId: page.id })).not.toBeNull();
+      const items = await knowledge.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 10 });
+      expect(items.items.map(item => item.body)).toEqual(['Kept']);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
+  it('keeps ordinary page writes working on a database provisioned before sequences existed', async () => {
+    const schemaName = 'knowledge_pre_sequence_export_test';
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
+      // The previous export had no sequence tables.
+      await pool.query(
+        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+      );
+      const store = new PostgresStore({ id: 'pre-sequence-export', pool, schemaName, disableInit: true });
+      const knowledge = (await store.getStore('knowledge'))!;
+      const host = { author: 'host' };
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:acme',
+        declaration: 'org:$orgId',
+        name: 'Acme',
+        provenance: host,
+      });
+      const parent = await knowledge.createPage({ parentId: scope.id, name: 'Parent', provenance: host });
+      const other = await knowledge.createPage({ parentId: scope.id, name: 'Other', provenance: host });
+      const child = await knowledge.createPage({ parentId: parent.id, name: 'Child', provenance: host });
+      const moved = await knowledge.movePage({
+        id: child.id,
+        parentId: other.id,
+        expectedVersion: child.version,
+        provenance: host,
+      });
+      await knowledge.deletePage({ id: moved.id, expectedVersion: moved.version, deletedBy: 'host' });
+      expect((await knowledge.listChildPages({ parentId: other.id, read: 'all', limit: 10 })).pages).toEqual([]);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
   it('provisions sequence tables and indexes from exported DDL with init disabled', async () => {
     const schemaName = 'knowledge_sequence_export_test';
     await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
@@ -170,6 +243,7 @@ createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowled
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHeldScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePersonaScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
+createKnowledgeUnicodeCaseSearchTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 
 beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_snippet_test');
@@ -191,6 +265,9 @@ describe('through transaction views', () => {
     await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_tx_test');
   });
   createKnowledgePageStoreTests(() =>
+    knowledgeStoreThroughTransactions(new KnowledgePG({ pool, schemaName: 'knowledge_contract_tx_test' })),
+  );
+  createKnowledgeUnicodeCaseSearchTests(() =>
     knowledgeStoreThroughTransactions(new KnowledgePG({ pool, schemaName: 'knowledge_contract_tx_test' })),
   );
 });

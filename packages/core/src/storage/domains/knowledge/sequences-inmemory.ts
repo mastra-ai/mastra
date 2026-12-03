@@ -6,6 +6,7 @@ import {
   checkKnowledgeSequenceLightItem,
   checkKnowledgeSequenceMark,
   checkKnowledgeSequenceItemInput,
+  checkKnowledgeSequencePurge,
   checkKnowledgeSequenceReadLimit,
   decodeKnowledgeSequenceCursor,
   encodeKnowledgeSequenceCursor,
@@ -20,6 +21,7 @@ import {
   knowledgeSequencePageItemId,
   KnowledgeSequenceTooManyChildrenError,
   MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN,
+  checkKnowledgeSequencePagePosition,
   refuseKnowledgeSequencePagePosition,
   KnowledgeSequenceOrderByChangeError,
   KnowledgeSequenceParentNestedError,
@@ -94,12 +96,20 @@ function compare(a: OrderKey, b: OrderKey): number {
  */
 export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage {
   #s: State = { sequences: new Map(), items: new Map() };
-  /** Item writes run one at a time, as a row lock makes them on SQL stores, so placements don't race. */
-  #writes: Promise<unknown> = Promise.resolve();
+  /** Page placement and item writes share the same per-sequence queue. */
+  #writes = new Map<string, Promise<void>>();
 
-  #serialized<R>(write: () => Promise<R>): Promise<R> {
-    const run = this.#writes.then(write, write);
-    this.#writes = run.catch(() => undefined);
+  serialize<R>(sequenceIds: (string | null)[], write: () => R | Promise<R>): Promise<R> {
+    const ids = [...new Set(sequenceIds.filter((id): id is string => id !== null))];
+    const run = Promise.all(ids.map(id => this.#writes.get(id))).then(write);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    for (const id of ids) this.#writes.set(id, tail);
+    void tail.then(() => {
+      for (const id of ids) if (this.#writes.get(id) === tail) this.#writes.delete(id);
+    });
     return run;
   }
 
@@ -120,6 +130,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     if (!sequence || sequence.orderBy !== 'position') return undefined;
     const items = this.#positioned(parentId, knowledgeSequencePageItemId(pageId));
     if (requested === undefined) return knowledgePositionBetween(items.at(-1)?.position ?? undefined);
+    checkKnowledgeSequencePagePosition(requested);
     if (items.some(item => item.position === requested)) refuseKnowledgeSequencePagePosition(requested);
     return requested;
   }
@@ -129,7 +140,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
    * from `from`, merged away or deleted. Tombstones the item in a sequence the page left and writes
    * (or revives) the one in the sequence it is now a live child of.
    */
-  pagePlaced(page: KnowledgePage, from: string | null): void {
+  pagePlaced(page: KnowledgePage, from: string | null, actor?: string): void {
     const externalId = knowledgeSequencePageItemId(page.id);
     const live = !page.deletedAt && !page.isScope;
     for (const sequenceId of new Set([from, page.parentId])) {
@@ -139,14 +150,14 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       const key = keyOf(sequenceId, externalId);
       const stored = this.#s.items.get(key);
       if (live && sequenceId === page.parentId) {
-        this.#s.items.set(key, this.#pageItem(sequence, page, stored));
+        this.#s.items.set(key, this.#pageItem(sequence, page, stored, actor));
       } else if (stored && !stored.deletedAt) {
         this.#s.items.set(key, {
           ...stored,
           title: null,
           deletedAt: page.deletedAt ?? new Date(),
           // A deleted page keeps its last editor in `updatedBy` here; the tombstone is the deleter's.
-          writtenBy: (page.deletedAt && page.deletedBy) || page.updatedBy.author,
+          writtenBy: actor ?? ((page.deletedAt && page.deletedBy) || page.updatedBy.author),
           version: stored.version + 1,
         });
       }
@@ -157,6 +168,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     sequence: KnowledgeSequenceRecord,
     page: KnowledgePage,
     stored: KnowledgeSequenceItemRecord | undefined,
+    actor?: string,
   ): KnowledgeSequenceItemRecord {
     const fields = {
       occurredAt: sequence.orderBy === 'timeline' ? new Date(page.createdAt) : null,
@@ -187,7 +199,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       ...fields,
       pageId: page.id,
       deletedAt: null,
-      writtenBy: page.updatedBy.author,
+      writtenBy: actor ?? page.updatedBy.author,
       version: (stored?.version ?? 0) + 1,
     };
   }
@@ -212,11 +224,13 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return sequence;
   }
 
-  async markSequence({
-    pageId,
-    orderBy = 'timeline',
-    ...rest
-  }: MarkKnowledgeSequenceInput): Promise<{ status: 'created' | 'unchanged' | 'updated' }> {
+  async markSequence(input: MarkKnowledgeSequenceInput): Promise<{ status: 'created' | 'unchanged' | 'updated' }> {
+    return this.serialize([input.pageId], () => this.#markSequence(input));
+  }
+
+  #markSequence({ pageId, orderBy = 'timeline', ...rest }: MarkKnowledgeSequenceInput): {
+    status: 'created' | 'unchanged' | 'updated';
+  } {
     const declaration = checkKnowledgeSequenceMark(rest);
     const found = this.lookup(pageId);
     if (!found || found.page.deletedAt) throw new KnowledgeNotFoundError('page', pageId);
@@ -301,7 +315,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
   }
 
   upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    return this.#serialized(() => this.#upsertItem(input));
+    return this.serialize([input.sequenceId], () => this.#upsertItem(input));
   }
 
   async #upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
@@ -311,12 +325,19 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     const { orderBy } = sequence;
     const key = keyOf(input.sequenceId, input.externalId);
     const stored = this.#s.items.get(key);
+    // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
+    if (stored?.deletedAt && !input.restore) return { status: 'ignored', reason: 'deleted', item: copy(stored) };
+    if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
+      return { status: 'ignored', reason: 'stale', item: copy(stored) };
+    }
     const position = orderBy === 'position' ? await this.#position(input, stored) : null;
     const fields = {
       occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
       position,
       editedAt: input.editedAt ? new Date(input.editedAt) : null,
-      author: input.author ? { ...input.author } : null,
+      author: input.author
+        ? { sourceId: input.author.sourceId, ...(input.author.name == null ? {} : { name: input.author.name }) }
+        : null,
       ...copy(knowledgeSequenceItemContent(input)),
       writtenBy: input.writtenBy,
       pageId: null,
@@ -335,11 +356,8 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       this.#s.items.set(key, item);
       return { status: 'created', item: copy(item) };
     }
-    if (stored.deletedAt && !input.restore) return { status: 'ignored', reason: 'deleted', item: copy(stored) };
-    if (!stored.deletedAt) {
-      if (sameKnowledgeSequenceItem(stored, input, position)) return { status: 'unchanged', item: copy(stored) };
-      if (isStaleKnowledgeSequenceEdit(stored, input))
-        return { status: 'ignored', reason: 'stale', item: copy(stored) };
+    if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
+      return { status: 'unchanged', item: copy(stored) };
     }
     this.#checkParent(input.sequenceId, input.externalId, fields.externalParentId);
     const item = { ...stored, ...fields, deletedAt: null, version: stored.version + 1 };
@@ -353,7 +371,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     writtenBy: string;
     deletedAt?: Date;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
-    return this.#serialized(async () => this.#removeItem(input));
+    return this.serialize([input.sequenceId], async () => this.#removeItem(input));
   }
 
   #removeItem(input: {
@@ -374,7 +392,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       body: null,
       links: [],
       properties: null,
-      deletedAt: input.deletedAt ?? new Date(),
+      deletedAt: input.deletedAt ? new Date(input.deletedAt) : new Date(),
       writtenBy: input.writtenBy,
       version: stored.version + 1,
     };
@@ -397,7 +415,6 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     const typeFilter = knowledgeSequenceTypeFilter(input);
     const sequence = this.#s.sequences.get(input.sequenceId);
     if (!sequence || !this.lookup(input.sequenceId, input.read)?.readable) {
-      if (input.cursor) decodeKnowledgeSequenceCursor(input.cursor, sequence?.orderBy ?? 'timeline');
       return { items: [], nextCursor: null };
     }
     const cursor = input.cursor ? decodeKnowledgeSequenceCursor(input.cursor, sequence.orderBy) : undefined;
@@ -485,6 +502,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     deletedBefore: Date;
     limit: number;
   }): Promise<KnowledgeSequencePurgeResult> {
+    checkKnowledgeSequencePurge(input);
     const found = this.lookup(input.sequenceId);
     const deletedAt = found?.page.deletedAt;
     if (found && (!deletedAt || deletedAt.getTime() >= input.deletedBefore.getTime())) {

@@ -107,6 +107,8 @@ export const mastra = new Mastra({
 })
 ```
 
+This Mastra instance uses in-memory storage, so you'll see a warning when it starts and data is lost on restart. To keep data, configure a [persistent storage adapter](/docs/storage).
+
 You're now able to run the agent directly. For this, import the Mastra instance and call the agent.generate() after retrieving the agent by its id. Node.js 22.18.0 and later are able to run TypeScript files directly. Ensure you add file extensions when importing local files. Example:
 
 ```ts
@@ -115,5 +117,10 @@ import { mastra } from './src/mastra/index.ts'
 
 const agent = mastra.getAgentById('weather-agent')
 const response = await agent.generate('Weather in SF')
+// The agent's final answer
 console.log(response.text)
+// Names of the tools the agent called in this run, as keys of the agent's tools object
+console.log(response.toolCalls.map(call => call.payload.toolName))
 ```
+
+The last `console.log` prints `[ 'weatherTool' ]` when the agent called the tool once, with one entry per call. To log every tool call that runs, including failed ones, add an [`afterToolCall` hook](/docs/agents/tools#run-logic-around-tool-calls) to the agent. Calls that a `beforeToolCall` hook blocks never run, so they aren't logged, and provider-executed tools such as web search don't trigger the hook.

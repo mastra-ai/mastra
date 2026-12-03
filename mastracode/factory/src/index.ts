@@ -8,6 +8,7 @@ export {
   workBoard,
 } from './boards/index.js';
 export type {
+  BoardAgent,
   BoardDefinition,
   BoardEventIntegration,
   BoardEventRules,
