@@ -3,8 +3,7 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { SignJWT, exportJWK, generateKeyPair } from 'jose';
-import jwt from 'jsonwebtoken';
+import { SignJWT, UnsecuredJWT, decodeJwt, decodeProtectedHeader, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 
 import { MastraJwtAuth } from './jwt';
@@ -16,15 +15,28 @@ function createRequest(headers: Record<string, string> = {}): Request {
   return new Request('http://localhost/api/test', { headers });
 }
 
-function signToken(payload: Record<string, unknown>): string {
-  return jwt.sign(payload, SECRET);
+type HmacAlgorithm = 'HS256' | 'HS384' | 'HS512';
+
+/** Signs an HMAC token the way a typical issuer does: `typ: JWT` header and an `iat` claim. */
+async function signToken(
+  payload: Record<string, unknown>,
+  secret = SECRET,
+  options: { algorithm?: HmacAlgorithm; expiresIn?: number; notBefore?: number; keyid?: string } = {},
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const token = new SignJWT(payload)
+    .setProtectedHeader({ alg: options.algorithm ?? 'HS256', typ: 'JWT', ...(options.keyid && { kid: options.keyid }) })
+    .setIssuedAt(now);
+  if (options.expiresIn !== undefined) token.setExpirationTime(now + options.expiresIn);
+  if (options.notBefore !== undefined) token.setNotBefore(now + options.notBefore);
+  return token.sign(new TextEncoder().encode(secret));
 }
 
 describe('MastraJwtAuth', () => {
   describe('getCurrentUser', () => {
     it('returns user from valid Bearer token', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
-      const token = signToken({ sub: 'user-123', email: 'test@example.com', name: 'Test User' });
+      const token = await signToken({ sub: 'user-123', email: 'test@example.com', name: 'Test User' });
       const request = createRequest({ Authorization: `Bearer ${token}` });
 
       const user = await auth.getCurrentUser(request);
@@ -40,7 +52,7 @@ describe('MastraJwtAuth', () => {
 
     it('uses sub claim as id', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
-      const token = signToken({ sub: 'from-sub' });
+      const token = await signToken({ sub: 'from-sub' });
       const request = createRequest({ Authorization: `Bearer ${token}` });
 
       const user = await auth.getCurrentUser(request);
@@ -59,7 +71,7 @@ describe('MastraJwtAuth', () => {
 
     it('falls back to id claim when sub is missing', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
-      const token = signToken({ id: 'from-id-claim', email: 'id@example.com' });
+      const token = await signToken({ id: 'from-id-claim', email: 'id@example.com' });
       const request = createRequest({ Authorization: `Bearer ${token}` });
 
       const user = await auth.getCurrentUser(request);
@@ -69,7 +81,7 @@ describe('MastraJwtAuth', () => {
 
     it('returns null when both sub and id are missing', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
-      const token = signToken({ email: 'noone@example.com' });
+      const token = await signToken({ email: 'noone@example.com' });
       const request = createRequest({ Authorization: `Bearer ${token}` });
 
       const user = await auth.getCurrentUser(request);
@@ -79,7 +91,7 @@ describe('MastraJwtAuth', () => {
 
     it('accepts case-insensitive Bearer scheme', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
-      const token = signToken({ sub: 'user-123' });
+      const token = await signToken({ sub: 'user-123' });
       const request = createRequest({ Authorization: `bearer ${token}` });
 
       const user = await auth.getCurrentUser(request);
@@ -107,7 +119,7 @@ describe('MastraJwtAuth', () => {
 
     it('returns null when token is signed with wrong secret', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
-      const token = jwt.sign({ sub: 'user-123' }, 'wrong-secret');
+      const token = await signToken({ sub: 'user-123' }, 'wrong-secret');
       const request = createRequest({ Authorization: `Bearer ${token}` });
 
       const user = await auth.getCurrentUser(request);
@@ -117,7 +129,7 @@ describe('MastraJwtAuth', () => {
 
     it('returns null when token is expired', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
-      const token = jwt.sign({ sub: 'user-123' }, SECRET, { expiresIn: -1 });
+      const token = await signToken({ sub: 'user-123' }, SECRET, { expiresIn: -1 });
       const request = createRequest({ Authorization: `Bearer ${token}` });
 
       const user = await auth.getCurrentUser(request);
@@ -134,7 +146,7 @@ describe('MastraJwtAuth', () => {
           email: payload.mail as string,
         }),
       });
-      const token = signToken({ userId: 'custom-id', displayName: 'Custom Name', mail: 'custom@test.com' });
+      const token = await signToken({ userId: 'custom-id', displayName: 'Custom Name', mail: 'custom@test.com' });
       const request = createRequest({ Authorization: `Bearer ${token}` });
 
       const user = await auth.getCurrentUser(request);
@@ -193,7 +205,7 @@ describe('MastraJwtAuth', () => {
   describe('authenticateToken', () => {
     it('verifies a valid token', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
-      const token = signToken({ sub: 'user-123' });
+      const token = await signToken({ sub: 'user-123' });
 
       const payload = await auth.authenticateToken(token);
 
@@ -204,7 +216,7 @@ describe('MastraJwtAuth', () => {
     it('exposes the subject as the user id when the token has no id claim', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
 
-      const payload = await auth.authenticateToken(signToken({ sub: 'user-123' }));
+      const payload = await auth.authenticateToken(await signToken({ sub: 'user-123' }));
 
       expect(payload.id).toBe('user-123');
     });
@@ -212,7 +224,7 @@ describe('MastraJwtAuth', () => {
     it('keeps an id claim the token already has', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
 
-      const payload = await auth.authenticateToken(signToken({ sub: 'user-123', id: 'custom-id' }));
+      const payload = await auth.authenticateToken(await signToken({ sub: 'user-123', id: 'custom-id' }));
 
       expect(payload).toEqual(expect.objectContaining({ sub: 'user-123', id: 'custom-id' }));
     });
@@ -220,7 +232,7 @@ describe('MastraJwtAuth', () => {
     it('adds no id to a token without a subject', async () => {
       const auth = new MastraJwtAuth({ secret: SECRET });
 
-      const payload = await auth.authenticateToken(signToken({ email: 'a@example.com' }));
+      const payload = await auth.authenticateToken(await signToken({ email: 'a@example.com' }));
 
       expect(payload.id).toBeUndefined();
     });
@@ -229,12 +241,12 @@ describe('MastraJwtAuth', () => {
       const auth = new MastraJwtAuth({ secret: SECRET, issuer: 'https://issuer.example' });
 
       await expect(
-        auth.authenticateToken(jwt.sign({ sub: 'u', iss: 'https://issuer.example' }, SECRET)),
+        auth.authenticateToken(await signToken({ sub: 'u', iss: 'https://issuer.example' })),
       ).resolves.toEqual(expect.objectContaining({ sub: 'u' }));
       await expect(
-        auth.authenticateToken(jwt.sign({ sub: 'u', iss: 'https://other.example' }, SECRET)),
+        auth.authenticateToken(await signToken({ sub: 'u', iss: 'https://other.example' })),
       ).rejects.toMatchObject({ claim: 'iss' });
-      await expect(auth.authenticateToken(signToken({ sub: 'u' }))).rejects.toMatchObject({ claim: 'iss' });
+      await expect(auth.authenticateToken(await signToken({ sub: 'u' }))).rejects.toMatchObject({ claim: 'iss' });
     });
   });
 
@@ -368,9 +380,10 @@ describe('MastraJwtAuth', () => {
       const unsigned = `${encode({ alg: 'HS256', typ: 'JWT', kid: 'key-1' })}.${encode({ sub: 'attacker', iat: now, exp: now + 300 })}`;
       const forged = `${unsigned}.${createHmac('sha256', publicKeyPem).update(unsigned).digest('base64url')}`;
       // Sanity check: the signature is a valid HS256 signature keyed with the public key bytes.
-      expect(jwt.verify(forged, createSecretKey(Buffer.from(publicKeyPem)), { algorithms: ['HS256'] })).toMatchObject({
-        sub: 'attacker',
+      const { payload: forgedPayload } = await jwtVerify(forged, createSecretKey(Buffer.from(publicKeyPem)), {
+        algorithms: ['HS256'],
       });
+      expect(forgedPayload).toMatchObject({ sub: 'attacker' });
       await expect(auth.authenticateToken(forged)).rejects.toThrow();
     });
 
@@ -405,30 +418,35 @@ describe('MastraJwtAuth', () => {
 
 describe('token helpers', () => {
   it('verifies tokens signed with a short shared secret', async () => {
-    await expect(verifyHmac(jwt.sign({ sub: 'u' }, 'x'), 'x')).resolves.toMatchObject({ sub: 'u' });
+    await expect(verifyHmac(await signToken({ sub: 'u' }, 'x'), 'x')).resolves.toMatchObject({ sub: 'u' });
   });
 
   it.each(['HS384', 'HS512'] as const)('verifies %s tokens with a shared secret', async algorithm => {
-    await expect(verifyHmac(jwt.sign({ sub: 'u' }, SECRET, { algorithm }), SECRET)).resolves.toMatchObject({
+    await expect(verifyHmac(await signToken({ sub: 'u' }, SECRET, { algorithm }), SECRET)).resolves.toMatchObject({
       sub: 'u',
     });
   });
 
   it('rejects unsigned tokens', async () => {
-    const unsigned = jwt.sign({ sub: 'u' }, '', { algorithm: 'none' });
+    const unsigned = new UnsecuredJWT({ sub: 'u' }).setIssuedAt().encode();
     await expect(verifyHmac(unsigned, SECRET)).rejects.toThrow();
   });
 
   it('rejects tokens that are not valid yet', async () => {
-    await expect(verifyHmac(jwt.sign({ sub: 'u' }, SECRET, { notBefore: 60 }), SECRET)).rejects.toThrow();
+    await expect(verifyHmac(await signToken({ sub: 'u' }, SECRET, { notBefore: 60 }), SECRET)).rejects.toThrow();
   });
 
   it('decodes a token into header, payload and signature without verifying it', async () => {
-    const token = jwt.sign({ sub: 'u', iss: 'https://issuer.example' }, 'another-secret', { keyid: 'key-1' });
+    const token = await signToken({ sub: 'u', iss: 'https://issuer.example' }, 'another-secret', { keyid: 'key-1' });
 
     const decoded = await decodeToken(token);
 
-    expect(decoded).toEqual(jwt.decode(token, { complete: true }));
+    expect(decoded).toEqual({
+      header: decodeProtectedHeader(token),
+      payload: decodeJwt(token),
+      signature: token.split('.')[2],
+    });
+    expect(decoded?.header).toMatchObject({ alg: 'HS256', typ: 'JWT', kid: 'key-1' });
     expect(getTokenIssuer(decoded)).toBe('https://issuer.example');
   });
 
