@@ -47,7 +47,8 @@ export function SessionFrame({
 
 /**
  * One frame for a card's draft and the thread it starts, so a Start keeps the header and panel
- * mounted. The host reads the data (`useSessionCard`, `useDraftCard`) and passes the values in;
+ * mounted. The host reads the data (`useSessionCard`, `useDraftCard`, `useCardControls`), passes the
+ * values in, and draws the panel's parts, picking their skeleton or error;
  * the frame hands `sessionCard` to the thread below it through `SessionCardContext`. Needs a
  * `CardPanelHostContext` above it, and `SessionHost.workItemId` set on a card's draft.
  */
@@ -66,7 +67,7 @@ export function CardSessionFrame({
   children: ReactNode;
 }) {
   const thread = useCardSessionFrame(options);
-  const slots = useCardDraftFrame(draft, { overview: draftOverview, viewerId: options.viewerId }) ?? thread;
+  const slots = useCardDraftFrame(draft, { overview: draftOverview, controls: options.controls }) ?? thread;
   return (
     <SessionCardContext.Provider value={options.sessionCard ?? NO_SESSION_CARD}>
       <SessionFrame slots={slots} renderViewer={renderViewer}>

@@ -2,7 +2,7 @@ import { buttonVariants } from '@mastra/playground-ui/components/Button';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { CardDraftView } from '@mastra/playground-ui/domains/factory/card-session';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
-import { useDraftCard, useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
+import { useCardControls, useDraftCard, useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { ConfigurationErrorNotice, DraftStart } from '../domains/chat/components/DraftStart';
@@ -29,6 +29,7 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
     sessionRepository.error || sessionRepository.isPlaceholderData ? undefined : sessionRepository.data,
   );
   const viewerId = useFactoryAuth().data?.user?.userId;
+  const controls = useCardControls(board ? factoryId : undefined, viewerId, { runQueue: true });
   // The card this page last drew. Once the started thread owns the route, the conversation stays
   // mounted on it, even when a later read finds the card gone.
   const [shownItem, setShownItem] = useState(item);
@@ -61,7 +62,7 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
       item={viewItem}
       board={board}
       start={draftStart}
-      viewerId={viewerId}
+      controls={controls}
       emptyThreadState={<EmptyThreadState />}
       unconfigured={card => (unconfigured ? <DraftStart heading={card.title} guards={guards} /> : undefined)}
       notices={

@@ -13,6 +13,7 @@ export * from './use-new-board';
 export * from './prefetch-board-content';
 export * from './use-pull-request-subscriptions';
 export * from './use-board-content';
+export * from './use-card-controls';
 export * from './use-phase-auto-start';
 export * from './web-keys';
 export * from './use-factory-web';

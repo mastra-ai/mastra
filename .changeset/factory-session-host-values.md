@@ -43,7 +43,7 @@ const data = useMemo<SessionHostData>(
 const host = { ...route, data, workspacePath, slots: { SubmitPlan: HostSubmitPlanCard } };
 ```
 
-The following are removed: `useThreadSubscriptions`, `useHostSessionRepository`, `useChatModelScope`, `useThreadWorkspacePath`, `useInvalidateWorkspaceChangesOnRunCompletion`, `useRefreshWorkspaceFilesOnToolCalls`, `newChatCatalogTarget`, `SessionList` and `SessionTakeOwnership`. The workspace refresh is now two detectors, `useOnWorkspaceRunCompleted` and `useOnWorkspaceFilesChanged`, that call the host's callbacks. The card panel's pull request links come from `CardPanelHost.sessionSubscriptions`. `newChatCatalogTarget` and `useChatModelCatalogRead` now live in `@mastra/react/hooks/factory`.
+The following are removed: `useThreadSubscriptions`, `useHostSessionRepository`, `useChatModelScope`, `useThreadWorkspacePath`, `useInvalidateWorkspaceChangesOnRunCompletion`, `useRefreshWorkspaceFilesOnToolCalls`, `newChatCatalogTarget`, `SessionList` and `SessionTakeOwnership`. The workspace refresh is now two detectors, `useOnWorkspaceRunCompleted` and `useOnWorkspaceFilesChanged`, that call the host's callbacks. `newChatCatalogTarget` and `useChatModelCatalogRead` now live in `@mastra/react/hooks/factory`.
 
 **Platform migration** (`SharedFactorySession.tsx`)
 

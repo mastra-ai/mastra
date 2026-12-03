@@ -1,7 +1,8 @@
 import type { InstalledBoardInfo, WorkItem } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
-import { SessionCardStageBar } from '../card-panel/session-card-stage-bar';
+import type { CardControls } from '../card-panel/card-controls';
+import { CardPanelStageBar } from '../card-panel/card-panel-stage-bar';
 import { PanelSubject } from '../session/session-panel';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
 import type { SessionFrameSlots } from './session-frame';
@@ -17,14 +18,14 @@ export interface CardDraftFrameCard {
 export interface CardDraftFrameValues {
   /** The draft panel's body: `CardDraftOverview`, or `CardDraftOverview.Skeleton` while the host reads. */
   overview?: ReactNode;
-  /** The signed-in user, whose own moves the stage bar tells apart. */
-  viewerId?: string;
+  /** Who holds the card, and the moves the host sends: `useCardControls` from `@mastra/react`. Without it the header shows no stage bar. */
+  controls?: CardControls;
 }
 
 /** The header and panel of `draft`'s page: the card's stage bar, and the card. Undefined off a draft. */
 export function useCardDraftFrame(
   draft: CardDraftFrameCard | undefined,
-  { overview, viewerId }: CardDraftFrameValues = {},
+  { overview, controls }: CardDraftFrameValues = {},
 ): SessionFrameSlots | undefined {
   const { factoryProjectId, workItemId } = useSessionHost();
   if (!draft || !workItemId || !factoryProjectId) return undefined;
@@ -38,14 +39,8 @@ export function useCardDraftFrame(
         }
       : undefined,
     headerCenter:
-      item && board ? (
-        <SessionCardStageBar
-          item={item}
-          sessionItems={[item]}
-          board={board}
-          factoryProjectId={factoryProjectId}
-          currentUserId={viewerId}
-        />
+      item && board && controls ? (
+        <CardPanelStageBar item={item} sessionItems={[item]} board={board} controls={controls} />
       ) : undefined,
   };
 }

@@ -8,7 +8,7 @@ import type {
   RunQueueResponse,
   SessionActivityResponse,
 } from '@mastra/client-js';
-import { useDraftCard, useSessionCard } from '@mastra/react/hooks/factory';
+import { useCardControls, useDraftCard, useSessionCard } from '@mastra/react/hooks/factory';
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
@@ -122,8 +122,6 @@ function sessionHost(overrides: Partial<SessionHost>): SessionHost {
 const cardPanelHost: CardPanelHost = {
   LinkComponent: 'a',
   relatedCardHref: item => `/cards/${item.id}`,
-  useLiveSessions: () => [],
-  useSourceDescription: () => undefined,
 };
 
 function serveCard(served: WireCard) {
@@ -190,10 +188,17 @@ const draftHost = () => sessionHost({ routeKind: 'card-draft', workItemId: 'w1',
 
 function CardDraftPage() {
   const { item, board } = useDraftCard(FP, 'w1');
+  const controls = useCardControls(FP, undefined, { runQueue: true });
   return (
-    <CardSessionFrame draft={{ item, board }}>
+    <CardSessionFrame draft={{ item, board }} controls={controls}>
       {item ? (
-        <CardDraftView item={item} board={board} start={draftStart()} emptyThreadState={<p>No messages yet</p>} />
+        <CardDraftView
+          item={item}
+          board={board}
+          start={draftStart()}
+          controls={controls}
+          emptyThreadState={<p>No messages yet</p>}
+        />
       ) : (
         <CardDraftView.Skeleton />
       )}
@@ -230,8 +235,9 @@ describe('card session', () => {
     const host = sessionHost({ routeKind: 'user-thread', sessionId: THREAD, threadId: THREAD });
     function SessionPage() {
       const sessionCard = useSessionCard(FP, THREAD, THREAD);
+      const controls = useCardControls(FP, undefined);
       return (
-        <CardSessionFrame sessionCard={sessionCard} workspacePath={THREAD}>
+        <CardSessionFrame sessionCard={sessionCard} controls={controls} workspacePath={THREAD}>
           <SessionView emptyState={<p>No messages yet</p>} />
         </CardSessionFrame>
       );

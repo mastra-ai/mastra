@@ -9,7 +9,7 @@ Added composite Factory session hooks to `@mastra/react/hooks/factory`, so any a
 - `useSessionVoice(factoryProjectId)` returns the composer's voice input once the project's voice settings are read.
 - `usePlanFileReader(workspacePath)` reads a `submit_plan` call's plan file. `useSubmittedPlanFile` reads it for a card that shows it.
 - `useWorkspaceRefresh()` marks a workspace's changes and files stale after a run or a file-changing tool call. `refreshWorkspaceAfterRun` and `refreshWorkspaceFiles` do the same with a given `QueryClient`.
-- `useSessionSubscriptions(sessionId, threadId, session)` returns the open session's repository and the pull requests its thread follows, the card panel's `sessionSubscriptions`. `useThreadSubscriptions` reads one thread's, and `FactoryWeb.pullRequestSubscriptions` in `@mastra/client-js` is the read behind them.
+- `useSessionSubscriptions(sessionId, threadId, session)` returns the open session's repository and the pull requests its thread follows, for the host to pass to the card panel. `useThreadSubscriptions` reads one thread's, and `FactoryWeb.pullRequestSubscriptions` in `@mastra/client-js` is the read behind them.
 - `pullRequestSubscriptionsQueryOptions`, `planFileQueryOptions` and `voiceSettingsQueryOptions` let a route loader start these reads.
 
 ```tsx
