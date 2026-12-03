@@ -1,7 +1,6 @@
 import { BUSY_CARD_MOVE_REFUSAL, DEFAULT_BOARD_ID } from '@internal/factory-contract';
 import type { WorkItem } from '@mastra/client-js';
 import { useMemo, useState } from 'react';
-import type { Dispatch, SetStateAction } from 'react';
 import { BoardEmptyStateActions, boardLoop, canMoveTo, relatedWorkItemIndex, WorkItemCard } from '..';
 import type { DragPayload } from '../board';
 import {
@@ -10,11 +9,12 @@ import {
   LoadMoreSentinel,
   VirtualBoardItems,
   InlineWorkItemComposer,
-  BoardStages,
 } from '../board';
+import { SKELETON_STAGE_COUNTS, stageCounts } from '../board/board-stage-counts';
+import { BoardStagesFrame } from '../board/board-stages-frame';
 
 import { BoardContentToolbar } from './board-content-toolbar';
-import type { BoardContentProps } from './board-content-types';
+import type { BoardContentActions, BoardContentProps, BoardContentSkeletonProps } from './board-content-types';
 import { boardFiltersActive } from './board-filters';
 import { shownBoardPhases } from './board-phases';
 import type { ShownPhase } from './board-phases';
@@ -22,31 +22,45 @@ import { useBoardComposer } from './use-board-composer';
 import { useBoardDeepLink } from './use-board-deep-link';
 import { useCardMoves } from './use-card-moves';
 import { useCollapsedStages } from './use-collapsed-stages';
+import { usePendingDecisions } from './use-pending-decisions';
 import { usePhaseSetups } from './use-phase-setups';
 
 import { Notice } from '@/ds/components/Notice';
 import { toast } from '@/ds/components/Toaster';
 
 const NO_PHASE: ShownPhase = { cards: [], total: 0, listed: 0, listedAll: true };
+const NO_CARDS: readonly WorkItem[] = [];
+const NO_PHASES: ReadonlyMap<string, ShownPhase> = new Map();
+// The skeleton shows no card and no composer, so nothing can call these.
+const loading = () => Promise.reject(new Error('The board is still loading'));
+const SKELETON_ACTIONS: BoardContentActions = {
+  createItem: loading,
+  updateItem: loading,
+  transition: loading,
+  removeItem: loading,
+  approveDecision: loading,
+  dismissDecision: loading,
+  retryDecision: loading,
+  loadMore: loading,
+};
 
 // One item can sit in several stages; each copy is its own card.
 const workItemCardKey = (stageId: string, itemId: string) => `${stageId}/${itemId}`;
 
-/** A board's phases with their cards, its toolbar, and the moves and runs a person starts on them. */
-export function BoardContentRoot({
-  factoryProjectId,
-  definition,
-  request,
-  host,
-  data,
-  actions,
-  intakePlaceholder,
-  phaseSetup,
-}: BoardContentProps) {
+/**
+ * A board's phases with their cards, its toolbar, and the moves and runs a person starts on them.
+ * `BoardContent.Skeleton` is this same component given no cards yet, so when they land the toolbar, a menu
+ * open in it and a hovered phase stay as they were.
+ */
+export function BoardContentRoot(props: BoardContentProps | BoardContentSkeletonProps) {
+  const { factoryProjectId, definition, request, host, phaseSetup } = props;
+  const loaded = 'actions' in props ? props : undefined;
+  const content = loaded?.data;
+  const actions = loaded?.actions ?? SKELETON_ACTIONS;
   const { repository, intake } = host;
   const { view: boardView, targetItemId } = request;
-  const { snapshot, snapshotCurrent, sessions, decisions, attentionReasons, runQueue, activity } = data;
-  const { setupFor, hoverCard } = usePhaseSetups(definition, data, phaseSetup);
+  const { runQueue, activity } = props.data;
+  const { setupFor, hoverCard } = usePhaseSetups(definition, props.data, phaseSetup);
   const kind = definition.id;
   // A board with a pull request loop runs Factory's automation; the default board keeps its own column icons.
   const loop = boardLoop(definition);
@@ -56,7 +70,8 @@ export function BoardContentRoot({
   const pullRequestsOnly = loop?.pullRequestReview !== undefined && loop.build === undefined;
   const stages = definition.phases.map(phase => ({ ...phase, label: phase.title }));
   const { filters, layout } = boardView;
-  const cards = snapshot.workItems;
+  const snapshot = content?.snapshot;
+  const cards = snapshot?.workItems ?? NO_CARDS;
 
   // An action's failure shows above the board until the next one.
   const [actionError, setActionError] = useState<unknown>();
@@ -69,26 +84,17 @@ export function BoardContentRoot({
         throw error;
       });
     };
-  const [approvingId, setApprovingId] = useState<string>();
-  const [retryingId, setRetryingId] = useState<string>();
-  const decide = (
-    action: (decisionId: string) => Promise<unknown>,
-    setPending?: Dispatch<SetStateAction<string | undefined>>,
-  ) => {
-    return (decisionId: string) => {
-      setPending?.(decisionId);
-      tracked(action)(decisionId)
-        .catch(() => {})
-        // A later decision started since keeps its own marker.
-        .finally(() => setPending?.(pending => (pending === decisionId ? undefined : pending)));
-    };
-  };
-  const approve = decide(actions.approveDecision, setApprovingId);
-  const dismiss = decide(actions.dismissDecision);
-  const retry = decide(actions.retryDecision, setRetryingId);
+  // Each decision's marker is its own: one settling leaves the others shown.
+  const approving = usePendingDecisions();
+  const retrying = usePendingDecisions();
+  const approve = (decisionId: string) =>
+    void approving.run(decisionId, () => tracked(actions.approveDecision)(decisionId)).catch(() => {});
+  const dismiss = (decisionId: string) => void tracked(actions.dismissDecision)(decisionId).catch(() => {});
+  const retry = (decisionId: string) =>
+    void retrying.run(decisionId, () => tracked(actions.retryDecision)(decisionId)).catch(() => {});
 
   const items = useCardMoves({
-    boards: data.boards,
+    boards: props.data.boards,
     kind,
     // A refused move snaps the card back; the toast says why where the person is looking.
     onFailure: message => toast.error(message),
@@ -117,7 +123,10 @@ export function BoardContentRoot({
   }, [runQueue]);
   // The composer says inline why a card it files was refused.
   const composer = useBoardComposer(definition, actions);
-  const shownPhases = useMemo(() => shownBoardPhases(snapshot, definition.phases), [snapshot, definition.phases]);
+  const shownPhases = useMemo(
+    () => (snapshot ? shownBoardPhases(snapshot, definition.phases) : NO_PHASES),
+    [snapshot, definition.phases],
+  );
   const targetStages = targetItemId
     ? stages
         .filter(stage => shownPhases.get(stage.id)?.cards.some(item => item.id === targetItemId))
@@ -127,22 +136,39 @@ export function BoardContentRoot({
   const registerDeepLinkedCard = useBoardDeepLink({
     boardKey: `${factoryProjectId}:${kind}`,
     targetItemId,
-    targetReady: !targetItemId || targetListed,
+    targetReady: content !== undefined && (!targetItemId || targetListed),
   });
   const collapsedStages = useCollapsedStages(
     targetItemId && targetListed ? { itemId: targetItemId, stages: targetStages } : undefined,
   );
 
-  const totalTaskCount = snapshot.matchingTotal;
-  const unfilteredTaskCount = snapshot.boardTotal;
+  const totalTaskCount = snapshot?.matchingTotal ?? 0;
+  const unfilteredTaskCount = snapshot?.boardTotal ?? 0;
   const anyFilterActive = boardFiltersActive(filters) || request.phases.q !== '';
   // The phases of the view before a change stay up until the new ones answer: they say nothing of it.
-  const filtersExcludeAll = snapshotCurrent && anyFilterActive && totalTaskCount === 0 && unfilteredTaskCount > 0;
+  const filtersExcludeAll =
+    content?.snapshotCurrent === true && anyFilterActive && totalTaskCount === 0 && unfilteredTaskCount > 0;
   const intakeSetup = intake.fed ? undefined : intake.unrouted ? 'route' : 'source';
 
   const stageViews = stages.map(stage => {
+    const shared = {
+      stage,
+      phaseKind: definition.id === DEFAULT_BOARD_ID ? undefined : stage.kind,
+      setup: setupFor(stage),
+      groupOpen: collapsedStages.isStageOpen(stage.id),
+      onGroupOpenChange: (open: boolean) => collapsedStages.setStageOpen(stage.id, open),
+    };
+    if (!content) {
+      return {
+        ...shared,
+        taskCount: 0,
+        collapsed: false,
+        cards: <BoardItemsSkeleton label={`Loading ${stage.label} column`} layout={layout} />,
+      };
+    }
+    const { sessions, decisions, attentionReasons } = content;
     const isInitialPhase = stage.id === definition.initialPhase;
-    const placeholder = isInitialPhase ? intakePlaceholder : undefined;
+    const placeholder = isInitialPhase ? loaded?.intakePlaceholder : undefined;
     const shown = shownPhases.get(stage.id) ?? NO_PHASE;
     const taskCount = shown.total;
     const composerOpen = composer.stage === stage.id;
@@ -152,13 +178,9 @@ export function BoardContentRoot({
     const showEmptyStateActions = isInitialPhase && (filtersExcludeAll || canCreate || Boolean(stageIntakeSetup));
     const collapsed = runsLoop && !isInitialPhase && !composerOpen && taskCount === 0;
     return {
-      stage,
-      phaseKind: definition.id === DEFAULT_BOARD_ID ? undefined : stage.kind,
-      setup: setupFor(stage),
+      ...shared,
       taskCount,
       collapsed,
-      groupOpen: collapsedStages.isStageOpen(stage.id),
-      onGroupOpenChange: (open: boolean) => collapsedStages.setStageOpen(stage.id, open),
       create: canCreate
         ? {
             expanded: composerOpen,
@@ -209,23 +231,23 @@ export function BoardContentRoot({
                 layout={layout}
                 repository={repository}
                 item={item}
-                boards={data.boards}
+                boards={props.data.boards}
                 deepLinkRef={registerDeepLinkedCard(item.id)}
                 highlighted={targetItemId === item.id}
                 columnStage={stage.id}
                 relatedItems={relatedItemsFor(item)}
                 sessionStatus={sessions.statuses.get(item.id)}
                 sessionHolds={sessions.held.has(item.id)}
-                ownerCurrent={data.ownersKnown}
+                ownerCurrent={content.ownersKnown}
                 activityPage={activity}
-                evaluatingStage={data.evaluatingStages.get(item.id)}
+                evaluatingStage={content.evaluatingStages.get(item.id)}
                 transitionReason={items.transitionReasons[item.id]}
                 decision={decisions.effectByItem.get(item.id)}
                 attentionReason={attentionReasons.get(item.id)}
                 queuePosition={queuePositions.get(item.id)}
                 proposal={decisions.proposalByItem.get(item.id)}
-                approvingDecisionId={approvingId}
-                retryingDecisionId={retryingId}
+                approvingDecisionId={pendingOf(approving.pending, decisions.proposalByItem.get(item.id))}
+                retryingDecisionId={pendingOf(retrying.pending, decisions.effectByItem.get(item.id))}
                 onApproveProposal={approve}
                 onDismissProposal={dismiss}
                 onRetryDecision={retry}
@@ -256,14 +278,19 @@ export function BoardContentRoot({
           </Notice>
         </div>
       )}
-      <BoardStages
+      <BoardStagesFrame
         layout={layout}
         stages={stageViews}
-        totalTaskCount={totalTaskCount}
         onDrop={drop}
-        toolbar={<BoardContentToolbar definition={definition} request={request} host={host} data={data} />}
+        toolbar={<BoardContentToolbar definition={definition} request={request} host={host} data={props.data} />}
+        {...(content ? stageCounts(totalTaskCount) : SKELETON_STAGE_COUNTS)}
       />
       {hoverCard}
     </div>
   );
+}
+
+/** The card's decision, while an action is on its way for it. */
+function pendingOf(pending: ReadonlySet<string>, decision: { id: string } | undefined) {
+  return decision && pending.has(decision.id) ? decision.id : undefined;
 }

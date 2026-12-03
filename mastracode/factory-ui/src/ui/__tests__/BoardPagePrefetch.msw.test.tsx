@@ -4,8 +4,9 @@ import { prefetchBoardContent } from '@mastra/react/hooks/factory';
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { isStubbedProjectRead } from '../../../e2e/ui/board-reads';
 import { server } from '../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_API, TEST_BASE_URL, waitForMutationsIdle } from '../../../e2e/ui/render';
 import { createQueryClient } from '../../query-client';
@@ -13,6 +14,19 @@ import { createAppRoutes } from '../router';
 import { FACTORY_ID, stubWorkBoard } from './workBoardStubs';
 
 const API = `/web/factory/projects/${FACTORY_ID}`;
+
+/** The reads the board opens with, all sent ahead by `prefetchBoardContent`. */
+const BOARD_READS = [
+  '/boards/work/phases',
+  '/boards',
+  '/decisions',
+  '/work-items/recent-card/run-state',
+  '/run-queue',
+  '/session-activity',
+  '/intake-routes',
+  '/work-items/filter-options',
+  '/audit',
+];
 
 /** A phase run that failed on the board's card: the card says why from the card's run state. */
 const failedRun = {
@@ -33,18 +47,22 @@ const failedRun = {
   completedAt: null,
 } satisfies FactoryDecisionSummary;
 
-/** The paths of the project's board reads sent from now on. */
-function recordBoardReads() {
+/** Records the paths of the project reads the app sends from now on, until `stop`. */
+function recordProjectReads() {
   const paths: string[] = [];
   const record = ({ request }: { request: Request }) => {
     const { pathname } = new URL(request.url);
-    if (request.method === 'GET' && pathname.startsWith(API)) paths.push(pathname.slice(API.length));
+    // The ambient stubs read each other to answer: those reads are the harness's, not the app's.
+    if (request.method === 'GET' && pathname.startsWith(API) && !isStubbedProjectRead(request)) {
+      paths.push(pathname.slice(API.length));
+    }
+  };
+  const stop = () => {
+    server.events.removeListener('request:start', record);
   };
   server.events.on('request:start', record);
-  onTestFinished(() => {
-    server.events.removeListener('request:start', record);
-  });
-  return paths;
+  onTestFinished(stop);
+  return { paths, stop };
 }
 
 describe('Board prefetch', () => {
@@ -67,32 +85,22 @@ describe('Board prefetch', () => {
     );
     // The app's client: what a loader fetched stays fresh for the page that reads it next.
     const client = createQueryClient();
-    const prefetched = recordBoardReads();
+    const ahead = recordProjectReads();
     prefetchBoardContent(client, TEST_API.mastra.getFactory(FACTORY_ID), {
       board: 'work',
       view: boardPhasesRequestFromSearch('work', new URLSearchParams()),
     });
-    await waitForMutationsIdle(client);
-    expect(prefetched).toEqual(
-      expect.arrayContaining([
-        '/boards/work/phases',
-        '/boards',
-        '/decisions',
-        '/work-items/recent-card/run-state',
-        '/run-queue',
-        '/session-activity',
-        '/intake-routes',
-        '/work-items/filter-options',
-        '/audit',
-      ]),
-    );
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    ahead.stop();
+    expect(ahead.paths).toEqual(expect.arrayContaining(BOARD_READS));
 
-    const sent = recordBoardReads();
+    const mounted = recordProjectReads();
     const router = createMemoryRouter(createAppRoutes(), { initialEntries: [`/factories/${FACTORY_ID}/work`] });
     renderWithProviders(<RouterProvider router={router} />, client);
 
     expect(await screen.findByText('Moved recently')).toBeInTheDocument();
     await waitForMutationsIdle(client);
-    expect(sent.filter(path => prefetched.includes(path))).toEqual([]);
+    // Only the board's reads count: the shell reads what it reads whatever the page.
+    expect(mounted.paths.filter(path => BOARD_READS.includes(path))).toEqual([]);
   });
 });
