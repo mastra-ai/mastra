@@ -3,8 +3,7 @@ import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thr
 import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { getTraceRootSpan } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
 import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/hooks/use-studio-trace-navigation';
-import { useThreadTraceSpans } from '@mastra/playground-ui/domains/traces/hooks/use-thread-trace-spans';
-import { useTraceSpans } from '@mastra/react/hooks/traces';
+import { useThreadTraceSpans, useTraceSpans } from '@mastra/react/hooks/traces';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { ThreadSpanDetail } from './thread-span-detail';
