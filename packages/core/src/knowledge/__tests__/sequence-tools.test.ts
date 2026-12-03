@@ -82,11 +82,11 @@ describe('Knowledge sequence reads through the agent tools', () => {
     expect(next.page.body).toBeUndefined();
   });
 
-  it('reads a range oldest first, with since, until and a limit, and one thread', async () => {
+  it('reads a range oldest first, with since, until and a limit', async () => {
     const id = await sequence('org:acme', 'general');
     await post(id, 'root', 1, 'deploy is broken');
     await post(id, 'other', 2, 'lunch?');
-    await post(id, 'reply', 3, 'fixed it', { externalParentId: 'root' });
+    await post(id, 'reply', 3, 'fixed it');
     await post(id, 'late', 9, 'all good');
 
     const range = await acme()('knowledge_read', {
@@ -105,10 +105,11 @@ describe('Knowledge sequence reads through the agent tools', () => {
       },
     });
     expect(rest.sequence.items.map((e: Result) => e.externalId)).toEqual(['reply']);
-    expect(rest.sequence.items[0].parent).toBe('root');
-
-    const thread = await acme()('knowledge_read', { page: 'general', sequence: { parent: 'root', order: 'asc' } });
-    expect(thread.sequence.items.map((e: Result) => e.externalId)).toEqual(['root', 'reply']);
+    expect(rest.sequence.items[0]).not.toHaveProperty('parent');
+    // There are no reply links to follow, so the read schema has no parent filter.
+    expect(await acme()('knowledge_read', { page: 'general', sequence: { parent: 'root' } })).toMatchObject({
+      error: true,
+    });
 
     // The zoned date-time shape is in the input schema, so the tool's input validation refuses it.
     const refused = { error: true, message: expect.stringMatching(/since: must match pattern/) };
@@ -214,11 +215,11 @@ describe('Knowledge sequence reads through the agent tools', () => {
 
   it('reads one item back by its ref, and nothing through an unreadable sequence', async () => {
     const id = await sequence('org:acme', 'general');
-    await post(id, 'root', 1, 'deploy is broken', { author: { id: 'U1', name: 'Ana' } });
+    await post(id, 'root', 1, 'deploy is broken');
     const [hit] = (await acme()('knowledge_read', { page: 'general' })).sequence.items;
 
     const read = await acme()('knowledge_read', { page: hit.ref });
-    expect(read.item).toMatchObject({ ref: hit.ref, externalId: 'root', body: 'deploy is broken', author: 'Ana' });
+    expect(read.item).toMatchObject({ ref: hit.ref, externalId: 'root', body: 'deploy is broken' });
     expect(read.page.id).toBe(id);
     expect(read.page.body).toBeUndefined();
 

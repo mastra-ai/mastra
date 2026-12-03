@@ -54,9 +54,6 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     writtenAt INTEGER NOT NULL,
     editedAt INTEGER,
     deletedAt INTEGER,
-    authorSourceId TEXT,
-    authorName TEXT,
-    externalParentId TEXT,
     type TEXT,
     title TEXT,
     body TEXT,
@@ -65,12 +62,12 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     searchText TEXT NOT NULL,
     version INTEGER NOT NULL,
     writtenBy TEXT NOT NULL,
+    placementIdentity TEXT,
     pageId TEXT,
     UNIQUE (sequenceId, externalId)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS idx_kseq_items_parent ON "${T.items}" (sequenceId, externalParentId, occurredAt, id) WHERE externalParentId IS NOT NULL`,
 ];
 
 /** Loaded when first needed, so this adapter keeps loading on cores without `knowledge-sequences`. */
@@ -89,14 +86,6 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   writtenAt: new Date(Number(row.writtenAt)),
   editedAt: date(row.editedAt),
   deletedAt: date(row.deletedAt),
-  author:
-    row.authorSourceId === null
-      ? null
-      : {
-          sourceId: String(row.authorSourceId),
-          ...(row.authorName === null ? {} : { name: String(row.authorName) }),
-        },
-  externalParentId: row.externalParentId === null ? null : String(row.externalParentId),
   type: row.type === null ? null : String(row.type),
   title: row.title === null ? null : String(row.title),
   body: row.body === null ? null : String(row.body),
@@ -104,6 +93,8 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   properties: row.properties === null ? null : JSON.parse(String(row.properties)),
   version: Number(row.version),
   writtenBy: String(row.writtenBy),
+  placementIdentity:
+    row.placementIdentity === null || row.placementIdentity === undefined ? null : String(row.placementIdentity),
   pageId: row.pageId === null || row.pageId === undefined ? null : String(row.pageId),
 });
 
@@ -124,9 +115,6 @@ const LIBSQL_SEQUENCE_ITEM_COLUMNS = [
   'writtenAt',
   'editedAt',
   'deletedAt',
-  'authorSourceId',
-  'authorName',
-  'externalParentId',
   'type',
   'title',
   'body',
@@ -135,6 +123,7 @@ const LIBSQL_SEQUENCE_ITEM_COLUMNS = [
   'searchText',
   'version',
   'writtenBy',
+  'placementIdentity',
 ] as const;
 
 /** Anchor lookups per grouped read: three parameters each, and well under SQLite's 500-member compound select. */
@@ -267,9 +256,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         item.writtenAt.getTime(),
         item.editedAt ? item.editedAt.getTime() : null,
         item.deletedAt ? item.deletedAt.getTime() : null,
-        item.author?.sourceId ?? null,
-        item.author?.name ?? null,
-        item.externalParentId,
         item.type,
         item.title,
         item.body,
@@ -278,6 +264,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         knowledgeSequenceItemSearchText(item),
         item.version,
         item.writtenBy,
+        item.placementIdentity,
       ]);
       for (const [index, value] of args.entries()) {
         if (typeof value === 'string' && value.includes('\u0000')) {
@@ -540,8 +527,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         }
         const field = Object.entries({
           ...item,
-          'author.sourceId': item.author?.sourceId,
-          'author.name': item.author?.name,
           searchText: knowledgeSequenceItemSearchText(knowledgeSequenceItemContent(full)),
         }).find(([, value]) => typeof value === 'string' && value.includes('\u0000'))?.[0];
         if (field) {
@@ -560,13 +545,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         accepted,
         {
           items: externalIds => this.#items(tx, sequenceId, externalIds),
-          children: async externalIds =>
-            (
-              await tx.execute({
-                sql: `SELECT externalId, externalParentId FROM "${T.items}" WHERE sequenceId = ? AND externalParentId IN (SELECT value FROM json_each(?))`,
-                args: [sequenceId, JSON.stringify(externalIds)],
-              })
-            ).rows.map(row => ({ externalId: String(row.externalId), externalParentId: String(row.externalParentId) })),
           holders: async positions =>
             (
               await tx.execute({
@@ -713,10 +691,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     if (input.until) {
       where.push('e.occurredAt < ?');
       args.push(input.until.getTime());
-    }
-    if (input.externalParentId !== undefined) {
-      where.push('(e.externalId = ? OR e.externalParentId = ?)');
-      args.push(input.externalParentId, input.externalParentId);
     }
     if (typeFilter) {
       const filter = typeSql('e.', typeFilter);

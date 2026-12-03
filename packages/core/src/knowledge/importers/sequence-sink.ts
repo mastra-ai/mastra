@@ -65,8 +65,6 @@ const toInput = (
   // The host checked both are ISO 8601 date-times when it parsed the flush.
   ...(item.occurredAt !== undefined ? { occurredAt: parseKnowledgeSequenceTime(item.occurredAt)! } : {}),
   ...(item.editedAt !== undefined ? { editedAt: parseKnowledgeSequenceTime(item.editedAt)! } : {}),
-  ...(item.author !== undefined ? { author: item.author } : {}),
-  ...(item.externalParentId !== undefined ? { externalParentId: item.externalParentId } : {}),
   ...(item.type !== undefined ? { type: item.type } : {}),
   ...(item.title !== undefined ? { title: item.title } : {}),
   ...(item.body !== undefined ? { body: item.body } : {}),

@@ -180,8 +180,6 @@ function itemSummary(item: KnowledgeSequenceItemRecord, pageRef: string, childRe
     ...(item.position !== null ? { position: item.position } : {}),
     ...(item.editedAt ? { editedAt: item.editedAt.toISOString() } : {}),
     ...(item.deletedAt ? { deleted: true as const } : {}),
-    ...(item.author ? { author: item.author.name ?? item.author.sourceId } : {}),
-    ...(item.externalParentId ? { parent: item.externalParentId } : {}),
     ...(item.type !== null ? { type: item.type } : {}),
     ...(item.title !== null ? { title: item.title } : {}),
     ...(childRef ? { page: childRef } : {}),
@@ -403,7 +401,7 @@ function searchTool(host: KnowledgePageToolHost) {
   return createTool({
     id: 'knowledge_search',
     description:
-      'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated messages, e.g. a Slack channel). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
+      'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated entries, e.g. events or messages). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
       'Items match by keyword only, not by meaning. `in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
       'Results are the best matches up to `limit`; more may match, so narrow the query or raise `limit` when a list looks short.',
     inputSchema: {
@@ -750,7 +748,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       'For a long page, ask for its `outline` of headings with their line numbers, read one `section`, or `match` terms to see only the lines that contain them, with `context` lines around each. ' +
       'Those part reads return just that part of the body. ' +
       (canEdit ? 'To edit part of a long body, pass the `range` a read gave you to knowledge_page. ' : '') +
-      `A sequence page (ordered items: dated ones such as a Slack channel, or ones in a set order such as runbook steps) comes with its first ${SEQUENCE_READ_ITEMS} items: newest first when dated, first by position otherwise. Its child pages are items too. Read more of them with \`sequence\`: a \`cursor\`, a time range (dated sequences), the other order, one parent item and its replies, or some types. ` +
+      `A sequence page (ordered items: dated ones such as events or messages, or ones in a set order such as runbook steps) comes with its first ${SEQUENCE_READ_ITEMS} items: newest first when dated, first by position otherwise. Its child pages are items too. Read more of them with \`sequence\`: a \`cursor\`, a time range (dated sequences), the other order, or some types. ` +
       'An item ref (`<page ref>@<item id>`, from a read or a search) reads that one item.',
     inputSchema: {
       type: 'object',
@@ -829,11 +827,6 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
               enum: ['desc', 'asc'],
               description:
                 'desc or asc. Dated sequences default to desc (newest first), position sequences to asc (first first).',
-            },
-            parent: {
-              type: 'string',
-              minLength: 1,
-              description: "One parent item's externalId. Returns the parent and the items under it.",
             },
             types: typesSchema,
             untyped: untypedSchema,
@@ -961,7 +954,6 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           since: sequenceSince,
           until: sequenceUntil,
           order: args.order,
-          externalParentId: args.parent,
           ...(args.types ? { types: args.types } : {}),
           ...(args.untyped ? { untyped: true } : {}),
           cursor: args.cursor,
@@ -1113,9 +1105,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       }
       if (latest) {
         const dated = sequence!.orderBy === 'timeline';
-        const narrow = dated
-          ? 'sequence: { since, until, order, parent, types }'
-          : 'sequence: { order, parent, types }';
+        const narrow = dated ? 'sequence: { since, until, order, types }' : 'sequence: { order, types }';
         const first = dated ? `latest ${SEQUENCE_READ_ITEMS}` : `first ${SEQUENCE_READ_ITEMS}, by position,`;
         more.push(
           latest.nextCursor

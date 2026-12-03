@@ -94,20 +94,6 @@ describe('LibSQL sequence encoding', () => {
     },
   );
 
-  it.each(['sourceId', 'name'] as const)('refuses NUL in author.%s without changing the stored author', async field => {
-    const sequenceId = await sequence(`nul-author-${field}`);
-    const item = { ...items(1, 'author')[0]!, author: { sourceId: 'slack', name: 'Alex' } };
-    await store.sequences!.upsertItems({ sequenceId, items: [item] });
-    const results = await store.sequences!.upsertItems({
-      sequenceId,
-      refusals: 'report',
-      items: [{ ...item, author: { ...item.author, [field]: 'a\u0000b' } }, ...items(1, 'valid-author')],
-    });
-    expect(results.map(result => result.status)).toEqual(['refused', 'created']);
-    const stored = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
-    expect(stored.items.find(row => row.externalId === item.externalId)?.author).toEqual(item.author);
-  });
-
   it('refuses NUL text without truncating it and keeps valid report-mode siblings', async () => {
     const sequenceId = await sequence('nul-report');
     const input = items(3, 'nul');
@@ -136,7 +122,7 @@ const formula = (n: number) => 1 + 2 * Math.ceil(n / LIBSQL_SEQUENCE_ITEM_CHUNK)
 
 describe('LibSQL bulk sequence item writes', () => {
   it('derives its chunk from the 999-parameter floor and binds a full chunk', async () => {
-    expect(LIBSQL_SEQUENCE_ITEM_CHUNK).toBe(52);
+    expect(LIBSQL_SEQUENCE_ITEM_CHUNK).toBe(58);
     const sequenceId = await sequence('full-chunk');
     const statements = await statementsFor(() =>
       store.sequences!.upsertItems({ sequenceId, items: items(LIBSQL_SEQUENCE_ITEM_CHUNK, 'full') }),
@@ -162,7 +148,7 @@ describe('LibSQL bulk sequence item writes', () => {
       expect(statements).toBe(formula(n));
     }
     expect(formula(200)).toBe(9);
-    expect(formula(500)).toBe(21);
+    expect(formula(500)).toBe(19);
 
     const sequenceId = await sequence('one-at-a-time');
     const single = await statementsFor(async () => {
