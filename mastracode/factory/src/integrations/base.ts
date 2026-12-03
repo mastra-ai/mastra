@@ -86,7 +86,6 @@ export interface IntegrationPostToolContext {
   input: unknown;
   output?: unknown;
   error?: unknown;
-  metadata?: Record<string, unknown>;
   context: unknown;
 }
 
@@ -262,7 +261,6 @@ export interface FactoryIntegration {
     auth: RouteAuth;
     /** Cross-integration intake selection/binding domain, for per-request authorization. */
     intake: IntakeStorage;
-    workItems?: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'>;
     sourceControl?: SourceControlStorageHandle;
     /** The controller's chat channels, once it has mounted. */
     channels?: () => AgentChannels | null | undefined;

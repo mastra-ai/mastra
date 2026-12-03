@@ -45,8 +45,6 @@ import type {
   VersionControl,
 } from '../../../capabilities/version-control.js';
 import { loose } from '../../../routes/route.js';
-import { findSessionRunBinding } from '../../../rules/binding-context.js';
-import { slackPullRequestRequester } from '../../../session/pull-request-assignees.js';
 import type { IntegrationStorageHandle } from '../../../storage/domains/integrations/base.js';
 import type {
   SourceControlInstallation,
@@ -80,7 +78,6 @@ import type { ReconcileIssueState, ReconcilePullRequestState } from '../../githu
 import type { GitIdentity } from '../../github/sandbox.js';
 import {
   createGithubSubscriptionTools,
-  parseConfirmedCreatedPullRequest,
   parseCreatedPullRequest,
   subscribeCurrentSessionToPullRequest,
 } from '../../github/session-subscriptions.js';
@@ -288,7 +285,6 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   readonly #issueReconcileIntervalMs: number | undefined;
   readonly #pullRequestDiscoveryIntervalMs: number | undefined;
   #storage: SourceControlStorageHandle | undefined;
-  #workItems: Parameters<NonNullable<FactoryIntegration['initialize']>>[0]['workItems'];
   #integrationStorage: GithubSubscriptionStorage | undefined;
   #ingestFactoryEvent: ReturnType<typeof attachGithubRules>;
   /** installationId → cached repository listing (TTL-bounded). */
@@ -622,6 +618,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
+    getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
     closePullRequest: input => this.#updatePullRequest({ ...input, state: 'closed' }),
@@ -746,14 +743,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     };
   }
 
-  initialize({
-    storage,
-    workItems,
-  }: {
-    storage: IntegrationStorageHandle;
-    workItems?: Parameters<NonNullable<FactoryIntegration['initialize']>>[0]['workItems'];
-  }): void {
-    this.#workItems = workItems;
+  initialize({ storage }: { storage: IntegrationStorageHandle }): void {
     this.#integrationStorage = storage as unknown as GithubSubscriptionStorage;
     logPlatformBootInfo('Platform GitHub integration initialized', {
       endpointHost: this.#endpointHost,
@@ -1243,32 +1233,6 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       pullRequestUrl,
       'auto-gh-pr-create',
       this as unknown as GithubIntegration,
-      async target => {
-        if (parseConfirmedCreatedPullRequest(toolContext) !== pullRequestUrl) return;
-        const requester = slackPullRequestRequester(requestContext);
-        const userIds = toolContext.toolName === 'execute_command' && requester ? [requester.userId] : [];
-        try {
-          const binding = this.#workItems && (await findSessionRunBinding(requestContext, this.#workItems));
-          if (binding && this.#workItems) {
-            const item = await this.#workItems.get({ orgId: binding.orgId, id: binding.workItemId });
-            if (item?.factoryProjectId === binding.factoryProjectId) userIds.push(item.createdBy);
-          }
-        } catch (error) {
-          logPlatformWarn('Failed to resolve the work-item creator for PR assignment', {
-            url: pullRequestUrl,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        await this.#assignPullRequest(
-          {
-            connection: { type: 'app-installation', installationId: Number(target.installation.externalId) },
-            sourceId: target.repository.slug,
-          },
-          target.number,
-          userIds,
-          pullRequestUrl,
-        );
-      },
     );
   }
 
@@ -1601,11 +1565,22 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const assignees = await this.#assignPullRequest(
       input,
       result.number,
-      [input.assigneeUserId ?? input.actingUserId].filter((id): id is string => Boolean(id)),
+      [input.assigneeUserId ?? input.actingUserId, ...(input.additionalAssigneeUserIds ?? [])].filter(
+        (id): id is string => Boolean(id),
+      ),
       created.url,
     );
     if (assignees) created.assignees = assignees;
     return created;
+  }
+
+  async #pullRequestAssigneeLogins(userIds: string[]): Promise<string[]> {
+    const logins = new Map<string, string>();
+    for (const userId of new Set(userIds)) {
+      const user = await this.#fetchUserConnection(userId);
+      if (user.connected && user.githubUsername) logins.set(user.githubUsername.toLowerCase(), user.githubUsername);
+    }
+    return [...logins.values()];
   }
 
   async #assignPullRequest(
@@ -1616,12 +1591,8 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   ) {
     if (userIds.length === 0 || input.connection.type !== 'app-installation') return;
     try {
-      const logins = new Map<string, string>();
-      for (const userId of new Set(userIds)) {
-        const user = await this.#fetchUserConnection(userId);
-        if (user.connected && user.githubUsername) logins.set(user.githubUsername.toLowerCase(), user.githubUsername);
-      }
-      if (logins.size === 0) return;
+      const logins = await this.#pullRequestAssigneeLogins(userIds);
+      if (logins.length === 0) return;
       const { owner, repo } = splitRepository(input.sourceId);
       const { token } = await this.#client.request<{ token: string }>(
         'POST',
@@ -1633,10 +1604,10 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         owner,
         repo,
         issue_number: number,
-        assignees: [...logins.values()],
+        assignees: logins,
       });
       const assigned = data.assignees?.flatMap(assignee => (assignee.login ? [assignee.login] : [])) ?? [];
-      for (const login of logins.values()) {
+      for (const login of logins) {
         if (!assigned.some(assignee => assignee.toLowerCase() === login.toLowerCase())) {
           logPlatformWarn('GitHub did not assign a requested PR assignee', { url, login });
         }

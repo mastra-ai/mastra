@@ -200,7 +200,6 @@ export async function subscribeCurrentSessionToPullRequest(
   pullRequest: number | string,
   source: 'auto-gh-pr-create' | 'explicit-tool',
   github: GithubIntegration,
-  onCreated?: (target: Awaited<ReturnType<typeof resolvePullRequest>>) => Promise<void>,
 ) {
   // The auto path observes every successful `gh pr create` in every session,
   // including local and non-GitHub-project sessions where subscriptions can
@@ -235,7 +234,6 @@ export async function subscribeCurrentSessionToPullRequest(
       fallbackBranch: headRef,
     });
   }
-  if (source === 'auto-gh-pr-create') await onCreated?.(resolved);
   return resolved.number;
 }
 
@@ -381,43 +379,12 @@ export function createGithubSubscriptionTools(requestContext: RequestContext, gi
 
 const GITHUB_PULL_REQUEST_URL = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+\/?$/;
 
-type PullRequestToolResult = {
+export function parseCreatedPullRequest(context: {
   toolName: string;
   input: unknown;
   output?: unknown;
   error?: unknown;
-  metadata?: Record<string, unknown>;
-};
-
-/** Only an isolated, successful creation command may cause GitHub writes. */
-export function parseConfirmedCreatedPullRequest(context: PullRequestToolResult): string | undefined {
-  if (context.error !== undefined) return undefined;
-  if (context.toolName === 'source_control_create_change_request') return parseCreatedPullRequest(context);
-  if (context.toolName !== 'execute_command') return undefined;
-  const command = (context.input as { command?: unknown } | undefined)?.command;
-  const output = context.output as { exitCode?: unknown; stdout?: unknown } | undefined;
-  const completion = context.metadata?.sandboxExit as
-    { exitCode?: unknown; success?: unknown; killed?: unknown; timedOut?: unknown } | undefined;
-  const stdout = typeof context.output === 'string' ? context.output : output?.stdout;
-  const succeeded =
-    typeof context.output === 'string'
-      ? completion?.exitCode === 0 &&
-        completion.success === true &&
-        completion.killed !== true &&
-        completion.timedOut !== true
-      : output?.exitCode === 0;
-  if (typeof command !== 'string' || !succeeded || typeof stdout !== 'string') return undefined;
-  // Literal arguments only: no command lists, pipelines, redirects, substitutions or heredocs.
-  // Heuristic detection below can still subscribe to compound commands, but cannot assign.
-  const argumentsOnly = command.trim().match(/^gh[ \t]+pr[ \t]+create((?:[ \t]+[\s\S]*)?)$/)?.[1];
-  if (argumentsOnly === undefined) return undefined;
-  const literalArguments = /^(?:[ \t]+(?:'[^']*'|"(?:\\.|[^"\\$`])*"|\\[^\n]|[^\s'"\\$`;&|<>()#])+)*[ \t]*$/;
-  if (!literalArguments.test(argumentsOnly)) return undefined;
-  const url = stdout.trim();
-  return GITHUB_PULL_REQUEST_URL.test(url) ? url.replace(/\/$/, '') : undefined;
-}
-
-export function parseCreatedPullRequest(context: PullRequestToolResult) {
+}) {
   if (context.error) return undefined;
   // The provider-neutral change-request tool reports the created PR directly;
   // subscribe on it exactly as on a successful `gh pr create`.

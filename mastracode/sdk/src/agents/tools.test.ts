@@ -212,54 +212,6 @@ describe('createToolHooks', () => {
     });
   });
 
-  it('keeps shell completion evidence invocation-scoped and preserves streamed events', async () => {
-    const observer = vi.fn();
-    const hooks = createToolHooks(undefined, observer)!;
-    const firstWriter = vi.fn(async (_chunk: unknown) => undefined);
-    const secondWriter = vi.fn(async (_chunk: unknown) => undefined);
-    const first = { toolCallId: 'first', outputWriter: firstWriter };
-    const second = { toolCallId: 'second', outputWriter: secondWriter };
-    const firstCall = { toolName: 'execute_command', input: { command: 'true' }, context: first };
-    const secondCall = { toolName: 'execute_command', input: { command: 'false' }, context: second };
-    await hooks.beforeToolCall?.(firstCall);
-    await hooks.beforeToolCall?.(secondCall);
-    const success = { type: 'data-sandbox-exit', data: { toolCallId: 'first', exitCode: 0, success: true } };
-    const failure = { type: 'data-sandbox-exit', data: { toolCallId: 'second', exitCode: 1, success: false } };
-    await first.outputWriter(success);
-    await first.outputWriter(failure);
-    await second.outputWriter(failure);
-    await hooks.afterToolCall?.({ ...secondCall, output: 'failed', metadata: { agentId: 'agent' } });
-    await hooks.afterToolCall?.({ ...firstCall, output: 'ok' });
-    expect(observer.mock.calls.map(([context]) => context.metadata)).toEqual([
-      { agentId: 'agent', sandboxExit: failure.data },
-      { sandboxExit: success.data },
-    ]);
-    expect(firstWriter.mock.calls.map(([chunk]) => chunk)).toEqual([success, failure]);
-    expect(secondWriter).toHaveBeenCalledWith(failure, undefined);
-    expect(first.outputWriter).toBe(firstWriter);
-    expect(second.outputWriter).toBe(secondWriter);
-    observer.mockClear();
-    await hooks.beforeToolCall?.(firstCall);
-    await hooks.afterToolCall?.({ ...firstCall, output: 'unconfirmed' });
-    expect(observer.mock.calls[0]?.[0].metadata).toBeUndefined();
-  });
-
-  it('does not trust shell-looking events from another tool or a mismatched invocation', async () => {
-    const observer = vi.fn();
-    const hooks = createToolHooks(undefined, observer)!;
-    for (const toolName of ['execute_command', 'other_tool']) {
-      const context = { toolCallId: 'current', outputWriter: vi.fn(async (_chunk: unknown) => undefined) };
-      const call = { toolName, input: {}, context };
-      await hooks.beforeToolCall?.(call);
-      await context.outputWriter({
-        type: 'data-sandbox-exit',
-        data: { toolCallId: 'other', exitCode: 0, success: true },
-      });
-      await hooks.afterToolCall?.({ ...call, output: 'https://github.com/acme/app/pull/34' });
-    }
-    expect(observer.mock.calls.every(([context]) => context.metadata === undefined)).toBe(true);
-  });
-
   it('forwards the original error object to the observer', async () => {
     const observer = vi.fn();
     const hooks = createToolHooks(undefined, observer)!;

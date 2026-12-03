@@ -2,4 +2,4 @@
 '@mastra/factory': patch
 ---
 
-Fixed Factory pull requests to include the linked work-item creator alongside the starter without replacing existing assignees. Assignment from CLI observations now requires confirmed successful creation, and delegated Slack requests retain verified requester provenance without persisting assignee state.
+Fixed brokered Factory pull request creation to add the linked card creator alongside the requester without replacing existing assignees. Verified linked GitHub accounts are included in creation-tool guidance for best-effort CLI assignment. PR observers remain subscription-only; no assignee state is persisted.
