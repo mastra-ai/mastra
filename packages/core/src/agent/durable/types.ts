@@ -78,12 +78,12 @@ export interface SerializableToolMetadata {
   name: string;
   /**
    * Tool's description.
-   * No longer written to `workflowInput.toolsMetadata`; present only on runs stored before that change.
+   * No longer written to `workflowInput.toolsMetadata`. Runs stored by earlier versions of `@mastra/core` still carry it.
    */
   description?: string;
   /**
    * JSON Schema for the tool's input parameters.
-   * No longer written to `workflowInput.toolsMetadata`; present only on runs stored before that change.
+   * No longer written to `workflowInput.toolsMetadata`. Runs stored by earlier versions of `@mastra/core` still carry it.
    */
   inputSchema?: JSONSchema7;
   /** Whether the tool requires human approval before execution */

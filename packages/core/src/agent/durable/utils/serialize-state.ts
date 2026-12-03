@@ -24,7 +24,9 @@ import type {
 
 /**
  * Extract serializable metadata from a CoreTool
- * This strips out the execute function and converts the schema to JSON Schema
+ * This strips out the execute function and converts the schema to JSON Schema.
+ * It keeps the description and schema because `serializeClientTools` stores them, and a
+ * worker in another process rebuilds call-time client tools from them.
  */
 export function serializeToolMetadata(
   name: string,
