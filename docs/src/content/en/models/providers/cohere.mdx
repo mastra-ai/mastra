@@ -288,6 +288,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.cohere.ai/compatibility/v1",
     id: "cohere/c4ai-aya-expanse-32b",
@@ -307,8 +308,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "cohere/tiny-aya-water"
       : "cohere/c4ai-aya-expanse-32b";

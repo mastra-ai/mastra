@@ -17,7 +17,7 @@ const cohere = {
 } as const;
 const urlVars = ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_GATEWAY_ID'] as const;
 
-function setup(routerId: typeof cloudflare.routerId | typeof cohere.routerId) {
+function setup(routerId: typeof cloudflare.routerId | typeof cohere.routerId, url?: string) {
   vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'account-123');
   vi.stubEnv('CLOUDFLARE_GATEWAY_ID', 'gateway-123');
   vi.stubEnv('CLOUDFLARE_API_TOKEN', cloudflare.token);
@@ -25,7 +25,12 @@ function setup(routerId: typeof cloudflare.routerId | typeof cohere.routerId) {
   vi.stubEnv('CLOUDFLARE_AI_GATEWAY_BASE_URL', undefined);
   vi.stubEnv('COHERE_BASE_URL', undefined);
   const logs = vi.spyOn(ConsoleLogger.prototype, 'error').mockImplementation(() => {});
-  const agent = new Agent({ id: 'router-test', name: 'router-test', instructions: 'Say hello', model: routerId });
+  const agent = new Agent({
+    id: 'router-test',
+    name: 'router-test',
+    instructions: 'Say hello',
+    model: url ? { id: routerId, url } : routerId,
+  });
   new Mastra({ agents: { agent }, logger: new ConsoleLogger({ level: 'error' }) });
   const requests: { url: string; method: string; auth: string | null; model: string }[] = [];
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -108,6 +113,25 @@ describe.each(['generate', 'stream'] as const)('%s', method => {
     expect(diagnostics.join('\n')).not.toContain(token);
     expect(diagnostics.join('\n')).not.toContain(cohere.token);
   });
+
+  it.each([undefined, 'https://explicit.example.test/v1'])(
+    'routes Cohere after its base URL changes (explicit URL: %s)',
+    async url => {
+      const { agent, requests } = setup(cohere.routerId, url);
+      const call = async () => expect(await (await agent[method]('hello', { maxRetries: 0 })).text).toBe('Hello');
+      await call();
+      vi.stubEnv('COHERE_BASE_URL', 'https://override.example.test/v1');
+      await call();
+      vi.stubEnv('COHERE_BASE_URL', undefined);
+      await call();
+      const explicitEndpoint = url && `${url}/chat/completions`;
+      expect(requests.map(request => request.url)).toEqual([
+        explicitEndpoint ?? cohere.endpoint,
+        explicitEndpoint ?? 'https://override.example.test/v1/chat/completions',
+        explicitEndpoint ?? cohere.endpoint,
+      ]);
+    },
+  );
 
   it('revalidates the Cloudflare URL after warming the cache', async () => {
     const { agent, requests, fetch } = setup(cloudflare.routerId);
