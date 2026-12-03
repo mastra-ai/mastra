@@ -316,15 +316,21 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
 
   /**
    * Returns default index definitions for the workflows domain collections.
+   *
+   * `listWorkflowRuns()` filters on `resourceId` and/or `snapshot.status` and always sorts by
+   * `createdAt: -1`. Each filter therefore gets an index whose second key supplies that sort, so
+   * the server can walk the index in order instead of sorting the matches in memory. The
+   * single-field `resourceId_1` / `snapshot.status_1` indexes these replace are still present on
+   * databases created before this change; they are left in place rather than dropped.
    */
   getDefaultIndexDefinitions(): MongoDBIndexConfig[] {
     return [
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { workflow_name: 1, run_id: 1 }, options: { unique: true } },
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { run_id: 1 } },
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { workflow_name: 1 } },
-      { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { resourceId: 1 } },
+      { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { resourceId: 1, createdAt: -1 } },
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { createdAt: -1 } },
-      { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { 'snapshot.status': 1 } },
+      { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { 'snapshot.status': 1, createdAt: -1 } },
     ];
   }
 
