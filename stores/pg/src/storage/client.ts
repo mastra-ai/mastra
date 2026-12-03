@@ -1,3 +1,5 @@
+import { types } from 'node:util';
+import pg from 'pg';
 import type { Pool, PoolClient, QueryResult } from 'pg';
 import type { SchemaSnapshot, SchemaSnapshotHost } from './db/schema-snapshot';
 
@@ -534,9 +536,24 @@ function isSerialized(value: unknown): boolean {
 
 /** A `Date` whose methods `pg` calls to encode it are `Date`'s own, so encoding it cannot throw. */
 function isPlainDate(value: object): boolean {
-  return (
-    value instanceof Date && Object.getPrototypeOf(value) === Date.prototype && Reflect.ownKeys(value).length === 0
-  );
+  return types.isDate(value) && Object.getPrototypeOf(value) === Date.prototype && Reflect.ownKeys(value).length === 0;
+}
+
+/**
+ * `pg`'s encoder for bind parameters: the `utils.prepareValue` its client passes to bind as
+ * `valueMapper`, reached through the package's default export.
+ */
+const prepareValue = (pg as unknown as { utils?: { prepareValue?: (value: unknown) => unknown } }).utils?.prepareValue;
+
+/**
+ * A commit flight's values, encoded now as `pg` would encode them at bind, so a value that cannot be
+ * encoded throws before anything is sent rather than after the other statements and `COMMIT` went
+ * out. `pg` sends the encoded values (strings, buffers, `null`) unchanged, so nothing changes on the
+ * wire. Without the encoder (another `pg` version) the values go as they are, behind the type check.
+ */
+function encodeCommitValues(values: QueryValues | undefined): QueryValues | undefined {
+  if (values === undefined || !prepareValue) return values;
+  return values.map(value => prepareValue(value));
 }
 
 /**
@@ -763,12 +780,20 @@ export class TransactionClient implements TxClient {
       );
     }
     // pg refuses values that are not an array on the client side, without telling the server.
-    if (flight?.commit && ((values !== undefined && !Array.isArray(values)) || !isSerialized(values))) {
-      throw this.#refuse(
-        new Error(
-          'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
-        ),
-      );
+    if (flight?.commit) {
+      // Kept here, not only by the flight's catch: fn may catch this itself and return its other statements.
+      if ((values !== undefined && !Array.isArray(values)) || !isSerialized(values)) {
+        throw this.#refuse(
+          new Error(
+            'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
+          ),
+        );
+      }
+      try {
+        values = encodeCommitValues(values);
+      } catch (cause) {
+        throw this.#refuse(new Error('A commit flight could not encode a value before sending it.', { cause }));
+      }
     }
     const result = flight?.direct
       ? this.#send(query, values).then(queryResult => read(queryResult, query))

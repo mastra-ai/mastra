@@ -848,6 +848,34 @@ describe.each([
       expect(await storedIds()).toEqual([1]);
     });
 
+    it('takes an empty byte view, the way pg encodes it', async () => {
+      await db.tx(t =>
+        t.flight!(() => [t.none(insert, [1]), t.none('SELECT $1::bytea', [new Uint8Array(0)])], { commit: true }),
+      );
+      expect(await storedIds()).toEqual([1]);
+    });
+
+    // pg would fail to encode these after the statements before them and COMMIT were on their way.
+    it.each([
+      { value: 'a proxied Date', make: () => new Proxy(new Date(), {}) },
+      {
+        value: 'a DataView whose buffer was transferred',
+        make: () => {
+          const buffer = new ArrayBuffer(8);
+          const view = new DataView(buffer);
+          structuredClone(buffer, { transfer: [buffer] });
+          return view;
+        },
+      },
+    ])('refuses $value before COMMIT is sent', async ({ make }) => {
+      const error = await failure(
+        db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none('SELECT $1', [make()])], { commit: true })),
+      );
+      expect((error as Error).message).toMatch(/^A commit flight/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent)).not.toContain('COMMIT');
+    });
+
     // The caller catches the refusal and returns: the statements the flight already issued must not commit.
     it.each([
       {
