@@ -357,11 +357,12 @@ export async function applyStateSignal({
 }
 
 /**
- * The batch of the step that is open on each thread in this process, until its flush settles. A
- * signal sent after its own step ended joins it, so publications for one state id stay in order
- * across steps instead of an older step's flush replacing a newer publication.
+ * The batch of the step that is open on each thread of each memory in this process, until its flush
+ * settles. A signal sent after its own step ended joins it, so publications for one state id stay in
+ * order across steps instead of an older step's flush replacing a newer publication. Keyed by memory
+ * first: two memories may use the same thread id for different threads.
  */
-const openBatches = new Map<string, StateSignalStepBatch>();
+const openBatches = new WeakMap<MastraMemory, Map<string, StateSignalStepBatch>>();
 
 /**
  * State-signal tracking of one processor step. The thread is read once, on first use, every signal
@@ -401,7 +402,9 @@ export class StateSignalStepBatch {
     this.#resourceId = resourceId;
     this.#memoryConfig = memoryConfig;
     this.#fallbackThread = fallbackThread;
-    openBatches.set(threadId, this);
+    let open = openBatches.get(memory);
+    if (!open) openBatches.set(memory, (open = new Map()));
+    open.set(threadId, this);
   }
 
   /**
@@ -456,9 +459,8 @@ export class StateSignalStepBatch {
    */
   async publish(args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>): Promise<ApplyStateSignalResult | null> {
     if (this.#closed) {
-      const open = openBatches.get(this.#threadId);
-      // Another memory instance on the same thread id may not share this thread, so it is not joined.
-      if (open && open !== this && open.#memory === this.#memory) return open.publish(args);
+      const open = openBatches.get(this.#memory)?.get(this.#threadId);
+      if (open && open !== this) return open.publish(args);
       return this.#publishLate(args);
     }
     const thread = await this.getThread();
@@ -519,7 +521,8 @@ export class StateSignalStepBatch {
     this.#lastWrite = write;
     // Every exit of the step flushes, so the entry goes once the step's tracking is written or failed.
     const leave = () => {
-      if (openBatches.get(this.#threadId) === this) openBatches.delete(this.#threadId);
+      const open = openBatches.get(this.#memory);
+      if (open?.get(this.#threadId) === this) open.delete(this.#threadId);
     };
     write.then(leave, leave);
     return write;

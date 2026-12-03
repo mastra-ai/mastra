@@ -4095,6 +4095,97 @@ describe('ProcessorRunner', () => {
 
     // A sender kept from step 0 fires while step 1 is open and has not written its tracking yet.
     // Both are about the same state id, so the later publication must be the one stored.
+    // Two memories that use the same thread id each keep their own open step.
+    it('a kept sender joins the open step of its own memory while another memory has a step on the same thread id', async () => {
+      const createdAt = new Date();
+      const thread = {
+        id: 'thread-1',
+        resourceId: 'resource-1',
+        title: 'Thread',
+        metadata: {},
+        createdAt,
+        updatedAt: createdAt,
+      };
+      const requestContext = new RequestContext();
+      requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+      const lanes = ['knowledge', 'environment', 'sessions'];
+      const makeRunner = (...extra: Processor[]) =>
+        new ProcessorRunner({
+          inputProcessors: [
+            ...lanes.map(id => ({
+              id,
+              computeStateSignal: ({ stepNumber }: { stepNumber: number }) => ({
+                cacheKey: `${id}:v${stepNumber + 1}`,
+                contents: `${id} state ${stepNumber + 1}`,
+              }),
+            })),
+            ...extra,
+          ],
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+      const runStep = (runner: ProcessorRunner, memory: MockMemory, messageList: MessageList, stepNumber: number) =>
+        runner.runProcessInputStep({
+          messageList,
+          stepNumber,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+
+      const other = new MockMemory({ storage: new InMemoryStore() });
+      // Copies: the in-memory store keeps the saved object, and the two memories must not share it.
+      await other.saveThread({ thread: { ...thread } });
+      const otherRunner = makeRunner({
+        id: 'progress',
+        computeStateSignal: () => ({ cacheKey: 'progress:Z', contents: 'other memory' }),
+      });
+
+      const memory = new MockMemory({ storage: new InMemoryStore() });
+      await memory.saveThread({ thread: { ...thread } });
+      let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<any>) | undefined;
+      let lateSent: any;
+      const runner = makeRunner(
+        {
+          id: 'progress',
+          computeStateSignal: ({ stepNumber, sendStateSignal }) => {
+            if (stepNumber === 0) keptSend = sendStateSignal;
+            const value = stepNumber === 0 ? 'A' : 'B';
+            return { cacheKey: `progress:${value}`, contents: `progress ${value}` };
+          },
+        },
+        {
+          id: 'after-progress',
+          computeStateSignal: async ({ stepNumber }) => {
+            if (stepNumber !== 1) return undefined;
+            // The other memory runs a whole step on the same thread id while this step is open.
+            await runStep(otherRunner, other, new MessageList({ threadId: 'thread-1' }), 0);
+            lateSent = await keptSend!({ cacheKey: 'progress:C', contents: 'progress C' });
+            return undefined;
+          },
+        },
+      );
+      const messageList = new MessageList({ threadId: 'thread-1' });
+      await runStep(runner, memory, messageList, 0);
+      await runStep(runner, memory, messageList, 1);
+
+      const storedOf = async (m: MockMemory) =>
+        ((await m.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)?.stateSignals;
+      // The kept sender joined its own memory's open step: after B, and written with it.
+      expect((await storedOf(memory)).progress).toMatchObject({
+        currentCacheKey: 'progress:C',
+        version: 3,
+        lastSnapshotSignalId: lateSent.id,
+      });
+      expect((await storedOf(other)).progress).toMatchObject({ currentCacheKey: 'progress:Z', version: 1 });
+    });
+
     describe.each(['in its storage', 'behind its own API'] as const)(
       'a sendStateSignal kept from an earlier step while the next step is open (threads %s)',
       threadHome => {
