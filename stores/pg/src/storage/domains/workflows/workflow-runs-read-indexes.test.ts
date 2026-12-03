@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { TABLE_WORKFLOW_RUNS, TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { schemaNamePrefix } from '../../../shared/schema-name';
 import { buildConstraintName } from '../../db/constraint-utils';
 import { PostgresStore } from '../../index';
+import { WorkflowsPG, workflowSnapshotStatusIndexName, workflowSnapshotStatusOnlyIndexName } from './index';
 
 /**
  * Real-database regression for the resourceId/status workflow-run listings (issue #32117).
@@ -344,7 +346,12 @@ describe('workflow run listing read indexes', () => {
     const V2_STATUS_INDEX = indexName('mastra_workflow_runs_status_createdat_idx');
     /** Indexes that already existed and are acceptable fallbacks for a combined filter. */
     const V1_NAME_INDEX = indexName('mastra_workflow_snapshot_name_createdat_idx');
-    const V1_NAME_STATUS_INDEX = indexName('mastra_workflow_snapshot_name_status_createdat_idx');
+    /**
+     * The composite status index predates this change and truncates plainly (see
+     * workflowSnapshotStatusIndexName), not with the hash suffix the names above use: for a schema
+     * this long the two strategies disagree, and init creates the plainly truncated index.
+     */
+    const V1_NAME_STATUS_INDEX = workflowSnapshotStatusIndexName(schemaName);
     const V2_WORKFLOW_STATUS_INDEX = indexName('mastra_workflow_runs_name_status_createdat_idx');
 
     beforeAll(async () => {
@@ -465,4 +472,326 @@ describe('workflow run listing read indexes', () => {
       }
     }
   });
+});
+
+/**
+ * A configured index and a built-in default can resolve to the same name. Defaults are created
+ * first, and `buildIndex()` accepts any valid relation under that name, so a configured
+ * `unique: true` index used to be silently replaced by the non-unique default: initialization
+ * reported success while the uniqueness the caller asked for was never enforced.
+ *
+ * These cases pin the reconciliation. A configured index whose keys match the default takes the
+ * name over, an already-created unique index is never weakened or dropped, and a name claimed by
+ * two different definitions fails loudly instead of quietly keeping one of them.
+ */
+describe('configured index collisions', () => {
+  const admin = new Client({ connectionString });
+  const schemas: string[] = [];
+
+  const freshSchema = (prefix = 'wf_idx_collision') => {
+    const schemaName = `${prefix}_${randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    schemas.push(schemaName);
+    return schemaName;
+  };
+
+  /** The name the workflows domain itself gives the built-in default for `table` and `columns`. */
+  const defaultName = (schemaName: string, table: string, columns: string[]): string => {
+    const definition = WorkflowsPG.getDefaultIndexDefs(`${schemaNamePrefix(schemaName)}_`).find(
+      candidate => candidate.table === table && candidate.columns.join(', ') === columns.join(', '),
+    );
+    if (!definition) {
+      throw new Error(`no built-in default index for ${table} (${columns.join(', ')})`);
+    }
+    return definition.name;
+  };
+
+  const catalogIndex = async (
+    schemaName: string,
+    name: string,
+  ): Promise<{ is_unique: boolean; is_valid: boolean; definition: string } | undefined> => {
+    const { rows } = await admin.query<{ is_unique: boolean; is_valid: boolean; definition: string }>(
+      `SELECT i.indisunique AS is_unique, i.indisvalid AS is_valid, pg_get_indexdef(i.indexrelid) AS definition
+         FROM pg_index i
+         JOIN pg_class c ON c.oid = i.indexrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND c.relname = $2`,
+      [schemaName, name],
+    );
+    return rows[0];
+  };
+
+  /**
+   * Two rows sharing the configured index's key but not the table's primary key, as two separate
+   * statements: the second insert can only succeed while the index does not enforce uniqueness.
+   */
+  const duplicateKeyInserts = (
+    table: string,
+    version: 1 | 2,
+    key: number,
+    shared: 'resourceId' | 'status',
+  ): { sql: string; params: unknown[] }[] => {
+    const createdAtMs = START + key * 1000;
+    const rows: SeedRow[] = [0, 1].map(index => ({
+      version,
+      workflowName: 'collision-workflow',
+      runId: `${version === 1 ? 'v1' : 'v2'}-dupe-${key}-${index}`,
+      resourceId: shared === 'resourceId' ? `collision-${key}` : `collision-${key}-${index}`,
+      status: shared === 'status' ? 'collision-status' : index === 0 ? 'success' : 'failed',
+      createdAtMs,
+    }));
+    return buildInserts(
+      table,
+      version === 1 ? V1_COLUMNS : V2_COLUMNS,
+      version === 1 ? v1InsertRows(rows) : v2InsertRows(rows),
+      1,
+    );
+  };
+
+  const expectDuplicateKeyRejected = async (statements: { sql: string; params: unknown[] }[]) => {
+    await admin.query(statements[0]!.sql, statements[0]!.params);
+    await expect(admin.query(statements[1]!.sql, statements[1]!.params)).rejects.toMatchObject({ code: '23505' });
+  };
+
+  beforeAll(async () => {
+    await admin.connect();
+  });
+
+  afterAll(async () => {
+    for (const schemaName of schemas) {
+      await admin.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+    await admin.end();
+  });
+
+  /** The three plain defaults this change adds, each claimed by a configured unique index. */
+  const claimedDefaults: {
+    label: string;
+    table: string;
+    columns: string[];
+    version: 1 | 2;
+    shared: 'resourceId' | 'status';
+  }[] = [
+    {
+      label: 'v1 snapshot resource index',
+      table: TABLE_WORKFLOW_SNAPSHOT,
+      columns: ['resourceId', 'createdAt DESC'],
+      version: 1,
+      shared: 'resourceId',
+    },
+    {
+      label: 'v2 runs resource index',
+      table: TABLE_WORKFLOW_RUNS,
+      columns: ['resourceId', 'createdAt DESC'],
+      version: 2,
+      shared: 'resourceId',
+    },
+    {
+      label: 'v2 runs status index',
+      table: TABLE_WORKFLOW_RUNS,
+      columns: ['status', 'createdAt DESC'],
+      version: 2,
+      shared: 'status',
+    },
+  ];
+
+  it.each(claimedDefaults)(
+    'keeps a configured unique index unique when it claims the $label name',
+    async ({ label, table, columns, version, shared }) => {
+      const schemaName = freshSchema();
+      const name = defaultName(schemaName, table, columns);
+      const store = new PostgresStore({
+        id: `collide-${label}`,
+        connectionString,
+        schemaName,
+        indexes: [{ name, table, columns, unique: true }],
+      });
+
+      try {
+        await store.init();
+
+        const created = await catalogIndex(schemaName, name);
+        expect(created?.is_unique).toBe(true);
+        expect(created?.is_valid).toBe(true);
+
+        await expectDuplicateKeyRejected(duplicateKeyInserts(`"${schemaName}".${table}`, version, 1, shared));
+      } finally {
+        await store.close();
+      }
+    },
+    120_000,
+  );
+
+  it('fails loudly when an existing non-unique index blocks a configured unique index', async () => {
+    const schemaName = freshSchema();
+    const table = TABLE_WORKFLOW_RUNS;
+    const columns = ['resourceId', 'createdAt DESC'];
+    const name = defaultName(schemaName, table, columns);
+    const qualified = `"${schemaName}".${table}`;
+
+    // A database initialized before this change: the non-unique default exists and its rows already
+    // contain duplicate keys. An older binary accepts both rows.
+    const legacy = new PostgresStore({ id: 'collide-legacy', connectionString, schemaName });
+    try {
+      await legacy.init();
+    } finally {
+      await legacy.close();
+    }
+    const statements = duplicateKeyInserts(qualified, 2, 2, 'resourceId');
+    await admin.query(statements[0]!.sql, statements[0]!.params);
+    await admin.query(statements[1]!.sql, statements[1]!.params);
+    expect((await catalogIndex(schemaName, name))?.is_unique).toBe(false);
+
+    const store = new PostgresStore({
+      id: 'collide-upgrade',
+      connectionString,
+      schemaName,
+      indexes: [{ name, table, columns, unique: true }],
+    });
+    try {
+      await expect(store.init()).rejects.toThrow(/non-unique/i);
+    } finally {
+      await store.close();
+    }
+
+    // The failure left the database alone: same index, same uniqueness, same rows.
+    const after = await catalogIndex(schemaName, name);
+    expect(after?.is_unique).toBe(false);
+    expect(after?.is_valid).toBe(true);
+    const rows = await admin.query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM ${qualified}`);
+    expect(rows.rows[0]?.count).toBe(2);
+  }, 120_000);
+
+  it('rejects a configured index that claims a default name with different keys', async () => {
+    const schemaName = freshSchema();
+    const name = defaultName(schemaName, TABLE_WORKFLOW_RUNS, ['resourceId', 'createdAt DESC']);
+    const store = new PostgresStore({
+      id: 'collide-incompatible',
+      connectionString,
+      schemaName,
+      indexes: [{ name, table: TABLE_WORKFLOW_RUNS, columns: ['status', 'createdAt DESC'] }],
+    });
+
+    try {
+      await expect(store.init()).rejects.toThrow(/does not match/i);
+    } finally {
+      await store.close();
+    }
+
+    // Nothing was created under the disputed name, so the operator can rename the configured index
+    // and initialize again.
+    expect(await catalogIndex(schemaName, name)).toBeUndefined();
+  }, 120_000);
+
+  it('rejects a configured index that claims the status-only expression index name', async () => {
+    const schemaName = freshSchema();
+    const name = workflowSnapshotStatusOnlyIndexName(schemaName);
+    const store = new PostgresStore({
+      id: 'collide-expression-incompatible',
+      connectionString,
+      schemaName,
+      indexes: [{ name, table: TABLE_WORKFLOW_SNAPSHOT, columns: ['workflow_name', 'createdAt DESC'] }],
+    });
+
+    try {
+      await expect(store.init()).rejects.toThrow(/does not match/i);
+    } finally {
+      await store.close();
+    }
+  }, 120_000);
+
+  it('keeps the built-in status-only index when a configured index matches its definition', async () => {
+    const schemaName = freshSchema();
+    const name = workflowSnapshotStatusOnlyIndexName(schemaName);
+    const columns = [`(snapshot ->> 'status')`, 'createdAt DESC'];
+    const store = new PostgresStore({
+      id: 'collide-expression',
+      connectionString,
+      schemaName,
+      indexes: [{ name, table: TABLE_WORKFLOW_SNAPSHOT, columns }],
+    });
+
+    try {
+      await store.init();
+
+      // The built-in statement creates exactly the configured definition, so the index exists once,
+      // as a plain expression index, instead of the initialization failing on a duplicate name.
+      const created = await catalogIndex(schemaName, name);
+      expect(created?.is_unique).toBe(false);
+      expect(created?.is_valid).toBe(true);
+      expect(created?.definition).toContain(`(snapshot ->> 'status'::text)`);
+    } finally {
+      await store.close();
+    }
+  }, 120_000);
+
+  it('refuses a configured unique index that reuses the status-only expression index name', async () => {
+    const schemaName = freshSchema();
+    const name = workflowSnapshotStatusOnlyIndexName(schemaName);
+    const columns = [`(snapshot ->> 'status')`, 'createdAt DESC'];
+    const store = new PostgresStore({
+      id: 'collide-expression-unique',
+      connectionString,
+      schemaName,
+      indexes: [{ name, table: TABLE_WORKFLOW_SNAPSHOT, columns, unique: true }],
+    });
+
+    try {
+      // The built-in statement cannot carry uniqueness, so a unique index under this name can never
+      // be created: initialization reports that instead of leaving duplicates accepted.
+      await expect(store.init()).rejects.toThrow(/cannot make unique/i);
+    } finally {
+      await store.close();
+    }
+
+    expect(await catalogIndex(schemaName, name)).toBeUndefined();
+  }, 120_000);
+
+  it('reconciles a configured unique index whose normalized default name overflows the limit', async () => {
+    const schemaName = freshSchema('wf_idx_long_collision');
+    const columns = ['resourceId', 'createdAt DESC'];
+    const name = defaultName(schemaName, TABLE_WORKFLOW_SNAPSHOT, columns);
+
+    // The schema prefix pushes the default name past 63 bytes, so init normalizes it with a hash.
+    const plain = `${schemaNamePrefix(schemaName)}_mastra_workflow_snapshot_resourceid_createdat_idx`;
+    expect(Buffer.byteLength(plain, 'utf-8')).toBeGreaterThan(63);
+    expect(name).not.toBe(plain);
+    expect(Buffer.byteLength(name, 'utf-8')).toBeLessThanOrEqual(63);
+
+    const store = new PostgresStore({
+      id: 'collide-long-schema',
+      connectionString,
+      schemaName,
+      indexes: [{ name, table: TABLE_WORKFLOW_SNAPSHOT, columns, unique: true }],
+    });
+
+    try {
+      await store.init();
+
+      expect((await catalogIndex(schemaName, name))?.is_unique).toBe(true);
+      await expectDuplicateKeyRejected(
+        duplicateKeyInserts(`"${schemaName}".${TABLE_WORKFLOW_SNAPSHOT}`, 1, 4, 'resourceId'),
+      );
+    } finally {
+      await store.close();
+    }
+  }, 120_000);
+
+  it('keeps an existing custom unique index unchanged across repeated initialization', async () => {
+    const schemaName = freshSchema();
+    const name = `custom_unique_${randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    const columns = ['resourceId', 'createdAt DESC'];
+    const indexes = [{ name, table: TABLE_WORKFLOW_RUNS, columns, unique: true }];
+
+    for (const id of ['collide-custom-1', 'collide-custom-2']) {
+      const store = new PostgresStore({ id, connectionString, schemaName, indexes });
+      try {
+        await store.init();
+      } finally {
+        await store.close();
+      }
+    }
+
+    expect((await catalogIndex(schemaName, name))?.is_unique).toBe(true);
+    await expectDuplicateKeyRejected(duplicateKeyInserts(`"${schemaName}".${TABLE_WORKFLOW_RUNS}`, 2, 5, 'resourceId'));
+  }, 120_000);
 });
