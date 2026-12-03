@@ -125,22 +125,28 @@ jobs:
     runs-on: starsling-ubuntu-26.04-2
     permissions:
       contents: read
+      # Mounts the StarSling git mirror.
+      id-token: write
     steps:
+      # The PR merge commit and its parents is all the diff needs. Keep the inputs plain so the
+      # StarSling git mirror below applies.
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
           persist-credentials: false
-          fetch-depth: 0
-          # Partial clone: name-only diffs need trees, not blob contents.
-          filter: blob:none
+          fetch-depth: 2
 
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
+
+      # The merge commit's first parent is the PR's base branch, so this is what the PR changes.
       - name: Require monorepo E2E changes alongside deployer changes
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          changed_files=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")
+          changed_files=$(git diff --no-renames --name-only HEAD^1 HEAD)
           # The package instructions, the generated changelog and the Vitest config are exempt:
           # none of them reach generated applications.
           deployer_file=$(printf '%s\n' "$changed_files" \
