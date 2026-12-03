@@ -40,6 +40,7 @@ import {
   knowledgeBodyWindow,
 } from './page-body';
 import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
+import { knowledgeImportKey, knowledgePagePathProblem } from './page-path';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { KnowledgeAmbiguousNameError, KnowledgeNotFoundError, KnowledgeRun } from './run';
@@ -360,16 +361,69 @@ async function bestEffort<T>(
   }
 }
 
-/** Lowercase key-shaped segments joined by "/", like "platform/areas/x"; titles such as "CI/CD" don't match. */
-const PATH_LIKE_NAME = /^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+$/;
-
 /**
- * A warning for a page created at the scope root with a key-shaped name like "platform/areas/x", which is
- * almost always a path given as the title. It needs no lookup, so it can't fail after the write commits.
+ * Where a page named with a path like "a/b/c" goes: titles split on "/" and trimmed, the last one the
+ * page's title, each earlier one a page under `parent` found by key path or created empty, keyed
+ * {@link knowledgeImportKey} of its title as the importer keys its folders. The page's key is `key`
+ * when given, else the last title's key. Refuses a path the importer would refuse, a parent without
+ * a key path, and a page already at the path, before writing anything. A parent another write creates
+ * at the same moment is reused, not duplicated.
  */
-function rootPathNameWarning(scope: KnowledgePage, name: string): string | undefined {
-  if (!PATH_LIKE_NAME.test(name)) return undefined;
-  return `"${name}" was created at the root of ${scope.address}; name is only a title, not a path. To nest a page, pass parent (a section's ref from a Knowledge result or pinned page) and a one-segment key. To fix this page, move it under the right parent with op "move" (moving needs editor on the scope).`;
+async function placeKnowledgePagePath(
+  run: KnowledgeRun,
+  parent: KnowledgePage,
+  name: string,
+  key: string | undefined,
+): Promise<{ parent: KnowledgePage; key: string; name: string; made: KnowledgePage[] }> {
+  const { storage, provenance } = run;
+  const titles = name.split('/').map(title => title.trim());
+  const chain = await storage.getPageParents({ parentId: parent.id, read: 'all' });
+  const scopeId = chain.at(-1)!.id;
+  const parentKeys = chain
+    .slice(0, -1)
+    .reverse()
+    .map(page => page.key);
+  const problem = knowledgePagePathProblem(titles, parentKeys.length);
+  if (problem) throw new Error(`Page name "${name}" is a path, but ${problem}.`);
+  if (parentKeys.some(pageKey => pageKey === undefined)) {
+    throw new Error(
+      `Page name "${name}" is a path, but parent "${parent.name}" (or one of its parents) has no key, so the path can't be followed from it.`,
+    );
+  }
+  const keys = titles.map(knowledgeImportKey);
+  const leafKey = key ?? keys.at(-1)!;
+  const at = (depth: number) => [...(parentKeys as string[]), ...keys.slice(0, depth)];
+  const existing = await Promise.all(
+    [...titles.slice(0, -1).map((_, i) => at(i + 1)), [...at(titles.length - 1), leafKey]].map(path =>
+      storage.getPageByPath({ scopeId, path, read: 'all' }),
+    ),
+  );
+  // A page under an existing parent with the leaf's key: only possible when every parent exists.
+  if (existing.at(-1)) {
+    throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
+  }
+  let under = parent;
+  const made: KnowledgePage[] = [];
+  for (let i = 0; i < titles.length - 1; i++) {
+    const found = existing[i];
+    if (found) {
+      under = found;
+      continue;
+    }
+    try {
+      under = await storage.createPage({ parentId: under.id, key: keys[i], name: titles[i]!, body: '', provenance });
+      made.push(under);
+    } catch (error) {
+      if ((error as Error | undefined)?.name !== 'KnowledgePageKeyConflictError') throw error;
+      // Another write made this parent first: use it.
+      const raced = await storage.getPageByPath({ scopeId, path: at(i + 1), read: 'all' });
+      if (!raced || raced.parentId !== under.id || raced.key !== keys[i]) {
+        throw new Error(`"${titles.slice(0, i + 1).join('/')}" changed while "${name}" was being created; try again.`);
+      }
+      under = raced;
+    }
+  }
+  return { parent: under, key: leafKey, name: titles.at(-1)!, made };
 }
 
 async function visibleNote(run: KnowledgeRun, id: string): Promise<{ note: KnowledgeNote; page: KnowledgePage }> {
@@ -1360,13 +1414,13 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           type: 'string',
           minLength: 1,
           description:
-            'Create: one key segment, unique among the page\'s siblings, without "/", "#" or "%". `parent` gives the rest of its path.',
+            'Create: one key segment, unique among the page\'s siblings, without "/", "#" or "%". `parent` gives the rest of its path. With a path in `name`, it keys the new page only.',
         },
         name: {
           type: 'string',
           minLength: 1,
           description:
-            'The page\'s title, not a section path. To nest, pass `parent` and a one-segment `key` on create; relocate with op "move".',
+            'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty.',
         },
         description: { type: 'string', description: 'A short synopsis (about 100 tokens). Empty clears it.' },
         body: {
@@ -1406,12 +1460,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         bestEffort(host, 'link', () =>
           checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
         );
-      const done = async (
-        page: KnowledgePage,
-        feedback?: { warning?: string; links?: Awaited<ReturnType<typeof checkLinks>> },
-      ) => ({
+      const done = async (page: KnowledgePage, feedback?: { links?: Awaited<ReturnType<typeof checkLinks>> }) => ({
         page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
-        ...(feedback?.warning ? { warning: feedback.warning } : {}),
         ...linkFeedbackResult(feedback?.links),
       });
 
@@ -1452,23 +1502,25 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         if (parent.id !== scope.id && parent.scopeId !== scope.id) {
           throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
         }
+        const placed = args.name.includes('/')
+          ? await placeKnowledgePagePath(run, parent, args.name, args.key)
+          : { parent, key: args.key, name: args.name, made: [] };
         const created = await storage.createPage({
-          parentId: parent.id,
-          key: args.key,
-          name: args.name,
+          parentId: placed.parent.id,
+          key: placed.key,
+          name: placed.name,
           description: args.description,
           body: args.body,
           provenance,
         });
-        await embed(host, index => index.indexPage(created), pageEmbedFailed(storage, created));
+        for (const page of [...placed.made, created]) {
+          await embed(host, index => index.indexPage(page), pageEmbedFailed(storage, page));
+        }
         await updateKnowledgeLinks(host.warn, async () => {
           await syncKnowledgePageBodyLinks(storage, created);
-          await refreshKnowledgeLinksTo(storage, [created]);
+          await refreshKnowledgeLinksTo(storage, [...placed.made, created]);
         });
-        return done(created, {
-          warning: parent.id === scope.id ? rootPathNameWarning(scope, created.name) : undefined,
-          links: await bodyLinks(created),
-        });
+        return done(created, { links: await bodyLinks(created) });
       }
 
       if (!args.page) throw new Error(`op "${args.op}" needs page.`);

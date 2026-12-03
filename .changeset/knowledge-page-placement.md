@@ -2,14 +2,16 @@
 '@mastra/core': patch
 ---
 
-Knowledge tools now tell agents to create a page inside a section by passing that section's `ref` as `parent` with a one-segment `key`, and that a page's `name` is only its title, never a path like `areas/x`. They also tell agents to link pages with the `ref` a Knowledge result or pinned page shows, as in `[[org:acme#policies/refund]]`, instead of `[[Page Name]]`. Previously agents could create a root page literally named with slashes and link to it by that name, which hid the mistake.
+`knowledge_page` now builds the tree for a path in a new page's `name`. Creating `runbooks/deploy` makes a page titled `deploy` under `runbooks`, below `parent` or at the scope root. A parent already at that key path is reused, and a missing one is created with an empty body. The new page takes `key` when given, else its title's key. Agents previously had to find or create each parent and pass it as `parent`. When they put the path in `name` instead, they got one root page literally titled `runbooks/deploy`.
 
-The tools now also flag these mistakes in their results, without failing the write. A `knowledge_page` create at the scope root with a key-shaped name (lowercase ASCII segments joined by `/`, like `runbooks/deploy`) still creates the page. It returns a `warning` saying to nest with `parent` and a one-segment `key`, and to move the page under the right parent, which needs `editor` on the scope. Titles that aren't key-shaped, like `CI/CD` or `Q3/Q4 plan`, get no warning. `knowledge_page` writes and `knowledge_note` adds return `unresolvedLinks` for `[[links]]` that don't resolve to one page the run can read, with the candidate refs for an ambiguous name, plus a `hint` on linking by ref. These are checked against the saved body, so after a `range` edit they cover the whole page, and a name matching several readable pages counts as resolved when exactly one is in the page's own scope, which is the scope stored links look in first. A note mentioning an ambiguous name is now added instead of refused.
+**Behavior change:** on create, `/` in `name` always means a path. `CI/CD` now creates `CD` under a page `CI`, where it used to create one page titled `CI/CD`. To keep a `/` in a title, create the page and then rename it: edits treat `name` as a plain title.
+
+A path is refused before anything is written when it has an empty or blank segment (`a//b`, `/a`, `a/`), a segment key longer than 512 characters, or more than 10 levels below the scope. It's also refused when `parent` or one of its parents has no key, or when a page already sits at that key path. These checks are the importer's, now shared through one helper. Two creates that need the same missing parent at once share one parent.
+
+The tool prompt now says to put a path in `name` to nest a page, and to link pages with the `ref` a Knowledge result or pinned page shows, as in `[[org:acme#policies/refund]]`, instead of `[[Page Name]]`. `knowledge_page` writes and `knowledge_note` adds return `unresolvedLinks` for `[[links]]` that don't resolve to one page the run can read, with the candidate refs for an ambiguous name, plus a `hint` on linking by ref. These are checked against the saved body, so after a `range` edit they cover the whole page. A name matching several readable pages counts as resolved when exactly one is in the page's own scope, which is the scope stored links look in first. A note mentioning an ambiguous name is now added instead of refused.
 
 ```ts
-const result = await tools.knowledge_page.execute(
-  { op: 'write', scope: 'org:acme', name: 'platform/areas/x' },
-  context,
-);
-// result.warning: '"platform/areas/x" was created at the root of org:acme; name is only a title, not a path. To nest a page, pass parent ... and a one-segment key. ...'
+const result = await tools.knowledge_page.execute({ op: 'write', scope: 'org:acme', name: 'runbooks/deploy' }, context);
+// result.page.name: 'deploy'
+// result.page.ref: 'org:acme#runbooks/deploy'
 ```

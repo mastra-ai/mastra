@@ -11,11 +11,7 @@ import type {
   KnowledgeImporterNodeRecord,
   KnowledgeImportersStorage,
 } from '../../storage/domains/knowledge/importers';
-import {
-  MAX_KNOWLEDGE_PAGE_DEPTH,
-  MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS,
-  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
-} from '../../storage/domains/knowledge/pages';
+import { MAX_KNOWLEDGE_PAGE_DEPTH, MAX_KNOWLEDGE_PAGE_DESCRIPTION_TOKENS } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
 import {
   KnowledgeLinkRefreshIncompleteError,
@@ -26,6 +22,7 @@ import {
   refreshKnowledgeLinksTo,
   syncKnowledgePageBodyLinks,
 } from '../links';
+import { knowledgeImportKey, knowledgePagePathProblem } from '../page-path';
 import {
   ImportOverlay,
   importChainPaths,
@@ -191,15 +188,6 @@ export function parseKnowledgeImportTarget(target: string): { scope: string; pat
   return { scope, path };
 }
 
-/**
- * A reversible page key for a source ID: `/`, `#`, `%`, `:` and `~` become `~` and two hex digits,
- * and an empty ID is `~`. As Platform's sink, so imported paths match.
- */
-export function knowledgeImportKey(sourceId: string): string {
-  if (!sourceId) return '~';
-  return sourceId.replace(/[/#%:~]/g, char => `~${char.charCodeAt(0).toString(16).toUpperCase()}`);
-}
-
 const live = (page: KnowledgePage | null): page is KnowledgePage => !!page && !page.deletedAt && !page.mergedInto;
 
 /** Source IDs the host keeps for the folders it makes on an item's path; importers can't send them. */
@@ -243,16 +231,7 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
   if (path === undefined) return null;
   if (item.parent != null || item.fallbackParent !== undefined)
     return 'path is not allowed with parent or fallbackParent';
-  if (path.length === 0) return 'path must have at least one segment';
-  if (path.some(segment => !segment.trim())) return 'path segments must not be empty or blank';
-  // The encoded key, which can be three times the segment.
-  if (path.some(segment => knowledgeImportKey(segment).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
-    return `path segment keys must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters`;
-  }
-  if (targetDepth + path.length > MAX_KNOWLEDGE_PAGE_DEPTH) {
-    return `path would sit more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels below the scope`;
-  }
-  return null;
+  return knowledgePagePathProblem(path, targetDepth);
 }
 
 /** Core errors that mean "this op can't land here", by name: an adapter may carry its own core copy. */

@@ -21,46 +21,131 @@ function setup() {
   return { ...caller(knowledge, ['org:acme']), other: caller(knowledge, ['org:other']) };
 }
 
-describe('knowledge_page feedback on a path given as a root page name', () => {
-  it('gives the generic nesting guidance for a key-shaped root name', async () => {
-    const { page } = setup();
-    const created = await page({ name: 'platform/areas/x' });
-    expect(created.page.name).toBe('platform/areas/x');
-    expect(created.warning).toBe(
-      '"platform/areas/x" was created at the root of org:acme; name is only a title, not a path. To nest a page, pass parent (a section\'s ref from a Knowledge result or pinned page) and a one-segment key. To fix this page, move it under the right parent with op "move" (moving needs editor on the scope).',
-    );
-  });
-
-  it('does not warn for titles with "/" that are not key-shaped, even when a section at their first segment exists', async () => {
-    const { page } = setup();
-    for (const [name, key] of [
-      ['CI', 'CI'],
-      ['Q3', 'Q3'],
-      ['A', 'a'],
-      ['Café', 'café'],
-    ])
-      await page({ name, key });
-    for (const name of ['CI/CD', 'Q3/Q4 plan', 'a/b testing', 'café/menu']) {
-      expect((await page({ name })).warning, name).toBeUndefined();
-    }
-  });
-
-  it('makes no store lookup for the warning, whatever the name', async () => {
+describe('knowledge_page create with a path in name', () => {
+  async function pages(storage: InMemoryStore) {
+    const store = (await storage.getStore('knowledge'))!;
+    const [scope] = await store.getScopesByAddress(['org:acme']);
+    const all: { name: string; key?: string; parentId: string | null }[] = [];
+    const walk = async (parentId: string) => {
+      for (const child of (await store.listChildPages({ parentId, read: 'all' })).pages) {
+        all.push({ name: child.name, key: child.key, parentId: child.parentId });
+        await walk(child.id);
+      }
+    };
+    if (scope) await walk(scope.id);
+    return all;
+  }
+  function withStore() {
     const storage = new InMemoryStore();
     const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
-    const { page } = caller(knowledge, ['org:acme']);
-    await page({ name: 'Platform', key: 'platform' });
-    const lookups = vi.spyOn((await storage.getStore('knowledge'))!, 'getPageByPath');
-    for (const name of ['Billing', 'a/b testing', 'café/menu', 'platform/x']) await page({ name });
-    expect(lookups).not.toHaveBeenCalled();
+    return { storage, ...caller(knowledge, ['org:acme']) };
+  }
+
+  it('creates missing parents at the scope root and titles the page with the last segment', async () => {
+    const { page, call, storage } = withStore();
+    const created = await page({ name: 'a/b/c', body: 'leaf' });
+    expect(created.page.name).toBe('c');
+    expect(created.page.ref).toBe('org:acme#a/b/c');
+    expect(created.warning).toBeUndefined();
+    const read = await call('knowledge_read', { page: 'org:acme#a/b' });
+    expect(JSON.stringify(read)).toContain('"name":"b"');
+    expect((await pages(storage)).map(p => p.name)).toEqual(['a', 'b', 'c']);
   });
 
-  it('does not warn for a path-like name nested with parent and key', async () => {
-    const { page } = setup();
+  it('reuses parents that already exist', async () => {
+    const { page, storage } = withStore();
+    const a = await page({ name: 'Area A', key: 'a' });
+    const created = await page({ name: 'a/b/c' });
+    expect(created.page.ref).toBe('org:acme#a/b/c');
+    const all = await pages(storage);
+    expect(all.map(p => p.name)).toEqual(['Area A', 'b', 'c']);
+    expect(all.find(p => p.name === 'b')!.parentId).toBe(a.page.id);
+    const again = await page({ name: 'a/b/d' });
+    expect(again.page.ref).toBe('org:acme#a/b/d');
+    expect((await pages(storage)).map(p => p.name)).toEqual(['Area A', 'b', 'c', 'd']);
+  });
+
+  it('reads the path relative to parent, and keys only the new page with an explicit key', async () => {
+    const { page } = withStore();
     const runbooks = await page({ name: 'Runbooks', key: 'runbooks' });
-    const nested = await page({ name: 'runbooks/deploy', key: 'deploy', parent: runbooks.page.ref });
-    expect(nested.page.ref).toBe('org:acme#runbooks/deploy');
-    expect(nested.warning).toBeUndefined();
+    const nested = await page({ name: 'deploy/Rollback steps', key: 'rollback', parent: runbooks.page.ref });
+    expect(nested.page.name).toBe('Rollback steps');
+    expect(nested.page.ref).toBe('org:acme#runbooks/deploy/rollback');
+  });
+
+  it('trims segments and keys them as the importer does', async () => {
+    const { page } = withStore();
+    const created = await page({ name: 'CI / CD' });
+    expect(created.page.name).toBe('CD');
+    expect(created.page.ref).toBe('org:acme#CI/CD');
+  });
+
+  it.each([
+    ['a//b', 'empty or blank'],
+    ['/a', 'empty or blank'],
+    ['a/', 'empty or blank'],
+    [' /a', 'empty or blank'],
+    [Array.from({ length: 11 }, (_, i) => `s${i}`).join('/'), 'more than 10 levels'],
+    [`a/${'#'.repeat(171)}`, 'at most 512 characters'],
+  ])('refuses %j before writing anything', async (name, problem) => {
+    const { page, storage } = withStore();
+    await page({ name: 'Existing', key: 'existing' });
+    await expect(page({ name })).rejects.toThrow(problem);
+    expect((await pages(storage)).map(p => p.name)).toEqual(['Existing']);
+  });
+
+  it('counts depth from parent', async () => {
+    const { page, storage } = withStore();
+    const nine = await page({ name: Array.from({ length: 9 }, (_, i) => `s${i}`).join('/') });
+    await expect(page({ name: 'x/y', parent: nine.page.ref })).rejects.toThrow('more than 10 levels');
+    expect(await pages(storage)).toHaveLength(9);
+    await page({ name: 'x', parent: nine.page.ref });
+    expect(await pages(storage)).toHaveLength(10);
+  });
+
+  it('refuses a page already at the path without creating anything', async () => {
+    const { page, storage } = withStore();
+    await page({ name: 'a/b' });
+    await expect(page({ name: 'a/b' })).rejects.toThrow('already exists at that path');
+    expect(await pages(storage)).toHaveLength(2);
+  });
+
+  it('refuses a parent with no key path before writing', async () => {
+    const { page, storage } = withStore();
+    const keyless = await page({ name: 'Notes' });
+    await expect(page({ name: 'a/b', parent: keyless.page.id })).rejects.toThrow('has no key');
+    expect(await pages(storage)).toHaveLength(1);
+  });
+
+  it('reuses a parent another write created between the lookup and the create', async () => {
+    const { page, storage } = withStore();
+    const store = (await storage.getStore('knowledge'))!;
+    const realCreate = store.createPage.bind(store);
+    let raced = false;
+    vi.spyOn(store, 'createPage').mockImplementation(async input => {
+      if (!raced && input.key === 'a') {
+        raced = true;
+        await realCreate({ ...input, name: 'A by someone else' });
+      }
+      return realCreate(input);
+    });
+    const created = await page({ name: 'a/b' });
+    expect(created.page.ref).toBe('org:acme#a/b');
+    expect((await pages(storage)).map(p => p.name)).toEqual(['A by someone else', 'b']);
+  });
+
+  it('keeps a name without "/" as one page with no derived key', async () => {
+    const { page, storage } = withStore();
+    const created = await page({ name: 'Billing' });
+    expect(created.page.name).toBe('Billing');
+    expect((await pages(storage))[0]!.key).toBeUndefined();
+  });
+
+  it('keeps "/" in a title on edit', async () => {
+    const { page } = withStore();
+    const created = await page({ name: 'Plan', key: 'plan' });
+    const edited = await page({ scope: undefined, page: created.page.id, name: 'Q3/Q4 plan' });
+    expect(edited.page.name).toBe('Q3/Q4 plan');
   });
 });
 
@@ -194,10 +279,9 @@ describe('Knowledge write feedback on unresolved links', () => {
       return created;
     });
 
-    const created = await page({ name: 'platform/x', body: 'See [[Somewhere]].' });
+    const created = await page({ name: 'Platform', body: 'See [[Somewhere]].' });
 
-    expect(created.page.name).toBe('platform/x');
-    expect(created.warning).toContain('name is only a title, not a path');
+    expect(created.page.name).toBe('Platform');
     expect(created.unresolvedLinks).toBeUndefined();
     expect(warn.mock.calls.flat().join('\n')).toContain('the write itself succeeded: Error: adapter down');
   });

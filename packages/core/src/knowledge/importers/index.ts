@@ -38,6 +38,7 @@ export {
 } from './define';
 export type { RunKnowledgeImportOptions, RunKnowledgeImportResult } from './runner';
 export { runKnowledgeImport } from './runner';
-export { REMOVED_PARENT_BODY as KNOWLEDGE_IMPORT_REMOVED_PARENT_BODY, knowledgeImportKey } from './sink';
+export { REMOVED_PARENT_BODY as KNOWLEDGE_IMPORT_REMOVED_PARENT_BODY } from './sink';
+export { knowledgeImportKey } from '../page-path';
 export type { KnowledgeImporterHostConformanceCase, KnowledgeImporterHostConformanceFixture } from './conformance';
 export { importerHostConformance } from './conformance';
