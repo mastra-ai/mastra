@@ -135,6 +135,75 @@ describe('Factory board definition hooks', () => {
     });
   });
 
+  describe('when the catalog does not list the board', () => {
+    it('offers no auto-start switch', async () => {
+      server.use(
+        http.get(`${API}/boards`, () =>
+          HttpResponse.json({ ...catalog('Other'), boards: [{ ...catalog('Other').boards[0], id: 'other' }] }),
+        ),
+        http.get(`${API}/intake-routes`, () => HttpResponse.json({ intakeRoutes: [], canEdit: true })),
+      );
+      const { result } = renderHook(() => usePhaseSetup(FP, 'work'), { wrapper: setup().wrapper });
+      const phase = { id: 'backlog', autoStart: false };
+      await waitFor(() => {
+        expect(result.current.intakeRoutes.data?.canEdit).toBe(true);
+        expect(result.current.forPhase(phase).boards).toHaveLength(1);
+      });
+      expect(result.current.forPhase(phase).autoStart.setAutoStart).toBeUndefined();
+    });
+  });
+
+  /** Switches a phase on a board the catalog offers, while the stored board read before saving answers `access`. */
+  async function switchAgainst(access: { editable: boolean; canEdit: boolean }) {
+    let saves = 0;
+    server.use(
+      http.get(`${API}/boards`, () => HttpResponse.json(catalog('Work'))),
+      http.get(`${API}/intake-routes`, () => HttpResponse.json({ intakeRoutes: [], canEdit: true })),
+      http.get(`${API}/boards/work`, () =>
+        HttpResponse.json({
+          board: { key: 'work', name: 'Work', phases: [], revision: 1, editable: access.editable },
+          canEdit: access.canEdit,
+        }),
+      ),
+      http.patch(`${API}/boards/work`, () => {
+        saves += 1;
+        return HttpResponse.json({ board: { key: 'work', name: 'Work', phases: [], revision: 2 } });
+      }),
+    );
+    const { result } = renderHook(() => usePhaseSetup(FP, 'work'), { wrapper: setup().wrapper });
+    const phase = { id: 'backlog', autoStart: false };
+    await waitFor(() => expect(result.current.forPhase(phase).autoStart.setAutoStart).toBeDefined());
+    let switching!: Promise<unknown>;
+    act(() => {
+      switching = result.current.forPhase(phase).autoStart.setAutoStart!(true);
+    });
+    const refusal = await act(() =>
+      switching.then(
+        () => undefined,
+        (error: unknown) => error,
+      ),
+    );
+    return { refusal, saves, shown: result.current.forPhase(phase).autoStart.autoStart };
+  }
+
+  describe('when the stored board turns out read-only', () => {
+    it('refuses the switch without saving', async () => {
+      const { refusal, saves, shown } = await switchAgainst({ editable: false, canEdit: true });
+      expect(refusal).toBeInstanceOf(Error);
+      expect(saves).toBe(0);
+      expect(shown).toBe(false);
+    });
+  });
+
+  describe('when the stored board says the caller may not edit it', () => {
+    it('refuses the switch without saving', async () => {
+      const { refusal, saves, shown } = await switchAgainst({ editable: true, canEdit: false });
+      expect(refusal).toBeInstanceOf(Error);
+      expect(saves).toBe(0);
+      expect(shown).toBe(false);
+    });
+  });
+
   describe('when a second phase is switched while the first one saves', () => {
     it('saves them in order, each phase showing its switch until its own save settles', async () => {
       const phaseA = { key: 'a', name: 'A', autoStart: false, autoStartWhen: null };
@@ -146,7 +215,7 @@ describe('Factory board definition hooks', () => {
         http.get(`${API}/intake-routes`, () => HttpResponse.json({ intakeRoutes: [], canEdit: true })),
         http.get(`${API}/boards/work`, () =>
           HttpResponse.json({
-            board: { key: 'work', name: 'Work', phases: [phaseA, phaseB], revision: 1 },
+            board: { key: 'work', name: 'Work', phases: [phaseA, phaseB], revision: 1, editable: true },
             canEdit: true,
           }),
         ),
@@ -155,7 +224,13 @@ describe('Factory board definition hooks', () => {
           saved.push(body);
           await new Promise<void>(resolve => answers.push(resolve));
           return HttpResponse.json({
-            board: { key: 'work', name: 'Work', phases: body.phases, revision: body.expectedRevision + 1 },
+            board: {
+              key: 'work',
+              name: 'Work',
+              phases: body.phases,
+              revision: body.expectedRevision + 1,
+              editable: true,
+            },
             canEdit: true,
           });
         }),
