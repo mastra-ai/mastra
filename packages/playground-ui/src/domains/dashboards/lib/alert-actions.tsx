@@ -79,36 +79,22 @@ function entries(located: Located[], answers: (DashboardAlertAction | undefined)
 }
 
 /**
- * What the card calls the open view: its tab's label when `heading` shows tabs, else the card's title,
- * since a lone view's label, or that of a card expanding elsewhere, isn't shown. Without a heading
- * (a KPI group shows none), the view's label, else the widget's title.
- */
-function viewName(
-  widget: DashboardWidget,
-  view: DashboardWidgetView,
-  heading: Pick<ViewHeading, 'title' | 'toolbar'> | undefined,
-) {
-  const label = view.label?.trim();
-  if (!heading) return label || widget.title?.trim();
-  return (heading.toolbar ? label : undefined) || heading.title.trim() || widget.title?.trim();
-}
-
-/**
- * The open view's Create alert button, or nothing without an `alert` host, named as the card's
- * `heading` names the view. A view the page's filters block, or contradict, gets a disabled button
- * saying so; otherwise the host decides, for the whole card or per source. A source whose query the
- * page's filters contradict is disabled on its own.
+ * The open view's Create alert button, or nothing without an `alert` host, named after `name`, what
+ * the card calls the view (`viewMenu`'s `name`); a KPI group, which shows no heading, goes by the
+ * view's label, else the widget's title. A view the page's filters block, or contradict, gets a
+ * disabled button saying so; otherwise the host decides, for the whole card or per source. A source
+ * whose query the page's filters contradict is disabled on its own.
  */
 export function alertAction(
   alert: DashboardAlert | undefined,
   widget: DashboardWidget,
   view: DashboardWidgetView,
   source: AlertSource,
-  heading?: Pick<ViewHeading, 'title' | 'toolbar'>,
+  name?: string,
 ): ReactNode {
   if (!alert) return undefined;
-  const name = viewName(widget, view, heading);
-  const label = name ? `Create alert from ${name}` : 'Create alert';
+  const shown = name ?? (view.label?.trim() || widget.title?.trim());
+  const label = shown ? `Create alert from ${shown}` : 'Create alert';
   const button = (action: DashboardAlertAction) => (
     <AlertAction action={action} label={label} LinkComponent={alert.LinkComponent} />
   );
@@ -149,14 +135,18 @@ export function withAction(heading: ViewHeading, action: ReactNode): ViewHeading
   };
 }
 
-/** A pending card's heading: a view the page's filters block gets its disabled button, saying so. */
+/**
+ * A pending card's heading: a view the page's filters block gets its disabled button, saying so,
+ * named after `name` as `alertAction` names it.
+ */
 export function pendingHeading(
   heading: ViewHeading,
   gate: PendingGate,
   alert: DashboardAlert | undefined,
   widget: DashboardWidget,
   view: DashboardWidgetView,
+  name: string,
 ): ViewHeading {
   if (gate.status !== 'unsupported-filter') return heading;
-  return withAction(heading, alertAction(alert, widget, view, { blocked: gate.unsupportedFields }, heading));
+  return withAction(heading, alertAction(alert, widget, view, { blocked: gate.unsupportedFields }, name));
 }

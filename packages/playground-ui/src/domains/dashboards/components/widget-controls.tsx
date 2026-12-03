@@ -24,22 +24,24 @@ const ALERT_TOOLTIP = 'Create alert';
 /**
  * Opens the host's alert editor for a view (`href`), or, disabled, says why the view can't become
  * an alert. `label` names the view for screen readers ("Create alert from Agent runs"); the tooltip
- * says `Create alert` only.
+ * says `Create alert` only, unless given one that names what the card doesn't show.
  */
 export function AlertAction({
   action,
   label,
+  tooltip = ALERT_TOOLTIP,
   LinkComponent,
 }: {
   action: DashboardAlertAction;
   label: string;
+  tooltip?: string;
   LinkComponent: DashboardAlert['LinkComponent'];
 }) {
   if ('href' in action) {
     return (
       <MetricsCard.Action
         label={label}
-        tooltip={ALERT_TOOLTIP}
+        tooltip={tooltip}
         className={onCardHover}
         render={<LinkComponent href={action.href} />}
       >
@@ -81,7 +83,9 @@ export function AlertMenu({
   }
   const [link] = links;
   if (links.length === 1 && link) {
-    return <AlertAction action={link.action} label={`Create alert from ${link.label}`} LinkComponent={LinkComponent} />;
+    // Nothing on the card says which source this opens, so the tooltip names it too.
+    const named = `Create alert from ${link.label}`;
+    return <AlertAction action={link.action} label={named} tooltip={named} LinkComponent={LinkComponent} />;
   }
   return (
     <DropdownMenu>

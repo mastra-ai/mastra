@@ -800,6 +800,16 @@ describe('DashboardRenderer', () => {
       expect(tabNames(card)).toEqual([]);
     });
 
+    it('names the alert after an unlabelled open tab as the tab shows it', async () => {
+      const { alert } = hosting();
+      const { label: _label, ...unlabelled } = agentRunsWidget.views[0];
+      const widget = { ...agentRunsWidget, views: [unlabelled, ...agentRunsWidget.views.slice(1)] };
+      const { container } = renderDashboard(definition(widget), { alert });
+      const card = cell(container, widget.id);
+      expect(await within(card).findByRole('link', { name: 'Create alert from View 1' })).toBeDefined();
+      expect(within(card).getByRole('tab', { name: 'View 1', hidden: true })).toBeDefined();
+    });
+
     it("keeps its tooltip to the action, the card's heading naming what it alerts on", async () => {
       const { alert } = hosting();
       const { container } = renderDashboard(definition(agentRunsWidget), { alert });
@@ -1145,6 +1155,13 @@ describe('DashboardRenderer', () => {
         const link = await within(cell(container, 'kpis')).findByRole('link', { name: 'Create alert from Threads' });
         expect(link.getAttribute('href')).toBe('/app/alerts/threads');
         expect(screen.queryByRole('menu')).toBeNull();
+      });
+
+      it('says which source the link to the only one the host can alert on opens, in its tooltip too', async () => {
+        const { alert } = perSource((_, i) => (i === 4 ? { href: '/alerts/threads' } : { disabled: 'No.' }));
+        const { container } = renderDashboard(definition(kpisWidget), { alert });
+        hover(await within(cell(container, 'kpis')).findByRole('link', { name: 'Create alert from Threads' }));
+        expect((await screen.findByRole('tooltip')).textContent).toBe('Create alert from Threads');
       });
 
       it("links a single source's card as a plain button, named for the card", async () => {

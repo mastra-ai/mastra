@@ -30,12 +30,20 @@ export function viewTitle(
   };
 }
 
+/**
+ * What a card with `heading` calls the open view: its tab (`View n` when unlabelled) once tabs show,
+ * else the card's title, since a lone view's label, or that of a card expanding elsewhere, isn't shown.
+ */
+export const viewName = (heading: ViewHeading, views: readonly DashboardWidgetView[], index: number) =>
+  heading.toolbar ? viewLabel(views[index]?.label, index) : heading.title.trim();
+
 export type Views<Options> = readonly [ResolvedView<Options>, ...ResolvedView<Options>[]];
 
 /**
- * The open view of a widget, `wanted` when it has one (else the first), and the card heading for it
+ * The open view of a widget, `wanted` when it has one (else the first), the card heading for it
  * (`title`, and with several views their tabs as `toolbar`, unless the widget has somewhere to
- * `expand` to) to spread into `ChartCard`; picking a view calls `onChoose`.
+ * `expand` to) to spread into `ChartCard`, and the `name` the card shows it by; picking a view calls
+ * `onChoose`.
  */
 export function viewMenu<Options>(
   widget: DashboardWidget,
@@ -45,7 +53,8 @@ export function viewMenu<Options>(
   expand?: DashboardExpand,
 ) {
   const index = views[wanted] ? wanted : 0;
-  return { view: views[index] ?? views[0], index, heading: viewTitle(widget, views, index, onChoose, expand) };
+  const heading = viewTitle(widget, views, index, onChoose, expand);
+  return { view: views[index] ?? views[0], index, heading, name: viewName(heading, views, index) };
 }
 
 /** `viewMenu` with the open view held here: `defaultIndex` until one is picked. */
