@@ -1301,10 +1301,22 @@ test('a run GitHub fails on for two nights still blocks move-out; on the third i
   const first = night(t, runs, '2026-11-16', { down: [2] });
   assert.deepEqual(first.out, []);
   assert.equal(first.left, 1);
-  assert.deepEqual(t.inspected_runs[2], { day: '2026-11-11', attempt: 1, deferred: 1, first_deferred: '2026-11-16' });
+  assert.deepEqual(t.inspected_runs[2], {
+    day: '2026-11-11',
+    attempt: 1,
+    deferred: 1,
+    first_deferred: '2026-11-16',
+    last_deferred: '2026-11-16',
+  });
   const second = night(t, runs, '2026-11-17', { down: [2] });
   assert.deepEqual(second.out, []);
-  assert.deepEqual(t.inspected_runs[2], { day: '2026-11-11', attempt: 1, deferred: 2, first_deferred: '2026-11-16' });
+  assert.deepEqual(t.inspected_runs[2], {
+    day: '2026-11-11',
+    attempt: 1,
+    deferred: 2,
+    first_deferred: '2026-11-16',
+    last_deferred: '2026-11-17',
+  });
   const third = night(t, runs, '2026-11-18', { down: [2] });
   assert.equal(third.left, 0);
   assert.deepEqual(
@@ -1318,8 +1330,23 @@ test('a run GitHub fails on for two nights still blocks move-out; on the third i
     attempt: 1,
     deferred: 3,
     first_deferred: '2026-11-16',
+    last_deferred: '2026-11-18',
     unreadable: true,
   });
+});
+
+test('re-runs of the daily update on one date count one deferral; the next date counts the next', () => {
+  const t = tiers({ 'packages/core/src/a.test.ts': clean() });
+  const runs = [run(1, 10), run(2, 11)];
+  for (let i = 0; i < 3; i++) {
+    const again = night(t, runs, '2026-11-16', { down: [2] });
+    assert.equal(again.left, 1);
+    assert.deepEqual(again.unreadable, []);
+    assert.deepEqual(again.out, []);
+  }
+  assert.equal(t.inspected_runs[2].deferred, 1);
+  night(t, runs, '2026-11-17', { down: [2] });
+  assert.equal(t.inspected_runs[2].deferred, 2);
 });
 
 test('an unreadable run is not fetched again for the same attempt; a new attempt is', () => {

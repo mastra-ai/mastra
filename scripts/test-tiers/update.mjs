@@ -516,12 +516,14 @@ export function settleDay(tiers, { failures, settled, waiting = [], deferred = [
   for (const { run, reason } of deferred) {
     const seen = remembered[run.id];
     const before = seen?.attempt === run.run_attempt && seen.deferred ? seen : undefined;
-    const count = (before?.deferred ?? 0) + 1;
+    // Re-runs of the daily update on one date count once, so a burst of re-runs can't skip the wait.
+    const count = before?.last_deferred === date ? before.deferred : (before?.deferred ?? 0) + 1;
     remembered[run.id] = {
       day: run.created_at.slice(0, 10),
       attempt: run.run_attempt,
       deferred: count,
       first_deferred: before?.first_deferred ?? date,
+      last_deferred: date,
       ...(count >= MAX_DEFERRALS && { unreadable: true }),
     };
     if (count >= MAX_DEFERRALS) unreadable.push({ run, reason });
