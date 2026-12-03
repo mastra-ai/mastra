@@ -570,4 +570,68 @@ describe('durable preparation', () => {
     });
     expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 });
   });
+
+  // Callers outside a preparation may depend on when these getters settle relative to other
+  // promises (an abort that writes storage while the run reads it, for example). Each getter must
+  // settle in as many microtask ticks as the plain async function it was before scopes existed.
+  describe('outside a preparation scope', () => {
+    async function ticksToSettle(promise: Promise<unknown>) {
+      let settled = false;
+      void promise.then(() => (settled = true));
+      let ticks = 0;
+      while (!settled) {
+        await null;
+        ticks++;
+      }
+      return ticks;
+    }
+
+    it('settles getMemory() as soon as before', async () => {
+      const { agent, memory } = createDynamicAgent();
+      // Before scopes, getMemory awaited the memory function's result once, then returned it.
+      const before = async () => {
+        const resolved = await Promise.resolve(memory);
+        return resolved;
+      };
+
+      expect(await ticksToSettle(agent.getMemory({ requestContext: new RequestContext() }))).toBe(
+        await ticksToSettle(before()),
+      );
+    });
+
+    it('settles getWorkspace() as soon as before', async () => {
+      const { agent } = createDynamicAgent();
+      const workspace = await agent.getWorkspace({ requestContext: new RequestContext() });
+      // Before scopes, getWorkspace awaited the factory's result once, then returned it.
+      const before = async () => {
+        const resolved = await Promise.resolve(workspace);
+        return resolved;
+      };
+
+      expect(await ticksToSettle(agent.getWorkspace({ requestContext: new RequestContext() }))).toBe(
+        await ticksToSettle(before()),
+      );
+    });
+
+    it('settles listConfiguredInputProcessors() as soon as before with an async callback', async () => {
+      const processors: Processor[] = [{ id: 'marker', processInput: async ({ messages }) => messages }];
+      const callback = async () => processors;
+      const agent = new Agent({
+        id: 'async-processors-agent',
+        name: 'Async Processors Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        inputProcessors: callback,
+      });
+      // Before scopes, it awaited the callback's promise once, then returned the result.
+      const before = async () => {
+        const resolved = await callback();
+        return resolved;
+      };
+
+      expect(await ticksToSettle(agent.listConfiguredInputProcessors(new RequestContext()))).toBe(
+        await ticksToSettle(before()),
+      );
+    });
+  });
 });

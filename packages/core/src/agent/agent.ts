@@ -2511,20 +2511,22 @@ export class Agent<
 
   /**
    * Runs `resolve` once per open preparation scope of `requestContext` and shares its promise.
-   * Without an open scope it runs `resolve` on every call, as before scopes existed.
+   * Without an open scope it returns what `resolve` returns, untouched: callers await it exactly
+   * as they awaited the resolver before scopes existed, so code that depends on the order of
+   * those awaits sees no extra microtask.
    */
-  #resolveOncePerPreparation<T>(
+  #resolveOncePerPreparation<R>(
     requestContext: RequestContext | undefined,
     key: 'workspace' | 'memory' | 'inputProcessors',
-    resolve: () => Promise<T>,
-  ): Promise<T> {
+    resolve: () => R,
+  ): R | Promise<Awaited<R>> {
     const scope = requestContext ? this.#preparationScopes.get(requestContext) : undefined;
     if (!scope) return resolve();
 
-    const pending = scope.resolutions.get(key) as Promise<T> | undefined;
+    const pending = scope.resolutions.get(key) as Promise<Awaited<R>> | undefined;
     if (pending) return pending;
 
-    const resolution = resolve();
+    const resolution = Promise.resolve(resolve());
     scope.resolutions.set(key, resolution);
     resolution.catch(() => {
       if (scope.resolutions.get(key) === resolution) scope.resolutions.delete(key);
@@ -3381,9 +3383,11 @@ export class Agent<
    * callback's result is shared: processors the agent derives from memory or the workspace read
    * request state that preparation writes later, so they are still built per resolution.
    */
-  #resolveConfiguredInputProcessors(requestContext: RequestContext): Promise<InputProcessorOrWorkflow[]> {
+  #resolveConfiguredInputProcessors(
+    requestContext: RequestContext,
+  ): InputProcessorOrWorkflow[] | Promise<InputProcessorOrWorkflow[]> {
     const inputProcessors = this.#inputProcessors!;
-    return this.#resolveOncePerPreparation(requestContext, 'inputProcessors', async () =>
+    return this.#resolveOncePerPreparation(requestContext, 'inputProcessors', () =>
       resolveDynamicArgument(inputProcessors, { requestContext }),
     );
   }
@@ -3542,9 +3546,11 @@ export class Agent<
    * }
    * ```
    */
-  public async getMemory({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}): Promise<
+  public getMemory({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}): Promise<
     MastraMemory | undefined
   > {
+    // Not async: outside a preparation scope it returns the resolution's own promise, so callers
+    // await it in as many microtasks as before scopes existed.
     return this.#resolveOncePerPreparation(requestContext, 'memory', () => this.#resolveMemory(requestContext));
   }
 
@@ -3660,31 +3666,17 @@ export class Agent<
       }
 
       const workspaceFactory = this.#workspace;
-      const resolvedWorkspace = await this.#resolveOncePerPreparation(requestContext, 'workspace', async () => {
+      // Inside a preparation scope only the call that ran the factory registers the workspace.
+      let ranFactory = false;
+      const resolvedWorkspace = await this.#resolveOncePerPreparation(requestContext, 'workspace', () => {
+        ranFactory = true;
         const result = resolveDynamicArgument(workspaceFactory, {
           requestContext,
           mastra: this.#mastra,
         });
-        const workspace = await Promise.resolve(result);
-        if (!workspace) return undefined;
-
-        // Propagate logger to factory-resolved workspace
-        workspace.__setLogger(this.logger);
-
-        // Auto-register dynamically created workspace with Mastra for lookup via listWorkspaces()/getWorkspaceById()
-        if (this.#mastra) {
-          this.#mastra.addWorkspace(workspace, undefined, {
-            source: 'agent',
-            agentId: this.id,
-            agentName: this.name,
-            agentSource: this.source,
-          });
-        }
-        return workspace;
+        return Promise.resolve(result);
       });
 
-      // Runs on every call, cached or not: `#browser` is shared by every request on this agent,
-      // and readers expect it to match the workspace they just resolved.
       if (!resolvedWorkspace) {
         // Clear derived browser when factory returns no workspace
         if (!this.#hasExplicitBrowser) {
@@ -3693,6 +3685,23 @@ export class Agent<
         return undefined;
       }
 
+      if (ranFactory) {
+        // Propagate logger to factory-resolved workspace
+        resolvedWorkspace.__setLogger(this.logger);
+
+        // Auto-register dynamically created workspace with Mastra for lookup via listWorkspaces()/getWorkspaceById()
+        if (this.#mastra) {
+          this.#mastra.addWorkspace(resolvedWorkspace, undefined, {
+            source: 'agent',
+            agentId: this.id,
+            agentName: this.name,
+            agentSource: this.source,
+          });
+        }
+      }
+
+      // Runs on every call, cached or not: `#browser` is shared by every request on this agent,
+      // and readers expect it to match the workspace they just resolved.
       this.#setBrowserFromWorkspace(resolvedWorkspace);
 
       return resolvedWorkspace;
