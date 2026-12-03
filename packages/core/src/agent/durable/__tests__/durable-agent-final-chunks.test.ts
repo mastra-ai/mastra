@@ -599,6 +599,96 @@ describe('data a processor holds after processOutputStep wrote it', () => {
   }, 30_000);
 });
 
+describe('a processor that blocks data a hook wrote', () => {
+  /** Writes a data-review part from processOutputStep on every step. */
+  const writesReview = {
+    id: 'writes-review',
+    processOutputStep: async ({ writer, messageList }: any) => {
+      await writer?.custom({ type: 'data-review', data: { verdict: 'ok' } });
+      return messageList;
+    },
+  } satisfies OutputProcessor;
+  /** Blocks every data-review part it sees. */
+  const blocksReview = {
+    id: 'blocks-review',
+    processDataParts: true,
+    processOutputStream: async ({ part, abort }: any) => {
+      if (part.type === 'data-review') abort('Review withheld');
+      return part;
+    },
+  } satisfies OutputProcessor;
+  const structuredOutput = { schema: z.object({ city: z.string() }) };
+
+  // Plain's outputWriter only enqueues the tripwire (loop/workflows/stream.ts:229-231), and its step
+  // learns nothing of it, so the step's tools run and the loop goes on. No engine publishes a final
+  // structured result after the tripwire.
+  it('publishes a tripwire and no structured result, and the step still runs its tools', async () => {
+    let toolRuns = 0;
+    const { events } = await runInProcess(
+      () => ({
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: JSON.stringify({ city: 'Paris' }) }),
+        tools: {
+          lookup: createTool({
+            id: 'lookup',
+            description: 'Look up the city.',
+            inputSchema: z.object({}),
+            execute: async () => {
+              toolRuns++;
+              return { city: 'Paris' };
+            },
+          }),
+        },
+        outputProcessors: [writesReview, blocksReview],
+      }),
+      { structuredOutput },
+    );
+
+    // The caller's stream ends at the first tripwire; the run goes on, as plain's loop does.
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.FINISH)).toBe(true), {
+      timeout: 10_000,
+    });
+    // Both steps' reviews were blocked: the tool step's and the answer step's.
+    expect(chunkEvents(events, chunk => chunk.type === 'tripwire').length).toBeGreaterThanOrEqual(2);
+    expect(chunkEvents(events, chunk => chunk.type === 'data-review')).toEqual([]);
+    expect(toolRuns).toBe(1);
+    expect(chunkEvents(events, chunk => chunk.type === 'object-result')).toEqual([]);
+  }, 30_000);
+
+  it('publishes a tripwire and no structured result when a held part is blocked as it is released', async () => {
+    const { events } = await runInProcess(
+      () => ({
+        model: new MockLanguageModelV2({
+          doStream: async () => modelStream(text(JSON.stringify({ city: 'Paris' }))),
+        }) as LanguageModelV2,
+        outputProcessors: [
+          {
+            ...writesReview,
+            processDataParts: true,
+            // Holds the part until the release after the hook, which hands it to the next processor.
+            processOutputStream: async ({ part, state }: any) => {
+              if (part.type !== 'data-review') return part;
+              state[FLUSH_HELD_PARTS_KEY] = () => {
+                delete state[FLUSH_HELD_PARTS_KEY];
+                return [part];
+              };
+              return null;
+            },
+          } satisfies OutputProcessor,
+          blocksReview,
+        ],
+      }),
+      { structuredOutput },
+    );
+
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.FINISH)).toBe(true), {
+      timeout: 10_000,
+    });
+    expect(chunkEvents(events, chunk => chunk.type === 'tripwire')).toHaveLength(1);
+    expect(chunkEvents(events, chunk => chunk.type === 'data-review')).toEqual([]);
+    expect(chunkEvents(events, chunk => chunk.type === 'object-result')).toEqual([]);
+  }, 30_000);
+});
+
 describe('a worker that finishes a run it cannot rebuild the processors of', () => {
   // Review Q1, path 3: finalize swallowed a failed rebuild and finished without processOutputResult,
   // sending its chunks unprocessed. A answers in its only model step, so finalize on B is the first

@@ -1272,11 +1272,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   },
                 }
               : undefined;
+            // A processor blocked data a hook wrote in this attempt, so readers already got a tripwire.
+            let writtenChunkBlocked = false;
             /**
              * Publishes what a processor hook other than processOutputStream wrote (processInputStep,
              * processLLMRequest, processToolResult, processOutputStep, a processor-injected tool).
              * Plain routes that data through `outputWriter`, which runs the output processors on it,
-             * so it is processed here and published marked processed.
+             * so it is processed here and published marked processed. A processor that blocks the data
+             * publishes a tripwire, as plain's outputWriter does; the step goes on, as plain's does, but
+             * publishes no structured result after it (see writtenChunkBlocked).
              */
             const publishWrittenChunk = async (data: { type: string }) => {
               if (!pubsub) return;
@@ -1289,6 +1293,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   streamWriter: outputStreamWriter,
                   // No tracing context, like plain's outputWriter: the hook that wrote the data owns the span.
                   emitChunk: async chunk => {
+                    if (chunk.type === 'tripwire') writtenChunkBlocked = true;
                     await emitChunkEvent(pubsub, runId, chunk, true);
                   },
                 });
@@ -3518,7 +3523,16 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // The run may have been cancelled, or its claim lost, while the answer was judged; a final
             // result published now would reach readers after the cancellation.
             ownership?.throwIfLost();
-            if (heldObjectResult && !executionAbortSignal?.aborted && (!processOutputStepTripwire || shouldRetry)) {
+            // Readers stop at a tripwire, so no final structured result follows one in this step: a
+            // processor blocked data a hook wrote, or a part held until after the hook. The step's tool
+            // calls still run, as on plain, whose outputWriter only enqueues the tripwire.
+            if (
+              heldObjectResult &&
+              !executionAbortSignal?.aborted &&
+              !writtenChunkBlocked &&
+              !outputStreamBlocked &&
+              (!processOutputStepTripwire || shouldRetry)
+            ) {
               await heldObjectResult();
             }
 
