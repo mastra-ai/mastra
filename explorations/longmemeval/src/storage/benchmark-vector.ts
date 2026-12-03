@@ -67,11 +67,11 @@ export class BenchmarkVectorStore extends MastraVector {
       throw new Error(`Index ${indexName} not found`);
     }
 
-    const vectorIds = ids || vectors.map(() => crypto.randomUUID());
+    const vectorIds = vectors.map((_, i) => ids?.[i] ?? crypto.randomUUID());
 
     for (const [i, embedding] of vectors.entries()) {
       const doc: Document = {
-        id: vectorIds[i] ?? crypto.randomUUID(),
+        id: vectorIds[i]!,
         embedding,
         metadata: metadata?.[i] || {},
       };

@@ -103,6 +103,18 @@ describe('PrepareCommand', () => {
 
       expect(session2?.createdAt.toISOString()).toBe(new Date('2024-01-01').toISOString());
       expect(session3?.createdAt.toISOString()).toBe(new Date('2024-01-02').toISOString());
+
+      // Turns are 5 minutes apart, starting at the session's date.
+      const messages2 = await store.listMessages({ threadId: 'session-2' });
+      const messages3 = await store.listMessages({ threadId: 'session-3' });
+      expect(messages2.messages.map(m => m.createdAt.toISOString())).toEqual([
+        '2024-01-01T00:00:00.000Z',
+        '2024-01-01T00:05:00.000Z',
+      ]);
+      expect(messages3.messages.map(m => m.createdAt.toISOString())).toEqual([
+        '2024-01-02T00:00:00.000Z',
+        '2024-01-02T00:05:00.000Z',
+      ]);
     });
 
     it('dates observational-memory messages from the haystack dates', async () => {

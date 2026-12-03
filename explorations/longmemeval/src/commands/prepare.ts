@@ -1371,7 +1371,7 @@ export class PrepareCommand {
       const sessionMessages: Array<[string, any]> = [];
       if (data.messages) {
         for (const [key, message] of data.messages) {
-          if (message.threadId === sessionId) {
+          if (message.thread_id === sessionId) {
             sessionMessages.push([key, message]);
           }
         }
