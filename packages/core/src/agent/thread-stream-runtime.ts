@@ -617,6 +617,11 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
    * Kept on the record, not on the run id: a later execution reusing the id owns its own lease again.
    */
   lateRetakeHandoff?: boolean;
+  /**
+   * The parked record of the run this registration replaced, kept for a registration that passed
+   * `discardIfUnregistered`. If the registration fails, the run stays parked, so this record takes its place again.
+   */
+  replacedParkedRecord?: AgentThreadRunRecord<any>;
   /** The owner this record took the thread lease under. Ending releases only this owner. */
   leaseOwner?: string;
   /** Registration did not get the thread lease, so ending must not release whichever owner holds it. */
@@ -4350,6 +4355,16 @@ export class AgentThreadStreamRuntime {
 
     let needsStart = resumed;
     const emitPart = async (rawPart: unknown): Promise<void> => {
+      // A stream whose registration failed is unknown to followers, and the run it would have resumed is still parked:
+      // none of its parts go out, nor to sessions in this process that attached while the registration was pending.
+      // Only the end of the broadcast is kept, so the stream's end can still be announced.
+      if (runtime.#getState(pubsub).unregisteredStreamIds.has(streamId)) {
+        if ((rawPart as { type?: string } | null | undefined)?.type === 'error') {
+          failed = true;
+          resolveBroadcastFinished();
+        }
+        return;
+      }
       startSaveListener();
       if (needsStart) {
         needsStart = false;
@@ -4392,14 +4407,12 @@ export class AgentThreadStreamRuntime {
       if ((part as { type?: string } | null | undefined)?.type === 'start') startPart = part;
       const partType = (part as { type?: string } | null | undefined)?.type;
       if (partType === 'error') failurePart = part;
-      // A stream whose registration failed is unknown to followers; its parts would show them a run they never saw.
-      const unregistered = runtime.#getState(pubsub).unregisteredStreamIds.has(streamId);
       const deliveredSignalId = userMessageSignalId(part);
-      if (deliveredSignalId && !unregistered) {
+      if (deliveredSignalId) {
         await runtime.#publishAndWait(pubsub, key, { type: 'user-message-delivered', signalId: deliveredSignalId });
       }
       // Shutdown already announced this run's end; a later part would make observers track the stream again.
-      if (!unregistered && runtime.#getState(pubsub).shutdownStreams.get(streamId) !== 'ended') {
+      if (runtime.#getState(pubsub).shutdownStreams.get(streamId) !== 'ended') {
         await runtime.#publishAndWait(pubsub, key, {
           type: 'stream-part',
           runId: output.runId,
@@ -6675,6 +6688,46 @@ export class AgentThreadStreamRuntime {
     return true;
   }
 
+  /**
+   * End a stream whose registration failed after it replaced the run's parked record in this process. The run is still
+   * parked (the resume dispatched nothing), so only the failed stream goes: the parked record takes its place again
+   * with the run's suspension, which the registration left alone, and the lease renewal goes on under the owner the
+   * resume moved the lease to. Followers get `run-discarded` for the failed stream, which leaves the parked one alone.
+   * A newer registration of the run that replaced this one meanwhile keeps its place.
+   */
+  #restoreParkedRecord(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    record: AgentThreadRunRecord<any>,
+    parked: AgentThreadRunRecord<any>,
+    forgetUnregistered: () => void,
+  ) {
+    state.watchedThreadStreamIds.delete(record.streamId);
+    if (state.threadRunsByStreamId.get(record.streamId) === record) state.threadRunsByStreamId.delete(record.streamId);
+    if (state.threadRunsById.get(record.runId) === record) {
+      state.threadRunsById.set(record.runId, parked);
+      parked.leaseOwner = state.leaseOwners.get(record.runId) ?? parked.leaseOwner;
+      if (state.activeThreadStreamIds.get(key) === record.streamId)
+        state.activeThreadStreamIds.set(key, parked.streamId);
+    }
+    void Promise.resolve(record.broadcastFinished).then(() => {
+      forgetUnregistered();
+      void this.#publishAndWait(pubsub, key, {
+        type: 'run-discarded',
+        runId: record.runId,
+        streamId: record.streamId,
+      }).catch(() => {});
+    });
+  }
+
+  /** Clear the suspension a resume answers: the tool call it names, or the whole run's. */
+  #clearResumedSuspension(state: AgentThreadRuntimeState, runId: string, streamOptions: AgentExecutionOptions<any>) {
+    const resumedToolCallId = (streamOptions as AgentExecutionOptions<any> & { toolCallId?: string }).toolCallId;
+    if (resumedToolCallId) this.#clearSuspendedToolCall(state, runId, resumedToolCallId);
+    else this.#clearSuspendedRun(state, runId);
+  }
+
   #attachInvocationOutput<OUTPUT>(
     state: AgentThreadRuntimeState,
     agent: Agent<any, any, any, any>,
@@ -6689,10 +6742,10 @@ export class AgentThreadStreamRuntime {
     const key = this.#threadKey(resourceId, threadId);
     const { streamId, streamSeq } = this.#nextStreamIdentity(state, output.runId);
     const broadcast = this.#withBroadcastStream(output, pubsub, key, streamId, streamSeq > 1, () => record.generation);
-    if (!registrationOptions?.strict) {
-      const resumedToolCallId = (streamOptions as AgentExecutionOptions<OUTPUT> & { toolCallId?: string }).toolCallId;
-      if (resumedToolCallId) this.#clearSuspendedToolCall(state, output.runId, resumedToolCallId);
-      else this.#clearSuspendedRun(state, output.runId);
+    // A registration that may be discarded leaves the run's suspension until it succeeds: if it fails, the run is
+    // still parked on it.
+    if (!registrationOptions?.strict && !registrationOptions?.discardIfUnregistered) {
+      this.#clearResumedSuspension(state, output.runId, streamOptions);
     }
     const record: AgentThreadRunRecord<OUTPUT> = {
       agent,
@@ -6809,6 +6862,10 @@ export class AgentThreadStreamRuntime {
       this.#isParkedRun(state, activeRunId)
         ? activeRunId
         : undefined;
+    const replaced = state.threadRunsById.get(output.runId);
+    if (registrationOptions?.discardIfUnregistered && replaced?.lifecycle === 'suspended') {
+      record.replacedParkedRecord = replaced;
+    }
     state.threadRunsById.set(output.runId, record);
     state.threadRunsByStreamId.set(streamId, record);
     state.threadKeysByRunId.set(output.runId, key);
@@ -6862,6 +6919,9 @@ export class AgentThreadStreamRuntime {
         generation: registrationOptions?.generation,
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
       });
+      // Registered: the resume answers the run's suspension now (see #attachInvocationOutput).
+      if (registrationOptions?.discardIfUnregistered) this.#clearResumedSuspension(state, output.runId, runOptions);
+      record.replacedParkedRecord = undefined;
       return { streamId };
     })().catch(error => {
       // Any failure of the registration counts, the thread subscription's as much as the publish's. Marked before the
@@ -7097,6 +7157,10 @@ export class AgentThreadStreamRuntime {
       if (isDisabled?.()) {
         state.watchedThreadStreamIds.delete(record.streamId);
         forgetUnregistered();
+        return;
+      }
+      if (record.replacedParkedRecord && state.unregisteredStreamIds.has(record.streamId)) {
+        this.#restoreParkedRecord(state, pubsub, key, record, record.replacedParkedRecord, forgetUnregistered);
         return;
       }
       this.#cleanupPreparedRun(state, record.runId);

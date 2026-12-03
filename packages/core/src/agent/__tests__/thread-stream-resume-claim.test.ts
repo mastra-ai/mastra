@@ -248,7 +248,20 @@ async function cluster({ approval = false, hangIn = [] as string[] } = {}) {
     });
     instances.push({ mastra, revive: process.revive });
     if (workers) await mastra.startWorkers();
-    return { name, connection, kill: process.kill, agent: mastra.getAgent('agent') as any };
+    const { agentThreadStreamRuntime } = await import('../thread-stream-runtime');
+    const processAgent = mastra.getAgent('agent') as any;
+    return {
+      name,
+      connection,
+      kill: process.kill,
+      agent: processAgent,
+      /** The pending approval this process's thread runtime still offers for the run, if any. */
+      resumableRun: (runId: string) =>
+        agentThreadStreamRuntime.getResumableThreadRun(
+          { resourceId: RESOURCE, threadId, runId },
+          processAgent.getPubSub(),
+        ),
+    };
   }
 
   onTestFinished(async () => {
@@ -652,6 +665,68 @@ describe('thread identity on durable execution claims', () => {
     },
     30_000,
   );
+
+  // A resume in the starting process that cannot continue the parked stream registers a new one, which replaces the
+  // parked record there. When that registration fails, the run stays parked: the starting process still offers its
+  // pending approval and keeps the thread's lease, followers there and elsewhere keep showing it parked, and the next
+  // resume finishes it.
+  it('a resume in the starting process whose new registration fails leaves the run parked there', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const observer = await c.boot('observer', { workers: false });
+    const remoteFollower = await follow(observer.agent, c.threadId);
+    const localFollower = await follow(api.agent, c.threadId);
+    const { runId, parkedOwner } = await parkRun(c, api);
+    await vi.waitFor(() => expect(remoteFollower.statuses()).toEqual(['suspended']), { timeout: 5_000 });
+    // Another holder takes the thread for a while, so the parked run's renewal is refused and drops the continuation
+    // a resume would continue the parked stream with.
+    await c.leases.releaseLease(c.threadKey, parkedOwner);
+    expect((await c.leases.acquireLease(c.threadKey, ANOTHER_HOLDER, LEASE_TTL_MS)).acquired).toBe(true);
+    await vi.waitFor(() => expect(api.connection.renewAnswers).toContainEqual({ owner: parkedOwner, renewed: false }));
+    await new Promise(resolve => setImmediate(resolve));
+    await c.leases.releaseLease(c.threadKey, ANOTHER_HOLDER);
+
+    const refused = new Error('the broker refused the registration');
+    const localPartsBefore = localFollower.parts.map(part => part.type);
+    api.connection.failThreadEvent = { type: 'run-registered', error: refused };
+    // A session that subscribes in the starting process while the registration is still pending.
+    const pending = Promise.withResolvers<void>();
+    const registering = Promise.withResolvers<void>();
+    api.connection.holdThreadEvent = { type: 'run-registered', entered: registering.resolve, until: pending.promise };
+    const resuming = api.agent.approveToolCall({ runId, toolCallId: 'call-step' });
+    await registering.promise;
+    const lateFollower = await follow(api.agent, c.threadId);
+    pending.resolve();
+    await expect(resuming).rejects.toThrow(refused.message);
+    api.connection.holdThreadEvent = undefined;
+    await vi.waitFor(() =>
+      expect(c.published.filter(event => event.process === 'api').map(event => event.type)).toContain('run-discarded'),
+    );
+    expect(await c.runStatus(runId)).toBe('suspended');
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect']);
+    // The starting process still offers the pending approval, and holds and renews the thread's lease.
+    expect(api.resumableRun(runId)).toEqual({ runId, toolCallId: 'call-step' });
+    const leaseOwner = (await c.leaseOwner())!;
+    expect(leaseOwner).toBeDefined();
+    const renewed = () => api.connection.renewAnswers.filter(answer => answer.owner === leaseOwner && answer.renewed);
+    const renewedBefore = renewed().length;
+    await vi.waitFor(() => expect(renewed().length).toBeGreaterThan(renewedBefore + 3), { timeout: 5 * LEASE_TTL_MS });
+    expect(remoteFollower.statuses()).toEqual(['suspended']);
+    expect(remoteFollower.errors()).toEqual([]);
+    // A session in the starting process reads the parked stream and nothing of the failed one.
+    expect(localFollower.parts.map(part => part.type)).toEqual(localPartsBefore);
+    // One that subscribed while the registration was pending gets nothing of the failed stream either.
+    expect(lateFollower.parts).toEqual([]);
+
+    api.connection.failThreadEvent = undefined;
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await resumed.done;
+    expect(resumed.text()).toEqual([ANSWER]);
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+    await vi.waitFor(() => expect(remoteFollower.statuses()).toEqual(['suspended', 'success']), { timeout: 5_000 });
+    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
 
   // A resume that cannot move the lease to its claim is refused before it dispatches, and a later resume still finishes
   // the run. When the move call itself fails, the backend may or may not have changed the lease, so the resume reads
