@@ -202,7 +202,32 @@ export interface TxClient {
    * do not start raw `client.query` calls concurrently.
    */
   batch<T>(promises: Promise<T>[]): Promise<T[]>;
+  /**
+   * Runs `fn` and lets the statements it issues synchronously, through this client's query methods,
+   * travel to the server together when the connection is pipelined (`pg`'s `pipeline` option). The
+   * server still runs them one after another, in the order they were issued.
+   *
+   * `fn` returns the flight's members: promises of those statements, or of an async function that
+   * issues its statement before its first `await` and then checks the result. Results come back in
+   * position order, each typed as its member. When members reject, the flight waits for all of them
+   * to settle and throws the rejection that is first in position order, so the `25P02` errors of
+   * the statements behind a failed one never replace it.
+   *
+   * A statement issued after `fn` returned, while the flight is still open, throws, and so do a
+   * nested flight and a savepoint inside a flight. Without pipelining, and in a transaction with a
+   * `deadlineAt`, the statements run one after another; members behind a failing one still run
+   * and are rolled back with the transaction.
+   *
+   * @example
+   * ```ts
+   * const [run, guard] = await t.flight(() => [t.oneOrNone<A>(sqlA, a), t.one<B>(sqlB, b)] as const);
+   * ```
+   */
+  flight<const T extends readonly Promise<unknown>[]>(fn: () => T): Promise<FlightResults<T>>;
 }
+
+/** What {@link TxClient.flight} resolves to: each member's result, in position order. */
+export type FlightResults<T extends readonly unknown[]> = { -readonly [K in keyof T]: Awaited<T[K]> };
 
 /**
  * Truncate a query string for error messages.
@@ -356,16 +381,24 @@ export class TransactionClient implements TxClient {
   #error: { value: unknown } | undefined;
   /** When the clock was read for the timeouts now set, while they may be reused; see {@link TransactionTimeoutOptions}. */
   #timeoutsReadAt: number | undefined;
+  /** Whether a flight's statements go to the socket at once instead of through the tail. */
+  readonly #direct: boolean;
+  #flight: Flight | undefined;
+  /** Settles with the open flight, so `drain()` also covers statements a flight has not issued yet. */
+  #flightSettled: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly client: PoolClient,
     private readonly deadlineAt?: number,
     private readonly timeoutHeadroomMs = 0,
+    options: { sequential?: boolean } = {},
   ) {
+    // A deadline sets the timeouts before each statement, so its statements stay one at a time.
+    this.#direct = !options.sequential && deadlineAt === undefined && isPipelined(client);
     const statement =
       <T>(read: (result: QueryResult, query: string) => T) =>
       (query: string, values?: QueryValues): Promise<T> =>
-        this.#enqueue(async () => read(await this.#run(query, values, true), query));
+        this.#statement(query, values, read, true);
     trustedViews.set(this, {
       none: statement(() => null),
       one: statement(oneRow),
@@ -375,6 +408,7 @@ export class TransactionClient implements TxClient {
       many: statement(manyRows),
       query: statement(result => result),
       batch: promises => this.batch(promises),
+      flight: fn => this.flight(fn),
     } as TxClient);
   }
 
@@ -439,6 +473,7 @@ export class TransactionClient implements TxClient {
    * those control statements never overlap in-flight work on the same client.
    */
   async drain(): Promise<void> {
+    await this.#flightSettled;
     await this.#tail;
     if (this.#error) {
       const { value } = this.#error;
@@ -452,6 +487,8 @@ export class TransactionClient implements TxClient {
    * and stays usable, so its failure isn't kept for COMMIT; the caller gets it.
    */
   async savepoint<T>(name: string, callback: () => Promise<T>): Promise<T> {
+    // drain() waits for the open flight, which would wait for this savepoint.
+    if (this.#flight) throw new Error('A savepoint cannot run while a flight is open on the same transaction.');
     await this.drain();
     await trustedViews.get(this)!.none(`SAVEPOINT ${name}`);
     try {
@@ -470,26 +507,44 @@ export class TransactionClient implements TxClient {
     }
   }
 
+  /**
+   * One statement of the transaction. Outside a flight, and in a flight without pipelining, it waits
+   * on the tail for the statements before it. In a flight on a pipelined connection it goes to the
+   * socket now; the flight puts it back on the tail.
+   */
+  #statement<T>(
+    query: string,
+    values: QueryValues | undefined,
+    read: (result: QueryResult, query: string) => T,
+    trusted = false,
+  ): Promise<T> {
+    const flight = this.#flight;
+    if (flight && !flight.accepting) {
+      throw new Error(
+        'A flight is open on this transaction: until it settles, only the statements its function issues synchronously can run.',
+      );
+    }
+    const result = flight?.direct
+      ? this.client.query(query, values).then(queryResult => read(queryResult, query))
+      : this.#enqueue(async () => read(await this.#run(query, values, trusted), query));
+    flight?.statements.push(result);
+    return result;
+  }
+
   none(query: string, values?: QueryValues): Promise<null> {
-    return this.#enqueue(async () => {
-      await this.#run(query, values);
-      return null;
-    });
+    return this.#statement(query, values, () => null);
   }
 
   one<T = any>(query: string, values?: QueryValues): Promise<T> {
-    return this.#enqueue(async () => oneRow<T>(await this.#run(query, values), query));
+    return this.#statement(query, values, oneRow<T>);
   }
 
   oneOrNone<T = any>(query: string, values?: QueryValues): Promise<T | null> {
-    return this.#enqueue(async () => oneOrNoneRow<T>(await this.#run(query, values), query));
+    return this.#statement(query, values, oneOrNoneRow<T>);
   }
 
   any<T = any>(query: string, values?: QueryValues): Promise<T[]> {
-    return this.#enqueue(async () => {
-      const result = await this.#run(query, values);
-      return result.rows as T[];
-    });
+    return this.#statement(query, values, result => result.rows as T[]);
   }
 
   manyOrNone<T = any>(query: string, values?: QueryValues): Promise<T[]> {
@@ -497,11 +552,11 @@ export class TransactionClient implements TxClient {
   }
 
   many<T = any>(query: string, values?: QueryValues): Promise<T[]> {
-    return this.#enqueue(async () => manyRows<T>(await this.#run(query, values), query));
+    return this.#statement(query, values, manyRows<T>);
   }
 
   query(query: string, values?: QueryValues): Promise<QueryResult> {
-    return this.#enqueue(() => this.#run(query, values));
+    return this.#statement(query, values, result => result);
   }
 
   async batch<T>(promises: Promise<T>[]): Promise<T[]> {
@@ -509,7 +564,51 @@ export class TransactionClient implements TxClient {
     // methods above; awaiting them together is fine.
     return Promise.all(promises);
   }
+
+  flight<const T extends readonly Promise<unknown>[]>(fn: () => T): Promise<FlightResults<T>> {
+    if (this.#flight) {
+      return Promise.reject(new Error('A flight cannot start while another flight on the same transaction is open.'));
+    }
+    const flight: Flight = { accepting: false, direct: this.#direct, statements: [] };
+    this.#flight = flight;
+    const run = this.#fly(flight, fn).finally(() => {
+      this.#flight = undefined;
+    });
+    this.#flightSettled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async #fly<T extends readonly Promise<unknown>[]>(flight: Flight, fn: () => T): Promise<FlightResults<T>> {
+    // On a pipelined connection the flight's statements skip the tail, so the ones queued before
+    // the flight must have been sent first.
+    await this.#tail;
+    let members: T;
+    flight.accepting = true;
+    try {
+      members = fn();
+    } finally {
+      flight.accepting = false;
+      if (flight.direct && flight.statements.length) {
+        const statements = flight.statements;
+        this.#tail = Promise.allSettled(statements).then(outcomes => {
+          // Issue order is wire order, so the first failure is the server's, not a `25P02` behind it.
+          const failed = outcomes.find(outcome => outcome.status === 'rejected');
+          if (failed) this.#error ??= { value: failed.reason };
+        });
+      }
+    }
+    const outcomes = await Promise.allSettled(members);
+    const failed = outcomes.find(outcome => outcome.status === 'rejected');
+    if (failed) throw failed.reason;
+    return outcomes.map(outcome => (outcome as PromiseFulfilledResult<unknown>).value) as FlightResults<T>;
+  }
 }
+
+/** A flight in progress: whether it still takes statements, how they are sent, and the ones it issued. */
+type Flight = { accepting: boolean; direct: boolean; statements: Promise<unknown>[] };
 
 function oneRow<T>(result: QueryResult, query: string): T {
   if (result.rows.length === 0) {
