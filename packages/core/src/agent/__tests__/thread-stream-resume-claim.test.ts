@@ -173,9 +173,26 @@ class ProcessConnection extends LeasingBrokerConnection {
   override async acquireLease(key: string, owner: string, ttlMs: number) {
     await this.beforeAcquire?.(owner);
     const lease = await super.acquireLease(key, owner, ttlMs);
+    this.leaseHistory?.push({ process: this.name, call: 'acquire', owner, done: lease.acquired, at: Date.now() });
     await this.afterAcquire?.(owner, lease.acquired);
     this.acquireAnswers.push({ owner, acquired: lease.acquired });
     return lease;
+  }
+
+  /** The lease table's changes made through any process, in the order the table made them. */
+  leaseHistory: LeaseChange[] | undefined;
+
+  /** Record the lease table's answer to a release. */
+  override async releaseLease(key: string, owner: string) {
+    const ownerBefore = await super.getLeaseOwner(key);
+    await super.releaseLease(key, owner);
+    this.leaseHistory?.push({
+      process: this.name,
+      call: 'release',
+      owner,
+      done: ownerBefore === owner,
+      at: Date.now(),
+    });
   }
 
   /** Holds each read of a lease owner this process makes until the promise settles. */
@@ -189,10 +206,31 @@ class ProcessConnection extends LeasingBrokerConnection {
 
   /** Let the test's `onTransfer` stand in for the transfer, if it set one. */
   override transferLease(key: string, fromOwner: string, toOwner: string, ttlMs: number) {
-    const transfer = () => super.transferLease(key, fromOwner, toOwner, ttlMs);
+    const transfer = async () => {
+      const done = await super.transferLease(key, fromOwner, toOwner, ttlMs);
+      this.leaseHistory?.push({
+        process: this.name,
+        call: 'transfer',
+        owner: fromOwner,
+        to: toOwner,
+        done,
+        at: Date.now(),
+      });
+      return done;
+    };
     return this.onTransfer ? this.onTransfer(fromOwner, toOwner, transfer) : transfer();
   }
 }
+
+/** One change the lease table was asked for, and whether it made it. */
+type LeaseChange = {
+  process: string;
+  call: 'acquire' | 'transfer' | 'release';
+  owner: string;
+  to?: string;
+  done: boolean;
+  at: number;
+};
 
 /**
  * Whether a lease transfer is a resume moving the thread lease to its claim's generation. Matched on the owner it moves
@@ -223,6 +261,7 @@ async function cluster({ approval = false, hangIn = [] as string[], retainThread
   const storage = new InMemoryStore();
   const published: Published[] = [];
   const threadBacklog = retainThreadTopics ? new Map<string, Event[]>() : undefined;
+  const leaseHistory: LeaseChange[] = [];
   let toolGate = Promise.withResolvers<void>();
   const executions: Array<{ tool: string; process: string; claim: DurableExecutionClaim | undefined }> = [];
   const model = new MockLanguageModelV2({
@@ -263,6 +302,7 @@ async function cluster({ approval = false, hangIn = [] as string[], retainThread
     const { createTool } = await import('../../tools');
     const { MockMemory } = await import('../../memory/mock');
     const connection = new ProcessConnection(name, emitter, leases, published, threadBacklog);
+    connection.leaseHistory = leaseHistory;
     const process = killableProcess({ storage, pubsub: connection });
     const tool = (id: string, requireApproval: boolean) =>
       createTool({
@@ -349,6 +389,8 @@ async function cluster({ approval = false, hangIn = [] as string[], retainThread
     published,
     /** The thread lease's owner, as any process reads it from the broker. */
     leaseOwner: () => leases.getLeaseOwner(threadKey),
+    /** Every change any process asked of the lease table, in order. */
+    leaseHistory,
     /** The broker's lease table, for a test that plays another holder of the thread lease. */
     leases,
     threadKey,
@@ -1367,6 +1409,74 @@ describe('thread identity on durable execution claims', () => {
     },
     30_000,
   );
+
+  // A parked run whose lease lapsed is resumed, and the backend takes over one TTL to commit the resume's request for
+  // the free lease and longer to answer it. The resume gives up, reads the lease under its own owner (the request
+  // committed), asks for it again and goes on. The slow request's reply arrives while that retry is under way. The
+  // resume went on with the lease, so that late reply must not hand it back to the parked run, which would leave the
+  // resumed run renewing a lease it no longer holds.
+  it('a late reply to a lease request the resume went on with leaves the lease with the resume', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const { runId, parkedOwner } = await parkRun(c, api);
+    // Another holder takes the thread for a while: the parked run's renewal is refused and stops.
+    await c.leases.releaseLease(c.threadKey, parkedOwner);
+    expect((await c.leases.acquireLease(c.threadKey, ANOTHER_HOLDER, LEASE_TTL_MS)).acquired).toBe(true);
+    await vi.waitFor(() => expect(api.connection.renewAnswers).toContainEqual({ owner: parkedOwner, renewed: false }));
+    await new Promise(resolve => setImmediate(resolve));
+    await c.leases.releaseLease(c.threadKey, ANOTHER_HOLDER);
+
+    const firstReply = Promise.withResolvers<void>();
+    const retryAnswered = Promise.withResolvers<void>();
+    let resumeOwner: string | undefined;
+    let requests = 0;
+    api.connection.beforeAcquire = async owner => {
+      if (ownerGeneration(owner) === undefined || owner === parkedOwner) return;
+      resumeOwner = owner;
+      requests++;
+      if (requests === 1) {
+        // The fault under test: the backend takes over one TTL to commit the request.
+        const askedAt = Date.now();
+        await vi.waitFor(() => expect(Date.now()).toBeGreaterThanOrEqual(askedAt + LEASE_TTL_MS + 50), {
+          timeout: 5 * LEASE_TTL_MS,
+          interval: 5,
+        });
+      } else if (requests === 2) {
+        // The slow request answers now, while the resume's retry is under way; let its reply be handled first.
+        firstReply.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    };
+    api.connection.afterAcquire = async owner => {
+      if (owner !== resumeOwner) return;
+      if (requests === 1) await firstReply.promise;
+      else if (requests === 2) retryAnswered.resolve();
+    };
+    api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
+      // A hand-back of the resume's lease reaches the backend only after the resume's retry answered.
+      if (fromOwner === resumeOwner && toOwner === parkedOwner) await retryAnswered.promise;
+      return transfer();
+    };
+
+    c.closeTools();
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await vi.waitFor(() => expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']), {
+      timeout: 10_000,
+    });
+    expect(ownerGeneration(await c.leaseOwner())).toBe(c.executions[1]!.claim!.generation);
+    // The lease renews under the resume's owner past a whole TTL, and was never handed back.
+    const renewed = () => api.connection.renewAnswers.filter(answer => answer.owner === resumeOwner && answer.renewed);
+    const renewedBefore = renewed().length;
+    await vi.waitFor(() => expect(renewed().length).toBeGreaterThan(renewedBefore + 3), { timeout: 5 * LEASE_TTL_MS });
+    expect(c.leaseHistory.filter(change => change.owner === resumeOwner && change.to === parkedOwner)).toEqual([]);
+
+    c.openTools();
+    await resumed.done;
+    expectAnswered(resumed);
+    expect(resumed.parts.filter(part => part.type === 'error' || part.type === 'abort')).toEqual([]);
+    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
 
   it('a run recovered in another process carries its new stream on the claim and holds the lease under it', async () => {
     const c = await cluster({ hangIn: ['crashed'] });
