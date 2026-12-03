@@ -94,7 +94,7 @@ describe('durable preparation resolver calls', () => {
     return requestContext;
   }
 
-  it('runs each dynamic resolver as many times per preparation as before this change', async () => {
+  it('runs each dynamic resolver once per preparation', async () => {
     const { agent, mastra, calls } = createDynamicAgent();
 
     await prepareForDurableExecution({
@@ -105,7 +105,8 @@ describe('durable preparation resolver calls', () => {
       options: { memory: { thread: 'thread-1', resource: 'resource-1' } },
     });
 
-    expect(calls).toEqual({ workspace: 1, memory: 1, inputProcessors: 3 });
+    // Before preparation scopes: workspace 7, memory 10, inputProcessors 3.
+    expect(calls).toEqual({ workspace: 1, memory: 1, inputProcessors: 1 });
   });
 
   it('keeps the resolver calls of a plain generate() call', async () => {

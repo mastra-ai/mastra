@@ -3192,9 +3192,7 @@ export class Agent<
     const configuredProcessors = configuredProcessorOverrides
       ? configuredProcessorOverrides
       : this.#inputProcessors
-        ? await resolveDynamicArgument(this.#inputProcessors, {
-            requestContext: requestContext || new RequestContext(),
-          })
+        ? await this.#resolveConfiguredInputProcessors(requestContext || new RequestContext())
         : [];
 
     // Get memory input processors (with deduplication)
@@ -3375,11 +3373,21 @@ export class Agent<
   public async listConfiguredInputProcessors(requestContext?: RequestContext): Promise<InputProcessorOrWorkflow[]> {
     if (!this.#inputProcessors) return [];
 
-    const configuredProcessors = await resolveDynamicArgument(this.#inputProcessors, {
-      requestContext: requestContext || new RequestContext(),
-    });
+    const configuredProcessors = await this.#resolveConfiguredInputProcessors(requestContext || new RequestContext());
 
     return configuredProcessors;
+  }
+
+  /**
+   * Runs the configured input-processor callback, once per open preparation scope. Only the
+   * callback's result is shared: processors the agent derives from memory or the workspace read
+   * request state that preparation writes later, so they are still built per resolution.
+   */
+  #resolveConfiguredInputProcessors(requestContext: RequestContext): Promise<InputProcessorOrWorkflow[]> {
+    const inputProcessors = this.#inputProcessors!;
+    return this.#resolveOncePerPreparation(requestContext, 'inputProcessors', async () =>
+      resolveDynamicArgument(inputProcessors, { requestContext }),
+    );
   }
 
   /**
