@@ -314,7 +314,7 @@ test('recalls an agreement from a fixture thread', async () => {
 })
 ```
 
-Experiments can seed memory the same way through [lifecycle hooks](/docs/evals/experiments#lifecycle-hooks). The `beforeEach` hook runs before every dataset item and can write working memory or clone a fixture thread for it. The `afterEach` hook runs after the item and can delete what `beforeEach` created.
+Experiments can seed memory the same way through [lifecycle hooks](/docs/evals/experiments#lifecycle-hooks). The `beforeEach` hook runs before every dataset item and can write working memory for the item's user. The hook receives the item's `id`, `input`, `groundTruth`, and `metadata`, but not its request context, so store the user's resource ID in `metadata` to tell the hook which user to seed. The `afterEach` hook runs after the item and can delete what `beforeEach` created.
 
 ## Assert on stored memory
 
