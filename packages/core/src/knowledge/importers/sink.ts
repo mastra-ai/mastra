@@ -420,11 +420,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     result.refused.push({ sourceId, reason: 'invalid' });
     return false;
   });
-  // An empty flush only settles, and there is nothing to settle before the anchor exists.
-  if (ops.length === 0 && !(input.settle && binding.anchorPageId)) {
-    if (input.settle) result.settle = { pending: false, cursor: null, settled: 0, fromStart: false };
-    return result;
-  }
+  // An empty flush only settles: linking pages waiting for their links, then, once the anchor
+  // exists, pages waiting to move under a parent.
+  if (ops.length === 0 && !input.settle) return result;
 
   // The page's key path from its scope, or null when its chain is broken.
   const keyPath = async (

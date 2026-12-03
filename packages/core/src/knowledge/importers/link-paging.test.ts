@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { Knowledge, createKnowledgeImporterHost } from '../index';
 import { syncKnowledgePageBodyLinks } from '../links';
@@ -259,5 +259,40 @@ describe('importer link repair past one flush', () => {
     const second = await start();
     expect(await second.flush([])).toMatchObject({ pending: false });
     expect(await stillHome()).toBe(0);
+  });
+
+  it('stops chaining for linking pages when a run had no settle time left to re-resolve any', async () => {
+    const { start, first, stillHome } = await renamedWithLinkers({ settleBudgetMs: 1 });
+    // The rename's flush re-resolved 1,000 and left 50: progress, so the run chains.
+    expect(await first.finish()).toMatchObject({ chain: true });
+    // The chained run's settle window is gone before its slice starts.
+    const second = await start();
+    const realNow = Date.now.bind(Date);
+    let calls = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 10 * calls++);
+    const settled = await second.flush([]);
+    clock.mockRestore();
+    expect(settled).toMatchObject({ pending: true, linksPending: 50 });
+    expect(await stillHome()).toBe(50);
+    expect(await second.finish()).toMatchObject({ chain: false });
+  });
+
+  it('re-resolves waiting linking pages on an empty flush after the binding lost its folder', async () => {
+    const { storage, start, first, stillHome } = await renamedWithLinkers();
+    expect(await first.finish()).toMatchObject({ chain: true });
+    const [scope] = await storage.getScopesByAddress(['docs:acme']);
+    for (const path of [['notion', 'home'], ['notion']]) {
+      const page = (await storage.getPageByPath({ scopeId: scope!.id, path, read: 'all' }))!;
+      await storage.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'user:alex' });
+    }
+    // As a flush that found the folder gone leaves it: the binding has no folder until one writes.
+    const binding = (await storage.importers!.getBinding('b1'))!;
+    await storage.importers!.setBindingAnchor({ bindingId: 'b1', expected: binding.anchorPageId!, pageId: null });
+    const second = await start();
+    const settled = await second.flush([]);
+    expect(settled).toMatchObject({ pending: false });
+    expect(settled).not.toHaveProperty('linksPending');
+    expect(await stillHome()).toBe(0);
+    expect(await second.finish()).toMatchObject({ chain: false });
   });
 });
