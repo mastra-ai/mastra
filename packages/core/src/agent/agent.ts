@@ -193,6 +193,7 @@ import { slugify } from '../utils/slugify';
 import type { IMastraVoice } from '../voice';
 import { DefaultVoice } from '../voice';
 import { createWorkflow } from '../workflows/create';
+import { isUndispatched } from '../workflows/evented/helpers';
 import { loadStepResults, residentStepResults } from '../workflows/run-journal';
 import type { Step } from '../workflows/step';
 import type { OutputWriter, WorkflowResult, WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
@@ -15380,6 +15381,8 @@ export class Agent<
         resourceId,
         ...(usesRunPubSub ? { pubsub: this.fenceRunPubSub(executionFence, entry?.abortController) } : {}),
       });
+      // A start that failed before its dispatch reached no worker, so none will end a produced thread stream.
+      let ran = true;
       // Track completion so an immediate resume waits for suspension persistence.
       await this.executionEngine
         .startRun(
@@ -15391,12 +15394,13 @@ export class Agent<
         .then(
           result => this.executionEngine.finishExecution(runId, executionFence, sharedExecution, { result }),
           async error => {
+            ran = !isUndispatched(error);
             await this.#discardRestartableStart(runId, workflowInput.agentId);
             return this.executionEngine.finishExecution(runId, executionFence, sharedExecution, { error });
           },
         )
         .then(outcome => {
-          if (outcome.owner === 'agent') return this.settleExecution(runId, executionFence, { ...outcome, ran: true });
+          if (outcome.owner === 'agent') return this.settleExecution(runId, executionFence, { ...outcome, ran });
           if (outcome.error) {
             return this.emitError(runId, outcome.error, executionFence?.generation).catch(publishError =>
               this.logger.warn(`Failed to publish error event for run ${runId}`, { runId, error: publishError }),

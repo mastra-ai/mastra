@@ -6,6 +6,7 @@ import type { Mastra } from '../../mastra';
 import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
+import { isUndispatched } from '../../workflows/evented/helpers';
 import { warnProcessLocalServerCache, warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
 import type { ShouldPersistSnapshotFn, WorkflowRunState, WorkflowRunStatus } from '../../workflows/types';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
@@ -1202,6 +1203,11 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     completion: ExecutionCompletion,
   ): ExecutionOutcome {
     if (!sharedExecution) return super.finishExecution(runId, executionFence, sharedExecution, completion);
+    // A start refused before its dispatch reached no worker, so no worker will settle the run or end its streams:
+    // this process does, as it does for an execution that is not shared.
+    if ('error' in completion && isUndispatched(completion.error)) {
+      return super.finishExecution(runId, executionFence, sharedExecution, completion);
+    }
     executionFence?.detach();
     if ('error' in completion) {
       // With no successor, only the disconnected observer can close its stream.

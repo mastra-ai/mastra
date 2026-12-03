@@ -104,7 +104,13 @@ import type { StreamChunkWriter } from '../stream-utils';
 import { Workflow, Run } from '../workflow';
 import type { AgentStepOptions } from '../workflow';
 import { EventedExecutionEngine } from './execution-engine';
-import { isTripwireChunk, createTripWireFromChunk, getTextDeltaFromChunk, withoutAuthToken } from './helpers';
+import {
+  isTripwireChunk,
+  createTripWireFromChunk,
+  getTextDeltaFromChunk,
+  markUndispatched,
+  withoutAuthToken,
+} from './helpers';
 import type { TripwireChunk } from './helpers';
 import { warnUnsupportedEventedSetup } from './setup-warning';
 import { WorkflowEventProcessor } from './workflow-event-processor';
@@ -2188,6 +2194,7 @@ export class EventedRun<
         },
       });
     } catch (error) {
+      if (!dispatched) markUndispatched(error);
       if (wroteRunning && !dispatched) await this.#failUndispatchedRun(error);
       this.completeWorkflowTracing(workflowSpan, {
         error: {
