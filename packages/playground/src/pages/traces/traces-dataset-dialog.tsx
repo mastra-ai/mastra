@@ -1,8 +1,8 @@
 import { CreateDatasetDialog } from '@mastra/playground-ui/domains/datasets/components/create-dataset-dialog';
 import { traceAsDatasetItemValues } from '@mastra/playground-ui/domains/observability/components/trace-as-dataset-item';
-import { useTraceAsItemData } from '@mastra/playground-ui/domains/observability/hooks/use-trace-as-item-data';
 import { useTracesExplorerPanel } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import { useDatasetMutations } from '@mastra/react/hooks/datasets';
+import { useTraceAsItemData } from '@mastra/react/hooks/traces';
 import { StudioAddDatasetItemDialog } from '@/domains/datasets/components/add-dataset-item/studio-add-dataset-item-dialog';
 
 /** Saves the open trace as a dataset item: the trace loads once the dialog is asked for, which opens once it has. */

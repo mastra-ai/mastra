@@ -8,7 +8,7 @@ type ExpectedStep = NonNullable<TrajectoryExpectation['steps']>[number];
 
 export type TraceAsDatasetItemArgs = {
   traceId?: string;
-  /** The trace's root span: its input and output prefill the item (see `useTraceAsItemData`). */
+  /** The trace's root span: its input and output prefill the item (see `useTraceAsItemData` in `@mastra/react/hooks/traces`). */
   rootSpan?: SpanRecord;
   /** The trace's trajectory: its steps prefill the expected trajectory and tool mocks. */
   trajectory?: Pick<Trajectory, 'steps'>;
@@ -53,8 +53,8 @@ function toExpectedStep(step: TrajectoryStep): ExpectedStep {
 
 /**
  * What a dataset item saved from a trace starts from: the root span's input and output, the trajectory's steps
- * and the tool mocks they recorded, and the trace as its source. The host loads the trace (`useTraceAsItemData`)
- * and spreads these into its `AddDatasetItemDialog`.
+ * and the tool mocks they recorded, and the trace as its source. The host loads the trace (`useTraceAsItemData`
+ * from `@mastra/react/hooks/traces`) and spreads these into its `AddDatasetItemDialog`.
  */
 export function traceAsDatasetItemValues({
   traceId,

@@ -213,6 +213,7 @@ describe('createSourceControlTools', () => {
       connection: { type: 'oauth', accessToken: 'server-opaque-connection' },
       sourceId: 'acme/repo',
       actingUserId: 'user-1',
+      assigneeUserId: 'user-1',
       title: 'Ship it',
       body: 'Body',
       baseBranch: 'main',
@@ -224,6 +225,27 @@ describe('createSourceControlTools', () => {
       }),
     );
   });
+
+  it.each(['user-1', 'slack-requester'])(
+    'assigns linked Slack requester %s without changing credentials',
+    async senderId => {
+      const setup = await fixture();
+      const context = requestContext();
+      context.set('mastra__factorySlackSender', { userId: senderId, orgId: 'org-1' });
+      const tools = await createSourceControlTools({
+        requestContext: context,
+        providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+      });
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Slack request' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user-1',
+          assigneeUserId: senderId,
+        }),
+      );
+    },
+  );
 
   describe('self-review gate', () => {
     const approved = 'a'.repeat(40);

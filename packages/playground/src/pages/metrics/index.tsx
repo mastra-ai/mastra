@@ -270,10 +270,11 @@ function MetricsCards() {
     <TokenUsageCard onViewTraces={() => openTraces()} onTimeRangeClick={range => openTraces({ window: range })} />
   );
 
-  // Four charts in two rows, then the breakdown: usage and health first, who caused them below.
+  // The breakdown first, then four charts in two rows: who did what on top, usage and health below.
   if (layout === 'unified') {
     return (
       <div className="grid content-start gap-4 pb-6">
+        <BreakdownCard onRowClick={openTraces} />
         <MetricsGrid columns={2}>
           <MetricsGrid.Item>{tokenUsage}</MetricsGrid.Item>
           <MetricsGrid.Item>{agentRuns}</MetricsGrid.Item>
@@ -282,7 +283,6 @@ function MetricsCards() {
             <DistinctIdsCard onTimeRangeClick={openTraces} />
           </MetricsGrid.Item>
         </MetricsGrid>
-        <BreakdownCard onRowClick={openTraces} />
       </div>
     );
   }
