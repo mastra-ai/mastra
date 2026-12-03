@@ -382,7 +382,7 @@ type ContinuingAppendArgs = {
 /** What `#readGuardedSteps` reads under the run's lock. */
 type GuardedRead = {
   entries: EntryRow[];
-  continued: { status?: unknown; metadata?: Record<string, any> | null; patched: boolean } | null;
+  continued: { status?: unknown; metadata?: Record<string, any> | null; object: boolean; patched: boolean } | null;
 };
 
 /**
@@ -1670,8 +1670,8 @@ export class WorkflowsPG extends WorkflowsStorage {
    * stored result marked continued: under `startGuard` the predecessor, on the same condition as
    * `previousStep`; under a prune, the guarded step itself. That step is read as `status` and
    * `metadata` only, which is what the condition and the prune's guard look at, unless step
-   * patches follow its latest entry: then its patched result is read, decides, and is written
-   * marked. Otherwise it is `copied`, which the append statement copies from the stored entry. A
+   * patches follow its latest entry or its payload isn't a JSON object: then its stored result is
+   * read as the guard read on `main` gives it, decides, and is written marked. Otherwise it is `copied`, which the append statement copies from the stored entry. A
    * prune rejected as `stale` reads the step in full, for the result the rejection reports.
    */
   async #checkStepGuards(
@@ -1709,9 +1709,10 @@ export class WorkflowsPG extends WorkflowsStorage {
     const pruneByName = !!(pruneOnly && continued);
     let snapshot: WorkflowRunState | null = null;
     // The stored step `continued` names: its `status` and `metadata` only, or its full result
-    // when step patches follow its latest entry, since a patch can change either.
+    // (`continuedFull`) when step patches follow its latest entry, since a patch can change
+    // either, or when its payload isn't an object, which the guard must see as it is.
     let continuedStored: StepResult<any, any, any, any> | undefined;
-    let continuedPatched = false;
+    let continuedFull = false;
     if (run) {
       // The run's lock is held, so this read sees every append committed before it. The guard and
       // the write below only read the guarded step and its predecessor, so the snapshot holds just
@@ -1723,22 +1724,22 @@ export class WorkflowsPG extends WorkflowsStorage {
         continuedStepId: (startGuard || pruneByName) && continued ? continued.stepId : undefined,
       });
       snapshot = materializeWorkflowRun(run.header, toEntries(read.entries));
-      continuedPatched = !!read.continued?.patched;
-      if (continuedPatched) {
+      continuedFull = !!read.continued && (read.continued.patched || !read.continued.object);
+      if (continuedFull) {
         const full = await this.#readGuardedSteps(t, { workflowName, runId, stepIds: [continued!.stepId] });
         continuedStored = materializeWorkflowRun(run.header, toEntries(full.entries)).context[continued!.stepId];
       } else if (read.continued) {
         const { status, metadata } = read.continued;
         continuedStored = { status, metadata } as StepResult<any, any, any, any>;
       }
-      if (pruneByName && continuedStored) setOwn(snapshot.context, stepId, continuedStored);
+      if (pruneByName && continuedStored !== undefined) setOwn(snapshot.context, stepId, continuedStored);
     }
     try {
       // Throws when the run isn't stored.
       assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
     } catch (error) {
       if (!run || !isWorkflowStepConflictError(error)) throw error;
-      if (pruneByName && error.reason === 'stale' && continuedStored && !continuedPatched) {
+      if (pruneByName && error.reason === 'stale' && continuedStored && !continuedFull) {
         // The rejection reports the stored result, which the read above left out.
         const full = await this.#readGuardedSteps(t, { workflowName, runId, stepIds: [stepId] });
         const stored = materializeWorkflowRun(run.header, toEntries(full.entries)).context[stepId];
@@ -1759,9 +1760,10 @@ export class WorkflowsPG extends WorkflowsStorage {
     const written: Record<string, StepResult<any, any, any, any>> = {};
     // The step whose entry the append statement copies from its stored one.
     let copied: string | undefined;
-    // Copying the `step` entry alone would drop the patches after it, so a patched result is written.
+    // Copying the `step` entry alone would drop the patches after it, so a result read in full is
+    // written from here, as `main` wrote it.
     const markContinued = (id: string) => {
-      if (continuedPatched) setOwn(written, id, markedContinued(continuedStored!));
+      if (continuedFull) setOwn(written, id, markedContinued(continuedStored!));
       else copied = id;
     };
     if (pruneByName) {
@@ -1800,9 +1802,9 @@ export class WorkflowsPG extends WorkflowsStorage {
   /**
    * The guard read of `#checkStepGuards`, in one statement: the entries of `stepIds` (each one's
    * latest entry and the step patches after it). With `continuedStepId`, `continued` holds only
-   * that step's latest entry's `status` and `metadata`, and whether step patches follow it (null
-   * when it has no entry): what deciding whether to mark it, or the guard of a prune by name,
-   * takes without its result.
+   * that step's latest entry's `status` and `metadata`, whether step patches follow it, and whether
+   * its payload is a JSON object (null when it has no entry): what deciding whether to mark it, or
+   * the guard of a prune by name, takes without its result.
    */
   async #readGuardedSteps(
     t: Queryable,
@@ -1816,6 +1818,7 @@ export class WorkflowsPG extends WorkflowsStorage {
     return t.one<GuardedRead>(
       `SELECT ${this.#stepEntriesSql('r', '$3')} AS entries,
          (SELECT jsonb_build_object('status', o.payload -> 'status', 'metadata', o.payload -> 'metadata',
+             'object', COALESCE(jsonb_typeof(o.payload) = 'object', false),
              'patched', EXISTS (
                SELECT 1 FROM ${this.#entriesTable()} p
                WHERE p.workflow_name = o.workflow_name AND p.run_id = o.run_id AND p.kind = 'step-patch'

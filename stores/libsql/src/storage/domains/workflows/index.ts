@@ -1254,8 +1254,9 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
    * stored result marked continued: under `startGuard` the predecessor, on the condition
    * `retiredPreviousStep` uses; under a prune, the guarded step itself. That step is read as
    * `status` and `metadata` only, which is what the condition and the prune's guard look at,
-   * unless step patches follow its latest entry: then its patched result is read, decides, and is
-   * written as `continuedResult` makes it. Otherwise its entry is copied from the stored one in
+   * unless step patches follow its latest entry or its payload isn't a JSON object: then its stored
+   * result is read as the guard read on `main` gives it, decides, and is written as
+   * `continuedResult` makes it. Otherwise its entry is copied from the stored one in
    * SQL. A prune rejected as `stale` reads the step in full, for the result the rejection reports.
    */
   async #appendGuarded(
@@ -1305,23 +1306,24 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     );
     if (run && !matchesExpectedWorkflowStatus(run.header.status, expectedStatus)) return null;
     // The stored step `continued` names: its `status` and `metadata` only, or its full result
-    // when step patches follow its latest entry, since a patch can change either.
+    // (`continuedFull`) when step patches follow its latest entry, since a patch can change
+    // either, or when its payload isn't an object, which the guard must see as it is.
     let continuedStored: StepResult<any, any, any, any> | undefined;
-    const continuedPatched = !!run?.continued?.patched;
-    if (continuedPatched) {
+    const continuedFull = !!run?.continued && (run.continued.patched || !run.continued.object);
+    if (continuedFull) {
       const full = await this.#readGuardedRun(tx, workflowName, runId, [continued!.stepId]);
       continuedStored = full!.snapshot.context[continued!.stepId];
     } else if (run?.continued) {
       const { status, metadata } = run.continued;
       continuedStored = { status, metadata } as StepResult<any, any, any, any>;
     }
-    if (pruneByName && continuedStored) setOwn(run!.snapshot.context, stepId, continuedStored);
+    if (pruneByName && continuedStored !== undefined) setOwn(run!.snapshot.context, stepId, continuedStored);
     try {
       // Throws `missing` when the run isn't stored.
       await this.#assertStepGuard(tx, { workflowName, runId, run, stepId, startGuard, completionGuard });
     } catch (error) {
       if (!pruneByName || !isWorkflowStepConflictError(error) || error.reason !== 'stale') throw error;
-      if (!continuedStored || continuedPatched) throw error;
+      if (!continuedStored || continuedFull) throw error;
       // The rejection reports the stored result, which the read above left out.
       const full = await this.#readGuardedRun(tx, workflowName, runId, [stepId]);
       throw new WorkflowStepConflictError('stale', full!.snapshot.context[stepId]);
@@ -1332,9 +1334,10 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     const written: Record<string, StepResult<any, any, any, any>> = {};
     // The step whose entry `insertEntries` copies from its stored one.
     let copied: string | undefined;
-    // Copying the `step` entry alone would drop the patches after it, so a patched result is written.
+    // Copying the `step` entry alone would drop the patches after it, so a result read in full is
+    // written from here, as `main` wrote it.
     const markContinued = (id: string) => {
-      if (continuedPatched) setOwn(written, id, continuedResult(continuedStored, continuedStored!));
+      if (continuedFull) setOwn(written, id, continuedResult(continuedStored, continuedStored!));
       else copied = id;
     };
     if (pruneByName) {
@@ -1381,8 +1384,9 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
    * predecessor, so the read under the write lock doesn't grow with the run.
    *
    * With `continuedStepId`, `continued` holds only that step's latest entry's `status` and
-   * `metadata`, and whether step patches follow it (null when it has no entry): what deciding
-   * whether to mark it, or the guard of a prune by name, takes without its result.
+   * `metadata`, whether step patches follow it, and whether its payload is a JSON object (null when
+   * it has no entry): what deciding whether to mark it, or the guard of a prune by name, takes
+   * without its result.
    */
   async #readGuardedRun(
     tx: SqliteTransaction,
@@ -1393,13 +1397,14 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
   ): Promise<{
     header: WorkflowRunHeader;
     snapshot: WorkflowRunState;
-    continued: { status?: unknown; metadata?: Record<string, any> | null; patched: boolean } | null;
+    continued: { status?: unknown; metadata?: Record<string, any> | null; object: boolean; patched: boolean } | null;
   } | null> {
     // `stepEntriesSql`'s `seq` limit, bound twice: none, so each step's latest entry.
     const noSeqLimit = null;
     const result = await tx.execute({
       sql: `SELECT json(r.header) AS header, ${stepEntriesSql('r')} AS entries,
           (SELECT json_object('status', o.payload -> '$.status', 'metadata', o.payload -> '$.metadata',
+              'object', COALESCE(json_type(o.payload) = 'object', 0),
               'patched', EXISTS (
                 SELECT 1 FROM ${TABLE_WORKFLOW_RUN_ENTRIES} p
                 WHERE p.workflow_name = o.workflow_name AND p.run_id = o.run_id AND p.kind = 'step-patch'
@@ -1419,7 +1424,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       header,
       // No state base: the guards read step results only.
       snapshot: materializeWorkflowRun(header, toEntries(entryRows(row.entries as string))),
-      continued: continued && { ...continued, patched: !!continued.patched },
+      continued: continued && { ...continued, object: !!continued.object, patched: !!continued.patched },
     };
   }
 

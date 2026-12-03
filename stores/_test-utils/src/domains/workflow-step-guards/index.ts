@@ -552,6 +552,19 @@ export function createWorkflowStepGuardTests({
         },
       );
 
+      // A step written without a result (stored as SQL NULL) or with a JSON `null` one is no
+      // success of any occurrence, as the guard sees it in `appendWorkflowRunEntries`.
+      it.each([
+        ['without a result', undefined],
+        ['with a null result', null],
+      ] as const)('rejects a prune by name of a step stored %s', async (_kind, result) => {
+        const { a, runId, prune, load } = await setupFinished();
+        await writeStep(a, runId, { stepId: 'step', requestContext: {}, result: result as any });
+        const before = await load();
+        await expect(prune()).rejects.toMatchObject({ code: 'WORKFLOW_STEP_CONFLICT', reason: 'stale' });
+        expect(await load()).toEqual(before);
+      });
+
       it('rejects a prune by name of a step that is not stored', async () => {
         const { b, runId, load } = await setupFinished();
         const before = await load();
