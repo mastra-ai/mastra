@@ -102,6 +102,8 @@ export interface KnowledgeImportSinkResult {
   fallback?: string;
   /** Set when the store can't change page keys, so it refused items placed by `path`. */
   pathsUnsupported?: true;
+  /** How many linking pages' links this flush re-resolved in batches, its settle slice included; absent when none. */
+  linksRepaired?: number;
 }
 
 /** Bounds for one settle slice (O3 §C, §C′): a slice never drains everything. */
@@ -1305,6 +1307,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       ...(left ? { linksPending: left } : {}),
     };
   }
+  // Every batched repair takes the pages it re-resolves from the flush's link budget.
+  if (linkBudget < MAX_KNOWLEDGE_LINK_REPAIR_SOURCES)
+    result.linksRepaired = MAX_KNOWLEDGE_LINK_REPAIR_SOURCES - linkBudget;
   return result;
 
   /** Adds `pageIds` to the binding's pages waiting for their links to be re-resolved. */
@@ -1333,12 +1338,14 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     if (!waiting.length) return { left: 0, settled: 0 };
     if (linkBudget <= 0 || Date.now() >= budget.until) return { left: waiting.length, settled: 0 };
     budget.onStart?.();
-    const now = waiting.slice(0, linkBudget);
+    // A batch at a time, while the slice has time: the rest keep waiting for a later flush.
+    const now: string[] = [];
     const pages: KnowledgePage[] = [];
-    for (let i = 0; i < now.length; i += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
-      pages.push(
-        ...(await input.storage.getPages({ ids: now.slice(i, i + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES), read: 'all' })),
-      );
+    for (let i = 0; i < Math.min(waiting.length, linkBudget); i += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
+      if (i > 0 && Date.now() >= budget.until) break;
+      const batch = waiting.slice(i, Math.min(i + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES, linkBudget));
+      pages.push(...(await input.storage.getPages({ ids: batch, read: 'all' })));
+      now.push(...batch);
     }
     // A waiting page that's gone since keeps no links, as in the repair itself.
     const found = new Set(pages.map(page => page.id));

@@ -184,8 +184,8 @@ describe('importer link repair past one flush', () => {
     expect(await second.finish()).toMatchObject({ chain: false });
   });
 
-  /** "Home" imported, then renamed after 1,050 people's pages link it by name: 50 left waiting. */
-  async function renamedWithLinkers(options: { settleBudgetMs?: number } = {}) {
+  /** "Home" imported, then renamed after `linkers` people's pages link it by name: all past 1,000 left waiting. */
+  async function renamedWithLinkers(options: { settleBudgetMs?: number } = {}, linkers = 1_050) {
     const knowledge = new Knowledge({ storage: new InMemoryStore(), scopes: { 'docs:$orgId': {} } });
     const host = createKnowledgeImporterHost(knowledge, {
       bindings: [{ id: 'b1', importer: 'notes', target: 'docs:acme#notion', settings: {}, credentials: {} }],
@@ -222,7 +222,7 @@ describe('importer link repair past one flush', () => {
     const storage = await knowledge.getStorage();
     const [scope] = await storage.getScopesByAddress(['docs:acme']);
     const imported = await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'home'], read: 'all' });
-    for (let i = 0; i < 1_050; i++) {
+    for (let i = 0; i < linkers; i++) {
       const page = await storage.createPage({
         parentId: scope!.id,
         key: `h${String(i).padStart(4, '0')}`,
@@ -234,9 +234,9 @@ describe('importer link repair past one flush', () => {
     }
     // Pages whose link rows still point at the imported page.
     const stillHome = async () => (await storage.listPageBodyLinkSources({ toPageIds: [imported!.id] })).length;
-    expect(await first.flush([home('House')])).toMatchObject({ pending: true, linksPending: 50 });
-    expect(await stillHome()).toBe(50);
-    return { storage, start, first, stillHome };
+    expect(await first.flush([home('House')])).toMatchObject({ pending: true, linksPending: linkers - 1_000 });
+    expect(await stillHome()).toBe(linkers - 1_000);
+    return { storage, start, first, stillHome, home };
   }
 
   it('does not chain for linking pages left waiting when settling has no time to re-resolve them', async () => {
@@ -294,5 +294,41 @@ describe('importer link repair past one flush', () => {
     expect(settled).not.toHaveProperty('linksPending');
     expect(await stillHome()).toBe(0);
     expect(await second.finish()).toMatchObject({ chain: false });
+  });
+
+  it('chains a run whose writes re-resolved linking pages even when as many are left waiting as before', async () => {
+    const { start, first, stillHome, home } = await renamedWithLinkers();
+    expect(await first.finish()).toMatchObject({ chain: true });
+    // Renamed back before they drained: its writes re-resolve the 1,000 linkers it lost, and the
+    // 50 queued ones still wait, as many as before.
+    const second = await start();
+    expect(await second.flush([home('Home')])).toMatchObject({ pending: true, linksPending: 50 });
+    expect(await stillHome()).toBe(1_050);
+    expect(await second.finish()).toMatchObject({ chain: true });
+    const third = await start();
+    expect(await third.flush([])).toMatchObject({ pending: false });
+    expect(await stillHome()).toBe(1_050);
+    expect(await third.finish()).toMatchObject({ chain: false });
+  });
+
+  it('starts no new batch of waiting linking pages once the settle slice is out of time', async () => {
+    const { storage, start, first, stillHome } = await renamedWithLinkers({}, 1_250);
+    expect(await first.finish()).toMatchObject({ chain: true });
+    const second = await start();
+    // The settle window runs out while the slice reads its first batch of 100 waiting pages.
+    const realNow = Date.now.bind(Date);
+    let late = false;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + (late ? 11_000 : 0));
+    const getPages = storage.getPages.bind(storage);
+    const reads = vi.spyOn(storage, 'getPages').mockImplementation(async input => {
+      const pages = await getPages(input);
+      if (input.ids.length === 100) late = true;
+      return pages;
+    });
+    const settled = await second.flush([]);
+    clock.mockRestore();
+    reads.mockRestore();
+    expect(settled).toMatchObject({ pending: true, linksPending: 150 });
+    expect(await stillHome()).toBe(150);
   });
 });

@@ -145,8 +145,6 @@ const SETTLE_MAX_TIMEOUTS = 3;
 const RESERVED_STATE_PREFIX = 'mastra:';
 const SETTLE_CURSOR_KEY = 'mastra:settle:cursor';
 const SETTLE_TIMEOUTS_KEY = 'mastra:settle:timeouts';
-/** How many linking pages waited for their links when a run last finished: a run that leaves as many, having settled nothing, made no progress on them. */
-const LINKS_WAITING_KEY = 'mastra:links:waiting';
 
 const settleTimeouts = (state: Record<string, string>, runId: string): number => {
   const value = state[SETTLE_TIMEOUTS_KEY] ?? '';
@@ -732,6 +730,7 @@ export function createLocalKnowledgeImporterHost(
                   ...applied.counts,
                   refused: applied.refused.length,
                   settled: settled?.settled ?? 0,
+                  ...(applied.linksRepaired ? { linksRepaired: applied.linksRepaired } : {}),
                   ...(applied.fallback ? { fallbacks: 1 } : {}),
                 },
               });
@@ -911,28 +910,22 @@ export function createLocalKnowledgeImporterHost(
           }
           // Chain on settle work left only when this run's settling made progress and didn't give up,
           // so a parent that never arrives can't chain runs forever (O3 §C′). Linking pages left to
-          // re-resolve chain too while the run changed how many wait (its flushes re-resolved some and
-          // left others), since each run's slice re-resolves up to 1,000 of them. A run that settled
-          // nothing and left as many as the last (no settle time, or none left once its flushes'
-          // writes ran) doesn't chain, so no-progress runs can't repeat.
+          // re-resolve chain too when the run re-resolved some (each run re-resolves up to 1,000), and
+          // only while settling has time: a run that re-resolved none doesn't chain for them.
           const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
           const lastReceipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
           const pending = lastReceipt?.pending === true;
-          const waiting = lastReceipt?.linksPending ?? 0;
+          const linksPending = (lastReceipt?.linksPending ?? 0) > 0;
           const binding = await importers.getBinding(run.bindingId);
-          const state = binding ? await importers.getState(binding.id) : {};
-          const gaveUp = settleTimeouts(state, run.id) >= SETTLE_MAX_TIMEOUTS;
-          const settledAny = (run.counts.settled ?? 0) > 0;
-          const waitingMoved = waiting > 0 && waiting !== Number(state[LINKS_WAITING_KEY] || 0);
+          const gaveUp =
+            !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
+          const linksRepaired = (run.counts.linksRepaired ?? 0) > 0;
           const chain =
             normalized.backlog ||
             (normalized.outcome === 'succeeded' &&
               pending &&
               !gaveUp &&
-              (settledAny || (waitingMoved && settleBudgetMs > 0)));
-          if (binding && String(waiting) !== (state[LINKS_WAITING_KEY] || '0')) {
-            await importers.setState(binding.id, { [LINKS_WAITING_KEY]: waiting ? String(waiting) : '' });
-          }
+              ((run.counts.settled ?? 0) > 0 || (linksPending && linksRepaired && settleBudgetMs > 0)));
           const finished = await importers.finishRun({
             runId: run.id,
             generation: request.generation,
