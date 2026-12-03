@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-The Factory board settings and routing components no longer fetch or write. Load the board, the rules and what they filed with the hooks from `@mastra/react/hooks/factory`, and pass the results, the writes as callbacks that return a promise, and the side panels as slots.
+The Factory board settings and routing components no longer fetch or write. Call the screen hooks from `@mastra/react/hooks/factory` (`useBoardSettingsScreen`, `useBoardRoutingScreen`, `useIntakeRuleFocus`, `useIntakeTestFocus`, `useBoardPhaseRunners`), show the skeleton, error or loaded part from their `status`, and pass their `data` and `actions`, with your side panels as slots.
 
 **Why:** a domain component in `@mastra/playground-ui` should only render what it is given. Keeping every request in `@mastra/react` lets Factory and Platform load the same records their own way, and prefetch them in their route loaders.
 
@@ -12,35 +12,33 @@ The Factory board settings and routing components no longer fetch or write. Load
 
 ```tsx
 // Before
-<BoardCanvas factoryId={factoryId} boardId={boardId} phaseKey={phaseKey} response={board} onReload={reload} />
+<BoardCanvas factoryId={factoryId} boardId={boardId} phaseKey={phaseKey} response={board} onReload={reload} />;
 
 // After
+const screen = useBoardSettingsScreen(factoryId, {
+  boardId,
+  phases: boardCanvasPhasesRequest(boardId),
+  test,
+  phaseOpen,
+  onDeleted: boards => navigateTo(boardAfterDelete(boards, boardId)),
+});
+if (screen.status === 'pending') return <MySkeleton />;
+if (screen.status === 'error') return <MyError error={screen.error} onRetry={screen.actions.onReload} />;
 <BoardCanvas
   factoryId={factoryId}
   boardId={boardId}
   phaseKey={phaseKey}
-  response={board}
-  boards={catalog}
-  rules={routes}
-  order={order}
-  dryRun={dryRun}
-  skipped={skipped}
-  cards={phases?.phases}
-  tested={tested}
-  runners={{ agents, modelPacks, models }}
+  {...screen.data}
+  {...screen.actions}
   focusPanel={focus && <MyFocusPanel focus={focus} />}
-  leaveRequest={blocked ? { onStay: blocker.reset, onLeave: blocker.proceed } : undefined}
-  onSave={save.mutateAsync}
-  onReset={reset.mutateAsync}
-  onDelete={remove.mutateAsync}
-  onDirtyChange={dirty => (dirtyRef.current = dirty)}
-  onReload={reload}
-/>
+  leaveRequest={leaveRequest}
+  onDirtyChange={edits.onDirtyChange}
+/>;
 ```
 
 **`BoardSettingsHost` drops `useLeaveGuard`**
 
-`useLeaveGuard` and the `BoardSettingsLeaveGuard` type are removed. Block navigation in your router with what `onDirtyChange` reports, and pass `leaveRequest` to `BoardCanvas` while a navigation is held.
+`useLeaveGuard` and the `BoardSettingsLeaveGuard` type are removed. Track the canvas's unsaved edits with `useUnsavedEdits` from `@mastra/react/hooks/factory` (it also guards reloading the tab), block your router's navigations with its `isDirty`, and pass `leaveRequest` to `BoardCanvas` while a navigation is held.
 
 ```tsx
 // Before
@@ -48,11 +46,11 @@ const host: BoardSettingsHost = { ...links, useLeaveGuard: (boardId, changed) =>
 
 // After
 const host: BoardSettingsHost = { ...links };
-const dirty = useRef(false);
-const blocker = useBlocker(() => dirty.current);
+const edits = useUnsavedEdits();
+const blocker = useBlocker(() => edits.isDirty());
 <BoardCanvas
   {...props}
-  onDirtyChange={next => (dirty.current = next)}
+  onDirtyChange={edits.onDirtyChange}
   leaveRequest={blocker.state === 'blocked' ? { onStay: blocker.reset, onLeave: blocker.proceed } : undefined}
 />;
 ```
@@ -63,31 +61,27 @@ const blocker = useBlocker(() => dirty.current);
 
 ```tsx
 // Before
-<RoutingPage factoryId={factoryId} boardId={boardId} />
+<RoutingPage factoryId={factoryId} boardId={boardId} />;
 
 // After
+const screen = useBoardRoutingScreen(factoryId);
+const notRouted =
+  screen.notRouted.status === 'success' ? (
+    <RoutingNotRoutedCard {...screen.notRouted.data} onWhy={decisionId => openTest(decisionId)} />
+  ) : screen.notRouted.status === 'error' ? (
+    <RoutingNotRoutedCard.Error />
+  ) : (
+    <RoutingNotRoutedCard.Skeleton />
+  );
+if (screen.status === 'pending') return <RoutingPage.Skeleton boardId={boardId} notRouted={notRouted} />;
+if (screen.status === 'error') return <RoutingPage.Error boardId={boardId} notRouted={notRouted} />;
 <RoutingPage
   boardId={boardId}
-  order={order}
-  boards={catalog}
-  rules={routes}
-  dryRun={dryRun}
-  skipped={skipped}
-  reroute={reroutePreview}
-  notRouted={
-    <RoutingNotRoutedCard
-      pages={notRouted.data.pages}
-      boards={catalog}
-      hasMore={notRouted.hasNextPage}
-      onLoadMore={() => notRouted.fetchNextPage({ throwOnError: true })}
-      onRouteAgain={routeAgain.mutateAsync}
-      onWhy={decisionId => openTest(decisionId)}
-    />
-  }
+  {...screen.data}
+  {...screen.actions}
+  notRouted={notRouted}
   focusPanel={focus && <MyFocusPanel focus={focus} />}
-  onSaveOrder={saveOrder.mutateAsync}
-  onApplyReroute={() => applyReroute.mutateAsync()}
-/>
+/>;
 ```
 
 **`RulePanel`, `TestPanel` and `PhasePanel` take their records**
@@ -101,30 +95,28 @@ const blocker = useBlocker(() => dirty.current);
 <PhasePanel factoryId={factoryId} {...props} />
 
 // After
-<RulePanel
-  boardId={boardId}
-  focus={focus}
-  backTo={test}
-  rules={routes}
-  boards={catalog}
-  surroundings={{ order, skipped, dryRun, retestWas }}
-  onWrite={useIntakeRouteWriter(factoryId)}
-  onPreview={preview.mutateAsync}
-  onRetest={retest.mutateAsync}
-  onFocus={go}
-  onClose={close}
-/>
-<TestPanel boardId={boardId} subject={subject} result={test} boards={catalog} onEditRule={edit} onClose={close} />
-<PhasePanel runners={{ agents, modelPacks: readyModelPacks(packs), models }} {...props} />
+const rule = useIntakeRuleFocus(factoryId, test);
+rule.status === 'success' ? (
+  <RulePanel boardId={boardId} focus={focus} backTo={test} {...rule.data} {...rule.actions} onFocus={go} onClose={close} />
+) : rule.status === 'error' ? (
+  <RulePanel.Error error={rule.error} onClose={close} />
+) : (
+  <RulePanel.Skeleton onClose={close} />
+);
+const tested = useIntakeTestFocus(factoryId, subject);
+tested.status === 'success' && (
+  <TestPanel boardId={boardId} subject={subject} {...tested.data} onEditRule={edit} onClose={close} />
+);
+<PhasePanel runners={useBoardPhaseRunners(factoryId, { phaseOpen: true })} {...props} />
 ```
 
 **Hooks**
 
 | Removed or changed                     | Use instead                                                                |
 | -------------------------------------- | -------------------------------------------------------------------------- |
-| `useCanvasData`                        | The `@mastra/react/hooks/factory` hooks, passed to `BoardCanvas`           |
+| `useCanvasData`                        | `useBoardSettingsScreen` from `@mastra/react`, passed to `BoardCanvas`     |
 | `useBoardActions`                      | `useBoardWrite(onReset)` / `useBoardWrite(onDelete)`; `boardAfterDelete`   |
-| `useRetest`                            | `useIntakeTest` from `@mastra/react`, with `retestBody`                    |
+| `useRetest`                            | `useIntakeRuleFocus(…).actions.onRetest`, with `retestBody`                |
 | `useRuleWrites(factoryId)`             | `useRuleWrites(rules, onWrite)`                                            |
 | `useBoardDraft(…).locked`              | Track your writes: `BoardCanvas` locks while its own writes run            |
 | `BoardActionWrites` (mutation results) | `BoardActionWrites` of `BoardWrite<number>` (`send`, `running`, `refusal`) |

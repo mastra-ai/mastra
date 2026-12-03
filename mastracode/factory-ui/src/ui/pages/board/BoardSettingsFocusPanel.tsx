@@ -1,14 +1,4 @@
-import {
-  useBoardCatalog,
-  useIntakeDryRunPreview,
-  useIntakeDryRunQuery,
-  useIntakeOrderQuery,
-  useIntakeRoutesQuery,
-  useIntakeRouteWriter,
-  useIntakeTest,
-  useIntakeTestQuery,
-  useSkippedRulesQuery,
-} from '@mastra/react/hooks/factory';
+import { useIntakeRuleFocus, useIntakeTestFocus } from '@mastra/react/hooks/factory';
 import { RulePanel, TestPanel } from '@mastra/playground-ui/domains/factory';
 import type { CanvasFocus } from '@mastra/playground-ui/domains/factory';
 
@@ -82,30 +72,17 @@ function RuleFocusPanel({
   onFocus: (focus: CanvasFocus) => void;
   onClose: () => void;
 }) {
-  const routes = useIntakeRoutesQuery(factoryId);
-  const boards = useBoardCatalog(factoryId);
-  const order = useIntakeOrderQuery(factoryId).data;
-  const skipped = useSkippedRulesQuery(factoryId).data;
-  const dryRun = useIntakeDryRunQuery(factoryId).data;
-  const retestWas = useIntakeTestQuery(factoryId, backTo).data;
-  const onWrite = useIntakeRouteWriter(factoryId);
-  const preview = useIntakeDryRunPreview(factoryId);
-  const retest = useIntakeTest(factoryId);
+  const rule = useIntakeRuleFocus(factoryId, backTo);
 
-  const failed = routes.error ?? boards.error;
-  if (failed) return <RulePanel.Error error={failed} onClose={onClose} />;
-  if (!routes.data || !boards.data) return <RulePanel.Skeleton onClose={onClose} />;
+  if (rule.status === 'error') return <RulePanel.Error error={rule.error} onClose={onClose} />;
+  if (rule.status === 'pending') return <RulePanel.Skeleton onClose={onClose} />;
   return (
     <RulePanel
       boardId={boardId}
       focus={focus}
       backTo={backTo}
-      rules={routes.data}
-      boards={boards.data}
-      surroundings={{ order, skipped, dryRun, retestWas }}
-      onWrite={onWrite}
-      onPreview={preview.mutateAsync}
-      onRetest={retest.mutateAsync}
+      {...rule.data}
+      {...rule.actions}
       onFocus={onFocus}
       onClose={onClose}
     />
@@ -125,19 +102,9 @@ function TestFocusPanel({
   onEditRule: (routeId: string) => void;
   onClose: () => void;
 }) {
-  const test = useIntakeTestQuery(factoryId, subject);
-  const boards = useBoardCatalog(factoryId).data;
+  const test = useIntakeTestFocus(factoryId, subject);
 
-  if (test.error) return <TestPanel.Error subject={subject} error={test.error} onClose={onClose} />;
-  if (!test.data) return <TestPanel.Skeleton subject={subject} onClose={onClose} />;
-  return (
-    <TestPanel
-      boardId={boardId}
-      subject={subject}
-      result={test.data}
-      boards={boards ?? []}
-      onEditRule={onEditRule}
-      onClose={onClose}
-    />
-  );
+  if (test.status === 'error') return <TestPanel.Error subject={subject} error={test.error} onClose={onClose} />;
+  if (test.status === 'pending') return <TestPanel.Skeleton subject={subject} onClose={onClose} />;
+  return <TestPanel boardId={boardId} subject={subject} {...test.data} onEditRule={onEditRule} onClose={onClose} />;
 }

@@ -7,6 +7,7 @@ export * from './use-card-session';
 export * from './use-board-activity';
 export * from './use-boards';
 export * from './use-board-settings';
+export * from './use-board-settings-screen';
 export * from './use-attention-reasons';
 export * from './use-new-board';
 export * from './prefetch-board-content';

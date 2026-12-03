@@ -1,16 +1,4 @@
-import {
-  useBoardCatalog,
-  useBoardPhasesQuery,
-  useBoardQuery,
-  useDeleteBoardMutation,
-  useIntakeDryRunQuery,
-  useIntakeOrderQuery,
-  useIntakeRoutesQuery,
-  useIntakeTestQuery,
-  useResetBoardMutation,
-  useSaveBoardMutation,
-  useSkippedRulesQuery,
-} from '@mastra/react/hooks/factory';
+import { useBoardSettingsScreen } from '@mastra/react/hooks/factory';
 import {
   BoardHeaderSkeleton,
   CanvasFrame,
@@ -32,7 +20,6 @@ import { FactoryRequestError } from '@mastra/client-js';
 import { BoardSettingsFocusPanel } from './board/BoardSettingsFocusPanel';
 import { RouterBoardSettingsHost, useBoardSettingsLeaveGuard } from './board/RouterBoardSettingsHost';
 import type { BoardSettingsLeaveGuard } from './board/RouterBoardSettingsHost';
-import { usePhaseRunners } from './board/usePhaseRunners';
 import { useBoardConfigRoute } from '../domains/boardConfig/hooks/useBoardConfigRoute';
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 import { LoadErrorState } from '../ui/LoadErrorState';
@@ -74,31 +61,24 @@ function BoardConfigState({
   guard: BoardSettingsLeaveGuard;
 }) {
   const host = useBoardSettingsHost();
-  const query = useBoardQuery(factoryId, boardId);
-  const catalog = useBoardCatalog(factoryId);
-  const routes = useIntakeRoutesQuery(factoryId);
-  const order = useIntakeOrderQuery(factoryId).data;
-  const skipped = useSkippedRulesQuery(factoryId).data;
-  const dryRun = useIntakeDryRunQuery(factoryId).data;
-  // The board page's default view, so opening settings from the board reads its cache.
-  const cards = useBoardPhasesQuery(factoryId, boardCanvasPhasesRequest(boardId)).data;
   const focus = readCanvasFocus(host.searchParams);
-  // The canvas lights up where a test's item goes; a rule opened from a test doesn't.
-  const testSubject = focus && 'test' in focus && !('rule' in focus) ? focus.test : undefined;
-  const tested = useIntakeTestQuery(factoryId, testSubject);
-  const runners = usePhaseRunners(factoryId, phaseKey !== undefined && !focus);
-  const save = useSaveBoardMutation(factoryId, boardId);
-  const reset = useResetBoardMutation(factoryId, boardId);
-  const boards = catalog.data ?? [];
-  const remove = useDeleteBoardMutation(factoryId, boardId, () => {
-    // The deleted board is gone from the catalog by now; Work, or the first board left, shows next.
-    guard.release();
-    const next = boardAfterDelete(boards, boardId);
-    host.navigate(next ? host.boardHref(next.id) : host.homeHref(), { replace: true });
+  const screen = useBoardSettingsScreen(factoryId, {
+    boardId,
+    // The board page's default view, so opening settings from the board reads its cache.
+    phases: boardCanvasPhasesRequest(boardId),
+    // The canvas lights up where a test's item goes; a rule opened from a test doesn't.
+    test: focus && 'test' in focus && !('rule' in focus) ? focus.test : undefined,
+    phaseOpen: phaseKey !== undefined && !focus,
+    onDeleted: boards => {
+      // Work, or the first board left, shows next.
+      guard.release();
+      const next = boardAfterDelete(boards, boardId);
+      host.navigate(next ? host.boardHref(next.id) : host.homeHref(), { replace: true });
+    },
   });
   const open = (next?: CanvasFocus) => host.navigate(host.configHref(boardId, undefined, next));
 
-  if (query.isPending || catalog.isPending || routes.isPending) {
+  if (screen.status === 'pending') {
     return (
       <CanvasFrame
         label="Board settings"
@@ -109,7 +89,11 @@ function BoardConfigState({
       </CanvasFrame>
     );
   }
-  if (query.isError && query.error instanceof FactoryRequestError && query.error.code === 'board_not_found') {
+  if (
+    screen.status === 'error' &&
+    screen.error instanceof FactoryRequestError &&
+    screen.error.code === 'board_not_found'
+  ) {
     return (
       <StatusFrame boardId={boardId}>
         <EmptyState
@@ -119,34 +103,27 @@ function BoardConfigState({
       </StatusFrame>
     );
   }
-  if (query.isError) {
+  if (screen.status === 'error') {
     return (
       <StatusFrame boardId={boardId}>
         <LoadErrorState
           title="Couldn’t load this board"
-          error={query.error}
-          onRetry={() => void query.refetch()}
-          retrying={query.isFetching}
+          error={screen.error}
+          onRetry={screen.actions.onReload}
+          retrying={screen.retrying}
         />
       </StatusFrame>
     );
   }
+  const { data, actions } = screen;
   return (
     <BoardCanvas
       // A save or a reload answers with the next revision: the canvas starts over from it.
-      key={`${boardId}:${query.data.board.revision ?? 'code'}`}
+      key={`${boardId}:${data.response.board.revision ?? 'code'}`}
       factoryId={factoryId}
       boardId={boardId}
       phaseKey={phaseKey}
-      response={query.data}
-      boards={boards}
-      rules={routes.data}
-      order={order}
-      dryRun={dryRun}
-      skipped={skipped}
-      cards={cards?.phases}
-      tested={tested.data}
-      runners={runners}
+      {...data}
       focusPanel={
         focus && (
           <BoardSettingsFocusPanel
@@ -159,11 +136,8 @@ function BoardConfigState({
         )
       }
       leaveRequest={guard.leaveRequest}
-      onSave={save.mutateAsync}
-      onReset={reset.mutateAsync}
-      onDelete={remove.mutateAsync}
       onDirtyChange={guard.onDirtyChange}
-      onReload={() => void query.refetch()}
+      {...actions}
     />
   );
 }
