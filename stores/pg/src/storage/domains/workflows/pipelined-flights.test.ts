@@ -219,6 +219,8 @@ describe.each([
       await store.db.none(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     } finally {
       await store.close();
+      // The store doesn't end a pool it was given.
+      await pool.end();
     }
   });
 
@@ -1006,13 +1008,16 @@ describe('workflow writes behind a BEGIN the server refuses, on a pipelined pool
   const failingStore = () => {
     const pool = new Pool({ connectionString, pipeline: true, max: 1 });
     const sent: string[] = [];
-    const backend: { pid?: number } = {};
+    const backend: { pid?: number; brokenBegins: number } = { brokenBegins: 0 };
     pool.on('connect', client => {
       client.on('error', () => undefined);
       backend.pid = (client as unknown as { processID: number }).processID;
       const query = client.query.bind(client) as (...args: unknown[]) => unknown;
       (client as { query: unknown }).query = (...args: unknown[]) => {
-        if (args[0] === 'BEGIN') return query(brokenBegin, ...args.slice(1));
+        if (args[0] === 'BEGIN') {
+          backend.brokenBegins++;
+          return query(brokenBegin, ...args.slice(1));
+        }
         sent.push(typeof args[0] === 'string' ? args[0].trim() : '');
         return query(...args);
       };
@@ -1141,6 +1146,9 @@ describe('workflow writes behind a BEGIN the server refuses, on a pipelined pool
       );
       // dropUnusedStateEntries logs its failures instead of throwing them.
       expect(failed).toBe(write !== dropUnused);
+      // A live backend got the refused BEGIN, so the write failed there and not on connecting.
+      expect(backend.pid).toBeGreaterThan(0);
+      expect(backend.brokenBegins).toBe(1);
       // The failed BEGIN destroys the connection; the server runs what it already received before
       // its backend exits, so once the backend is gone, every statement sent behind BEGIN has run.
       await vi.waitFor(

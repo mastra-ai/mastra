@@ -110,6 +110,7 @@ describe.each([
     const pool = new Pool({ connectionString: url, max: 1, pipeline: true });
     const store = new PostgresStore({ id: 'pipeline-latency-failure', pool });
     try {
+      const rowsBefore = (await direct.query(`SELECT id, n FROM ${table} ORDER BY id`)).rows;
       const failure = await store.db
         .tx(t =>
           t.flight!(
@@ -123,8 +124,7 @@ describe.each([
         )
         .catch((error: unknown) => error);
       expect((failure as { code?: string }).code).toBe('23505');
-      const { rows } = await direct.query<{ n: number }>(`SELECT n FROM ${table} ORDER BY id`);
-      expect(rows.every(row => row.n < 100)).toBe(true);
+      expect((await direct.query(`SELECT id, n FROM ${table} ORDER BY id`)).rows).toEqual(rowsBefore);
       // The same connection, given back to the pool, runs the next transaction.
       const [{ n }] = await store.db.tx(t => t.flight!(() => [t.one<{ n: number }>('SELECT 1 AS n')]));
       expect(n).toBe(1);

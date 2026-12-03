@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { isWorkflowStepConflictError } from '@mastra/core/storage';
 import type { RunFence, WorkflowRunHeader, WorkflowsStorage } from '@mastra/core/storage';
 import type { StepResult } from '@mastra/core/workflows';
 import { Pool } from 'pg';
@@ -33,6 +34,16 @@ async function latencyProxy(name: string, listen: string) {
 }
 
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
+
+/** The append was expected to be rejected as completed; a resolved one measures the wrong path. */
+function completedConflictExpected(): never {
+  throw new Error('expected a completed step conflict, but the append resolved');
+}
+
+/** Swallows only the completed step conflict the case measures. */
+function rethrowUnlessCompleted(error: unknown): void {
+  if (!isWorkflowStepConflictError(error) || error.reason !== 'completed') throw error;
+}
 
 const workflowName = 'wf-latency';
 
@@ -120,7 +131,7 @@ const cases: Case[] = [
             steps: { first: result('running', 'e1') },
             startGuard: { eventId: 'e1' },
           })
-          .catch(() => undefined);
+          .then(completedConflictExpected, rethrowUnlessCompleted);
     },
   },
   {

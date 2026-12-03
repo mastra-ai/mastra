@@ -124,7 +124,10 @@ describe('the pipeline option of PostgresStore', () => {
           client.release();
           expect(client.pipeline).toBe(pipelined);
         }
-        expect(await checkedOutPipeline({ id: 'pipeline-primary', connectionString, pipeline: true })).toBe(true);
+        // The same store's own pool does take the option.
+        const primary = await store.pool.connect();
+        primary.release();
+        expect(primary.pipeline).toBe(true);
       } finally {
         connect.mockRestore();
         vi.restoreAllMocks();
@@ -257,8 +260,11 @@ describe.each([
   });
 
   afterAll(async () => {
-    await admin.query(`DROP TABLE IF EXISTS ${table}`);
-    await Promise.all([pool.end(), admin.end()]);
+    try {
+      await admin.query(`DROP TABLE IF EXISTS ${table}`);
+    } finally {
+      await Promise.all([pool.end(), admin.end()]);
+    }
   });
 
   it('commits what the callback wrote', async () => {
@@ -1065,12 +1071,15 @@ describe.each([
     });
 
     it('still stops a statement at the deadline', async () => {
+      // Long enough for the sleep to start, so the server's statement_timeout is what stops it.
       const error = await failure(
-        db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none('SELECT pg_sleep(2)')]), {
-          deadlineAt: Date.now() + 500,
+        db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none('SELECT pg_sleep(10)')]), {
+          deadlineAt: Date.now() + 2_000,
         }),
       );
       expect(error).toBeInstanceOf(TransactionDeadlineError);
+      expect(sqlOf(sent)).toContain('SELECT pg_sleep(10)');
+      expect(code((error as Error).cause)).toBe('57014');
       expect(await storedIds()).toEqual([]);
     });
   });
