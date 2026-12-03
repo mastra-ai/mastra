@@ -23,14 +23,14 @@ With a structuring model (`structuredOutput.model`), the structured result is bu
 
 **Migrating from the old strict-failure behavior**
 
-`errorStrategy` defaults to `'strict'`. Before, a durable or evented run whose answer failed validation finished with reason `stop` and no object. Now it fails, like a regular agent:
+`errorStrategy` defaults to `'strict'`. Before, a durable or evented run whose answer failed validation finished with reason `stop` and succeeded; only the stream reported the validation error. Now the run fails, like a regular agent:
 
 ```ts
 const result = await agent.stream('Extract the user', {
   structuredOutput: { schema: userSchema },
 });
 
-// Before: 'stop', and the object was missing
+// Before: 'stop', and the run succeeded; only the stream reported the validation error
 // After: 'error', with the validation error in `result.error`
 const finishReason = await result.finishReason;
 ```
