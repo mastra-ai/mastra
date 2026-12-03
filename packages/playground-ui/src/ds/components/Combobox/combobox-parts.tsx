@@ -383,35 +383,18 @@ type ComboboxChipsProps = BaseCombobox.InputGroup.Props & {
 };
 
 /**
- * Multi-select field: chips for the picked items, then ComboboxChipsInput. The chips and input wrap
- * inside their own area so the chevron keeps its place on the first row. While the field is one
- * line it keeps the pill shape of every other field; once chips wrap it takes the Textarea corner.
- * Past `maxLines` lines, the rest of the chips fold into "+N more".
+ * Folds the chips in `chipsRef` past `maxLines` lines: marks them `data-overflow` and inert, and counts them. Measured
+ * when the area or a chip resizes and when chips come and go, not on every render. The chips are whatever the caller
+ * renders, so they're read from the DOM by their slot. `moreSizerRef` is a copy of "+N more" at its widest.
  */
-function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines = 3, ...props }: ComboboxChipsProps) {
-  // On the inner chips area, so a caller's `ref` reaches the field without merging refs.
-  const chipsRef = React.useRef<HTMLDivElement>(null);
-  const moreSizerRef = React.useRef<HTMLSpanElement>(null);
-  const [multiline, setMultiline] = React.useState(false);
+function useChipOverflow(
+  chipsRef: React.RefObject<HTMLDivElement | null>,
+  moreSizerRef: React.RefObject<HTMLSpanElement | null>,
+  maxLines: number,
+) {
   const [chipCount, setChipCount] = React.useState(0);
   const [hiddenCount, setHiddenCount] = React.useState(0);
-  const moreLabelId = React.useId();
-  const [previousKey, nextKey] = useDirection() === 'rtl' ? ['ArrowRight', 'ArrowLeft'] : ['ArrowLeft', 'ArrowRight'];
 
-  React.useLayoutEffect(() => {
-    const field = chipsRef.current?.parentElement;
-    // No observer (e.g. jsdom in tests): the field keeps its one-row shape.
-    if (!field || typeof ResizeObserver === 'undefined') return;
-    // One row is the control height (the field's `min-height`); anything taller means the chips wrapped.
-    // The 1px slack absorbs subpixel rounding.
-    const rowHeight = parseFloat(getComputedStyle(field).minHeight) || 0;
-    const observer = new ResizeObserver(() => setMultiline(field.offsetHeight > rowHeight + 1));
-    observer.observe(field);
-    return () => observer.disconnect();
-  }, []);
-
-  // Folds the chips past `maxLines` lines. Measured when the area or a chip resizes and when chips come and go, not
-  // on every render. The chips are whatever the caller renders, so they're read from the DOM by their slot.
   React.useLayoutEffect(() => {
     const area = chipsRef.current;
     if (!area) return;
@@ -459,41 +442,83 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines 
       mutationObserver.disconnect();
       resizeObserver.disconnect();
     };
-  }, [maxLines]);
+  }, [chipsRef, moreSizerRef, maxLines]);
 
-  // Base UI moves between chips by index, hidden ones included; focus skips them instead.
-  function skipHiddenChips(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (hiddenCount === 0) return;
-    const area = event.currentTarget;
-    const input = area.querySelector(':scope > [data-slot=combobox-chip-input]');
-    const shown = area.querySelectorAll(':scope > [data-slot=combobox-chip]:not([data-overflow])');
-    const lastShown = shown.item(shown.length - 1);
-    const { key, target } = event;
-    if (target === input && input instanceof HTMLInputElement && key === previousKey && input.selectionStart === 0) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (lastShown instanceof HTMLElement) lastShown.focus();
-    } else if (target === lastShown && key === nextKey && input instanceof HTMLElement) {
-      event.preventDefault();
-      event.stopPropagation();
-      input.focus();
-    } else if (
-      target instanceof HTMLElement &&
-      target.dataset.slot === 'combobox-chip' &&
-      /^(Backspace|Delete)$/.test(key)
-    ) {
-      // Removing a chip focuses the one that takes its place, which was folded until the chips are measured again,
-      // so focus would drop to the page. Then it goes to that chip once shown, or the last one shown. A task, not a
-      // microtask: Base UI's handler runs in React's bubble listener, after a microtask queued here would.
-      const index = Array.prototype.indexOf.call(shown, target);
-      setTimeout(() => {
-        if (area.contains(document.activeElement)) return;
-        const nowShown = area.querySelectorAll(':scope > [data-slot=combobox-chip]:not([data-overflow])');
-        const next = nowShown.item(Math.min(index, nowShown.length - 1)) ?? input;
-        if (next instanceof HTMLElement) next.focus();
-      });
-    }
-  }
+  return { chipCount, hiddenCount };
+}
+
+const shownChipSelector = ':scope > [data-slot=combobox-chip]:not([data-overflow])';
+
+function shownChips(area: HTMLElement) {
+  return Array.from(area.querySelectorAll(shownChipSelector)).filter(
+    (chip): chip is HTMLElement => chip instanceof HTMLElement,
+  );
+}
+
+function chipsInputOf(area: HTMLElement) {
+  const input = area.querySelector(':scope > [data-slot=combobox-chip-input]');
+  return input instanceof HTMLInputElement ? input : null;
+}
+
+/** Takes the key from Base UI, which would focus a folded chip and leave focus where it was. */
+function moveFocus(event: React.KeyboardEvent, element: HTMLElement | null | undefined) {
+  event.preventDefault();
+  event.stopPropagation();
+  element?.focus();
+}
+
+/**
+ * Removing a chip focuses the one that takes its place, which stays folded until the chips are measured again, so
+ * focus would drop to the page. Then it goes to the chip now at `index` (or the last one shown, or the input). A task,
+ * not a microtask: Base UI's handler runs in React's bubble listener, after a microtask queued here would.
+ */
+function refocusAfterRemoval(area: HTMLElement, index: number) {
+  setTimeout(() => {
+    if (area.contains(document.activeElement)) return;
+    const shown = shownChips(area);
+    (shown[Math.min(index, shown.length - 1)] ?? chipsInputOf(area))?.focus();
+  });
+}
+
+/** Base UI moves between chips by index, folded ones included; focus skips them instead. */
+function skipHiddenChips(event: React.KeyboardEvent<HTMLDivElement>, previousKey: string, nextKey: string) {
+  const area = event.currentTarget;
+  const input = chipsInputOf(area);
+  const shown = shownChips(area);
+  const lastShown = shown[shown.length - 1];
+  const { key, target } = event;
+  if (target === input && key === previousKey && input.selectionStart === 0) return moveFocus(event, lastShown);
+  if (target === lastShown && key === nextKey) return moveFocus(event, input);
+  if (target instanceof HTMLElement && shown.includes(target) && (key === 'Backspace' || key === 'Delete'))
+    refocusAfterRemoval(area, shown.indexOf(target));
+}
+
+/**
+ * Multi-select field: chips for the picked items, then ComboboxChipsInput. The chips and input wrap
+ * inside their own area so the chevron keeps its place on the first row. While the field is one
+ * line it keeps the pill shape of every other field; once chips wrap it takes the Textarea corner.
+ * Past `maxLines` lines, the rest of the chips fold into "+N more".
+ */
+function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines = 3, ...props }: ComboboxChipsProps) {
+  // On the inner chips area, so a caller's `ref` reaches the field without merging refs.
+  const chipsRef = React.useRef<HTMLDivElement>(null);
+  const moreSizerRef = React.useRef<HTMLSpanElement>(null);
+  const [multiline, setMultiline] = React.useState(false);
+  const { chipCount, hiddenCount } = useChipOverflow(chipsRef, moreSizerRef, maxLines);
+  const moreLabelId = React.useId();
+  const [previousKey, nextKey] = useDirection() === 'rtl' ? ['ArrowRight', 'ArrowLeft'] : ['ArrowLeft', 'ArrowRight'];
+
+  React.useLayoutEffect(() => {
+    const field = chipsRef.current?.parentElement;
+    // No observer (e.g. jsdom in tests): the field keeps its one-row shape.
+    if (!field || typeof ResizeObserver === 'undefined') return;
+    // One row is the control height (the field's `min-height`); anything taller means the chips wrapped.
+    // The 1px slack absorbs subpixel rounding.
+    const rowHeight = parseFloat(getComputedStyle(field).minHeight) || 0;
+    const observer = new ResizeObserver(() => setMultiline(field.offsetHeight > rowHeight + 1));
+    observer.observe(field);
+    return () => observer.disconnect();
+  }, []);
 
   // Chips inside an InputGroup, like Base UI's multi-select example: the popup anchors to the group.
   return (
@@ -515,7 +540,7 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines 
       <BaseCombobox.Chips
         ref={chipsRef}
         aria-label={ariaLabel}
-        onKeyDownCapture={skipHiddenChips}
+        onKeyDownCapture={hiddenCount > 0 ? event => skipHiddenChips(event, previousKey, nextKey) : undefined}
         className={cn(
           'relative flex min-w-0 flex-1 flex-wrap gap-[3px]',
           // Folded chips leave the flow but keep their size for measuring; the input goes after "+N more".
