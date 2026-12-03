@@ -363,12 +363,10 @@ describe('CachingPubSub', () => {
 
     describe('extendExistingLogsOnly', () => {
       const topic = 'agent.stream.run-1';
-      let onUnlogged: ReturnType<typeof vi.fn>;
       let extendPubsub: CachingPubSub;
 
       beforeEach(() => {
-        onUnlogged = vi.fn();
-        extendPubsub = new CachingPubSub(innerPubsub, cache, { extendExistingLogsOnly: true, onUnlogged });
+        extendPubsub = new CachingPubSub(innerPubsub, cache, { extendExistingLogsOnly: true });
       });
 
       it('should deliver live and unnumbered without caching when the topic has no log', async () => {
@@ -383,8 +381,6 @@ describe('CachingPubSub', () => {
         expect(receivedEvents[0].index).toBeUndefined();
         expect(await extendPubsub.getHistory(topic)).toHaveLength(0);
         expect(await cache.get(`pubsub:${topic}:counter`)).toBeUndefined();
-        expect(onUnlogged).toHaveBeenCalledTimes(1);
-        expect(onUnlogged).toHaveBeenCalledWith(topic);
       });
 
       it('should append with the next index when the topic already has a log', async () => {
@@ -403,7 +399,6 @@ describe('CachingPubSub', () => {
           ['start', base],
           ['chunk', base + 1],
         ]);
-        expect(onUnlogged).not.toHaveBeenCalled();
       });
     });
   });

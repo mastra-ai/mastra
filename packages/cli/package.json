@@ -1,6 +1,6 @@
 {
   "name": "mastra",
-  "version": "1.41.0-alpha.20",
+  "version": "1.41.1-alpha.0",
   "license": "Apache-2.0",
   "description": "cli for mastra",
   "type": "module",
@@ -52,8 +52,8 @@
     "devtools"
   ],
   "dependencies": {
-    "@babel/parser": "^8.0.8",
-    "@babel/types": "^8.0.8",
+    "@babel/parser": "^8.1.3",
+    "@babel/types": "^8.1.3",
     "@clack/prompts": "^1.8.1",
     "@expo/devcert": "^1.2.2",
     "@mastra/deployer": "workspace:^",

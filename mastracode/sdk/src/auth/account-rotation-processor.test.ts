@@ -908,6 +908,39 @@ describe('AccountStartNoticeProcessor model routes', () => {
     expect(seeded.storage.getActiveAccount(PROVIDER)?.id).toBe(seeded.accountB.id);
     expect(args.writer.custom).not.toHaveBeenCalled();
   });
+
+  it('moves two runs that both started on a rate-limited account to the other one, with no model route', async () => {
+    const seeded = await makeTwoAccountStorage();
+    const startRun = async () => {
+      const requestContext = new RequestContext();
+      requestContext.set('controller', {
+        session: { modelId: 'anthropic/claude-fable-5', modeId: 'build' },
+        getState: () => ({}),
+      });
+      await new AccountStartNoticeProcessor({ credentialStore: seeded.storage }).processInput(
+        makeInputArgs(requestContext) as never,
+      );
+      return requestContext;
+    };
+    const first = await startRun();
+    const second = await startRun();
+    const processor = new AccountRotationProcessor({ credentialStore: seeded.storage, maxProcessorRetries: 22 });
+
+    // Both runs' calls went out on A. The first 429 moves the shared cursor to B before
+    // the second run's 429 arrives.
+    expect(await processor.processAPIError(makeArgs({ error: apiError(429), requestContext: first }) as any)).toEqual({
+      retry: true,
+    });
+    const secondFailure = makeArgs({ error: apiError(429), requestContext: second });
+    expect(await processor.processAPIError(secondFailure as any)).toEqual({ retry: true });
+
+    expect(getRequestAccountSelection(second, PROVIDER)).toBe(seeded.accountB.id);
+    expect(secondFailure.writer.custom.mock.calls[0][0].data).toMatchObject({
+      from: { id: seeded.accountA.id },
+      to: { id: seeded.accountB.id },
+    });
+    expect(seeded.storage.getActiveAccount(PROVIDER)?.id).toBe(seeded.accountB.id);
+  });
 });
 
 describe('model-route fallback parts', () => {

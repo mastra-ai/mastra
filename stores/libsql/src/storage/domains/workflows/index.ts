@@ -590,6 +590,12 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
           // Backs finding the runs built on a run's state, to detach them when it is deleted.
           `CREATE INDEX IF NOT EXISTS mastra_workflow_run_entries_state_base_idx ON ${TABLE_WORKFLOW_RUN_ENTRIES}
             (${STATE_BASE_WORKFLOW_EXPR}, ${STATE_BASE_RUN_EXPR}) WHERE kind = 'state-base'`,
+          // Backs resource-filtered listings and pagination counts over v1 snapshots and storage v2 runs.
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_snapshot_resourceid_createdat_idx ON ${TABLE_WORKFLOW_SNAPSHOT} (resourceId, createdAt DESC)`,
+          // Backs status-filtered v1 listings and counts; the expression is `listWorkflowRuns`' v1 status predicate.
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_snapshot_status_createdat_idx ON ${TABLE_WORKFLOW_SNAPSHOT} (json_extract(snapshot, '$.status'), createdAt DESC)`,
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_runs_resourceid_createdat_idx ON ${TABLE_WORKFLOW_RUNS} (resourceId, createdAt DESC)`,
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_runs_status_createdat_idx ON ${TABLE_WORKFLOW_RUNS} (status, createdAt DESC)`,
         ].map(sql => ({ sql, args: [] })),
         'write',
       ),

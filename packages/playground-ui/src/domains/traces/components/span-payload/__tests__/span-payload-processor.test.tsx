@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { SpanRecord } from '../../../types';
-import { SpanDataPanelView } from '../../span-data-panel-view';
+import { ComposedSpanPanel } from '../../__tests__/composed-span-panel';
 import { SpanInputRenderer } from '../span-input-renderers';
 import { SpanOutputRenderer } from '../span-output-renderers';
 import { getSpanOutputPayload, hasSpanInputPreview, hasSpanOutputPreview } from '../span-payload-registry';
@@ -161,7 +161,7 @@ const promptDiff = () => screen.getByRole('region', { name: 'Prompt' });
 
 describe('processor spans in the data panel', () => {
   const renderPanel = (span: SpanRecord) =>
-    renderWithProviders(<SpanDataPanelView traceId="t" spanId="s" span={span} />);
+    renderWithProviders(<ComposedSpanPanel traceId="t" spanId="s" span={span} />);
 
   it('previews the conversation the processor got in the Input tab', () => {
     renderPanel(processorInputSpan);

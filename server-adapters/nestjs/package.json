@@ -1,6 +1,6 @@
 {
   "name": "@mastra/nestjs",
-  "version": "0.3.4-alpha.20",
+  "version": "0.3.5-alpha.0",
   "description": "Mastra NestJS adapter for the server",
   "type": "module",
   "main": "dist/index.js",
