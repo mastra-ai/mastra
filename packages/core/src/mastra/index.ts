@@ -8052,6 +8052,21 @@ export class Mastra<
     await this.#pubsub.unsubscribe(topic, this.#ackingTopicListener(listener));
   }
 
+  /**
+   * @internal Registers what a workflow event may need on this instance: the durable loop
+   * workflow of every agent added so far, and the experiment workflow for experiment events.
+   * Workers that process this instance's events with their own processor call it before each event;
+   * it does the same setup handleWorkflowEvent does.
+   */
+  async __prepareWorkflowEvent(event: Event): Promise<void> {
+    this.#initializeDurableAgents();
+    // A process that never started the experiment (e.g. one handling a pushed
+    // event per request) still has to resolve the experiment workflow.
+    if (event.data?.workflowId === EXPERIMENT_WORKFLOW_ID) {
+      await this.__ensureExperimentWorkflow();
+    }
+  }
+
   /** Build native durable agents' engines and register their workflows, so event ownership checks can find them. */
   /**
    * @internal Registers the durable loop workflow of every agent added so far. Workers that
