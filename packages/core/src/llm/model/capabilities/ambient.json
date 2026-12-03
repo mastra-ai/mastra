@@ -41,11 +41,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "google/gemma-4-26b-a4b-it": [
-      {
-        "type": "toggle"
-      }
-    ],
     "qwen/qwen3.6-27b": [
       {
         "type": "toggle"
@@ -58,6 +53,11 @@
       {
         "type": "effort",
         "values": ["low", "medium", "xhigh"]
+      }
+    ],
+    "google/gemma-4-26b-a4b-it": [
+      {
+        "type": "toggle"
       }
     ]
   }

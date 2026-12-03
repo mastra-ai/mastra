@@ -15,13 +15,13 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "dolly1-security": [
+    "dolly2-security": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "dolly2-security": [
+    "dolly1-security": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
