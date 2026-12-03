@@ -3490,6 +3490,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     );
                     break;
                   }
+                  // A cancellation that arrived during the release publishes nothing more.
+                  if (executionAbortSignal?.aborted) break;
                   if (r.part != null) await emitChunkEvent(pubsub, runId, r.part, true);
                 }
               }
