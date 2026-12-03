@@ -278,6 +278,41 @@ export async function writeProducedThreadParts(
   }
 }
 
+/**
+ * How long a terminal thread write outside the producer queue may take before its caller goes on. Settle has the
+ * snapshot delete and the claim and lease releases after it, and the agent its own run-stream terminal, which its
+ * caller's stream waits for.
+ */
+export const PRODUCED_THREAD_WRITE_TIMEOUT_MS = 5_000;
+
+/**
+ * Run a thread write of a terminal outside the producer queue, waiting at most
+ * {@link PRODUCED_THREAD_WRITE_TIMEOUT_MS}. A failed or late write only logs: what follows it (a run-stream terminal
+ * the caller's own stream waits for, a lease release) must happen either way, and followers that miss the write still
+ * have their lease check.
+ */
+export async function boundedThreadWrite(
+  write: () => Promise<void>,
+  onFailure: (error: unknown) => void,
+): Promise<void> {
+  const writing = write();
+  writing.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`A thread write took over ${PRODUCED_THREAD_WRITE_TIMEOUT_MS}ms`)),
+      PRODUCED_THREAD_WRITE_TIMEOUT_MS,
+    );
+  });
+  try {
+    await Promise.race([writing, timedOut]);
+  } catch (error) {
+    onFailure(error);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Route this run's stream events through its execution-bound producer; other topics pass through unchanged. */
 export function withExecutionStreamProducer(
   pubsub: PubSub,
