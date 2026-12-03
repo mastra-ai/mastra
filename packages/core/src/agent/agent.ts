@@ -14715,6 +14715,7 @@ export class Agent<
         threadRegistration !== undefined &&
         this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true);
       this.#setClaimThreadStream(requestContext, runId, executionFence, threadRegistration, producedRecovery);
+      if (producedRecovery) this.#detachProducedRunOnShutdown(registryEntry, executionFence);
       if (producedRecovery) {
         // A recovered stream is new to followers and has no `start` of its own; the relay used to open a resumed
         // stream with a synthetic one, and a produced one gets it from here, before any worker writes to it.
@@ -15107,6 +15108,27 @@ export class Agent<
       return result;
     } finally {
       this.executionEngine.releaseRun(workflow, runId, run, result?.status);
+    }
+  }
+
+  /**
+   * Mark a resumed or recovered produced run as one whose execution other processes may hold, as a first start marks
+   * a shared execution. Shutdown then detaches from the run instead of abandoning its claim: the workers keep running
+   * it and write its output to the thread, as for a run this process started.
+   * @param entry - The registry entry of the resume or recovery driving the run here. A resume keeps its own entry
+   *   next to the global one shutdown reads, so both are marked.
+   */
+  #detachProducedRunOnShutdown(entry: RunRegistryEntry | undefined, executionFence: ExecutionFence): void {
+    const { sharedExecution } = this.executionEngine.prepareExecution(
+      this.#mastra?.pubsub ?? this.getPubSub(),
+      executionFence,
+      this.workflowEngine,
+      this.logger,
+      this.guardrailLogger,
+    );
+    if (!sharedExecution) return;
+    for (const registered of new Set([entry, getRunRegistryEntry(executionFence.runId, this.#mastra)])) {
+      if (registered) registered.eventedExecution = true;
     }
   }
 
@@ -16867,6 +16889,7 @@ export class Agent<
         .then(async ([, threadStream]) => {
           // The claim was set before the stream existed; it now names the stream, still ahead of the dispatch.
           this.#setClaimThreadStream(resumeRequestContext, runId, executionFence, threadStream, threadStream?.produced);
+          if (threadStream?.produced) this.#detachProducedRunOnShutdown(entry, executionFence);
           if (threadStream?.produced && !threadStream.continued) {
             // A resume emits no `start` of its own. The relay opens a resumed stream with a synthetic one so followers
             // see the run running again; a produced stream gets it from here, before any worker writes to it.
