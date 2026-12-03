@@ -1,3 +1,4 @@
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
 import type { KnowledgeStorage, KnowledgeSequencesStorage } from '@mastra/core/storage';
 import {
   KnowledgeNotFoundError,
@@ -15,6 +16,7 @@ import {
   KnowledgeSequenceTooManyChildrenError,
   MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN,
+  MastraCompositeStore,
 } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 
@@ -764,6 +766,151 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       ).rejects.toThrow('roll back');
       const read = await sequencesOf(store).listItems({ sequenceId: page.id, read: 'all', limit: 10 });
       expect(read.items).toEqual([]);
+    });
+
+    it('holds off item writes in other transactions until the locking transaction ends', async () => {
+      const { store, page, item } = await setup();
+      const written = await item('a', 1);
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      let locked!: () => void;
+      const lockTaken = new Promise<void>(resolve => (locked = resolve));
+      const first = store.transaction(async tx => {
+        const record = await sequencesOf(tx).lockSequence({ sequenceId: page.id });
+        expect(record).toMatchObject({ pageId: page.id, orderBy: 'timeline' });
+        locked();
+        await released;
+        await sequencesOf(tx).upsertItem({
+          resolvedSchema: null,
+          sequenceId: page.id,
+          externalId: 'a',
+          occurredAt: at(1),
+          editedAt: at(2),
+          body: 'first',
+          writtenBy: importer,
+        });
+      });
+      await lockTaken;
+      let secondDone = false;
+      const second = store
+        .transaction(tx =>
+          sequencesOf(tx).upsertItem({
+            resolvedSchema: null,
+            sequenceId: page.id,
+            externalId: 'a',
+            occurredAt: at(1),
+            editedAt: at(3),
+            body: 'second',
+            writtenBy: 'importer:linear',
+          }),
+        )
+        .then(() => {
+          secondDone = true;
+        });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      const doneWhileLocked = secondDone;
+      release();
+      await first;
+      await second;
+      expect(doneWhileLocked).toBe(false);
+      const now = await sequencesOf(store).getItem({ sequenceId: page.id, id: written.item.id, read: 'all' });
+      expect(now).toMatchObject({ body: 'second', writtenBy: 'importer:linear', version: 3 });
+    });
+
+    it('locks nothing and returns null for a sequence that is not live', async () => {
+      const { store, scope, page } = await setup();
+      const plain = await store.createPage({ parentId: scope.id, name: 'Plain', provenance: host });
+      expect(await store.transaction(tx => sequencesOf(tx).lockSequence({ sequenceId: plain.id }))).toBeNull();
+      const live = await store.getPage({ id: page.id, read: 'all' });
+      await store.deletePage({ id: page.id, expectedVersion: live!.version, deletedBy: 'host' });
+      expect(await store.transaction(tx => sequencesOf(tx).lockSequence({ sequenceId: page.id }))).toBeNull();
+    });
+
+    describe('agent item writes and a concurrent importer flush', () => {
+      // The importer's flush starts just after the agent read the item its write depends on, inside
+      // the agent's transaction, and runs in its own transaction as the importer host's does.
+      async function race(op: 'edit' | 'remove' | 'reply') {
+        const { store } = await setup();
+        const storage = new MastraCompositeStore({ id: 'agent-item-race', domains: { knowledge: store } });
+        const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+        const tools = knowledge.createTools();
+        const resourceId = `u-${Math.random().toString(36).slice(2, 10)}`;
+        const call = async (tool: string, input: Record<string, unknown>): Promise<any> =>
+          tools[tool]!.execute!(
+            input as never,
+            { agent: { agentId: 'a', resourceId, threadId: `t-${resourceId}` } } as never,
+          );
+        const { page } = await call('knowledge_page', { op: 'write', scope: `resource:${resourceId}`, name: 'Log' });
+        await sequencesOf(store).markSequence({ pageId: page.id, orderBy: 'timeline' });
+        const { item } = await call('knowledge_sequence', { op: 'append', in: page.ref, body: 'mine' });
+        const flush = () =>
+          store.transaction<unknown>(tx =>
+            op === 'reply'
+              ? sequencesOf(tx).removeItems({
+                  sequenceId: page.id,
+                  items: [{ externalId: item.externalId, writtenBy: importer }],
+                })
+              : sequencesOf(tx).upsertItems({
+                  sequenceId: page.id,
+                  items: [
+                    {
+                      resolvedSchema: null,
+                      externalId: item.externalId,
+                      occurredAt: new Date(item.occurredAt),
+                      editedAt: new Date(Date.now() + 60_000),
+                      body: 'imported',
+                      writtenBy: importer,
+                    },
+                  ],
+                }),
+          );
+        const proto = Object.getPrototypeOf(sequencesOf(store)) as KnowledgeSequencesStorage;
+        const read = proto.getItemsByExternalId;
+        let flushed: Promise<unknown> | undefined;
+        let flushedDuringWrite = false;
+        proto.getItemsByExternalId = async function (this: KnowledgeSequencesStorage, input) {
+          const found = await read.call(this, input);
+          if (!flushed) {
+            flushed = flush().then(() => (flushedDuringWrite = true));
+            await Promise.race([flushed, new Promise(resolve => setTimeout(resolve, 200))]);
+          }
+          return found;
+        };
+        try {
+          const input =
+            op === 'reply'
+              ? { op: 'append', in: page.ref, parent: item.ref, body: 'reply' }
+              : op === 'edit'
+                ? { op, item: item.ref, version: item.version, body: 'agent edit' }
+                : { op, item: item.ref, version: item.version };
+          const result = await call('knowledge_sequence', input);
+          const flushedFirst = flushedDuringWrite;
+          await flushed;
+          const now = await sequencesOf(store).getItemsByExternalId({
+            sequenceId: page.id,
+            externalIds: [item.externalId],
+          });
+          return { result, flushedFirst, now: now.get(item.externalId)! };
+        } finally {
+          proto.getItemsByExternalId = read;
+        }
+      }
+
+      it.each(['edit', 'remove'] as const)('holds the flush off until the agent %s commits', async op => {
+        const { result, flushedFirst, now } = await race(op);
+        expect(flushedFirst).toBe(false);
+        expect(result).toHaveProperty(op === 'edit' ? 'item' : 'removed');
+        // The flush ran after the agent's write: an edit is then overwritten, a removal stays removed.
+        if (op === 'edit') expect(now).toMatchObject({ body: 'imported', writtenBy: importer });
+        else expect(now).toMatchObject({ writtenBy: 'agent:a', deletedAt: expect.any(Date) });
+      });
+
+      it('holds a root removal off until the reply under it commits', async () => {
+        const { result, flushedFirst, now } = await race('reply');
+        expect(flushedFirst).toBe(false);
+        expect(result).toHaveProperty('item');
+        expect(now.deletedAt).not.toBeNull();
+      });
     });
 
     it('refuses a read limit over 100 and an invalid time', async () => {

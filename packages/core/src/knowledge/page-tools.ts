@@ -2426,27 +2426,29 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const anchor = async (ref: string | undefined, page: KnowledgePage) =>
         ref === undefined ? undefined : (await itemAt(ref, page)).item.externalId;
       // Writes only while the page still sits in the scope the run was authorized on: a move between
-      // the check and the write refuses it instead of writing under the old scope's role. `write`
-      // rechecks its own preconditions on the locked rows; the ref comes back from the same
-      // transaction, so a committed write always returns a ref that names where the page is now.
+      // the check and the write refuses it instead of writing under the old scope's role. The
+      // sequence lock, taken after the page lock, holds off every other item writer (importers take
+      // only that one), so `write` rechecks its preconditions on items no one can change before it
+      // commits. The ref comes back from the same transaction, so a committed write always returns a
+      // ref that names where the page is now.
       const bound = <T>(
         page: KnowledgePage,
-        write: (tx: KnowledgeSequencesStorage) => Promise<T>,
+        write: (tx: KnowledgeSequencesStorage, locked: KnowledgeSequenceRecord) => Promise<T>,
       ): Promise<{ result: T; ref: string }> =>
         run.storage.transaction(async tx => {
           await tx.lockPages([page.id]);
           const now = await tx.getPage({ id: page.id, read: run.read });
-          if (!now || now.deletedAt || now.scopeId !== page.scopeId) {
+          const locked = await tx.sequences!.lockSequence({ sequenceId: page.id });
+          if (!now || now.deletedAt || now.scopeId !== page.scopeId || !locked) {
             throw new Error(`Knowledge page "${page.id}" moved or was removed while writing to it; read it again.`);
           }
-          const result = await write(tx.sequences!);
+          const result = await write(tx.sequences!, locked);
           const { refs } = await knowledgePageRefs(tx, run.read, [now]);
           return { result, ref: refs.get(now.id) ?? now.id };
         });
       // The item schema the write was checked against is still the sequence's.
-      const sameSchema = async (tx: KnowledgeSequencesStorage, sequence: KnowledgeSequenceRecord) => {
-        const current = await tx.getSequence({ pageId: sequence.pageId });
-        if (!current || current.itemSchema !== sequence.itemSchema) {
+      const sameSchema = (locked: KnowledgeSequenceRecord, sequence: KnowledgeSequenceRecord) => {
+        if (locked.itemSchema !== sequence.itemSchema) {
           throw new Error(
             "knowledge_sequence: this sequence's item schema changed while writing to it; read it again.",
           );
@@ -2494,8 +2496,8 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         }
         const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
         const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
-        const { result, ref } = await bound(page, async tx => {
-          await sameSchema(tx, sequence);
+        const { result, ref } = await bound(page, async (tx, locked) => {
+          sameSchema(locked, sequence);
           if (parent && !(await liveItem(tx, page.id, parent.externalId))) throw deletedParent();
           const [one] = await tx.upsertItems({
             sequenceId: page.id,
@@ -2552,9 +2554,9 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const resolvedSchema = await itemWriteSchema(host, sequence);
       const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
       const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
-      const { result, ref } = await bound(page, async tx => {
+      const { result, ref } = await bound(page, async (tx, locked) => {
         const now = await stillYours(tx);
-        await sameSchema(tx, sequence);
+        sameSchema(locked, sequence);
         const [one] = await tx.upsertItems({
           sequenceId: page.id,
           items: [

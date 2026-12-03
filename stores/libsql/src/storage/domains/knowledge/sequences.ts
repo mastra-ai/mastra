@@ -486,6 +486,15 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
+  /** A LibSQL write transaction holds the database's one write lock, so it already holds off the others. */
+  async lockSequence({ sequenceId }: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null> {
+    const { rows } = await this.#read.execute({
+      sql: `SELECT t.* FROM "${T.sequences}" t JOIN "${PAGES}" p ON p.id = t.pageId WHERE t.pageId = ? AND p.deletedAt IS NULL`,
+      args: [sequenceId],
+    });
+    return rows[0] ? toSequence(rows[0]) : null;
+  }
+
   async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
     if (pageIds.length === 0) return [];
     const { rows } = await this.#read.execute({

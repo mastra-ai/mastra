@@ -267,6 +267,13 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return record;
   }
 
+  /** The owning store runs write transactions one at a time, so a transaction already holds off the others. */
+  async lockSequence({ sequenceId }: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null> {
+    const found = this.lookup(sequenceId);
+    if (!found || found.page.deletedAt) return null;
+    return this.getSequence({ pageId: sequenceId });
+  }
+
   #positioned(sequenceId: string, skip: string): KnowledgeSequenceItemRecord[] {
     return [...this.#s.items.values()]
       .filter(item => item.sequenceId === sequenceId && item.externalId !== skip && item.position !== null)

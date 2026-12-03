@@ -472,6 +472,13 @@ export abstract class KnowledgeSequencesStorage {
   abstract markSequence(input: MarkKnowledgeSequenceInput): Promise<{ status: 'created' | 'unchanged' | 'updated' }>;
   /** What the page was marked with, live or deleted, or null when it isn't a sequence. For the host; no read scope. */
   abstract getSequence(input: { pageId: string }): Promise<KnowledgeSequenceRecord | null>;
+  /**
+   * Inside a write transaction (`storage.transaction`): holds off item writes on the sequence in every
+   * other transaction until this one ends, and returns what the sequence is marked with, read under
+   * the lock. Null, locking nothing, when it isn't a live sequence. Take it after any lock on the
+   * sequence page (`lockPages`), never before, and before reading the items a write depends on.
+   */
+  abstract lockSequence(input: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null>;
   /** The sequences among `pageIds`, live or deleted. */
   abstract listSequenceIds(input: { pageIds: string[] }): Promise<string[]>;
   /**

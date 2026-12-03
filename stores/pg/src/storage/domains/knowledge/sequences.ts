@@ -563,6 +563,14 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
+  async lockSequence({ sequenceId }: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null> {
+    const row = await this.#client.oneOrNone(
+      `SELECT t.* FROM ${this.#t.sequences} t JOIN ${this.#t.pages} p ON p."id" = t."pageId" WHERE t."pageId" = $1 AND p."deletedAt" IS NULL FOR UPDATE OF t`,
+      [sequenceId],
+    );
+    return row ? toSequence(row) : null;
+  }
+
   async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
     if (pageIds.length === 0) return [];
     const rows = await this.#client.any(`SELECT "pageId" FROM ${this.#t.sequences} WHERE "pageId" = ANY($1::text[])`, [
