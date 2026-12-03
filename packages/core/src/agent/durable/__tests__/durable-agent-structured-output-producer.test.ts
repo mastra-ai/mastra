@@ -223,10 +223,11 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(results[0]!.data.object).toEqual(answer);
   });
 
-  // processOutputStep runs after the model stream, so an answer it blocks without a retry has
-  // already been published, as on plain. The step-finish that follows carries the tripwire, which
-  // is how a reader without the schema learns the answer was rejected.
-  it('gives a reader without the schema the blocked object, then the tripwire step-finish', async () => {
+  // A reader of the run topic treats an object-result as the final structured result and may forward
+  // it at once, so a tripwire after it cannot take it back. The step therefore publishes the result
+  // only once processOutputStep accepted the answer: a blocked answer reaches this reader as the
+  // step-finish with the tripwire alone. Plain still emits it to its caller (COR-1709).
+  it('gives a reader without the schema no object for an answer processOutputStep blocks', async () => {
     const { tail, full } = await runTurn(engine, {
       model: answerModel(JSON.stringify({ city: 'Lyon' })),
       structuredOutput: { schema: z.object({ city: z.string() }) },
@@ -241,12 +242,38 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     });
 
     expect(full.finishReason).toBe('tripwire');
-    expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([{ city: 'Lyon' }]);
-    const types = tail.types();
-    expect(types.indexOf('object-result')).toBeLessThan(types.indexOf('step-finish'));
+    expect(full.object).toBeUndefined();
+    expect(tail.ofType('object-result')).toEqual([]);
     const stepFinish = tail.ofType('step-finish').at(-1)!.data.payload;
     expect(stepFinish.stepResult.reason).toBe('tripwire');
     expect(stepFinish.output.steps.at(-1).tripwire.reason).toBe('Answer rejected');
+  });
+
+  // Data a processor writes while it judges the answer goes out as it is written; the accepted
+  // answer's object-result follows it, still before the step-finish. Plain emits the result first,
+  // because it does not hold it for processOutputStep (COR-1709).
+  it('publishes the accepted object after data processOutputStep wrote, before step-finish', async () => {
+    const { tail, full } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ city: 'Paris' })),
+      structuredOutput: { schema: z.object({ city: z.string() }) },
+      outputProcessors: [
+        {
+          id: 'review-answer',
+          processOutputStep: async ({ writer, messageList }) => {
+            await writer?.custom({ type: 'data-review', data: { verdict: 'accepted' } });
+            return messageList;
+          },
+        },
+      ],
+    });
+
+    expect(full.object).toEqual({ city: 'Paris' });
+    const types = tail.types();
+    expect(types.filter(type => ['data-review', 'object-result', 'step-finish'].includes(type))).toEqual([
+      'data-review',
+      'object-result',
+      'step-finish',
+    ]);
   });
 
   // The object must match what readers were shown: a processor that redacts text redacts the object too.

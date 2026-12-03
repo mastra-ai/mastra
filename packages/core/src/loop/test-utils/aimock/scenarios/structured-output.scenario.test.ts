@@ -168,11 +168,47 @@ describeForAllEngines(
       expect(assistant.map(message => message.content.metadata?.structuredOutput)).toEqual([accepted]);
     });
 
-    // COR-1547: a processOutputStep that blocks the answer without a retry also runs after the
-    // model stream, so on every engine the blocked answer's object-result is already out before the
-    // step-finish that reports the tripwire. As on plain, the stream reader settles `output.object`
-    // with that object (it only drops it for a retry), and nothing is saved.
-    it('emits the blocked object before the tripwire when processOutputStep rejects an answer', async () => {
+    // COR-1547: an answer processOutputStep accepts gets its object-result before the step ends on
+    // every engine; the durable engines publish it once processOutputStep has accepted the answer.
+    it('emits the accepted object before step-finish when processOutputStep accepts the answer', async () => {
+      const accepted = { city: 'Paris' };
+      const acceptAnswer: Processor = {
+        id: 'accept-answer',
+        processOutputStep: async ({ messageList }) => messageList,
+      };
+
+      const { output, chunks } = await runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'Which city?',
+        structuredOutput: { schema: z.object({ city: z.string() }) },
+        outputProcessors: [acceptAnswer],
+        collectChunks: true,
+        fixtures: m => {
+          m.on({ endpoint: 'chat' }, { content: JSON.stringify(accepted) });
+        },
+      });
+
+      const frames = chunks
+        .filter(chunk => ['object-result', 'step-finish', 'finish'].includes(chunk.type))
+        .map(chunk =>
+          chunk.type === 'object-result'
+            ? (chunk as { object?: { city?: string } }).object?.city
+            : `${chunk.type}:${(chunk as { payload: { stepResult: { reason: string } } }).payload.stepResult.reason}`,
+        );
+      expect(frames).toEqual(['Paris', 'step-finish:stop', 'finish:stop']);
+      expect(await output.object).toEqual(accepted);
+    });
+
+    // A processOutputStep that blocks the answer without a retry runs after the model stream. On
+    // plain the blocked answer's object-result is already out by then, and the stream reader settles
+    // `output.object` with it (it only drops it for a retry). The durable engines hold the result
+    // until processOutputStep accepts the answer, so a blocked answer publishes none and the caller's
+    // object is undefined. Known difference, kept until COR-1709 decides what plain should do.
+    const BLOCKED_ANSWER_FRAMES = isDurableEngineVariant(engine)
+      ? ['step-finish:tripwire', 'finish:tripwire']
+      : ['Lyon', 'step-finish:tripwire', 'finish:tripwire'];
+    it('publishes a blocked answer as a final object only on plain (COR-1709)', async () => {
       const llm = getMock();
       const blocked = { city: 'Lyon' };
       const blockAnswer: Processor = {
@@ -207,9 +243,9 @@ describeForAllEngines(
               ? `${chunk.type}:${(chunk as { payload: { stepResult: { reason: string } } }).payload.stepResult.reason}`
               : chunk.type,
         );
-      expect(frames).toEqual(['Lyon', 'step-finish:tripwire', 'finish:tripwire']);
+      expect(frames).toEqual(BLOCKED_ANSWER_FRAMES);
       expect(await output.finishReason).toBe('tripwire');
-      expect(await output.object).toEqual(blocked);
+      expect(await output.object).toEqual(isDurableEngineVariant(engine) ? undefined : blocked);
 
       const { messages } = await memory.recall({ threadId: 'block-thread', resourceId: 'block-user' });
       expect(messages.filter(message => message.role === 'assistant')).toEqual([]);
