@@ -52,7 +52,6 @@ export function flowRuleLine(
     label: line.label,
     conditions: conditionLines(line.rule.when, everythingOn(line.event), phaseOptions(board)),
     filed: line.filed,
-    skipsOutsiders: line.skipsOutsiders,
     movesCardsOnly: line.movesCardsOnly,
     notes: ruleNotes(line),
     place: lanes.note(line),

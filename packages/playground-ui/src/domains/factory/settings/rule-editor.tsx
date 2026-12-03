@@ -117,9 +117,9 @@ export function RuleEditor({
         : { on: next },
     );
 
-  // The rule moves cards on pull request events for whoever opened them, so it can narrow itself to trusted authors.
+  // The rule acts on pull request events whoever sent them, so it can narrow itself to people with write access.
   const addTrustedCondition = () => {
-    const trusted: RuleCondition = { field: 'pullRequest.trusted', operator: 'equals', value: true };
+    const trusted: RuleCondition = { field: 'actor.trusted', operator: 'equals', value: true };
     change({ when: withCondition(current.when, trusted), incomplete: false });
     setResets(count => count + 1);
   };
@@ -174,8 +174,7 @@ export function RuleEditor({
   const skips = new Map(skipped.data?.skipped.map((entry): [string, RuleSkips] => [entry.routeId, entry]));
   const lines = rule ? ruleLines(boardRules, { filed, skips }) : [];
   const own = lines.filter(line => line.rule.id === rule?.id);
-  const gated = rule?.outsiderPullRequestsGated === true;
-  const outsiders = !gated && matchesOutsiderPullRequests(current.on, current.when);
+  const outsiders = matchesOutsiderPullRequests(current.on, current.when);
   const at = order.data?.boards.findIndex(candidate => candidate.boardKey === board.id) ?? -1;
   const before = at > 0 && order.data ? order.data.boards.slice(0, at).map(candidate => candidate.name) : [];
 
@@ -251,7 +250,6 @@ export function RuleEditor({
       onTarget={target => change(target)}
       onDiscard={discard}
       onSave={save}
-      onUngate={() => rule && instant(writes.ungate(rule))}
       onOpenRule={id => onFocus({ rule: id })}
       onMoveRule={(event, from, to) => instant(writes.move(board.id, event, from, to))}
       onAddRule={event => onFocus({ newRule: { on: event, board: board.id } })}

@@ -1263,6 +1263,18 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    const refs = [...new Set(input.refs)];
+    const targets = [...new Set(input.toPageIds)];
+    if (!refs.length || !targets.length) return [];
+    const rows = await this.#query(
+      this.#read,
+      `SELECT DISTINCT fromPageId FROM ${T.links} WHERE toPageId IN ${JV} AND ref IN ${JV}`,
+      [jsonList(targets), jsonList(refs)],
+    );
+    return rows.map(row => String(row.fromPageId));
+  }
+
   /**
    * Every resolved link touching `ids` whose both ends are live and readable, one row per
    * (from, to, kind); no self-links. Note links go through the same visible-note rule as listNotes.

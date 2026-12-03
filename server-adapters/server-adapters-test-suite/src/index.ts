@@ -43,3 +43,7 @@ export {
   createCustomRouteDisconnectTestSuite,
   type CustomRouteDisconnectTestSuiteConfig,
 } from './custom-route-disconnect-test-suite';
+export {
+  createBuiltinMCPServerCardTestSuite,
+  type BuiltinMCPServerCardTestSuiteConfig,
+} from './builtin-mcp-server-card-test-suite';

@@ -105,17 +105,68 @@ export const PULL_REQUEST_CLOSED_ISSUE_ROUTE: StoredIntakeRouteInput = {
   target: { boardKey: 'work', phaseKey: 'intake' },
 };
 
-/** A push to a pull request in review restarts its review in Review. */
-export const PULL_REQUEST_UPDATED_ROUTE: StoredIntakeRouteInput = {
-  name: 'Pushes to a reviewed pull request re-review it',
-  on: ['pull_request.synchronized'],
+/**
+ * A card's session opening its pull request takes the card to Review: the integration only asks
+ * once the build is out (from Building, or self-review that approved the head it opens with). Only
+ * one opened by someone with write access, or Factory: a card can be matched by branch alone, and
+ * a fork's pull request must not move it. Another pull request that merely closes the card's issue is
+ * `LINKED_PULL_REQUEST_ROUTE`'s to decide, so this one leaves it alone.
+ */
+export const PULL_REQUEST_OPENED_ROUTE: StoredIntakeRouteInput = {
+  name: "Pull requests a card's session opens go to Review",
+  on: ['pull_request.opened'],
+  when: {
+    operator: 'AND',
+    conditions: [
+      { field: 'source.kind', operator: 'not_equals', value: 'pull_request' },
+      { field: 'actor.trusted', operator: 'equals', value: true },
+      { field: 'pullRequest.closesIssue', operator: 'not_equals', value: true },
+    ],
+  },
   target: { boardKey: 'work', phaseKey: 'pr-review' },
 };
 
-/** A maintainer asking Factory to review a pull request again sends it to Review. */
+/**
+ * A push to a reviewed pull request restarts its review in Review. Not while the card waits in
+ * Intake: no pass has started there, so the push is just more of the code the first pass will
+ * read. Only a push by someone with write access (or Factory): a fork's author controls its head
+ * branch, and must not be able to start review passes on demand. A maintainer can still request one.
+ */
+export const PULL_REQUEST_UPDATED_ROUTE: StoredIntakeRouteInput = {
+  name: 'Pushes to a reviewed pull request re-review it',
+  on: ['pull_request.synchronized'],
+  when: {
+    operator: 'AND',
+    conditions: [
+      { field: 'card.phase', operator: 'not_in', value: ['intake'] },
+      { field: 'actor.trusted', operator: 'equals', value: true },
+    ],
+  },
+  target: { boardKey: 'work', phaseKey: 'pr-review' },
+};
+
+/**
+ * A maintainer asking Factory to review a pull request again sends it to Review: a requester with
+ * write access, for a trusted author's pull request or the one the card works on. On an issue's
+ * card, a maintainer vouches for an outsider's linked pull request by picking it ("Use this pull
+ * request"); a review request alone does not.
+ */
 export const PULL_REQUEST_REVIEW_REQUESTED_ROUTE: StoredIntakeRouteInput = {
   name: 'Requested reviews go to Review',
   on: ['pull_request.review_requested'],
+  when: {
+    operator: 'AND',
+    conditions: [
+      { field: 'actor.trusted', operator: 'equals', value: true },
+      {
+        operator: 'OR',
+        conditions: [
+          { field: 'pullRequest.trusted', operator: 'equals', value: true },
+          { field: 'pullRequest.working', operator: 'equals', value: true },
+        ],
+      },
+    ],
+  },
   target: { boardKey: 'work', phaseKey: 'pr-review' },
 };
 
@@ -199,6 +250,28 @@ export const DEFAULT_INTAKE_ROUTES: readonly {
   { key: 'pull-request-closed-issue', route: PULL_REQUEST_CLOSED_ISSUE_ROUTE },
   { key: 'pull-request-updated', route: PULL_REQUEST_UPDATED_ROUTE },
   { key: 'pull-request-review-requested', route: PULL_REQUEST_REVIEW_REQUESTED_ROUTE },
+  { key: 'pull-request-opened', route: PULL_REQUEST_OPENED_ROUTE },
   { key: LINKED_PULL_REQUEST_ROUTE_KEY, route: LINKED_PULL_REQUEST_ROUTE },
   { key: 'everything-else', route: CATCH_ALL_INTAKE_ROUTE },
 ];
+
+/**
+ * The default routes for pull request events only a route moves a card on (opened, pushed to,
+ * review requested), as a dispatcher with no stored routes reads them: the same Work moves a
+ * project starts with, so a deployment without stored boards keeps them, trust conditions included.
+ */
+export const BUILT_IN_PULL_REQUEST_ROUTES = DEFAULT_INTAKE_ROUTES.filter(({ route }) =>
+  [PULL_REQUEST_UPDATED_ROUTE, PULL_REQUEST_REVIEW_REQUESTED_ROUTE, PULL_REQUEST_OPENED_ROUTE].includes(route),
+).map(({ key, route }) => ({
+  id: `built-in:${key}`,
+  name: route.name,
+  enabled: true,
+  when: route.when ?? null,
+  on: route.on ?? [],
+  target: {
+    boardKey: route.target.boardKey,
+    phaseKey: route.target.phaseKey ?? null,
+    joinClosedIssue: false,
+    moveToBoardKey: null,
+  },
+}));

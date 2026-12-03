@@ -174,6 +174,13 @@ The constructor accepts an `MCPServerConfig` object with the following propertie
       "Cache hints (`ttlMs` / `cacheScope`) advertised on cacheable results, keyed by operation: 'tools/list', 'prompts/list', 'resources/list', 'resources/templates/list', 'resources/read' and 'server/discover'.",
   },
   {
+    name: 'serverCard',
+    type: 'boolean | MCPServerCardOptions',
+    isOptional: true,
+    description:
+      'Serves an experimental [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) from `startHTTP()` at `<httpPath>/server-card`: public metadata clients and registries read before connecting. `true` derives every field from the server. An object overrides `name`, `title`, `description`, `websiteUrl`, `repository`, `icons`, or `url` (the public endpoint as an absolute `http` or `https` URL without credentials and not a template, listed in normalized form, which also lets shared caches store the card). The constructor checks the `name`, `title`, `description`, `url`, and `websiteUrl` overrides and throws on an invalid one, such as a `title` over 100 characters or a relative `websiteUrl`. `repository` and `icons` are published as given. Off by default.',
+  },
+  {
     name: 'legacy',
     type: "'reject' | 'stateless'",
     isOptional: true,
@@ -695,6 +702,14 @@ This method closes the server and releases all resources.
 async close(): Promise<void>
 ```
 
+### `getServerCard()`
+
+The method returns the server's MCP Server Card for its Streamable HTTP endpoint at `url`, applying the `serverCard` overrides. Use it to serve the card from your own HTTP framework. When `name` isn't already a reverse-DNS name such as `com.example/weather`, the card's name is built from the host of `url` and the server `id`. A `title` or `description` taken from the server is shortened to 100 characters, and a blank one falls back to the server `name`. A `title` or `description` override over 100 characters isn't shortened: the constructor rejects it.
+
+```typescript oxfmt:false
+getServerCard({ url }: { url: string }): ServerCard
+```
+
 ### `getServerInfo()`
 
 The method returns the server's basic information.
@@ -836,6 +851,9 @@ export type MCPServerResources = {
     requestContext: RequestContext
   }) => Promise<ResourceTemplate[]>
 
+  // Optional callback to suggest template variable values; see Argument completion
+  complete?: (params: { uri: string } & MCPServerCompletionRequest) => Promise<MCPServerCompletion>
+
   // Shape of the answer a suspended getResourceContent expects
   resumeSchema?: StandardSchemaWithJSON
 }
@@ -959,6 +977,9 @@ export type MCPServerPrompts = {
     params: { name: string; args?: Record<string, unknown> } & MCPServerRequest,
   ) => Promise<PromptMessage[] | void>
 
+  // Optional callback to suggest argument values; see Argument completion
+  complete?: (params: { name: string } & MCPServerCompletionRequest) => Promise<MCPServerCompletion>
+
   // Shape of the answer a suspended getPromptMessages expects
   resumeSchema?: StandardSchemaWithJSON
 }
@@ -1025,6 +1046,81 @@ await serverWithPrompts.prompts.notifyListChanged();
 - Validate all required arguments in `getPromptMessages`.
 - Return an error for unknown prompts or missing required arguments.
 - Notify clients whenever prompts change.
+
+## Argument completion
+
+Clients can ask the server to suggest values while a user fills in a prompt argument or a resource template variable (`completion/complete`). Add a `complete` callback to `prompts`, `resources`, or both. The server declares the `completions` capability only when at least one `complete` callback is set. Without one, `completion/complete` fails with `Method not found`.
+
+```typescript oxfmt:false
+// On MCPServerPrompts
+complete?: (
+  params: { name: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>
+
+// On MCPServerResources; `uri` is the template's `uriTemplate`
+complete?: (
+  params: { uri: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>
+
+export interface MCPServerCompletionRequest {
+  argument: { name: string; value: string }
+  context?: { arguments?: Record<string, string> }
+  extra: MCPRequestHandlerExtra
+  requestContext: RequestContext
+}
+
+export interface MCPServerCompletion {
+  values: string[]
+  total?: number
+  hasMore?: boolean
+}
+```
+
+`argument.value` is what the user has typed so far. `context.arguments` holds the values of the arguments the user already chose, so a callback can narrow its suggestions. The callback receives the same `extra` and `requestContext` as the other prompt and resource callbacks.
+
+The server checks each request before it calls your callback:
+
+- The prompt must be in the caller's `listPrompts`, and `argument.name` must be one of its `arguments`.
+- `ref.uri` must be one of the caller's `resourceTemplates`, either its `uriTemplate` or a concrete URI that matches it, and `argument.name` must be one of its variables. The callback always receives the template's `uriTemplate` as `uri`.
+- Otherwise the request fails with `Invalid params` (`-32602`). If the callback throws or returns something other than `{ values: string[] }`, the request fails with `Internal error` (`-32603`).
+
+When only one of `prompts.complete` and `resources.complete` is set, a valid request for the other kind returns no values.
+
+A response carries at most 100 values. When the callback returns more, the server sends the first 100, sets `hasMore: true`, and sets `total` to the number returned unless the callback set it. The server also sets `hasMore: true` when `total` is larger than the number of values sent, so a callback that returns one page of results and the full `total` doesn't need to set `hasMore` itself.
+
+Example:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+
+const languages = ['javascript', 'python', 'rust', 'typescript']
+const frameworks = new Map([['python', ['django', 'fastapi', 'flask']]])
+
+const server = new MCPServer({
+  id: 'review-server',
+  name: 'Review Server',
+  version: '1.0.0',
+  tools: {},
+  prompts: {
+    listPrompts: async () => [
+      {
+        name: 'code-review',
+        arguments: [{ name: 'language', required: true }, { name: 'framework' }],
+      },
+    ],
+    getPromptMessages: async ({ args }) => [
+      { role: 'user', content: { type: 'text', text: `Review this ${args?.language} code.` } },
+    ],
+    complete: async ({ argument, context }) => {
+      const options =
+        argument.name === 'language'
+          ? languages
+          : (frameworks.get(context?.arguments?.language ?? '') ?? [])
+      return { values: options.filter(value => value.startsWith(argument.value)) }
+    },
+  },
+})
+```
 
 ## Dynamic tool management
 
