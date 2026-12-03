@@ -982,3 +982,31 @@ describe('terminal errors published outside a step', () => {
     expect(c.threadEvents().filter(event => event.type === 'run-completed')).toHaveLength(1);
   }, 60_000);
 });
+
+describe('recovery superseding an execution that stalled', () => {
+  // The stalled execution wakes up after another process recovered the run under a later claim. Its writes carry the
+  // claim it lost, so they are refused, and followers get the recovered run once.
+  it('a stalled execution that resumes writing puts nothing on the thread', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const stalled = await c.boot('stalled', { workers: true, hang: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    const { runId } = await startRun(stalled.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    stalled.kill();
+    const recoverer = await c.boot('recoverer', { workers: true });
+    c.openTools();
+    const recovered = await vi.waitFor(() => recoverer.agent.recover(runId), { timeout: 20_000, interval: 50 });
+    const reader = drain(recovered as { fullStream: AsyncIterable<any> });
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    const written = c.published.length;
+    stalled.revive();
+    c.releaseHung();
+    await waitFor(() => expect(c.returned.some(call => call.process === 'stalled')).toBe(true));
+    expect(
+      c.published.slice(written).filter(event => event.process === 'stalled' && event.type === 'stream-part'),
+    ).toEqual([]);
+    expect(follower.texts()).toEqual([ANSWER]);
+  }, 60_000);
+});
