@@ -4,18 +4,20 @@ import { Button } from '@/ds/components/Button';
 import { IconClipboard2 } from '@/ds/icons/central/IconClipboard2';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { usePendingAction } from '@/hooks/use-pending-action';
+import { toast } from '@/utils/toast';
 
 export interface ExperimentResultsBulkActionsProps {
   selectedResults: Array<Pick<DatasetExperimentResult, 'tags'>>;
   onClearSelection: () => void;
-  /** Flags the selected results for review; the actions hold still until it settles. Hidden when absent. */
+  /** Flags the selected results for review; the actions hold still until it settles, and a rejection is toasted. Hidden when absent. */
   onRequestReview?: () => Promise<unknown>;
-  /** Adds a tag to the selected results; the actions hold still until it settles. Hidden when absent. */
+  /** Adds a tag to the selected results; the actions hold still until it settles, and a rejection is toasted. Hidden when absent. */
   onAddTag?: (tag: string) => Promise<unknown>;
   tagVocabulary?: string[];
 }
 
 const noAction = async () => {};
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : 'Unknown error');
 
 /** Selection count (a button clearing the selection once non-empty), plus the actions acting on the selected results. */
 export function ExperimentResultsBulkActions({
@@ -25,8 +27,12 @@ export function ExperimentResultsBulkActions({
   onAddTag,
   tagVocabulary = [],
 }: ExperimentResultsBulkActionsProps) {
-  const reviewRequest = usePendingAction(onRequestReview ?? noAction);
-  const tagging = usePendingAction(onAddTag ?? noAction);
+  const reviewRequest = usePendingAction(onRequestReview ?? noAction, {
+    onError: error => toast.error(`Failed to request review: ${errorMessage(error)}`),
+  });
+  const tagging = usePendingAction(onAddTag ?? noAction, {
+    onError: error => toast.error(`Failed to add tag: ${errorMessage(error)}`),
+  });
   const busy = reviewRequest.isRunning || tagging.isRunning;
   const isEmpty = selectedResults.length === 0;
 

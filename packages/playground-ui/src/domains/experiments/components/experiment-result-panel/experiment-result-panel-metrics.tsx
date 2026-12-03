@@ -214,6 +214,7 @@ export function ExperimentResultPanelScores({
     showUsage: false,
     durationMs: null,
     scores: scores.map(score => ({
+      id: score.id,
       scorerId: score.scorerId,
       value: score.score,
       reason: score.reason,

@@ -455,6 +455,30 @@ describe('ExperimentResultPanel summary', () => {
     });
   });
 
+  describe('when a scorer scored the result more than once', () => {
+    const scores = [
+      { id: 'score-1', scorerId: 'accuracy', score: 0.5 },
+      { id: 'score-2', scorerId: 'accuracy', score: 1 },
+    ];
+
+    it('shows each score as its own row, opening that score', () => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const onScoreClick = vi.fn();
+      renderPanel(makeResult(), { scores, onScoreClick });
+
+      const [, second] = screen.getAllByRole('button', { name: 'accuracy' });
+      fireEvent.click(second);
+
+      expect(onScoreClick).toHaveBeenCalledWith('score-2');
+      // React tells rows apart by key: rows sharing one can show or keep the wrong score.
+      const keyWarnings = consoleError.mock.calls
+        .map(call => call.map(String).join(' '))
+        .filter(w => w.includes('same key'));
+      expect(keyWarnings).toEqual([]);
+      consoleError.mockRestore();
+    });
+  });
+
   describe('when scores cannot be opened', () => {
     it('links each scorer to its page', () => {
       renderPanel(makeResult(), { scores: [{ id: 'score-1', scorerId: 'accuracy', score: 0.5 }] });
