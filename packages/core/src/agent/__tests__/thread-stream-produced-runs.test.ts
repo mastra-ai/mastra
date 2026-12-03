@@ -851,12 +851,18 @@ describe('an evented run on a pubsub that stays in one process', () => {
     const follower = await follow(evented, threadId);
 
     const { reader } = await startRun(evented, threadId);
-    await reader.done;
-    await waitFor(() => expect(follower.statuses()).toContain('success'));
-    expect(follower.texts()).toEqual([ANSWER]);
+    // The mode first: a produced run here would have no producer to end it, so the end would never come.
     const threadTopic = agentThreadStreamTopic(RESOURCE, threadId);
-    const registration = published.find(event => event.topic === threadTopic && event.data?.type === 'run-registered');
-    expect(registration?.data.mode).toBeUndefined();
+    const registration = await vi.waitFor(() => {
+      const found = published.find(event => event.topic === threadTopic && event.data?.type === 'run-registered');
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(registration.data.mode).toBeUndefined();
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(follower.types()).toEqual(wholeRun(0));
+    expect(follower.texts()).toEqual([ANSWER]);
     const parts = published.filter(event => event.topic === threadTopic && event.data?.type === 'stream-part');
     expect(parts.length).toBeGreaterThan(0);
     for (const part of parts) expect(String(part.data.sourceId)).not.toMatch(/^exec:/);
