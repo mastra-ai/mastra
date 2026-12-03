@@ -729,7 +729,7 @@ workspace.clearSandboxCache()
 
 ## Use workspace tools without an agent
 
-Call `await createWorkspaceTools(workspace)` to get the tools that the workspace configuration enables. The returned object uses workspace tool IDs as keys.
+Call `await createWorkspaceTools(workspace)` to get the tools that the workspace configuration enables. The returned object uses workspace tool IDs as keys by default. A configured `name` becomes the key for that tool.
 
 This example runs `pwd` in a local sandbox and prints the sandbox's working directory.
 
