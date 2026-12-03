@@ -767,7 +767,11 @@ export class TransactionClient implements TxClient {
       if (flight.direct && (flight.statements.length || committing)) {
         const statements = flight.statements;
         this.#tail = Promise.allSettled([...statements, committing]).then(outcomes => {
-          // Issue order is wire order, so the first failure is the server's, not a `25P02` behind it.
+          // Kept for drain() in issue order, which is wire order, so the first failure is the server's,
+          // not a `25P02` behind it; the flight itself throws by position. The two differ only when a
+          // member that checks its statement in JS comes before the failing statement: the flight then
+          // throws the check's error and keeps the SQL error. That matches the sequential path, where
+          // #enqueue keeps the first statement that failed and never a member's own JS rejection.
           const failed = outcomes.find(outcome => outcome.status === 'rejected');
           if (failed) this.#error ??= { value: failed.reason };
         });
