@@ -47,7 +47,7 @@ function answerParts(text: string, parts = 3): LanguageModelV2StreamPart[] {
 }
 
 /** Wraps model-stream parts with the stream's start, metadata and finish. */
-function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 'tool-calls' = 'stop') {
+function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 'tool-calls' | 'length' = 'stop') {
   return {
     stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
       { type: 'stream-start', warnings: [] },
@@ -347,6 +347,34 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(resumedChunks.map(chunk => chunk.type)).not.toContain('object-result');
     expect(resumedChunks.map(chunk => chunk.type)).toContain('finish');
     expect(resumedChunks.every(chunk => chunk.index === undefined || chunk.index > result!.index!)).toBe(true);
+  });
+
+  // A truncated answer under `fallback` reaches the reader as the producer's fallback with no parsed
+  // value. The reader puts its own fallback value in its place, which must keep the logged index too.
+  it('lets a reader resume right after the fallback it put in place of a truncated answer', async () => {
+    const fallbackValue = { city: 'unknown' };
+    const { runId, chunks, wrapper } = await runTurn(engine, {
+      model: new MockLanguageModelV2({
+        doStream: async () => modelStream(answerParts('{"city":"Par', 1), 'length'),
+      }) as LanguageModelV2,
+      structuredOutput: { schema: z.object({ city: z.string() }), errorStrategy: 'fallback', fallbackValue },
+      cache: new InMemoryServerCache(),
+    });
+
+    const result = chunks.find(chunk => chunk.type === 'object-result') as
+      | Extract<ChunkType<any>, { type: 'object-result' }>
+      | undefined;
+    expect(result?.object).toEqual(fallbackValue);
+    expect(result?.metadata).toEqual({ fallback: true });
+    expect(result?.index).toEqual(expect.any(Number));
+
+    const resumed = await wrapper.observe(runId, { offset: result!.index! + 1 });
+    const resumedChunks: ChunkType<any>[] = [];
+    for await (const chunk of resumed.output.fullStream) resumedChunks.push(chunk);
+    resumed.detach();
+
+    expect(resumedChunks.map(chunk => chunk.type)).not.toContain('object-result');
+    expect(resumedChunks.map(chunk => chunk.type)).toContain('finish');
   });
 });
 
