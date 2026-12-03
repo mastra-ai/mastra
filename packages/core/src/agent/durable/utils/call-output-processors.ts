@@ -1,4 +1,5 @@
 import type { RequestContext } from '../../../request-context';
+import { getLiveRunRequestContext } from '../run-registry';
 import { segmentCallOutputProcessors } from '../segment-spans';
 import type { RunRegistryEntry, SerializableDurableOptions } from '../types';
 
@@ -15,14 +16,21 @@ import type { RunRegistryEntry, SerializableDurableOptions } from '../types';
  */
 export function leavesOutputProcessorsToCaller(
   options: Pick<SerializableDurableOptions, 'callOutputProcessors'> | undefined,
-  entry: Pick<RunRegistryEntry, 'holdsCallOutputProcessors'> | undefined,
+  entry: Pick<RunRegistryEntry, 'holdsCallOutputProcessors' | 'requestContext' | 'requestContextRebuilt'> | undefined,
   requestContext?: Pick<RequestContext, 'getRaw'>,
   runId?: string,
 ): boolean {
   // The persisted marker only knows the call that started the run; a resume that passed its own
   // processors says so on the segment's request context.
-  const replaced =
-    options?.callOutputProcessors === true ||
-    (runId !== undefined && segmentCallOutputProcessors(requestContext, runId));
-  return replaced && !entry?.holdsCallOutputProcessors;
+  const resumeCarried = runId !== undefined && segmentCallOutputProcessors(requestContext, runId);
+  const replaced = options?.callOutputProcessors === true || resumeCarried;
+  if (!replaced) return false;
+  if (!entry?.holdsCallOutputProcessors) return true;
+  // The resume's processors are held only by the entry of that segment's execution. Another process's
+  // entry may still hold an earlier call's, which are not this segment's.
+  return (
+    resumeCarried &&
+    !!requestContext &&
+    !getLiveRunRequestContext(entry as RunRegistryEntry, runId, requestContext as RequestContext)
+  );
 }
