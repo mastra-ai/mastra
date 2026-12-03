@@ -211,8 +211,8 @@ describeParity('tool choice', target => {
   mid-stream `error` parts and aborts that an HTTP fixture cannot express.
 - Multi-turn runs, `generate()` turns and suspend/approve/decline continuations go through the `run`
   handle; see the header of `parity.ts`.
-- Known engine differences are declared with a ticket (`KNOWN_CHUNK_DIFFERENCES`, per-scenario
-  `differences`) and fail the suite once they stop reproducing.
+- Declare known engine differences with a `reason` in `KNOWN_CHUNK_DIFFERENCES` or in per-scenario
+  `differences`. The suite fails when a declared difference stops reproducing.
 - Parity scenario files are named `parity-<topic>.scenario.test.ts`.
 
 ### Error-state scenarios
