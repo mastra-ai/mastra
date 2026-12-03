@@ -143,6 +143,21 @@ export class MockMemory extends MastraMemory {
     return memoryStorage.saveThread({ thread });
   }
 
+  /** Threads live in this memory's storage, so its `updateThreadMetadata` does the read-modify-write. */
+  override async updateThreadMetadata({
+    threadId,
+    resourceId,
+    update,
+  }: {
+    threadId: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<StorageThreadType | null> {
+    const memoryStorage = await this.getMemoryStore();
+    return memoryStorage.updateThreadMetadata({ id: threadId, resourceId, update });
+  }
+
   async saveMessages({
     messages,
   }: {
