@@ -215,6 +215,35 @@ describe('durable preparation', () => {
     expect(llmRequestLane[0]).toBe(instancesThatRanInput[0]);
   });
 
+  it('gives a processor that looks itself up during preparation the instance that is running', async () => {
+    let callbackCalls = 0;
+    const lookups: Array<{ found: unknown; ids: string[] }> = [];
+    class LookupProcessor implements Processor {
+      readonly id = 'lookup';
+      async processInput({ messages, requestContext }: { messages: any; requestContext?: RequestContext }) {
+        const found = await agent.resolveProcessorById('lookup', requestContext);
+        const { inputProcessorIds } = await agent.getConfiguredProcessorIds(requestContext);
+        lookups.push({ found: found === this, ids: inputProcessorIds });
+        return messages;
+      }
+    }
+    const agent: Agent = new Agent({
+      id: 'lookup-agent',
+      name: 'Lookup Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      inputProcessors: () => {
+        callbackCalls++;
+        return [new LookupProcessor()];
+      },
+    });
+
+    await prepareForDurableExecution({ agent, messages: 'Hello' });
+
+    expect(lookups).toEqual([{ found: true, ids: ['lookup'] }]);
+    expect(callbackCalls).toBe(1);
+  });
+
   it('runs a resolver again after it rejected', async () => {
     const workspace = new Workspace({ id: 'flaky-workspace', filesystem: new LocalFilesystem({ basePath }) });
     let attempts = 0;
@@ -509,7 +538,8 @@ describe('durable preparation', () => {
     const [agentRun] = parent.children;
     expect(agentRun?.type).toBe(SpanType.AGENT_RUN);
     const prepareTools = agentRun?.children.find(child => child.name === 'agent:prepare-tools');
-    expect(prepareTools?.endedWith).toEqual({ output: { toolCount: 1 } });
+    // `slowSourcesMs` joins the output when a source takes 100 ms or more, which a slow machine can hit.
+    expect(prepareTools?.endedWith).toMatchObject({ output: { toolCount: 1 } });
   });
 
   it('keeps the resolver calls of a plain generate() call', async () => {

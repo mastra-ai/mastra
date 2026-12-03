@@ -3330,9 +3330,7 @@ export class Agent<
     const ctx = requestContext || new RequestContext();
 
     // Get raw input processors (before combining into workflow)
-    const configuredInputProcessors = this.#inputProcessors
-      ? await resolveDynamicArgument(this.#inputProcessors, { requestContext: ctx })
-      : [];
+    const configuredInputProcessors = this.#inputProcessors ? await this.#resolveConfiguredInputProcessors(ctx) : [];
 
     // Get memory input processors
     const memory = await this.getMemory({ requestContext: ctx });
@@ -3431,7 +3429,7 @@ export class Agent<
 
     let inputProcessorIds: string[] = [];
     if (this.#inputProcessors) {
-      const processors = await resolveDynamicArgument(this.#inputProcessors, { requestContext: ctx });
+      const processors = await this.#resolveConfiguredInputProcessors(ctx);
       inputProcessorIds = processors.map(p => p.id).filter(Boolean);
     }
 
