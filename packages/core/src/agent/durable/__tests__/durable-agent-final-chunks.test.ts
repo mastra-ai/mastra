@@ -410,6 +410,7 @@ describe('a processor on the error a failed step ends with', () => {
     'cannot hide the failure from readers when it $behavior',
     async ({ processOutputStream }) => {
       const pubsub = new JsonEventEmitterPubSub();
+      const seen: string[] = [];
       const model = new MockLanguageModelV2({
         doStream: async () => {
           throw new Error('provider is down');
@@ -420,7 +421,15 @@ describe('a processor on the error a failed step ends with', () => {
         name: 'Fatal Error Agent',
         instructions: 'Answer.',
         model,
-        outputProcessors: [{ id: 'on-errors', processOutputStream } as OutputProcessor],
+        outputProcessors: [
+          {
+            id: 'on-errors',
+            processOutputStream: async (args: any) => {
+              seen.push(args.part.type);
+              return processOutputStream(args);
+            },
+          } as OutputProcessor,
+        ],
         durable: { executionEngine: 'evented' },
       });
       const mastra = new Mastra({
@@ -445,6 +454,12 @@ describe('a processor on the error a failed step ends with', () => {
       expect(published).toHaveLength(1);
       expect(published[0]!.outputProcessed).toBe(true);
       expect(tail.filter(event => event.data?.type === 'tripwire')).toEqual([]);
+      // The failed step's step-finish is left to the reader, like every step-finish of a run: it
+      // crosses unmarked and the reader's processor sees it once.
+      const stepFinishes = tail.filter(event => event.data?.type === 'step-finish');
+      expect(stepFinishes).toHaveLength(1);
+      expect(stepFinishes[0]!.outputProcessed).toBeUndefined();
+      expect(seen.filter(type => type === 'step-finish')).toEqual(['step-finish']);
     },
     30_000,
   );

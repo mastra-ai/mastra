@@ -866,7 +866,8 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           // starting process's reader runs the output processors over it. ChannelReplyStreamProcessor
           // pairs step-finish with the step's earlier parts, so it needs the state of the process that
           // ran the model step, after the step's tools ran. This process may hold neither, and the model
-          // step runs before the tools. Processor state shared across servers is Linear COR-1401.
+          // step runs before the tools. Processor state shared across servers is Linear COR-1401. The
+          // step-finish of a failed step goes out the same way (llm-execution's emitFatalErrorBail).
           await this.emitChunk(rt, deferredChunk);
           if (nextCursor) state.responseMessagesCursor = nextCursor;
         } catch (error) {

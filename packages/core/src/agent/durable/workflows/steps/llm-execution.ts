@@ -474,13 +474,12 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       let request: any = {};
 
       /**
-       * Runs the step's terminal error or its step-finish through the output processors, as plain does
-       * once nothing recovered the failure. A processor may observe or rewrite either one, but a
-       * reader must still learn that the step failed, so a processor that drops or blocks the chunk,
-       * or throws, leaves the original chunk to publish. Plain falls back the same way and enqueues
-       * the result past the processors, so it is published marked processed. A rewrite that is no
-       * longer the same kind of chunk (an error chunk without an Error) falls back too, since readers
-       * fail the step from that error.
+       * Runs the step's terminal error through the output processors, as plain does once nothing
+       * recovered the failure. A processor may observe or rewrite it, but a reader must still learn
+       * that the step failed, so a processor that drops or blocks the chunk, or throws, leaves the
+       * original chunk to publish. Plain falls back the same way and enqueues the result past the
+       * processors, so it is published marked processed. A rewrite that is no longer the same kind of
+       * chunk (an error chunk without an Error) falls back too, since readers fail the step from it.
        * @returns The chunk to publish, and whether it is final here
        */
       const processTerminalChunk = async <T extends { type: string; payload: any }>(
@@ -591,8 +590,12 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
           );
 
           if (!signalPreempted) {
-            // Emit step-finish so MastraModelOutput resolves finishReason to 'error'.
-            const stepFinish = await processTerminalChunk({
+            // Emit step-finish so MastraModelOutput resolves finishReason to 'error'. Unmarked and
+            // unprocessed here, like the deferred step-finish the loop predicate publishes: the starting
+            // process's reader runs the output processors over every step-finish of a run, because
+            // ChannelReplyStreamProcessor pairs it with the step's earlier parts and needs that
+            // process's state, which a failed step's cleanup needs too (COR-1401).
+            await emitChunkEvent(pubsub, runId, {
               type: 'step-finish',
               runId,
               from: ChunkFrom.AGENT,
@@ -607,7 +610,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 metadata: {},
               },
             });
-            await emitChunkEvent(pubsub, runId, stepFinish.chunk as ChunkType, stepFinish.final || undefined);
           }
         }
 

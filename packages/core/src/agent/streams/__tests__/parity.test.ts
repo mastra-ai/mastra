@@ -248,7 +248,7 @@ describe('agent stream events: plain Agent vs default and evented engine parity'
         "iteration-start",
         "step-start (processed)",
         "chunk:error (processed)",
-        "chunk:step-finish (processed)",
+        "chunk:step-finish",
         "iteration-complete",
         "finish:error:model_finished",
       ]
