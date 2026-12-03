@@ -57,6 +57,8 @@ function toolThenTextModel() {
 type Tamper = (requestContext: RequestContext) => void;
 
 type Scenario = {
+  /** Changes the run context in an input processor while the run is prepared, before any step. */
+  inPrepare?: Tamper;
   /** Changes the run context in the first model step, after it was recorded. */
   inStep?: Tamper;
   /** Changes the run context from the tool. */
@@ -64,10 +66,15 @@ type Scenario = {
 };
 
 /** The agent's parts, and the scopes each model step read. */
-function parts({ inStep, inTool }: Scenario) {
+function parts({ inPrepare, inStep, inTool }: Scenario) {
   const seen: string[][] = [];
+  const toolSaw: string[][] = [];
   const recorder: InputProcessor = {
     id: 'scope-recorder',
+    processInput: async ({ requestContext, messages }) => {
+      if (requestContext) inPrepare?.(requestContext);
+      return messages;
+    },
     processInputStep: async ({ requestContext, stepNumber }) => {
       seen.push(getRunAgentScopes(requestContext));
       if (stepNumber === 0 && requestContext) inStep?.(requestContext);
@@ -78,6 +85,7 @@ function parts({ inStep, inTool }: Scenario) {
     description: 'Ends the first model step',
     inputSchema: z.object({}),
     execute: async (_input, context) => {
+      toolSaw.push(getRunAgentScopes(context?.requestContext));
       if (context?.requestContext) inTool?.(context.requestContext);
       return 'ok';
     },
@@ -93,7 +101,7 @@ function parts({ inStep, inTool }: Scenario) {
       inputProcessors: [recorder],
       tools: { step },
     });
-  return { seen, agent };
+  return { seen, toolSaw, agent };
 }
 
 class SerializingPubSub extends EventEmitterPubSub {
@@ -118,15 +126,15 @@ async function consume(stream: { fullStream: AsyncIterable<unknown> }) {
 
 /** Runs the agent on the default engine, in this process. */
 async function runInProcess(scenario: Scenario) {
-  const { seen, agent } = parts(scenario);
+  const { seen, toolSaw, agent } = parts(scenario);
   const mastra = new Mastra({ agents: { [AGENT_ID]: agent() }, storage: new InMemoryStore(), logger: false });
   await consume(await mastra.getAgent(AGENT_ID).stream('hello', { maxSteps: 3 }));
-  return seen;
+  return { seen, toolSaw };
 }
 
 /** Starts the run on a replica that runs no workers; a second replica's worker runs its steps. */
 async function runOnWorker(scenario: Scenario) {
-  const { seen, agent } = parts(scenario);
+  const { seen, toolSaw, agent } = parts(scenario);
   const events = new EventEmitter();
   const storage = new InMemoryStore();
   const replica = (workers: boolean) => {
@@ -147,29 +155,34 @@ async function runOnWorker(scenario: Scenario) {
   const api = replica(false);
   await replica(true).startWorkers();
   await consume(await api.getAgent(AGENT_ID).stream('hello', { maxSteps: 3 }));
-  return seen;
+  return { seen, toolSaw };
 }
 
 describe.each([
   ['default engine', runInProcess],
   ['evented worker', runOnWorker],
 ] as const)('run scopes in model steps (%s)', (_engine, run) => {
-  it('every model step reads the run scopes', async () => {
-    expect(await run({})).toEqual([['org:a'], ['org:a']]);
+  it('every model step and the tool read the run scopes', async () => {
+    expect(await run({})).toEqual({ seen: [['org:a'], ['org:a']], toolSaw: [['org:a']] });
   });
 
   it('scopes replaced in a model step give later steps nothing', async () => {
-    const seen = await run({ inStep: context => context.set(MASTRA_SCOPES_KEY, ['org:evil']) });
+    const { seen } = await run({ inStep: context => context.set(MASTRA_SCOPES_KEY, ['org:evil']) });
     expect(seen).toEqual([['org:a'], []]);
   });
 
   it('scopes deleted in a model step give later steps nothing', async () => {
-    const seen = await run({ inStep: context => context.delete(MASTRA_SCOPES_KEY) });
+    const { seen } = await run({ inStep: context => context.delete(MASTRA_SCOPES_KEY) });
     expect(seen).toEqual([['org:a'], []]);
   });
 
   it('scopes replaced by a tool never reach later steps', async () => {
-    const seen = await run({ inTool: context => context.set(MASTRA_SCOPES_KEY, ['org:evil']) });
+    const { seen } = await run({ inTool: context => context.set(MASTRA_SCOPES_KEY, ['org:evil']) });
     expect(seen.flat()).not.toContain('org:evil');
+  });
+
+  it('scopes replaced while the run is prepared give no step or tool anything', async () => {
+    const { seen, toolSaw } = await run({ inPrepare: context => context.set(MASTRA_SCOPES_KEY, ['org:evil']) });
+    expect([...seen, ...toolSaw].flat()).not.toContain('org:evil');
   });
 });
