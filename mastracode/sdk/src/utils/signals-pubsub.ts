@@ -38,6 +38,8 @@ function isRunTopic(topic: string): boolean {
   return RUN_TOPIC.test(topic);
 }
 
+const CONTROL_TOPIC = /^agent\.control\.[^.]+$/;
+
 export type SignalsPubSubOptions = {
   /**
    * Also list this process's threads to, and find threads in, other projects on
@@ -421,12 +423,14 @@ class SignalsPubSub extends PubSub {
   }
 
   /**
-   * The first publish on a run topic keeps its socket open until the run
-   * clears it. Subscribing takes no hold: an observer never calls clearTopic,
-   * so its own subscription is the only thing keeping the socket.
+   * The first publish on a run's stream or ack topic keeps its socket open
+   * until the run clears it. Subscribing takes no hold: an observer never calls
+   * clearTopic, so its own subscription is the only thing keeping the socket.
+   * Neither does publishing an abort on the control topic: the requester is
+   * usually another process, which never clears the run's topics.
    */
   #holdRun(topic: string, key: string): void {
-    if (!isRunTopic(topic) || this.#runHolds.has(key)) return;
+    if (!isRunTopic(topic) || CONTROL_TOPIC.test(topic) || this.#runHolds.has(key)) return;
     this.#runHolds.add(key);
     this.#retain(key);
   }
