@@ -1238,9 +1238,13 @@ async function processOutputStream<OUTPUT = undefined>({
  * resolves its models again, and the list can come back in another order: the id finds the
  * model again when the caller named it, the first one included.
  */
-function carriedFallbackModel(models: ModelManagerModelConfig[], index: number) {
+function carriedFallbackModel(models: ModelManagerModelConfig[], index: number, triesEarlierEntries: boolean) {
   if (models.length < 2) return {};
-  return { ...(index > 0 ? { fallbackModelIndex: index } : {}), fallbackModelId: models[index]?.id };
+  return {
+    ...(index > 0 ? { fallbackModelIndex: index } : {}),
+    fallbackModelId: models[index]?.id,
+    ...(triesEarlierEntries ? { fallbackModelTriesEarlierEntries: true } : {}),
+  };
 }
 
 function carriedFallbackModelIndex(
@@ -1709,6 +1713,9 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       let request: any;
       let rawResponse: any;
       let activeFallbackModelIndex = carriedFallbackModelIndex(models, inputData);
+      // Once a resume finds its model in another order, the run keeps the entries ahead of it eligible.
+      const triesEarlierEntries =
+        inputData.fallbackModelTriesEarlierEntries === true || resumedInAnotherOrder(models, inputData);
       let executedStepModel: string | undefined;
       // Set when the last model's input step processors throw. The turn ends in that
       // error instead of failing the run, so it is saved like any other failed turn.
@@ -1739,7 +1746,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         logger,
         activeFallbackModelIndex,
         throwIfInterrupted,
-        resumedInAnotherOrder(models, inputData),
+        triesEarlierEntries,
       )(async (modelConfig, isLastModel) => {
         // The entry itself, not its id: two entries can share an id.
         activeFallbackModelIndex = models.indexOf(modelConfig);
@@ -3015,7 +3022,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           output: { text: '', toolCalls: [], usage: {}, steps },
           messages: { all: messageList.get.all.aiV5.model(), user: messageList.get.input.aiV5.model(), nonUser: [] },
           processorRetryCount: inputData.processorRetryCount,
-          ...carriedFallbackModel(models, activeFallbackModelIndex),
+          ...carriedFallbackModel(models, activeFallbackModelIndex, triesEarlierEntries),
           ...(inputData.skipUnavailableAttachments ? { skipUnavailableAttachments: true } : {}),
         };
         if (!aborted) return result;
@@ -3278,7 +3285,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           },
           messages,
           processorRetryCount: nextProcessorRetryCount,
-          ...carriedFallbackModel(models, activeFallbackModelIndex),
+          ...carriedFallbackModel(models, activeFallbackModelIndex, triesEarlierEntries),
           ...(skipUnavailableAttachments ? { skipUnavailableAttachments } : {}),
         };
       }
@@ -3656,7 +3663,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         processorRetryCount: nextProcessorRetryCount,
         processorRetryFeedback: retryFeedbackText,
         // A run that ends here never resumes, so it carries no model.
-        ...(shouldContinue ? carriedFallbackModel(models, activeFallbackModelIndex) : {}),
+        ...(shouldContinue ? carriedFallbackModel(models, activeFallbackModelIndex, triesEarlierEntries) : {}),
       };
     },
   });
