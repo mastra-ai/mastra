@@ -248,10 +248,28 @@ export class ObserverRunner {
     const raw = this.observationConfig.observeAttachments;
     if (raw !== 'auto') return raw;
 
-    const routerId = this.extractModelRouterId(model, requestContext);
-    if (!routerId) return true; // can't determine — default to forwarding
-    const supports = modelSupportsAttachments(routerId);
-    return supports ?? true;
+    // A fallback list can hand the observation to any of its models, so all of them must take attachments.
+    // A model that can't be identified counts as taking them.
+    return this.candidateRouterIds(model, requestContext).every(
+      routerId => !routerId || (modelSupportsAttachments(routerId) ?? true),
+    );
+  }
+
+  /** The router ID of each model an observation can run on: one, or one per entry of a fallback list. */
+  private candidateRouterIds(
+    model: ConcreteObservationModel,
+    requestContext?: RequestContext,
+  ): Array<string | undefined> {
+    if (Array.isArray(model)) return model.flatMap(entry => this.candidateRouterIds(entry.model, requestContext));
+    if (typeof model !== 'function') return [this.extractModelRouterId(model)];
+    if (!requestContext) return [undefined];
+    try {
+      const resolved = model({ requestContext });
+      if (resolved instanceof Promise) return [undefined]; // can't await in sync context
+      return this.candidateRouterIds(resolved, requestContext);
+    } catch {
+      return [undefined];
+    }
   }
 
   private async withAbortCheck<T>(fn: () => Promise<T>, abortSignal?: AbortSignal): Promise<T> {
