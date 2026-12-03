@@ -1,46 +1,35 @@
-import { ProviderList as SharedProviderList, ProviderListWithCustomEndpoints } from '@mastra/playground-ui/domains/factory';
+import {
+  ProviderList as SharedProviderList,
+  ProviderListWithCustomEndpoints,
+  credentialAccess,
+} from '@mastra/playground-ui/domains/factory';
 
-import { useCustomProviderActions, useCustomProvidersQuery } from '../../../../../../hooks/use-custom-providers';
-import { useProviderCredentialActions, useProvidersQuery } from '../../../../../../hooks/use-providers';
+import { useProviderListWithCustomEndpoints } from '../../../../../../hooks/use-custom-providers';
+import { useFactoryAuth } from '../../../../../../hooks/useFactoryAuth';
 import { MastraGatewayBilling } from '../../../../workspaces/components/MastraGatewayBilling';
 import { MastraGatewayCreditsNotice } from '../../../../workspaces/components/MastraGatewayCreditsNotice';
-import { useCredentialAccess } from '../../provider-credential';
 import type { CredentialScope } from '../../provider-credential';
 
 /** Factory's providers: the shared list plus its custom OpenAI-compatible endpoints. */
 export function ProviderList({ credentialScope }: { credentialScope: CredentialScope }) {
-  const access = useCredentialAccess(credentialScope);
-  const providersQuery = useProvidersQuery();
-  const customProvidersQuery = useCustomProvidersQuery();
-  const actions = useProviderCredentialActions();
-  const customProviderActions = useCustomProviderActions();
+  const authQuery = useFactoryAuth();
+  const list = useProviderListWithCustomEndpoints();
+  const authEnabled = authQuery.data?.authEnabled === true;
 
-  if (providersQuery.data && customProvidersQuery.data && access) {
-    return (
-      <ProviderListWithCustomEndpoints
-        providers={providersQuery.data}
-        customProviders={customProvidersQuery.data}
-        access={access}
-        actions={actions}
-        customProviderActions={customProviderActions}
-        gatewayNotice={<MastraGatewayCreditsNotice />}
-        gatewayBilling={<MastraGatewayBilling />}
-      />
-    );
+  if (list.isPending || authQuery.isPending) {
+    return <SharedProviderList.Skeleton shared={authEnabled && credentialScope === 'org'} />;
   }
+  if (!list.data) return <SharedProviderList.Error error={list.error} onRetry={list.retry} />;
 
-  const error = providersQuery.error ?? customProvidersQuery.error;
-  if (error) {
-    return (
-      <SharedProviderList.Error
-        error={error}
-        onRetry={() => {
-          if (providersQuery.isError) void providersQuery.refetch();
-          if (customProvidersQuery.isError) void customProvidersQuery.refetch();
-        }}
-      />
-    );
-  }
-
-  return <SharedProviderList.Skeleton shared={access?.requestScope === 'org'} />;
+  return (
+    <ProviderListWithCustomEndpoints
+      providers={list.data.providers}
+      customProviders={list.data.customProviders}
+      access={credentialAccess(credentialScope, { authEnabled, orgKeyAdmin: list.data.orgKeyAdmin })}
+      actions={list.actions}
+      customProviderActions={list.customProviderActions}
+      gatewayNotice={<MastraGatewayCreditsNotice />}
+      gatewayBilling={<MastraGatewayBilling />}
+    />
+  );
 }
