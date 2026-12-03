@@ -148,6 +148,15 @@ export function trustedTransactionClient(tx: TxClient): TxClient {
   return (tx instanceof TransactionClient && trustedViews.get(tx)) || tx;
 }
 
+/**
+ * Whether `client` writes queries to the socket without waiting for earlier replies (`pg`'s
+ * `pipeline` option). The only place this package decides it, per checked-out client, so a pool the
+ * user created with `pipeline: true` behaves like one the store created with the option.
+ */
+export function isPipelined(client: PoolClient): boolean {
+  return client.pipeline === true;
+}
+
 function remainingMs(deadlineAt: number): number {
   return Math.ceil(deadlineAt - Date.now());
 }
