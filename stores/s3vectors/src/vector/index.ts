@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   S3VectorsClient,
   CreateIndexCommand,
@@ -187,7 +186,7 @@ export class S3Vectors extends MastraVector<S3VectorsFilter> {
       const { dimension } = await this.getIndexInfo(indexName);
       validateVectorDimensions(vectors, dimension);
 
-      const generatedIds = ids ?? vectors.map(() => randomUUID());
+      const generatedIds = ids ?? vectors.map(() => globalThis.crypto.randomUUID());
 
       const putInput = {
         ...this.bucketParams(),
