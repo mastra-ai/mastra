@@ -16,6 +16,15 @@ function reportsError(result: unknown): boolean {
   return typeof result === 'object' && result !== null && 'isError' in result && result.isError === true;
 }
 
+/** Loads a page and says whether it failed, whether `load` throws, rejects or resolves with `isError`. */
+async function pageFailedToLoad(load: () => Promise<unknown>): Promise<boolean> {
+  try {
+    return reportsError(await load());
+  } catch {
+    return true;
+  }
+}
+
 export type LogViewRowsProps<T extends LogViewLine> = LogViewListProps<T>;
 
 export function LogViewRows<T extends LogViewLine>({
@@ -71,8 +80,7 @@ export function LogViewRows<T extends LogViewLine>({
     if (!hasNextPage || isFetchingNextPage || !onFetchNextPage) return;
     setFetchingNextPage(true);
     setPageFailed(false);
-    const failed = await onFetchNextPage().then(reportsError, () => true);
-    setPageFailed(failed);
+    setPageFailed(await pageFailedToLoad(onFetchNextPage));
     setFetchingNextPage(false);
   };
 

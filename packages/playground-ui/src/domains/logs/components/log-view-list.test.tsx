@@ -87,6 +87,10 @@ const scrollPageEdgeOutOfView = () => act(() => observers.forEach(observer => ob
 const loadedPage = () => Promise.resolve();
 /** A page the server failed to load. */
 const failedPage = () => Promise.reject(new Error('store down'));
+/** A page callback that throws before it returns a promise. */
+const throwingPage = (): Promise<unknown> => {
+  throw new Error('store down');
+};
 /** A page that failed as React Query's `fetchNextPage` reports it: resolved, with `isError`. */
 const failedQueryPage = () => Promise.resolve({ isError: true, error: new Error('store down') });
 /** A page that is still loading. */
@@ -323,6 +327,18 @@ describe('LogViewList', () => {
 
         scrollPageEdgeIntoView();
         expect(await screen.findByText("Couldn't load older logs")).toBeDefined();
+
+        scrollPageEdgeIntoView();
+        expect(onFetchNextPage).toHaveBeenCalledOnce();
+      });
+
+      it('stops loading and says so when the callback throws before returning a promise', async () => {
+        const onFetchNextPage = vi.fn(throwingPage);
+        render(<LogViewList {...props} onFetchNextPage={onFetchNextPage} />);
+
+        scrollPageEdgeIntoView();
+        expect(await screen.findByText("Couldn't load older logs")).toBeDefined();
+        expect(screen.queryByText('Loading older logs')).toBeNull();
 
         scrollPageEdgeIntoView();
         expect(onFetchNextPage).toHaveBeenCalledOnce();
