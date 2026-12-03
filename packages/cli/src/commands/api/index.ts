@@ -271,6 +271,10 @@ export function registerApiCommand(program: CommanderCommand): void {
         description: 'Query traces containing failed tool calls',
         command: `mastra api trace query '{"timeRange":{"from":"2026-08-01T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"spans":{"some":{"op":"and","args":[{"op":"eq","left":{"path":"spanType"},"right":{"literal":"tool_call"}},{"op":"exists","path":"error"}]}}}}'`,
       },
+      {
+        description: 'Find traces with a span whose content contains every word (Mastra Platform only)',
+        command: `mastra api trace query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"spans":{"some":{"op":"hasAllTokens","left":{"path":"all"},"right":{"literal":"refund order"}}}}}'`,
+      },
     ],
   });
   addAction(trace, 'aggregate', 'POST /observability/traces/aggregate', {
@@ -308,6 +312,10 @@ export function registerApiCommand(program: CommanderCommand): void {
       {
         description: 'Fetch the next page by passing data.page.next as page.after',
         command: `mastra api span query '{"timeRange":{"from":"2026-08-01T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"and","args":[{"op":"eq","left":{"path":"spanType"},"right":{"literal":"agent_run"}},{"op":"eq","left":{"path":"entityName"},"right":{"literal":"weather-agent"}}]},"page":{"limit":50,"after":"NEXT_CURSOR"}}'`,
+      },
+      {
+        description: 'Find spans whose error contains every word (Mastra Platform only)',
+        command: `mastra api span query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"hasAllTokens","left":{"path":"error"},"right":{"literal":"connection refused"}}}'`,
       },
     ],
   });
