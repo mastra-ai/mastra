@@ -587,6 +587,12 @@ export interface FactoryDecisionDispatcherOptions {
   reconcileToolResults?: () => Promise<void>;
   reconcileRunBinding?: (binding: FactoryRunBindingRecord) => Promise<void>;
   prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
+  /** Called before a skill run starts on a card's bound session, once the session is up. Failures are logged, never fatal. */
+  beforeSkillRun?: (input: {
+    item: Card;
+    binding: FactoryRunBindingRecord;
+    session: BoundDispatcherSession;
+  }) => Promise<void>;
   primeCredentials?: (tenant: { orgId: string; userId: string }) => Promise<void>;
   /**
    * Told when a run fails terminally at dispatch, so whoever follows the item
@@ -848,6 +854,7 @@ export class FactoryDecisionDispatcher {
   readonly #reconcileToolResults?: () => Promise<void>;
   readonly #reconcileRunBinding?: FactoryDecisionDispatcherOptions['reconcileRunBinding'];
   readonly #prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
+  readonly #beforeSkillRun?: FactoryDecisionDispatcherOptions['beforeSkillRun'];
   readonly #primeCredentials?: (tenant: { orgId: string; userId: string }) => Promise<void>;
   readonly #reportRunEnd?: FactoryRunEndReporter;
   readonly #dismissStaleReviews?: FactoryDecisionDispatcherOptions['dismissStaleReviews'];
@@ -922,6 +929,7 @@ export class FactoryDecisionDispatcher {
     this.#reconcileToolResults = options.reconcileToolResults;
     this.#reconcileRunBinding = options.reconcileRunBinding;
     this.#prepareBinding = options.prepareBinding;
+    this.#beforeSkillRun = options.beforeSkillRun;
     this.#primeCredentials = options.primeCredentials;
     this.#reportRunEnd = options.reportRunEnd;
     this.#dismissStaleReviews = options.dismissStaleReviews;
@@ -1925,6 +1933,16 @@ export class FactoryDecisionDispatcher {
               endedAt: coveredAt,
             });
             return;
+          }
+          // Only once a run is going to start: a replay of a kickoff that already landed starts none,
+          // and the hook must not report one (an alert thread would show a run that isn't there).
+          if (item && this.#beforeSkillRun) {
+            await this.#beforeSkillRun({ item, binding, session }).catch(error => {
+              console.warn('[factory] beforeSkillRun failed', {
+                workItemId: item.id,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
           }
           // Safe under the replay guard above: it matches deliveryId, never prompt content.
           // Re-read: the description may have been edited while the open run drained.

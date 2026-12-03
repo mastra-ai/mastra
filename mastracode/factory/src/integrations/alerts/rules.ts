@@ -17,6 +17,7 @@ import type { FactoryProjectsStorage } from '../../storage/domains/projects/base
 import { WorkItemSourceConflictError } from '../../storage/domains/work-items/base.js';
 import type { Card, WorkItemsStorage } from '../../storage/domains/work-items/base.js';
 import type { IntegrationContext } from '../base.js';
+import { updateCardMetadata } from './card-metadata.js';
 import { alertLabels, defaultPlatformAlertRules } from './default-rules.js';
 import type { PlatformAlertEventRules } from './default-rules.js';
 import { alertGeneration, alertSourceKey, alertWorkKey, planAlertEvent } from './state.js';
@@ -32,6 +33,8 @@ import type {
 const MAX_STALE_RULE_ATTEMPTS = 3;
 export const ALERT_INTEGRATION_ID = 'mastra-alerts';
 export const DEFAULT_ALERT_SEVERITY_FLOOR: AlertSeverity = 'error';
+/** Card metadata flag: `onThreadAttached` has not succeeded yet for the attached thread, so a later delivery retries it. */
+const THREAD_HOOK_PENDING_KEY = 'alertThreadHookPending';
 
 export interface PlatformAlertRulesOptions {
   projects: Pick<FactoryProjectsStorage, 'get'>;
@@ -43,11 +46,14 @@ export interface PlatformAlertRulesOptions {
   now?: () => Date;
   /**
    * Told after the alert's Slack thread is attached to a card, e.g. to bind runs that started
-   * before the thread was known. Failures are logged, never fatal.
+   * before the thread was known. Failures are logged, never fatal; a throw leaves the hook pending,
+   * and the card's next delivery calls it again until it succeeds.
    */
   onThreadAttached?: (card: Card) => Promise<void>;
   /** Told when an event records a recovery on a card. Failures are logged, never fatal. */
   onRecovered?: (card: Card, at: Date) => Promise<void>;
+  /** Told when an event records a fire that has not recovered on a card. Failures are logged, never fatal. */
+  onFiring?: (card: Card) => Promise<void>;
 }
 
 /** Early resolves held at most; the oldest goes first. */
@@ -59,6 +65,19 @@ export interface PlatformAlertRulesIngress {
   userId: string;
   factoryProjectId: string;
   event: PlatformAlertEvent;
+  /** This project's floor for this event, when its binding sets one; else the rules' own floor. */
+  severityFloor?: AlertSeverity;
+  /**
+   * False when this project's binding doesn't take the event: it still lands on a card the project
+   * already holds, but files none (a raise on an incident filed elsewhere). Default true.
+   */
+  createCards?: boolean;
+  /**
+   * True for an incident that opened and resolved while the project was unbound: a fire lands only
+   * on a card that already holds the incident and files nothing (no new card, re-fire or reopen).
+   * Resolves and thread links are unaffected.
+   */
+  filedIncidentsOnly?: boolean;
 }
 
 export interface AlertCardRef {
@@ -68,7 +87,7 @@ export interface AlertCardRef {
 
 export type PlatformAlertIngestResult =
   | { status: 'missing' | 'remembered' }
-  /** Applied before; `card` is the alert's card when one exists, so the caller can still ack. */
+  /** Applied before; `card` is the card that filed the incident, when one did, so the caller can still ack. */
   | { status: 'replayed'; card?: AlertCardRef }
   /**
    * The card is committed but the dispatcher hasn't filed it yet. The caller must not move past this
@@ -82,6 +101,11 @@ export type PlatformAlertIngestResult =
       board: string;
       created: boolean;
       reopened: boolean;
+      /**
+       * Whether the card filed this event's incident. A resolve that overtook its `opened` is noted
+       * on the alert's card without making the card the incident's, so it isn't acked as one.
+       */
+      filedIncident: boolean;
       /** The alert's Slack thread, when this event is the one that first gave the card one. */
       bindThread?: AlertSlackThread;
     };
@@ -194,7 +218,8 @@ export class PlatformAlertRules {
 
   /**
    * Makes sure the card carries its alert's Slack thread as an attached source, so a mention there
-   * finds it. Runs on every delivery, a replay included, so an attach that failed is tried again.
+   * finds it, and that `onThreadAttached` succeeded for it. Runs on every delivery, a replay
+   * included, so an attach or a hook that failed is tried again.
    */
   async #attachThread(input: PlatformAlertRulesIngress, card: Card): Promise<void> {
     const thread = readState(card)?.slackThread;
@@ -204,17 +229,36 @@ export class PlatformAlertRules {
       s =>
         s.integrationId === source.integrationId && s.sourceType === source.type && s.externalId === source.externalId,
     );
-    if (attached) return;
-    try {
-      await this.options.storage.attachSource({ orgId: input.orgId, id: card.id, source, metadata: null });
-    } catch (error) {
-      // Another card already holds the thread: nothing to bind here.
-      if (error instanceof WorkItemSourceConflictError) return;
-      throw error;
+    const hook = this.options.onThreadAttached;
+    if (attached && (!hook || card.metadata?.[THREAD_HOOK_PENDING_KEY] !== true)) return;
+    const ref = { orgId: input.orgId, id: card.id, userId: input.userId };
+    if (!attached) {
+      // The first card to attach the thread owns it. Source keys are unique per project only, so
+      // an incident filed again in another project (a severity raise past that project's floor)
+      // leaves the thread with the card that has it; Slack then routes the thread unambiguously.
+      const holders = await this.options.storage.listBySource({ orgId: input.orgId, source });
+      if (holders.some(holder => holder.id !== card.id)) return;
+      if (hook) await updateCardMetadata(this.options.storage, ref, () => ({ [THREAD_HOOK_PENDING_KEY]: true }));
+      try {
+        await this.options.storage.attachSource({ orgId: input.orgId, id: card.id, source, metadata: null });
+      } catch (error) {
+        // Another card already holds the thread: nothing to bind here.
+        if (error instanceof WorkItemSourceConflictError) {
+          if (hook) await updateCardMetadata(this.options.storage, ref, () => ({ [THREAD_HOOK_PENDING_KEY]: false }));
+          return;
+        }
+        throw error;
+      }
     }
-    if (!this.options.onThreadAttached) return;
+    if (!hook) return;
     const fresh = await this.options.storage.get({ orgId: input.orgId, id: card.id });
-    if (fresh) await nonFatal('binding runs to the alert thread', card.id, () => this.options.onThreadAttached!(fresh));
+    if (!fresh) return;
+    await nonFatal('binding runs to the alert thread', card.id, async () => {
+      await hook(fresh);
+      await updateCardMetadata(this.options.storage, ref, current =>
+        current.metadata?.[THREAD_HOOK_PENDING_KEY] === true ? { [THREAD_HOOK_PENDING_KEY]: false } : null,
+      );
+    });
   }
 
   /**
@@ -301,15 +345,29 @@ export class PlatformAlertRules {
       event,
       card: view,
       now: this.#now(),
-      severityFloor: this.options.severityFloor ?? DEFAULT_ALERT_SEVERITY_FLOOR,
+      severityFloor: input.severityFloor ?? this.options.severityFloor ?? DEFAULT_ALERT_SEVERITY_FLOOR,
       ...(resolvedEarly ? { resolvedEarly } : {}),
     });
 
+    if (plan.kind === 'create' && input.createCards === false) return { status: 'missing' };
+    if (
+      input.filedIncidentsOnly &&
+      (event.type === 'alert.opened' || event.type === 'alert.severity_raised') &&
+      plan.kind !== 'noop' &&
+      !view?.state.incidents[event.incident.id]?.openedAt
+    ) {
+      return { status: 'missing' };
+    }
     if (plan.kind === 'noop') {
       if (plan.reason !== 'replayed' || !latest) return { status: 'missing' };
       await this.#applyHeldResolve(input, latest.card);
       await this.#attachThread(input, latest.card);
-      return { status: 'replayed', card: { workItemId: latest.card.id, board: boardForWorkItem(latest.card) } };
+      return {
+        status: 'replayed',
+        ...(filedIncident(latest.card, event.incident.id)
+          ? { card: { workItemId: latest.card.id, board: boardForWorkItem(latest.card) } }
+          : {}),
+      };
     }
     if (plan.kind === 'remember_resolve') {
       this.#earlyResolves.delete(earlyKey);
@@ -356,7 +414,7 @@ export class PlatformAlertRules {
       alert: event,
       sourceKey: alertSourceKey(workKey, plan.kind === 'create' ? plan.state.generation : (latest?.generation ?? 1)),
       ...(plan.kind === 'create' && plan.state.previousCardId ? { previousCardId: plan.state.previousCardId } : {}),
-      severityFloor: this.options.severityFloor ?? DEFAULT_ALERT_SEVERITY_FLOOR,
+      severityFloor: input.severityFloor ?? this.options.severityFloor ?? DEFAULT_ALERT_SEVERITY_FLOOR,
     };
     const boardEvent: BoardEventFacts | undefined =
       plan.kind === 'create'
@@ -497,6 +555,7 @@ export class PlatformAlertRules {
         board: boardForWorkItem(filed.card),
         created: true,
         reopened: false,
+        filedIncident: true,
         ...(plan.state.slackThread ? { bindThread: plan.state.slackThread } : {}),
       };
     }
@@ -504,7 +563,14 @@ export class PlatformAlertRules {
     const updated = await this.options.storage.get({ orgId: input.orgId, id: card.id });
     if (updated && plan.recovered && this.options.onRecovered) {
       const onRecovered = this.options.onRecovered;
-      await nonFatal('recording the recovery in Slack', card.id, () => onRecovered(updated, this.#now()));
+      // When the incident resolved, not when Factory heard about it.
+      const resolvedAt = plan.state.incidents[event.incident.id]?.resolvedAt;
+      const at = resolvedAt ? new Date(resolvedAt) : this.#now();
+      await nonFatal('recording the recovery in Slack', card.id, () => onRecovered(updated, at));
+    }
+    if (updated && plan.firing && this.options.onFiring) {
+      const onFiring = this.options.onFiring;
+      await nonFatal('recording the fire in Slack', card.id, () => onFiring(updated));
     }
     if (updated) await this.#attachThread(input, updated);
     return {
@@ -513,6 +579,7 @@ export class PlatformAlertRules {
       board: boardForWorkItem(card),
       created: false,
       reopened: plan.reopen,
+      filedIncident: filedIncident(updated ?? card, event.incident.id),
       ...(plan.bindThread ? { bindThread: plan.bindThread } : {}),
     };
   }
@@ -531,6 +598,11 @@ function createdResolve(decisions: unknown[], incidentId: string): string | unde
 
 /** Rules accepted the event but queued no card: nothing to wait for. */
 const NOT_FILED: PlatformAlertIngestResult = { status: 'rejected', code: 'not_filed' };
+
+/** The card holds the incident as one it filed, not only a resolve that came before its `opened`. */
+function filedIncident(card: Card, incidentId: string): boolean {
+  return !!readState(card)?.incidents[incidentId]?.openedAt;
+}
 
 /** Runs a hook whose failure, thrown or rejected, must not fail an event that already committed. */
 async function nonFatal(what: string, workItemId: string, hook: () => Promise<void>): Promise<void> {
@@ -570,7 +642,7 @@ export async function findAlertCardForThread(
 
 export function attachPlatformAlertRules(
   context: IntegrationContext,
-  hooks: Pick<PlatformAlertRulesOptions, 'onThreadAttached' | 'onRecovered'> = {},
+  hooks: Pick<PlatformAlertRulesOptions, 'onThreadAttached' | 'onRecovered' | 'onFiring'> = {},
 ): ((input: PlatformAlertRulesIngress) => Promise<PlatformAlertIngestResult>) | undefined {
   if (!context.runtime) return undefined;
   const rules = new PlatformAlertRules({

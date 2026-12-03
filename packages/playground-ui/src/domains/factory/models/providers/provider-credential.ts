@@ -1,4 +1,4 @@
-import type { ProviderInfo } from '@mastra/client-js';
+import type { ProviderAccountInfo, ProviderInfo } from '@mastra/client-js';
 
 import { useOrgKeyAdminQuery } from '@mastra/react/hooks/factory';
 import type { StartProviderOAuthArgs } from '@mastra/react/hooks/factory';
@@ -25,6 +25,12 @@ export const SHARED_SOURCE: Partial<Record<ProviderInfo['source'], { label: stri
 export const CREDENTIAL_STATUS: Record<ProviderCredential, StatusPresentation> = {
   oauth: { label: CREDENTIAL_LABEL.oauth, tone: 'success', description: 'Signed in with a provider account' },
   api_key: { label: CREDENTIAL_LABEL.api_key, tone: 'success', description: 'An API key is saved' },
+};
+
+export const SIGN_IN_EXPIRED_STATUS: StatusPresentation = {
+  label: SIGN_IN_EXPIRED_LABEL,
+  tone: 'error',
+  description: 'Could not renew this sign-in. Sign in again to keep using it.',
 };
 
 export function sharedSourceStatus(source: ProviderInfo['source']): StatusPresentation | undefined {
@@ -82,7 +88,36 @@ export function isConnectedAt(provider: ProviderInfo, scope: CredentialScope): b
   return credentialAt(provider, scope) !== undefined || SHARED_SOURCE[provider.source] !== undefined;
 }
 
-export function signInRequest(provider: ProviderInfo, scope: CredentialScope | undefined): StartProviderOAuthArgs {
+/** The subscriptions signed in at exactly this scope, in sign-in order. */
+export function accountsAt(provider: ProviderInfo, scope: CredentialScope): ProviderAccountInfo[] {
+  return (provider.accounts ?? []).filter(account => (account.scope ?? 'user') === scope);
+}
+
+/** Providers that report no account name get a positional one. */
+export function accountLabel(account: ProviderAccountInfo, index: number): string {
+  return account.label ?? `Account ${index + 1}`;
+}
+
+/** Whose subscription it is, unless the account's name is the owner already. */
+export function accountOwnerDetail(account: ProviderAccountInfo, label: string): string | undefined {
+  return account.owner && label !== account.owner ? account.owner : undefined;
+}
+
+/** A provider's only account, under the provider's name: its name, and whose it is when the name doesn't say. */
+export function soleAccountDetail(account: ProviderAccountInfo): string[] {
+  if (!account.label) return account.owner ? [account.owner] : [];
+  const owner = accountOwnerDetail(account, account.label);
+  return owner ? [account.label, owner] : [account.label];
+}
+
+/** Which subscription a sign-in is for: one more beside the held ones, or one of them again. */
+export type SignInTarget = { addAccount: true } | { accountId: string };
+
+export function signInRequest(
+  provider: ProviderInfo,
+  scope: CredentialScope | undefined,
+  target?: SignInTarget,
+): StartProviderOAuthArgs {
   const modes = provider.oauth?.modes ?? [];
-  return { provider: provider.provider, mode: modes.length === 1 ? modes[0] : undefined, scope };
+  return { provider: provider.provider, mode: modes.length === 1 ? modes[0] : undefined, scope, ...target };
 }

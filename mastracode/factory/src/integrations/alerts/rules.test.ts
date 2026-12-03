@@ -5,8 +5,10 @@ import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import { defaultPlatformAlertRules } from './default-rules.js';
+import { createAlertThreads } from './mention.js';
 import { ALERT_STATE_KEY, ALERT_TIMELINE_KEY, findAlertCardForThread, PlatformAlertRules } from './rules.js';
 import type { PlatformAlertRulesOptions } from './rules.js';
+import { bindAlertRunThread, bindAlertRunsOnThreadLink } from './run-thread.js';
 import type { AlertCardState, AlertTimelineEntry } from './state.js';
 
 const T0 = Date.parse('2026-11-13T10:00:00Z');
@@ -80,13 +82,19 @@ async function setup(options: Pick<PlatformAlertRulesOptions, 'onThreadAttached'
   });
   const drain = () => dispatcher.runOnce(new Date(now + 60_000));
   // An opened incident opens when it is ingested; the polled-late case lives in state.test.ts.
-  const ingest = (event: PlatformAlertEvent, at = now) => {
+  const ingest = (event: PlatformAlertEvent, at = now, extra: { createCards?: boolean; filedIncidentsOnly?: boolean; factoryProjectId?: string } = {}) => {
     now = at;
     const fired =
       event.type === 'alert.opened'
         ? { ...event, incident: { ...event.incident, openedAt: new Date(at).toISOString() } }
         : event;
-    return rules.ingest({ orgId: 'org-1', userId: 'user-1', factoryProjectId: project.id, event: fired });
+    return rules.ingest({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: extra.factoryProjectId ?? project.id,
+      event: fired,
+      ...extra,
+    });
   };
   const cards = async () =>
     (await seeded.workItems.list({ orgId: 'org-1', factoryProjectId: project.id })).filter(
@@ -120,6 +128,28 @@ describe('PlatformAlertRules', () => {
     expect(await ingest({ ...linked, eventId: 'i1:thread:again' }, T0 + 2 * MIN)).toMatchObject({
       status: 'committed',
     });
+  });
+
+  it("leaves the alert's Slack thread with the first card when another project files the incident too", async () => {
+    const { seeded, ingest, drain, cards } = await setup();
+    const other = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'acme/critical' } });
+    const linked = { ...alert('alert.thread_linked', 'i1'), slack: { teamId: 'T1', channelId: 'C1', ts: '1700.1' } };
+    await ingest(alert('alert.opened', 'i1'));
+    await drain();
+    await ingest(linked, T0 + MIN);
+    // The incident rises past the other project's floor and is filed there as well, thread and all.
+    const raised = { ...alert('alert.severity_raised', 'i1', 'critical'), slack: linked.slack };
+    await ingest(raised, T0 + 2 * MIN, { factoryProjectId: other.id });
+    await drain();
+    await ingest(raised, T0 + 3 * MIN, { factoryProjectId: other.id });
+    const [second] = (await seeded.workItems.list({ orgId: 'org-1', factoryProjectId: other.id })).filter(
+      card => card.externalSource?.integrationId === 'mastra-alerts',
+    );
+    expect(second).toBeDefined();
+    expect(second!.workItem.sources.some(source => source.integrationId === 'slack')).toBe(false);
+    const [first] = await cards();
+    const found = await findAlertCardForThread(seeded.workItems, { teamId: 'T1', threadId: 'slack:C1:1700.1' });
+    expect(found?.id).toBe(first!.id);
   });
 
   it('files a first fire on Work › Intake with alert labels, then holds until the card exists', async () => {
@@ -233,6 +263,51 @@ describe('PlatformAlertRules', () => {
     const [card] = await cards();
     expect(timeline(card!)).toEqual(['fired', 'severity_raised']);
     expect(card!.workItem.labels).toContain('severity:critical');
+  });
+
+  it("files no card for a raise the project's binding doesn't take, but still updates its own card", async () => {
+    const { ingest, drain, cards, timeline } = await setup();
+    const keep = { createCards: false };
+    await expect(ingest(alert('alert.severity_raised', 'i1', 'critical'), T0, keep)).resolves.toEqual({
+      status: 'missing',
+    });
+    await drain();
+    expect(await cards()).toHaveLength(0);
+
+    await ingest(alert('alert.opened', 'i2'), T0 + MIN);
+    await drain();
+    await expect(ingest(alert('alert.severity_raised', 'i2', 'critical'), T0 + 2 * MIN, keep)).resolves.toMatchObject({
+      status: 'committed',
+      created: false,
+    });
+    const [card, ...rest] = await cards();
+    expect(rest).toHaveLength(0);
+    expect(timeline(card!)).toEqual(['fired', 'severity_raised']);
+  });
+
+  it('lands a fire of an incident that came and went only on a card that already holds it', async () => {
+    const { ingest, drain, cards, timeline } = await setup();
+    const filedOnly = { filedIncidentsOnly: true };
+    // Never filed: no card.
+    await expect(ingest(alert('alert.opened', 'i1'), T0, filedOnly)).resolves.toEqual({ status: 'missing' });
+    await drain();
+    expect(await cards()).toHaveLength(0);
+
+    // Filed before (its ack failed): the opening replays onto the card, and a raise still lands.
+    const opened = alert('alert.opened', 'i2');
+    await ingest(opened, T0 + MIN);
+    await drain();
+    await expect(ingest(opened, T0 + 2 * MIN, filedOnly)).resolves.toMatchObject({ status: 'replayed' });
+    await expect(
+      ingest(alert('alert.severity_raised', 'i2', 'critical'), T0 + 3 * MIN, filedOnly),
+    ).resolves.toMatchObject({ status: 'committed', created: false });
+
+    // Another incident of the same rule doesn't fire again on that card.
+    await expect(ingest(alert('alert.opened', 'i3'), T0 + 4 * MIN, filedOnly)).resolves.toEqual({ status: 'missing' });
+    await drain();
+    const [card, ...rest] = await cards();
+    expect(rest).toHaveLength(0);
+    expect(timeline(card!)).toEqual(['fired', 'severity_raised']);
   });
 
   it('applies a resolve that arrives while its card is being filed once the card exists', async () => {
@@ -394,6 +469,123 @@ describe('PlatformAlertRules', () => {
     const [card] = await cards();
     expect(timeline(card!)).toEqual(['fired', 'recovered']);
     expect(state(card!).incidents.i1?.resolvedAt).not.toBeNull();
+  });
+
+  it("doesn't call a card the incident's when it only noted that incident's early resolve", async () => {
+    const { ingest, drain } = await setup();
+    await ingest(alert('alert.opened', 'i1'));
+    await drain();
+    // i2's resolve reaches the alert's card before i2's opened does.
+    const early = await ingest(alert('alert.resolved', 'i2'), T0 + MIN);
+    expect(early).toMatchObject({ status: 'committed', filedIncident: false });
+    await expect(ingest(alert('alert.resolved', 'i2'), T0 + MIN)).resolves.toEqual({ status: 'replayed' });
+    await expect(ingest(alert('alert.resolved', 'i1'), T0 + 2 * MIN)).resolves.toMatchObject({
+      status: 'committed',
+      filedIncident: true,
+    });
+  });
+
+  it("links the card's run thread to the alert's Slack thread once the thread is known", async () => {
+    const { ingest, drain, cards } = await setup();
+    await ingest(alert('alert.opened', 'i1'));
+    await drain();
+    const setSettingOn = vi.fn(async () => undefined);
+    const thread = { setSettingOn };
+    const binding = { threadId: 'run-thread-1', sessionId: 'session-1' };
+    expect(await bindAlertRunThread({ item: (await cards())[0]!, binding, thread })).toBe(false);
+
+    await ingest(
+      { ...alert('alert.thread_linked', 'i1'), slack: { teamId: 'T1', channelId: 'C1', ts: '1700.1' } },
+      T0 + MIN,
+    );
+    expect(await bindAlertRunThread({ item: (await cards())[0]!, binding, thread })).toBe(true);
+    expect(Object.fromEntries(setSettingOn.mock.calls.map(([call]) => [call.key, call.value]))).toEqual({
+      channel_platform: 'slack',
+      channel_externalThreadId: 'slack:C1:1700.1',
+      channel_externalChannelId: 'C1',
+      factorySessionId: 'session-1',
+    });
+    expect(setSettingOn.mock.calls.every(([call]) => call.threadId === 'run-thread-1')).toBe(true);
+  });
+
+  it('binds a run that started before the thread was known when thread_linked arrives', async () => {
+    const stamps: Record<string, Record<string, unknown>> = {};
+    let workItems: Awaited<ReturnType<typeof setup>>['seeded']['workItems'] | undefined;
+    const { seeded, project, ingest, drain, cards, runs } = await setup({
+      onThreadAttached: async card => {
+        await bindAlertRunsOnThreadLink({
+          card,
+          listRunBindings: (orgId, factoryProjectId, workItemId) =>
+            workItems!.listRunBindings(orgId, factoryProjectId, workItemId),
+          getSession: async sessionId => ({
+            thread: {
+              setSettingOn: async ({ threadId, key, value }) => {
+                (stamps[`${sessionId}/${threadId}`] ??= {})[key] = value;
+              },
+            },
+          }),
+        });
+      },
+    });
+    workItems = seeded.workItems;
+    await ingest(alert('alert.opened', 'i1'));
+    await drain();
+    const [card] = await cards();
+    const started = (role: string, session = role) =>
+      seeded.workItems.prepareRunStart({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: project.id,
+        workItem: { id: card!.id, input: { title: card!.title, stages: ['execute'], sessions: {}, metadata: {} } },
+        role,
+        session: { sessionId: `session-${session}`, branch: `factory/${session}`, threadId: `thread-${session}` },
+        resourceId: 'resource-1',
+        kickoffKey: `kickoff-${session}`,
+        kickoffMessage: null,
+      });
+    // An earlier triage run's binding, revoked: its session no longer speaks for the card.
+    const revoked = await started('work', 'old-work');
+    await seeded.workItems.revokeRunBinding({
+      orgId: 'org-1',
+      factoryProjectId: project.id,
+      bindingId: revoked.binding.id,
+      revokedAt: new Date(T0),
+    });
+    await started('work');
+    // A review session on the card is active too, but only the triage run speaks in the alert thread.
+    await started('review');
+    const runsBefore = (await runs()).length;
+
+    await ingest(
+      { ...alert('alert.thread_linked', 'i1'), slack: { teamId: 'T1', channelId: 'C1', ts: '1700.1' } },
+      T0 + MIN,
+    );
+
+    expect(stamps).toEqual({
+      'session-work/thread-work': {
+        channel_platform: 'slack',
+        channel_externalThreadId: 'slack:C1:1700.1',
+        channel_externalChannelId: 'C1',
+        factorySessionId: 'session-work',
+      },
+    });
+    expect((await runs()).length).toBe(runsBefore);
+  });
+
+  it('records a mention in the alert thread on the card and briefs the session', async () => {
+    const { seeded, ingest, drain, cards, timeline } = await setup();
+    await ingest(alert('alert.opened', 'i1'));
+    await drain();
+    await ingest(
+      { ...alert('alert.thread_linked', 'i1'), slack: { teamId: 'T1', channelId: 'C1', ts: '1700.1' } },
+      T0 + MIN,
+    );
+    const threads = createAlertThreads(seeded.workItems);
+    const found = await threads.find({ teamId: 'T1', threadId: 'slack:C1:1700.1' });
+    expect(found?.preamble).toContain('Incident ids: i1');
+    await threads.recordMention(found!, { author: 'daniel', text: 'is this the deploy?', at: new Date(T0 + 2 * MIN) });
+    const [card] = await cards();
+    expect(timeline(card!)).toEqual(['fired', 'mention']);
   });
 
   it('keeps both initial fires that raced to file the card', async () => {
