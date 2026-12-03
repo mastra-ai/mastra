@@ -57,7 +57,7 @@ Go to: https://drive.google.com/file/d/1zJgtYRFhOh5zDQzzatiddfjYhFSnyQ80/view
 ### 2. Extract the files
 
 ```bash
-cd packages/longmemeval/data
+cd explorations/longmemeval/data
 tar -xzvf ~/Downloads/longmemeval_data.tar.gz
 ```
 
@@ -78,7 +78,7 @@ If you have a HuggingFace account:
 1. Go to https://huggingface.co/datasets/xiaowu0162/longmemeval
 2. Click on "Files and versions"
 3. Download each JSON file directly
-4. Move them to `packages/longmemeval/data/`
+4. Move them to `explorations/longmemeval/data/`
 
 ## Troubleshooting
 
