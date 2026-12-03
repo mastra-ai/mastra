@@ -41,6 +41,9 @@ describe('TraceSummaryDescription', () => {
     ['Success', rootSpan],
     ['Running', { ...rootSpan, endedAt: null }],
     ['Error', { ...rootSpan, error: { message: 'boom' } }],
+    // A run its runtime stopped ends without an error; its recorded outcome says how it ended. (OBS-974)
+    ['Blocked', { ...rootSpan, outcome: 'blocked', stopReason: 'guardrail' }],
+    ['Limit', { ...rootSpan, outcome: 'limit', stopReason: 'max_steps' }],
   ])('shows the trace as %s', (label, span) => {
     render(<TraceSummaryDescription rootSpan={span} />);
 
