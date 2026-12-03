@@ -4071,6 +4071,21 @@ export class AgentThreadStreamRuntime {
   }
 
   /** Whether the thread lease may still name `runId`: it does, or the backend could not say. */
+  /**
+   * Wait until the thread lease no longer names `runId`, for a produced run whose end this process read before the
+   * workers that run it released the thread: their settle releases it after the run's last step. Polls as
+   * `claimDurableThreadLease` does for the same race, and gives up after the same wait; the drain then transfers the
+   * lease as it did before.
+   */
+  async #waitForProducedRunRelease(pubsub: PubSub | undefined, key: string, runId: string): Promise<void> {
+    const deadline = Date.now() + DURABLE_THREAD_CLAIM_WAIT_MS;
+    while (await this.#leaseMayStillName(pubsub, key, runId)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
+      await new Promise(resolve => setTimeout(resolve, Math.min(remaining, DURABLE_THREAD_CLAIM_POLL_MS)));
+    }
+  }
+
   async #leaseMayStillName(pubsub: PubSub | undefined, key: string, runId: string): Promise<boolean> {
     const { provider } = this.#resolveLeaseProvider(pubsub);
     try {
@@ -7508,7 +7523,11 @@ export class AgentThreadStreamRuntime {
           // can take the queue, and the drain moves the lease from the run's held owner or acquires it fresh.
           this.#releaseUnusedThreadControlSubscription(state, key);
         } else if (this.#hasPendingThreadWork(state, key)) {
-          void this.#drainPendingSignals(state, pubsub, key, record);
+          // A produced run's workers still finish it under the thread lease after this process read its end, and a
+          // drain moves that lease to the follow-up: the workers' last steps would lose the run and fail it.
+          void (record.produced ? this.#waitForProducedRunRelease(pubsub, key, record.runId) : Promise.resolve()).then(
+            () => this.#drainPendingSignals(state, pubsub, key, record),
+          );
         } else if (this.#isStorageBacked(record)) {
           // A storage-backed run's leftovers are only known to the store. The lease is released first, as for
           // any run with nothing queued here, since a read can outlast this run's hold on it; a check that finds
