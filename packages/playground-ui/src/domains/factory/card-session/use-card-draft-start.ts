@@ -3,9 +3,9 @@ import type { CardSessionBinding } from '@mastra/react/hooks/factory';
 import { useEffect, useRef, useState } from 'react';
 
 import { itemSessionSpec } from '../card/board-items';
+import { useContinueIntoThread } from '../session/thread/chat/context/transcriptKey';
 import { useChatModels } from '../session/thread/chat/context/useChatModels';
 import { useChatTranscript } from '../session/thread/chat/context/useChatTranscript';
-import { useContinueIntoThread } from '../session/thread/chat/context/transcriptKey';
 import { startPromptHandoff } from '../session/thread/chat/hooks/useHandoffPrompt';
 import { stashHandoffFiles } from '../session/thread/chat/services/handoffFiles';
 import type { CardDraftStart } from './card-draft-view';
