@@ -467,7 +467,7 @@ export const STREAM_KNOWLEDGE_EVENTS_ROUTE = createRoute({
   responseSchema: knowledgeEventsResponseSchema,
   summary: 'Stream Knowledge changes',
   description:
-    'Server-Sent Events, one per committed write the caller can read: { kind, op, pageId?, scopeId?, at }. Ids the caller cannot read are left out, and changes they cannot read at all are not sent. Re-read what changed with the other Knowledge routes.',
+    'Server-Sent Events, one per committed write the caller can read: { kind, op, pageId?, scopeId?, at }. Sequence item writes come as kind item, with the sequence page as pageId. Ids the caller cannot read are left out, and changes they cannot read at all are not sent. Re-read what changed with the other Knowledge routes.',
   tags: ['Knowledge'],
   requiresAuth: true,
   handler: async ({ mastra, requestContext, knowledgeKey, abortSignal }) => {
