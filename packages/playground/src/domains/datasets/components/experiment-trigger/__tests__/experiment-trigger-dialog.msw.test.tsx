@@ -219,6 +219,65 @@ describe('ExperimentTriggerDialog', () => {
     });
   });
 
+  describe('when the datasets fail to load', () => {
+    it('says so in place of the dataset field and loads them again from "Try again"', async () => {
+      setupHandlers();
+      let fail = true;
+      server.use(
+        http.get(`${BASE_URL}/api/datasets`, () =>
+          fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(buildListDatasetsResponse(defaultDatasets)),
+        ),
+      );
+      renderDialog();
+
+      // The client retries a failed read itself before the dialog reports it.
+      expect(await screen.findByText('Could not load the datasets.', {}, { timeout: 3000 })).toBeDefined();
+      expect(screen.queryByRole('combobox', { name: /^Dataset(?! version)/ })).toBeNull();
+
+      fail = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(datasetField().value).toBe('Dataset 1'));
+    });
+  });
+
+  describe('when a later page of datasets fails to load', () => {
+    it('keeps the loaded datasets pickable and lists the missing one after "Try again"', async () => {
+      const laterDataset = buildDataset({ id: 'dataset-3', name: 'Dataset 3' });
+      const { triggerCalls } = setupHandlers({ datasets: [...defaultDatasets, laterDataset] });
+      let fail = true;
+      server.use(
+        http.get(`${BASE_URL}/api/datasets`, ({ request }) => {
+          if (new URL(request.url).searchParams.get('page') === '0') {
+            const first = buildListDatasetsResponse(defaultDatasets);
+            return HttpResponse.json({ ...first, pagination: { ...first.pagination, total: 3, hasMore: true } });
+          }
+          return fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(buildListDatasetsResponse([laterDataset]));
+        }),
+      );
+      renderDialog();
+
+      expect(await screen.findByText('Some datasets could not be loaded.', {}, { timeout: 3000 })).toBeDefined();
+      await choose(datasetField(), 'Dataset 2');
+      await waitFor(() => expect(datasetField().value).toBe('Dataset 2'));
+
+      fail = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(screen.queryByText('Some datasets could not be loaded.')).toBeNull());
+      await choose(datasetField(), 'Dataset 3');
+      await pickAgentOne();
+      fireEvent.click(runButton());
+
+      await waitFor(() => expect(triggerCalls).toHaveLength(1));
+      expect(triggerCalls[0].datasetId).toBe('dataset-3');
+    });
+  });
+
   describe('when opened from a rerun', () => {
     it('pre-fills target, dataset, version and scorers and sends them', async () => {
       const { triggerCalls } = setupHandlers({ scorers: itemScorers });

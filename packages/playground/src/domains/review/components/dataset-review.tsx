@@ -21,7 +21,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Textarea } from '@mastra/playground-ui/components/Textarea';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { ExperimentResultsList } from '@mastra/playground-ui/domains/experiments/components/experiment-results-list';
+import {
+  ExperimentResultsList,
+  inputColumn,
+  itemIdColumn,
+  scoresColumn,
+  tagsColumn,
+} from '@mastra/playground-ui/domains/experiments/components/experiment-results-list';
 import { IconCircleCheck } from '@mastra/playground-ui/icons/central/IconCircleCheck';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
 import { IconDotGrid1x3Horizontal } from '@mastra/playground-ui/icons/central/IconDotGrid1x3Horizontal';
@@ -42,12 +48,7 @@ import { StudioExperimentResultDetail } from '@/domains/experiments/components/s
 import { ModelField, useDefaultModel } from '@/domains/llm';
 import { BulkTagPicker } from '@/domains/shared/components/bulk-tag-picker';
 
-const REVIEW_LIST_COLUMNS = [
-  { name: 'itemId', label: 'Item ID', size: 'auto' },
-  { name: 'input', label: 'Input', size: '20rem' },
-  { name: 'tags', label: 'Tags', size: 'auto' },
-  { name: 'scores', label: 'Scores', size: '6rem' },
-];
+const REVIEW_LIST_COLUMNS = [itemIdColumn('auto'), inputColumn(), tagsColumn(), scoresColumn()];
 
 const UNTAGGED = '__untagged__';
 const ALL_TAGS = 'all';
@@ -563,7 +564,7 @@ export function DatasetReview({
           ? paths.experimentItemLink(featuredItem.experimentId, featuredItem.itemId)
           : undefined
       }
-      onComplete={showCompleted || !featuredItem ? undefined : () => completeItem(featuredItem.id)}
+      onComplete={showCompleted ? undefined : async resultId => completeItem(resultId)}
       onPrevious={toPreviousItem}
       onNext={toNextItem}
       onClose={() => setFeaturedItemId(null)}
@@ -700,17 +701,23 @@ export function DatasetReview({
           ) : (
             <ExperimentResultsList
               results={displayItems}
-              isLoading={false}
-              featuredResultId={featuredItemId}
-              onResultClick={handleRowClick}
               columns={REVIEW_LIST_COLUMNS}
-              selectedIds={showCompleted ? undefined : selectedItemIds}
-              onToggleSelect={showCompleted ? undefined : toggleSelect}
-              onToggleSelectAll={showCompleted ? undefined : toggleSelectAll}
-              setEndOfListElement={displayQuery.setEndOfListElement}
-              hasNextPage={displayQuery.hasNextPage}
-              isFetchingNextPage={displayQuery.isFetchingNextPage}
-            />
+              selection={
+                showCompleted
+                  ? undefined
+                  : { selectedIds: selectedItemIds, onToggle: toggleSelect, onToggleAll: toggleSelectAll }
+              }
+            >
+              <ExperimentResultsList.Header />
+              <ExperimentResultsList.Rows
+                featuredResultId={featuredItemId ?? undefined}
+                onResultClick={item => handleRowClick(item.id)}
+              />
+              {displayQuery.isFetchingNextPage && <ExperimentResultsList.LoadingMore />}
+              {displayQuery.hasNextPage && !displayQuery.isFetchingNextPage && (
+                <ExperimentResultsList.NextPage setEndOfListElement={displayQuery.setEndOfListElement} />
+              )}
+            </ExperimentResultsList>
           )}
         </div>
 
