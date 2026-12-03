@@ -1,9 +1,10 @@
+import { MastraCompositeStore } from '@mastra/core/storage';
 import { Agent } from '@mastra/core/agent';
 import { readdir } from 'fs/promises';
 import { Memory } from '@mastra/memory';
 import { ObservationalMemory } from '@mastra/memory/processors';
 import { MessageHistory } from '@mastra/core/processors';
-import { MockLanguageModelV1, MockLanguageModelV2 } from '../test-utils/mock-model';
+import { MockLanguageModelV2 } from '../test-utils/mock-model';
 import { cachedOpenAI } from '../embeddings/cached-openai-provider';
 import { embeddingCacheStats } from '../embeddings';
 import chalk from 'chalk';
@@ -39,7 +40,7 @@ function parseDuration(duration: string): number {
 }
 
 import { DatasetLoader } from '../data/loader';
-import { BenchmarkStore, BenchmarkVectorStore, PersistableInMemoryMemory } from '../storage';
+import { BenchmarkVectorStore, PersistableInMemoryMemory } from '../storage';
 import type { LongMemEvalQuestion, MemoryConfigOptions, MemoryConfigType } from '../data/types';
 import type { ModelMessage } from 'ai';
 
@@ -383,11 +384,13 @@ export class PrepareCommand {
     // For others, use the geminiFlash model
     const model = configDef.needsRealModel
       ? geminiFlash.model
-      : new MockLanguageModelV1({
+      : new MockLanguageModelV2({
           doGenerate: async () => ({
             rawCall: { rawPrompt: null, rawSettings: {} },
             finishReason: 'stop',
-            usage: { promptTokens: 10, completionTokens: 20 },
+            usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
+            content: [],
+            warnings: [],
           }),
         });
 
@@ -835,9 +838,8 @@ export class PrepareCommand {
     }
 
     // Create memory with appropriate configuration
-    // Note: Using 'as any' to work around outdated BenchmarkStore types
     const memory = new Memory({
-      storage: benchmarkStore as any,
+      storage: new MastraCompositeStore({ id: 'benchmark', domains: { memory: benchmarkStore } }),
       vector: configDef.usesSemanticRecall ? benchmarkVectorStore : undefined,
       embedder: configDef.usesSemanticRecall ? cachedOpenAI.embedding('text-embedding-3-small') : undefined,
       options: memoryOptions.options,
@@ -883,7 +885,6 @@ export class PrepareCommand {
           model: omModel, // Real model for Observation
           // Shortcut: use Infinity to skip observation during processing (finalize() does it at the end)
           messageTokens: usesShortcutOM ? Infinity : 30000,
-          recognizePatterns: false,
           // Allow config to override maxTokensPerBatch (default is 5000 in OM)
           ...(configDef.observerMaxTokensPerBatch && { maxTokensPerBatch: configDef.observerMaxTokensPerBatch }),
           // Allow config to enable sequential batch processing (default is parallel)
@@ -892,7 +893,6 @@ export class PrepareCommand {
           model: omModel, // Real model for Reflection
           // Shortcut: use Infinity to skip reflection during processing (finalize() does it at the end)
           observationTokens: usesShortcutOM ? Infinity : 80000,
-          recognizePatterns: false,
         },
         scope: 'resource',
         // Debug callback to log all observation events to a file
@@ -1249,7 +1249,7 @@ export class PrepareCommand {
       if (!usesObservationalMemory) {
         const newlyProcessedSessions = sessionBatch.filter(s => processedSessionIds.has(s.sessionId));
         if (newlyProcessedSessions.length > 0) {
-          await this.fixSessionDates(questionDir, newlyProcessedSessions, benchmarkStore as any);
+          await this.fixSessionDates(questionDir, newlyProcessedSessions, benchmarkStore);
         }
       }
 
@@ -1340,7 +1340,6 @@ export class PrepareCommand {
           observationTokens: 40000,
           observationModel: configDef.omModel ?? 'google/gemini-2.5-flash',
           reflectionModel: configDef.omModel ?? 'google/gemini-2.5-flash',
-          recognizePatterns: false,
         },
       }),
     };
@@ -1363,7 +1362,7 @@ export class PrepareCommand {
   private async fixSessionDates(
     questionDir: string,
     sessionBatch: Array<{ session: any; sessionId: string; date: string }>,
-    benchmarkStore: BenchmarkStore,
+    benchmarkStore: PersistableInMemoryMemory,
   ): Promise<void> {
     // Save current state to temp file
     const tempPath = join(questionDir, 'temp_db.json');
@@ -1378,8 +1377,8 @@ export class PrepareCommand {
 
       // Get messages for this session
       const sessionMessages: Array<[string, any]> = [];
-      if (data.mastra_messages) {
-        for (const [key, message] of data.mastra_messages) {
+      if (data.messages) {
+        for (const [key, message] of data.messages) {
           if (message.threadId === sessionId) {
             sessionMessages.push([key, message]);
           }
@@ -1398,8 +1397,8 @@ export class PrepareCommand {
       });
 
       // Update thread dates
-      if (data.mastra_threads) {
-        for (const [threadId, thread] of data.mastra_threads) {
+      if (data.threads) {
+        for (const [threadId, thread] of data.threads) {
           if (threadId === sessionId) {
             thread.createdAt = sessionDate.toISOString();
             thread.updatedAt = sessionDate.toISOString();

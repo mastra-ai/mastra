@@ -93,7 +93,8 @@ pnpm run bench observational-memory
 pnpm run prep observational-memory --variant full
 pnpm run bench observational-memory --variant full
 
-# Override subset size or parallelism
+# Override subset size or parallelism (bench only runs questions that were prepared)
+pnpm run prep semantic-recall --subset 25
 pnpm run bench semantic-recall --subset 25 --concurrency 20
 
 # Resume a partial run
