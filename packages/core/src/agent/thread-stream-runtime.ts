@@ -7147,11 +7147,14 @@ export class AgentThreadStreamRuntime {
     }
     // Shutdown announces the runs it hands back itself.
     if (state.shutdownStreams.has(record.streamId)) return;
-    await this.#publishAndWait(pubsub, key, {
-      type: 'run-suspended',
-      runId: record.runId,
-      streamId: record.streamId,
-    });
+    // The step that parked a produced run told followers already; this process keeps only its own bookkeeping.
+    if (!record.produced) {
+      await this.#publishAndWait(pubsub, key, {
+        type: 'run-suspended',
+        runId: record.runId,
+        streamId: record.streamId,
+      });
+    }
     // A message queued while the run was still working starts the next turn now.
     void this.#startQueuedTurnAfterParkedRun(this.#getState(pubsub), pubsub, key, record).catch(error =>
       this.#logParkedRunReleaseFailure(record, error),

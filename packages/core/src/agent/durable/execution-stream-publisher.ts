@@ -4,7 +4,7 @@ import type { Mastra } from '../../mastra';
 import { createRunScope, createRunScopeKey } from '../../mastra/run-scope';
 import { RequestContext } from '../../request-context';
 import type { Agent } from '../agent';
-import { AGENT_STREAM_TOPIC } from '../streams/constants';
+import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../streams/constants';
 import type { AgentStreamProducer, AgentStreamPublisher } from '../streams/publisher';
 import { durableReplayOwnerKey, readAgentRunRecord } from '../streams/run-records';
 import type { AgentStreamEvent } from '../streams/types';
@@ -247,8 +247,18 @@ export async function writeProducedThreadParts(
   event: Omit<Event, 'id' | 'createdAt'>,
 ): Promise<void> {
   const stream = producedThreadStream(write.claim);
-  if (!stream || write.state?.closed) return;
+  if (!stream) return;
   const streamEvent = event as unknown as AgentStreamEvent;
+  // The step that parks the run tells followers, where the starting process's relay used to once its reader got here.
+  // It is the stream's state, not a part, so it goes out after a tripwire too.
+  if (streamEvent.type === AgentStreamEventTypes.SUSPENDED) {
+    await agentThreadStreamRuntime.publishProducedRunSuspended(write.bus, stream, {
+      runId: write.runId,
+      streamId: stream.streamId,
+    });
+    return;
+  }
+  if (write.state?.closed) return;
   // A chunk its producer could not finish (a background completion published after the run parked or ended, or for
   // another run) is one the plain engine drops: it never reaches the thread.
   if (streamEvent.notForThread) return;

@@ -250,6 +250,7 @@ import {
   getExecutionClaim,
   setExecutionClaim,
   executionLeaseKey,
+  producedThreadStream,
   readRunGeneration,
   resolveLeaseProvider,
   supportsRunFencing,
@@ -15045,6 +15046,31 @@ export class Agent<
   }
 
   /**
+   * Write the `start` part of a produced stream from the process that registered it, after its `run-registered`.
+   * The registering process publishes `start` outside the execution's producer queue, so it writes the thread part
+   * itself, first, as the queue does for every other part. A lost claim writes nothing, as `fencePubSub` publishes
+   * nothing for it. Does nothing for a relayed stream, whose relay writes `start` from the run stream.
+   */
+  async #publishProducedStart(
+    requestContext: RequestContext | undefined,
+    runId: string,
+    executionFence: ExecutionFence,
+    part: ChunkType<any>,
+  ): Promise<void> {
+    const claim = getExecutionClaim(requestContext, runId);
+    const stream = producedThreadStream(claim);
+    const bus = this.getPubSub();
+    if (!claim || !stream || !bus || executionFence.isLost()) return;
+    await agentThreadStreamRuntime.publishProducedPart(bus, stream, {
+      runId,
+      streamId: stream.streamId,
+      part,
+      sourceId: `exec:${claim.executionId}`,
+      generation: claim.generation,
+    });
+  }
+
+  /**
    * Whether a thread stream this agent registers is written by the run's producers rather than relayed by this
    * process. Producers write their output to the thread themselves only when the run executes on the evented engine
    * and both the run's bus and the thread's reach other processes: then followers keep receiving the run after the
@@ -15568,15 +15594,18 @@ export class Agent<
             if (await this.redeliverDeadlineError(registryEntry, executionFence)) return;
             // Emit 'start' chunk before the workflow begins (matches regular agent's stream.ts).
             // Only initial generate()/stream() emits 'start'; resume() does not.
+            const startChunk = {
+              type: 'start' as const,
+              runId,
+              from: ChunkFrom.AGENT,
+              payload: { id: workflowInput.agentId, messageId },
+            };
+            // Published outside the producer queue, so the thread part is written here, first, as the queue would.
+            await this.#publishProducedStart(requestContext, runId, executionFence, startChunk);
             await emitChunkEvent(
               fencePubSub(this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub, executionFence),
               runId,
-              {
-                type: 'start',
-                runId,
-                from: ChunkFrom.AGENT,
-                payload: { id: workflowInput.agentId, messageId },
-              },
+              startChunk,
             );
             if (this.__getGoalConfig()) {
               await beginGoalActivity({
@@ -16547,7 +16576,9 @@ export class Agent<
     // another process can publish the resumed segment's first event as soon as the resume is dispatched, and the
     // claim has to name the stream that output belongs to. Resolves with that stream's id and mode, or `undefined`
     // when the run has no thread.
-    const threadRegistration = (async (): Promise<{ streamId: string; produced: boolean } | undefined> => {
+    const threadRegistration = (async (): Promise<
+      { streamId: string; produced: boolean; continued: boolean } | undefined
+    > => {
       const continued = agentThreadStreamRuntime.continueRun(
         this as unknown as Agent<any, any, any, any>,
         output,
@@ -16560,7 +16591,11 @@ export class Agent<
         const streamId = agentThreadStreamRuntime.getThreadRunStreamId(runId, this.getPubSub());
         return streamId === undefined
           ? undefined
-          : { streamId, produced: agentThreadStreamRuntime.isThreadRunProduced(runId, this.getPubSub()) };
+          : {
+              streamId,
+              produced: agentThreadStreamRuntime.isThreadRunProduced(runId, this.getPubSub()),
+              continued: true,
+            };
       }
       // A new stream is a new decision. The run's persisted marker covers a start that passed its own processors.
       const produced = this.#producesThreadStream(
@@ -16589,7 +16624,7 @@ export class Agent<
           produced,
         },
       );
-      return registered && { streamId: registered.streamId, produced };
+      return registered && { streamId: registered.streamId, produced, continued: false };
     })().catch(error => {
       registrationFailure = { error };
       throw error;
@@ -16606,6 +16641,16 @@ export class Agent<
             threadStream?.streamId,
             threadStream?.produced,
           );
+          if (threadStream?.produced && !threadStream.continued) {
+            // A resume emits no `start` of its own. The relay opens a resumed stream with a synthetic one so followers
+            // see the run running again; a produced stream gets it from here, before any worker writes to it.
+            await this.#publishProducedStart(resumeRequestContext, runId, executionFence, {
+              type: 'start',
+              runId,
+              from: ChunkFrom.AGENT,
+              payload: { messageId: output.messageId },
+            } as ChunkType<any>);
+          }
           if (await this.redeliverDeadlineError(entry, executionFence)) return;
           // Looked up inside the chain so a throw settles (releases) the claim.
           const workflow = this.getWorkflow();
