@@ -13,7 +13,7 @@ Added the Factory board settings and routing reads that `@mastra/playground-ui` 
 - `prefetchBoardSettings` and `prefetchBoardRouting` start every read of a board's settings or routing page on your `QueryClient`
 
 ```tsx
-const screen = useBoardSettingsScreen(factoryId, { boardId, phases, test, phaseOpen, onDeleted });
+const screen = useBoardSettingsScreen(factoryId, { boardId, phases, phaseKey, focus, onDeleted });
 if (screen.status === 'success') return <BoardCanvas {...screen.data} {...screen.actions} {...rest} />;
 ```
 
