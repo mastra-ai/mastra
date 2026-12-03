@@ -959,6 +959,36 @@ export function createDurableToolCallStep() {
         runId,
         mastra as Mastra | undefined,
       )?.messageList;
+      /**
+       * Publishes an approval prompt through the output processors, as plain's outputWriter does:
+       * a processor that drops it drops it, and one that blocks it publishes a tripwire while the run
+       * still parks. A processor that throws must not leave the caller without the prompt of a parked
+       * call, so the prompt then goes out as it is, which is plain's fallback too.
+       */
+      const publishApprovalPrompt = async (approvalChunk: ChunkType) => {
+        if (!pubsub) return;
+        try {
+          await processChunkThroughOutputProcessors(
+            approvalChunk,
+            registryEntry,
+            requestContext,
+            pubsub,
+            runId,
+            initData.agentId,
+            logger,
+            messageList,
+            undefined,
+            collectProcessorDataPart,
+          );
+        } catch (error) {
+          if (isExecutionFenceError(error)) throw error;
+          logger?.error?.('[DurableAgent] Error publishing approval chunk; delivering it directly instead', {
+            runId,
+            error,
+          });
+          await emitChunkEvent(pubsub, runId, approvalChunk, true);
+        }
+      };
       // Hold suspension chunks/events until the engine has saved the suspended
       // snapshot, when the running engine supports that (#26435).
       const publishAfterPersist = async (publish: () => Promise<void>) => {
@@ -1458,7 +1488,7 @@ export function createDurableToolCallStep() {
               logger: logger as any,
             },
           );
-          await publishAfterPersist(() => emitChunkEvent(pubsub, runId, approvalChunk));
+          await publishAfterPersist(() => publishApprovalPrompt(approvalChunk));
         }
 
         // Emit suspended event for the stream adapter
@@ -1899,7 +1929,7 @@ export function createDurableToolCallStep() {
                 logger: logger as any,
               },
             );
-            await publishAfterPersist(() => emitChunkEvent(pubsub, runId, approvalChunk));
+            await publishAfterPersist(() => publishApprovalPrompt(approvalChunk));
           }
 
           if (pubsub) {
@@ -1978,7 +2008,8 @@ export function createDurableToolCallStep() {
               logger: logger as any,
             },
           );
-          await publishAfterPersist(() => emitChunkEvent(pubsub, runId, suspensionChunk));
+          // Marked processed: plain enqueues the suspension prompt past the output processors.
+          await publishAfterPersist(() => emitChunkEvent(pubsub, runId, suspensionChunk, true));
           await publishAfterPersist(() => emitSuspendedEvent(pubsub, runId, suspendedEventData));
         }
 
