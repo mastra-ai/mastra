@@ -352,6 +352,57 @@ const waitFor = (assertion: () => void | Promise<void>) => vi.waitFor(assertion,
 const streamParts = (c: Awaited<ReturnType<typeof cluster>>) =>
   c.threadEvents().filter(event => event.type === 'stream-part');
 
+/** The parts of a model step that calls a tool, and of one that answers, as a follower reads them. */
+const TOOL_STEP = ['step-start', 'tool-call', 'tool-result', 'step-finish'];
+const ANSWER_STEP = ['step-start', 'text-start', 'text-delta', 'text-end', 'step-finish'];
+
+/** What a follower reads of a whole successful run with `toolSteps` tool calls before its answer. */
+const wholeRun = (toolSteps: number) => [
+  'start',
+  ...Array.from({ length: toolSteps }, () => TOOL_STEP).flat(),
+  ...ANSWER_STEP,
+  'finish',
+  'thread-run-status',
+];
+
+/** Wait for the thread's run ends and expect them to be exactly `ends`, as `[process, status]` pairs. */
+async function expectEnds(c: Awaited<ReturnType<typeof cluster>>, ends: Array<[string, string]>) {
+  const read = () =>
+    c
+      .threadEvents()
+      .filter(event => event.type === 'run-completed')
+      .map(event => [event.process, event.data.status]);
+  await waitFor(() => expect(read().length).toBeGreaterThanOrEqual(ends.length));
+  expect(read()).toEqual(ends);
+}
+
+/**
+ * Expect every part a producer wrote to the thread to reach the broker before the run-stream event it came from:
+ * a reader of the run stream that then reads the thread finds the part there. Counted per part type, since the run
+ * stream also carries events no thread part comes from.
+ */
+function expectThreadPartsFirst(c: Awaited<ReturnType<typeof cluster>>, runId: string) {
+  const runTopic = `agent.stream.${runId}`;
+  const isProduced = (event: Published) =>
+    event.type === 'stream-part' && String(event.data.sourceId).startsWith('exec:');
+  const types = new Set(c.published.filter(isProduced).map(event => event.data.part.type as string));
+  const written = new Map<string, number>();
+  const read = new Map<string, number>();
+  for (const [index, event] of c.published.entries()) {
+    if (isProduced(event)) {
+      written.set(event.data.part.type, (written.get(event.data.part.type) ?? 0) + 1);
+    } else if (event.topic === runTopic && types.has(event.type)) {
+      read.set(event.type, (read.get(event.type) ?? 0) + 1);
+      expect({ index, type: event.type, written: written.get(event.type) ?? 0 }).toEqual({
+        index,
+        type: event.type,
+        written: read.get(event.type),
+      });
+    }
+  }
+  expect(read.size).toBeGreaterThan(0);
+}
+
 describe('a produced run whose starting process is gone', () => {
   // The incident: a deploy took down the process that started the run while it executed on a worker. Followers
   // reported `Thread run … lost its lease before publishing a terminal event` and got nothing more.
@@ -361,44 +412,57 @@ describe('a produced run whose starting process is gone', () => {
     await c.boot('worker', { workers: true });
     const session = await c.boot('session', { workers: false });
 
-    await startRun(api.agent, c.threadId);
+    const { runId } = await startRun(api.agent, c.threadId);
     await waitFor(() => expect(c.executions).toEqual([{ tool: 'inspect', process: 'worker' }]));
     api.kill();
+    const killedAt = c.published.length;
     const follower = await follow(session.agent, c.threadId);
     c.openTools();
 
-    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    await expectEnds(c, [['worker', 'success']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    // The rest of the call in flight when the follower joined, and the run after it, each once.
+    expect(follower.types()).toEqual(['tool-result', 'step-finish', ...wholeRun(1).slice(1)]);
     expect(follower.texts()).toEqual([ANSWER]);
-    // The call in flight when the follower joined, and the one after it, each once.
     expect(follower.toolCalls()).toEqual(['call-inspect-1']);
     expect(follower.parts.filter(part => part.type === 'tool-result').map(part => part.payload.toolCallId)).toEqual([
       'call-inspect-0',
       'call-inspect-1',
     ]);
-    expect(follower.statuses()).toEqual(['success']);
-    expect(follower.parts.filter(part => part.type === 'error')).toEqual([]);
-    // Nothing the follower got came from the dead process after it died: the worker wrote every part.
+    // Nothing the follower got came from the dead process after it died: the worker's execution wrote every part.
     const registered = c.threadEvents().find(event => event.type === 'run-registered')!;
     expect(registered).toMatchObject({ process: 'api', data: { mode: 'produced' } });
+    const afterKill = c.published.slice(killedAt).filter(event => event.type === 'stream-part');
+    expect(afterKill.length).toBeGreaterThan(0);
+    for (const part of afterKill) {
+      expect({ process: part.process, source: String(part.data.sourceId).slice(0, 5) }).toEqual({
+        process: 'worker',
+        source: 'exec:',
+      });
+    }
+    expectThreadPartsFirst(c, runId);
   }, 60_000);
 
-  it('a follower gets the whole run when the starting process dies before any output', async () => {
+  // The follower is there from the start; the starting process dies once the worker runs the run's first tool call,
+  // with the run's first parts already on the thread.
+  it('a follower there from the start gets the whole run once when the starting process dies after dispatch', async () => {
     const c = await cluster({ toolCalls: 1 });
     const api = await c.boot('api', { workers: false });
     await c.boot('worker', { workers: true });
     const session = await c.boot('session', { workers: false });
     const follower = await follow(session.agent, c.threadId);
 
-    await startRun(api.agent, c.threadId);
+    const { runId } = await startRun(api.agent, c.threadId);
     await waitFor(() => expect(c.executions).toHaveLength(1));
     api.kill();
     c.openTools();
 
-    await waitFor(() => expect(follower.statuses()).toContain('success'));
-    expect(follower.types().filter(type => type === 'start')).toHaveLength(1);
+    await expectEnds(c, [['worker', 'success']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(follower.types()).toEqual(wholeRun(1));
     expect(follower.toolCalls()).toEqual(['call-inspect-0']);
     expect(follower.texts()).toEqual([ANSWER]);
-    expect(follower.statuses()).toEqual(['success']);
+    expectThreadPartsFirst(c, runId);
   }, 60_000);
 
   // The 2026-12-02 beta case: the starting process exited near the start, and the run went on to make 30 more tool
@@ -415,10 +479,11 @@ describe('a produced run whose starting process is gone', () => {
     api.kill();
     c.openTools();
 
-    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    await expectEnds(c, [['worker', 'success']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(follower.types()).toEqual(wholeRun(30));
     expect(follower.toolCalls()).toEqual(Array.from({ length: 30 }, (_, index) => `call-inspect-${index}`));
     expect(follower.texts()).toEqual([ANSWER]);
-    expect(follower.statuses()).toEqual(['success']);
   }, 90_000);
 
   it('a follower gets the approval prompt and the suspension, then the rest once another process answers', async () => {
@@ -433,26 +498,51 @@ describe('a produced run whose starting process is gone', () => {
     api.kill();
     c.openTools();
 
-    await waitFor(() => expect(follower.statuses()).toContain('suspended'));
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
     expect(
       follower.parts.filter(part => part.type === 'tool-call-approval').map(part => part.payload.toolCallId),
     ).toEqual(['call-step-1']);
-    // The worker's step parked the run; the dead process published nothing.
+    // The worker's step parked the run and said so, once.
     expect(
       c
         .threadEvents()
         .filter(event => event.type === 'run-suspended')
         .map(event => event.process),
-    ).not.toContain('api');
+    ).toEqual(['worker']);
 
     const resumed = drain(await worker.agent.approveToolCall({ runId, toolCallId: 'call-step-1' }));
     await resumed.done;
-    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    await expectEnds(c, [['worker', 'success']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']));
+    expect(follower.types()).toEqual([
+      'start',
+      ...TOOL_STEP,
+      'step-start',
+      'tool-call',
+      'tool-call-approval',
+      'thread-run-status',
+      'start',
+      'tool-call-resumed',
+      'tool-result',
+      'step-finish',
+      ...ANSWER_STEP,
+      'finish',
+      'thread-run-status',
+    ]);
     expect(follower.texts()).toEqual([ANSWER]);
     expect(follower.parts.filter(part => part.type === 'tool-result').map(part => part.payload.toolCallId)).toEqual([
       'call-inspect-0',
       'call-step-1',
     ]);
+    // One start per stream: the starting process's for the first, the resuming one's for the second.
+    const registrations = c.threadEvents().filter(event => event.type === 'run-registered');
+    expect(registrations.map(event => event.process)).toEqual(['api', 'worker']);
+    for (const registration of registrations) {
+      const starts = streamParts(c).filter(
+        event => event.data.streamId === registration.data.streamId && event.data.part.type === 'start',
+      );
+      expect(starts.map(event => event.process)).toEqual([registration.process]);
+    }
   }, 60_000);
 
   it('a follower gets the error and the failed end of a run whose model fails', async () => {
@@ -467,10 +557,10 @@ describe('a produced run whose starting process is gone', () => {
     api.kill();
     c.openTools();
 
-    await waitFor(() => expect(follower.statuses()).toContain('failed'));
-    expect(follower.parts.filter(part => part.type === 'error').length).toBeGreaterThan(0);
+    await expectEnds(c, [['worker', 'failed']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+    expect(follower.types()).toEqual(['start', ...TOOL_STEP, 'step-start', 'error', 'thread-run-status']);
     expect(follower.texts()).toEqual([]);
-    expect(follower.statuses()).toEqual(['failed']);
   }, 60_000);
 
   // A reader stops at the first `tripwire` chunk. A follower that joins after the tripwire part has nothing to stop
@@ -487,12 +577,19 @@ describe('a produced run whose starting process is gone', () => {
     api.kill();
     c.openTools();
 
-    await waitFor(() => expect(follower.statuses()).toContain('failed'));
+    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
     const written = streamParts(c).map(event => event.data.part.type);
     const tripwire = written.indexOf('tripwire');
     expect(tripwire).toBeGreaterThan(-1);
     expect(written.slice(tripwire + 1)).toEqual([]);
-    expect(follower.types()).toContain('tripwire');
+    expect(follower.types()).toEqual([
+      'start',
+      ...TOOL_STEP,
+      'step-start',
+      'text-start',
+      'tripwire',
+      'thread-run-status',
+    ]);
     expect(follower.texts()).toEqual([]);
   }, 60_000);
 
@@ -518,6 +615,7 @@ describe('a produced run whose starting process is gone', () => {
     const tripwire = written.indexOf('tripwire');
     expect(tripwire).toBeGreaterThan(-1);
     expect(written.slice(tripwire + 1)).toEqual([]);
+    expect(follower.types()).toEqual(['start', 'step-start', 'tool-call', 'tripwire', 'thread-run-status']);
     expect(follower.texts()).toEqual([]);
   }, 60_000);
 });
@@ -532,14 +630,14 @@ describe('a produced run on a store without run fencing', () => {
     const follower = await follow(session.agent, c.threadId);
     c.openTools();
 
-    const { reader } = await startRun(api.agent, c.threadId);
+    const { runId, reader } = await startRun(api.agent, c.threadId);
     await reader.done;
-    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    await expectEnds(c, [['worker', 'success']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(follower.types()).toEqual(wholeRun(1));
     expect(follower.texts()).toEqual([ANSWER]);
     expect(follower.toolCalls()).toEqual(['call-inspect-0']);
-    expect(follower.statuses()).toEqual(['success']);
-    const ends = c.threadEvents().filter(event => event.type === 'run-completed');
-    expect(ends.map(event => event.process)).toEqual(['worker']);
+    expectThreadPartsFirst(c, runId);
   }, 60_000);
 });
 
