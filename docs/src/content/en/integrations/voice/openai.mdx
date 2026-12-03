@@ -288,8 +288,10 @@ const microphoneStream = getMicrophoneStream()
 await voice.send(microphoneStream)
 
 // send() does not wait for replies, so close the session from your own
-// conversation logic, for example when the user hangs up
+// conversation logic, for example when the user hangs up. Stop the microphone
+// first: send() keeps relaying its chunks until the stream ends.
 function endConversation() {
+  microphoneStream.destroy()
   voice.disconnect()
 }
 ```
