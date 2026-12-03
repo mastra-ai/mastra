@@ -391,19 +391,6 @@ async function prepareInScope<OUTPUT>(
     mergeVersionOverrides,
   );
 
-  // Resolve and validate the complete model selection before durable preparation
-  // can persist a thread or run user-defined processors, tools, or hooks.
-  const { model, modelList, fallbackTimeouts } = await typedAgent.__getModelAndModelList({
-    requestContext,
-    model: (execOptions as { model?: DynamicArgument<MastraModelConfig> }).model,
-  });
-  if (!model) {
-    throw new Error('Agent model not available');
-  }
-  for (const timeout of fallbackTimeouts) {
-    validateModelTimeoutSettings(timeout);
-  }
-
   // 4. Resolve thread/memory context
   const thread =
     typeof execOptions?.memory?.thread === 'string' ? { id: execOptions.memory.thread } : execOptions?.memory?.thread;
@@ -411,6 +398,78 @@ async function prepareInScope<OUTPUT>(
   const resourceId = execOptions?.memory?.resource;
   let threadObject: StorageThreadType | undefined;
   let threadExists = false;
+  const memoryConfig = execOptions?.memory?.options;
+  const memoryAuthorizationChecks = new Map<MastraFGAPermissionInput, Promise<void>>();
+  const authorizeMemory = (permission: MastraFGAPermissionInput) =>
+    authorizeDurableMemory(memoryAuthorizationChecks, {
+      mastra,
+      user: requestContext.get('user'),
+      threadId: threadId!,
+      resourceId,
+      agentId: publicAgentId,
+      requestContext,
+      permission,
+      actor: execOptions?.actor,
+    });
+
+  // The model, the agent instructions, the workspace and the memory with its thread read depend on
+  // none of each other, so they resolve at once. Their results are applied below in the order they
+  // used to resolve in, and nothing is written until all of them succeeded.
+  const [{ model, modelList, fallbackTimeouts }, instructions, { workspace, workspaceInstructions }, resolvedMemory] =
+    await settleInOrder([
+      // Resolve and validate the complete model selection before durable preparation
+      // can persist a thread or run user-defined processors, tools, or hooks.
+      async () => {
+        const resolved = await typedAgent.__getModelAndModelList({
+          requestContext,
+          model: (execOptions as { model?: DynamicArgument<MastraModelConfig> }).model,
+        });
+        if (!resolved.model) {
+          throw new Error('Agent model not available');
+        }
+        for (const timeout of resolved.fallbackTimeouts) {
+          validateModelTimeoutSettings(timeout);
+        }
+        return resolved;
+      },
+      // Per-call `options.instructions` overrides the agent's default instructions
+      // to mirror non-durable Agent.stream() behavior.
+      async () => execOptions?.instructions || (await typedAgent.getInstructions({ requestContext })),
+      async () => {
+        const workspace = await typedAgent.getWorkspace({ requestContext });
+        let workspaceInstructions: string | undefined;
+        // Durable preparation runs processInput processors below, but workspace
+        // instructions are a processInputStep concern in the non-durable path.
+        // Add them here once so durable runs get the same workspace context.
+        if (workspace) {
+          const hasFs =
+            typeof workspace.hasFilesystemConfig === 'function'
+              ? workspace.hasFilesystemConfig()
+              : !!workspace.filesystem;
+          const hasSb =
+            typeof workspace.hasSandboxConfig === 'function' ? workspace.hasSandboxConfig() : !!workspace.sandbox;
+          if (hasFs || hasSb) {
+            workspaceInstructions =
+              typeof workspace.getInstructionsAsync === 'function'
+                ? await workspace.getInstructionsAsync({ requestContext })
+                : workspace.getInstructions({ requestContext });
+          }
+        }
+        return { workspace, workspaceInstructions };
+      },
+      // Reads only: authorization comes before the thread read, and a missing thread is created
+      // once the whole group succeeded.
+      async () => {
+        const memory = await typedAgent.getMemory({ requestContext });
+        if (!memory || !threadId || !resourceId) return { memory, existingThread: undefined };
+        await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
+        const existingThread = await memory.getThreadById({ threadId });
+        if (existingThread) {
+          assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName: publicAgentName });
+        }
+        return { memory, existingThread };
+      },
+    ]);
 
   // 5. Create MessageList
   const messageList = new MessageList({
@@ -418,9 +477,7 @@ async function prepareInScope<OUTPUT>(
     resourceId,
   });
 
-  // Add agent instructions. Per-call `options.instructions` overrides the
-  // agent's default instructions to mirror non-durable Agent.stream() behavior.
-  const instructions = execOptions?.instructions || (await typedAgent.getInstructions({ requestContext }));
+  // Add agent instructions, then workspace instructions.
   if (instructions) {
     if (typeof instructions === 'string') {
       messageList.addSystem(instructions);
@@ -432,24 +489,8 @@ async function prepareInScope<OUTPUT>(
       messageList.addSystem(instructions);
     }
   }
-  const workspace = await typedAgent.getWorkspace({ requestContext });
-
-  // Durable preparation runs processInput processors below, but workspace
-  // instructions are a processInputStep concern in the non-durable path.
-  // Add them here once so durable runs get the same workspace context.
-  if (workspace) {
-    const hasFs =
-      typeof workspace.hasFilesystemConfig === 'function' ? workspace.hasFilesystemConfig() : !!workspace.filesystem;
-    const hasSb = typeof workspace.hasSandboxConfig === 'function' ? workspace.hasSandboxConfig() : !!workspace.sandbox;
-    if (hasFs || hasSb) {
-      const wsInstructions =
-        typeof workspace.getInstructionsAsync === 'function'
-          ? await workspace.getInstructionsAsync({ requestContext })
-          : workspace.getInstructions({ requestContext });
-      if (wsInstructions) {
-        messageList.addSystem({ role: 'system', content: wsInstructions });
-      }
-    }
+  if (workspaceInstructions) {
+    messageList.addSystem({ role: 'system', content: workspaceInstructions });
   }
 
   // Add context messages if provided
@@ -486,27 +527,10 @@ async function prepareInScope<OUTPUT>(
   // config, and the injector is silently omitted — so stored working memory is
   // saved by the update-working-memory tool but never read back into the prompt.
   // Setting the context first keeps read (inject) and write (tool) in sync.
-  const memory = await typedAgent.getMemory({ requestContext });
-  const memoryConfig = execOptions?.memory?.options;
-  const memoryAuthorizationChecks = new Map<MastraFGAPermissionInput, Promise<void>>();
-  const authorizeMemory = (permission: MastraFGAPermissionInput) =>
-    authorizeDurableMemory(memoryAuthorizationChecks, {
-      mastra,
-      user: requestContext.get('user'),
-      threadId: threadId!,
-      resourceId,
-      agentId: publicAgentId,
-      requestContext,
-      permission,
-      actor: execOptions?.actor,
-    });
+  const { memory, existingThread } = resolvedMemory;
   let signalsStore: ThreadSignalsStore | undefined;
   if (memory && threadId && resourceId) {
-    await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
-    const existingThread = await memory.getThreadById({ threadId });
-    if (existingThread) {
-      assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName: publicAgentName });
-    } else {
+    if (!existingThread) {
       await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
     }
     threadObject =
@@ -1166,6 +1190,24 @@ async function prepareInScope<OUTPUT>(
     threadId,
     resourceId,
   };
+}
+
+type SettledBranches<T extends readonly (() => unknown)[]> = {
+  -readonly [K in keyof T]: T[K] extends () => infer R ? Awaited<R> : never;
+};
+
+/**
+ * Starts every branch at once, waits for all of them, then returns their values in order. When
+ * branches fail, throws the error of the first one in `branches`, which lists them in the order
+ * they ran one after another before, so the error a caller gets does not depend on which branch
+ * settled first. A branch that throws synchronously counts as a rejection, and waiting for all of
+ * them leaves no rejection unhandled.
+ */
+async function settleInOrder<const T extends readonly (() => unknown)[]>(branches: T): Promise<SettledBranches<T>> {
+  const settled = await Promise.allSettled(branches.map(async branch => branch()));
+  const rejected = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (rejected) throw rejected.reason;
+  return settled.map(result => (result as PromiseFulfilledResult<unknown>).value) as SettledBranches<T>;
 }
 
 /**
