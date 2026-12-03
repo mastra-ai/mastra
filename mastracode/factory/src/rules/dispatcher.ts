@@ -587,6 +587,12 @@ export interface FactoryDecisionDispatcherOptions {
   reconcileToolResults?: () => Promise<void>;
   reconcileRunBinding?: (binding: FactoryRunBindingRecord) => Promise<void>;
   prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
+  /** Called before a skill run starts on a card's bound session, once the session is up. Failures are logged, never fatal. */
+  beforeSkillRun?: (input: {
+    item: Card;
+    binding: FactoryRunBindingRecord;
+    session: BoundDispatcherSession;
+  }) => Promise<void>;
   primeCredentials?: (tenant: { orgId: string; userId: string }) => Promise<void>;
   /**
    * Told when a run fails terminally at dispatch, so whoever follows the item
@@ -848,6 +854,7 @@ export class FactoryDecisionDispatcher {
   readonly #reconcileToolResults?: () => Promise<void>;
   readonly #reconcileRunBinding?: FactoryDecisionDispatcherOptions['reconcileRunBinding'];
   readonly #prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
+  readonly #beforeSkillRun?: FactoryDecisionDispatcherOptions['beforeSkillRun'];
   readonly #primeCredentials?: (tenant: { orgId: string; userId: string }) => Promise<void>;
   readonly #reportRunEnd?: FactoryRunEndReporter;
   readonly #dismissStaleReviews?: FactoryDecisionDispatcherOptions['dismissStaleReviews'];
@@ -922,6 +929,7 @@ export class FactoryDecisionDispatcher {
     this.#reconcileToolResults = options.reconcileToolResults;
     this.#reconcileRunBinding = options.reconcileRunBinding;
     this.#prepareBinding = options.prepareBinding;
+    this.#beforeSkillRun = options.beforeSkillRun;
     this.#primeCredentials = options.primeCredentials;
     this.#reportRunEnd = options.reportRunEnd;
     this.#dismissStaleReviews = options.dismissStaleReviews;
@@ -1926,6 +1934,16 @@ export class FactoryDecisionDispatcher {
             });
             return;
           }
+          // Only once a run is going to start: a replay of a kickoff that already landed starts none,
+          // and the hook must not report one (an alert thread would show a run that isn't there).
+          if (item && this.#beforeSkillRun) {
+            await this.#beforeSkillRun({ item, binding, session }).catch(error => {
+              console.warn('[factory] beforeSkillRun failed', {
+                workItemId: item.id,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
+          }
           // Safe under the replay guard above: it matches deliveryId, never prompt content.
           // Re-read: the description may have been edited while the open run drained.
           const current = record.workItemId
@@ -2918,29 +2936,53 @@ export class FactoryDecisionDispatcher {
       const code = replay.code as FactoryRuleRejectionCode;
       throw new FactoryRuleRejectedError(code, String(replay.reason), code !== 'stale');
     }
-    const result = await this.#boardEngine.requestMove({
-      orgId: record.orgId,
-      factoryProjectId: record.factoryProjectId,
-      workItemId: item.id,
-      board: decision.board,
-      stage: decision.stage,
-      expectedRevision: item.revision,
-      actor: record.approvedBy
-        ? { type: 'human', id: record.approvedBy }
-        : { type: 'system', id: 'factory-rule-dispatcher' },
-      ingress: { type: 'rule', identity: `decision:${record.idempotencyKey}` },
-      cause: 'rule_decision',
-      causalChain: nextChain,
-      ...(decision.reenter ? { reenter: true } : {}),
-      // A default rule's own move (no stored rule handled the event, or none exists) answers the
-      // event too: when it is an outside author's pull request event, the run the destination
-      // queues waits for a person just as a rule's move does.
-      ...(decision.event && untrustedPullRequestEvent(decision.event) ? { untrustedPullRequestEvent: true } : {}),
-    });
-    // The refusal is recorded under this decision's fixed ingress, so a retry replays it
-    // unchanged; only a stale refusal is left unrecorded for a retry at the new revision.
-    if (result.status === 'rejected') {
-      throw new FactoryRuleRejectedError(result.code, result.reason, result.code !== 'stale');
+    // A move that waits out the card's run and finds the card already there (Factory's reviewer sent
+    // it back to the same phase first, say) only delivers its message, into whatever runs there now.
+    // A re-entry still moves: entering the phase again is what it asks for.
+    const arrived =
+      decision.afterRun === true &&
+      decision.reenter !== true &&
+      boardForWorkItem(item) === decision.board &&
+      item.stages.length === 1 &&
+      item.stages[0] === decision.stage;
+    // Checked again on the next claim: the run may still be going then.
+    if (
+      !replay &&
+      decision.afterRun &&
+      !arrived &&
+      (await this.hasRunInFlightOnCard({
+        orgId: record.orgId,
+        factoryProjectId: record.factoryProjectId,
+        workItemId: item.id,
+      }))
+    ) {
+      throw new FactoryDecisionPostponed();
+    }
+    if (!arrived) {
+      const result = await this.#boardEngine.requestMove({
+        orgId: record.orgId,
+        factoryProjectId: record.factoryProjectId,
+        workItemId: item.id,
+        board: decision.board,
+        stage: decision.stage,
+        expectedRevision: item.revision,
+        actor: record.approvedBy
+          ? { type: 'human', id: record.approvedBy }
+          : { type: 'system', id: 'factory-rule-dispatcher' },
+        ingress: { type: 'rule', identity: `decision:${record.idempotencyKey}` },
+        cause: 'rule_decision',
+        causalChain: nextChain,
+        ...(decision.reenter ? { reenter: true } : {}),
+        // A default rule's own move (no stored rule handled the event, or none exists) answers the
+        // event too: when it is an outside author's pull request event, the run the destination
+        // queues waits for a person just as a rule's move does.
+        ...(decision.event && untrustedPullRequestEvent(decision.event) ? { untrustedPullRequestEvent: true } : {}),
+      });
+      // The refusal is recorded under this decision's fixed ingress, so a retry replays it
+      // unchanged; only a stale refusal is left unrecorded for a retry at the new revision.
+      if (result.status === 'rejected') {
+        throw new FactoryRuleRejectedError(result.code, result.reason, result.code !== 'stale');
+      }
     }
     const transitionMessage = decision.message;
     if (!transitionMessage) return;

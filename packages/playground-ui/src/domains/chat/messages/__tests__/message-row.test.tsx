@@ -1005,6 +1005,51 @@ describe('MessageRow', () => {
     });
   });
 
+  describe('when a stored signal row carries a task list update', () => {
+    it('draws no bubble and no copy action', () => {
+      const tasks = [{ id: 't1', content: 'Count', status: 'in_progress', activeForm: 'Counting' }];
+      const { container } = renderRow(
+        baseMessage({
+          role: 'signal',
+          content: {
+            format: 2,
+            parts: [{ type: 'text', text: '+ {id: t1} [in_progress] Count' }],
+            metadata: {
+              signal: {
+                type: 'state',
+                tagName: 'task-list-update',
+                metadata: { value: { tasks }, delta: { ops: [] } },
+              },
+            },
+          },
+        }),
+      );
+      expect(container.querySelector('[data-slot="message"]')).toBeNull();
+      expect(screen.queryByLabelText('Copy message')).toBeNull();
+    });
+  });
+
+  describe('when an assistant reply holds only task tool calls', () => {
+    it('draws no bubble', () => {
+      const { container } = renderRow(
+        baseMessage({
+          role: 'assistant',
+          content: {
+            format: 2,
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: { state: 'result', toolCallId: 'c1', toolName: 'task_complete', args: {}, result: {} },
+              },
+              { type: 'step-start' },
+            ],
+          },
+        }),
+      );
+      expect(container.querySelector('[data-slot="message"]')).toBeNull();
+    });
+  });
+
   describe('when a task signal carries an item with an invalid status', () => {
     it('rejects the task shape and falls back to the generic state badge', () => {
       renderRow(

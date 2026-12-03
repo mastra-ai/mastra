@@ -303,7 +303,10 @@ jobs:
           install-dependencies: true
 
       - name: bump versions
-        run: npx changeset pre exit && npx changeset version
+        # After a stable release main is out of pre mode, and `pre exit` fails there.
+        run: |
+          if [ -f .changeset/pre.json ]; then npx changeset pre exit; fi
+          npx changeset version
 
       - name: Configure git
         run: |

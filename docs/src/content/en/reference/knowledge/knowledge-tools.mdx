@@ -58,7 +58,7 @@ A read of a page that doesn't exist lists up to three close matches by `ref`.
 
 Searches the pages and notes the run can read.
 
-The query is split into words, and quote marks are ignored. Each word matches case-insensitively as part of any word, so `refund` matches `refunds`. A page matches when its name, description or body contains at least one of the words. A note matches when its own text does.
+The query is split into words, and quote marks are ignored. Each word matches case-insensitively as part of any word, so `refund` matches `refunds`. A page matches when its name, description or body contains at least one of the words. A note matches when its own text does. A search uses the first 16 distinct words. A word longer than 128 characters fails the search with a `KnowledgeInvalidSearchError` instead of being dropped or cut.
 
 Keyword results are ranked in this order:
 

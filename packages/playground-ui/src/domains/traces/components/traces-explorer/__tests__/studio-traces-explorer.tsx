@@ -270,13 +270,15 @@ export type StudioPanelProps = {
   spans?: ReactNode;
   /** Offers "Add to dataset" with the dataset dialog. Defaults to on. */
   withDatasetDialog?: boolean;
+  /** Keeps the span column open with no span selected. */
+  keepSpan?: boolean;
 };
 
 /**
  * `TracesExplorer.Panel` composed the way Studio composes it, each slot loading what it draws through the
  * Mastra client and picking its skeleton, error or part.
  */
-export function StudioPanel({ spans: ownSpans, withDatasetDialog = true }: StudioPanelProps) {
+export function StudioPanel({ spans: ownSpans, withDatasetDialog = true, keepSpan }: StudioPanelProps) {
   const { selection, capabilities, features, traceHref } = useStudioInputs();
   const support = resolveTracesSupport(capabilities, features);
   const { usageEnabled } = useTraceUsageColumns();
@@ -294,7 +296,12 @@ export function StudioPanel({ spans: ownSpans, withDatasetDialog = true }: Studi
     onOpenTrace: traceHref ? (id: string) => navigate(traceHref(id)) : undefined,
   };
   return (
-    <TracesExplorer.Panel spans={trace.spans} anchorSpanId={trace.anchorSpanId} navigation={navigation}>
+    <TracesExplorer.Panel
+      spans={trace.spans}
+      anchorSpanId={trace.anchorSpanId}
+      navigation={navigation}
+      keepSpan={keepSpan}
+    >
       <TracesExplorer.PanelFrame
         header={
           <TracePanel.Header

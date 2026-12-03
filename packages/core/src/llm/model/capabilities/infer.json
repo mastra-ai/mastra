@@ -19,7 +19,7 @@
     "infer/grok-4.7:low-cost"
   ],
   "reasoning": {
-    "infer/gpt-6-astra:official": [
+    "infer/gpt-6.1-sol:low-cost": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
@@ -31,22 +31,16 @@
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
+    "infer/claude-fable-5-1:low-cost": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
     "infer/gpt-6-astra:low-cost": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "infer/gpt-6.1-sol:low-cost": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "infer/grok-4.7:low-cost": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
       }
     ],
     "infer/gemini-3.8-flash:low-cost": [
@@ -55,7 +49,13 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "infer/claude-fable-5-1:low-cost": [
+    "infer/claude-opus-5-5:low-cost": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "infer/gpt-6-astra:official": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
@@ -67,13 +67,13 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "infer/claude-sonnet-5-5:low-cost": [
+    "infer/grok-4.7:low-cost": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "infer/claude-opus-5-5:low-cost": [
+    "infer/claude-sonnet-5-5:low-cost": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
