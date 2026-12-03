@@ -868,6 +868,53 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
+  // The same slow transfer, but another run takes the thread once the moved lease expired and before the reply arrives.
+  // The resume must not dispatch beside it: it checks who holds the lease before it returns, leaves that run's lease
+  // alone, and is refused with the run still parked.
+  it('a resume whose late lease transfer finds another run on the thread is refused and runs nothing', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const { runId, parkedOwner } = await parkRun(c, api);
+    let slowed = false;
+    api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
+      if (slowed || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
+      slowed = true;
+      const transferred = await transfer();
+      await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), {
+        timeout: 5 * LEASE_TTL_MS,
+        interval: 5,
+      });
+      await c.leases.acquireLease(c.threadKey, ANOTHER_HOLDER, 60_000);
+      return transferred;
+    };
+
+    const renewalsBefore = api.connection.renewals.length;
+    await expect(api.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toMatchObject({
+      name: 'AgentThreadLeaseConflictError',
+    });
+    expect(slowed).toBe(true);
+    expect(await c.runStatus(runId)).toBe('suspended');
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect']);
+    // The other run's lease is untouched: nothing in this process renews the thread lease. Only a bound can show that
+    // no renewal goes out: two renewal intervals.
+    await vi
+      .waitFor(() => expect(api.connection.renewals.slice(renewalsBefore)).not.toEqual([]), {
+        timeout: (2 * LEASE_TTL_MS) / 3,
+        interval: 5,
+      })
+      .catch(() => {});
+    expect(api.connection.renewals.slice(renewalsBefore)).toEqual([]);
+    expect(await c.leaseOwner()).toBe(ANOTHER_HOLDER);
+
+    await c.leases.releaseLease(c.threadKey, ANOTHER_HOLDER);
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await resumed.done;
+    expect(resumed.text()).toEqual([ANSWER]);
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
+
   it('a run recovered in another process carries its new stream on the claim and holds the lease under it', async () => {
     const c = await cluster({ hangIn: ['crashed'] });
     const crashed = await c.boot('crashed', { workers: true });

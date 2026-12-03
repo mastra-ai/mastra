@@ -6507,6 +6507,19 @@ export class AgentThreadStreamRuntime {
         restoreParkedRenewal,
       );
     }
+    // A move that answered only after the lease it took could have run out may have lost the thread meanwhile, and
+    // the resume must not dispatch beside a run that took it. Who holds the lease decides before this returns.
+    if (Date.now() >= askedAt + AGENT_THREAD_LEASE_TTL_MS) {
+      askedAt = await this.#confirmLateParkedLeaseMove(
+        resolvedPubSub,
+        key,
+        runId,
+        owner,
+        heldOwner,
+        askedAt,
+        restoreParkedRenewal,
+      );
+    }
     // The run may have been aborted (and its record dropped) while the lease was being taken. Give back
     // only this lease; a newer registration of the run owns and renews its own.
     if (
@@ -6534,6 +6547,48 @@ export class AgentThreadStreamRuntime {
    * - Under the parked `heldOwner`, free, or unreadable: the parked renewal is restored and `error` is thrown.
    * - Under anyone else: that holder's lease is left alone and `error` is thrown.
    */
+  /**
+   * Confirm a parked lease move that answered only after the lease it took could have expired. Returns the time the
+   * resume's renewal counts from.
+   * - Under the resume's `owner`: the move stands.
+   * - Free: the lease is taken again under `owner`, as the run's own retake would take it, and renewal counts from
+   *   that request.
+   * - Otherwise, or when the lease cannot be taken again: settled like a refused move, which leaves another holder's
+   *   lease alone, restores the parked renewal for the parked owner or an unanswered read, and refuses the resume
+   *   with `AgentThreadLeaseConflictError`.
+   */
+  async #confirmLateParkedLeaseMove(
+    pubsub: PubSub,
+    key: string,
+    runId: string,
+    owner: string,
+    heldOwner: string | undefined,
+    askedAt: number,
+    restoreParkedRenewal: () => void,
+  ): Promise<number> {
+    const provider = this.#getLeaseProvider(pubsub);
+    const current = await this.#readLeaseOwnerInTime(provider, key).catch(() => null);
+    if (current === owner) return askedAt;
+    if (current === undefined) {
+      const retakenAt = Date.now();
+      const retaken = await provider.acquireLease(key, owner, AGENT_THREAD_LEASE_TTL_MS).then(
+        lease => lease.acquired,
+        () => false,
+      );
+      if (retaken) return retakenAt;
+    }
+    await this.#settleFailedParkedLeaseMove(
+      pubsub,
+      key,
+      owner,
+      heldOwner,
+      new AgentThreadLeaseConflictError(runId, typeof current === 'string' ? current : 'another owner'),
+      restoreParkedRenewal,
+    );
+    // The settle returns only when the lease turned out to be under the resume's owner after all.
+    return askedAt;
+  }
+
   async #settleFailedParkedLeaseMove(
     pubsub: PubSub,
     key: string,
