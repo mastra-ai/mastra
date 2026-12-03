@@ -172,11 +172,23 @@ describe('knowledge_sequence: agents write their own items', () => {
   });
 
   it('returns an item ref that reads back after the page moves within its scope during the call', async () => {
-    const written = await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', key: 'runbook', body: 'x' });
+    const written = await sam()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Runbook',
+      key: 'runbook',
+      body: 'x',
+    });
     await sequences.markSequence({ pageId: written.page.id, orderBy: 'position' });
     const list = { id: written.page.id as string, ref: written.page.ref as string };
     expect(list.ref).toBe('org:acme#runbook');
-    const folder = await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Ops', key: 'ops', body: 'x' });
+    const folder = await sam()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Ops',
+      key: 'ops',
+      body: 'x',
+    });
     const first = (await sam()('knowledge_sequence', { op: 'append', in: list.ref, body: 'one' })).item;
     const getItem = sequences.getItem.bind(sequences);
     let moved = false;
