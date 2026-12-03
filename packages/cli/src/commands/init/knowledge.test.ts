@@ -175,7 +175,27 @@ describe('mastra init --knowledge', () => {
     const before = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].join('\n');
     const after = ['NEW', 'a', 'b', 'c', 'd', 'e', 'NEW', 'F', 'g'].join('\n');
 
-    expect(renderDiff(before, after, 1)).toBe(['+ NEW', '  a', '⋮', '  e', '+ NEW', '+ F', '- f', '  g'].join('\n'));
+    expect(renderDiff(before, after, 1)).toBe(['+ NEW', '  a', '⋮', '  e', '- f', '+ NEW', '+ F', '  g'].join('\n'));
+  });
+
+  it('previews and applies changes to a large entry file quickly', async () => {
+    vi.mocked(isInteractive).mockReturnValue(true);
+    vi.mocked(prompts.confirm).mockResolvedValue(true);
+    // 8,000 registry entries: a full-file LCS table here would need tens of millions of cells.
+    const registry = Array.from({ length: 8000 }, (_, index) => `  tool${index}: {},`).join('\n');
+    const dirPath = await createProject(
+      MASTRA_INDEX.replace('  agents: { agent },', `  agents: { agent },\n${registry}`),
+    );
+
+    const started = Date.now();
+    await expect(enableKnowledge({ dirPath })).resolves.toMatchObject({ applied: true });
+
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(await readIndex(dirPath)).toContain(KNOWLEDGE_ENTRY);
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining('+ ' + KNOWLEDGE_ENTRY.trimEnd()),
+      expect.anything(),
+    );
   });
 
   it.each([

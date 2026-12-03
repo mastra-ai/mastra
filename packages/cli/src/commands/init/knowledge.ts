@@ -200,13 +200,9 @@ export function addKnowledgeToAgent(source: string): string | undefined {
 export function renderDiff(before: string, after: string, context = 2): string {
   const a = before.split(/\r?\n/);
   const b = after.split(/\r?\n/);
-  // Longest common subsequence, so a changed line shows as removed + added instead of shifting the rest.
-  const common = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
-  for (let i = a.length - 1; i >= 0; i--) {
-    for (let j = b.length - 1; j >= 0; j--) {
-      common[i]![j] = a[i] === b[j] ? common[i + 1]![j + 1]! + 1 : Math.max(common[i + 1]![j]!, common[i]![j + 1]!);
-    }
-  }
+  // Our edits only add a few lines (and at most rewrite one), so match lines by looking a short way ahead.
+  // This stays linear in file size, unlike a full LCS table.
+  const lookahead = 50;
   const lines: Array<{ text: string; mark: ' ' | '+' | '-' }> = [];
   let i = 0;
   let j = 0;
@@ -215,8 +211,18 @@ export function renderDiff(before: string, after: string, context = 2): string {
       lines.push({ text: a[i]!, mark: ' ' });
       i++;
       j++;
-    } else if (j < b.length && (i >= a.length || common[i]![j + 1]! >= common[i + 1]![j]!)) {
-      lines.push({ text: b[j++]!, mark: '+' });
+      continue;
+    }
+    let next = -1;
+    for (let k = j; i < a.length && k < Math.min(b.length, j + lookahead + 1); k++) {
+      if (b[k] === a[i]) {
+        next = k;
+        break;
+      }
+    }
+    if (j < b.length && (i >= a.length || next !== -1)) {
+      const stop = i < a.length ? next : b.length;
+      while (j < stop) lines.push({ text: b[j++]!, mark: '+' });
     } else {
       lines.push({ text: a[i++]!, mark: '-' });
     }
@@ -268,7 +274,9 @@ export async function enableKnowledge({
     .catch(() => ({}) as Record<string, undefined>);
   const needsServer = !manifest.dependencies?.['@mastra/server'] && !manifest.devDependencies?.['@mastra/server'];
 
-  const changes = [
+  const hasChanges = needsServer || plan.added.length > 0 || agentContent !== undefined;
+  // Only rendered when someone will read it, so `--yes` skips the diff entirely.
+  const describeChanges = () => [
     ...(needsServer ? [`Install ${color.cyan('@mastra/server')}`] : []),
     ...(plan.added.length ? [`${color.cyan(relative(indexPath))}\n${renderDiff(indexSource, plan.content)}`] : []),
     ...(agentContent ? [`${color.cyan(relative(agentPath))}\n${renderDiff(agentSource!, agentContent)}`] : []),
@@ -291,10 +299,10 @@ export async function enableKnowledge({
     p.note(`${body.join('\n\n')}${next}`, 'Knowledge (alpha)');
   };
 
-  let apply = changes.length > 0;
+  let apply = hasChanges;
   if (apply && !yes) {
     if (isInteractive()) {
-      p.note(changes.join('\n\n'), 'Knowledge (alpha): changes to apply');
+      p.note(describeChanges().join('\n\n'), 'Knowledge (alpha): changes to apply');
       const answer = await p.confirm({ message: 'Apply these changes?', initialValue: true });
       apply = answer === true;
     } else {
@@ -302,11 +310,11 @@ export async function enableKnowledge({
     }
   }
   if (!apply) {
-    if (changes.length) {
+    if (hasChanges) {
       finish(
         [
           `Nothing was changed. Run with ${color.cyan('--yes')} to apply, or make these changes yourself:`,
-          ...changes,
+          ...describeChanges(),
           ...manual,
         ],
         false,
