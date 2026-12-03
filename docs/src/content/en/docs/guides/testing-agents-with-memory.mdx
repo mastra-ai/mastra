@@ -342,6 +342,66 @@ test("stores the user's new city", async () => {
 
 [`memory.settled()`](/reference/memory/settled) waits for background memory work to finish before you read it back. Without it, the assertion can run before the memory is written. The test also generates new thread and resource IDs on every run. If storage persists between runs, a fixed ID would still hold `Berlin` from an earlier run, and the test would pass even if the agent stopped saving the city.
 
+## Create a recall scorer
+
+Datasets, experiments, and live scoring need a scorer that grades recall on any conversation, including ones your tests don't cover. This scorer asks an LLM judge whether the reply uses facts the user already gave, without asking for them again or contradicting them. `type: 'agent'` lets the same scorer run in experiments and on live agent traffic:
+
+```typescript title="src/mastra/scorers/recall.ts"
+import { createScorer } from '@mastra/core/evals'
+import {
+  getAssistantMessageFromRunOutput,
+  getConversationHistoryFromRunInput,
+  getUserMessageFromRunInput,
+} from '@mastra/evals/scorers/utils'
+import { z } from 'zod'
+
+export const recallScorer = createScorer({
+  id: 'recall',
+  description: 'Checks that the agent uses what the user already told it',
+  type: 'agent',
+  judge: {
+    model: '__GATEWAY_OPENAI_MODEL__',
+    instructions: 'You check whether a support agent remembers what a customer already told it.',
+  },
+})
+  .analyze({
+    description: 'Compare the reply with the earlier conversation',
+    outputSchema: z.object({
+      recalled: z.boolean(),
+      reason: z.string(),
+    }),
+    createPrompt: ({ run }) => `
+Earlier conversation:
+${getConversationHistoryFromRunInput(run.input) ?? '(none)'}
+
+Customer message:
+${getUserMessageFromRunInput(run.input)}
+
+Agent reply:
+${getAssistantMessageFromRunOutput(run.output)}
+
+Does the reply use facts the customer already gave, without asking for them again or contradicting them?
+If the customer gave no relevant facts, answer true when the reply doesn't invent any.
+`,
+  })
+  .generateScore(({ results }) => (results.analyzeStepResult.recalled ? 1 : 0))
+  .generateReason(({ results }) => results.analyzeStepResult.reason)
+```
+
+Register the scorer on the Mastra instance. Experiments look up scorers by their `id`, and live scores are only saved for registered scorers:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { supportAgent } from './agents/support-agent'
+import { recallScorer } from './scorers/recall'
+
+export const mastra = new Mastra({
+  // ...existing config
+  agents: { supportAgent },
+  scorers: { recallScorer },
+})
+```
+
 ## Save test cases in a dataset
 
 Single tests catch regressions. To track quality across changes, store test cases in a [dataset](/docs/evals/datasets). Every change to a dataset creates a new version. You can create and edit datasets in code or in [Studio](/docs/evals/datasets#studio), and save any trace or score in Studio as a new item.
