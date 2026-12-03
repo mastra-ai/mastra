@@ -1057,3 +1057,97 @@ describe('a thread publish that fails', () => {
     expect(reader.parts.filter(part => part.type === 'tool-result')).toEqual([]);
   }, 60_000);
 });
+
+describe('what followers of a produced run receive', () => {
+  // experimentalTransform is a closure of the caller. It runs on the caller's own stream only.
+  it('the caller sees its experimentalTransform; followers get the chunks without it', async () => {
+    const c = await cluster({ toolCalls: 0 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    const upper = () =>
+      new TransformStream<any, any>({
+        transform(chunk, controller) {
+          controller.enqueue(
+            chunk.type === 'text-delta'
+              ? { ...chunk, payload: { ...chunk.payload, text: chunk.payload.text.toUpperCase() } }
+              : chunk,
+          );
+        },
+      });
+
+    const { reader } = await startRun(api.agent, c.threadId, { experimentalTransform: upper });
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(reader.parts.filter(part => part.type === 'text-delta').map(part => part.payload.text)).toEqual([
+      ANSWER.toUpperCase(),
+    ]);
+    expect(follower.texts()).toEqual([ANSWER]);
+  }, 60_000);
+
+  // D4: what a follower of a produced run gets differs from what a relayed one gets in these ways, all declared.
+  it('parts without a log index, a step-finish without response messages but with its usage, a finish with its stop cause', async () => {
+    const c = await cluster({ toolCalls: 2 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    // Stopped by maxSteps after the first tool call, so the finish carries why the loop stopped.
+    const { reader } = await startRun(api.agent, c.threadId, { maxSteps: 1 });
+    await reader.done;
+    await waitFor(() => expect(follower.statuses().length).toBe(1));
+    for (const part of follower.parts) expect(part).not.toHaveProperty('index');
+    const stepFinish = follower.parts.find(part => part.type === 'step-finish');
+    expect(stepFinish.payload).not.toHaveProperty('_durableResponseMessagesDiff');
+    expect(stepFinish.payload).not.toHaveProperty('_durableResponseMessages');
+    expect(stepFinish.payload.output.usage).toMatchObject({ totalTokens: 15 });
+    const finish = follower.parts.find(part => part.type === 'finish');
+    expect(finish.payload.stopCause).toBeDefined();
+  }, 60_000);
+
+  // D4: step-finish is the one chunk the worker publishes without output processors; only the starting process's
+  // reader runs them over it, so the caller sees their effect and followers do not.
+  it('a step-finish without output processors, which the caller sees processed', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false, stampStepFinish: true });
+    await c.boot('worker', { workers: true, stampStepFinish: true });
+    const session = await c.boot('session', { workers: false, stampStepFinish: true });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    const read = reader.parts.filter(part => part.type === 'step-finish');
+    expect(read.length).toBeGreaterThan(0);
+    for (const part of read) expect(part.payload).toHaveProperty('stamped', true);
+    const followed = follower.parts.filter(part => part.type === 'step-finish');
+    expect(followed.length).toBe(read.length);
+    for (const part of followed) expect(part.payload).not.toHaveProperty('stamped');
+  }, 60_000);
+
+  // The worker that runs the resume finds the parked call in the thread's messages and acknowledges it with
+  // tool-call-resumed (a worker without them publishes none, a gap phase 2's suite pins on the run stream). A follower
+  // reads the acknowledgment and the call's result once, though the approval came from a third process.
+  it('a resume approved in a third process: followers get the acknowledgment and the result once', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+    await drain(await session.agent.approveToolCall({ runId, toolCallId: 'call-step-1' })).done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']));
+    const ofApprovedCall = follower.parts
+      .filter(part => part.payload?.toolCallId === 'call-step-1')
+      .map(part => part.type);
+    expect(ofApprovedCall).toEqual(['tool-call', 'tool-call-approval', 'tool-call-resumed', 'tool-result']);
+    expect(follower.texts()).toEqual([ANSWER]);
+  }, 60_000);
+});
