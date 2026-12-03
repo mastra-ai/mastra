@@ -590,7 +590,10 @@ export function createWorkflowStepGuardTests({
           continued: { stepId: 'step', eventId: 'other' },
           completionGuard: { eventId: 'first', pruneOnly: true as const },
         };
-        // @ts-expect-error A prune names one occurrence, its completion guard's: a second one could disagree.
+        // A prune names one occurrence, its completion guard's: a second one could disagree. The
+        // directive is checked where this file is compiled with `tsc`, which `@mastra/pg`'s build
+        // does through its `src/storage/test-utils.ts`; vitest strips it.
+        // @ts-expect-error
         await continuing(b, prune);
         // Passed anyway from untyped code, the extra id is ignored.
         expect((await load())!.context.step).toEqual(marked(stored));
