@@ -18,16 +18,15 @@ export interface AgentMetadataModelSwitcherProps {
   resetModel?: () => Promise<{ message: string }>;
 }
 
-/**
- * The agent's model, saved as soon as another one is picked. Keyed by the agent's model, so a pick only lasts until
- * the agent comes back with any other model (the pick saved, or changed elsewhere).
- */
-export const AgentMetadataModelSwitcher = (props: AgentMetadataModelSwitcherProps) => (
-  <ModelSwitcher key={`${props.defaultProvider}/${props.defaultModel}`} {...props} />
-);
-
-const ModelSwitcher = ({ defaultProvider, defaultModel, updateModel, resetModel }: AgentMetadataModelSwitcherProps) => {
-  // A pick shows straight away, before the agent is fetched again with it.
+/** The agent's model, saved as soon as another one is picked. */
+export const AgentMetadataModelSwitcher = ({
+  defaultProvider,
+  defaultModel,
+  updateModel,
+  resetModel,
+}: AgentMetadataModelSwitcherProps) => {
+  // A pick shows only while it saves: once saved, the agent's own model (now that pick) shows, so a later change
+  // to the agent, from anywhere, is never hidden behind it.
   const [picked, setPicked] = useState<ModelFieldValue>();
   const policy = useBuilderModelPolicy();
   const { models: allowedModels } = useAgentBuilderAllowedModels();
@@ -39,8 +38,9 @@ const ModelSwitcher = ({ defaultProvider, defaultModel, updateModel, resetModel 
     try {
       await updateModel({ provider: resolveProviderId(next.provider), modelId: next.model });
     } catch (error) {
-      setPicked(undefined);
       console.error('Failed to update model:', error);
+    } finally {
+      setPicked(undefined);
     }
   };
 

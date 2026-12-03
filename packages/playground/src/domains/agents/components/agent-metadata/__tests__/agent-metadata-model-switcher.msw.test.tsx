@@ -52,12 +52,13 @@ async function pick(modelId: string) {
 
 describe('AgentMetadataModelSwitcher', () => {
   it('saves a picked model with its provider in one step', async () => {
-    const { saved } = renderSwitcher();
+    const { saved, refetched } = renderSwitcher();
     await waitFor(async () => expect((await modelTrigger()).title).toBe('openai/gpt-5-mini'));
 
     await pick('anthropic/claude-haiku-5.5');
 
     await waitFor(() => expect(saved).toEqual([{ provider: 'mastra', modelId: 'anthropic/claude-haiku-5.5' }]));
+    refetched({ provider: 'mastra', model: 'anthropic/claude-haiku-5.5' });
     expect((await modelTrigger()).title).toBe('mastra/anthropic/claude-haiku-5.5');
   });
 
@@ -85,12 +86,16 @@ describe('AgentMetadataModelSwitcher', () => {
 
     await pick('anthropic/claude-haiku-5.5');
     await waitFor(() => expect(saved).toHaveLength(1));
-    // Changed again elsewhere before this pick's refetch landed.
+    // Changed again elsewhere before this pick's refetch landed, while the field has keyboard focus.
+    const field = await modelTrigger();
+    field.focus();
     refetched({ provider: 'mastra', model: 'openai/gpt-6-luna' });
 
     await waitFor(async () => expect((await modelTrigger()).title).toBe('mastra/openai/gpt-6-luna'));
     // And back to the model it had before the pick: the old pick stays gone.
     refetched({ provider: 'openai', model: 'gpt-5-mini' });
     await waitFor(async () => expect((await modelTrigger()).title).toBe('openai/gpt-5-mini'));
+    // The field is the same element throughout: focus stays put.
+    expect(document.activeElement).toBe(field);
   });
 });
