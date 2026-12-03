@@ -582,6 +582,11 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
   streamSeq: number;
   /** Claim generation of the durable execution producing this stream, if fenced. */
   generation?: number;
+  /**
+   * The processes that produce the run's output write this stream to the thread themselves. This process still
+   * reads the run for its local subscribers and bookkeeping, but publishes none of the stream's parts or its end.
+   */
+  produced?: boolean;
   /** Registered by a recovering process: the run's streams under earlier generations are superseded. */
   supersedes?: boolean;
   /** See {@link AgentThreadRunClaim.ownershipLost}. */
@@ -975,6 +980,8 @@ type AgentThreadRunClaim = {
    * of the thread for the run calls it until it resolves.
    */
   resolveSignalsStore?: () => Promise<ThreadSignalsStore | undefined> | undefined;
+  /** The run's producers write the new stream to the thread; see {@link AgentThreadRunRecord.produced}. */
+  produced?: boolean;
 };
 
 export type AgentThreadStrictRegistrationOptions = AgentThreadRunClaim & {
@@ -1040,6 +1047,8 @@ type AgentThreadStreamRuntimeEvent =
       supersedes?: boolean;
       /** The run keeps the signals sent to it in storage. Absent when it does not, or from a release that never says. */
       signalsStored?: boolean;
+      /** The stream's producers write it to the thread (see {@link AgentThreadRunRecord.produced}). Absent: relayed. */
+      mode?: 'produced';
     }
   | {
       type: 'stream-part';
@@ -6350,6 +6359,14 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
+   * @internal Whether the thread stream this process holds for `runId` is written by the run's producers. A resume
+   * that continues the stream with `continueRun` keeps that mode, so it reads it here for the claim it dispatches.
+   */
+  isThreadRunProduced(runId: string, pubsub?: PubSub): boolean {
+    return this.#getState(pubsub).threadRunsById.get(runId)?.produced === true;
+  }
+
+  /**
    * Keep the run's open thread stream for a resume in the process that registered it, instead of registering a new
    * one. Returns `false` when the stream cannot continue, so the caller registers a new stream.
    */
@@ -6437,7 +6454,16 @@ export class AgentThreadStreamRuntime {
   async reacquireParkedRunLease(runId: string, pubsub?: PubSub, generation?: number): Promise<void> {
     const state = this.#getState(pubsub);
     const record = state.threadRunsById.get(runId);
-    if (record?.lifecycle !== 'suspended') return;
+    if (!record) return;
+    // Workers of a produced run renew the thread lease under the resume's claim, so the lease has to move to it even
+    // when this process has not yet read the run's suspension (its reader lags the stored snapshot the resume
+    // claimed), or a sibling suspension is still settling. A relayed run's workers never check that lease.
+    const parkedLifecycle = record.lifecycle;
+    const movesUnparked =
+      record.produced === true &&
+      generation !== undefined &&
+      (parkedLifecycle === 'running' || parkedLifecycle === 'suspending');
+    if (parkedLifecycle !== 'suspended' && !movesUnparked) return;
     const key = this.#threadKey(record.resourceId, record.threadId);
     if (state.activeThreadRunIds.get(key) !== runId) return;
     const resolvedPubSub = this.#getPubSub(pubsub);
@@ -6463,7 +6489,7 @@ export class AgentThreadStreamRuntime {
         !renewing ||
         !heldOwner ||
         state.threadRunsById.get(runId) !== record ||
-        record.lifecycle !== 'suspended' ||
+        record.lifecycle !== parkedLifecycle ||
         state.leaseRenewalTimers.has(runId)
       ) {
         return;
@@ -6530,7 +6556,7 @@ export class AgentThreadStreamRuntime {
     // only this lease; a newer registration of the run owns and renews its own.
     if (
       state.threadRunsById.get(runId) !== record ||
-      record.lifecycle !== 'suspended' ||
+      (record.lifecycle !== 'suspended' && record.lifecycle !== parkedLifecycle) ||
       state.activeThreadRunIds.get(key) !== runId
     ) {
       if (!state.threadRunsById.has(runId)) {
@@ -6655,6 +6681,7 @@ export class AgentThreadStreamRuntime {
       streamId,
       streamSeq,
       generation: registrationOptions?.generation,
+      ...(registrationOptions?.produced ? { produced: true } : {}),
       ...(registrationOptions?.strict ? { supersedes: registrationOptions.generation !== undefined, leaseOwner } : {}),
       ownershipLost: registrationOptions?.ownershipLost,
       stepOwner: registrationOptions?.stepOwner,
@@ -6812,6 +6839,7 @@ export class AgentThreadStreamRuntime {
         agentId: agent.id,
         generation: registrationOptions?.generation,
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
+        ...(record.produced ? { mode: 'produced' as const } : {}),
       }).catch(error => {
         // Marked before the broadcast starts (it starts once this settles), so none of the stream's parts go out.
         if (registrationOptions?.discardIfUnregistered) state.unregisteredStreamIds.add(streamId);
@@ -6948,6 +6976,7 @@ export class AgentThreadStreamRuntime {
         generation: registrationOptions.generation,
         supersedes: record.supersedes,
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
+        ...(record.produced ? { mode: 'produced' as const } : {}),
       });
       registrationPublished = true;
       await registrationOptions.validate?.();

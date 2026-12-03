@@ -562,6 +562,12 @@ export type MastraLLM = MastraLLMV1 | MastraLLMVNext;
  * durable); this bound only guards against a write that never completes so
  * `approveToolCall()` cannot hang forever.
  */
+/**
+ * Off until every piece a produced stream needs is in place: the producers' writer, `start` and suspension, the end,
+ * and the silent relay. While off, every thread stream is relayed.
+ */
+const PRODUCED_THREAD_STREAMS: boolean = false;
+
 const RESUME_SUSPEND_DURABILITY_TIMEOUT_MS = 30_000;
 /** Upper bound for the exponential poll backoff inside that wait. */
 const RESUME_SUSPEND_DURABILITY_MAX_POLL_INTERVAL_MS = 500;
@@ -13594,6 +13600,8 @@ export class Agent<
           resolveSignalsStore: workflowInput.signalsStored
             ? () => durableRunSignalsStore({ mastra: this.#mastra, runId, input: workflowInput, requestContext })
             : undefined,
+          // The recovering process holds no call-time processors, so only the run's own marker decides.
+          produced: this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true),
         },
       );
       this.executionEngine.assertRecoveryActive();
@@ -14608,7 +14616,13 @@ export class Agent<
       cleanupOutput = output;
       // The recovery's strict registration has resolved, so the claim can name its stream before restartRun
       // dispatches the workflow.
-      this.#setClaimThreadStream(requestContext, runId, executionFence, threadRegistration?.streamId);
+      this.#setClaimThreadStream(
+        requestContext,
+        runId,
+        executionFence,
+        threadRegistration?.streamId,
+        threadRegistration !== undefined && agentThreadStreamRuntime.isThreadRunProduced(runId, this.getPubSub()),
+      );
       const recoveryPubsub = this.fenceRunPubSub(executionFence, abortController);
 
       // 5. Re-drive the workflow from the persisted snapshot in the background
@@ -15001,11 +15015,49 @@ export class Agent<
     runId: string,
     executionFence: ExecutionFence,
     streamId: string | undefined,
+    produced = false,
   ): void {
     if (!requestContext || streamId === undefined) return;
     const current = getExecutionClaim(requestContext, runId);
     if (current && current.executionId !== executionFence.executionId) return;
-    setExecutionClaim(requestContext, runId, { ...(current ?? executionFence.claim), threadStream: { streamId } });
+    const claim = current ?? executionFence.claim;
+    // Read right after registration: a later registration of the run replaces the record this names.
+    const thread = produced ? agentThreadStreamRuntime.getThreadRunTarget(runId, this.getPubSub()) : undefined;
+    setExecutionClaim(requestContext, runId, {
+      ...claim,
+      threadStream: {
+        streamId,
+        ...(thread
+          ? {
+              mode: 'produced',
+              threadId: thread.threadId,
+              ...(thread.resourceId ? { resourceId: thread.resourceId } : {}),
+            }
+          : {}),
+      },
+      // A fenced produced run is renewed by its workers under the claim, also after a resume or recovery whose
+      // starting process may be gone, and settle releases the thread lease for it. A first start gets the same
+      // fields in #executeBackgroundWorkflow.
+      ...(thread && claim.generation !== undefined
+        ? { threadId: thread.threadId, ...(thread.resourceId ? { resourceId: thread.resourceId } : {}) }
+        : {}),
+    });
+  }
+
+  /**
+   * Whether a thread stream this agent registers is written by the run's producers rather than relayed by this
+   * process. Producers write their output to the thread themselves only when the run executes on the evented engine
+   * and both the run's bus and the thread's reach other processes: then followers keep receiving the run after the
+   * process that started it is gone. A run whose call or resume replaced the output processors stays relayed, because
+   * only this process holds those processors and its reader applies them to every chunk.
+   * @param callOutputProcessors - The run's call, or the resume registering the stream, passed its own `outputProcessors`
+   */
+  #producesThreadStream(callOutputProcessors: boolean): boolean {
+    if (!PRODUCED_THREAD_STREAMS || callOutputProcessors) return false;
+    if (this.executionEngine.resolveWorkflowEngine(this.workflowEngine, this.logger) !== 'evented') return false;
+    const runBus = this.#mastra?.pubsub ?? this.getPubSub();
+    const threadBus = this.getPubSub();
+    return !!runBus && !!threadBus && reachesOtherProcesses(runBus) && reachesOtherProcesses(threadBus);
   }
 
   async #executeBackgroundWorkflow(runId: string, workflowInput: DurableAgenticWorkflowInput): Promise<void> {
@@ -15485,6 +15537,7 @@ export class Agent<
       });
       streamCleanup = createdStreamCleanup;
 
+      const producedThreadStream = this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true);
       // Install thread controls and lease renewal before shared dispatch can hand renewal to a worker.
       const threadRegistration = agentThreadStreamRuntime.registerRun(
         this as unknown as Agent<any, any, any, any>,
@@ -15497,6 +15550,7 @@ export class Agent<
           ownershipLost: () => executionFence.isLost(),
           stepOwner: () => getRunRegistryEntry(runId, this.#mastra),
           signalsStore: registryEntry.pendingSignalsStore,
+          produced: producedThreadStream,
         },
       );
 
@@ -15504,7 +15558,13 @@ export class Agent<
       const workflowExecution = executionFence.run(() =>
         Promise.all([ready, threadRegistration])
           .then(async ([, registered]) => {
-            this.#setClaimThreadStream(requestContext, runId, executionFence, registered?.streamId);
+            this.#setClaimThreadStream(
+              requestContext,
+              runId,
+              executionFence,
+              registered?.streamId,
+              producedThreadStream,
+            );
             if (await this.redeliverDeadlineError(registryEntry, executionFence)) return;
             // Emit 'start' chunk before the workflow begins (matches regular agent's stream.ts).
             // Only initial generate()/stream() emits 'start'; resume() does not.
@@ -16485,9 +16545,9 @@ export class Agent<
     } as AgentExecutionOptions<TOutput>;
     // Continue or register the thread stream before the workflow is dispatched, as a first start does: a worker in
     // another process can publish the resumed segment's first event as soon as the resume is dispatched, and the
-    // claim has to name the stream that output belongs to. Resolves with that stream's id, or `undefined` when the
-    // run has no thread.
-    const threadRegistration = (async (): Promise<string | undefined> => {
+    // claim has to name the stream that output belongs to. Resolves with that stream's id and mode, or `undefined`
+    // when the run has no thread.
+    const threadRegistration = (async (): Promise<{ streamId: string; produced: boolean } | undefined> => {
       const continued = agentThreadStreamRuntime.continueRun(
         this as unknown as Agent<any, any, any, any>,
         output,
@@ -16495,7 +16555,19 @@ export class Agent<
         this.getPubSub(),
         { generation: executionFence.generation, ownershipLost: () => executionFence.isLost() },
       );
-      if (continued) return agentThreadStreamRuntime.getThreadRunStreamId(runId, this.getPubSub());
+      if (continued) {
+        // A continued stream keeps the mode it was registered with.
+        const streamId = agentThreadStreamRuntime.getThreadRunStreamId(runId, this.getPubSub());
+        return streamId === undefined
+          ? undefined
+          : { streamId, produced: agentThreadStreamRuntime.isThreadRunProduced(runId, this.getPubSub()) };
+      }
+      // A new stream is a new decision. The run's persisted marker covers a start that passed its own processors.
+      const produced = this.#producesThreadStream(
+        persistedInput?.options?.callOutputProcessors === true ||
+          entry.holdsCallOutputProcessors === true ||
+          (options as { outputProcessors?: unknown } | undefined)?.outputProcessors !== undefined,
+      );
       const registered = await agentThreadStreamRuntime.registerRun(
         this as unknown as Agent<any, any, any, any>,
         output,
@@ -16514,9 +16586,10 @@ export class Agent<
           resolveSignalsStore: persistedInput?.signalsStored
             ? () => durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
             : undefined,
+          produced,
         },
       );
-      return registered?.streamId;
+      return registered && { streamId: registered.streamId, produced };
     })().catch(error => {
       registrationFailure = { error };
       throw error;
@@ -16524,9 +16597,15 @@ export class Agent<
 
     const workflowExecution = executionFence.run(() =>
       Promise.all([ready, threadRegistration])
-        .then(async ([, threadStreamId]) => {
+        .then(async ([, threadStream]) => {
           // The claim was set before the stream existed; it now names the stream, still ahead of the dispatch.
-          this.#setClaimThreadStream(resumeRequestContext, runId, executionFence, threadStreamId);
+          this.#setClaimThreadStream(
+            resumeRequestContext,
+            runId,
+            executionFence,
+            threadStream?.streamId,
+            threadStream?.produced,
+          );
           if (await this.redeliverDeadlineError(entry, executionFence)) return;
           // Looked up inside the chain so a throw settles (releases) the claim.
           const workflow = this.getWorkflow();

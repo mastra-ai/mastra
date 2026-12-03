@@ -277,7 +277,42 @@ export interface DurableExecutionClaim {
    * processes that handle the run's deliveries but hold no record of the stream, which only the registering process
    * has.
    */
-  threadStream?: { streamId: string };
+  threadStream?: ClaimThreadStream;
+}
+
+/**
+ * The thread stream a claim's execution writes to. `mode: 'produced'` means every process that publishes the run's
+ * output also writes it to the thread stream, and the registering process relays nothing; a stream without a mode
+ * is relayed by the process that registered it. A produced stream also names its thread, because processes that
+ * execute the run may hold no record of it, and the claim's own `threadId` is set only where workers renew the lease.
+ */
+export interface ClaimThreadStream {
+  streamId: string;
+  mode?: 'produced';
+  threadId?: string;
+  resourceId?: string;
+}
+
+/** The thread a produced stream writes to, or `undefined` for a relayed stream or one that names no thread. */
+export function producedThreadStream(
+  claim: Pick<DurableExecutionClaim, 'threadStream'> | undefined,
+): (ClaimThreadStream & { mode: 'produced'; threadId: string }) | undefined {
+  const stream = claim?.threadStream;
+  if (stream?.mode !== 'produced' || stream.threadId === undefined) return undefined;
+  return stream as ClaimThreadStream & { mode: 'produced'; threadId: string };
+}
+
+/** Keep only the well-formed fields of a thread stream read from a claim that may have crossed a process as JSON. */
+function readClaimThreadStream(value: unknown): ClaimThreadStream | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { streamId, mode, threadId, resourceId } = value as Partial<ClaimThreadStream>;
+  if (typeof streamId !== 'string') return undefined;
+  return {
+    streamId,
+    ...(mode === 'produced' ? { mode } : {}),
+    ...(typeof threadId === 'string' ? { threadId } : {}),
+    ...(typeof resourceId === 'string' ? { resourceId } : {}),
+  };
 }
 
 /**
@@ -295,14 +330,13 @@ export function getExecutionClaim(
   const { executionId, generation, memoryFenced, agentId, threadId, resourceId, threadStream } =
     claim as Partial<DurableExecutionClaim>;
   if (typeof executionId !== 'string') return undefined;
+  const stream = readClaimThreadStream(threadStream);
   return {
     executionId,
     ...(typeof agentId === 'string' ? { agentId } : {}),
     ...(typeof threadId === 'string' ? { threadId } : {}),
     ...(typeof resourceId === 'string' ? { resourceId } : {}),
-    ...(threadStream && typeof threadStream === 'object' && typeof threadStream.streamId === 'string'
-      ? { threadStream: { streamId: threadStream.streamId } }
-      : {}),
+    ...(stream ? { threadStream: stream } : {}),
     ...(typeof generation === 'number' ? { generation } : {}),
     ...(memoryFenced === true ? { memoryFenced } : {}),
   };
