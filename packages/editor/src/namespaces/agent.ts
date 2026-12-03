@@ -25,6 +25,7 @@ import type {
   StorageConditionalField,
   StorageDefaultOptions,
   StorageModelConfig,
+  StorageModelListEntry,
   AgentInstructionBlock,
   StoredProcessorGraph,
   StorageWorkspaceRef,
@@ -48,6 +49,26 @@ import type { StorageAdapter } from './base';
 import { EditorMCPNamespace } from './mcp';
 import { createVersionFromSnapshotUpdate, getProvidedSnapshotFields } from './versioned-update';
 import { computeInlineWorkspaceIdentity } from './workspace-identity';
+
+/** The fallback entry an Agent runs for a saved model-list entry. */
+function runtimeModelListEntry(entry: StorageModelListEntry) {
+  return {
+    id: entry.id,
+    model: `${entry.provider}/${entry.modelId}`,
+    enabled: entry.enabled,
+    maxRetries: entry.maxRetries,
+  };
+}
+
+/**
+ * The models a stored agent runs, in order: its saved `model` first, then the rest of its saved list. `model` leads
+ * even when the list was saved with another head, so editing only the model still changes what runs.
+ */
+function runtimeModelList(model: string, modelList: StorageModelListEntry[]) {
+  const entries = modelList.map(runtimeModelListEntry);
+  const head = entries.find(entry => entry.model === model) ?? { id: model, model };
+  return [head, ...entries.filter(entry => entry !== head)];
+}
 
 type AgentEditorConfig =
   | false
@@ -1143,6 +1164,12 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       model = `${staticModelConfig.provider}/${staticModelConfig.name}`;
     }
 
+    // A conditional model keeps choosing per request; a saved list adds fallbacks to a static model only.
+    const modelList =
+      typeof model === 'string' && storedAgent.modelList?.length
+        ? runtimeModelList(model, storedAgent.modelList)
+        : undefined;
+
     // Default options (object): accumulate by merging from all matching variants.
     // When the model is conditional, defaultOptions must also be dynamic so that
     // model-level settings (temperature, topP, etc.) are forwarded at request time.
@@ -1246,7 +1273,7 @@ export class EditorAgentNamespace extends CrudEditorNamespace<
       description: storedAgent.description,
       metadata: storedAgent.metadata,
       instructions: instructions ?? '',
-      model,
+      model: modelList ?? model,
       memory,
       tools,
       workflows,
