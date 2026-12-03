@@ -4,6 +4,8 @@
 
 Fixed structured output on durable and evented agents. The process that runs the model step now builds the structured result and publishes `object` and `object-result` on the run stream before the step ends, so every reader of the run gets it, including one that does not have the schema. A reader that has the schema still validates the result with it, so Zod refinements and transforms keep applying to `output.object`.
 
+Partial `object` chunks stream as the text arrives. The final `object-result` is published once output processors' `processOutputStep` has accepted the answer or asked for a retry. When `processOutputStep` rejects the answer for good, durable and evented runs publish no `object-result` for it, and `output.object` resolves to `undefined`.
+
 **When the reader still builds the result**
 
 In these cases the model step publishes no structured result. The reader builds it from the text after the step, as before, and a validation failure is reported by the reader without failing the run:
