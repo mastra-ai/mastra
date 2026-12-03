@@ -275,6 +275,21 @@ describe('serializeStreamChunk', () => {
       expect(received(chunk).payload.output.steps[0].content[0].error).toEqual(PUBLIC_FORM);
     });
 
+    // A processor can reject with the failure behind it, as structured output does when its own model call fails.
+    it("a processor rejection's error reaches the client in its public form, with the rest of its metadata", () => {
+      const metadata = { error: failedModelCall(), attempt: 1 };
+      const rejected = { reason: 'Structuring failed', metadata };
+
+      expect(received({ type: 'tripwire', payload: rejected }).payload.metadata).toEqual({
+        error: PUBLIC_FORM,
+        attempt: 1,
+      });
+      expect(
+        received({ type: 'step-finish', payload: { output: { steps: [{ content: [], tripwire: rejected }] } } }).payload
+          .output.steps[0].tripwire.metadata,
+      ).toEqual({ error: PUBLIC_FORM, attempt: 1 });
+    });
+
     describe("a sub-agent's error nested in another chunk", () => {
       it.each([
         ['tool-output', (inner: unknown) => ({ type: 'tool-output', payload: { toolCallId: 'c1', output: inner } })],
