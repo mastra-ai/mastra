@@ -1879,9 +1879,14 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
       const agentId = initData?.agentId;
       const claim = runId && getExecutionClaim(params.requestContext, runId);
       if (!runId || !agentId || !claim) return execute(params);
-      // The iteration state says whether an earlier step already wrote a tripwire part; a step that writes one now
-      // reports it on its output, so the loop's later steps, which may run in other processes, write nothing more.
-      const threadState = { closed: initData?.threadTripwire === true };
+      // The iteration state says whether an earlier iteration already wrote a tripwire part, and the step's input says
+      // whether an earlier step of this iteration did (the mapping output carries what the model step and the tool
+      // calls reported). A step that writes one now reports it on its output, so the loop's later steps, which may
+      // run in other processes, write nothing more.
+      const closedBefore =
+        initData?.threadTripwire === true ||
+        (params.inputData as { threadTripwire?: boolean } | undefined)?.threadTripwire === true;
+      const threadState = { closed: closedBefore };
       const guard = createOwnershipGuard({ runId, agentId, mastra: params.mastra }, claim);
       const scope = params.mastra?.__createRunScope(runId) ?? createRunScope();
       const key = createRunScopeKey<ExecutionOwnershipGuard>('durable-step-ownership');
@@ -1954,7 +1959,9 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
           ),
         );
         await checkUnlessAborted(guard, signal());
-        if (threadState.closed && initData?.threadTripwire !== true && output && typeof output === 'object') {
+        // Carried on from the input too, so a step between the one that wrote the tripwire and the loop's next
+        // iteration keeps the thread closed for the steps after it.
+        if (threadState.closed && output && typeof output === 'object' && !Array.isArray(output)) {
           (output as { threadTripwire?: boolean }).threadTripwire = true;
         }
         return output;

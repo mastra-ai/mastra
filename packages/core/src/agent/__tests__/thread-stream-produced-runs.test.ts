@@ -126,6 +126,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       tripwireOn,
       failToolResults = false,
       hang = false,
+      tripwireOnToolResult = false,
     }: {
       workers: boolean;
       engine?: 'evented' | 'default' | 'plain';
@@ -133,6 +134,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       failToolResults?: boolean;
       /** A tool call this process runs never returns, as in a process that froze or crashed mid-call. */
       hang?: boolean;
+      /** An output processor blocks every tool result, which trips the tool-call step and the run goes on. */
+      tripwireOnToolResult?: boolean;
     },
   ) {
     vi.resetModules();
@@ -163,7 +166,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       model,
       memory: new MockMemory({ storage: process.storage as InMemoryStore }),
       tools: { inspect: tool('inspect', false), step: tool('step', true) },
-      ...(tripwireOn || failToolResults
+      ...(tripwireOn || failToolResults || tripwireOnToolResult
         ? {
             outputProcessors: [
               {
@@ -173,6 +176,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
                     abort('blocked');
                   }
                   if (failToolResults && part.type === 'tool-result') throw new Error('the redactor is down');
+                  if (tripwireOnToolResult && part.type === 'tool-result') abort('tool result blocked');
                   return part;
                 },
               },
@@ -425,6 +429,31 @@ describe('a produced run whose starting process is gone', () => {
     expect(tripwire).toBeGreaterThan(-1);
     expect(written.slice(tripwire + 1)).toEqual([]);
     expect(follower.types()).toContain('tripwire');
+    expect(follower.texts()).toEqual([]);
+  }, 60_000);
+
+  // A tool result a processor blocks trips the tool-call step, and the run goes on: the loop's predicate publishes
+  // the iteration's deferred step-finish and the model answers in the next iteration. The reader stops at the
+  // tripwire, so followers get none of that, though other steps and processes publish it.
+  it('writes nothing of the run to the thread after a tool step tripped, though the run goes on', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false, tripwireOnToolResult: true });
+    await c.boot('worker', { workers: true, tripwireOnToolResult: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses().length).toBeGreaterThan(0));
+    // The run itself went on past the tripwire: its run stream has a step-finish after it.
+    const runEvents = c.published.filter(event => event.topic === `agent.stream.${runId}`).map(event => event.type);
+    expect(runEvents.slice(runEvents.indexOf('tripwire') + 1)).toEqual(
+      expect.arrayContaining(['step-finish', 'text-delta']),
+    );
+    const written = streamParts(c).map(event => event.data.part.type);
+    const tripwire = written.indexOf('tripwire');
+    expect(tripwire).toBeGreaterThan(-1);
+    expect(written.slice(tripwire + 1)).toEqual([]);
     expect(follower.texts()).toEqual([]);
   }, 60_000);
 });
