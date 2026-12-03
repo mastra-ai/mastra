@@ -291,15 +291,21 @@ export interface StartProviderOAuthArgs extends ProviderOAuthArgs {
   mode?: string;
   /** `'org'` shares the completed sign-in with the whole org (admin-only). */
   scope?: 'user' | 'org';
+  /** Sign in one more subscription beside the ones already held. */
+  addAccount?: true;
+  /** Sign in again to this subscription. */
+  accountId?: string;
 }
 
 export function useStartProviderOAuth() {
   const web = useFactoryWeb();
   return useMutation({
-    mutationFn: ({ provider, mode, scope }: StartProviderOAuthArgs) =>
+    mutationFn: ({ provider, mode, scope, addAccount, accountId }: StartProviderOAuthArgs) =>
       web.startProviderOAuth(provider, {
         ...(mode !== undefined ? { mode } : {}),
         ...(scope !== undefined ? { scope } : {}),
+        ...(addAccount ? { addAccount } : {}),
+        ...(accountId !== undefined ? { accountId } : {}),
       }),
   });
 }
@@ -355,6 +361,38 @@ export function useSignOutProviderOAuth() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ provider, scope }: SignOutProviderOAuthArgs) => web.signOutProviderOAuth(provider, scope),
+    onSuccess: () => invalidateCredentialDependentQueries(queryClient),
+  });
+}
+
+export interface RemoveProviderAccountArgs extends ProviderOAuthArgs {
+  accountId: string;
+  /** `'org'` removes one of the shared org subscriptions (admin-only). */
+  scope?: 'user' | 'org';
+}
+
+/** Signs out one subscription and keeps the provider's other ones. */
+export function useRemoveProviderAccount() {
+  const web = useFactoryWeb();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ provider, accountId, scope }: RemoveProviderAccountArgs) =>
+      web.removeProviderAccount(provider, accountId, scope),
+    onSuccess: () => invalidateCredentialDependentQueries(queryClient),
+  });
+}
+
+export interface RenameProviderAccountArgs extends RemoveProviderAccountArgs {
+  label: string;
+}
+
+/** Names one subscription, so its row and switch notices say whose it is. */
+export function useRenameProviderAccount() {
+  const web = useFactoryWeb();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ provider, accountId, label, scope }: RenameProviderAccountArgs) =>
+      web.renameProviderAccount(provider, accountId, label, scope),
     onSuccess: () => invalidateCredentialDependentQueries(queryClient),
   });
 }

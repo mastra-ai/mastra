@@ -111,12 +111,14 @@ Signal providers have their own lifecycle. Call [`provider.stop()`](/reference/s
 
 ## Configuration
 
-A shared Redis Streams backend handles both signal delivery and thread leases:
+A shared Redis Streams backend handles both signal delivery and thread leases, and a Redis server cache goes with it:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
 import { PostgresStore } from '@mastra/pg'
+import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { Redis } from 'ioredis'
 
 export const mastra = new Mastra({
   agents: { agent },
@@ -128,12 +130,16 @@ export const mastra = new Mastra({
     url: process.env.REDIS_URL,
     keyPrefix: 'mastra:my-app',
   }),
+  cache: new RedisServerCache(
+    { client: new Redis(process.env.REDIS_URL!) },
+    { keyPrefix: 'mastra:my-app:cache:' },
+  ),
 })
 ```
 
-Every instance points `storage` at the same database, so persisted signals, state signals, and notification records survive a restart and are visible to whichever process owns the thread.
+Every instance points `storage` at the same database, so persisted signals, state signals, and notification records survive a restart and are visible to whichever process owns the thread. The shared `cache` holds each run's stream events and ownership record, so a client can observe a run and reconnect to it through any instance.
 
-Use the same `keyPrefix` on every coordinating instance, and a different prefix for environments sharing one Redis server. Vercel's managed Redis and Upstash Redis both work with `RedisStreamsPubSub`.
+Use the same `keyPrefix` values on every coordinating instance, and give environments sharing one Redis server their own prefix on both the pubsub and the cache. Vercel's managed Redis and Upstash Redis both work with `RedisStreamsPubSub`.
 
 The lease settings are environment variables:
 

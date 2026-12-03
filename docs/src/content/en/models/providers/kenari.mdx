@@ -7,7 +7,7 @@ description: "Browse Kenari model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/kenari.svg" alt="Kenari logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Kenari
 
-Access 85 Kenari models through Mastra's model router. Authentication is handled automatically using the `KENARI_API_KEY` environment variable.
+Access 83 Kenari models through Mastra's model router. Authentication is handled automatically using the `KENARI_API_KEY` environment variable.
 
 Learn more in the [Kenari documentation](https://kenari.id/docs).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "kenari/beam-1-0:free"
+  model: "kenari/claude-fable-5"
 });
 
 // Generate a response
@@ -45,18 +45,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
-  {
-    "model": "kenari/beam-1-0:free",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 131072,
-    "inputCost": null,
-    "outputCost": null
-  },
   {
     "model": "kenari/claude-fable-5",
     "imageInput": true,
@@ -198,8 +186,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 384000,
-    "inputCost": 0.5714,
-    "outputCost": 1.14
+    "inputCost": 0.7143,
+    "outputCost": 2.14
   },
   {
     "model": "kenari/gemini-3-1-flash-lite",
@@ -366,8 +354,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.4286,
-    "outputCost": 4.29
+    "inputCost": 0.2857,
+    "outputCost": 3.43
   },
   {
     "model": "kenari/gpt-5-6-luna",
@@ -946,18 +934,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": null
   },
   {
-    "model": "kenari/particle-1:free",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": null,
-    "outputCost": null
-  },
-  {
     "model": "kenari/qwen3-7-plus",
     "imageInput": true,
     "audioInput": false,
@@ -1058,7 +1034,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://kenari.id/v1",
-    id: "kenari/beam-1-0:free",
+    id: "kenari/claude-fable-5",
     apiKey: process.env.KENARI_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -1079,7 +1055,7 @@ const agent = new Agent({
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
       ? "kenari/whisper-large-v3-turbo"
-      : "kenari/beam-1-0:free";
+      : "kenari/claude-fable-5";
   }
 });
 ```

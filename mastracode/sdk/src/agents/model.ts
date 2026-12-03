@@ -9,7 +9,7 @@ import { ProviderAuthRequiredError } from '../auth/provider-auth-error.js';
 import type { CredentialStore, OAuthAccountRecord } from '../auth/types.js';
 import { MODEL_ROUTE_MAX_ENTRIES } from '../constants.js';
 import { MODEL_FALLBACK_STATE_KEY, parsePendingModelFallback } from '../model-fallback.js';
-import type { ModelFallback } from '../model-fallback.js';
+import type { ModelFallback, PendingModelFallback } from '../model-fallback.js';
 import { toMemoryModelId } from '../onboarding/packs.js';
 import {
   getCustomProviderId,
@@ -494,17 +494,77 @@ export function resolveRequestThinkingLevel(
 }
 
 const HOST_MODEL_ROUTE_CONTEXT_KEY = 'mastracodeHostModelRoute';
+const HOST_MODEL_ROUTE_START_CONTEXT_KEY = 'mastracodeHostModelRouteStart';
 const HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY = 'mastracodeHostModelRoutePosition';
+
+/**
+ * How long a host route keeps starting on the model that served after a fallback.
+ * A rate-limited first model then costs one failed call an hour instead of one a run,
+ * and a session picked up another day starts on its first model again.
+ */
+export const HOST_FALLBACK_STICKY_MS = 60 * 60 * 1000;
 
 export function setHostModelRoute(requestContext: RequestContext, route: readonly ModelFallback[] | undefined): void {
   requestContext.delete(HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY);
+  requestContext.delete(HOST_MODEL_ROUTE_START_CONTEXT_KEY);
   if (!route) {
     requestContext.delete(HOST_MODEL_ROUTE_CONTEXT_KEY);
     return;
   }
   const [primary, ...fallbacks] = route;
-  const entries = primary ? [primary, ...modelFallbacksToTry(primary.modelId, fallbacks, requestContext)] : [];
-  requestContext.set(HOST_MODEL_ROUTE_CONTEXT_KEY, entries.map(hostRouteEntry));
+  const entries = primary
+    ? [primary, ...modelFallbacksToTry(primary.modelId, fallbacks, requestContext)].map(hostRouteEntry)
+    : [];
+  requestContext.set(HOST_MODEL_ROUTE_CONTEXT_KEY, entries);
+}
+
+/**
+ * Starts the request's host route on the model that served after a fallback on this thread,
+ * when that fallback is less than {@link HOST_FALLBACK_STICKY_MS} old. Call it after
+ * {@link setHostModelRoute}.
+ */
+export async function startHostModelRouteOnRecentFallback(requestContext: RequestContext): Promise<void> {
+  const entries = storedHostModelRoute(requestContext);
+  if (!entries || entries.length < 2) return;
+  // Read from the thread, not from session state: only the thread survives a restart
+  // and is shared by every server instance.
+  const controller = requestContext.get('controller') as
+    | Pick<AgentControllerRequestContext, 'getThreadSetting' | 'threadId'>
+    | undefined;
+  // The record only saves a call to a failing model: when it can't be read, run the route from its start.
+  const stored = await controller?.getThreadSetting?.(MODEL_FALLBACK_STATE_KEY).catch(() => undefined);
+  const pending = parsePendingModelFallback(stored);
+  const start = hostRouteStart(entries, pendingFallbackOfThread(pending, controller?.threadId));
+  if (start > 0) requestContext.set(HOST_MODEL_ROUTE_START_CONTEXT_KEY, start);
+}
+
+function hostRouteStart(entries: ModelRouteEntry[], pending: PendingModelFallback | null): number {
+  const routeEntryIds = pending?.routeEntryIds;
+  if (!routeEntryIds || routeEntryIds.length !== entries.length) return 0;
+  if (!entries.every((entry, index) => entry.id === routeEntryIds[index])) return 0;
+  // Also false for an unreadable date, and for one further ahead than the window (clock skew).
+  if (!(Math.abs(Date.now() - Date.parse(pending.at)) < HOST_FALLBACK_STICKY_MS)) return 0;
+  return Math.max(0, routeEntryIds.indexOf(pending.toEntryId));
+}
+
+function pendingFallbackOfThread(pending: PendingModelFallback | null, threadId: unknown): PendingModelFallback | null {
+  return pending && (pending.threadId === undefined || pending.threadId === threadId) ? pending : null;
+}
+
+/** The request's host route in the host's order, wherever the request starts in it. */
+function storedHostModelRoute(requestContext: RequestContextReader | undefined): ModelRouteEntry[] | undefined {
+  return requestContext?.get(HOST_MODEL_ROUTE_CONTEXT_KEY) as ModelRouteEntry[] | undefined;
+}
+
+function hostModelRoute(requestContext: RequestContextReader | undefined): ModelRouteEntry[] | undefined {
+  const entries = storedHostModelRoute(requestContext);
+  const start = requestContext?.get(HOST_MODEL_ROUTE_START_CONTEXT_KEY);
+  // Turned, not cut: the entries before the start stay reachable when the model that served fails in turn.
+  return entries && typeof start === 'number' ? [...entries.slice(start), ...entries.slice(0, start)] : entries;
+}
+
+export function hostModelRouteEntryIds(requestContext: RequestContextReader | undefined): string[] | undefined {
+  return storedHostModelRoute(requestContext)?.map(entry => entry.id);
 }
 
 export function advanceHostModelRoute(requestContext: RequestContext): void {
@@ -516,6 +576,13 @@ function hostModelRoutePosition(requestContext: RequestContextReader | undefined
   return typeof position === 'number' ? position : 0;
 }
 
+/** The host route's model IDs from the model serving this attempt onward, or `undefined` without a host route. */
+export function activeHostRouteModelIds(requestContext: RequestContextReader | undefined): string[] | undefined {
+  return hostModelRoute(requestContext)
+    ?.slice(hostModelRoutePosition(requestContext))
+    .map(entry => entry.modelId);
+}
+
 export function requestRouteHasNextModel(
   requestContext: RequestContextReader | undefined,
   controller: Parameters<typeof requestModelRoute>[1],
@@ -523,6 +590,15 @@ export function requestRouteHasNextModel(
   const route = requestModelRoute(requestContext, controller);
   const position = route.host ? hostModelRoutePosition(requestContext) : 0;
   return route.entries.length - 1 > position;
+}
+
+/** The route entry the request runs on now: a host route's current position, else the route's first entry. */
+export function requestRouteEntry(
+  requestContext: RequestContextReader | undefined,
+  controller: Parameters<typeof requestModelRoute>[1],
+): ModelRouteEntry | undefined {
+  const route = requestModelRoute(requestContext, controller);
+  return route.entries[route.host ? hostModelRoutePosition(requestContext) : 0];
 }
 
 function modelFallbacksToTry(
@@ -558,7 +634,7 @@ export function requestModelRoute(
     | undefined,
 ): RequestModelRoute {
   const sessionModelId = typeof controller?.session?.modelId === 'string' ? controller.session.modelId : undefined;
-  const hostRoute = requestContext?.get(HOST_MODEL_ROUTE_CONTEXT_KEY) as ModelRouteEntry[] | undefined;
+  const hostRoute = hostModelRoute(requestContext);
   if (hostRoute) {
     return {
       entries: hostRoute,
@@ -586,7 +662,7 @@ function sessionModelRoute(
   const route = (state?.modelRoute as ModelRoute | undefined)?.entries;
   const entries = Array.isArray(route) ? route.slice(0, MODEL_ROUTE_MAX_ENTRIES) : [];
   const pending = parsePendingModelFallback(state?.[MODEL_FALLBACK_STATE_KEY]);
-  const threadPending = pending && (pending.threadId === undefined || pending.threadId === threadId) ? pending : null;
+  const threadPending = pending?.routeEntryIds ? null : pendingFallbackOfThread(pending, threadId);
   const pendingIndex = threadPending ? entries.findIndex(entry => entry.id === threadPending.toEntryId) : -1;
   return { entries, pending: threadPending, pendingIndex };
 }

@@ -1,5 +1,20 @@
-import { authorTrusted, closeReason, listChange, updateEventFacts } from '@internal/factory-contract';
-import type { BoardEventFacts, FactoryGitLabEventName, FactoryGitLabRuleContext, FactoryPullRequestHome, FactoryRuleActor, FactoryRuleDecision, FactoryRuleIntakeTarget, FactorySignalActivityDecision } from '@internal/factory-contract';
+import {
+  authorTrusted,
+  closeReason,
+  listChange,
+  pointedPullRequest,
+  updateEventFacts,
+} from '@internal/factory-contract';
+import type {
+  BoardEventFacts,
+  FactoryGitLabEventName,
+  FactoryGitLabRuleContext,
+  FactoryPullRequestHome,
+  FactoryRuleActor,
+  FactoryRuleDecision,
+  FactoryRuleIntakeTarget,
+  FactorySignalActivityDecision,
+} from '@internal/factory-contract';
 import {
   boardEventHandlers,
   boardForWorkItem,
@@ -16,6 +31,7 @@ import {
   rulePhaseField,
   withBoardClosure,
   withBoardFlow,
+  workingPullRequest,
 } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
 import { toBoardSource } from '../../boards/project-boards.js';
@@ -47,7 +63,12 @@ import type { IntegrationContext } from '../base.js';
 import { closingIssueNumbers } from '../closing-references.js';
 import { recordPullRequestHead } from '../pull-request-head.js';
 import type { GitLabEventRules } from './default-rules.js';
-import { decodeIssueReference, encodeIssueReference, encodeSourceId, GITLAB_TRUSTED_ACCESS_LEVEL } from './integration.js';
+import {
+  decodeIssueReference,
+  encodeIssueReference,
+  encodeSourceId,
+  GITLAB_TRUSTED_ACCESS_LEVEL,
+} from './integration.js';
 import type { ParsedGitLabWebhook } from './webhook.js';
 
 const RULE_TIMEOUT_MS = 5_000;
@@ -228,7 +249,8 @@ function cardInOtherGitLabProject(item: Card, host: string, projectId: number): 
   const reference = decodeIssueReference(item.externalSource.externalId);
   if (!reference) return false;
   return (
-    reference.projectId !== String(projectId) || (reference.host !== undefined && normalizeHost(reference.host) !== host)
+    reference.projectId !== String(projectId) ||
+    (reference.host !== undefined && normalizeHost(reference.host) !== host)
   );
 }
 
@@ -253,7 +275,9 @@ function hostFromPayload(parsed: ParsedGitLabWebhook): string | undefined {
 function carriesAttachedMergeRequest(item: Card, mergeRequestKey: string): boolean {
   return (
     item.externalSource?.type !== 'pull-request' &&
-    pullRequestSources(item).some(source => source.integrationId === 'gitlab' && source.externalId === `pull-request:${mergeRequestKey}`)
+    pullRequestSources(item).some(
+      source => source.integrationId === 'gitlab' && source.externalId === `pull-request:${mergeRequestKey}`,
+    )
   );
 }
 
@@ -312,11 +336,25 @@ interface ProjectTarget {
   connectionIds: string[];
 }
 
-
 /**
  * Whether the delivery's merge request comes from someone with write access, or from Factory: its
  * own card's stamp, the stamp recorded when it joined the card, else its author's access now.
  */
+/**
+ * Whether the delivery's merge request is the one its card works on: the merge request's own card,
+ * Factory's own, the one the card's session opened, or the linked one the card works on.
+ */
+export function gitlabMergeRequestWorking(context: Pick<FactoryGitLabRuleContext, 'mergeRequest' | 'item'>): boolean {
+  const { mergeRequest, item } = context;
+  if (!mergeRequest || !item) return false;
+  if (isPullRequestCard(item) || mergeRequest.factoryAuthored) return true;
+  if (pointedPullRequest(item) === mergeRequest.number) return true;
+  const working = workingPullRequest(item);
+  return (
+    working !== undefined && working.integrationId === 'gitlab' && sourceExternalId(working) === mergeRequest.sourceKey
+  );
+}
+
 export function gitlabMergeRequestTrusted(context: Pick<FactoryGitLabRuleContext, 'mergeRequest' | 'item'>): boolean {
   const { mergeRequest, item } = context;
   if (!mergeRequest) return false;
@@ -752,7 +790,9 @@ export class GitLabRules {
           // and that authoring item, which its board may react to. The second
           // evaluation runs only the board handler, under an id-suffixed
           // identity so it is not dropped as a replay of the first.
-          ...(event === 'mergeRequestOpened' ? { mergeRequestOpenedScope: index ? ('board' as const) : ('intake' as const) } : {}),
+          ...(event === 'mergeRequestOpened'
+            ? { mergeRequestOpenedScope: index ? ('board' as const) : ('intake' as const) }
+            : {}),
         }),
       );
     }
@@ -779,8 +819,7 @@ export class GitLabRules {
       });
     }
     const result = combined(results);
-    const headWithoutCard =
-      parsed.deliveryId.startsWith('poll:merge-request-head:') && !reviewItem && !attachedItem;
+    const headWithoutCard = parsed.deliveryId.startsWith('poll:merge-request-head:') && !reviewItem && !attachedItem;
     return headWithoutCard ? { ...result, settled: false } : result;
   }
 
@@ -1088,7 +1127,13 @@ export class GitLabRules {
     if (update) {
       decisions = [
         ...decisions,
-        { ...cardUpdateDecision(input.ingressIdentity, update, input.actor.type === 'gitlab' && input.actor.factoryAuthored) },
+        {
+          ...cardUpdateDecision(
+            input.ingressIdentity,
+            update,
+            input.actor.type === 'gitlab' && input.actor.factoryAuthored,
+          ),
+        },
       ];
     }
     if (context.mergeRequest) {
@@ -1096,7 +1141,8 @@ export class GitLabRules {
       // An unknown actor — a polled or system delivery — vouches for nothing. Factory's own
       // account counts by authorship, whatever its membership lookup says.
       const actorTrusted = context.actor.type === 'gitlab' && (context.actor.trusted || context.actor.factoryAuthored);
-      decisions = decisions.map(entry => withPullRequestTrust(entry, trusted, actorTrusted));
+      const working = gitlabMergeRequestWorking(context);
+      decisions = decisions.map(entry => withPullRequestTrust(entry, { trusted, actorTrusted, working }));
     }
 
     // The item's current labels and assignees go on its own card in the same write as the update,

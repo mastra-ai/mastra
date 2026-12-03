@@ -1,9 +1,8 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button } from '@/ds/components/Button';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Txt } from '@/ds/components/Txt';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
-import { IconChevronTopMedium } from '@/ds/icons/central/IconChevronTopMedium';
 import { IconCircleDashed } from '@/ds/icons/central/IconCircleDashed';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/utils/cn';
@@ -63,7 +62,7 @@ export function NotRoutedCard({
             tooltip={open ? 'Hide items not routed' : 'Show items not routed'}
             onClick={() => setOpen(!open)}
           >
-            {open ? <IconChevronTopMedium /> : <IconChevronDownMedium />}
+            <DisclosureChevron open={open} />
           </Button>
         )}
       </header>

@@ -22,6 +22,7 @@ import { UserTextPartRenderer } from '@/domains/chat/messages/renderers/user-tex
 import {
   getSignalType,
   isRecord,
+  getTaskSignalData,
   isSignalData,
   isUserSignalType,
   toReactiveSignalData,
@@ -35,7 +36,7 @@ import { badgeStatus, isSettledState } from '@/domains/chat/tools/tool-card-kind
 import type { ToolCardContext } from '@/domains/chat/tools/tool-card-kind';
 import { collectToolGroups } from '@/domains/chat/tools/tool-groups';
 import { useRevealedParts } from '@/ds/components/ai/message-reveal';
-import { ToolCallGroup } from '@/ds/components/ai/tool-call';
+import { isTaskTool, ToolCallGroup } from '@/ds/components/ai/tool-call';
 import { Arriving } from '@/ds/components/Arrival';
 import { Message, MessageActions, MessageCopyButton } from '@/ds/components/Message';
 import { Notice } from '@/ds/components/Notice';
@@ -72,7 +73,7 @@ const getMessageDisplayRole = (message: MastraDBMessage): MastraDBMessage['role'
 
 const toReactiveSignalMessage = (message: MastraDBMessage): MastraDBMessage | null => {
   const data = toReactiveSignalData(message);
-  if (!isSignalData(data)) return null;
+  if (!isSignalData(data) || (data.type === 'state' && getTaskSignalData(data))) return null;
   const parts: MastraDBMessage['content']['parts'] = [{ type: 'data-signal', data }];
   return {
     ...message,
@@ -123,6 +124,13 @@ const getTextFromParts = (message: MastraDBMessage): string =>
     )
     .map(part => part.text)
     .join('\n');
+
+// Task tools draw in the docked TaskPanel, so a reply of only task calls has nothing to show.
+const onlyTaskTools = (parts: MessagePart[]): boolean =>
+  parts.some(part => part.type === 'tool-invocation') &&
+  parts.every(
+    part => part.type === 'step-start' || (part.type === 'tool-invocation' && isTaskTool(part.toolInvocation.toolName)),
+  );
 
 const hasVisibleAssistantText = (message: MastraDBMessage, metadata: Record<string, unknown> | undefined): boolean =>
   message.content.parts.some(part => {
@@ -338,6 +346,7 @@ export const MessageRow = memo(function MessageRow({
     );
   }
 
+  if (onlyTaskTools(parts)) return null;
   const showActionBar = hasVisibleAssistantText(message, metadata);
 
   return (
