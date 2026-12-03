@@ -10086,7 +10086,7 @@ export class Agent<
       { callScopes: options?.scopes, defaultScopes: defaultOptions?.scopes },
     );
     validateModelTimeoutSettings(mergedOptions.modelSettings?.timeout);
-    return { mergedOptions, resolvedScopes };
+    return { defaultOptions, mergedOptions, resolvedScopes };
   }
 
   async #startPlainRun<OUTPUT>(
@@ -11365,7 +11365,7 @@ export class Agent<
       });
     }
 
-    const { mergedOptions, resolvedScopes } = await this.#resolvePlainRunOptions<OUTPUT>(streamOptions);
+    const { defaultOptions, mergedOptions, resolvedScopes } = await this.#resolvePlainRunOptions<OUTPUT>(streamOptions);
 
     // Delegate to the idle-loop wrapper when `untilIdle` is set (from
     // per-call options OR defaultOptions). Strip `untilIdle` before passing
@@ -11382,7 +11382,7 @@ export class Agent<
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
-          optionsResolved: true,
+          resolvedOptions: { ...rest, requestContext: streamOptions?.requestContext ?? defaultOptions?.requestContext },
         },
       );
     }
@@ -11651,21 +11651,25 @@ export class Agent<
     // per-call options OR defaultOptions). Strip `untilIdle` before passing
     // to the wrapper so its internal agent.stream() call doesn't recurse.
     if (mergedStreamOptions.untilIdle) {
-      // The inner resume reads the run's own `autoResumeSuspendedTools` back unless this call passed one: the agent
-      // default merged in above would read as the call's own and replace the run's (#30190).
-      const { untilIdle, ...rest } = {
-        ...mergedStreamOptions,
-        autoResumeSuspendedTools: streamOptions?.autoResumeSuspendedTools,
-      };
+      const { untilIdle, ...rest } = mergedStreamOptions;
       const maxIdleMs = typeof untilIdle === 'object' ? untilIdle.maxIdleMs : undefined;
       return runResumeStreamUntilIdle<OUTPUT>(
         this,
         resumeData,
-        { ...rest, maxIdleMs },
+        // The inner resume reads the run's own scopes, `returnScorerData` and `autoResumeSuspendedTools` back unless
+        // this call passed them: agent defaults merged in above would read as the call's own and replace the run's
+        // (#30190).
+        {
+          ...rest,
+          scopes: streamOptions?.scopes,
+          returnScorerData: streamOptions?.returnScorerData,
+          autoResumeSuspendedTools: streamOptions?.autoResumeSuspendedTools,
+          maxIdleMs,
+        },
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
-          optionsResolved: true,
+          resolvedOptions: rest,
         },
         recover ? opts => this.#resumeStream<OUTPUT>(undefined, opts, true) : undefined,
       );

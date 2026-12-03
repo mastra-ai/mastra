@@ -8,7 +8,12 @@ import {
 } from '../../loop/shared/stream-until-idle-helpers';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory';
-import { MASTRA_CONTINUATION_TOOL_CALL_IDS_KEY, RequestContext } from '../../request-context';
+import {
+  MASTRA_CONTINUATION_TOOL_CALL_IDS_KEY,
+  MASTRA_RESOURCE_ID_KEY,
+  MASTRA_THREAD_ID_KEY,
+  RequestContext,
+} from '../../request-context';
 import { MockStore } from '../../storage';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
@@ -262,6 +267,134 @@ describe('Agent.streamUntilIdle', () => {
     expect(getCallCount()).toBe(1);
     expect(defaultsRead).toBeLessThan(5);
   });
+
+  it.each(['stream({ untilIdle })', 'streamUntilIdle()'] as const)(
+    '%s watches the thread named by the default request context',
+    async call => {
+      const memory = new MockMemory();
+      const { model, getCallCount } = makeScriptedModel([
+        textResponse('first response'),
+        textResponse('continuation response'),
+      ]);
+      const id = call === 'streamUntilIdle()' ? 'default-context-wrapper' : 'default-context-option';
+      const threadId = `${id}-thread`;
+      const agent = new Agent({
+        id,
+        name: id,
+        instructions: 'test',
+        model,
+        memory,
+        defaultOptions: {
+          requestContext: new RequestContext([
+            [MASTRA_THREAD_ID_KEY, threadId],
+            [MASTRA_RESOURCE_ID_KEY, 'user-1'],
+          ]),
+        },
+      });
+      mastra.addAgent(agent, id);
+
+      const publishEvent = (type: string) =>
+        (mastra.backgroundTaskManager as any).publishLifecycleEvent(type, {
+          id: `${id}-task`,
+          toolName: 'dummy',
+          toolCallId: `${id}-task`,
+          runId: 'background-run',
+          agentId: id,
+          threadId,
+          resourceId: 'user-1',
+          status: type.split('.')[1],
+          result: {},
+          retryCount: 0,
+          maxRetries: 0,
+          timeoutMs: 1000,
+          createdAt: new Date(),
+          args: {},
+        });
+
+      const result =
+        call === 'streamUntilIdle()'
+          ? await agent.streamUntilIdle('hi')
+          : await agent.stream('hi', { untilIdle: true });
+      await publishEvent('task.running');
+      await new Promise(r => setTimeout(r, 50));
+      await publishEvent('task.completed');
+      const chunks = await drain(result.fullStream as ReadableStream<any>);
+
+      expect(chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload.text)).toEqual([
+        'first response',
+        'continuation response',
+      ]);
+      expect(getCallCount()).toBe(2);
+    },
+  );
+
+  describe.each(['resumeStream({ untilIdle })', 'resumeStreamUntilIdle()'] as const)(
+    '%s keeps what the suspended run recorded over defaultOptions',
+    call => {
+      function suspendingAgent(id: string, defaultOptions: () => Record<string, unknown>) {
+        const { model, getCallCount } = makeScriptedModel([toolCallResponse('approval'), textResponse('resumed')]);
+        const agent = new Agent({
+          id,
+          name: id,
+          instructions: 'test',
+          model,
+          memory: new MockMemory(),
+          defaultOptions,
+          tools: {
+            approval: createTool({
+              id: 'approval',
+              description: 'Request approval',
+              inputSchema: z.object({}),
+              suspendSchema: z.object({ question: z.string() }),
+              resumeSchema: z.object({ approved: z.boolean() }),
+              execute: async (_, context) => {
+                if (!context?.agent?.resumeData) return context?.agent?.suspend({ question: 'Continue?' });
+                return context.agent.resumeData;
+              },
+            }),
+          },
+        });
+        mastra.addAgent(agent, id);
+        return { agent, getCallCount };
+      }
+
+      const resume = (agent: Agent<any, any, any, any>, options: Record<string, unknown>) =>
+        call === 'resumeStreamUntilIdle()'
+          ? agent.resumeStreamUntilIdle({ approved: true }, options)
+          : agent.resumeStream({ approved: true }, { ...options, untilIdle: true });
+
+      it('does not treat scopes added by defaultOptions as the resume call’s own', async () => {
+        let defaultScopes: string[] | undefined;
+        const id = call === 'resumeStreamUntilIdle()' ? 'resume-scopes-wrapper' : 'resume-scopes-option';
+        const { agent, getCallCount } = suspendingAgent(id, () => (defaultScopes ? { scopes: defaultScopes } : {}));
+        const memoryOptions = { thread: `${id}-thread`, resource: 'user-1' };
+        const initial = await agent.stream('start', { memory: memoryOptions });
+        const initialChunks = await drain(initial.fullStream as ReadableStream<any>);
+        expect(initialChunks.some(chunk => chunk.type === 'tool-call-suspended')).toBe(true);
+
+        defaultScopes = ['project:next'];
+        const resumed = await resume(agent, { runId: initial.runId, toolCallId: 'approval', memory: memoryOptions });
+        const chunks = await drain(resumed.fullStream as ReadableStream<any>);
+
+        expect(chunks.some(chunk => chunk.type === 'error')).toBe(false);
+        expect(getCallCount()).toBe(2);
+      });
+
+      it('keeps the run’s returnScorerData over the default', async () => {
+        const id = call === 'resumeStreamUntilIdle()' ? 'resume-scorer-wrapper' : 'resume-scorer-option';
+        const { agent } = suspendingAgent(id, () => ({ returnScorerData: true }));
+        const memoryOptions = { thread: `${id}-thread`, resource: 'user-1' };
+        const initial = await agent.stream('start', { memory: memoryOptions, returnScorerData: false });
+        const initialChunks = await drain(initial.fullStream as ReadableStream<any>);
+        expect(initialChunks.some(chunk => chunk.type === 'tool-call-suspended')).toBe(true);
+
+        const resumed = await resume(agent, { runId: initial.runId, toolCallId: 'approval', memory: memoryOptions });
+        await drain(resumed.fullStream as ReadableStream<any>);
+
+        expect((await resumed.getFullOutput()).scoringData).toBeUndefined();
+      });
+    },
+  );
 
   it('keeps a caller runId on the initial turn but not autonomous continuations', async () => {
     const memory = new MockMemory();
