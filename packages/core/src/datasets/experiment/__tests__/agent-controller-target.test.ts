@@ -1,0 +1,145 @@
+/**
+ * Experiments on an agent controller (Mastra Code's harness): each item runs as a
+ * message in a new controller session, so an agent that reads the live controller
+ * context works. Called directly, such an agent crashed with `getState is not a function` (#23245).
+ */
+import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod/v4';
+import { Agent } from '../../../agent';
+import type { MastraDBMessage } from '../../../agent/message-list';
+import { AgentController } from '../../../agent-controller';
+import type { AgentControllerRequestContext } from '../../../agent-controller';
+import { createMockWorkspace } from '../../../agent-controller/test-utils';
+import { createScorer } from '../../../evals/base';
+import type { ScorerRunInputForAgent } from '../../../evals/types';
+import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
+import { InMemoryStore } from '../../../storage/mock';
+import { createTool } from '../../../tools';
+
+const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+
+function streamModel(parts: unknown[]) {
+  return new MockLanguageModelV2({
+    doStream: async () => ({
+      rawCall: { rawPrompt: null, rawSettings: {} },
+      warnings: [],
+      stream: convertArrayToReadableStream([
+        { type: 'stream-start', warnings: [] },
+        { type: 'response-metadata', id: 'r', modelId: 'mock', timestamp: new Date(0) },
+        ...parts,
+      ] as any),
+    }),
+  });
+}
+
+/** Like Mastra Code's code-agent: instructions and model come from the live controller context. */
+function codeAgent(model: MockLanguageModelV2, seenModelIds: string[], tools = {}) {
+  const controllerContext = (requestContext: { get: (key: string) => unknown }) =>
+    requestContext.get('controller') as AgentControllerRequestContext<{}>;
+  return new Agent({
+    id: 'code-agent',
+    name: 'code-agent',
+    instructions: ({ requestContext }) =>
+      `You write code. State: ${JSON.stringify(controllerContext(requestContext).getState())}`,
+    model: ({ requestContext }) => {
+      seenModelIds.push(controllerContext(requestContext).session.modelId);
+      return model;
+    },
+    tools,
+  });
+}
+
+async function setup(agent: Agent) {
+  const storage = new InMemoryStore();
+  const controller = new AgentController({
+    id: 'code-controller',
+    workspace: createMockWorkspace(),
+    memory: new MockMemory({ storage }),
+    modes: [{ id: 'build', name: 'Build', default: true, defaultModelId: 'openai/gpt-6.2-sol', agent }],
+  });
+  const mastra = new Mastra({ logger: false, storage, agentControllers: { code: controller } });
+  const sessionIds: string[] = [];
+  controller.onSessionCreated(session => {
+    sessionIds.push(session.identity.getId());
+  });
+  const dataset = await mastra.datasets.create({ name: 'code tasks' });
+  await dataset.addItem({ input: 'Fix the failing test' });
+  return { mastra, controller, dataset, sessionIds };
+}
+
+describe('agent-controller experiment target', () => {
+  it('answers each item in its own controller session on the chosen model (#23245)', async () => {
+    const seenModelIds: string[] = [];
+    const model = streamModel([
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: 'Fixed it.' },
+      { type: 'text-end', id: 't' },
+      { type: 'finish', finishReason: 'stop', usage },
+    ]);
+    const { mastra, controller, dataset, sessionIds } = await setup(codeAgent(model, seenModelIds));
+    let scored: { input: ScorerRunInputForAgent; output: MastraDBMessage[] } | undefined;
+    const scorer = createScorer({
+      id: 'answer',
+      description: 'Records what the scorer sees',
+      type: 'agent',
+    }).generateScore(({ run }) => {
+      scored = { input: run.input!, output: run.output };
+      return 1;
+    });
+
+    const summary = await dataset.startExperiment({
+      targetType: 'agent-controller',
+      targetId: 'code',
+      agentModel: 'anthropic/claude-sonnet-5-5',
+      scorers: [scorer],
+    });
+
+    expect(summary.results[0]!.error).toBeNull();
+    expect(summary.results[0]!.output).toEqual({ text: 'Fixed it.' });
+    expect([...new Set(seenModelIds)]).toEqual(['anthropic/claude-sonnet-5-5']);
+
+    // Scorers see the stored conversation, like they do for an agent target.
+    expect(JSON.stringify(scored!.input.inputMessages)).toContain('Fix the failing test');
+    expect(scored!.output.map(message => message.role)).toEqual(['assistant']);
+    expect(JSON.stringify(scored!.output)).toContain('Fixed it.');
+    const scores = await (await mastra.getStorage()!.getStore('scores'))!.listScoresByRunId({
+      runId: summary.experimentId,
+      pagination: { page: 0, perPage: 10 },
+    });
+    expect(scores.scores.map(score => score.score)).toEqual([1]);
+
+    // The item's session is torn down once the item finishes.
+    expect(sessionIds).toHaveLength(1);
+    expect(await controller.getSession(sessionIds[0]!)).toBeUndefined();
+  });
+
+  it('fails the item when a tool needs approval nobody can give', async () => {
+    const executed: string[] = [];
+    const runShell = createTool({
+      id: 'run_shell',
+      description: 'Run a shell command',
+      inputSchema: z.object({ command: z.string() }),
+      execute: async ({ command }) => {
+        executed.push(command);
+        return { ok: true };
+      },
+    });
+    const model = streamModel([
+      { type: 'tool-call', toolCallId: 'call-1', toolName: 'run_shell', input: '{"command":"rm -rf build"}' },
+      { type: 'finish', finishReason: 'tool-calls', usage },
+    ]);
+    const { dataset, controller, sessionIds } = await setup(codeAgent(model, [], { run_shell: runShell }));
+
+    const summary = await dataset.startExperiment({
+      targetType: 'agent-controller',
+      targetId: 'code',
+      itemTimeout: 10_000,
+    });
+
+    expect(summary.results[0]!.error?.message).toBe(`Tool "run_shell" needs approval, which an experiment can't give`);
+    expect(executed).toEqual([]);
+    expect(await controller.getSession(sessionIds[0]!)).toBeUndefined();
+  });
+});

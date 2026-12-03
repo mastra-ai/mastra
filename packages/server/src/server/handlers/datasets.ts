@@ -1,11 +1,13 @@
 import { Agent } from '@mastra/core/agent';
+import { hasPermission } from '@mastra/core/auth/ee';
 import { MastraError } from '@mastra/core/error';
 import { coreFeatures } from '@mastra/core/features';
 import { resolveModelConfig } from '@mastra/core/llm';
+import type { Mastra } from '@mastra/core/mastra';
 import { RequestContext, withoutLiveRequestKeys } from '@mastra/core/request-context';
 import type { DatasetItemSource, DatasetItemToolMock, TargetType } from '@mastra/core/storage';
 import { z } from 'zod';
-import { isReservedRequestContextKey } from '../constants';
+import { MASTRA_AUTH_MODE_KEY, isReservedRequestContextKey } from '../constants';
 import { HTTPException } from '../http-exception';
 import type { StatusCode } from '../http-exception';
 import { successResponseSchema } from '../schemas/common';
@@ -57,6 +59,7 @@ import {
   submitExperimentResultBodySchema,
 } from '../schemas/datasets';
 import { createRoute } from '../server-adapter/routes/route-builder';
+import { getCallerPermissions } from './authorship';
 import { handleError } from './error';
 
 // Result rows don't store targetType; attach the parent experiment's so clients can narrow `output`.
@@ -74,6 +77,28 @@ function withTargetType<T extends { output: unknown }>(
   targetType: TargetType | null | undefined,
 ): Omit<T, 'output'> & TypedResultOutput {
   return { ...result, targetType: targetType ?? null } as Omit<T, 'output'> & TypedResultOutput;
+}
+
+/**
+ * An agent-controller target runs a controller session, which the agent controller routes
+ * gate on `agent-controller:execute`. As with route permissions, no auth or no RBAC provider means allowed.
+ */
+function assertCanExecuteAgentController(
+  mastra: Mastra,
+  requestContext: RequestContext | Record<string, unknown> | undefined,
+) {
+  if (!mastra.getStudio?.()?.auth && !mastra.getServer()?.auth) return;
+  const context: RequestContext =
+    requestContext instanceof RequestContext
+      ? requestContext
+      : new RequestContext(Object.entries(requestContext ?? {}));
+  const rbac =
+    context.get(MASTRA_AUTH_MODE_KEY) === 'studio'
+      ? (mastra.getStudio?.()?.rbac ?? mastra.getServer()?.rbac)
+      : mastra.getServer()?.rbac;
+  if (rbac && !hasPermission(getCallerPermissions(context), 'agent-controller:execute')) {
+    throw new HTTPException(403, { message: 'Missing required permission: agent-controller:execute' });
+  }
 }
 
 // ============================================================================
@@ -990,6 +1015,7 @@ export const TRIGGER_EXPERIMENT_ROUTE = createRoute({
       if (!targetType || !targetId) {
         throw new HTTPException(400, { message: 'targetType and targetId are required to start an experiment' });
       }
+      if (targetType === 'agent-controller') assertCanExecuteAgentController(mastra, rawRequestContext);
       // Older cores ignore `durable` and would run the experiment in this process instead.
       if (durable && typeof mastra.__ensureExperimentWorkflow !== 'function') {
         throw new HTTPException(400, {
@@ -1051,16 +1077,26 @@ export const RUN_EXPERIMENT_ITEM_ROUTE = createRoute({
   handler: async ({ mastra, datasetId, experimentId, itemId, ...params }) => {
     assertDatasetsAvailable();
     try {
-      const { attempt, requestContext: rawRequestContext } = params as {
+      const {
+        attempt,
+        agentModel,
+        requestContext: rawRequestContext,
+      } = params as {
         attempt?: number;
+        agentModel?: { provider: string; modelId: string };
         requestContext?: Record<string, unknown> | RequestContext;
       };
       const requestContext = rawRequestContext instanceof RequestContext ? rawRequestContext.all : rawRequestContext;
       const ds = await mastra.datasets.get({ id: datasetId });
-      const [run, experiment] = await Promise.all([
-        ds.runExperimentItem({ experimentId, itemId, attempt, requestContext }),
-        ds.getExperiment({ experimentId }),
-      ]);
+      const experiment = await ds.getExperiment({ experimentId });
+      if (experiment?.targetType === 'agent-controller') assertCanExecuteAgentController(mastra, rawRequestContext);
+      const run = await ds.runExperimentItem({
+        experimentId,
+        itemId,
+        attempt,
+        requestContext,
+        agentModel: agentModel ? `${agentModel.provider}/${agentModel.modelId}` : undefined,
+      });
       return { ...run, result: withTargetType(run.result, experiment?.targetType) };
     } catch (error) {
       if (error instanceof MastraError) {

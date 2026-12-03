@@ -1,6 +1,8 @@
 import type { Agent } from '../../agent';
 import { isSupportedLanguageModel } from '../../agent';
-import type { MessageListInput } from '../../agent/message-list';
+import type { MastraDBMessage, MessageListInput } from '../../agent/message-list';
+import { isUserAuthoredMessage } from '../../agent/signals';
+import type { AgentController } from '../../agent-controller';
 import type { MastraScorer } from '../../evals/base';
 import type { ScorerRunInputForAgent, ScorerRunOutputForAgent } from '../../evals/types';
 import type { ScoringData } from '../../llm/model/base.types';
@@ -40,7 +42,7 @@ interface AgentGenerateResult {
  * Target types supported for dataset execution.
  * Agent and Workflow are Phase 2; scorer and processor are Phase 4.
  */
-export type Target = Agent | Workflow | MastraScorer<any, any, any, any>;
+export type Target = Agent | AgentController<any> | Workflow | MastraScorer<any, any, any, any>;
 
 /**
  * Result from executing a target against a dataset item.
@@ -168,6 +170,17 @@ export async function executeTarget(
           },
           options?.agentModel,
         );
+        break;
+      case 'agent-controller':
+        executionPromise = executeAgentController(target as AgentController<any>, item, {
+          signal,
+          requestContext: options?.requestContext,
+          experimentId: options?.experimentId,
+          agentModel: options?.agentModel,
+          onTraceIdAssigned: assignedTraceId => {
+            traceId = assignedTraceId;
+          },
+        });
         break;
       case 'workflow':
         executionPromise = executeWorkflow(target as Workflow, item, options?.requestContext, options?.experimentId);
@@ -402,6 +415,135 @@ async function executeAgent(
     scorerOutput: scoringData?.output,
     ...(toolMockReport ? { toolMockReport } : {}),
   };
+}
+
+/**
+ * Execute a dataset item as a user message in a new AgentController session,
+ * the harness Mastra Code runs on. Agents that read the live controller context
+ * (`requestContext.get('controller')`) only work inside a session.
+ */
+async function executeAgentController(
+  controller: AgentController<any>,
+  item: { id?: string; input: unknown },
+  options: {
+    signal?: AbortSignal;
+    requestContext?: Record<string, unknown>;
+    experimentId?: string;
+    agentModel?: MastraModelConfig;
+    onTraceIdAssigned: (traceId: string) => void;
+  },
+): Promise<ExecutionResult> {
+  const { signal, experimentId, agentModel } = options;
+  if (typeof item.input !== 'string') {
+    return {
+      output: null,
+      error: { message: 'agent-controller targets need a string input: the message sent to the session' },
+      traceId: null,
+    };
+  }
+  if (agentModel !== undefined && typeof agentModel !== 'string') {
+    return {
+      output: null,
+      error: { message: 'agentModel for agent-controller targets must be a "provider/model" string' },
+      traceId: null,
+    };
+  }
+
+  await controller.init();
+  // The session builds the controller context itself, so a caller can't hand it controller state.
+  const { controller: _callerController, ...callerContext } = options.requestContext ?? {};
+  const requestContext: RequestContext = new RequestContext(Object.entries(callerContext));
+  // A new session and memory resource per item run, so nothing leaks between items.
+  const sessionId = `experiment-${experimentId ?? 'adhoc'}-${item.id ?? 'item'}-${globalThis.crypto.randomUUID()}`;
+  const session = await controller.createSession({
+    id: sessionId,
+    resourceId: sessionId,
+    resumeLatestThread: false,
+    requestContext,
+  });
+
+  try {
+    if (agentModel) await session.model.switch(agentModel);
+
+    let blockedBy: string | undefined;
+    let runError: Error | undefined;
+    let endReason: string | undefined;
+    const unsubscribe = session.subscribe(event => {
+      if (event.type === 'error') runError ??= event.error;
+      if (event.type === 'agent_end') endReason = event.reason;
+      // Nobody can answer an approval or a suspended tool during an experiment, so stop the run.
+      if ((event.type === 'tool_approval_required' || event.type === 'tool_suspended') && !blockedBy) {
+        blockedBy = `Tool "${event.toolName}" ${event.type === 'tool_approval_required' ? 'needs approval' : 'suspended for input'}, which an experiment can't give`;
+        session.abort();
+      }
+    });
+    const abortSession = () => session.abort();
+    signal?.addEventListener('abort', abortSession, { once: true });
+
+    const traceId = controller.getMastra()?.observability?.getSelectedInstance({ requestContext })
+      ? globalThis.crypto.randomUUID().replaceAll('-', '')
+      : null;
+    if (traceId) options.onTraceIdAssigned(traceId);
+    try {
+      await session.sendMessage({
+        content: item.input,
+        requestContext,
+        tracingOptions: {
+          ...(traceId ? { traceId } : {}),
+          metadata: { ...(experimentId ? { experimentId } : {}), ...(agentModel ? { agentModel } : {}) },
+        },
+      });
+    } finally {
+      unsubscribe();
+      signal?.removeEventListener('abort', abortSession);
+    }
+
+    if (blockedBy) return { output: null, error: { message: blockedBy }, traceId };
+    if (endReason !== 'complete' && (endReason || runError)) {
+      return {
+        output: null,
+        error: { message: runError?.message ?? `Agent run ended: ${endReason}`, stack: runError?.stack },
+        traceId,
+      };
+    }
+
+    // The thread is new, so every stored message belongs to this run.
+    const { messages } = await controller.queryThreadMessages({
+      threadId: session.thread.getId()!,
+      perPage: false,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    if (messages.length === 0) {
+      return {
+        output: null,
+        error: { message: 'The agent controller stored no messages for this run. Configure memory on it.' },
+        traceId,
+      };
+    }
+    const outputMessages = messages.filter(message => message.role === 'assistant');
+    return {
+      output: { text: lastText(outputMessages) },
+      error: null,
+      traceId,
+      scorerInput: {
+        inputMessages: messages.filter(isUserAuthoredMessage),
+        rememberedMessages: [],
+        systemMessages: [],
+        taggedSystemMessages: {},
+      },
+      scorerOutput: outputMessages,
+    };
+  } finally {
+    // Threads stay in storage like other experiment runs. The session is deregistered even if
+    // releasing its thread lock fails, so that failure must not fail a finished item.
+    await controller.deleteSession({ sessionId }).catch(() => {});
+  }
+}
+
+/** The last text the assistant wrote. */
+function lastText(messages: MastraDBMessage[]): string | undefined {
+  const textParts = messages.flatMap(message => message.content.parts).filter(part => part.type === 'text');
+  return textParts.at(-1)?.text;
 }
 
 /** Build the deterministic, non-retryable failure result for a mis-called mock. */

@@ -86,7 +86,7 @@ You can also delete experiments with the [Core API](/reference/datasets/deleteEx
 
 ## Experiment targets
 
-Use `targetType` and `targetId` to select an agent, workflow, or scorer registered on your Mastra instance. The target processes each dataset item. The experiment's `scorers` evaluate the target's output afterward.
+Use `targetType` and `targetId` to select an agent, agent controller, workflow, or scorer registered on your Mastra instance. The target processes each dataset item. The experiment's `scorers` evaluate the target's output afterward.
 
 For custom execution, pass an inline `task` function instead. See [dataset experiments with an inline task](/docs/evals/evals-with-memory#dataset-experiments-with-an-inline-task) for an example that controls each item's memory thread.
 
@@ -124,6 +124,32 @@ Thread injection is skipped in the following cases:
 
 - If the request context sets `MASTRA_THREAD_ID_KEY`, the runner uses that thread as-is. Items and retries using the same thread id share a conversation.
 - If the agent has no memory, or the request context explicitly sets the resource id to an empty string or `null`, the runner skips thread injection.
+
+### Registered agent controller
+
+Some agents only run inside an [agent controller](/docs/harness/agent-controller) session. Mastra Code's `code-agent` is one of them: it reads the session's state and model from the live controller context, so calling it as an `agent` target fails. Use `targetType: 'agent-controller'` with the key the controller is registered under in `agentControllers`:
+
+```typescript title="src/mastra/experiments/agent-controller-target.ts"
+const summary = await dataset.startExperiment({
+  name: 'code-agent-eval',
+  targetType: 'agent-controller',
+  targetId: 'code',
+  agentModel: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  scorers: ['accuracy'],
+})
+```
+
+Each item runs in a new session with its own memory resource, and the session is removed when the item finishes. The item's `input` must be a string, which the runner sends as the user message. The session runs on the controller's default model unless you pass `agentModel` as a `provider/modelId` string. Scorers receive the run's stored messages, as they do for an `agent` target. Configure memory on the controller so the run's messages are stored.
+
+Nobody can answer a tool approval or a suspended tool during an experiment. When the agent calls a tool that needs approval or suspends, the runner stops the session and fails the item with an error that names the tool. Each item starts a new session, so permissions granted in other sessions don't apply. To let tools run without [approval](/docs/harness/agent-controller#approve-tools-and-resume-suspensions), create the controller with `initialState: { yolo: true }`.
+
+Agent controller targets can't run as durable experiments, because a session runs as the calling user. When server RBAC is configured, starting an experiment on an agent controller or running one of its items over HTTP also requires the `agent-controller:execute` permission. To run one item over HTTP, pass `agentModel` as an object:
+
+```bash
+curl -X POST http://localhost:4111/api/datasets/dataset-id/experiments/experiment-id/items/item-id/run \
+  -H "Content-Type: application/json" \
+  -d '{ "agentModel": { "provider": "anthropic", "modelId": "claude-sonnet-5-5" } }'
+```
 
 ### Registered workflow
 
