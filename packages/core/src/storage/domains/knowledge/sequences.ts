@@ -888,19 +888,65 @@ export async function planKnowledgeSequenceItemUpserts(
 ): Promise<{ results: KnowledgeSequenceItemUpsertResult[]; writes: KnowledgeSequenceItemWrite[] }> {
   const sequenceId = sequence.pageId;
   const items = inputs.map(input => ({ ...input, sequenceId }));
-  for (const input of items) {
-    checkKnowledgeSequenceLightItem(sequenceId, input.externalId);
-    checkKnowledgeSequenceItemInput(input, sequence);
-  }
+  // A malformed input is refused at its turn, so an earlier refusal still wins; it reads nothing.
+  const refused = new Map<number, unknown>();
+  items.forEach((input, i) => {
+    try {
+      checkKnowledgeSequenceLightItem(sequenceId, input.externalId);
+      checkKnowledgeSequenceItemInput(input, sequence);
+    } catch (error) {
+      refused.set(i, error);
+    }
+  });
+  const valid = items.filter((_, i) => !refused.has(i));
   const wanted = new Set<string>();
-  for (const input of items) {
+  for (const input of valid) {
     wanted.add(input.externalId);
     if (input.externalParentId) wanted.add(input.externalParentId);
     if (input.after !== undefined) wanted.add(input.after);
     if (input.before !== undefined) wanted.add(input.before);
   }
   // What each item looks like now: stored, then as the call has written it so far.
-  const now = new Map((await reads.items([...wanted])).map(item => [item.externalId, item]));
+  const now = new Map<string, KnowledgeSequenceItemRecord>();
+  // The keys the items in `now` hold, sorted, and which items hold each: placement looks up
+  // neighbours, the tail and holders here instead of scanning every item the call has written.
+  const keys: string[] = [];
+  const keyHolders = new Map<string, Set<string>>();
+  const firstAtOrPast = (key: string) => {
+    let lo = 0;
+    let hi = keys.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (keys[mid]! < key) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const setNow = (item: KnowledgeSequenceItemRecord) => {
+    const old = now.get(item.externalId)?.position;
+    if (old) {
+      const held = keyHolders.get(old)!;
+      held.delete(item.externalId);
+      if (held.size === 0) {
+        keyHolders.delete(old);
+        keys.splice(firstAtOrPast(old), 1);
+      }
+    }
+    now.set(item.externalId, item);
+    if (item.position) {
+      const held = keyHolders.get(item.position);
+      if (held) held.add(item.externalId);
+      else {
+        keyHolders.set(item.position, new Set([item.externalId]));
+        keys.splice(firstAtOrPast(item.position), 0, item.position);
+      }
+    }
+  };
+  const heldByOther = (key: string, self: string) => {
+    const held = keyHolders.get(key);
+    return held !== undefined && (held.size > 1 || !held.has(self));
+  };
+  for (const item of await reads.items([...wanted])) setNow(item);
   const before = new Set(now.keys());
   // Which item held each stored key before the call, among those it read.
   const storedAt = new Map(
@@ -908,13 +954,13 @@ export async function planKnowledgeSequenceItemUpserts(
   );
   const gaining = [
     ...new Set(
-      items.filter(input => input.externalParentId && now.has(input.externalId)).map(input => input.externalId),
+      valid.filter(input => input.externalParentId && now.has(input.externalId)).map(input => input.externalId),
     ),
   ];
   const storedChildren = gaining.length > 0 ? await reads.children(gaining) : [];
   const positioned = sequence.orderBy === 'position';
   const explicit = positioned
-    ? [...new Set(items.flatMap(input => (input.position === undefined ? [] : [input.position])))]
+    ? [...new Set(valid.flatMap(input => (input.position === undefined ? [] : [input.position])))]
     : [];
   const holders = new Map<string, string[]>();
   for (const { position, externalId } of explicit.length > 0 ? await reads.holders(explicit) : []) {
@@ -931,7 +977,7 @@ export async function planKnowledgeSequenceItemUpserts(
   };
   if (positioned) {
     const anchored = new Map<string, KnowledgeSequenceNearestRequest>();
-    for (const input of items) {
+    for (const input of valid) {
       for (const [side, anchor] of [
         ['after', input.after],
         ['before', input.before],
@@ -979,14 +1025,23 @@ export async function planKnowledgeSequenceItemUpserts(
     return holder !== undefined && !holds(holder, position);
   };
   const taken = (position: string, self: string) => {
-    for (const [externalId, item] of now) if (externalId !== self && item.position === position) return true;
+    if (heldByOther(position, self)) return true;
     // A stored holder the call has read since governs by what it looks like now.
     return (holders.get(position) ?? []).some(
       holder => holder !== self && (!now.has(holder) || holds(holder, position)),
     );
   };
-  const written = (skip: string) =>
-    [...now.values()].flatMap(item => (item.position === null || item.externalId === skip ? [] : [item.position]));
+  /** The nearest key past `at` held by an item the call knows, other than `skip`. */
+  const writtenNext = (at: string, side: 'after' | 'before', skip: string) => {
+    if (side === 'after') {
+      for (let i = firstAtOrPast(at); i < keys.length; i++) {
+        if (keys[i]! > at && heldByOther(keys[i]!, skip)) return keys[i]!;
+      }
+    } else {
+      for (let i = firstAtOrPast(at) - 1; i >= 0; i--) if (heldByOther(keys[i]!, skip)) return keys[i]!;
+    }
+    return null;
+  };
   const place = async (input: UpsertKnowledgeSequenceItemInput, stored: KnowledgeSequenceItemRecord | undefined) =>
     knowledgeSequenceItemPosition(input, stored, {
       neighbour: async (externalId, side) => {
@@ -994,18 +1049,20 @@ export async function planKnowledgeSequenceItemUpserts(
         if (!anchor?.position) return null;
         const at = anchor.position;
         // The nearest key past the anchor, stored and still held, or written by the call.
-        const keys = [await storedNext(at, side, input.externalId), ...written(input.externalId)].filter(
+        const found = [await storedNext(at, side, input.externalId), writtenNext(at, side, input.externalId)].filter(
           (key): key is string => key !== null && (side === 'after' ? key > at : key < at),
         );
-        const next = keys.length === 0 ? null : keys.reduce((a, b) => ((side === 'after' ? b < a : b > a) ? b : a));
+        const next = found.length === 0 ? null : found.reduce((a, b) => ((side === 'after' ? b < a : b > a) ? b : a));
         return { position: at, next };
       },
       last: async () => {
         let tail = await (storedLast ??= reads.last());
         // The stored tail moved earlier in the call: the last key still held is further in.
         if (tail !== null && vacated(tail)) tail = await storedNext(tail, 'before', '');
-        const keys = [tail, ...written(input.externalId)].filter((key): key is string => key !== null);
-        return keys.length === 0 ? null : keys.reduce((a, b) => (b > a ? b : a));
+        let i = keys.length - 1;
+        while (i >= 0 && !heldByOther(keys[i]!, input.externalId)) i--;
+        const found = [tail, i >= 0 ? keys[i]! : null].filter((key): key is string => key !== null);
+        return found.length === 0 ? null : found.reduce((a, b) => (b > a ? b : a));
       },
       taken: async position => taken(position, input.externalId),
     });
@@ -1026,7 +1083,8 @@ export async function planKnowledgeSequenceItemUpserts(
 
   const results: KnowledgeSequenceItemUpsertResult[] = [];
   const changed = new Set<string>();
-  for (const input of items) {
+  for (const [i, input] of items.entries()) {
+    if (refused.has(i)) throw refused.get(i);
     const stored = now.get(input.externalId);
     // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
     if (stored?.deletedAt && !input.restore) {
@@ -1073,7 +1131,7 @@ export async function planKnowledgeSequenceItemUpserts(
       // An item the call created stays `created` in the store's eyes; only its result says `updated`.
       status = 'updated';
     }
-    now.set(input.externalId, item);
+    setNow(item);
     changed.add(input.externalId);
     results.push({ status, item: copyKnowledgeSequenceItem(item) });
   }

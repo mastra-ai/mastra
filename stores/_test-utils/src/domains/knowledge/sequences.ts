@@ -799,6 +799,28 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(read.items.map(i => i.externalId)).toEqual(['root', 'reply']);
       });
 
+      it('reports the first refusal in input order, as single upserts in turn would', async () => {
+        const { page, sequences } = await setup();
+        await expect(
+          sequences.upsertItems({
+            sequenceId: page.id,
+            items: [body('orphan', 0, { externalParentId: 'nope' }), body('bad', 1, { title: 'two\nlines' })],
+          }),
+        ).rejects.toBeInstanceOf(KnowledgeSequenceParentNotFoundError);
+        await expect(
+          sequences.upsertItems({
+            sequenceId: page.id,
+            items: [
+              body('fine', 0),
+              body('bad', 1, { title: 'two\nlines' }),
+              body('orphan', 2, { externalParentId: 'nope' }),
+            ],
+          }),
+        ).rejects.toBeInstanceOf(KnowledgeSequenceItemInvalidError);
+        const read = await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10 });
+        expect(read.items).toEqual([]);
+      });
+
       it('refuses an item gaining a parent while an earlier item in the call is under it', async () => {
         const { page, sequences } = await setup();
         await sequences.upsertItems({ sequenceId: page.id, items: [body('a', 0), body('b', 1), body('c', 2)] });
