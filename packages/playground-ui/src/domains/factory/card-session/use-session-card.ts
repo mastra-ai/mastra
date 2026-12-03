@@ -1,12 +1,19 @@
-import { useParams } from 'react-router';
-
 import { useBoardCatalog, useSessionWorkItemsQuery } from '@mastra/react/hooks/factory';
-import { boardOf } from '@mastra/playground-ui/domains/factory';
 
-export function useSessionCard() {
-  const { factoryId, sessionId, threadId } = useParams<{ factoryId: string; sessionId: string; threadId: string }>();
-  const items = useSessionWorkItemsQuery(factoryId, sessionId);
-  const boards = useBoardCatalog(factoryId);
+import { boardOf } from '../card/board-flow';
+import type { SessionCardState } from '../session/thread/chat/context/SessionHostContext';
+
+/**
+ * The card holding the thread `threadId` of session `sessionId`. A host serves it as its
+ * `SessionHostData.useSessionCard`, with the ids its route names.
+ */
+export function useSessionCard(
+  factoryProjectId: string | undefined,
+  sessionId: string | undefined,
+  threadId: string | undefined,
+): SessionCardState {
+  const items = useSessionWorkItemsQuery(factoryProjectId, sessionId);
+  const boards = useBoardCatalog(factoryProjectId);
   const sessionItems = items.data ?? [];
   const item =
     sessionId && threadId

@@ -16,7 +16,7 @@ import {
   useUserSessionQuery,
   useWorkspacesQuery,
 } from '../../../../hooks/useWorkspaces';
-import { useSessionCard } from '../../factory/hooks/useSessionCard';
+import { useSessionCard } from '@mastra/playground-ui/domains/factory/card-session';
 import { useSessionRepository } from '../../factory/hooks/useSessionRepository';
 import {
   pullRequestSubscriptionsQuery,
@@ -30,7 +30,10 @@ import { useTakeSessionOwnership } from '../../workspaces/hooks/useTakeSessionOw
 import { relationshipPath } from '../../factory/services/relationshipPath';
 import { cardPath, factoryHomePath, newUserSessionPath, threadPath } from '../../workspaces/services/factoryPaths';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
-import { SessionHostContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import {
+  SessionHostContext,
+  useSessionHost,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 import type {
   SessionHost,
   SessionHostData,
@@ -88,7 +91,10 @@ export function useFactorySessionData(): SessionHostData {
           invalidateSessionQueries(queryClient, projectId),
         ]);
       },
-      useSessionCard,
+      useSessionCard: function useRoutedSessionCard() {
+        const { factoryProjectId, sessionId, threadId } = useSessionHost();
+        return useSessionCard(factoryProjectId, sessionId, threadId);
+      },
       useSessionRepository,
       pullRequestSubscriptions: {
         use: function usePullRequestSubscriptions(sessionId, threadId, provider, enabled) {
@@ -132,6 +138,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
   const sessionId = (threadMatch ?? sessionMatch)?.params.sessionId;
   const threadId = threadMatch?.params.threadId ?? userThreadMatch?.params.threadId;
   const draftSessionId = (userDraftMatch ?? cardDraftMatch)?.params.draftSessionId;
+  const workItemId = cardDraftMatch?.params.workItemId;
 
   const data = useFactorySessionData();
   const host = useMemo<SessionHost>(() => {
@@ -140,6 +147,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
     return {
       factoryProjectId,
       sessionId,
+      workItemId,
       threadId,
       draftSessionId,
       routeKind,
@@ -164,7 +172,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
       },
       data,
     };
-  }, [factoryProjectId, sessionId, threadId, draftSessionId, routeKind, location, navigate, data]);
+  }, [factoryProjectId, sessionId, threadId, draftSessionId, workItemId, routeKind, location, navigate, data]);
 
   return <SessionHostContext.Provider value={host}>{children}</SessionHostContext.Provider>;
 }

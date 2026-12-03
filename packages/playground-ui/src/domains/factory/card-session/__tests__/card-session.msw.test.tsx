@@ -1,0 +1,247 @@
+// @vitest-environment jsdom
+import '@/test/inert-resize-observer';
+import type {
+  BoardCatalogResponse,
+  BoardPhasesResponse,
+  FactoryDecisionPage,
+  InstalledBoardInfo,
+  RunQueueResponse,
+  SessionActivityResponse,
+} from '@mastra/client-js';
+import { useQuery } from '@tanstack/react-query';
+import { screen, waitFor, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { forwardRef } from 'react';
+import type { ReactNode } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+
+import { CardPanelHostContext } from '../../card-panel/card-panel-host';
+import type { CardPanelHost } from '../../card-panel/card-panel-host';
+import { SessionView } from '../../session/thread/chat/components/SessionView';
+import { SessionHostContext } from '../../session/thread/chat/context/SessionHostContext';
+import type {
+  SessionHost,
+  SessionHostData,
+  SessionLinkProps,
+} from '../../session/thread/chat/context/SessionHostContext';
+import { OverlaysProvider } from '../../session/thread/chat/overlays';
+import { ManagedAgentSessionProvider } from '../../session/thread/managed-agent/ManagedAgentSessionProvider';
+import { CardDraftView } from '../card-draft-view';
+import type { CardDraftStart } from '../card-draft-view';
+import { CardSessionFrame } from '../session-frame';
+import { useSessionCard } from '../use-session-card';
+import { SidebarProvider } from '@/ds/components/Sidebar';
+import { server } from '@/test/msw-server';
+import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
+
+// jsdom has no layout, so it ships no scrollIntoView; the composer's menus call it.
+Element.prototype.scrollIntoView = () => {};
+
+const FP = 'fp-1';
+const API = `${TEST_BASE_URL}/web/factory/projects/${FP}`;
+const AGENT = 'coder';
+const AGENT_URL = `${TEST_BASE_URL}/api/agents/${AGENT}`;
+const THREAD = 'thread-1';
+
+const board: InstalledBoardInfo = {
+  id: 'work',
+  name: 'Work',
+  title: 'Work',
+  initialPhase: 'backlog',
+  phases: [
+    {
+      id: 'backlog',
+      name: 'Backlog',
+      title: 'Backlog',
+      kind: 'resting',
+      nextPhases: ['build'],
+      transitions: [{ outcome: null, to: 'build' }],
+    },
+    { id: 'build', name: 'Build', title: 'Build', kind: 'working', nextPhases: [], transitions: [] },
+  ],
+};
+
+type WireCard = NonNullable<BoardPhasesResponse['workItems']>[number];
+
+const card: WireCard = {
+  id: 'w1',
+  orgId: 'org',
+  createdBy: 'u1',
+  factoryProjectId: FP,
+  externalSource: null,
+  parentWorkItemId: null,
+  title: 'Fix the login redirect',
+  stages: ['backlog'],
+  stageHistory: [],
+  sessions: {},
+  metadata: null,
+  revision: 1,
+  version: 'v1',
+  createdAt: '2026-11-27T00:00:00.000Z',
+  updatedAt: '2026-11-27T00:00:00.000Z',
+};
+
+function useStaticQuery<T>(key: string, data: T) {
+  return useQuery({ queryKey: ['test-host', key], queryFn: () => data });
+}
+
+// A host with no repository, no pull request subscriptions and no project record, as a managed app.
+const data: SessionHostData = {
+  useProject: () => useStaticQuery('project', undefined),
+  useProjects: () => useStaticQuery('projects', []),
+  useProjectSettings: () => useStaticQuery('settings', undefined),
+  useViewer: () => useStaticQuery('viewer', { authEnabled: false }),
+  useUserSession: () =>
+    useQuery({ queryKey: ['test-host', 'session'], queryFn: () => Promise.reject(new Error('none')), enabled: false }),
+  useSessionList: () => useStaticQuery('sessions', { workspaces: [], userSessions: [] }),
+  createUserSession: () => Promise.reject(new Error('not used')),
+  answerParkedApproval: () => Promise.resolve(),
+  onSessionTitleChanged: () => Promise.resolve(),
+  invalidateSessions: () => Promise.resolve(),
+};
+
+const TestLink = forwardRef<HTMLAnchorElement, SessionLinkProps>(function TestLink({ returnHere: _, ...props }, ref) {
+  return <a ref={ref} {...props} />;
+});
+
+function sessionHost(overrides: Partial<SessionHost>): SessionHost {
+  return {
+    factoryProjectId: FP,
+    sessionId: undefined,
+    threadId: undefined,
+    draftSessionId: undefined,
+    routeKind: 'none',
+    location: { pathname: '/', search: '', state: null },
+    LinkComponent: TestLink,
+    navigate: vi.fn(),
+    links: {
+      settings: section => `/settings/${section}`,
+      thread: ({ threadId }) => `/sessions/${threadId}`,
+      userThread: threadId => `/sessions/${threadId}`,
+      newUserSession: () => '/sessions/new',
+      channelThread: threadId => `/sessions/${threadId}`,
+      knowledgePage: pageId => `/knowledge/${pageId}`,
+      project: projectId => `/projects/${projectId}`,
+      card: id => `/cards/${id}`,
+      workItemBoard: () => '/board',
+    },
+    data,
+    ...overrides,
+  };
+}
+
+const cardPanelHost: CardPanelHost = {
+  LinkComponent: 'a',
+  relatedCardHref: item => `/cards/${item.id}`,
+  useLiveSessions: () => [],
+  useSourceDescription: () => undefined,
+};
+
+function serveCard(served: WireCard) {
+  server.use(
+    http.get(`${API}/work-items`, () => HttpResponse.json({ workItems: [served] })),
+    http.get(`${API}/boards`, () => HttpResponse.json({ boards: [board] } satisfies BoardCatalogResponse)),
+    http.get(`${API}/decisions`, () => HttpResponse.json({ decisions: [] } satisfies FactoryDecisionPage)),
+    http.get(`${API}/run-queue`, () =>
+      HttpResponse.json({
+        slots: null,
+        running: 0,
+        claimed: [],
+        queuedCount: 0,
+        queuedByLane: { automated: 0, interactive: 0 },
+        queued: [],
+      } satisfies RunQueueResponse),
+    ),
+    http.get(`${API}/session-activity`, () =>
+      HttpResponse.json({
+        runningSessionIds: [],
+        parkedSessionIds: [],
+        cardStatuses: {},
+        sessionHeldCardIds: [],
+        cards: { working: 0, waiting: 0 },
+      } satisfies SessionActivityResponse),
+    ),
+    http.post(
+      `${AGENT_URL}/threads/subscribe`,
+      () => new HttpResponse(new ReadableStream<Uint8Array>(), { headers: { 'content-type': 'text/event-stream' } }),
+    ),
+    http.get(`${AGENT_URL}/threads/:threadId/objective`, () => HttpResponse.json({})),
+    http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: [] })),
+    http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
+      HttpResponse.json({ threads: [], total: 0, page: 0, perPage: 100, hasMore: false }),
+    ),
+    http.get(`${TEST_BASE_URL}/api/memory/threads/:threadId`, () =>
+      HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: 'user-1' }),
+    ),
+  );
+}
+
+function renderFrame(host: SessionHost, children: ReactNode) {
+  return renderWithProviders(
+    <SessionHostContext.Provider value={host}>
+      <SidebarProvider>
+        <OverlaysProvider>
+          <ManagedAgentSessionProvider
+            agentId={AGENT}
+            resourceId="user-1"
+            threadId={host.threadId}
+            baseUrl={TEST_BASE_URL}
+          >
+            <CardPanelHostContext.Provider value={cardPanelHost}>
+              <CardSessionFrame>{children}</CardSessionFrame>
+            </CardPanelHostContext.Provider>
+          </ManagedAgentSessionProvider>
+        </OverlaysProvider>
+      </SidebarProvider>
+    </SessionHostContext.Provider>,
+  );
+}
+
+const draftStart = (): CardDraftStart => ({ ready: true, start: vi.fn(), ownsSession: () => false });
+
+const draftHost = () => sessionHost({ routeKind: 'card-draft', workItemId: 'w1', draftSessionId: 'draft-1' });
+
+describe('card session', () => {
+  it('opens a card with no session on its draft, under the card stage bar', async () => {
+    serveCard(card);
+    renderFrame(
+      draftHost(),
+      <CardDraftView workItemId="w1" start={draftStart()} emptyThreadState={<p>No messages yet</p>} />,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Fix the login redirect' })).toBeTruthy();
+    expect(screen.getByText('No session yet. Your first message starts one.')).toBeTruthy();
+    expect(within(await screen.findByRole('group', { name: 'Card stage' })).getByText('Backlog')).toBeTruthy();
+  });
+
+  it("opens the card's session when someone else already started it", async () => {
+    serveCard({ ...card, sessions: { chat: { sessionId: 'session-2', threadId: 'thread-2' } } });
+    const host = draftHost();
+    renderFrame(host, <CardDraftView workItemId="w1" start={draftStart()} emptyThreadState={<p>No messages yet</p>} />);
+
+    await waitFor(() =>
+      expect(host.navigate).toHaveBeenCalledWith('/sessions/thread-2', {
+        replace: true,
+        state: { continuesTranscript: true },
+      }),
+    );
+  });
+
+  it("shows the card's stage bar over the session the card holds", async () => {
+    serveCard({ ...card, sessions: { chat: { sessionId: THREAD, threadId: THREAD } } });
+    const host = sessionHost({
+      routeKind: 'user-thread',
+      sessionId: THREAD,
+      threadId: THREAD,
+      data: {
+        ...data,
+        useSessionCard: function useTestSessionCard() {
+          return useSessionCard(FP, THREAD, THREAD);
+        },
+      },
+    });
+    renderFrame(host, <SessionView emptyState={<p>No messages yet</p>} />);
+
+    expect(within(await screen.findByRole('group', { name: 'Card stage' })).getByText('Backlog')).toBeTruthy();
+  });
+});

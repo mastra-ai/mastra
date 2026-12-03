@@ -45,6 +45,8 @@ export interface SessionHost {
   sessionId: string | undefined;
   threadId: string | undefined;
   draftSessionId: string | undefined;
+  /** The card a `card-draft` page starts a session for; absent on every other page. */
+  workItemId?: string;
   routeKind: SessionRouteKind;
   location: { pathname: string; search: string; state: unknown };
   LinkComponent: ForwardRefExoticComponent<SessionLinkProps & RefAttributes<HTMLAnchorElement>>;

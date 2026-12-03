@@ -1,5 +1,6 @@
 import { createContext, useContext, useState } from 'react';
-import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+
+import { useSessionHost } from './SessionHostContext';
 
 interface TranscriptIdentity {
   sessionId: string;
@@ -13,6 +14,10 @@ interface ThreadSession {
 
 const identityOf = ({ sessionId, threadId }: TranscriptIdentity) => `${sessionId}:${threadId ?? 'draft'}`;
 
+/**
+ * Keeps the transcript on screen mounted when a draft opens its thread. A host whose session
+ * provider remounts per thread anyway leaves it out, and the thread then opens its own.
+ */
 export const TranscriptContinuationContext = createContext<((thread: ThreadSession) => void) | undefined>(undefined);
 
 /** Each thread mounts its own transcript, except one its card's draft opened: that one keeps the draft's. */
@@ -37,9 +42,8 @@ export function continuesTranscript(state: unknown): boolean {
 export function useContinueIntoThread() {
   const continueInto = useContext(TranscriptContinuationContext);
   const { navigate, links } = useSessionHost();
-  if (!continueInto) throw new Error('useContinueIntoThread must be used within a ChatSessionBoundary');
   return (thread: ThreadSession, state?: object) => {
-    continueInto(thread);
+    continueInto?.(thread);
     navigate(links.thread(thread), { replace: true, state: { ...state, [CONTINUES_TRANSCRIPT]: true } });
   };
 }

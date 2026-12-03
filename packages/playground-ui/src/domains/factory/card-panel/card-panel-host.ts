@@ -17,6 +17,13 @@ export interface CardSourceDescriptionQuery {
   isError: boolean;
 }
 
+/** The repository a session started from a card would work in. */
+export interface CardRepositoryState {
+  repository: CardPanelRepository | undefined;
+  loading: boolean;
+  failed: boolean;
+}
+
 export interface CardWorkspaceSlots {
   repository?: { slug: string; provider: 'github' | 'gitlab' };
   changeRequest?: { badge: ReactNode; status: PullRequestStatus | undefined };
@@ -41,6 +48,8 @@ export interface CardPanelHost {
   cardRunState?(item: WorkItem, boards: readonly InstalledBoardInfo[] | undefined): ReactNode;
   /** Shown in place of the workspace section while the panel loads. */
   workspaceSkeleton?: ReactNode;
+  /** The repository a card's draft would start its session in; absent where sessions have no repository. */
+  useCardRepository?(item: WorkItem): CardRepositoryState;
 }
 
 export const CardPanelHostContext = createContext<CardPanelHost | undefined>(undefined);

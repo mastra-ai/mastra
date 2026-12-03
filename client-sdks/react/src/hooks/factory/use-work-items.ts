@@ -12,6 +12,7 @@ import type {
   WorkItemActivityResponse,
   WorkItemFilterOptionsResponse,
   WorkItemRunStateResponse,
+  WorkItemSessionRepositoryResponse,
   WorkItemStageEntry,
   WorkItemStartersResponse,
 } from '@mastra/client-js';
@@ -363,6 +364,34 @@ export function useWorkItemRunStateQuery(
   enabled = true,
 ) {
   return useQuery(workItemRunStateQueryOptions(useFactory(factoryProjectId), workItemId, enabled));
+}
+
+/** The repository a session started from `card` works in, or the hint why it has none. */
+export function workItemSessionRepositoryQueryOptions(
+  factory: Factory | undefined,
+  card: Pick<WorkItem, 'id' | 'updatedAt'> | undefined,
+): UseQueryOptions<
+  WorkItemSessionRepositoryResponse,
+  Error,
+  WorkItemSessionRepositoryResponse,
+  ReturnType<typeof factoryKeys.workItemSessionRepository>
+> {
+  return queryOptions({
+    queryKey: factoryKeys.workItemSessionRepository(factory?.factoryProjectId, card?.id, card?.updatedAt),
+    queryFn: factory && card ? ({ signal }) => factory.sessionRepository(card.id, { signal }) : skipToken,
+    // Keyed by the card's revision, so a card refresh shows the last answer until the new one lands.
+    placeholderData: keepPreviousData,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** `card` undefined reads nothing. */
+export function useWorkItemSessionRepositoryQuery(
+  factoryProjectId: string | undefined,
+  card: Pick<WorkItem, 'id' | 'updatedAt'> | undefined,
+) {
+  return useQuery(workItemSessionRepositoryQueryOptions(useFactory(factoryProjectId), card));
 }
 
 /** The labels and people the board's filter menus offer. */
