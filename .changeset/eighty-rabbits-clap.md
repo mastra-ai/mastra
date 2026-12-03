@@ -2,7 +2,14 @@
 '@mastra/playground-ui': minor
 ---
 
-Unified loading skeletons on one shimmer. Page header titles and descriptions, and `DataListSkeleton`, now use the shared `Skeleton` sweep instead of their own pulsing blocks, and header placeholders sit inside the text line so nothing moves when the title arrives. `Skeleton` now stops its sweep for people who prefer reduced motion. Added `SkeletonRows` and `TableSkeletonRows` for list and table loading states.
+Loading states now come from one set of shared skeletons, with one shimmer, so pages no longer draw their own pulsing blocks or spinners and nothing jumps when data arrives.
+
+**Added**
+
+- `TableSkeletonRows` for `Table`, `SkeletonRows` (now in `components/Skeleton`, with optional `widths`), and `Sidebar.NavSkeleton` for sidebar lists.
+- `Combobox isLoading`: disabled, empty and "Loading…" while its options load.
+- `DataListSkeleton label`: it announces itself, so no wrapper is needed.
+- `MetricsCard.Loading kind` (`'bar' | 'line' | 'table'`) draws the card's shape instead of a spinner.
 
 ```tsx
 <Table aria-busy={isLoading}>
@@ -10,3 +17,14 @@ Unified loading skeletons on one shimmer. Page header titles and descriptions, a
   <Table.Body>{isLoading ? <TableSkeletonRows columns={4} /> : rows}</Table.Body>
 </Table>
 ```
+
+**Changed**
+
+- `Skeleton` stops its sweep for reduced motion and renders a block `span`, so it is valid inside headings and paragraphs.
+- Page header, `MainHeader`, `EntityHeader` and `DataListSkeleton` placeholders sit inside the real text line. `DataPanel.LoadingData` shows field lines instead of a spinner.
+- Dataset and experiment skeletons live next to their components. The thin wrapper exports are gone; use the compound members (`DatasetsList.Skeleton`, `ExperimentKpis.CostSkeleton`, …).
+
+**Removed**
+
+- `MetricsKpiCard.Loading`: use `<MetricsKpiCard.ValueRow isLoading />`.
+- `DataDetailsPanelLoadingData`: use `DataDetailsPanel.LoadingData`.
