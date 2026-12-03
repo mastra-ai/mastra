@@ -2663,7 +2663,13 @@ export class AgentThreadStreamRuntime {
             // preparation named it the thread's signal run.
             this.#cancelPendingSignals(state, key, undefined, pubsub, this.#threadSignalsStore(state, key), data.runId);
           }
-          if (state.preparedRunsById.has(data.runId) || this.#isParkedRun(state, data.runId)) {
+          const parkedProduced =
+            this.#isParkedRun(state, data.runId) && state.threadRunsById.get(data.runId)?.produced === true;
+          if (parkedProduced) {
+            // A produced run's end comes from its agent's stop, which cancels it in storage and ends its stream;
+            // abortRun only releases the local record and publishes nothing for a produced one.
+            state.threadRunsById.get(data.runId)?.agent.abortRunStream?.(data.runId);
+          } else if (state.preparedRunsById.has(data.runId) || this.#isParkedRun(state, data.runId)) {
             // A parked (suspended) run has no prepared run left, but abortRun's
             // parked branch releases it so the thread stops blocking on it, closing a
             // storage-backed one's stored signals as a direct abort does.
