@@ -2,14 +2,12 @@ import type { ReactNode } from 'react';
 
 import { SettingsSubsection } from '../preferences/settings-subsection';
 
-import { DEFAULTS_CONTENT_CLASS, DEFAULTS_HEADER_CLASS, DefaultsCard, DefaultsIdentity } from './defaults-card';
-import { ModelPackListSkeleton } from './model-pack-list-skeleton';
+import { DefaultsCard } from './defaults-card';
 import type { FactoryModelScope, ModelDefaults } from './model-routes';
+import { ModelRoutingSkeleton } from './model-routing-skeleton';
 import { ModelRoutingSwitch } from './model-routing-switch';
-import { ProviderRowsSkeleton } from './provider-rows';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
-import { SettingsContainer } from '@/ds/new/settings';
 
 export interface ModelDefaultsSlots {
   packs: ReactNode;
@@ -28,6 +26,8 @@ export interface ModelRoutingViewProps {
   factory: ModelDefaultsSlots;
   /** Which card the page was linked to, so it opens expanded. */
   openedDefaults?: ModelDefaults;
+  /** Shown under each card's packs skeleton while loading. */
+  providersSkeleton?: ReactNode;
   /** Rendered after the cards, e.g. a confirm dialog for a routing change. */
   children?: ReactNode;
 }
@@ -41,6 +41,7 @@ export function ModelRoutingView({
   personal,
   factory,
   openedDefaults,
+  providersSkeleton,
   children,
 }: ModelRoutingViewProps) {
   return (
@@ -57,7 +58,7 @@ export function ModelRoutingView({
             onValueChange={next => onPickScope?.(next)}
           />
         ) : (
-          loading && <Skeleton className="h-control-md w-72 rounded-full" />
+          loading && <Skeleton className="h-control-md w-72 rounded-full motion-reduce:before:animate-none" />
         )
       }
     >
@@ -67,25 +68,7 @@ export function ModelRoutingView({
             {error}
           </Txt>
         )}
-        {loading && (
-          <div role="status" aria-label="Loading model defaults" className="flex flex-col gap-3">
-            {(['personal', 'factory'] as const).map(defaults => (
-              <SettingsContainer key={defaults} aria-hidden>
-                <section>
-                  <header className={DEFAULTS_HEADER_CLASS}>
-                    <DefaultsIdentity defaults={defaults} />
-                    <Skeleton className="ml-auto h-6 w-28 rounded-md" />
-                  </header>
-                  <div className={DEFAULTS_CONTENT_CLASS}>
-                    <ModelPackListSkeleton label="Loading model packs" />
-                    <hr className="h-px border-0 bg-border" />
-                    <ProviderRowsSkeleton />
-                  </div>
-                </section>
-              </SettingsContainer>
-            ))}
-          </div>
-        )}
+        {loading && <ModelRoutingSkeleton providers={providersSkeleton} />}
         {scope && (
           <div className="flex flex-col gap-3">
             <DefaultsCard

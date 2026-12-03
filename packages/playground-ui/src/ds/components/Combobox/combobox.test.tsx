@@ -90,6 +90,20 @@ async function openField() {
 }
 
 describe('Combobox', () => {
+  describe('while its options load', () => {
+    it('is busy and disabled, and clears both once the options arrive', () => {
+      const options = [{ label: 'GPT-4o', value: 'gpt-4o' }];
+      const { rerender } = render(<Combobox aria-label="Model" options={options} isLoading />);
+      const trigger = screen.getByRole('combobox', { name: 'Model' });
+      expect(trigger.getAttribute('aria-busy')).toBe('true');
+      expect(trigger.hasAttribute('disabled') || trigger.getAttribute('aria-disabled') === 'true').toBe(true);
+
+      rerender(<Combobox aria-label="Model" options={options} />);
+      const loaded = screen.getByRole('combobox', { name: 'Model' });
+      expect(loaded.hasAttribute('aria-busy')).toBe(false);
+    });
+  });
+
   describe('when it is a single select inside a Field', () => {
     it('is a text field named by the field label', () => {
       render(<SingleField />);

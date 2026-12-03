@@ -54,3 +54,5 @@ export * from './board-phase-setup-hover-card';
 export * from './rule-row';
 export * from './use-phase-arrivals';
 export * from './ordered-boards';
+/** @deprecated Import `SkeletonRows` from `@mastra/playground-ui/components/Skeleton`. */
+export { SkeletonRows } from '@/ds/components/Skeleton/skeleton-rows';

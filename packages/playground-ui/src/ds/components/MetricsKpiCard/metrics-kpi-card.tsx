@@ -10,6 +10,11 @@ import { MetricsKpiCardRoot } from './metrics-kpi-card-root';
 import { MetricsKpiCardValue } from './metrics-kpi-card-value';
 import { MetricsKpiCardValueRow } from './metrics-kpi-card-value-row';
 
+/** @deprecated Use `<MetricsKpiCard.ValueRow isLoading />`. */
+function MetricsKpiCardLoading() {
+  return <MetricsKpiCardValueRow isLoading />;
+}
+
 export const MetricsKpiCard = Object.assign(MetricsKpiCardRoot, {
   Header: MetricsKpiCardHeader,
   Label: MetricsKpiCardLabel,
@@ -21,4 +26,5 @@ export const MetricsKpiCard = Object.assign(MetricsKpiCardRoot, {
   Error: MetricsKpiCardError,
   Footer: MetricsKpiCardFooter,
   Prev: MetricsKpiCardPrev,
+  Loading: MetricsKpiCardLoading,
 });

@@ -212,6 +212,7 @@ function getControlProps({
   multiple,
   error,
   errorName,
+  loading,
 }: {
   id?: string;
   ariaLabel?: string;
@@ -220,6 +221,7 @@ function getControlProps({
   multiple: boolean;
   error?: string;
   errorName: string;
+  loading?: boolean;
 }) {
   const describedBy = [ariaDescribedBy, error ? fieldErrorId(errorName) : undefined].filter(Boolean).join(' ');
   return {
@@ -228,6 +230,7 @@ function getControlProps({
     ...keepOwnAccessibleName({ 'aria-label': ariaLabel }),
     ...deprecatedErrorAria(Boolean(error)),
     'aria-describedby': describedBy || undefined,
+    'aria-busy': loading || undefined,
   };
 }
 
@@ -596,6 +599,7 @@ export function Combobox(incoming: ComboboxProps) {
     multiple,
     error: props.error,
     errorName,
+    loading: incoming.isLoading,
   });
 
   const root = isMultipleCombobox(props) ? (
