@@ -290,6 +290,41 @@ describe('a worker that cannot rebuild what the run needs', () => {
     },
     30_000,
   );
+
+  // The model step's failure check fired too when B's tool step had already filled the run's entry
+  // with the processors and their states, which the model step goes on to use, so nothing was lost.
+  it('runs the next step when an earlier step there already installed the processors', async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    // A runs the first model step; B runs the tool step, whose rebuild installs the processors, then
+    // the answer step, whose own rebuild fails on the workspace lookup.
+    const { chunks, full } = await runOnWorker((host, gate) => ({
+      model: [
+        {
+          id: 'primary',
+          model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+        },
+      ],
+      tools: { lookup },
+      // Only the model step's rebuild (resolveRuntimeDependencies) fails on B, after it resolved the
+      // models; the tool step's rebuild (rebuildRunToolsFromMastra) looks the workspace up too, and must
+      // succeed so it installs the processors.
+      workspace: () => {
+        const stack = new Error().stack ?? '';
+        if (host === 'B' && stack.includes('resolveRuntimeDependencies') && !stack.includes('convertTools')) {
+          throw new Error('workspace store unreachable');
+        }
+        return undefined;
+      },
+      outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
+    }));
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A', 'B']);
+    expect(textOf(chunks)).toBe('It is [city].');
+    const textSeen = seen.filter(entry => entry.type === 'text-delta');
+    expect(textSeen).toEqual([{ host: 'B', type: 'text-delta' }]);
+  }, 30_000);
 });
 
 describe('output processors on a run whose steps execute in another process', () => {
@@ -916,4 +951,32 @@ describe("a call's own outputProcessors on a run whose steps execute in another 
     },
     30_000,
   );
+
+  // The tool step on B rebuilt the agent's processors for a call-time run too, so a failure to list
+  // them failed the run over processors B never runs for it.
+  it("runs on a worker whose tool step cannot list the agent's processors", async () => {
+    const modelCalls: string[] = [];
+    const callSeen: Array<{ host: string; type: string }> = [];
+    const { chunks, full } = await runOnWorker(
+      (host, gate) => ({
+        model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+        tools: { lookup },
+        // Only the tool step's rebuild fails. The model step's rebuild still lists the agent's
+        // processors for a call-time run, so failing it too would fail the run there.
+        outputProcessors: () => {
+          if (host === 'B' && new Error().stack?.includes('rebuildRunToolsFromMastra')) {
+            throw new Error('processor config store unreachable');
+          }
+          return [rewriting('agent-own', 'Paris', 'Rome', [], host)];
+        },
+      }),
+      { outputProcessors: [rewriting('call-time', 'Paris', 'Lyon', callSeen, 'A')] },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(JSON.stringify(chunks.filter(chunk => chunk.type === 'error'))).not.toContain('Failed to rebuild');
+    expect(modelCalls).toEqual(['A', 'B']);
+    expect(toolResultOf(chunks)).toEqual({ city: 'Lyon' });
+    expect(textOf(chunks)).toBe('It is Lyon.');
+  }, 30_000);
 });
