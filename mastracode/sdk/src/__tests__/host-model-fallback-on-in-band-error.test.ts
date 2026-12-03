@@ -12,7 +12,8 @@
  *   "Gemini 4 Neon failed, switched to Claude Opus 5.5"
  *   "Run stopped: thinking_origin_unavailable"
  *
- * The notice says the run switched, but Claude never received a request.
+ * The notice says the run switched, but Claude never received a request. What the
+ * person should get instead: the error, then the switch, then Claude's answer, all saved.
  *
  * Technical: the OpenRouter client turns an in-band error frame into an `error` stream
  * part; it does not throw. Core's `executeStreamWithFallbackModels` only moves to the
@@ -154,50 +155,55 @@ async function startFactorySession() {
     requestContext: new RequestContext([['user', { ...OWNER }]]),
   });
   const threadId = session.thread.getId()!;
-  const errors: string[] = [];
-  session.subscribe(event => {
-    if (event.type === 'error') errors.push(event.error.message);
-  });
 
   const send = async (content: string) => {
     await session.sendMessage({ content, requestContext: new RequestContext([['user', { ...OWNER }]]) });
     await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 30_000 });
   };
-  const savedMessages = () => session.thread.listMessages({ threadId });
-  const savedHops = async () =>
-    (await savedMessages())
+  /**
+   * The saved transcript of the replies, as a person reads it in Factory: text, the
+   * error card, and the "switched to" row, in order.
+   */
+  const savedTranscript = async () =>
+    (await session.thread.listMessages({ threadId }))
+      .filter(message => message.role === 'assistant')
       .flatMap(message => message.content.parts)
-      .filter(part => part.type === MODEL_FALLBACK_PART_TYPE)
-      .map(part => parseModelFallbackPart((part as { data?: unknown }).data));
-  const lastReply = async () => {
-    const reply = (await savedMessages()).filter(message => message.role === 'assistant').at(-1);
-    return reply?.content.parts.flatMap(part => (part.type === 'text' ? [part.text] : [])).join('');
-  };
-  return { send, savedHops, lastReply, errors };
+      .flatMap(part => {
+        if (part.type === 'text') return [`text: ${part.text}`];
+        if (part.type === 'error') return [`error: ${part.error.message}`];
+        if (part.type === MODEL_FALLBACK_PART_TYPE) {
+          const fallback = parseModelFallbackPart((part as { data?: unknown }).data);
+          return [`switched: ${fallback?.from.entryId} -> ${fallback?.to.entryId}`];
+        }
+        return [];
+      });
+  return { send, savedTranscript };
 }
 
 describe('a Factory session on the Mastra Gateway whose first model fails inside the stream', () => {
   // Known bug, deterministic: today the Gateway only ever sees the Gemini request, the
-  // run ends with `thinking_origin_unavailable`, and the person has to send again (the
-  // next message starts on Claude because the hop was recorded on the thread). Flip to
-  // `it` with the fix for #21280.
-  it.fails('finishes the turn on the fallback model it announced', async () => {
+  // run stops with `thinking_origin_unavailable`, and the switch row is saved before
+  // the error. The person has to send again; the next message starts on Claude only
+  // because the hop was recorded on the thread. Flip to `it` with the fix for #21280.
+  it.fails('shows the error, then the switch, then the fallback model answers', async () => {
     gateway.on({ model: GEMINI_WIRE }, GEMINI_FAILS_IN_BAND);
     gateway.on({ model: CLAUDE_WIRE }, { content: 'Finished on Claude' });
-    const { send, savedHops, lastReply, errors } = await startFactorySession();
+    const { send, savedTranscript } = await startFactorySession();
 
     await send('Fix the gateway transport.');
 
-    // What the notice promised: Claude got the turn and answered it.
+    // The switch the notice announces actually happens: Claude gets the turn.
     expect(turnModels()).toEqual([GEMINI_WIRE, CLAUDE_WIRE]);
-    expect(errors).toEqual([]);
-    expect(await lastReply()).toBe('Finished on Claude');
-    // The notice the person saw, saved with the reply.
-    expect(await savedHops()).toEqual([
-      expect.objectContaining({
-        from: { entryId: GEMINI, label: GEMINI },
-        to: { entryId: CLAUDE, label: CLAUDE },
-      }),
-    ]);
+    // The person sees what happened, in the order it happened, and it is all saved.
+    await vi.waitFor(
+      async () =>
+        expect(await savedTranscript()).toEqual([
+          'text: Let me look at the transport first. ',
+          'error: thinking_origin_unavailable',
+          `switched: ${GEMINI} -> ${CLAUDE}`,
+          'text: Finished on Claude',
+        ]),
+      { timeout: 10_000 },
+    );
   });
 });

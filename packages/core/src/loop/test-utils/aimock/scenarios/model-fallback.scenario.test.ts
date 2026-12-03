@@ -69,8 +69,6 @@ function calledModels(requests: Array<{ body?: any }>) {
 
 describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
   const getMock = useLoopScenarioAimock();
-  // `normal` and `fs` run the in-process loop, whose fallback runner only advances on a throw.
-  const itFailsOnNormalLoop = engine === 'normal' || engine === 'fs' ? it.fails : it;
 
   it('falls back to the second model when the primary fails and persists only the fallback answer', async () => {
     const memory = new MockMemory();
@@ -102,12 +100,16 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
     expect(assistantParts[0]).toMatchObject({ type: 'text', text: 'Fallback response' });
   });
 
-  // Known bug on the in-process loop (#21280), deterministic: the provider answers 200
-  // and fails inside the stream, so the AI SDK reports an `error` part instead of
-  // throwing. `executeStreamWithFallbackModels` only advances on a throw, so the run
-  // ends on the primary's error and the fallback is never called. Durable, evented and
-  // native engines already fall back. Drop `itFailsOnNormalLoop` with the fix.
-  itFailsOnNormalLoop('falls back to the second model when the primary fails inside the stream (#21280)', async () => {
+  // Known bug (#21280), deterministic. The provider answers 200 and fails inside the
+  // stream, so the AI SDK reports an `error` part instead of throwing. The run should
+  // keep that error, then try the next model:
+  // - normal, fs: `executeStreamWithFallbackModels` only advances on a throw, so the
+  //   run stops on the primary's error and the fallback is never called.
+  // - durable, evented, native-*: they call the fallback, but the primary's partial
+  //   reply and its error are not saved; only the fallback's answer is. Not yet
+  //   investigated further.
+  // Drop `it.fails` with the fix.
+  it.fails('keeps the primary error, then answers with the next model, when the primary fails inside the stream (#21280)', async () => {
     const memory = new MockMemory();
     const { output, requests } = await runLoopScenario({
       engine,
@@ -133,17 +135,22 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
 
     expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
     expect(await output.text).toBe('Fallback response');
-    // The failed attempt's partial text is not part of the answer the fallback gives.
+    // What was saved, in order: the primary's partial reply and its error, then the fallback's answer.
     const { messages } = await memory.recall({
       threadId: 'in-band-fallback-thread',
       resourceId: 'in-band-fallback-user',
     });
-    const assistantText = messages
+    const savedReply = messages
       .filter(m => m.role === 'assistant')
       .flatMap(m => m.content.parts)
-      .flatMap(p => (p.type === 'text' ? [p.text] : []))
-      .join('');
-    expect(assistantText).toBe('Fallback response');
+      .flatMap(p =>
+        p.type === 'text' ? [`text: ${p.text}`] : p.type === 'error' ? [`error: ${p.error.message}`] : [],
+      );
+    expect(savedReply).toEqual([
+      'text: Partial answer ',
+      'error: thinking_origin_unavailable',
+      'text: Fallback response',
+    ]);
   });
 
   it('retries the primary model before falling back and stops once it succeeds', async () => {
