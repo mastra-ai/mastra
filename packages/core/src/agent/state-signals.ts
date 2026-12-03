@@ -365,6 +365,15 @@ export async function applyStateSignal({
 const openBatches = new WeakMap<MastraMemory, Map<string, StateSignalStepBatch>>();
 
 /**
+ * How many state signal batches of `memory` are open, for tests that check none outlives its step.
+ *
+ * @internal
+ */
+export function countOpenStateSignalBatches(memory: MastraMemory): number {
+  return openBatches.get(memory)?.size ?? 0;
+}
+
+/**
  * State-signal tracking of one processor step. The thread is read once, on first use, every signal
  * of the step updates that in-memory copy, and {@link StateSignalStepBatch.flush} writes the
  * changed tracking in one write.

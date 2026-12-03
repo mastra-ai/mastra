@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MastraDBMessage } from '../agent/message-list';
 import { MessageList } from '../agent/message-list';
 import { createSignal } from '../agent/signals';
+import { countOpenStateSignalBatches } from '../agent/state-signals';
 import { TripWire } from '../agent/trip-wire';
 import type { IMastraLogger } from '../logger';
 import { MockMemory } from '../memory/mock';
@@ -4095,6 +4096,63 @@ describe('ProcessorRunner', () => {
 
     // A sender kept from step 0 fires while step 1 is open and has not written its tracking yet.
     // Both are about the same state id, so the later publication must be the one stored.
+    // An open batch that is never removed would be kept for the life of the process.
+    it.each(['ends normally', 'trips a tripwire', 'throws', 'fails to write its tracking'] as const)(
+      'no state signal batch stays open after a step that %s',
+      async exit => {
+        const storage = new InMemoryStore();
+        const store = (await storage.getStore('memory'))!;
+        const memory = new MockMemory({ storage });
+        const createdAt = new Date();
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt,
+            updatedAt: createdAt,
+          },
+        });
+        if (exit === 'fails to write its tracking') {
+          vi.spyOn(store, 'updateThreadMetadata').mockRejectedValue(new Error('thread store unavailable'));
+        }
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+        const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
+        const r = new ProcessorRunner({
+          inputProcessors: lanes.map((id, index) => ({
+            id,
+            computeStateSignal: ({ abort }: { abort: (reason?: string) => never }) => {
+              if (index === 2 && exit === 'trips a tripwire') abort('Blocked by policy');
+              if (index === 2 && exit === 'throws') throw new Error('sessions backend unavailable');
+              return { cacheKey: `${id}:v1`, contents: `${id} state` };
+            },
+          })),
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+
+        const step = r.runProcessInputStep({
+          messageList: new MessageList({ threadId: 'thread-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+        if (exit === 'ends normally') await step;
+        else await expect(step).rejects.toThrow();
+
+        expect(countOpenStateSignalBatches(memory)).toBe(0);
+      },
+    );
+
     it('a state signal whose stream write fails reports its error and does not block the next one', async () => {
       const memory = new MockMemory({ storage: new InMemoryStore() });
       const createdAt = new Date();
