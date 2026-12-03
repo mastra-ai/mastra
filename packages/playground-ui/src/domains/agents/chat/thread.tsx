@@ -7,7 +7,6 @@ import { ComposerAttachments as ChatComposerAttachments } from './attachments/at
 import { ComposerAttachmentsProvider, useComposerAttachments } from './attachments/composer-attachments';
 import { ComposerFileDrop } from './attachments/composer-file-drop';
 import { BracketOverlay } from './bracket-overlay';
-import { pickedModelNotice } from './composer-model';
 import type { AgentChatModel } from './composer-model';
 import { ComposerModelNotices } from './composer-model-notices';
 import { ComposerModelPicker } from './composer-model-picker';
@@ -494,8 +493,9 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
                 disabled={inputDisabled}
               />
               {showModelSwitcher && features.model && !features.model.loading ? (
-                <ComposerModelNotices warning={features.model.warning} notice={pickedModelNotice(features.model)} />
+                <ComposerModelNotices warning={features.model.warning} notice={features.model.notice} />
               ) : null}
+              {showModelSwitcher && !features.model ? features.slots?.modelWarning : null}
               <ComposerActions>
                 <ComposerActionRow
                   canExecute={canExecuteAgent}
@@ -511,6 +511,7 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
                   }}
                   speechInput={features.slots?.speechInput}
                   model={features.model}
+                  legacyModelSwitcher={features.slots?.modelSwitcher}
                   modelSettings={features.slots?.modelSettings}
                   voiceCallButton={features.slots?.voiceCallButton}
                 />
@@ -536,6 +537,8 @@ interface ComposerActionRowProps {
   onSetText: (text: string) => void;
   speechInput?: AgentChatSlots['speechInput'];
   model?: AgentChatModel;
+  /** The deprecated `modelSwitcher` slot, for hosts that don't pass `model` yet. */
+  legacyModelSwitcher?: React.ReactNode;
   modelSettings?: AgentChatSlots['modelSettings'];
   voiceCallButton?: React.ReactNode;
 }
@@ -552,6 +555,7 @@ const ComposerActionRow = ({
   onSetText,
   speechInput,
   model,
+  legacyModelSwitcher,
   modelSettings,
   voiceCallButton,
 }: ComposerActionRowProps) => {
@@ -564,7 +568,7 @@ const ComposerActionRow = ({
       <ComposerActionsEnd>
         {showModelSwitcher && agentId && (
           <>
-            {model ? <ComposerModelPicker model={model} /> : null}
+            {model ? <ComposerModelPicker model={model} /> : legacyModelSwitcher}
             <ComposerActionsDetail>{modelSettings?.(agentId)}</ComposerActionsDetail>
           </>
         )}

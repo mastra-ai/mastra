@@ -216,6 +216,19 @@ describe("the composer's model picker", () => {
       expect(await screen.findByRole('dialog', { name: 'Use your Anthropic key' })).toBeTruthy();
     });
 
+    it("still says which key to set when an admin's policy hides that provider from the list", async () => {
+      mockProviderRequests(Promise.resolve(), missingKeyProviders);
+      server.use(
+        http.get(`${BASE_URL}/api/editor/builder/settings`, () =>
+          HttpResponse.json({ enabled: true, modelPolicy: { active: true, allowed: [{ provider: 'openai' }] } }),
+        ),
+      );
+      renderSwitcher({ provider: 'anthropic', model: 'claude-sonnet-4-5' });
+
+      const notice = await screen.findByRole('status');
+      expect(notice.textContent).toContain('Set ANTHROPIC_API_KEY to use Anthropic');
+    });
+
     it("on Mastra Platform, links to the project's environment variables instead of .env", async () => {
       window.MASTRA_CLOUD_API_ENDPOINT = 'https://cloud.mastra.ai';
       window.MASTRA_ORGANIZATION_ID = 'org_1';

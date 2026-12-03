@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { ModelPickerProps } from '@/domains/llm/model-picker';
-import type { ModelPickerProvider, ModelPickerValue } from '@/domains/llm/model-picker-types';
+import type { ModelPickerNotice, ModelPickerProvider, ModelPickerValue } from '@/domains/llm/model-picker-types';
 
 /**
  * The model a chat runs on, as the composer's picker shows it. The host app owns the data (which providers and
@@ -19,8 +19,9 @@ export interface AgentChatModel extends Pick<ModelPickerProps, 'reset' | 'unavai
   lockedLabel?: string;
   /** Under the composer, above the picked provider's notice: e.g. a model an admin no longer allows. */
   warning?: ReactNode;
+  /**
+   * What stops the picked model's provider from running, such as a missing key: under the composer. The host passes
+   * it even when the provider isn't in `providers`, e.g. an admin's policy hides it.
+   */
+  notice?: ModelPickerNotice;
 }
-
-/** What stops the picked model's provider from running, if anything: shown under the composer. */
-export const pickedModelNotice = (model: AgentChatModel) =>
-  model.providers.find(provider => provider.id === model.value?.provider)?.notice;

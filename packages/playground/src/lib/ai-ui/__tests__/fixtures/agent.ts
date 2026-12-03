@@ -2,6 +2,7 @@ import type {
   ChannelPlatformInfo,
   GetAgentResponse,
   GetMemoryStatusResponse,
+  ListAgentsModelProvidersResponse,
   McpServerListResponse,
 } from '@mastra/client-js';
 
@@ -34,3 +35,10 @@ export const memoryEnabled: GetMemoryStatusResponse = {
 export const emptyMcpServers: McpServerListResponse = { servers: [], next: null, total_count: 0 };
 
 export const emptyChannelPlatforms: ChannelPlatformInfo[] = [];
+
+/** The models the composer's picker offers: the agent's own `gpt-4o` and another. */
+export const composerProviders: ListAgentsModelProvidersResponse = {
+  providers: [
+    { id: 'openai', name: 'OpenAI', envVar: 'OPENAI_API_KEY', connected: true, models: ['gpt-4o', 'gpt-4o-mini'] },
+  ],
+};

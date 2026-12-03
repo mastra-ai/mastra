@@ -45,6 +45,10 @@ export interface AgentChatSlots {
   LoadingSkeleton?: ComponentType;
   channelsCard?: (agentId: string) => ReactNode;
   browserThumbnail?: (agentName?: string) => ReactNode;
+  /** @deprecated Pass `model` in the features instead. Shown in place of the model picker when `model` is absent. */
+  modelSwitcher?: ReactNode;
+  /** @deprecated Pass `model` in the features instead. Shown under the composer when `model` is absent. */
+  modelWarning?: ReactNode;
   /** Beside the composer's model picker, such as temperature and how the chat runs. */
   modelSettings?: (agentId: string) => ReactNode;
   speechInput?: (props: { agentId?: string; onTranscript: (text: string) => void }) => ReactNode;

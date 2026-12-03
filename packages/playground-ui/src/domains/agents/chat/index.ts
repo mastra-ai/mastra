@@ -14,5 +14,4 @@ export { ThreadsPanelContext } from './use-threads-panel';
 export type { AgentChatFeatures, AgentChatSlots, AgentChatThreadInput } from './features';
 export { ComposerModelNotices } from './composer-model-notices';
 export { ComposerModelPicker } from './composer-model-picker';
-export { pickedModelNotice } from './composer-model';
 export type { AgentChatModel } from './composer-model';

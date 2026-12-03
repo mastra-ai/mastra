@@ -5,6 +5,8 @@ import { usePlaygroundModelOptional } from '../context/playground-model-context'
 import { useBuilderModelPolicy } from '@/domains/agent-builder';
 import { useAgentBuilderAllowedModels } from '@/domains/agent-builder/hooks/use-agent-builder-allowed-models';
 import { useModelPickerProviders } from '@/domains/llm/hooks/use-model-picker-providers';
+import { providerNotice, useOnMastraPlatform } from '@/domains/llm/model-setup';
+import { findProviderById } from '@/domains/llm/utils';
 
 /**
  * The model Studio's chat runs on, for the composer's picker: this Studio's providers (admin policy applied, the
@@ -14,7 +16,8 @@ import { useModelPickerProviders } from '@/domains/llm/hooks/use-model-picker-pr
 export function useComposerModel(): AgentChatModel | undefined {
   const selection = usePlaygroundModelOptional();
   const policy = useBuilderModelPolicy();
-  const { providers, isLoading, resolveProviderId } = useModelPickerProviders();
+  const { providers, registry, isLoading, resolveProviderId } = useModelPickerProviders();
+  const { onPlatform } = useOnMastraPlatform();
   const allowed = useAgentBuilderAllowedModels();
 
   if (!selection) return undefined;
@@ -23,6 +26,9 @@ export function useComposerModel(): AgentChatModel | undefined {
   const picked = cleanProviderId(provider);
 
   const stale = isDisallowedModel({ provider: picked, model, policy, allowed });
+  // From the whole registry, not the listed providers: an admin's policy may hide the provider the chat still runs on.
+  const pickedProvider = findProviderById(registry, picked);
+  const notice = pickedProvider ? providerNotice(pickedProvider, registry, onPlatform) : undefined;
   const warning = modelWarning || (stale ? <StaleModelWarning provider={provider} model={model} /> : undefined);
 
   return {
@@ -34,6 +40,7 @@ export function useComposerModel(): AgentChatModel | undefined {
     loading: isLoading,
     lockedLabel: policy.active && policy.pickerVisible === false ? lockedLabel(provider, model) : undefined,
     warning,
+    notice,
   };
 }
 

@@ -13,11 +13,20 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ChatProvider } from '../chat/chat-provider';
 import { Thread } from '../thread';
-import { emptyChannelPlatforms, emptyMcpServers, memoryDisabled, memoryEnabled, v2Agent } from './fixtures/agent';
+import {
+  composerProviders,
+  emptyChannelPlatforms,
+  emptyMcpServers,
+  memoryDisabled,
+  memoryEnabled,
+  v2Agent,
+} from './fixtures/agent';
 import { attachmentMessages } from './fixtures/attachment-messages';
 import { abortedSignalRun, acceptedSignalMessage, signalRunStart } from './fixtures/signal-run';
+import { useAgentSettings } from '@/domains/agents/context/agent-context';
 import { WorkingMemoryProvider } from '@/domains/agents/context/agent-working-memory-context';
 import { BrowserSessionProvider } from '@/domains/agents/context/browser-session-provider';
+import { ThreadPreferencesProvider } from '@/domains/agents/context/thread-preferences-provider';
 import { server } from '@/test/msw-server';
 
 declare global {
@@ -155,6 +164,33 @@ const renderThreadTree = (initialMessages: MastraDBMessage[], options: RenderThr
     </Wrapper>
   );
 };
+
+/** Studio's agent chat as the agent page mounts it: the chat runs on the model picked in its composer. */
+function ChatWithModel() {
+  const { settings } = useAgentSettings();
+  return (
+    <ChatProvider agentId="agent-1" threadId="thread-1" initialMessages={[]} supportsMemory settings={settings}>
+      <Thread agentId="agent-1" agentName="Helper" threadId="thread-1" />
+    </ChatProvider>
+  );
+}
+
+const renderChatWithModel = () =>
+  render(
+    <Wrapper>
+      <ThreadInputProvider>
+        <ThreadPreferencesProvider
+          agentId="agent-1"
+          threadId="thread-1"
+          defaultProvider="openai"
+          defaultModel="gpt-4o"
+          defaultSettings={{ modelSettings: { chatWithLegacyStream: false } }}
+        >
+          <ChatWithModel />
+        </ThreadPreferencesProvider>
+      </ThreadInputProvider>
+    </Wrapper>,
+  );
 
 const renderThread = (initialMessages: MastraDBMessage[], options?: RenderThreadOptions) =>
   render(renderThreadTree(initialMessages, options));
@@ -1840,5 +1876,61 @@ describe('Thread signal-path user-message reconciliation', () => {
       subscribeController?.close();
       await new Promise(resolve => setTimeout(resolve, 10));
     });
+  });
+});
+
+describe("Thread: the composer's model picker", () => {
+  beforeEach(() => {
+    window.MASTRA_AGENT_SIGNALS = 'false';
+    server.resetHandlers();
+    localStorage.clear();
+  });
+
+  const send = async (text: string) => {
+    const textarea = screen.getByPlaceholderText<HTMLTextAreaElement>('Enter your message');
+    fireEvent.change(textarea, { target: { value: text } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+  };
+
+  it("sends the picked model, then the agent's own after a reset", async () => {
+    localStorage.clear();
+    const captured: CapturedBody[] = [];
+    server.use(
+      // Before the base handlers: within one `server.use`, the first match wins.
+      http.get(`${BASE_URL}/api/agents/providers`, () => HttpResponse.json(composerProviders)),
+      ...baseHandlers(),
+      http.post(`${BASE_URL}/api/agents/agent-1/stream`, async ({ request }) => {
+        captured.push(await captureBody(request));
+        return sseResponse();
+      }),
+    );
+    renderChatWithModel();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Model:.*GPT-4o$/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /GPT-4o Mini/ }));
+    await screen.findByRole('button', { name: /Model:.*GPT-4o Mini/ });
+    await send('first');
+    await waitFor(() => expect(captured).toHaveLength(1));
+    expect(captured[0]).toMatchObject({ model: 'openai/gpt-4o-mini' });
+
+    fireEvent.click(screen.getByRole('button', { name: /Model:.*GPT-4o Mini/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /Reset to the agent's model/ }));
+    await screen.findByRole('button', { name: /Model:.*GPT-4o$/ });
+    await send('second');
+    await waitFor(() => expect(captured).toHaveLength(2));
+    expect(captured[1]).not.toHaveProperty('model');
+  });
+
+  it('shows no model picker in a chat without model data', async () => {
+    server.use(
+      http.get(`${BASE_URL}/api/agents/providers`, () => HttpResponse.json(composerProviders)),
+      ...baseHandlers(),
+    );
+    await act(async () => {
+      renderThread([], { hasModelList: false });
+    });
+
+    expect(screen.getByPlaceholderText('Enter your message')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull();
   });
 });
