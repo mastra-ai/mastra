@@ -15,7 +15,7 @@ import type { RunFence, RunFenceScope, WorkflowRunHeader, WorkflowsStorage } fro
 import type { StepResult } from '@mastra/core/workflows';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PostgresStore } from '../..';
 import { runFencedFlight } from '../../db/run-fencing';
 import { connectionString, TEST_CONFIG } from '../../test-utils';
@@ -791,4 +791,188 @@ describe('Postgres workflows conformance on pipelined connections', () => {
   createWorkflowsTests({ storage });
   createRunFencingTests({ storage });
   createWorkflowStepGuardTests({ storage, peerStorage });
+});
+
+/**
+ * The methods that pass `readOnlyUntilBegin` promise that nothing they send before `BEGIN` is
+ * confirmed writes; the client can't check it. Behind a `BEGIN` the server refuses, what was sent
+ * runs outside any transaction, so a write there would persist while the method reports failure.
+ */
+describe('workflow writes behind a BEGIN the server refuses, on a pipelined pool', () => {
+  const schemaName = `flights_failed_begin_${Date.now()}`;
+  const setupStore = new PostgresStore({ id: 'flights-failed-begin-setup', connectionString, schemaName });
+  let setup: WorkflowsStorage;
+  // A live session does not refuse a plain BEGIN, so the failing pool sends one the server rejects.
+  const brokenBegin = 'BEGIN ISOLATION LEVEL no_such_level';
+
+  /**
+   * A pipelined pool of one connection that sends `brokenBegin` for `BEGIN` and records the other
+   * statements its connection is asked to send. `pid` is that connection's backend.
+   */
+  const failingStore = () => {
+    const pool = new Pool({ connectionString, pipeline: true, max: 1 });
+    const sent: string[] = [];
+    const backend: { pid?: number } = {};
+    pool.on('connect', client => {
+      client.on('error', () => undefined);
+      backend.pid = (client as unknown as { processID: number }).processID;
+      const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+      (client as { query: unknown }).query = (...args: unknown[]) => {
+        if (args[0] === 'BEGIN') return query(brokenBegin, ...args.slice(1));
+        sent.push(typeof args[0] === 'string' ? args[0].trim() : '');
+        return query(...args);
+      };
+    });
+    const store = new PostgresStore({ id: 'flights-failed-begin', pool, schemaName, disableInit: true });
+    return { pool, store, sent, backend };
+  };
+
+  /** Every row of the schema's workflow tables, to compare before and after. */
+  const storedRows = async () =>
+    setupStore.db.one(
+      `SELECT
+         (SELECT json_agg(r ORDER BY r.run_id) FROM "${schemaName}".mastra_workflow_runs r) AS runs,
+         (SELECT json_agg(e ORDER BY e.run_id, e.seq) FROM "${schemaName}".mastra_workflow_run_entries e) AS entries,
+         (SELECT json_agg(o ORDER BY o."runId") FROM "${schemaName}".${TABLE_WORKFLOW_RUN_OWNERS} o) AS owners,
+         (SELECT json_agg(s ORDER BY s.run_id) FROM "${schemaName}".mastra_workflow_snapshot s) AS snapshots`,
+    );
+
+  /** A stored run with a first step, claimed by one owner. */
+  const claimedRun = async () => {
+    const runId = `run-${randomUUID()}`;
+    await setup.writeWorkflowRunCheckpoint({
+      workflowName,
+      runId,
+      header: header(runId, 'success'),
+      steps: { first: succeeded('e1', ['a', null]) },
+      state: {},
+    });
+    const claim = await setup.claimRunOwnership({ runId, ownerId: 'owner', leaseMs: 60_000 });
+    if (!claim.acquired) throw new Error('claim failed');
+    return { runId, fence: { runId, ownerId: 'owner', generation: claim.record.generation } };
+  };
+
+  beforeAll(async () => {
+    await setupStore.init();
+    setup = (await setupStore.getStore('workflows'))!;
+  });
+
+  afterAll(async () => {
+    try {
+      await setupStore.db.none(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    } finally {
+      await setupStore.close();
+    }
+  });
+
+  type Write = (w: WorkflowsStorage, run: { runId: string; fence: RunFence }) => Promise<unknown>;
+  const dropUnused: Write = async (w, { runId }) => {
+    const { lastSeq } = (await setup.loadWorkflowRunHeader({ workflowName, runId }))!;
+    return w.dropUnusedStateEntries({ workflowName, runId, expectedLastSeq: lastSeq });
+  };
+  const promised: [string, Write][] = [
+    [
+      'a guarded append',
+      (w, { runId, fence }) =>
+        w.appendWorkflowRunEntries({
+          workflowName,
+          runId,
+          steps: { second: running('e2') },
+          startGuard: { eventId: 'e2' },
+          fence,
+        }),
+    ],
+    [
+      'an append with a header patch',
+      (w, { runId }) =>
+        w.appendWorkflowRunEntries({ workflowName, runId, steps: { second: succeeded('e2') }, headerPatch: {} }),
+    ],
+    [
+      'a step result merge',
+      (w, { runId, fence }) =>
+        w.mergeWorkflowRunStepResult({
+          workflowName,
+          runId,
+          stepId: 'first',
+          result: succeeded('e1', [null, 'b']),
+          fence,
+        }),
+    ],
+    [
+      'a header update',
+      (w, { runId, fence }) => w.updateWorkflowRunHeader({ workflowName, runId, opts: { status: 'failed' }, fence }),
+    ],
+    [
+      'a claim of a claimed run',
+      (w, { runId }) => w.claimRunOwnership({ runId, ownerId: 'taker', leaseMs: 60_000, force: true }),
+    ],
+    ['a first claim', w => w.claimRunOwnership({ runId: `run-${randomUUID()}`, ownerId: 'owner', leaseMs: 60_000 })],
+    [
+      'a storage v2 state update',
+      (w, { runId, fence }) =>
+        w.updateWorkflowState({ workflowName, runId, opts: { status: 'failed' }, fence, storageVersion: 2 }),
+    ],
+    [
+      'a guarded delete',
+      (w, { runId, fence }) => w.deleteWorkflowRunById({ workflowName, runId, expectedStatus: 'success', fence }),
+    ],
+    ['dropping unused state entries', dropUnused],
+  ];
+  // Its first flight holds the header upsert, so it must not send anything before BEGIN is confirmed.
+  const awaited: [string, Write][] = [
+    [
+      'a checkpoint',
+      (w, { runId, fence }) =>
+        w.writeWorkflowRunCheckpoint({
+          workflowName,
+          runId,
+          header: header(runId, 'failed'),
+          steps: {},
+          state: { n: 1 },
+          fence,
+        }),
+    ],
+  ];
+
+  /** Runs `write` on a failing store and returns what its connection sent behind BEGIN, once all of it ran. */
+  const behindRefusedBegin = async (write: Write) => {
+    const run = await claimedRun();
+    await setup.appendWorkflowRunStateDraft({ workflowName, runId: run.runId, state: { unused: true } });
+    const { pool, store, sent, backend } = failingStore();
+    try {
+      const before = await storedRows();
+      const failed = await write((await store.getStore('workflows'))!, run).then(
+        () => false,
+        () => true,
+      );
+      // dropUnusedStateEntries logs its failures instead of throwing them.
+      expect(failed).toBe(write !== dropUnused);
+      // The failed BEGIN destroys the connection; the server runs what it already received before
+      // its backend exits, so once the backend is gone, every statement sent behind BEGIN has run.
+      await vi.waitFor(
+        async () =>
+          expect(
+            (await setupStore.db.oneOrNone('SELECT 1 FROM pg_stat_activity WHERE pid = $1', [backend.pid])) ?? null,
+          ).toBeNull(),
+        { timeout: 5_000, interval: 20 },
+      );
+      expect(await storedRows()).toEqual(before);
+      return sent;
+    } finally {
+      await pool.end();
+    }
+  };
+
+  it.each(promised)('%s sends only SELECTs behind BEGIN and writes nothing', async (_, write) => {
+    const sent = await behindRefusedBegin(write);
+    // It did send its first flight early, and that flight only reads and locks.
+    expect(sent.length).toBeGreaterThan(0);
+    for (const sql of sent) expect(sql).toMatch(/^SELECT\b/);
+  });
+
+  it.each(awaited)('%s sends nothing behind BEGIN', async (_, write) => {
+    const sent = await behindRefusedBegin(write);
+    for (const sql of sent) expect(sql).toMatch(/^SELECT\b/);
+    expect(sent).toEqual([]);
+  });
 });
