@@ -151,6 +151,8 @@ describe('durable tool steps read the step tool manifest', () => {
       results: chunks.filter(c => c.type === 'tool-result').map(c => c.payload.result),
       errors: chunks.filter(c => c.type === 'tool-error').map(c => ({ id: c.payload.toolCallId, ...c.payload.error })),
       modelCalls: (llm as any).doStreamCalls.length as number,
+      /** What the model saw on its second request: every tool outcome of the first step. */
+      secondPrompt: JSON.stringify((llm as any).doStreamCalls[1]?.prompt ?? null),
     };
   }
 
@@ -201,10 +203,12 @@ describe('durable tool steps read the step tool manifest', () => {
     }, 30_000);
 
     it('[split] returns the result and the named error to the model', async () => {
-      const { results, errors, modelCalls } = await run(build, calls, 'split');
+      const { results, errors, modelCalls, secondPrompt } = await run(build, calls, 'split');
       expect(results).toEqual([{ echoed: 'b' }]);
       expect(errors).toEqual([expect.objectContaining({ id: 'call-note', name: 'DurableRunStateUnavailableError' })]);
       expect(modelCalls).toBe(2);
+      expect(secondPrompt).toContain('echoed');
+      expect(secondPrompt).toContain('processor \\"adds-note\\"');
     }, 30_000);
   });
 
@@ -278,6 +282,40 @@ describe('durable tool steps read the step tool manifest', () => {
       expect(errors).toEqual([]);
       expect(results).toEqual([{ echoed: 'x' }]);
       expect(ran).toEqual(['B']);
+    }, 30_000);
+  });
+
+  // The same, for a tool this step did offer: the snapshot's copy is the earlier step's closure.
+  describe("a process holding an earlier model step's copy of an offered tool", () => {
+    const staleRuns: string[] = [];
+    const build: Build = () => ({ tools: { echo }, inputProcessors: [addsNote] });
+    const calls = [{ id: 'call-note', toolName: 'note', text: 'a' }];
+    const staleNote = textTool('note', text => {
+      staleRuns.push(text);
+      return { stale: text };
+    });
+    afterEach(() => void staleRuns.splice(0));
+
+    it("does not run the earlier step's copy", async () => {
+      const { results, errors } = await run(build, calls, 'single', {
+        whileModelStepHeld: entry => {
+          entry.tools = { ...entry.tools, note: staleNote as any };
+          entry.toolsStepToken = 'an-earlier-step';
+        },
+      });
+      expect(staleRuns).toEqual([]);
+      expect(results).toEqual([]);
+      expect(errors).toEqual([expect.objectContaining({ id: 'call-note', name: 'DurableRunStateUnavailableError' })]);
+    }, 30_000);
+
+    it("[control] runs the snapshot's copy when it is this step's", async () => {
+      const { results, errors } = await run(build, calls, 'single', {
+        whileModelStepHeld: entry => {
+          entry.tools = { ...entry.tools, note: staleNote as any };
+        },
+      });
+      expect(errors).toEqual([]);
+      expect(results).toEqual([{ stale: 'a' }]);
     }, 30_000);
   });
 

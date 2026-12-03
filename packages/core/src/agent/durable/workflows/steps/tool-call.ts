@@ -127,6 +127,7 @@ import {
 import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
 import { describeStepToolOrigin } from '../../utils/step-tool-manifest';
+import type { StepToolOrigin } from '../../utils/step-tool-manifest';
 import { recordBackgroundResult } from '../shared/background-results';
 import { calculateAccumulatedUsage, carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState } from '../shared/message-list-state';
@@ -742,14 +743,22 @@ export function createDurableToolCallStep() {
       // name, then by id). Mirrors the non-durable tool-call step.
       let registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
       const registryModel = registryEntry?.model as { __metadataOnly?: boolean } | undefined;
-      // A hydrated entry means this process ran a model step of this run. Its tool snapshot belongs
-      // to the last such step, so for a call from another step it is treated like a cold worker's.
-      const ranThisModelStep =
+      // A hydrated entry means this process ran a model step of this run, or rebuilt the run (e.g. to
+      // resume it). A model step stamps its token on the entry; when that token is another step's,
+      // the snapshot holds that step's tools (closures), so the call is treated like a cold worker's
+      // and those tools are not used. An entry no model step stamped is trusted as before.
+      const hydratedRegistryEntry =
         !!registryEntry &&
         registryEntry.isPlaceholder !== true &&
         !!registryModel &&
-        registryModel.__metadataOnly !== true &&
-        (offeredToolsStep === undefined || registryEntry.toolsStepToken === offeredToolsStep);
+        registryModel.__metadataOnly !== true;
+      const snapshotFromAnotherStep =
+        hydratedRegistryEntry &&
+        offeredToolsStep !== undefined &&
+        registryEntry!.toolsStepToken !== undefined &&
+        registryEntry!.toolsStepToken !== offeredToolsStep;
+      const ranThisModelStep = hydratedRegistryEntry && !snapshotFromAnotherStep;
+      const snapshotTools = snapshotFromAnotherStep ? undefined : registryEntry?.tools;
       const hasAuthoritativeToolSnapshot =
         ranThisModelStep && (registryEntry!.baseTools !== undefined || registryEntry!.tools !== undefined);
       const observability = (mastra as Mastra | undefined)?.observability?.getSelectedInstance({ requestContext });
@@ -764,7 +773,7 @@ export function createDurableToolCallStep() {
         ? createObservabilityContext({ currentSpan: processorAgentSpan })
         : undefined;
 
-      let tool = registryEntry?.tools?.[toolName];
+      let tool = snapshotTools?.[toolName];
       let mastraTools: Record<string, any> | undefined;
       // Tools rebuilt from the Mastra instance when the per-process registry is
       // empty (cross-process worker). Populated lazily below; reused for
@@ -778,11 +787,11 @@ export function createDurableToolCallStep() {
       let rebuiltRequestContext: RequestContext | undefined;
 
       if (!tool) {
-        tool = findProviderToolByName(registryEntry?.tools as any, toolName) as typeof tool;
+        tool = findProviderToolByName(snapshotTools as any, toolName) as typeof tool;
       }
 
       if (!tool) {
-        tool = Object.values(registryEntry?.tools ?? {}).find(
+        tool = Object.values(snapshotTools ?? {}).find(
           (t: any) => t && typeof t === 'object' && 'id' in t && t.id === toolName,
         ) as typeof tool;
       }
@@ -901,7 +910,7 @@ export function createDurableToolCallStep() {
           id: 'DURABLE_AGENT_STEP_TOOL_UNAVAILABLE',
           field: 'tools',
           source: offeredOrigin,
-          text: `Tool "${toolName}" not found on this process: it was offered to the model by ${describeStepToolOrigin(offeredOrigin)}, which this process cannot rebuild.`,
+          text: `Tool "${toolName}" not found on this process: it was offered to the model by ${describeStepToolOrigin(offeredOrigin as StepToolOrigin)}, which this process cannot rebuild.`,
           details: { agentId: initData.agentId, runId, toolName },
         });
         logger?.warn(unavailable.message, { runId, toolName, source: offeredOrigin });

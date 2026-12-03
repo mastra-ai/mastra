@@ -444,22 +444,18 @@ export function recordProcessorWorkflowStepTools(
   if (!toolsAfter) return;
   let origins = processorWorkflowToolOrigins.get(messageList);
   if (!origins) processorWorkflowToolOrigins.set(messageList, (origins = {}));
-  recordAddedTools(
-    origins,
-    new Set(Object.keys(toolsBefore ?? {})),
-    toolsAfter as RunProcessInputStepResult['tools'],
-    processorId,
-  );
+  recordAddedTools(origins, toolsBefore, toolsAfter, processorId);
 }
 
+/** Attributes every tool the processor added or replaced (a different object under the same key). */
 function recordAddedTools(
   origins: Record<string, string>,
-  before: Set<string>,
-  tools: RunProcessInputStepResult['tools'],
+  before: Record<string, unknown> | undefined,
+  tools: Record<string, unknown> | undefined,
   processorId: string,
 ) {
-  for (const key of Object.keys(tools ?? {})) {
-    if (!before.has(key)) origins[key] = processorId;
+  for (const [key, tool] of Object.entries(tools ?? {})) {
+    if (before?.[key] !== tool) origins[key] = processorId;
   }
 }
 
@@ -1921,7 +1917,7 @@ export class ProcessorRunner {
 
     // Run through all input processors that have processInputStep
     for (const [index, processorOrWorkflow] of processors.entries()) {
-      const toolKeysBefore = new Set(Object.keys(stepInput.tools ?? {}));
+      const toolsBefore: Record<string, unknown> = { ...stepInput.tools };
       processorWorkflowToolOrigins.delete(messageList);
       const processableMessages: MastraDBMessage[] = messageList.get.all.db();
       const idsBeforeProcessing = processableMessages.map((m: MastraDBMessage) => m.id);
@@ -1956,11 +1952,13 @@ export class ProcessorRunner {
           args.abortSignal,
         );
         Object.assign(stepInput, result);
-        recordAddedTools(toolOrigins, toolKeysBefore, stepInput.tools, processorOrWorkflow.id);
+        recordAddedTools(toolOrigins, toolsBefore, stepInput.tools, processorOrWorkflow.id);
+        // Processors inside the workflow recorded their own additions; the last one to add a
+        // surviving tool owns it, even when the workflow's net result looks unchanged.
         const nestedOrigins = processorWorkflowToolOrigins.get(messageList);
         processorWorkflowToolOrigins.delete(messageList);
         for (const [key, processorId] of Object.entries(nestedOrigins ?? {})) {
-          if (toolOrigins[key] === processorOrWorkflow.id) toolOrigins[key] = processorId;
+          if (stepInput.tools && key in stepInput.tools) toolOrigins[key] = processorId;
         }
         await this.runWorkflowComputeStateSignals({
           workflow: processorOrWorkflow,
@@ -2150,7 +2148,7 @@ export class ProcessorRunner {
           messageList.replaceAllSystemMessages(systemMessages);
         }
         Object.assign(stepInput, rest);
-        recordAddedTools(toolOrigins, toolKeysBefore, stepInput.tools, processor.id);
+        recordAddedTools(toolOrigins, toolsBefore, stepInput.tools, processor.id);
 
         await this.runComputeStateSignal({
           processor,

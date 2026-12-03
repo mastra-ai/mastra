@@ -74,24 +74,44 @@ describe('durable step tool manifest', () => {
       name: 'manifest-agent',
       instructions: 'test',
       model,
-      tools: { echo },
-      inputProcessors: [{ id: 'adds-note', processInputStep: ({ tools }) => ({ tools: { ...tools, note } }) }],
+      tools: { echo, lookup: echo },
+      // Agent processors run inside one combined processor workflow; each is still named.
+      inputProcessors: [
+        { id: 'adds-note', processInputStep: ({ tools }) => ({ tools: { ...tools, note } }) },
+        { id: 'replaces-echo', processInputStep: ({ tools }) => ({ tools: { ...tools, echo: note } }) },
+        { id: 'drops-lookup', processInputStep: ({ tools: { lookup: _, ...rest } = {} }) => ({ tools: rest }) },
+        { id: 'readds-lookup', processInputStep: ({ tools }) => ({ tools: { ...tools, lookup: search } }) },
+      ],
       durable: { executionEngine: 'evented' },
     });
     const mastra = new Mastra({ agents: { agent }, storage, pubsub, logger: false });
     cleanup.push(() => mastra.shutdown());
 
     const output = await mastra.getAgentById('manifest-agent').stream('go', {
-      toolsets: { web: { search: echo }, research: { search } },
+      toolsets: { web: { search: echo }, research: { search, 'tickets.find': search } },
     });
     for await (const _ of output.fullStream);
 
-    const calls = JSON.stringify(toolCallInputs);
-    const offered = [...calls.matchAll(/"offeredTools":(\{[^}]*\})/g)].map(m => JSON.parse(m[1]!));
-    expect(offered.length).toBeGreaterThan(0);
-    for (const manifest of offered) {
-      // `research` is later, so its `search` replaces `web`'s, as in the agent.
-      expect(manifest).toEqual({ echo: 'agent', search: 'toolset:research', note: 'processor:adds-note' });
+    // The manifest each published tool call carries, by call id.
+    const offered = new Map<string, unknown>();
+    const visit = (value: unknown) => {
+      if (!value || typeof value !== 'object') return;
+      const { toolCallId, offeredTools } = value as Record<string, unknown>;
+      if (typeof toolCallId === 'string' && offeredTools) offered.set(toolCallId, offeredTools);
+      Object.values(value).forEach(visit);
+    };
+    visit(toolCallInputs);
+    expect([...offered.keys()].sort()).toEqual(['call-echo', 'call-note', 'call-search']);
+    for (const manifest of offered.values()) {
+      expect(manifest).toEqual({
+        echo: 'processor:replaces-echo',
+        note: 'processor:adds-note',
+        lookup: 'processor:readds-lookup',
+        // `research` is later, so its `search` replaces `web`'s, as in the agent.
+        search: 'toolset:research',
+        // Registered as `tickets.find`; the model sees the formatted name.
+        tickets_find: 'toolset:research',
+      });
     }
   });
 });

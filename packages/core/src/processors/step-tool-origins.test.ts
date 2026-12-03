@@ -66,6 +66,15 @@ describe('getStepToolOrigins', () => {
     expect(origins).toEqual({ search: 'adds-search', lookup: 'readds-lookup' });
   });
 
+  it('attributes a tool a processor replaced under the same name', async () => {
+    const { origins } = await runStep(
+      [{ id: 'replaces-lookup', processInputStep: ({ tools }) => ({ tools: { ...tools, lookup: tool('lookup') } }) }],
+      { lookup: tool('lookup'), keep: tool('keep') },
+    );
+
+    expect(origins).toEqual({ lookup: 'replaces-lookup' });
+  });
+
   it('attributes prepareStep tools to the prepare-step processor', async () => {
     const prepareStep = new PrepareStepProcessor({
       prepareStep: ({ tools }) => ({ tools: { ...tools, extra: tool('extra') } }) as any,

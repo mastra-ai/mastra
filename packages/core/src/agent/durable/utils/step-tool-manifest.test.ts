@@ -37,4 +37,27 @@ describe('buildStepToolManifest', () => {
     expect(buildStepToolManifest({ ...empty, tools: undefined })).toEqual({});
     expect(buildStepToolManifest({ ...empty, tools: {} })).toEqual({});
   });
+
+  it('matches toolset and client names as the model sees them, formatted', () => {
+    expect(
+      buildStepToolManifest({
+        tools: { 'tickets_find-one': {}, my_client: {} },
+        processorOrigins: undefined,
+        toolsetToolOwners: { 'tickets.find-one': 'tickets' },
+        clientToolNames: ['my.client'],
+      }),
+    ).toEqual({ 'tickets_find-one': 'toolset:tickets', my_client: 'client' });
+  });
+
+  it("leaves out tools hidden by the step's activeTools", () => {
+    expect(
+      buildStepToolManifest({
+        tools: { echo: {}, note: {} },
+        activeTools: ['echo'],
+        processorOrigins: { note: 'adds-note' },
+        toolsetToolOwners: undefined,
+        clientToolNames: undefined,
+      }),
+    ).toEqual({ echo: 'agent' });
+  });
 });

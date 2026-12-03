@@ -2534,6 +2534,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     // step on another process can tell a model mistake from a tool it lacks.
                     offeredTools ??= buildStepToolManifest({
                       tools: currentTools as Record<string, unknown> | undefined,
+                      activeTools: currentActiveTools,
                       processorOrigins: stepProcessorToolOrigins,
                       toolsetToolOwners: execOptions.toolsetToolOwners,
                       clientToolNames: execOptions.clientTools ? Object.keys(execOptions.clientTools) : undefined,
