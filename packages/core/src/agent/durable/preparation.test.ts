@@ -105,7 +105,7 @@ describe('durable preparation resolver calls', () => {
       options: { memory: { thread: 'thread-1', resource: 'resource-1' } },
     });
 
-    expect(calls).toEqual({ workspace: 7, memory: 10, inputProcessors: 3 });
+    expect(calls).toEqual({ workspace: 1, memory: 10, inputProcessors: 3 });
   });
 
   it('keeps the resolver calls of a plain generate() call', async () => {

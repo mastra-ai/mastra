@@ -2510,6 +2510,29 @@ export class Agent<
   }
 
   /**
+   * Runs `resolve` once per open preparation scope of `requestContext` and shares its promise.
+   * Without an open scope it runs `resolve` on every call, as before scopes existed.
+   */
+  #resolveOncePerPreparation<T>(
+    requestContext: RequestContext | undefined,
+    key: 'workspace' | 'memory' | 'inputProcessors',
+    resolve: () => Promise<T>,
+  ): Promise<T> {
+    const scope = requestContext ? this.#preparationScopes.get(requestContext) : undefined;
+    if (!scope) return resolve();
+
+    const pending = scope.resolutions.get(key) as Promise<T> | undefined;
+    if (pending) return pending;
+
+    const resolution = resolve();
+    scope.resolutions.set(key, resolution);
+    resolution.catch(() => {
+      if (scope.resolutions.get(key) === resolution) scope.resolutions.delete(key);
+    });
+    return resolution;
+  }
+
+  /**
    * Gets the skills processors to add to input processors when skills are configured.
    * Supports both agent-level skills and workspace skills.
    * @internal
@@ -3625,31 +3648,38 @@ export class Agent<
         return this.#workspace;
       }
 
-      const result = resolveDynamicArgument(this.#workspace, {
-        requestContext,
-        mastra: this.#mastra,
-      });
-      const resolvedWorkspace = await Promise.resolve(result);
+      const workspaceFactory = this.#workspace;
+      const resolvedWorkspace = await this.#resolveOncePerPreparation(requestContext, 'workspace', async () => {
+        const result = resolveDynamicArgument(workspaceFactory, {
+          requestContext,
+          mastra: this.#mastra,
+        });
+        const workspace = await Promise.resolve(result);
+        if (!workspace) return undefined;
 
+        // Propagate logger to factory-resolved workspace
+        workspace.__setLogger(this.logger);
+
+        // Auto-register dynamically created workspace with Mastra for lookup via listWorkspaces()/getWorkspaceById()
+        if (this.#mastra) {
+          this.#mastra.addWorkspace(workspace, undefined, {
+            source: 'agent',
+            agentId: this.id,
+            agentName: this.name,
+            agentSource: this.source,
+          });
+        }
+        return workspace;
+      });
+
+      // Runs on every call, cached or not: `#browser` is shared by every request on this agent,
+      // and readers expect it to match the workspace they just resolved.
       if (!resolvedWorkspace) {
         // Clear derived browser when factory returns no workspace
         if (!this.#hasExplicitBrowser) {
           this.#browser = undefined;
         }
         return undefined;
-      }
-
-      // Propagate logger to factory-resolved workspace
-      resolvedWorkspace.__setLogger(this.logger);
-
-      // Auto-register dynamically created workspace with Mastra for lookup via listWorkspaces()/getWorkspaceById()
-      if (this.#mastra) {
-        this.#mastra.addWorkspace(resolvedWorkspace, undefined, {
-          source: 'agent',
-          agentId: this.id,
-          agentName: this.name,
-          agentSource: this.source,
-        });
       }
 
       this.#setBrowserFromWorkspace(resolvedWorkspace);
