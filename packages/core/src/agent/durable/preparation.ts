@@ -36,7 +36,13 @@ import { warnUnsharedAgentSignals } from '../../workflows/evented/setup-warning'
 import type { Workspace } from '../../workspace';
 import type { Agent } from '../agent';
 import type { AgentExecutionOptions, AgentExecutionOptionsBase, DelegationConfig } from '../agent.types';
-import { convertInstructionsToString, getInitialSignalEchoes, resolveVersionContext } from '../helpers';
+import {
+  addSystemMessage,
+  convertInstructionsToString,
+  getInitialSignalEchoes,
+  resolveVersionContext,
+} from '../helpers';
+import { getMcpServerGuidance } from '../mcp-guidance';
 import { assertThreadOwnedByResource } from '../memory-thread-ownership';
 import { MessageList } from '../message-list';
 import type { MessageListInput } from '../message-list';
@@ -106,6 +112,7 @@ interface DurablePreparationAgent {
   }>;
   getMemory(opts: { requestContext: RequestContext }): Promise<MastraMemory | undefined>;
   getWorkspace(opts: { requestContext: RequestContext }): Promise<Workspace | undefined>;
+  listTools(opts: { requestContext: RequestContext; resolveWebSearch: false }): Promise<ToolsInput>;
   listScorers(opts: {
     requestContext: RequestContext;
   }): Promise<Record<string, { scorer: unknown; sampling?: unknown }> | undefined>;
@@ -125,6 +132,7 @@ interface DurablePreparationAgent {
     backgroundTaskPolicy?: AgentExecutionOptions<any>['backgroundTaskPolicy'];
     model?: MastraLanguageModel;
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
+    resolvedAgentTools?: ToolsInput;
   }): Promise<Record<string, CoreTool>>;
   listInputProcessors(requestContext?: RequestContext): Promise<InputProcessorOrWorkflow[]>;
   listOutputProcessors(requestContext?: RequestContext): Promise<OutputProcessorOrWorkflow[]>;
@@ -394,17 +402,20 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // Add agent instructions. Per-call `options.instructions` overrides the
   // agent's default instructions to mirror non-durable Agent.stream() behavior.
   const instructions = execOptions?.instructions || (await typedAgent.getInstructions({ requestContext }));
-  if (instructions) {
-    if (typeof instructions === 'string') {
-      messageList.addSystem(instructions);
-    } else if (Array.isArray(instructions)) {
-      for (const inst of instructions) {
-        messageList.addSystem(inst);
-      }
-    } else {
-      messageList.addSystem(instructions);
-    }
-  }
+  addSystemMessage(messageList, instructions);
+  // Resolve the agent's own tools once: MCP guidance reads them here and tool
+  // conversion below reuses them, so a dynamic `tools` resolver runs once per
+  // start. If resolution fails, tool conversion retries it and logs the error.
+  const agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false }).catch(() => undefined);
+  addSystemMessage(
+    messageList,
+    getMcpServerGuidance({
+      agentTools,
+      toolsets: execOptions?.toolsets,
+      clientTools: execOptions?.clientTools,
+    }),
+    'mcp-guidance',
+  );
   const workspace = await typedAgent.getWorkspace({ requestContext });
 
   // Durable preparation runs processInput processors below, but workspace
@@ -720,6 +731,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   try {
     tools = await typedAgent.getToolsForExecution({
       resolvedDefaultOptions: await loadDefaultOptions(),
+      resolvedAgentTools: agentTools,
       toolsets: execOptions?.toolsets,
       clientTools: execOptions?.clientTools,
       threadId,
