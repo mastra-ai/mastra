@@ -68,7 +68,12 @@ import { authorizeDurableMemory } from './memory-fga';
 import { recordRunSavedMessages } from './run-message-refs';
 import { setRunScorerInstances } from './run-registry';
 import { needsNullToUndefined, toLiveStructuredOutputSchema } from './structured-output-null-transform';
-import type { DurableAgenticWorkflowInput, RunRegistryEntry, SerializableStructuredOutput } from './types';
+import type {
+  DurableAgentStreamOptions,
+  DurableAgenticWorkflowInput,
+  RunRegistryEntry,
+  SerializableStructuredOutput,
+} from './types';
 import {
   createWorkflowInput,
   serializeClientTools,
@@ -153,6 +158,11 @@ interface DurablePreparationAgent {
   /** Turns the open scope's memo off until the returned function turns it back on, empty. */
   __pausePreparationScope?(requestContext: RequestContext): () => void;
 }
+
+/** The execution options preparation reads, with DurableAgent.stream()'s per-call `model` override. */
+type PreparationExecutionOptions<OUTPUT> = AgentExecutionOptions<OUTPUT> & {
+  model?: DurableAgentStreamOptions<OUTPUT>['model'];
+};
 
 /**
  * Result from the preparation phase
@@ -344,12 +354,12 @@ async function prepareInScope<OUTPUT>(
   const loadDefaultOptions = async () =>
     (defaultOptions ??= ((await typedAgent.getDefaultOptions({ requestContext })) ??
       {}) as AgentExecutionOptions<OUTPUT>);
-  let execOptions: AgentExecutionOptions<OUTPUT> = optionsAreResolved
-    ? (rawExecOptions ?? ({} as AgentExecutionOptions<OUTPUT>))
+  let execOptions: PreparationExecutionOptions<OUTPUT> = optionsAreResolved
+    ? ((rawExecOptions ?? {}) as PreparationExecutionOptions<OUTPUT>)
     : (deepMerge(
         withDefaultToolCallConcurrencyLimit(await loadDefaultOptions(), rawExecOptions) as Record<string, unknown>,
         (rawExecOptions ?? {}) as Record<string, unknown>,
-      ) as AgentExecutionOptions<OUTPUT>);
+      ) as PreparationExecutionOptions<OUTPUT>);
 
   // An explicit `callScopes`, even undefined, means `options` already carry the Agent defaults.
   const callScopes = 'callScopes' in options ? options.callScopes : rawExecOptions?.scopes;
@@ -420,7 +430,7 @@ async function prepareInScope<OUTPUT>(
   // used to resolve in, and nothing is written until all of them succeeded.
   const [{ model, modelList, fallbackTimeouts }, instructions, { workspace, workspaceInstructions }, resolvedMemory] =
     await settleInOrder([
-      resolveModel(typedAgent, requestContext, (execOptions as { model?: DynamicArgument<MastraModelConfig> }).model),
+      resolveModel(typedAgent, requestContext, execOptions.model),
       resolveAgentInstructions(typedAgent, requestContext, execOptions?.instructions),
       resolveWorkspaceAndInstructions(typedAgent, requestContext),
       resolveMemoryAndThread({
