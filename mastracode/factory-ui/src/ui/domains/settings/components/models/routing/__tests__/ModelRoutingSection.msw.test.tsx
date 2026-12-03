@@ -1,5 +1,5 @@
 import { DEFAULT_THINKING_LEVEL } from '@mastra/factory/default-thinking-level';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
@@ -255,6 +255,24 @@ describe('ModelRoutingSection', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent('Failed to update Factory (403)');
     expect(routing('Hybrid')).toBeChecked();
+  });
+
+  it('keeps an open card on screen when a refresh of the Factory fails', async () => {
+    stubFactory('user');
+    const user = userEvent.setup();
+    const { client } = renderRoutingSection();
+
+    await waitFor(() => expect(routing('Personal')).toBeChecked());
+    const factoryDefaults = region('Factory defaults');
+    await user.click(within(factoryDefaults).getByRole('button', { name: 'Settings' }));
+    expect(await within(factoryDefaults).findByRole('button', { name: 'Choose a model' })).toBeInTheDocument();
+
+    server.use(http.get(FACTORY_URL, () => HttpResponse.json({ error: 'unavailable' }, { status: 503 })));
+    await act(() => client.refetchQueries({ type: 'active' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load Factory (503)');
+    expect(routing('Personal')).toBeChecked();
+    expect(within(region('Factory defaults')).getByRole('button', { name: 'Choose a model' })).toBeInTheDocument();
   });
 
   it('offers no routing to pick when the Factory cannot be loaded', async () => {
