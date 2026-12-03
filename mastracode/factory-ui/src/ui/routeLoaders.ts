@@ -6,6 +6,7 @@ import type { LoaderFunctionArgs, ShouldRevalidateFunction } from 'react-router'
 import type { ApiConfig } from '../api/config';
 import { defaultModelQueryOptions } from '../hooks/use-default-model';
 import { providersQueryOptions } from '../hooks/use-providers';
+import { availableModelsQueryOptions } from '../hooks/useAvailableModels';
 import { factoriesQueryOptions } from '../hooks/useFactories';
 import {
   boardCatalogQueryOptions,
@@ -15,6 +16,7 @@ import {
   prefetchBoardContent,
   prefetchBoardRouting,
   prefetchBoardSettings,
+  prefetchProviderSettings,
   sessionActivityQueryOptions,
   sessionWorkItemsQueryOptions,
   workItemActivityQueryOptions,
@@ -248,6 +250,30 @@ export const prefetchCardDraft: Prefetch = (services, args) => {
 
 // The loader fills in what is missing; the page's own queries refresh what is cached.
 const CACHED_UNLESS_INVALIDATED = { staleTime: Infinity };
+
+/**
+ * The Models settings: the Factory's routing and packs, your packs, the models each card's packs pick from, and the
+ * providers both cards list. All start at once, so no card waits on another read.
+ */
+function prefetchModelSettings({ queryClient, api }: RouteLoaderServices, factoryId: string) {
+  const web = api.mastra.getFactoryWeb();
+  for (const scope of ['user', 'org'] as const) {
+    void queryClient
+      .query({ ...availableModelsQueryOptions(web, { scope }), ...CACHED_UNLESS_INVALIDATED })
+      .catch(noop);
+  }
+  void queryClient
+    .query({ ...factoryProjectQueryOptions(api.baseUrl, factoryId), ...CACHED_UNLESS_INVALIDATED })
+    .catch(noop);
+  void queryClient.query({ ...defaultModelQueryOptions(web), ...CACHED_UNLESS_INVALIDATED }).catch(noop);
+  void prefetchProviderSettings(queryClient, web);
+}
+
+/** A settings section starts the reads it shows. */
+export const prefetchSettingsSection: Prefetch = (services, { params }) => {
+  const { factoryId, section } = params;
+  if (factoryId && section === 'models') prefetchModelSettings(services, factoryId);
+};
 
 /**
  * A session's frame (its card, board and PR subscriptions) and its first message window, all

@@ -46,6 +46,7 @@ import {
   prefetchRuleDecisions,
   prefetchRetiredReviewBoard,
   prefetchSessionFrame,
+  prefetchSettingsSection,
   reloadOnAnotherThread,
   retiredReviewBoardSearch,
 } from './routeLoaders';
@@ -362,7 +363,7 @@ export function createAppRoutes(services?: RouteLoaderServices, holdsNavigation?
                             { path: 'board', element: <BoardSettingsRedirect /> },
                             { path: 'skills/:skillName', ...lazyRoute(FactorySkillPage) },
                             { path: NEW_SKILL_PAGE, ...lazyRoute(FactorySkillPage) },
-                            { path: ':section', ...lazyRoute(SettingsPage) },
+                            { path: ':section', ...lazyRoute(SettingsPage, prefetchSettingsSection) },
                           ],
                         },
                       ],

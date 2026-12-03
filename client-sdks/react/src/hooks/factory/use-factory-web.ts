@@ -93,7 +93,7 @@ export interface SessionModelCatalogTarget
   enabled?: boolean;
 }
 
-function settingsModels(web: FactoryWeb, target: AvailableModelsTarget | undefined, signal: AbortSignal) {
+function settingsModels(web: FactoryWeb, target: AvailableModelsTarget | undefined, signal?: AbortSignal) {
   if (target?.scope) return web.models({ scope: target.scope }, { signal });
   if (target?.factoryProjectId) return web.models({ factoryProjectId: target.factoryProjectId }, { signal });
   return web.models({}, { signal });
@@ -106,7 +106,10 @@ function sessionModels(web: FactoryWeb, target: SessionModelCatalogTarget, signa
   );
 }
 
-/** Settings catalogs use the Factory's scope or the caller's own personal credentials. */
+/**
+ * Settings catalogs use the Factory's scope or the caller's own personal credentials. The read takes no abort signal, so
+ * a route loader's prefetch is never cancelled under the page that reuses it.
+ */
 export function availableModelsQueryOptions(
   web: FactoryWeb,
   target?: AvailableModelsTarget,
@@ -120,7 +123,7 @@ export function availableModelsQueryOptions(
     queryKey: factoryWebKeys.availableModels(
       target && { factoryProjectId: target.factoryProjectId, scope: target.scope },
     ),
-    queryFn: ({ signal }) => settingsModels(web, target, signal),
+    queryFn: () => settingsModels(web, target),
   });
 }
 
@@ -202,12 +205,16 @@ export function useSetSessionModelMutation(
 
 const MASTRA_GATEWAY_CATALOG_PROVIDER = 'mastra';
 
+/**
+ * Route loaders prefetch the providers and the gateway credits, so neither request takes the query's abort signal:
+ * a cancelled navigation would otherwise abort the request the page is about to reuse.
+ */
 export function providersQueryOptions(
   web: FactoryWeb,
 ): UseQueryOptions<ProvidersResponse, Error, ProvidersResponse, ReturnType<typeof factoryWebKeys.providers>> {
   return queryOptions({
     queryKey: factoryWebKeys.providers(),
-    queryFn: ({ signal }) => web.providers({ signal }),
+    queryFn: () => web.providers(),
   });
 }
 
@@ -260,13 +267,23 @@ export function useConnectMastraGateway() {
 }
 
 /** A payment finished in another tab lands in the balance when the user comes back. */
-export function useMastraGatewayCreditsQuery() {
-  const web = useFactoryWeb();
-  return useQuery<MastraGatewayCredits>({
+export function mastraGatewayCreditsQueryOptions(
+  web: FactoryWeb,
+): UseQueryOptions<
+  MastraGatewayCredits,
+  Error,
+  MastraGatewayCredits,
+  ReturnType<typeof factoryWebKeys.mastraGatewayCredits>
+> {
+  return queryOptions({
     queryKey: factoryWebKeys.mastraGatewayCredits(),
-    queryFn: ({ signal }) => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER, { signal }),
+    queryFn: () => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER),
     refetchOnWindowFocus: 'always',
   });
+}
+
+export function useMastraGatewayCreditsQuery() {
+  return useQuery(mastraGatewayCreditsQueryOptions(useFactoryWeb()));
 }
 
 export interface RemoveProviderKeyArgs {
@@ -395,6 +412,52 @@ export function useRenameProviderAccount() {
       web.renameProviderAccount(provider, accountId, label, scope),
     onSuccess: () => invalidateCredentialDependentQueries(queryClient),
   });
+}
+
+/** What a `FactoryWeb` request resolves with. */
+type WebResult<K extends keyof FactoryWeb> = FactoryWeb[K] extends (...args: never[]) => Promise<infer R> ? R : never;
+
+/** The provider credential writes, each a promise that rejects when the server refuses it. */
+export interface ProviderCredentialActions {
+  startOAuth: (args: StartProviderOAuthArgs) => Promise<WebResult<'startProviderOAuth'>>;
+  completeOAuth: (args: CompleteProviderOAuthArgs) => Promise<WebResult<'completeProviderOAuth'>>;
+  pollOAuth: (args: PollProviderOAuthArgs) => Promise<WebResult<'pollProviderOAuth'>>;
+  cancelOAuth: (args: CancelProviderOAuthArgs) => Promise<WebResult<'cancelProviderOAuth'>>;
+  connectGateway: (args: { scope?: 'user' | 'org' }) => Promise<WebResult<'connectProvider'>>;
+  saveKey: (args: SaveProviderKeyArgs) => Promise<WebResult<'saveProviderKey'>>;
+  removeKey: (args: RemoveProviderKeyArgs) => Promise<WebResult<'removeProviderKey'>>;
+  signOut: (args: SignOutProviderOAuthArgs) => Promise<WebResult<'signOutProviderOAuth'>>;
+  removeAccount: (args: RemoveProviderAccountArgs) => Promise<WebResult<'removeProviderAccount'>>;
+  renameAccount: (args: RenameProviderAccountArgs) => Promise<WebResult<'renameProviderAccount'>>;
+}
+
+/**
+ * The provider credential writes as promise actions, for the provider list, its rows, the add-provider drawer, the
+ * API key dialog and the sign-in dialog. Each write refreshes what a credential change affects.
+ */
+export function useProviderCredentialActions(): ProviderCredentialActions {
+  const { mutateAsync: startOAuth } = useStartProviderOAuth();
+  const { mutateAsync: completeOAuth } = useCompleteProviderOAuth();
+  const { mutateAsync: pollOAuth } = usePollProviderOAuth();
+  const { mutateAsync: cancelOAuth } = useCancelProviderOAuth();
+  const { mutateAsync: connectGateway } = useConnectMastraGateway();
+  const { mutateAsync: saveKey } = useSaveProviderKey();
+  const { mutateAsync: removeKey } = useRemoveProviderKey();
+  const { mutateAsync: signOut } = useSignOutProviderOAuth();
+  const { mutateAsync: removeAccount } = useRemoveProviderAccount();
+  const { mutateAsync: renameAccount } = useRenameProviderAccount();
+  return {
+    startOAuth,
+    completeOAuth,
+    pollOAuth,
+    cancelOAuth,
+    connectGateway,
+    saveKey,
+    removeKey,
+    signOut,
+    removeAccount,
+    renameAccount,
+  };
 }
 
 // Voice
