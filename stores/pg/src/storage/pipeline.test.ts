@@ -471,17 +471,19 @@ describe.each([
       expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
     });
 
-    it('takes what the domains pass as Queryable, including the store client outside a transaction', async () => {
-      // Its own pool: recordSent supports only the promise form of connect(), and pool.query uses callbacks.
-      const own = new Pool({ connectionString, pipeline });
-      try {
-        const queryable: Queryable = new PoolAdapter(own);
-        const results = await runFlight(queryable, () => [queryable.none(insert, [1]), queryable.one('SELECT 1 AS n')]);
-        expect(results).toEqual([null, { n: 1 }]);
-        expect(await storedIds()).toEqual([1]);
-      } finally {
-        await own.end();
-      }
+    // A pool-level client would run each statement on its own connection, in autocommit and in no fixed order.
+    it('refuses the store client outside a transaction before running anything', async () => {
+      const queryable: Queryable = db;
+      let called = false;
+      const error = await failure(
+        runFlight(queryable, () => {
+          called = true;
+          return [queryable.none(insert, [1])];
+        }),
+      );
+      expect((error as Error).message).toMatch(/needs a transaction client/);
+      expect(called).toBe(false);
+      expect(await storedIds()).toEqual([]);
     });
 
     it('returns the results in position order on a client without flight', async () => {

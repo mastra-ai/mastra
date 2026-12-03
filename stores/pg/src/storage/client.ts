@@ -254,13 +254,20 @@ export interface TxClient {
  * `fn`, waits for every member to settle, throws the rejection that is first in position order and
  * returns the results in position order. Such a client never pipelines and never commits early:
  * with `commit: true` it sends nothing extra, and the surrounding `tx` commits as it always does.
- * Takes the shape of `Queryable` (`db/run-fencing.ts`), so a `DbClient` passes too and runs sequentially.
+ *
+ * `t` must be a transaction's client. The parameter has the shape of `Queryable`
+ * (`db/run-fencing.ts`) so the domains' helpers can pass theirs, but a pool-level or pinned client
+ * (one with `tx`) throws: there each statement would run on its own, in autocommit and in no fixed
+ * order, and `commit: true` would mean nothing.
  */
 export async function runFlight<const T extends readonly Promise<unknown>[]>(
   t: Omit<TxClient, 'batch'>,
   fn: () => T,
   options?: FlightOptions,
 ): Promise<FlightResults<T>> {
+  if (typeof (t as Partial<DbClient>).tx === 'function') {
+    throw new Error('runFlight needs a transaction client; this one is a pool-level client, outside any transaction.');
+  }
   if (t.flight) return t.flight(fn, options);
   return settleInPositionOrder(fn());
 }
