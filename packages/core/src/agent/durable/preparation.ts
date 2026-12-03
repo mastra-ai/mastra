@@ -15,7 +15,7 @@ import type { MastraMemory } from '../../memory/memory';
 import { isObservationalMemoryEnabled } from '../../memory/types';
 import type { MemoryConfig, MemoryConfig as _MemoryConfig, StorageThreadType } from '../../memory/types';
 import { EntityType, SpanType, createObservabilityContext, getOrCreateSpan } from '../../observability';
-import type { AIModelGenerationSpan, ExportedSpan, Span } from '../../observability';
+import type { AIModelGenerationSpan, ExportedSpan, Span, TracingContext } from '../../observability';
 import type {
   InputProcessorOrWorkflow,
   LLMRequestProcessorOrWorkflow,
@@ -124,6 +124,7 @@ interface DurablePreparationAgent {
     backgroundTaskPolicy?: AgentExecutionOptions<any>['backgroundTaskPolicy'];
     model?: MastraLanguageModel;
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
+    tracingContext?: TracingContext;
   }): Promise<Record<string, CoreTool>>;
   listInputProcessors(requestContext?: RequestContext): Promise<InputProcessorOrWorkflow[]>;
   listOutputProcessors(requestContext?: RequestContext): Promise<OutputProcessorOrWorkflow[]>;
@@ -773,6 +774,8 @@ async function prepareInScope<OUTPUT>(
       backgroundTaskEnabled: Boolean(backgroundTaskManager),
       backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
       model,
+      // Records `agent:prepare-tools` under the run. A resume whose span was not rebuilt records nothing.
+      tracingContext: agentSpan ? { currentSpan: agentSpan } : undefined,
     });
   } catch (error) {
     logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
