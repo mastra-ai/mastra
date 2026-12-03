@@ -149,7 +149,6 @@ import { getSnapshotMemoryInfo } from '../storage';
 import type { GoalObjectiveRecord } from '../storage/domains/thread-state/base';
 import type { ChunkType, MastraAgentNetworkStream, MastraOnFinishCallback } from '../stream';
 import { ChunkFrom } from '../stream';
-import { usesOpenAIStrictJsonSchema } from '../stream/aisdk/v5/execute';
 import type { FullOutput, MastraModelOutput } from '../stream/base/output';
 import type { ToolCallChunk, DelegatedPauseIdentity, MastraStreamTransformOptions } from '../stream/types';
 import { createTool } from '../tools';
@@ -258,7 +257,7 @@ import {
   emitOwnershipClaimedEvent,
   newestLogIndex,
 } from './durable/stream-adapter';
-import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
+import { needsNullToUndefined, toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
 import type {
   DurableAgentRecoveredRun,
   DurableAgentListActiveRunsOptions,
@@ -9018,20 +9017,19 @@ export class Agent<
     // reject null. The wrapper transforms null→undefined for non-required fields before
     // validation, working with any schema type (Zod, ArkType, JSON Schema, etc.).
     //
+    // Enabled when the main model or any fallback model uses strict mode, since a strict fallback
+    // answers optional fields with null too.
+    //
     // Skip when structuredOutput.model is provided because the StructuredOutputProcessor will
     // create its own inner agent call, which will apply its own transform.
     if ('structuredOutput' in options && options.structuredOutput?.schema && !options.structuredOutput?.model) {
-      const structuredOutputModel = llm.getModel();
-      const targetProvider = structuredOutputModel.provider;
-      const targetModelId = structuredOutputModel.modelId;
-
+      const providerOptions = options.providerOptions;
       if (
-        targetProvider.includes('openai') ||
-        targetModelId?.includes('openai') ||
-        usesOpenAIStrictJsonSchema(
-          structuredOutputModel,
-          mergeProviderOptions(options.providerOptions, llm.getProviderOptions()),
-        )
+        llm
+          .getModels()
+          .some(candidate =>
+            needsNullToUndefined(candidate.model, mergeProviderOptions(providerOptions, candidate.providerOptions)),
+          )
       ) {
         options = {
           ...options,
