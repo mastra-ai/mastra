@@ -591,6 +591,7 @@ https://mastra.ai/en/docs/memory/overview`,
    *
    * @returns The saved thread, the unchanged thread when `update` skipped, or `null` when the thread
    * does not exist (or belongs to another `resourceId`).
+   * @experimental
    */
   async updateThreadMetadata({
     threadId,

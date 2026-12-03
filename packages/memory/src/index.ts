@@ -1110,7 +1110,8 @@ export class Memory extends MastraMemory {
    * `update` receives the latest thread and returns the metadata patch, or `undefined` to skip.
    *
    * @returns The saved thread, the unchanged thread when `update` skipped, or `null` when the thread
-   * does not exist.
+   * does not exist or belongs to another `resourceId`.
+   * @experimental
    */
   // No `override` keyword: older `@mastra/core` versions in the peer range do not declare this
   // method on `MastraMemory`, and this source has to compile against them too.

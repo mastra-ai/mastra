@@ -143,7 +143,10 @@ export class MockMemory extends MastraMemory {
     return memoryStorage.saveThread({ thread });
   }
 
-  /** Threads live in this memory's storage, so its `updateThreadMetadata` does the read-modify-write. */
+  /**
+   * Threads live in this memory's storage, so its `updateThreadMetadata` does the read-modify-write.
+   * @experimental
+   */
   override async updateThreadMetadata({
     threadId,
     resourceId,
