@@ -4,31 +4,20 @@ import type { ReactNode } from 'react';
 import { useDatasetItemDraft } from '../../hooks/use-dataset-item-draft';
 import { DatasetItemFields } from '../dataset-item-fields-compound';
 import { AddDatasetItemPendingContext } from './add-dataset-item-pending';
+import { AddItemContextStep } from './add-item-context-step';
+import { AddItemInputStep } from './add-item-input-step';
+import { AddItemStepProgress } from './add-item-step-progress';
+import { AddItemToolMocksStep } from './add-item-tool-mocks-step';
+import { AddItemWizardHeader } from './add-item-wizard-header';
+import { STEP_OF_FIELD, isAddItemField, stepTransition } from './add-item-wizard-steps';
+import type { WizardStep } from './add-item-wizard-steps';
 import { buildAddItemPayload } from './build-add-item-payload';
-import type { AddItemDraft, AddItemError, AddItemField } from './build-add-item-payload';
-import { CollapsibleSettingsRow } from './collapsible-settings-row';
-import { TrajectoryEditor } from './trajectory-editor';
+import type { AddItemDraft, AddItemError } from './build-add-item-payload';
 import { toTrajectoryStepRow } from './trajectory-types';
 import type { TrajectoryExpectation } from './trajectory-types';
-import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
-import { CodeEditor } from '@/ds/components/CodeEditor';
-import {
-  Dialog,
-  DialogAction,
-  DialogBody,
-  DialogCancel,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/ds/components/Dialog';
-import { Field, FieldDescription, FieldError, FieldLabel } from '@/ds/components/Field';
-import { Txt } from '@/ds/components/Txt';
-import { SettingsContainer } from '@/ds/new/settings';
+import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogFooter } from '@/ds/components/Dialog';
 import { usePendingAction } from '@/hooks/use-pending-action';
-import { cn } from '@/lib/utils';
 import { toast } from '@/utils/toast';
 
 /** What the dialog prefills: JSON or plain text in the editors, steps in the trajectory editor. */
@@ -87,58 +76,6 @@ const initialDraft = ({
   };
 };
 
-const TOOL_MOCKS_PLACEHOLDER = `[
-  { "toolName": "getWeather", "args": { "city": "Paris" }, "output": { "temp": 18 } },
-  { "toolName": "getForecast", "args": {}, "output": { "days": 5 }, "matchArgs": "ignore" }
-]`;
-
-/** The keys of the dataset's request context schema, as a JSON object to fill in. */
-const requestContextPlaceholder = (schema: unknown) => {
-  const properties = typeof schema === 'object' && schema !== null && 'properties' in schema ? schema.properties : {};
-  const keys = typeof properties === 'object' && properties !== null ? Object.keys(properties) : [];
-  if (keys.length === 0) return '{ "tenantId": "acme" }';
-  return JSON.stringify(Object.fromEntries(keys.map(key => [key, ''])), null, 2);
-};
-
-type WizardStep = 1 | 2 | 3;
-
-/** Only steps whose fields don't describe themselves carry a description. */
-const STEPS: Record<WizardStep, { title: string; description?: ReactNode; optional?: boolean }> = {
-  1: { title: 'Input and ground truth' },
-  2: {
-    title: 'Tool mocks',
-    optional: true,
-    description:
-      'Return fixed results instead of running the real tools. When the target calls a tool listed here with the same args, it gets your output back. Leave empty to run tools for real.',
-  },
-  3: {
-    title: 'Context and trajectory',
-    optional: true,
-    description:
-      'Pass values to the run, or check the steps the target takes. Leave both off to add the item without them.',
-  },
-};
-
-const GROUND_TRUTH_PLACEHOLDER = '{ "text": "The answer you expect" }';
-
-/** Copying an editor that holds nothing worth copying is noise. */
-const hasContent = (value: string) => !['', '{}'].includes(value.trim());
-
-const STEP_COUNT = Object.keys(STEPS).length;
-
-const STEP_OF_FIELD: Record<AddItemField, WizardStep> = {
-  input: 1,
-  groundTruth: 1,
-  metadata: 1,
-  toolMocks: 2,
-  requestContext: 3,
-  expectedTrajectory: 3,
-};
-
-const isAddItemField = (field: string): field is AddItemField => field in STEP_OF_FIELD;
-
-const stepTransition = 'animate-in fade-in slide-in-from-bottom-2 duration-200 motion-reduce:animate-none';
-
 /**
  * Add an item to a dataset in three steps: the input and its expected answer, tool mocks, then the request
  * context and expected trajectory. Only the first step is required; the others can be left empty.
@@ -157,39 +94,6 @@ export function AddDatasetItemDialogRoot({ open, onOpenChange, children, ...prop
         {children}
       </DialogContent>
     </Dialog>
-  );
-}
-
-function WizardHeader({ step }: { step: WizardStep }) {
-  const { title, description, optional } = STEPS[step];
-
-  return (
-    <DialogHeader key={step} className={stepTransition}>
-      <div className="flex min-w-0 items-center gap-2">
-        <DialogTitle>{title}</DialogTitle>
-        {optional && <Badge size="sm">Optional</Badge>}
-      </div>
-      {description && <DialogDescription>{description}</DialogDescription>}
-    </DialogHeader>
-  );
-}
-
-function StepProgress({ step }: { step: WizardStep }) {
-  return (
-    <div className="mr-auto flex items-center gap-2">
-      <ol className="flex gap-1" aria-label={`Step ${step} of ${STEP_COUNT}`}>
-        {Object.keys(STEPS).map((key, index) => (
-          <li
-            key={key}
-            aria-current={index + 1 === step ? 'step' : undefined}
-            className={cn('h-1 w-6 rounded-full transition-colors', index < step ? 'bg-success-indicator' : 'bg-fill')}
-          />
-        ))}
-      </ol>
-      <Txt as="span" variant="caption" tone="muted" aria-hidden="true">
-        Step {step} of {STEP_COUNT}
-      </Txt>
-    </div>
   );
 }
 
@@ -244,97 +148,42 @@ function AddDatasetItemForm({
     if (added) onOpenChange(false);
   };
 
-  const errorOf = (field: AddItemField) => (errors.form?.field === field ? errors.form.message : undefined);
-
   return (
     <>
-      <WizardHeader step={step} />
+      <AddItemWizardHeader step={step} />
 
       <DialogBody>
         <DatasetItemFields errors={errors}>
           {/* Every step stays mounted so what was entered survives going back and forth. */}
-          <div hidden={step !== 1} className={cn('flex flex-col gap-6', stepTransition)}>
-            {picker}
-
-            <div className="grid items-start gap-5 sm:grid-cols-2">
-              <DatasetItemFields.Input
-                value={draft.input}
-                onChange={edit('input')}
-                label="Input"
-                description="What the target receives when this item runs. JSON or plain text."
-                className="h-[220px]"
-              />
-              <DatasetItemFields.GroundTruth
-                value={draft.groundTruth}
-                onChange={edit('groundTruth')}
-                label="Ground truth"
-                description="The expected answer scorers compare against. JSON or plain text."
-                placeholder={GROUND_TRUTH_PLACEHOLDER}
-                className="h-[220px]"
-              />
-            </div>
-          </div>
-
-          <div hidden={step !== 2} className={stepTransition}>
-            <DatasetItemFields.ToolMocks
-              value={draft.toolMocks}
-              onChange={edit('toolMocks')}
-              label={null}
-              editorLabel="Tool mocks JSON"
-              placeholder={TOOL_MOCKS_PLACEHOLDER}
-              className="h-80"
+          <div hidden={step !== 1} className={stepTransition}>
+            <AddItemInputStep
+              picker={picker}
+              input={draft.input}
+              groundTruth={draft.groundTruth}
+              onInputChange={edit('input')}
+              onGroundTruthChange={edit('groundTruth')}
             />
           </div>
-
+          <div hidden={step !== 2} className={stepTransition}>
+            <AddItemToolMocksStep value={draft.toolMocks} onChange={edit('toolMocks')} />
+          </div>
           <div hidden={step !== 3} className={stepTransition}>
-            <SettingsContainer>
-              <CollapsibleSettingsRow
-                label="Request context"
-                description="Values passed to the target when this item runs."
-                enabled={draft.requestContextEnabled}
-                onEnabledChange={requestContextEnabled => update(() => ({ requestContextEnabled }))}
-                errorMsg={errorOf('requestContext')}
-              >
-                <CodeEditor
-                  value={draft.requestContext}
-                  onChange={edit('requestContext')}
-                  aria-label="Request context JSON"
-                  placeholder={requestContextPlaceholder(target?.requestContextSchema)}
-                  showCopyButton={hasContent(draft.requestContext)}
-                  showFormatButton={hasContent(draft.requestContext)}
-                  className="min-h-[120px]"
-                />
-              </CollapsibleSettingsRow>
-              <CollapsibleSettingsRow
-                label="Expected trajectory"
-                description="The steps the target should take to produce its answer."
-                enabled={draft.trajectoryEnabled}
-                onEnabledChange={trajectoryEnabled => update(() => ({ trajectoryEnabled }))}
-                errorMsg={errorOf('expectedTrajectory')}
-              >
-                <TrajectoryEditor
-                  ordering={draft.ordering}
-                  onOrderingChange={ordering => update(() => ({ ordering }))}
-                  steps={draft.trajectorySteps}
-                  onStepsChange={change => update(current => ({ trajectorySteps: change(current.trajectorySteps) }))}
-                  toolNames={target?.toolNames ?? []}
-                />
-              </CollapsibleSettingsRow>
-            </SettingsContainer>
+            <AddItemContextStep
+              draft={draft}
+              onChange={update}
+              requestContextSchema={target?.requestContextSchema}
+              toolNames={target?.toolNames ?? []}
+            />
           </div>
         </DatasetItemFields>
       </DialogBody>
 
       <DialogFooter>
-        <StepProgress step={step} />
+        <AddItemStepProgress step={step} />
         {step === 1 ? (
           <DialogCancel>Cancel</DialogCancel>
         ) : (
-          <Button
-            variant="ghost"
-            disabled={adding.isRunning}
-            onClick={() => setStep(current => (current - 1) as WizardStep)}
-          >
+          <Button variant="ghost" disabled={adding.isRunning} onClick={() => setStep(step === 3 ? 2 : 1)}>
             Back
           </Button>
         )}

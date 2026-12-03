@@ -1,19 +1,10 @@
-import { createContext, useContext } from 'react';
-import type { FieldErrors } from '../utils/item-field-errors';
-import type { ItemFieldError, ItemJsonField } from '../utils/item-fields';
+import type { ItemJsonField } from '../utils/item-fields';
 import { DatasetFieldErrors } from './dataset-field-errors';
+import { DatasetItemFieldsErrorsContext, useDatasetItemFieldErrors } from './dataset-item-fields-errors';
+import type { DatasetItemFieldsErrors } from './dataset-item-fields-errors';
 import { CodeEditor } from '@/ds/components/CodeEditor';
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/ds/components/Field';
 import { cn } from '@/utils/cn';
-
-export interface DatasetItemFieldsErrors {
-  /** The field the form refused before sending, with why. */
-  form?: ItemFieldError;
-  /** The schema errors the API returned for one field. */
-  api?: FieldErrors;
-}
-
-const ErrorsContext = createContext<DatasetItemFieldsErrors>({});
 
 /** The item fields of a form, sharing the errors each field shows. */
 export function DatasetItemFieldsRoot({
@@ -23,7 +14,7 @@ export function DatasetItemFieldsRoot({
   errors: DatasetItemFieldsErrors;
   children: React.ReactNode;
 }) {
-  return <ErrorsContext.Provider value={errors}>{children}</ErrorsContext.Provider>;
+  return <DatasetItemFieldsErrorsContext.Provider value={errors}>{children}</DatasetItemFieldsErrorsContext.Provider>;
 }
 
 /** Copying an editor that holds nothing worth copying is noise. */
@@ -70,9 +61,7 @@ function JsonField({
   placeholder,
   className,
 }: JsonFieldProps) {
-  const errors = useContext(ErrorsContext);
-  const formError = errors.form?.field === field ? errors.form.message : undefined;
-  const apiErrors = errors.api?.field === field ? errors.api.errors : [];
+  const { formError, apiErrors } = useDatasetItemFieldErrors(field);
   const shownLabel = label === undefined ? defaultLabel : label;
 
   return (

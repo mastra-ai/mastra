@@ -490,6 +490,22 @@ describe('AddDatasetItemDialog', () => {
     });
   });
 
+  describe('when the request context is not a JSON object', () => {
+    it('says why under its editor and stays on the last step', async () => {
+      const { posted } = setupHandlers();
+      renderDialog();
+
+      goToStep(3);
+      toggle('Request context');
+      type('Request context JSON', '["acme"]');
+      click('Add item');
+
+      expect(await screen.findByText('Request context must be a JSON object')).not.toBeNull();
+      expect(currentStep()).toBe('Step 3 of 3');
+      expect(posted).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when request context is filled and switched off', () => {
     it('omits request context from the request', async () => {
       const { posted } = setupHandlers();
@@ -615,6 +631,33 @@ describe('AddDatasetItemDialog', () => {
       expect(screen.getByText(/Required/)).not.toBeNull();
       expect(currentStep()).toBe('Step 1 of 3');
       expect(screen.getByRole('dialog')).not.toBeNull();
+    });
+  });
+
+  describe('when the item changes after the API rejected it', () => {
+    it('drops the errors the API gave, even when an option is switched on', async () => {
+      setupHandlers();
+      server.use(
+        http.post(`${BASE_URL}/api/datasets/dataset-1/items`, () =>
+          HttpResponse.json(
+            { error: 'Validation failed', field: 'input', errors: [{ path: '/prompt', message: 'Required' }] },
+            { status: 400 },
+          ),
+        ),
+      );
+      renderDialog();
+
+      goToStep(3);
+      click('Add item');
+      expect(await screen.findByText(/prompt/)).not.toBeNull();
+
+      goToStep(3);
+      toggle('Expected trajectory');
+      click('Back');
+      click('Back');
+
+      expect(currentStep()).toBe('Step 1 of 3');
+      expect(screen.queryByText(/prompt/)).toBeNull();
     });
   });
 
@@ -748,10 +791,11 @@ describe('AddDatasetItemDialog', () => {
 
       fireEvent.click(await pickerReady());
       const listbox = await screen.findByRole('listbox');
-      const [createOption, firstDataset] = within(listbox).getAllByRole('option');
+      const createOption = within(listbox).getByRole('option', { name: 'Create dataset' });
+      const firstDataset = within(listbox).getByRole('option', { name: 'Weather QA' });
       const separator = createOption.nextElementSibling;
 
-      expect(createOption.textContent).toBe('Create dataset');
+      expect(within(listbox).getAllByRole('option')[0]).toBe(createOption);
       expect(createOption.querySelector('svg')).not.toBeNull();
       expect(separator?.getAttribute('data-slot')).toBe('select-separator');
       expect(separator?.nextElementSibling).toBe(firstDataset);

@@ -15,7 +15,8 @@ export { useDatasetItemsCopy } from './hooks/use-dataset-items-copy';
 export type { NewDatasetFields } from './hooks/use-dataset-items-copy';
 export { copyOfItem } from './utils/dataset-item-copy';
 export { DatasetItemFields } from './components/dataset-item-fields-compound';
-export type { DatasetItemFieldsErrors, DatasetItemJsonFieldProps } from './components/dataset-item-fields';
+export type { DatasetItemJsonFieldProps } from './components/dataset-item-fields';
+export type { DatasetItemFieldsErrors } from './components/dataset-item-fields-errors';
 export {
   parseJsonField,
   parseJsonOrTextField,
