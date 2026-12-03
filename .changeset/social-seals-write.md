@@ -18,6 +18,6 @@ const tools = await agent.listTools();
 const { description, inputSchema } = tools.weather;
 ```
 
-`listTools()` returns the schema the tool was defined with, not a JSON Schema copy.
+`listTools()` returns only the tools configured on the agent, with the schema each was defined with rather than a JSON Schema copy. It does not include tools passed to `prepare()` as `clientTools` or `toolsets`, so read those from the definitions you passed, nor the tools the agent adds from memory, sub-agents, workflows, workspace, skills, knowledge or the browser.
 
 `SerializableToolMetadata.inputSchema` is now optional, and `serializeToolsMetadata` returns the slim record. `serializeToolMetadata` still returns the description and input schema.
