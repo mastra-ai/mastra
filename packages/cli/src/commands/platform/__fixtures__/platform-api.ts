@@ -38,8 +38,18 @@ export async function startPlatformApi() {
   const sandboxes = new Map<string, Sandbox>();
   const threads = new Map<
     string,
-    { resource: string; agentId: string; messages: string[]; replies: string[]; updatedAt: string }
+    {
+      id: string;
+      projectId: string;
+      resource: string;
+      agentId: string;
+      messages: string[];
+      replies: string[];
+      updatedAt: string;
+    }
   >();
+  // Thread IDs are only unique within a project.
+  const threadKey = (projectId: string, threadId: string) => `${projectId}/${threadId}`;
   const commands: { sandboxId: string; command: string; cwd?: string }[] = [];
   const browsers = new Map<
     string,
@@ -200,6 +210,7 @@ export async function startPlatformApi() {
         return send(409, { error: 'Browser session has ended' });
       }
       if (action === '/cdp-url') {
+        if (method !== 'POST') return send(405, { error: 'Method not allowed' });
         return send(200, { url: `wss://cdp.example/${sessionId}?ttl=${body?.ttlSeconds ?? 300}`, expiresAt: null });
       }
       if (action === '/live-view') {
@@ -517,7 +528,9 @@ export async function startPlatformApi() {
       // Memory: a thread belongs to one end user and remembers what they said in it.
       const thread = body.memory?.thread as string | undefined;
       const history = thread
-        ? (threads.get(thread) ?? {
+        ? (threads.get(threadKey(projectId, thread)) ?? {
+            id: thread,
+            projectId,
             resource: body.resourceId as string,
             agentId: agent.id,
             messages: [] as string[],
@@ -531,7 +544,7 @@ export async function startPlatformApi() {
       if (thread && history) {
         history.messages.push(String(body.messages));
         history.updatedAt = new Date(Date.now() + threads.size).toISOString();
-        threads.set(thread, history);
+        threads.set(threadKey(projectId, thread), history);
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       // The model provider fails partway through the reply.
@@ -557,14 +570,19 @@ export async function startPlatformApi() {
 
     // Memory: an end user reads only their own threads with an agent.
     if (rest === '/memory/threads') {
-      const list = [...threads]
-        .filter(([, t]) => t.resource === searchParams.get('resourceId') && t.agentId === searchParams.get('agentId'))
-        .sort(([, a], [, b]) => b.updatedAt.localeCompare(a.updatedAt))
-        .map(([id, t]) => ({ id, resourceId: t.resource, title: `Thread ${id}`, updatedAt: t.updatedAt }));
+      const list = [...threads.values()]
+        .filter(
+          t =>
+            t.projectId === projectId &&
+            t.resource === searchParams.get('resourceId') &&
+            t.agentId === searchParams.get('agentId'),
+        )
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map(({ id, ...t }) => ({ id, resourceId: t.resource, title: `Thread ${id}`, updatedAt: t.updatedAt }));
       return send(200, { threads: list, total: list.length, page: 0, perPage: 100, hasMore: false });
     }
     if ((m = rest.match(/^\/memory\/threads\/([^/]+)\/messages$/))) {
-      const thread = threads.get(decodeURIComponent(m[1]!));
+      const thread = threads.get(threadKey(projectId, decodeURIComponent(m[1]!)));
       if (!thread || thread.resource !== searchParams.get('resourceId'))
         return send(404, { type: 'not_found', title: 'Not Found', status: 404, detail: 'Thread not found' });
       const text = (role: string, value: string, i: number) => ({
@@ -640,9 +658,19 @@ export async function startPlatformApi() {
       resources.set(row.id, row);
       return send(202, { ...row });
     }
+    if ((m = rest.match(/^\/environments\/([^/]+)\/buckets\/([^/]+)$/)) && method === 'DELETE') {
+      const row = resources.get(m[2]!);
+      if (row?.projectId !== projectId || row.type !== 'bucket' || row.environmentId !== m[1]) {
+        return send(404, { error: 'Bucket not found' });
+      }
+      resources.delete(row.id);
+      return send(204);
+    }
     if ((m = rest.match(/^\/buckets\/([^/]+)$/))) {
       const row = resources.get(m[1]!);
-      return row?.projectId === projectId ? send(200, ready(row)) : send(404, { error: 'Bucket not found' });
+      return row?.projectId === projectId && row.type === 'bucket'
+        ? send(200, ready(row))
+        : send(404, { error: 'Bucket not found' });
     }
 
     return send(404, { error: `No route for ${method} ${path}${searchParams.size ? `?${searchParams}` : ''}` });

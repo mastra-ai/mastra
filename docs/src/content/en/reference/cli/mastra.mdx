@@ -517,7 +517,7 @@ Deletes an environment.
 mastra env delete <env>
 ```
 
-`<env>` can be an environment name, slug, or ID. The CLI prompts for confirmation unless `--yes` is passed. It then prints the date until which [`mastra env restore`](#mastra-env-restore) can bring the environment back.
+`<env>` can be an environment name, slug, or ID. The CLI prompts for confirmation unless `--yes` is passed. If the environment can still be restored, the CLI then prints the date until which [`mastra env restore`](#mastra-env-restore) can bring it back, and the command to do it. If the platform removed it immediately, it prints neither and the environment can't be restored.
 
 #### `-y, --yes`
 
@@ -531,7 +531,7 @@ Restores a deleted environment before its undo window closes.
 mastra env restore <environmentId>
 ```
 
-`mastra env list` leaves deleted environments out, so pass the ID that `mastra env delete` printed rather than a name.
+`mastra env list` leaves deleted environments out, so pass the ID from the restore command that `mastra env delete` printed rather than a name.
 
 ### `mastra env restart`
 
@@ -592,7 +592,9 @@ Removes env vars from an environment, leaving every other variable at its stored
 mastra env vars unset <env> OLD_FLAG LEGACY_URL
 ```
 
-`<env>` can be an environment name, slug, or ID, and can be omitted when the project has exactly one environment. The command fails without changing anything if one of the variables isn't set.
+`<env>` can be an environment name, slug, or ID, and can be omitted when the project has exactly one environment. When it's omitted, a first variable name that matches an environment's name, slug, or ID is read as the environment, so pass the environment explicitly in that case. The command fails without changing anything if one of the variables isn't set.
+
+Projects that still read env vars from legacy project settings can't change them with the CLI. The command refuses before changing anything; remove the variable in the Mastra dashboard instead.
 
 ### `mastra env db`
 
@@ -1145,7 +1147,7 @@ List all available scorer templates. Use the ID for the `add` command.
 
 These commands act as the signed-in user (run [`mastra auth login`](#mastra-auth-login) first, or set `MASTRA_API_TOKEN` in CI). The organization comes from `--org`, then `MASTRA_ORG_ID`, then the current organization. The project comes from `--project <id|slug>`, then `MASTRA_PROJECT_ID`, then the `.mastra-project.json` file in the current directory.
 
-Every option is available as a flag, and the commands run unattended in scripts and CI. The exceptions are `projects delete`, `memory delete`, and `knowledge delete`, which can't be undone. They ask you to confirm unless you pass `--yes`, and fail without it when there's no terminal to ask in. Commands that provision something wait until it's ready and exit with an error if provisioning fails. `memory create`, `knowledge create`, and `filesystems create` also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
+Every option is available as a flag, and the commands run unattended in scripts and CI. The exceptions are `projects delete`, `memory delete`, and `knowledge delete`, which can't be undone. They ask you to confirm unless you pass `--yes`, and fail without it when there's no terminal to ask in. `memory create`, `knowledge create`, and `filesystems create` wait until the resource is ready and exit with an error if provisioning fails. They also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
 
 Creating and deleting Memory and Knowledge instances requires the `admin` role in the organization.
 
@@ -1178,7 +1180,7 @@ mastra agents setup
 Creates a managed agent and prints its ID.
 
 ```bash
-mastra agents create --name Support --instructions "Answer billing questions." --model openai/gpt-5-mini
+mastra agents create --name Support --instructions "Answer billing questions." --model __MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__
 ```
 
 #### `--name`
@@ -1195,7 +1197,7 @@ Agent description.
 
 #### `--model`
 
-Gateway model as `provider/model`. Defaults to `openai/gpt-5-mini`.
+Gateway model as `provider/model`. Defaults to `__MANAGED_AGENT_DEFAULT_MODEL__`.
 
 #### `--connection`
 
@@ -1357,7 +1359,7 @@ mastra browsers recordings <sessionId>
 mastra browsers end <sessionId>
 ```
 
-A session ends after `--idle-timeout` seconds without a connection (default 300), after `--max-duration` seconds, or with `browsers end`. `browsers create` also accepts `--stealth`, where the provider supports it.
+A session ends after `--idle-timeout` seconds without a connection (default 300), after `--max-duration` seconds, or with `browsers end`. `browsers create` also accepts `--stealth`, where the provider supports it. It returns without waiting, so the session can still be `starting`: check `browsers show` for `running` before asking for a `cdp-url` or `live-view`.
 
 `browsers live-view` prints a URL to watch the session. Pass `--interactive` to let the viewer interact with the page as well. Some providers, such as Browserbase, only offer an interactive live view, so they need `--interactive`. `browsers cdp-url` prints a Chrome DevTools Protocol URL that tools such as Playwright can connect to. Anyone with either URL can reach the browser until it expires.
 
@@ -1395,7 +1397,7 @@ mastra datasets experiments delete <experimentId>
 Manages the project's Mastra Gateway keys and shows its usage.
 
 ```bash
-mastra gateway keys create ci --model openai/gpt-5-mini --spend-limit 25 --spend-reset month
+mastra gateway keys create ci --model __MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__ --spend-limit 25 --spend-reset month
 mastra gateway keys list
 mastra gateway keys budget <keyId>
 mastra gateway keys update <keyId> --label nightly --no-spend-limit

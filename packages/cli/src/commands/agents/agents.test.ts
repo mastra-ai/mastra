@@ -48,7 +48,8 @@ describe('mastra agents', () => {
       'Support here. You asked: It was for March (earlier you said: Where is my invoice?)',
     ]);
 
-    const [thread, history] = [...platform.threads].at(-1)!;
+    const history = [...platform.threads.values()].at(-1)!;
+    const thread = history.id;
     expect(history).toMatchObject({ resource: 'user-1', messages: ['Where is my invoice?', 'It was for March'] });
 
     // The printed resume command continues the same conversation.

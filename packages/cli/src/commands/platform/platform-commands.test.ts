@@ -42,8 +42,10 @@ describe('mastra projects', () => {
 
   it('targets a project by its slug', async () => {
     delete cli.env.MASTRA_PROJECT_ID;
-    const memory = await cli.json<{ id: string }>(['memory', 'create', 'notes', '--project', 'research-bot']);
-    expect(platform.resources.get(memory.id)?.projectId).toBe(projectId);
+    // Its own name, so a project another test left behind can't share the slug.
+    const target = await cli.json<{ id: string; slug: string }>(['projects', 'create', 'Slug Target']);
+    const memory = await cli.json<{ id: string }>(['memory', 'create', 'notes', '--project', target.slug]);
+    expect(platform.resources.get(memory.id)?.projectId).toBe(target.id);
   }, 120_000);
 });
 
@@ -57,6 +59,9 @@ describe('provisioning commands', () => {
     expect((await cli.json<{ id: string }[]>(['memory', 'list'])).map(i => i.id)).toEqual([memory.id]);
     expect((await cli.json<{ id: string }[]>(['knowledge', 'list'])).map(i => i.id)).toEqual([knowledge.id]);
     expect((await cli.json<{ id: string }[]>(['filesystems', 'list'])).map(i => i.id)).toEqual([filesystem.id]);
+
+    await cli.json(['filesystems', 'delete', filesystem.id]);
+    expect(await cli.json<unknown[]>(['filesystems', 'list'])).toEqual([]);
   }, 180_000);
 
   it('returns while still provisioning with --no-wait', async () => {
