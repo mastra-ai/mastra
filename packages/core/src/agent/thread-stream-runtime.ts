@@ -6481,8 +6481,17 @@ export class AgentThreadStreamRuntime {
       );
     }
     if (!lease.acquired) {
-      restoreParkedRenewal();
-      throw new AgentThreadLeaseConflictError(runId, lease.owner ?? 'another owner');
+      // The owner a refused move reports can predate the refusal (a transfer reports the owner its acquire found), so
+      // it is read again and settled like a failed call: the parked renewal comes back only for a lease the parked run
+      // can still hold.
+      lease = await this.#settleFailedParkedLeaseMove(
+        resolvedPubSub,
+        key,
+        owner,
+        heldOwner,
+        new AgentThreadLeaseConflictError(runId, lease.owner ?? 'another owner'),
+        restoreParkedRenewal,
+      );
     }
     // The run may have been aborted (and its record dropped) while the lease was being taken. Give back
     // only this lease; a newer registration of the run owns and renews its own.
@@ -6503,9 +6512,10 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
-   * Decide what a lease move whose call failed did. The backend may have committed the transfer and lost only its
-   * reply, so the lease owner is read before anything is restored: renewing the parked owner after a committed move
-   * would be refused on every tick and leave the lease to expire.
+   * Decide what a lease move that failed or was refused did. The backend may have committed the transfer and lost only
+   * its reply, and a refusal may report an owner that has since changed, so the lease owner is read before anything is
+   * restored: renewing the parked owner after a committed move would be refused on every tick and leave the lease to
+   * expire, and renewing it against another holder's lease would be refused too.
    * - Under the resume's `owner`: the move happened, and the resume goes on with the lease.
    * - Under the parked `heldOwner`, free, or unreadable: the parked renewal is restored and `error` is thrown.
    * - Under anyone else: that holder's lease is left alone and `error` is thrown.

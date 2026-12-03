@@ -564,6 +564,8 @@ describe('thread identity on durable execution claims', () => {
     { failure: 'fails after the lease was lost', after: 'parked renewal restored' },
     // Another run took the thread meanwhile: its lease is left alone, and the parked run renews nothing.
     { failure: 'fails after another run took the thread', after: 'another holder' },
+    // The same when the backend refuses the transfer because another run took the thread just before it.
+    { failure: 'refuses the transfer after another run took the thread', after: 'another holder' },
   ] as const)(
     'a resume whose lease move $failure runs nothing and leaves the run parked',
     async ({ failure, after }) => {
@@ -577,20 +579,20 @@ describe('thread identity on durable execution claims', () => {
       api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
         if (failed || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
         failed = true;
-        if (failure === 'refuses the transfer') return false;
         if (failure === 'fails and the owner read gets no answer') api.connection.holdLeaseRead = leaseRead.promise;
-        if (failure === 'fails after the lease was lost' || failure === 'fails after another run took the thread') {
+        if (failure.endsWith('the lease was lost') || failure.endsWith('another run took the thread')) {
           await c.leases.releaseLease(c.threadKey, parkedOwner);
         }
-        if (failure === 'fails after another run took the thread') {
+        if (failure.endsWith('another run took the thread')) {
           await c.leases.acquireLease(c.threadKey, ANOTHER_HOLDER, 60_000);
         }
+        if (failure.startsWith('refuses')) return false;
         throw unavailable;
       };
 
       const renewalsBefore = api.connection.renewals.length;
       const refused = api.agent.approveToolCall({ runId, toolCallId: 'call-step' });
-      if (failure === 'refuses the transfer') {
+      if (failure.startsWith('refuses')) {
         await expect(refused).rejects.toMatchObject({ name: 'AgentThreadLeaseConflictError' });
       } else {
         await expect(refused).rejects.toThrow(unavailable.message);
