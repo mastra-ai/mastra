@@ -605,6 +605,20 @@ describe.each([
       expect(sqlOf(sent).at(-1)).toBe('COMMIT');
     });
 
+    it('runs after savepoints that closed, whether they succeeded or threw', async () => {
+      await db.tx(async t => {
+        await savepointOf(t)('ok', () => t.none(insert, [1]));
+        await savepointOf(t)('failing', async () => {
+          await t.none(insert, [2]);
+          throw new Error('savepoint callback failed');
+        }).catch(() => undefined);
+        await t.flight!(() => [t.none(insert, [3])], { commit: true });
+      });
+      expect(await storedIds()).toEqual([1, 3]);
+      expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toHaveLength(1);
+      expect(sqlOf(sent).at(-1)).toBe('COMMIT');
+    });
+
     it('ends the transaction: a later flight throws', async () => {
       const error = await failure(
         db.tx(async t => {
