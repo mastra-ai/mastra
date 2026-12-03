@@ -27,17 +27,22 @@ export function withPublicLiveErrors<T>(value: T): T {
 }
 
 /**
- * Looks where a chunk keeps errors: `payload.error`, a failed workflow's `payload.metadata.error`, and a
- * finish's failed tool calls in `payload.output.steps[].content[]`. Never mutates the chunk.
+ * Looks where a chunk keeps errors: `payload.error`, a failed workflow's `payload.metadata.error`, a finish's
+ * failed tool calls in `payload.output.steps[].content[]`, and the chunk's own `error` on an AI SDK v4 error part,
+ * which a sub-agent on a v1 model streams. Only a finish or step-finish holds a step summary in `payload.output`;
+ * elsewhere it is a tool's or a step's own value. Never mutates the chunk.
  */
 function withPublicErrors<T>(chunk: T, rewrites: (error: unknown) => boolean): T {
   if (!chunk || typeof chunk !== 'object') return chunk;
-  const { payload } = chunk as { payload?: unknown };
-  if (!payload || typeof payload !== 'object') return chunk;
+  const { type, payload } = chunk as { type?: unknown; payload?: unknown };
+  const publicChunk = type === 'error' ? withPublicError(chunk, rewrites) : chunk;
+  if (!payload || typeof payload !== 'object') return publicChunk;
   let publicPayload = withPublicError(payload as Record<string, unknown>, rewrites);
   publicPayload = withField(publicPayload, 'metadata', withPublicError(publicPayload.metadata, rewrites));
-  publicPayload = withField(publicPayload, 'output', withPublicStepErrors(publicPayload.output, rewrites));
-  return publicPayload === payload ? chunk : { ...chunk, payload: publicPayload };
+  if (type === 'finish' || type === 'step-finish') {
+    publicPayload = withField(publicPayload, 'output', withPublicStepErrors(publicPayload.output, rewrites));
+  }
+  return publicPayload === payload ? publicChunk : { ...publicChunk, payload: publicPayload };
 }
 
 function withPublicError<T>(holder: T, rewrites: (error: unknown) => boolean): T {
