@@ -2517,7 +2517,8 @@ export class Agent<
    * held when that resolution started: the same keys, each with the same value by identity. Any
    * `set`, `delete` or `clear` since then, by anyone (preparation, an input processor, a resolver,
    * a tools callback), makes the next call resolve again. A value changed in place (a field of an
-   * object stored under a key) is not seen. Once a second scope opens on an object that already
+   * object stored under a key) is not seen, and neither is state a resolver reads from outside the
+   * context (a closure, a module variable, the `mastra` instance). Once a second scope opens on an object that already
    * has one, nothing is cached for that object until all of them have closed, so overlapping
    * preparations never share or invalidate each other's resolutions. A rejected resolution is
    * dropped, so the next call runs the resolver again.
