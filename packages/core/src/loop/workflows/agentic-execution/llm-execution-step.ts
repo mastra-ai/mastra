@@ -1255,30 +1255,35 @@ function carriedFallbackModelIndex(
   return byId >= 0 ? byId : carried.fallbackModelIndex || 0;
 }
 
+/**
+ * True when a resumed run found its model by id at another position than the one it saved: the
+ * list came back in another order, so the entries now ahead of that model were not tried yet.
+ */
+function resumedInAnotherOrder(
+  models: ModelManagerModelConfig[],
+  carried: { fallbackModelIndex?: number; fallbackModelId?: string },
+): boolean {
+  const saved = carried.fallbackModelIndex ?? 0;
+  if (carried.fallbackModelId === undefined || models[saved]?.id === carried.fallbackModelId) return false;
+  return models.some(candidate => candidate.id === carried.fallbackModelId);
+}
+
 function executeStreamWithFallbackModels<T>(
   models: ModelManagerModelConfig[],
   logger?: IMastraLogger,
   startIndex = 0,
   throwIfInterrupted?: () => void,
+  tryEntriesBeforeStart = false,
 ): ExecuteStreamModelManager<T> {
   return async callback => {
-    let index = startIndex;
+    const order = [...models.slice(startIndex), ...(tryEntriesBeforeStart ? models.slice(0, startIndex) : [])];
     let finalResult: T | undefined;
-
-    let done = false;
     let lastError: unknown;
-    for (const modelConfig of models.slice(startIndex)) {
-      index++;
-
-      if (done) {
-        break;
-      }
-
+    for (const [attempt, modelConfig] of order.entries()) {
       try {
-        const isLastModel = index === models.length;
-        const result = await callback(modelConfig, isLastModel);
-        finalResult = result;
-        done = true;
+        const isLastModel = attempt === order.length - 1;
+        finalResult = await callback(modelConfig, isLastModel);
+        break;
       } catch (err) {
         throwIfInterrupted?.();
         // TripWire errors should be re-thrown immediately - they are intentional aborts
@@ -1296,14 +1301,14 @@ function executeStreamWithFallbackModels<T>(
 
         lastError = err;
 
-        const nextModel = models[index];
+        const nextModel = order[attempt + 1];
         if (nextModel) {
           logger?.warn(`Model ${modelConfig.model.modelId} failed; falling back to ${nextModel.model.modelId}`, {
             error: err,
             modelId: modelConfig.model.modelId,
             nextModelId: nextModel.model.modelId,
-            attempt: index,
-            totalModels: models.length,
+            attempt: attempt + 1,
+            totalModels: order.length,
           });
         } else {
           logger?.error(`Error executing model ${modelConfig.model.modelId}`, err);
@@ -1734,6 +1739,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         logger,
         activeFallbackModelIndex,
         throwIfInterrupted,
+        resumedInAnotherOrder(models, inputData),
       )(async (modelConfig, isLastModel) => {
         // The entry itself, not its id: two entries can share an id.
         activeFallbackModelIndex = models.indexOf(modelConfig);
