@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
-import type { CreateMemoryThreadResponse } from '@mastra/client-js';
+import type { CreateMemoryThreadResponse, ModelCatalogEntry } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { useQuery } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
@@ -336,6 +336,76 @@ describe('ManagedAgentSessionProvider', () => {
     const sent = JSON.stringify(thread.requests.find(request => request.path === 'send-message')?.body);
     expect(sent).toContain('"model":"anthropic/claude-sonnet-4-5"');
     expect(sent).toContain('"providerOptions":{"anthropic"');
+  });
+
+  describe('when the thread model goes through the Mastra gateway', () => {
+    const sendWithThinking = async (modelId: string, catalog: ModelCatalogEntry[]) => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      let catalogServed = false;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
+          HttpResponse.json({
+            id: THREAD,
+            title: 'Notes',
+            resourceId: RESOURCE,
+            metadata: { sessionModel: { modelId, thinkingLevel: 'high' } },
+          }),
+        ),
+        http.get(`${TEST_BASE_URL}/web/config/models`, () => {
+          catalogServed = true;
+          return HttpResponse.json({ models: catalog });
+        }),
+      );
+      renderSession();
+      await thread.ready();
+      await waitFor(() => expect(catalogServed).toBe(true));
+
+      const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+        'textbox',
+      );
+      await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+      await user.type(composer, 'Ship it{Enter}');
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      const body = thread.requests.find(request => request.path === 'send-message')?.body as {
+        ifIdle?: { streamOptions?: { providerOptions?: Record<string, unknown> } };
+      };
+      return body.ifIdle?.streamOptions?.providerOptions;
+    };
+
+    const catalogEntry = (
+      id: string,
+      modelName: string,
+      reasoningOptions: ModelCatalogEntry['reasoningOptions'],
+    ): ModelCatalogEntry => ({
+      id,
+      provider: 'mastra',
+      modelName,
+      hasApiKey: true,
+      reasoningOptions,
+    });
+
+    it('asks the gateway to think for a model the catalog says can reason', async () => {
+      const providerOptions = await sendWithThinking('mastra/openai/gpt-5-mini', [
+        catalogEntry('mastra/openai/gpt-5-mini', 'gpt-5-mini', [
+          { type: 'effort', values: ['minimal', 'low', 'medium', 'high'] },
+        ]),
+      ]);
+
+      expect(providerOptions).toEqual({
+        openai: { reasoningEffort: 'high' },
+        openrouter: { reasoning: { effort: 'high' } },
+      });
+    });
+
+    // The gateway answers `reasoning` on gpt-4o-mini with 403 no_eligible_route.
+    it('never asks the gateway to think for a model the catalog lists without reasoning', async () => {
+      const providerOptions = await sendWithThinking('mastra/openai/gpt-4o-mini', [
+        catalogEntry('mastra/openai/gpt-4o-mini', 'gpt-4o-mini', []),
+      ]);
+
+      expect(providerOptions?.openrouter).toBeUndefined();
+    });
   });
 
   it('keeps the rest of the thread metadata when the thinking level changes on a thread past the first page', async () => {
