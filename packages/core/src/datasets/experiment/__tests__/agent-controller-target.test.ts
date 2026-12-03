@@ -15,6 +15,7 @@ import { createScorer } from '../../../evals/base';
 import type { ScorerRunInputForAgent } from '../../../evals/types';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
+import type { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
 

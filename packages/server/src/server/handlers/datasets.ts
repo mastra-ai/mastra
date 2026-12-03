@@ -102,17 +102,19 @@ async function assertCanExecuteAgentController(
   // The session checks the server FGA provider itself; a Studio caller's provider is only checked by routes.
   const studioFga = studio ? mastra.getStudio?.()?.fga : undefined;
   const user = context.get('user');
+  // The session's own check names the controller by its id, which can differ from its registration key.
+  const resourceId = mastra.getAgentController(controllerId)?.id ?? controllerId;
   if (
     studioFga &&
     user &&
     !(await studioFga.check(user, {
-      resource: { type: 'agent-controller', id: controllerId },
+      resource: { type: 'agent-controller', id: resourceId },
       permission: 'agent-controller:execute',
-      context: { resourceId: controllerId, requestContext: context },
+      context: { resourceId, requestContext: context },
     }))
   ) {
     throw new HTTPException(403, {
-      message: `FGA authorization denied: cannot agent-controller:execute on agent-controller:${controllerId}`,
+      message: `FGA authorization denied: cannot agent-controller:execute on agent-controller:${resourceId}`,
     });
   }
 }

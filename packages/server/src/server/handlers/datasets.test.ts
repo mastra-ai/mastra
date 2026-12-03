@@ -2896,8 +2896,9 @@ describe('Datasets Handlers', () => {
       let canRunController = false;
       (mastra as any).getStudio = () => ({
         fga: {
-          check: async (_user: unknown, { resource }: { resource: { type: string } }) =>
-            resource.type !== 'agent-controller' || canRunController,
+          // Grants name the controller by its id ('code-controller'), not its registration key ('code').
+          check: async (_user: unknown, { resource }: { resource: { type: string; id: string } }) =>
+            resource.type !== 'agent-controller' || (canRunController && resource.id === 'code-controller'),
         },
       });
       const dataset = await mastra.datasets.create({ name: 'code tasks' });
