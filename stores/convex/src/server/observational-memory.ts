@@ -665,7 +665,11 @@ export async function handleObservationalMemoryOperation(
     case 'omUpdateBufferedReflection': {
       const doc = requireRecord(await findRecordById(ctx, convexTable, request.id), request.id);
 
-      if (!shouldReplaceBufferedReflection(doc, request.reflectedObservationLineCount)) return { ok: true };
+      const stored = {
+        bufferedReflection: doc.bufferedReflection,
+        reflectedObservationLineCount: doc.reflectedObservationLineCount,
+      };
+      if (!shouldReplaceBufferedReflection(stored, request.reflectedObservationLineCount)) return { ok: true };
       await ctx.db.patch(doc._id, {
         bufferedReflection: request.reflection,
         bufferedReflectionTokens: request.tokenCount,
