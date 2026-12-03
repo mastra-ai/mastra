@@ -28,9 +28,10 @@ export interface CsvImportMappingProps {
   csv: ParsedCSV;
   /** The dataset's schemas: the mapped rows are validated against them. */
   schemas: Schemas;
-  /** The mapping picked before, when coming back from the review. */
+  /** The mapping picked before, when coming back to this step. */
   initialMapping?: ColumnMapping;
-  onBack: () => void;
+  /** Goes back to the preview with the columns as assigned so far, to restore them on the way back in. */
+  onBack: (mapping: ColumnMapping) => void;
   /** The mapping is complete and at least one row passed the schemas. */
   onMapped: (mapping: ColumnMapping, items: CsvImportItem[], validation: CsvValidationResult) => void;
 }
@@ -56,7 +57,7 @@ export function CsvImportMapping({ csv, schemas, initialMapping, onBack, onMappe
       title="Map Columns"
       footer={
         <>
-          <Button onClick={onBack}>Back</Button>
+          <Button onClick={() => onBack(mapping)}>Back</Button>
           <DialogAction onConfirm={validate} disabled={!isInputMapped}>
             {hasSchemas ? 'Validate' : 'Next'}
           </DialogAction>

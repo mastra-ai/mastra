@@ -3,7 +3,8 @@ import { fireEvent, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { CsvValidationResult } from '../../../utils/csv-validation';
-import { CsvImportComplete, CsvImportProgress } from '../csv-import-outcome';
+import { CsvImportMapping } from '../csv-import-mapping';
+import { CsvImportComplete, CsvImportFailed, CsvImportProgress } from '../csv-import-outcome';
 import { CsvImportReview } from '../csv-import-review';
 import { Dialog, DialogContent } from '@/ds/components/Dialog';
 import { renderWithProviders } from '@/test/render';
@@ -81,18 +82,51 @@ describe('CsvImportProgress', () => {
 describe('CsvImportComplete', () => {
   describe('when the host added every item', () => {
     it('says how many were imported', () => {
-      inDialog(<CsvImportComplete imported={2} failed={0} onDone={vi.fn()} />);
+      inDialog(<CsvImportComplete imported={2} onDone={vi.fn()} />);
 
       expect(screen.getByText('2 items imported')).toBeTruthy();
       expect(screen.queryByText(/error/)).toBeNull();
     });
   });
+});
 
-  describe('when the host failed to add them', () => {
-    it('counts the errors', () => {
-      inDialog(<CsvImportComplete imported={0} failed={2} onDone={vi.fn()} />);
+describe('CsvImportFailed', () => {
+  describe('when the host failed to add the items', () => {
+    it('says why and that nothing was imported, and only closes', () => {
+      const onClose = vi.fn();
+      inDialog(<CsvImportFailed count={2} reason="Storage unavailable" onClose={onClose} />);
 
-      expect(screen.getByText('(2 errors)')).toBeTruthy();
+      expect(screen.getByText('None of the 2 items were imported')).toBeTruthy();
+      expect(screen.getByText('Storage unavailable')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+      expect(onClose).toHaveBeenCalledOnce();
+    });
+  });
+});
+
+describe('CsvImportMapping', () => {
+  describe('when the user goes back to the preview', () => {
+    it('hands back the columns as assigned, to restore them on the way back in', () => {
+      const onBack = vi.fn();
+      const mapping = { question: 'input', answer: 'groundTruth' } as const;
+      inDialog(
+        <CsvImportMapping
+          csv={{
+            headers: ['question', 'answer'],
+            data: [{ question: 'What is 2+2?', answer: '4' }],
+            errors: [],
+            warnings: [],
+          }}
+          schemas={{}}
+          initialMapping={mapping}
+          onBack={onBack}
+          onMapped={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+
+      expect(onBack).toHaveBeenCalledWith(mapping);
     });
   });
 });

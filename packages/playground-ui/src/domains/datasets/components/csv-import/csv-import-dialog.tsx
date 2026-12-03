@@ -3,7 +3,7 @@
 import type { BatchInsertDatasetItemsParams, DatasetRecord } from '@mastra/client-js';
 import { keepValidItems } from '../../utils/csv-import';
 import { CsvImportMapping } from './csv-import-mapping';
-import { CsvImportComplete, CsvImportProgress } from './csv-import-outcome';
+import { CsvImportComplete, CsvImportFailed, CsvImportProgress } from './csv-import-outcome';
 import { CsvImportPreview } from './csv-import-preview';
 import { CsvImportReview } from './csv-import-review';
 import { CsvImportUpload } from './csv-import-upload';
@@ -38,9 +38,10 @@ export function CSVImportDialog({ dataset, onImport, open, onOpenChange, onSucce
     goTo({ step: 'importing', total: valid.length });
     try {
       await onImport(valid);
-      goTo({ step: 'complete', imported: valid.length, failed: 0, skipped });
-    } catch {
-      goTo({ step: 'complete', imported: 0, failed: valid.length, skipped });
+      goTo({ step: 'complete', imported: valid.length, skipped });
+    } catch (error) {
+      const reason = error instanceof Error && error.message ? error.message : 'The import failed.';
+      goTo({ step: 'failed', count: valid.length, reason });
     }
   };
 
@@ -57,7 +58,11 @@ export function CSVImportDialog({ dataset, onImport, open, onOpenChange, onSucce
         return <CsvImportUpload onParsed={csv => goTo({ step: 'preview', csv })} />;
       case 'preview':
         return (
-          <CsvImportPreview csv={state.csv} onBack={reset} onNext={() => goTo({ step: 'mapping', csv: state.csv })} />
+          <CsvImportPreview
+            csv={state.csv}
+            onBack={reset}
+            onNext={() => goTo({ step: 'mapping', csv: state.csv, mapping: state.mapping })}
+          />
         );
       case 'mapping':
         return (
@@ -65,7 +70,7 @@ export function CSVImportDialog({ dataset, onImport, open, onOpenChange, onSucce
             csv={state.csv}
             schemas={dataset}
             initialMapping={state.mapping}
-            onBack={() => goTo({ step: 'preview', csv: state.csv })}
+            onBack={mapping => goTo({ step: 'preview', csv: state.csv, mapping })}
             onMapped={(mapping, items, validation) =>
               goTo({ step: 'review', csv: state.csv, mapping, items, validation })
             }
@@ -83,7 +88,9 @@ export function CSVImportDialog({ dataset, onImport, open, onOpenChange, onSucce
       case 'importing':
         return <CsvImportProgress total={state.total} />;
       case 'complete':
-        return <CsvImportComplete imported={state.imported} failed={state.failed} onDone={() => finish(state)} />;
+        return <CsvImportComplete imported={state.imported} onDone={() => finish(state)} />;
+      case 'failed':
+        return <CsvImportFailed count={state.count} reason={state.reason} onClose={() => onOpenChange(false)} />;
     }
   })();
 

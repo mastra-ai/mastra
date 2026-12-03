@@ -21,17 +21,16 @@ export function CsvImportProgress({ total }: { total: number }) {
 
 export interface CsvImportCompleteProps {
   imported: number;
-  failed: number;
   onDone: () => void;
 }
 
-/** Step 5: how many items made it, and how many the host failed to add. */
-export function CsvImportComplete({ imported, failed, onDone }: CsvImportCompleteProps) {
+/** Step 5: how many items made it. */
+export function CsvImportComplete({ imported, onDone }: CsvImportCompleteProps) {
   return (
     <CsvImportStepFrame title="Import Complete" footer={<DialogAction onConfirm={onDone}>Done</DialogAction>}>
       <div className="flex flex-col items-center gap-4 py-5">
         <Txt as="p" variant="display">
-          {failed === 0 ? '✓' : '⚠'}
+          ✓
         </Txt>
         <div className="text-center">
           <Txt as="p" variant="heading" tone="faint">
@@ -39,12 +38,35 @@ export function CsvImportComplete({ imported, failed, onDone }: CsvImportComplet
           </Txt>
           <Txt as="p" variant="body" tone="muted" className="mt-1">
             {items(imported)} imported
-            {failed > 0 && (
-              <span className="text-destructive-foreground">
-                {' '}
-                ({failed} error{failed === 1 ? '' : 's'})
-              </span>
-            )}
+          </Txt>
+        </div>
+      </div>
+    </CsvImportStepFrame>
+  );
+}
+
+export interface CsvImportFailedProps {
+  /** How many items the import tried to add. */
+  count: number;
+  /** Why the host could not add them. */
+  reason: string;
+  onClose: () => void;
+}
+
+/** Step 5 when the host could not add the items: nothing was imported, and why. */
+export function CsvImportFailed({ count, reason, onClose }: CsvImportFailedProps) {
+  return (
+    <CsvImportStepFrame title="Import Failed" footer={<DialogAction onConfirm={onClose}>Done</DialogAction>}>
+      <div role="alert" className="flex flex-col items-center gap-4 py-5">
+        <Txt as="p" variant="display">
+          ⚠
+        </Txt>
+        <div className="text-center">
+          <Txt as="p" variant="heading" tone="faint">
+            None of the {items(count)} were imported
+          </Txt>
+          <Txt as="p" variant="body" className="mt-1 text-destructive-foreground">
+            {reason}
           </Txt>
         </div>
       </div>
