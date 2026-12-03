@@ -126,12 +126,15 @@ async function runTurn(
     structuredOutput,
     outputProcessors,
     inputProcessors,
+    callOutputProcessors,
     cache,
   }: {
     model: LanguageModelV2;
     structuredOutput: PublicStructuredOutputOptions<any>;
     outputProcessors?: OutputProcessor[];
     inputProcessors?: Processor[];
+    /** Output processors passed with the call, which replace the agent's own. */
+    callOutputProcessors?: OutputProcessor[];
     cache?: InMemoryServerCache;
   },
 ) {
@@ -148,7 +151,11 @@ async function runTurn(
 
   const runId = `so-producer-run-${engine}-${Math.random().toString(36).slice(2)}`;
   const tail = await tailRunStream(pubsub, runId);
-  const result = await wrapper.stream('go', { runId, structuredOutput });
+  const result = await wrapper.stream('go', {
+    runId,
+    structuredOutput,
+    ...(callOutputProcessors ? { outputProcessors: callOutputProcessors } : {}),
+  });
   const chunks: ChunkType<any>[] = [];
   for await (const chunk of result.output.fullStream) chunks.push(chunk);
   const full = await result.output
@@ -226,6 +233,22 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
 
     expect(full.object).toEqual({ city: 'Lyon' });
     expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([{ city: 'Lyon' }]);
+  });
+
+  // The process that prepared the run holds the call's own output processors and runs them on the
+  // step, so it still builds the object itself, from the processed text. Only a worker without them
+  // leaves the build to the reader.
+  it('builds the object where the call-time output processors run', async () => {
+    const { tail, full, chunks } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ city: 'Paris' }), 1),
+      structuredOutput: { schema: z.object({ city: z.string() }) },
+      callOutputProcessors: [rewriteText('Paris', 'Lyon')],
+    });
+
+    expect(full.object).toEqual({ city: 'Lyon' });
+    expect(chunks.filter(chunk => chunk.type === 'object-result')).toHaveLength(1);
+    expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([{ city: 'Lyon' }]);
+    expect(tail.ofType('text-delta').every(event => event.structuredOutputBuilt === true)).toBe(true);
   });
 
   // The starting process holds the caller's live schema, so it validates with the transform. The
