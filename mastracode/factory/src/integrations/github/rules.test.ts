@@ -9236,6 +9236,39 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       });
     });
 
+    // The project links several repositories; the alert is another repository's (`acme/other`),
+    // and the pull request is `acme/repo`'s.
+    it.each([
+      ['Factory recorded opening it from the card', true],
+      ["it is on the card's own branch", false],
+    ])(
+      "keeps a pull request off another repository's Dependabot alert card, though %s",
+      async (_why, recorded) => {
+        const h = await harness('read');
+        const work = await h.card(
+          {
+            ...dependabotAlert,
+            externalSource: {
+              ...dependabotAlert.externalSource,
+              externalId: 'acme/other#dependabot-5',
+              url: 'https://github.com/acme/other/security/dependabot/5',
+            },
+            metadata: { ...dependabotAlert.metadata, identifier: 'acme/other#dependabot-5', repository: 'acme/other' },
+          },
+          'execute',
+        );
+        if (recorded) await h.provenance(work.id);
+
+        await h.open(FACTORY_LOGIN, branchOf(work));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(2);
+        const alert = cards.find(card => card.id === work.id)!;
+        expect(alert).toMatchObject({ stages: ['execute'] });
+        expect(sourceTypes(alert)).toEqual(['dependabot-alert']);
+      },
+    );
+
     it("gives Factory's pull request a card of its own when the card that wrote it is already Done", async () => {
       const h = await harness('read');
       const work = await h.card(sourceless, 'done');
