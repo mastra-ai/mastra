@@ -295,6 +295,8 @@ function isStaleRequest(expiresAt: number | undefined): boolean {
 /** Thread lease TTL and renew interval; shared with the durable execution lease. */
 const AGENT_THREAD_LEASE_TTL_MS = AGENT_LEASE_TTL_MS;
 const AGENT_THREAD_LEASE_RENEW_INTERVAL_MS = AGENT_LEASE_RENEW_INTERVAL_MS;
+/** How long a resume waits for the lease backend to move a parked run's lease before it gives up. */
+const PARKED_LEASE_MOVE_WAIT_MS = 2 * AGENT_THREAD_LEASE_TTL_MS;
 const DURABLE_THREAD_CLAIM_WAIT_MS = 5_000;
 const DURABLE_THREAD_CLAIM_POLL_MS = 100;
 /**
@@ -6489,7 +6491,13 @@ export class AgentThreadStreamRuntime {
       // back, instead of the first renewal finding it gone and aborting the resumed run.
       askedAt = Date.now();
       // Same run, newer generation: the lease is transferred from the parked owner without the key going empty.
-      lease = await this.#acquireThreadLease(resolvedPubSub, key, runId, owner);
+      const answered = await this.#acquireParkedLeaseInTime(resolvedPubSub, key, runId, owner, heldOwner);
+      if (!answered) {
+        throw new Error(
+          `The thread lease backend did not answer within ${PARKED_LEASE_MOVE_WAIT_MS} ms while resuming run ${runId}`,
+        );
+      }
+      lease = answered;
     } catch (error) {
       lease = await this.#settleFailedParkedLeaseMove(
         resolvedPubSub,
@@ -6573,21 +6581,62 @@ export class AgentThreadStreamRuntime {
       throw new AgentThreadLeaseConflictError(runId, current);
     }
     const askedAt = Date.now();
-    const lease = await this.#acquireThreadLease(pubsub, key, runId, owner).catch(() => ({ acquired: false }));
-    if (lease.acquired && Date.now() < askedAt + AGENT_THREAD_LEASE_TTL_MS) return askedAt;
+    const lease = await this.#acquireParkedLeaseInTime(pubsub, key, runId, owner, heldOwner).catch(() => undefined);
+    if (lease?.acquired && Date.now() < askedAt + AGENT_THREAD_LEASE_TTL_MS) return askedAt;
     const after = await this.#readLeaseOwnerInTime(provider, key).catch(() => null);
-    if (after === owner || after === null) {
-      // The lease may still be live under this resume's owner, which nothing renews once the resume is refused. That
-      // owner names this claim's generation, so it is this resume's own lease: hand it straight back to the parked
-      // owner, or failing that release it, so the parked run renews the thread again. Both calls act only on a lease
-      // under this owner, so an unanswered read is handled the same way without touching another run's lease.
-      const handedBack =
-        heldOwner !== undefined &&
-        (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
-      if (!handedBack) await provider.releaseLease(key, owner).catch(() => {});
-    }
+    // The lease may still be live under this resume's owner, which nothing renews once the resume is refused. An
+    // unanswered read is handled the same way: the hand-back acts only on a lease under this owner.
+    if (after === owner || after === null) await this.#handParkedLeaseBack(pubsub, key, owner, heldOwner);
     if (after === owner || after === null || after === heldOwner || after === undefined) restoreParkedRenewal();
     throw new AgentThreadLeaseConflictError(runId, typeof after === 'string' ? after : 'another owner');
+  }
+
+  /**
+   * Ask for the parked run's lease under the resume's `owner`, waiting at most two lease TTLs. The parked renewal is
+   * stopped while this runs, so a backend that never answers would leave the resume pending while the parked lease
+   * expires. A reply later than one TTL is not trusted anyway (see `#confirmLateParkedLeaseMove`); the second TTL
+   * leaves a late reply that does arrive to that rule. Resolves `undefined` when the call did not answer in time;
+   * rejects when it failed in time.
+   * A call that answers after giving up may still have committed the lease: if no resume of the run went on with that
+   * owner, it is handed back to the parked owner, so nothing is left holding the thread without renewing it.
+   */
+  async #acquireParkedLeaseInTime(
+    pubsub: PubSub,
+    key: string,
+    runId: string,
+    owner: string,
+    heldOwner: string | undefined,
+  ): Promise<{ acquired: boolean; owner?: string } | undefined> {
+    const attempt = this.#acquireThreadLease(pubsub, key, runId, owner);
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    const gaveUp = new Promise<undefined>(resolve => {
+      giveUp = setTimeout(() => resolve(undefined), PARKED_LEASE_MOVE_WAIT_MS);
+    });
+    const lease = await Promise.race([attempt, gaveUp]).finally(() => clearTimeout(giveUp));
+    if (lease === undefined) {
+      void attempt.then(
+        late => {
+          if (late.acquired && this.#getState(pubsub).leaseOwners.get(runId) !== owner) {
+            void this.#handParkedLeaseBack(pubsub, key, owner, heldOwner);
+          }
+        },
+        () => {},
+      );
+    }
+    return lease;
+  }
+
+  /**
+   * Give a lease held under a refused resume's `owner` back to the parked run: transferred straight to the parked
+   * `heldOwner`, or released when that is not possible. The owner names the resume's own claim generation, and both
+   * calls act only on a lease under it, so another run's lease is never touched.
+   */
+  async #handParkedLeaseBack(pubsub: PubSub, key: string, owner: string, heldOwner: string | undefined): Promise<void> {
+    const provider = this.#getLeaseProvider(pubsub);
+    const handedBack =
+      heldOwner !== undefined &&
+      (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
+    if (!handedBack) await provider.releaseLease(key, owner).catch(() => {});
   }
 
   /**

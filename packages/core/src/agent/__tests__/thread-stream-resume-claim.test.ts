@@ -1091,6 +1091,66 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
+  // The resume stops the parked renewal while it moves the lease. A backend that never answers the move must not leave
+  // the resume pending while the parked lease expires: the resume gives up after a bound, is refused, and the parked
+  // run renews its lease again. A move the backend commits only after the resume gave up is handed back to the parked
+  // run, so nothing holds the thread without renewing it. One it commits without ever answering has expired by the
+  // time the resume gives up (the wait is longer than a TTL), so the parked run takes the free lease back.
+  it.each(['never answers', 'commits only after the resume gave up', 'commits and never answers'] as const)(
+    'a resume whose lease transfer %s is refused and leaves the parked run renewing',
+    async behavior => {
+      const c = await cluster({ approval: true });
+      const api = await c.boot('api', { workers: false });
+      await c.boot('worker', { workers: true });
+      const { runId, parkedOwner } = await parkRun(c, api);
+      const gaveUp = Promise.withResolvers<void>();
+      const transferAnswered = Promise.withResolvers<void>();
+      let held = false;
+      api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
+        if (held || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
+        held = true;
+        if (behavior === 'commits and never answers') {
+          await transfer();
+          return new Promise<boolean>(() => {});
+        }
+        await gaveUp.promise;
+        if (behavior === 'never answers') return new Promise<boolean>(() => {});
+        // The request reaches the backend only once the parked run renews its lease again, and moves that lease.
+        await vi.waitFor(async () => expect(await c.leaseOwner()).toBe(parkedOwner), { timeout: 5 * LEASE_TTL_MS });
+        const transferred = await transfer();
+        expect(transferred).toBe(true);
+        transferAnswered.resolve();
+        return transferred;
+      };
+
+      await expect(api.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toThrow(/did not answer/);
+      gaveUp.resolve();
+      expect(held).toBe(true);
+      expect(await c.runStatus(runId)).toBe('suspended');
+      expect(c.executions.map(execution => execution.tool)).toEqual(['inspect']);
+      if (behavior === 'commits only after the resume gave up') await transferAnswered.promise;
+      // The parked owner holds and renews the thread lease again, past a whole TTL.
+      await vi.waitFor(async () => expect(await c.leaseOwner()).toBe(parkedOwner), { timeout: 5 * LEASE_TTL_MS });
+      const renewed = () =>
+        api.connection.renewAnswers.filter(answer => answer.owner === parkedOwner && answer.renewed);
+      const renewedBefore = renewed().length;
+      await vi.waitFor(() => expect(renewed().length).toBeGreaterThan(renewedBefore + 3), {
+        timeout: 5 * LEASE_TTL_MS,
+      });
+      expect(await c.leaseOwner()).toBe(parkedOwner);
+
+      const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+      await resumed.done;
+      expect(resumed.text()).toEqual([ANSWER]);
+      expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+      // The parked run never lost its lease to the failed move, so it kept its continuation and this resume continued
+      // the parked stream.
+      expect(c.registrations()).toHaveLength(1);
+      await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+    },
+    30_000,
+  );
+
   it('a run recovered in another process carries its new stream on the claim and holds the lease under it', async () => {
     const c = await cluster({ hangIn: ['crashed'] });
     const crashed = await c.boot('crashed', { workers: true });
