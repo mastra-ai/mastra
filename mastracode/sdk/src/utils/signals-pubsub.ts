@@ -361,7 +361,6 @@ class SignalsPubSub extends PubSub {
       return;
     }
     const key = socketKey(dir, topic);
-    this.#holdRun(topic, key);
     this.#retain(key);
     const generation = this.#clearGenerations.get(key) ?? 0;
     try {
@@ -421,7 +420,11 @@ class SignalsPubSub extends PubSub {
     return this.#resourceId;
   }
 
-  /** The first use of a run topic keeps its socket open until the run clears it. */
+  /**
+   * The first publish on a run topic keeps its socket open until the run
+   * clears it. Subscribing takes no hold: an observer never calls clearTopic,
+   * so its own subscription is the only thing keeping the socket.
+   */
   #holdRun(topic: string, key: string): void {
     if (!isRunTopic(topic) || this.#runHolds.has(key)) return;
     this.#runHolds.add(key);
