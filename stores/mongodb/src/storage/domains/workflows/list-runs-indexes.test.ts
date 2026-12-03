@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { MastraError } from '@mastra/core/error';
 import { TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
 import type { StorageListWorkflowRunsInput, WorkflowsStorage } from '@mastra/core/storage';
 import type { WorkflowRunState } from '@mastra/core/workflows';
@@ -188,8 +189,12 @@ async function explainCountPlan(collection: Collection<Document>, filters: Filte
   return planShape(winningPlan(explain));
 }
 
+/** Index names on the collection, or none when it does not exist yet. */
 async function indexNames(collection: Collection<Document>): Promise<string[]> {
-  const indexes = await collection.indexes();
+  // NamespaceNotFound (26): no collection, so no indexes either.
+  const indexes = await collection
+    .indexes()
+    .catch((error: { code?: number }) => (error?.code === 26 ? [] : Promise.reject(error)));
   return indexes.map(index => index.name).sort();
 }
 
@@ -383,21 +388,23 @@ describe('MongoDB workflow run filter indexes', () => {
         }
       });
 
-      it('paginates newest first with a stable total across pages', async () => {
+      it('paginates newest first with a stable total and exact page windows', async () => {
         const filters: Filters = { resourceId: 'resource-0003' };
         const expected = expectedRows(rows, filters);
         const perPage = 25;
         const pages = [0, 1, 2];
+        expect(expected.length).toBeGreaterThan(perPage * pages.length);
 
-        const results = [];
         for (const page of pages) {
-          results.push(await workflows.listWorkflowRuns({ ...filters, page, perPage, summary: true }));
-        }
+          const result = await workflows.listWorkflowRuns({ ...filters, page, perPage, summary: true });
+          // Each page is exactly its own window of the newest-first order: a 24/26/25 split
+          // cannot satisfy a 25/25/25 expectation.
+          const window = expected.slice(page * perPage, (page + 1) * perPage);
 
-        for (const result of results) expect(result.total).toBe(expected.length);
-        // Three windows of 25 over the newest-first order.
-        const window = expected.slice(0, perPage * pages.length).map(row => row.runId);
-        expect(results.flatMap(result => result.runs).map(run => run.runId)).toEqual(window);
+          expect(result.total).toBe(expected.length);
+          expect(window).toHaveLength(perPage);
+          expect(result.runs.map(run => run.runId)).toEqual(window.map(row => row.runId));
+        }
       });
 
       it('excludes a legacy string snapshot from status filters but not resource filters', async () => {
@@ -418,6 +425,296 @@ describe('MongoDB workflow run filter indexes', () => {
         expect(found).toBeDefined();
         expect((found!.snapshot as { status?: string }).status).toBe(legacy.status);
       });
+    });
+  });
+
+  describe('configured index reconciliation', () => {
+    const resourceCompound = { resourceId: 1, createdAt: -1 };
+    const statusCompound = { 'snapshot.status': 1, createdAt: -1 };
+
+    interface ListedIndex {
+      name?: string;
+      unique?: boolean;
+    }
+
+    /** Two documents that share the resource compound's key but differ in workflow and run id. */
+    function resourcePair(resourceId: string): [Document, Document] {
+      const snapshot = { status: 'success', value: {}, context: {}, timestamp: START };
+      return [
+        {
+          workflow_name: 'unique-workflow-a',
+          run_id: 'unique-run-a',
+          resourceId,
+          snapshot,
+          createdAt: new Date(START),
+          updatedAt: new Date(START),
+        },
+        {
+          workflow_name: 'unique-workflow-b',
+          run_id: 'unique-run-b',
+          resourceId,
+          snapshot,
+          createdAt: new Date(START),
+          updatedAt: new Date(START),
+        },
+      ];
+    }
+
+    /** Two documents that share the status compound's key but differ in workflow and run id. */
+    function statusPair(status: string): [Document, Document] {
+      const createdAt = new Date(START);
+      return [
+        {
+          workflow_name: 'unique-workflow-a',
+          run_id: 'unique-run-a',
+          resourceId: 'resource-shared',
+          snapshot: { status, value: {}, context: {}, timestamp: START },
+          createdAt,
+          updatedAt: createdAt,
+        },
+        {
+          workflow_name: 'unique-workflow-b',
+          run_id: 'unique-run-b',
+          resourceId: 'resource-shared',
+          snapshot: { status, value: {}, context: {}, timestamp: START },
+          createdAt,
+          updatedAt: createdAt,
+        },
+      ];
+    }
+
+    async function indexByName(collection: Collection<Document>, name: string): Promise<ListedIndex | undefined> {
+      const indexes = await collection.indexes();
+      return indexes.find(index => index.name === name) as ListedIndex | undefined;
+    }
+
+    /** Insert the first document, then prove a second with the same index key is rejected as a duplicate. */
+    async function expectDuplicateKeyRejected(
+      collection: Collection<Document>,
+      [first, second]: [Document, Document],
+    ): Promise<void> {
+      await collection.insertOne(first);
+      const rejection: { code?: number } | undefined = await collection.insertOne(second).then(
+        () => undefined,
+        (error: { code?: number }) => error,
+      );
+      expect(rejection?.code).toBe(11000);
+    }
+
+    function configuredStore(dbName: string, indexes: MongoDBIndexConfig[], skipDefaultIndexes?: boolean): MongoDBStore {
+      return new MongoDBStore({
+        id: 'mongodb-workflows-index-reconciliation',
+        uri: URI,
+        dbName,
+        indexes,
+        skipDefaultIndexes,
+      });
+    }
+
+    const resourceUnique: MongoDBIndexConfig[] = [
+      { collection: TABLE_WORKFLOW_SNAPSHOT, keys: resourceCompound, options: { unique: true } },
+    ];
+    const statusUnique: MongoDBIndexConfig[] = [
+      { collection: TABLE_WORKFLOW_SNAPSHOT, keys: statusCompound, options: { unique: true } },
+    ];
+
+    it('keeps a configured unique resource compound that collides with the default', async () => {
+      const dbName = uniqueDbName('unique-resource');
+      const store = configuredStore(dbName, resourceUnique);
+      const client = new MongoClient(URI);
+      try {
+        await store.init();
+
+        const collection = client.db(dbName).collection(TABLE_WORKFLOW_SNAPSHOT);
+        const compound = await indexByName(collection, RESOURCE_INDEX);
+
+        expect(compound).toBeDefined();
+        expect(compound!.unique).toBe(true);
+        await expectDuplicateKeyRejected(collection, resourcePair('resource-unique-resource'));
+      } finally {
+        await store.close();
+        await client.close();
+        await dropDatabase(dbName);
+      }
+    });
+
+    it('keeps a configured unique status compound that collides with the default', async () => {
+      const dbName = uniqueDbName('unique-status');
+      const store = configuredStore(dbName, statusUnique);
+      const client = new MongoClient(URI);
+      try {
+        await store.init();
+
+        const collection = client.db(dbName).collection(TABLE_WORKFLOW_SNAPSHOT);
+        const compound = await indexByName(collection, STATUS_INDEX);
+
+        expect(compound).toBeDefined();
+        expect(compound!.unique).toBe(true);
+        await expectDuplicateKeyRejected(collection, statusPair('suspended'));
+      } finally {
+        await store.close();
+        await client.close();
+        await dropDatabase(dbName);
+      }
+    });
+
+    it('reconciles by keys even when the configured index is named differently', async () => {
+      const dbName = uniqueDbName('unique-named');
+      const name = 'unique_resource_created';
+      const store = configuredStore(dbName, [
+        { collection: TABLE_WORKFLOW_SNAPSHOT, keys: resourceCompound, options: { name, unique: true } },
+      ]);
+      const client = new MongoClient(URI);
+      try {
+        await store.init();
+
+        const collection = client.db(dbName).collection(TABLE_WORKFLOW_SNAPSHOT);
+        const configured = await indexByName(collection, name);
+
+        expect(configured).toBeDefined();
+        expect(configured!.unique).toBe(true);
+        // The default it collided with was never created, under either of its names.
+        expect(await indexNames(collection)).not.toContain(RESOURCE_INDEX);
+        await expectDuplicateKeyRejected(collection, resourcePair('resource-unique-named'));
+      } finally {
+        await store.close();
+        await client.close();
+        await dropDatabase(dbName);
+      }
+    });
+
+    it('keeps an upgraded database’s custom unique compound through two initializations', async () => {
+      const dbName = uniqueDbName('upgrade-unique');
+      const rows = buildRows().slice(0, 600);
+      const store = configuredStore(dbName, resourceUnique);
+      const client = new MongoClient(URI);
+      try {
+        const collection = client.db(dbName).collection(TABLE_WORKFLOW_SNAPSHOT);
+        // The published layout plus a configured unique compound: the upgrade the PR must not regress.
+        for (const definition of PUBLISHED_DEFAULTS) {
+          await collection.createIndex(definition.keys, definition.options);
+        }
+        await collection.createIndex(resourceCompound, { unique: true });
+        await collection.insertMany(rows.map(toDocument), { ordered: false });
+
+        const workflows = (await store.getStore('workflows')) as WorkflowsStorage;
+        await store.init();
+        await workflows.init();
+
+        expect((await indexByName(collection, RESOURCE_INDEX))?.unique).toBe(true);
+        const names = await indexNames(collection);
+        // Legacy singles and the compound each appear exactly once: nothing was dropped or duplicated.
+        expect(names).toEqual(expect.arrayContaining(LEGACY_FILTER_INDEXES));
+        expect(names.filter(entry => entry === RESOURCE_INDEX)).toHaveLength(1);
+
+        await expectDuplicateKeyRejected(collection, resourcePair('resource-upgrade'));
+
+        const filters: Filters = { resourceId: 'resource-0001' };
+        const expected = expectedRows(rows, filters);
+        const { runs, total } = await workflows.listWorkflowRuns({ ...filters, summary: true });
+        expect(total).toBe(expected.length);
+        expect(runs.map(run => run.runId)).toEqual(expected.map(row => row.runId));
+      } finally {
+        await store.close();
+        await client.close();
+        await dropDatabase(dbName);
+      }
+    });
+
+    it('fails loudly when a non-unique compound already blocks a configured unique index', async () => {
+      const dbName = uniqueDbName('blocked');
+      const store = configuredStore(dbName, resourceUnique);
+      const client = new MongoClient(URI);
+      try {
+        const collection = client.db(dbName).collection(TABLE_WORKFLOW_SNAPSHOT);
+        // What a database initialized by the un-reconciled change looks like: a non-unique compound.
+        await collection.createIndex(resourceCompound);
+        await collection.insertMany(resourcePair('resource-blocked'));
+
+        const failure: unknown = await store.init().then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+
+        expect(failure).toBeInstanceOf(MastraError);
+        const message = (failure as Error).message;
+        expect(message).toContain('MIGRATION REQUIRED');
+        expect(message).toContain(TABLE_WORKFLOW_SNAPSHOT);
+        expect(message).toContain(RESOURCE_INDEX);
+        expect(message).toContain('unique');
+        expect(message).toContain('dropIndex');
+
+        // Nothing was dropped, deduplicated or rewritten.
+        const compound = await indexByName(collection, RESOURCE_INDEX);
+        expect(compound).toBeDefined();
+        expect(compound!.unique).toBeFalsy();
+        expect(await collection.countDocuments()).toBe(2);
+      } finally {
+        await store.close();
+        await client.close();
+        await dropDatabase(dbName);
+      }
+    });
+
+    it('rejects an ambiguous configuration whose name belongs to another key pattern', async () => {
+      const dbName = uniqueDbName('ambiguous');
+      const store = configuredStore(dbName, [
+        { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { resourceId: 1 }, options: { name: RESOURCE_INDEX, unique: true } },
+      ]);
+      const client = new MongoClient(URI);
+      try {
+        const failure: unknown = await store.init().then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+
+        expect(failure).toBeInstanceOf(MastraError);
+        expect((failure as Error).message).toContain(RESOURCE_INDEX);
+        // Thrown before any index was created.
+        expect(await indexNames(client.db(dbName).collection(TABLE_WORKFLOW_SNAPSHOT))).not.toContain(RESOURCE_INDEX);
+      } finally {
+        await store.close();
+        await client.close();
+        await dropDatabase(dbName);
+      }
+    });
+
+    it('creates only the configured index when default creation is off', async () => {
+      const dbName = uniqueDbName('skip-defaults');
+      const store = configuredStore(dbName, resourceUnique, true);
+      const client = new MongoClient(URI);
+      try {
+        await store.init();
+
+        const collection = client.db(dbName).collection(TABLE_WORKFLOW_SNAPSHOT);
+        expect(await indexNames(collection)).toEqual(['_id_', RESOURCE_INDEX]);
+        expect((await indexByName(collection, RESOURCE_INDEX))!.unique).toBe(true);
+        await expectDuplicateKeyRejected(collection, resourcePair('resource-skip-defaults'));
+      } finally {
+        await store.close();
+        await client.close();
+        await dropDatabase(dbName);
+      }
+    });
+
+    it('still creates a non-colliding configured index beside the defaults', async () => {
+      const dbName = uniqueDbName('non-colliding');
+      const store = configuredStore(dbName, [
+        { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { workflow_name: 1, createdAt: -1 } },
+      ]);
+      const client = new MongoClient(URI);
+      try {
+        await store.init();
+
+        const collection = client.db(dbName).collection(TABLE_WORKFLOW_SNAPSHOT);
+        const names = await indexNames(collection);
+        expect(names).toContain('workflow_name_1_createdAt_-1');
+        expect(names).toEqual(expect.arrayContaining([...RETAINED_INDEXES, ...FILTER_INDEXES]));
+      } finally {
+        await store.close();
+        await client.close();
+        await dropDatabase(dbName);
+      }
     });
   });
 });
