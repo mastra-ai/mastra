@@ -9,7 +9,7 @@ import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { MainCard } from '@/ds/new/layout/app-shell/main-card';
 
 const meta: Meta<typeof Header> = {
-  title: 'Layout/Header',
+  title: 'Design System/Layout/Header',
   component: Header,
   parameters: {
     layout: 'fullscreen',

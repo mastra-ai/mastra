@@ -10,7 +10,7 @@ import type { BillingIllustrationName } from './billing-illustration';
 import { cn } from '@/lib/utils';
 
 const meta = {
-  title: 'Elements/BillingIllustration',
+  title: 'Design System/Elements/BillingIllustration',
   component: BillingIllustration,
   parameters: {
     layout: 'centered',
