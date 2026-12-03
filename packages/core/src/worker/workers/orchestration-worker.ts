@@ -112,12 +112,15 @@ export class OrchestrationWorker extends MastraWorker {
     return processor;
   }
 
-  async #resolveProcessor(event: Event): Promise<ResolvedProcessor | undefined> {
-    const resolve = this.#config.resolveMastra;
-    if (!resolve) {
-      if (!this.#processor) throw new Error('OrchestrationWorker not initialized');
-      return { processor: this.#processor, mastra: this.deps?.mastra };
-    }
+  #localProcessor(): ResolvedProcessor {
+    if (!this.#processor) throw new Error('OrchestrationWorker not initialized');
+    return { processor: this.#processor, mastra: this.deps?.mastra };
+  }
+
+  async #resolveProcessor(
+    event: Event,
+    resolve: NonNullable<OrchestrationWorkerConfig['resolveMastra']>,
+  ): Promise<ResolvedProcessor | undefined> {
     const resolved = await resolve(event);
     return (
       resolved && { processor: this.#processorFor(resolved.mastra), mastra: resolved.mastra, release: resolved.release }
@@ -208,7 +211,10 @@ export class OrchestrationWorker extends MastraWorker {
     const receivedAt = Date.now();
     let resolved: ResolvedProcessor | undefined;
     try {
-      resolved = await this.#resolveProcessor(event);
+      // Without a resolver nothing is awaited before the handler, so an in-process
+      // delivery reaches the processor synchronously, as it always has.
+      const resolve = this.#config.resolveMastra;
+      resolved = resolve ? await this.#resolveProcessor(event, resolve) : this.#localProcessor();
     } catch (e) {
       logger?.error('OrchestrationWorker: error resolving Mastra for event', { ...fields, error: e });
       return { ok: false, retry: true };
