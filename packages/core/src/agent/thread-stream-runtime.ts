@@ -9343,6 +9343,13 @@ export class AgentThreadStreamRuntime {
             remoteRuns.delete(staleStreamId);
           }
         }
+        // A stream-part that arrived first may have found the run live and enqueued its proxy already, and a broker
+        // redelivers a registration of a stream still running. This subscriber already reads the stream: a new proxy
+        // would take the stream's later parts and its end, and the one it reads would never finish.
+        if (!localRecord && remoteRuns.has(data.streamId) && seenStreamIds.has(data.streamId)) {
+          wake();
+          return;
+        }
         // Reuse a proxy that a stream-part-first delivery already created for
         // this stream — creating a fresh record here would orphan its
         // buffered parts.
