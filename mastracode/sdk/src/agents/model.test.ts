@@ -29,6 +29,7 @@ import {
   getDynamicModel,
   resolveModel,
   setHostModelRoute,
+  startHostModelRouteOnRecentFallback,
 } from './model.js';
 
 afterEach(() => {
@@ -440,7 +441,7 @@ describe('getDynamicModel model route', () => {
     expect((model as Array<{ id?: string }>).map(entry => entry.id)).toEqual(['anthropic', 'openai', 'anthropic#2']);
   });
 
-  it('starts a host route on its first model even when an earlier request left a pending hop', async () => {
+  it('starts a host route on its first model even when an earlier request left a pending hop', () => {
     const request = requestWithSession('anthropic/claude-fable-5', {
       threadId: 'thread-1',
       pending: {
@@ -452,7 +453,7 @@ describe('getDynamicModel model route', () => {
         at: '2026-10-05T00:00:00.000Z',
       },
     });
-    await setHostModelRoute(request.requestContext, [
+    setHostModelRoute(request.requestContext, [
       { modelId: 'anthropic/claude-fable-5' },
       { modelId: 'openai/gpt-5.6-sol' },
     ]);
@@ -478,10 +479,11 @@ describe('getDynamicModel model route', () => {
         at: new Date().toISOString(),
       },
     });
-    await setHostModelRoute(request.requestContext, [
+    setHostModelRoute(request.requestContext, [
       { modelId: 'anthropic/claude-fable-5' },
       { modelId: 'openai/gpt-5.6-sol' },
     ]);
+    await startHostModelRouteOnRecentFallback(request.requestContext);
 
     const model = getDynamicModel(request);
 
@@ -491,7 +493,7 @@ describe('getDynamicModel model route', () => {
     ]);
   });
 
-  it('runs the session model alone when the host route is empty, even with a pending hop', async () => {
+  it('runs the session model alone when the host route is empty, even with a pending hop', () => {
     const request = requestWithSession('anthropic/claude-fable-5', {
       threadId: 'thread-1',
       pending: {
@@ -503,7 +505,7 @@ describe('getDynamicModel model route', () => {
         at: '2026-10-05T00:00:00.000Z',
       },
     });
-    await setHostModelRoute(request.requestContext, []);
+    setHostModelRoute(request.requestContext, []);
 
     const model = getDynamicModel(request);
 
@@ -511,9 +513,9 @@ describe('getDynamicModel model route', () => {
     expect((model as { id: string }).id).toBe('anthropic/claude-fable-5');
   });
 
-  it("runs a host route's first model instead of the session model", async () => {
+  it("runs a host route's first model instead of the session model", () => {
     const request = requestWithSession('anthropic/claude-fable-5');
-    await setHostModelRoute(request.requestContext, [
+    setHostModelRoute(request.requestContext, [
       { modelId: 'openai/gpt-5.6-sol', thinkingLevel: 'high' },
       { modelId: 'anthropic/claude-fable-5' },
     ]);

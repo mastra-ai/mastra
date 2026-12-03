@@ -1234,12 +1234,13 @@ async function processOutputStream<OUTPUT = undefined>({
 }
 
 /**
- * What the next step needs to stay on the fallback serving this generation. A resumed run
+ * What the next step needs to stay on the model serving this generation. A resumed run
  * resolves its models again, and the list can come back in another order: the id finds the
- * model again when the caller named it.
+ * model again when the caller named it, the first one included.
  */
 function carriedFallbackModel(models: ModelManagerModelConfig[], index: number) {
-  return index > 0 ? { fallbackModelIndex: index, fallbackModelId: models[index]?.id } : {};
+  if (models.length < 2) return {};
+  return { ...(index > 0 ? { fallbackModelIndex: index } : {}), fallbackModelId: models[index]?.id };
 }
 
 function carriedFallbackModelIndex(

@@ -858,7 +858,13 @@ export class AccountRotationProcessor implements Processor {
     // A host route is read back from the thread on the next request. A session route is read
     // from session state, where the person who sees the notice clears it.
     const sessionRoute = !routeEntryIds;
-    await controller?.setThreadSetting?.({ key: MODEL_FALLBACK_STATE_KEY, value: pending });
+    // On a host route the record only spares the next run a failed call: losing it must not stop this hop.
+    const recordFallback = async (value: PendingModelFallback | undefined) => {
+      const write = controller?.setThreadSetting?.({ key: MODEL_FALLBACK_STATE_KEY, value });
+      if (sessionRoute) return write;
+      return write?.catch(error => console.warn('[mastracode] Could not save the model fallback on the thread', error));
+    };
+    await recordFallback(pending);
     const data: ModelFallbackPartData = {
       from: { entryId: from.id, label: from.label },
       to: { entryId: to.id, label: to.label },
@@ -869,7 +875,7 @@ export class AccountRotationProcessor implements Processor {
     try {
       await args.writer?.custom({ type: MODEL_FALLBACK_PART_TYPE, data });
     } catch (error) {
-      await controller?.setThreadSetting?.({ key: MODEL_FALLBACK_STATE_KEY, value: undefined });
+      await recordFallback(undefined);
       throw error;
     }
     if (sessionRoute) await controller?.setState?.({ [MODEL_FALLBACK_STATE_KEY]: pending });

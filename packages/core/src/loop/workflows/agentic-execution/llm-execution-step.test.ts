@@ -2135,6 +2135,38 @@ describe('createLLMExecutionStep gateway provider tools', () => {
     expect(primaryStream).toHaveBeenCalledTimes(1);
     expect(fallbackStream).toHaveBeenCalledTimes(2);
 
+    // A run that started on the fallback, because the route led with it, keeps it when
+    // the resumed run resolves the route back in its first order.
+    primaryStream.mockClear();
+    fallbackStream.mockClear();
+    fallbackStream
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          { type: 'tool-call', toolCallId: 'call-3', toolName: 'echo', input: '{"text":"continue on fallback"}' },
+          { type: 'finish', finishReason: 'tool-calls', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      })
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          { type: 'text-delta', textDelta: 'Completed on fallback' },
+          { type: 'finish', finishReason: 'stop', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      });
+    const ledRun = await stepWithModels([fallback, primary]).execute(createExecuteParams(createIterationInput()));
+    const ledResumedInput = createIterationInput();
+    ledResumedInput.fallbackModelIndex = ledRun.fallbackModelIndex;
+    ledResumedInput.fallbackModelId = ledRun.fallbackModelId;
+    await stepWithModels([primary, fallback]).execute(createExecuteParams(ledResumedInput));
+
+    expect(primaryStream).not.toHaveBeenCalled();
+    expect(fallbackStream).toHaveBeenCalledTimes(2);
+
     // A model without an id gets a new random one each time the models resolve. The run
     // then resumes on the position it was serving from, as it did before ids were carried.
     primaryStream.mockClear();

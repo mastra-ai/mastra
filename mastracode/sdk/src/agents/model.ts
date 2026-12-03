@@ -504,10 +504,7 @@ const HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY = 'mastracodeHostModelRoutePosition'
  */
 export const HOST_FALLBACK_STICKY_MS = 60 * 60 * 1000;
 
-export async function setHostModelRoute(
-  requestContext: RequestContext,
-  route: readonly ModelFallback[] | undefined,
-): Promise<void> {
+export function setHostModelRoute(requestContext: RequestContext, route: readonly ModelFallback[] | undefined): void {
   requestContext.delete(HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY);
   requestContext.delete(HOST_MODEL_ROUTE_START_CONTEXT_KEY);
   if (!route) {
@@ -519,7 +516,16 @@ export async function setHostModelRoute(
     ? [primary, ...modelFallbacksToTry(primary.modelId, fallbacks, requestContext)].map(hostRouteEntry)
     : [];
   requestContext.set(HOST_MODEL_ROUTE_CONTEXT_KEY, entries);
-  if (entries.length < 2) return;
+}
+
+/**
+ * Starts the request's host route on the model that served after a fallback on this thread,
+ * when that fallback is less than {@link HOST_FALLBACK_STICKY_MS} old. Call it after
+ * {@link setHostModelRoute}.
+ */
+export async function startHostModelRouteOnRecentFallback(requestContext: RequestContext): Promise<void> {
+  const entries = storedHostModelRoute(requestContext);
+  if (!entries || entries.length < 2) return;
   // Read from the thread, not from session state: only the thread survives a restart
   // and is shared by every server instance.
   const controller = requestContext.get('controller') as

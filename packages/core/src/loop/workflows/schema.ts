@@ -89,7 +89,7 @@ export interface LLMIterationData<Tools extends ToolSet = ToolSet, OUTPUT = unde
    */
   fallbackModelIndex?: number;
   /**
-   * Id of the fallback model at `fallbackModelIndex`.
+   * Id of the model serving the run, set when there is more than one model.
    * A resumed run resolves its models again; the id finds the model when the list changed order.
    */
   fallbackModelId?: string;
