@@ -147,6 +147,17 @@ A run keeps its signals in storage when the agent's memory uses storage that kee
 
 A stored signal that the run never takes waits for the thread's next run. The process that started the run starts that next run with the signal when the run ends, if that process is still up. When another run already holds the thread and reads the same storage, that run takes the signal at its next model request, or, if it already made its last one, the signal starts the thread's next turn when that run ends. Otherwise the signal waits for the thread's next run that reads the same storage. A run that fails deletes the signals its failed turn took, whether it fails in the process that started it or on a worker, and the thread's next run receives only the ones it never took. A failure that carries no saved progress is the exception, such as a step that runs out of deliveries with `storageVersion: 2`: the run then puts back the signals it took and never saved, and the thread's next run receives them again. When a run's `modelSettings.timeout.totalMs` deadline fires in the process that started it while another process executes its steps, the starting process saves only the turn's input, and the signals the interrupted step took and never saved go back to pending, so the thread's next run receives them again, also when the run saved earlier progress. A suspended run stops receiving signals once another run uses its thread, and signals sent to it afterwards wait for the thread's next run or are answered `blocked`, as [`sendSignal()`](/reference/agents/agent#sendsignalsignal-options) describes. A signal taken by a step that crashes before the run saves its progress is taken again by the thread's next run if the crashed run never recovers or ends.
 
+### Thread streams of evented agent runs
+
+Clients that call [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) follow a thread's runs on its thread stream. For an evented agent run on a PubSub backend that delivers to other processes, every process that executes a step of the run writes that step's output to the thread stream, and the process that ends the run writes its end. The process that started the run doesn't need to stay up: when it stops, the clients following the thread still receive the rest of the run and its end.
+
+The process that started the run writes it to the thread stream itself, as for any other agent, in these cases:
+
+- The `stream()` or `generate()` call passed its own `outputProcessors`, or the run being resumed was started with them. Only that process holds those processors.
+- The agent isn't evented, or the PubSub backend delivers only inside one process.
+
+In these cases the clients following the thread stop receiving the run if that process stops. Options that only the calling process holds, such as `experimentalTransform`, change the caller's own stream and never what the thread stream carries.
+
 ### Warning for unsupported setups
 
 Mastra logs a warning when a setup can't support several processes:
