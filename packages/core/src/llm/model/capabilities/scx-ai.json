@@ -31,16 +31,19 @@
     "gpt-oss-120b"
   ],
   "reasoning": {
+    "DeepSeek-V4-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "MiniMax-M2.7": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      }
-    ],
-    "Kimi-K3": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
       }
     ],
     "GLM-5.3-Flash": [
@@ -49,10 +52,13 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "Kimi-K3.1-Pro": [
+    "DeepSeek-V4.1-flash": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
     "DeepSeek-V4.1-flash-1017": [
@@ -73,22 +79,22 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "DeepSeek-V4.1-flash": [
-      {
-        "type": "toggle"
-      },
+    "Kimi-K3.1-Pro": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "DeepSeek-V4-flash": [
-      {
-        "type": "toggle"
-      },
+    "Qwen3.8-Max": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "Kimi-K3": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "GLM-5.3": [
@@ -101,12 +107,6 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      }
-    ],
-    "Qwen3.8-Max": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
       }
     ]
   }

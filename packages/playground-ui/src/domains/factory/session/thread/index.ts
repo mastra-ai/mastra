@@ -21,6 +21,7 @@ export * from './chat/context/useChatConnection';
 export * from './chat/context/useChatTranscript';
 export * from './chat/context/useChatRuntime';
 export * from './chat/context/useChatModels';
+export * from './chat/context/useChatModelFallback';
 export * from './chat/context/useChatThinking';
 export * from './chat/context/useChatPermissions';
 export * from './chat/overlays';

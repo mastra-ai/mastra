@@ -45,6 +45,7 @@ import type {
   VersionControl,
 } from '../../../capabilities/version-control.js';
 import { loose } from '../../../routes/route.js';
+import { pullRequestAssigneeUserId } from '../../../session/pull-request-assignees.js';
 import type { IntegrationStorageHandle } from '../../../storage/domains/integrations/base.js';
 import type {
   SourceControlInstallation,
@@ -1232,6 +1233,18 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       pullRequestUrl,
       'auto-gh-pr-create',
       this as unknown as GithubIntegration,
+      async target => {
+        if (toolContext.toolName !== 'execute_command') return;
+        await this.#assignPullRequest(
+          {
+            connection: { type: 'app-installation', installationId: Number(target.installation.externalId) },
+            sourceId: target.repository.slug,
+          },
+          target.number,
+          pullRequestAssigneeUserId(requestContext),
+          pullRequestUrl,
+        );
+      },
     );
   }
 
@@ -1561,9 +1574,25 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       ...actingUser(input.actingUserId),
     });
     const created = parsePullRequest(result);
-    if (input.actingUserId && input.connection.type === 'app-installation') {
+    const assignees = await this.#assignPullRequest(
+      input,
+      result.number,
+      input.assigneeUserId ?? input.actingUserId,
+      created.url,
+    );
+    if (assignees) created.assignees = assignees;
+    return created;
+  }
+
+  async #assignPullRequest(
+    input: Pick<CreatePullRequestInput, 'connection' | 'sourceId'>,
+    number: number,
+    userId: string | undefined,
+    url: string,
+  ) {
+    if (userId && input.connection.type === 'app-installation') {
       try {
-        const user = await this.#fetchUserConnection(input.actingUserId);
+        const user = await this.#fetchUserConnection(userId);
         const login = user.githubUsername;
         if (user.connected && login) {
           const { owner, repo } = splitRepository(input.sourceId);
@@ -1576,23 +1605,22 @@ export class PlatformGithubIntegration implements FactoryIntegration {
           const { data } = await octokit.issues.addAssignees({
             owner,
             repo,
-            issue_number: result.number,
+            issue_number: number,
             assignees: [login],
           });
           if (!data.assignees?.some(assignee => assignee.login?.toLowerCase() === login.toLowerCase())) {
-            logPlatformWarn('GitHub did not assign the PR opener', { url: created.url, login });
+            logPlatformWarn('GitHub did not assign the PR opener', { url, login });
           } else {
-            created.assignees = data.assignees.flatMap(assignee => (assignee.login ? [assignee.login] : []));
+            return data.assignees.flatMap(assignee => (assignee.login ? [assignee.login] : []));
           }
         }
       } catch (error) {
         logPlatformWarn('Failed to assign the PR opener', {
-          url: created.url,
+          url,
           error: error instanceof Error ? error.message : String(error),
         });
       }
     }
-    return created;
   }
 
   async #updatePullRequest(input: UpdatePullRequestInput) {

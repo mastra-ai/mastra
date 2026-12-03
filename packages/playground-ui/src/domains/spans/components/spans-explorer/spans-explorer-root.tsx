@@ -22,7 +22,8 @@ export type SpansExplorerRootProps = {
   selection?: SpanSelection;
   onSelectionChange: (selection: SpanSelection | undefined) => void;
   /**
-   * The listed spans, loaded by the host for `useSpansListRequest(…).query` (Studio: `useSpansListSource`).
+   * The listed spans, loaded by the host for `useSpansListRequest(…).query` (`useSpansListSource` from
+   * `@mastra/react/hooks/traces`).
    * `undefined` until its first page arrives: the host fills the list's place with `SpansExplorer.ListSkeleton`.
    */
   spans?: SpanRow[];

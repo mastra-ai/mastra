@@ -159,7 +159,6 @@
       "matchPackageNames": [
         "@arcadeai/arcadejs",
         "@deepgram/sdk",
-        "@google/genai",
         "@mendable/firecrawl-js",
         "@openrouter/ai-sdk-provider",
         "@openrouter/ai-sdk-provider-v5",
@@ -646,14 +645,12 @@
       "matchFileNames": ["+(package.json)", "**/package.json", "pnpm-workspace.yaml"],
       "matchPackageNames": [
         "@tanstack/*",
-        "@types/react-syntax-highlighter",
         "@xyflow/react",
         "react-day-picker",
         "react-grab",
         "react-markdown",
         "react-resizable-panels",
-        "react-router",
-        "react-syntax-highlighter"
+        "react-router"
       ],
       "matchUpdateTypes": ["minor", "patch"],
       "matchDepTypes": ["dependencies", "devDependencies", "pnpm.catalog.default", "pnpm-workspace.overrides"]

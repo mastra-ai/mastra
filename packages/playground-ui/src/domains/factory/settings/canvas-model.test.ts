@@ -243,9 +243,22 @@ describe('triggerFallback', () => {
     expect(triggerFallback('pull_request.merged', { ...context, boardRules: [] })).toBe(
       'Otherwise: Factory moves it to Done',
     );
+    expect(triggerFallback('pull_request.closed', { ...context, boardRules: [] })).toBe(
+      'Otherwise: Factory’s own move, else it stays',
+    );
     expect(triggerFallback('work_item.updated', { ...context, boardRules: [] })).toBe(
       'Otherwise, the card stays where it is',
     );
+  });
+
+  it('keeps the card where it is on a reopen, push or review request no rule takes', () => {
+    for (const event of [
+      'pull_request.reopened',
+      'pull_request.synchronized',
+      'pull_request.review_requested',
+    ] as const) {
+      expect(triggerFallback(event, { ...context, boardRules: [] })).toBe('Otherwise, the card stays where it is');
+    }
   });
 });
 

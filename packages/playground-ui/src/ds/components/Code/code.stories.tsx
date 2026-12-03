@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Code } from './code';
 
 const meta: Meta<typeof Code> = {
-  title: 'Elements/Code',
+  title: 'Design System/Elements/Code',
   component: Code,
   decorators: [
     Story => (

@@ -22,7 +22,7 @@ function presentation(state: DeployState | null): StatusPresentation {
 }
 
 const meta: Meta<typeof StatusDot<DeployState>> = {
-  title: 'Feedback/StatusIndicators/StatusDot',
+  title: 'Design System/Feedback/StatusIndicators/StatusDot',
   component: StatusDot,
   parameters: {
     layout: 'centered',

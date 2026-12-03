@@ -9,7 +9,7 @@ const products: Product[] = ['studio', 'server', 'observability', 'factory', 'wo
 const sizes: AvatarSize[] = ['xs', 'inline', 'sm', 'md', 'lg', 'control'];
 
 const meta = {
-  title: 'Elements/Products/ProductAvatar',
+  title: 'Design System/Elements/Products/ProductAvatar',
   component: ProductAvatar,
   args: { product: 'studio' },
   argTypes: { product: { control: 'select', options: products } },
