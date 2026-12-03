@@ -613,12 +613,15 @@ describe('thread identity on durable execution claims', () => {
     if (registrations.length === 1) {
       expect(follower.texts()).toEqual([ANSWER]);
     } else {
-      // Known limitation of COR-1707: the parked stream lost its continuation but its reader can still relay the run,
-      // so the resumed segment can reach followers twice, on that stream and on the new one. Whether the second copy
-      // goes out also depends on timing (it did not in some runs under load), so either count is accepted.
-      expect([[ANSWER], [ANSWER, ANSWER]]).toContainEqual(follower.texts());
+      // Known limitation of COR-1707: the parked stream lost its continuation but its reader still relays the run, so
+      // the resumed segment reaches followers twice, on that stream and on the new one. The second copy can arrive
+      // after the run's status.
+      await vi.waitFor(() => expect(follower.texts()).toEqual([ANSWER, ANSWER]), { timeout: 2_000 });
     }
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+    // Nothing else reached the follower once the run let go of the thread.
+    expect(follower.statuses()).toEqual(['suspended', 'success']);
+    expect(follower.errors()).toEqual([]);
   }, 30_000);
 
   // A resume that cannot move the lease to its claim is refused before it dispatches, and a later resume still finishes
