@@ -113,7 +113,7 @@ Each widget accepts the following properties:
 ]}
 />
 
-Each query sets `source` to `traceAggregate`, `spanAggregate`, `metrics`, or `scores`. Trace and span queries take the same arguments as the trace and span aggregate queries. Metric and score queries also set `request` to `aggregate`, `breakdown`, `timeSeries`, or `percentiles` and take the arguments of that request. Every query accepts an optional `id`, unique within its view, and `compare: 'previousWindow'` to compare each value with the window of equal length before the page's range. The page owns the time range, so a query can't set a timestamp filter.
+Each query sets `source` to `traceAggregate`, `spanAggregate`, `metrics`, or `scores`. Trace and span queries take the same arguments as the trace and span aggregate queries. Metric and score queries also set `request` to `aggregate`, `breakdown`, `timeSeries`, or `percentiles` and take the arguments of that request, except `comparePeriod`, which dashboard queries reject. Every query accepts an optional `id`, unique within its view, and `compare: 'previousWindow'` to compare each value with the window of equal length before the page's range. The page owns the time range, so a query can't set a timestamp filter.
 
 The schema also enforces these limits:
 
