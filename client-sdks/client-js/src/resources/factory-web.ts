@@ -11,12 +11,14 @@ import type {
   CustomProvidersResponse,
   SaveCustomProviderBody,
   ModelCatalogEntry,
+  ProviderAccountInfo,
   ProviderInfo,
   DirectoryListing,
   LiveSessionResponse,
   MastraGatewayCredits,
   ModelPackSet,
   ModelSelectionRequest,
+  OAuthCompleteResponse,
   OAuthPollResponse,
   OAuthStartResponse,
   PersonalModelDefaultsResponse,
@@ -56,10 +58,12 @@ export type {
   ModelCatalogEntry,
   ModelPackSet,
   ModelSelectionRequest,
+  ProviderAccountInfo,
   ProviderInfo,
   DirectoryListing,
   LiveSessionResponse,
   MastraGatewayCredits,
+  OAuthCompleteResponse,
   OAuthPollResponse,
   OAuthStartResponse,
   PersonalModelDefaultsResponse,
@@ -179,12 +183,22 @@ export class FactoryWeb extends BaseResource {
     return this.request<MastraGatewayCredits>(`${provider(id)}/credits`, { signal });
   }
 
-  startProviderOAuth(id: string, body: { mode?: string; scope?: CredentialWriteScope } = {}) {
+  /**
+   * Starts a sign-in. `addAccount` signs in one more subscription beside the
+   * ones already held; `accountId` signs in again to that subscription.
+   * Completion can land elsewhere: a subscription already held under another
+   * account renews that one and reports `alreadySignedIn`, and one whose
+   * `accountId` was removed meanwhile is added as a new account.
+   */
+  startProviderOAuth(
+    id: string,
+    body: { mode?: string; scope?: CredentialWriteScope; addAccount?: true; accountId?: string } = {},
+  ) {
     return this.request<OAuthStartResponse>(`${provider(id)}/oauth/start`, { method: 'POST', body });
   }
 
   completeProviderOAuth(id: string, body: { sessionId: string; code: string }) {
-    return this.request<{ status: 'complete' }>(`${provider(id)}/oauth/complete`, { method: 'POST', body });
+    return this.request<OAuthCompleteResponse>(`${provider(id)}/oauth/complete`, { method: 'POST', body });
   }
 
   pollProviderOAuth(id: string, sessionId: string) {
@@ -199,6 +213,22 @@ export class FactoryWeb extends BaseResource {
 
   signOutProviderOAuth(id: string, scope?: CredentialWriteScope) {
     return this.request<{ ok: true }>(`${provider(id)}/oauth${scoped(scope)}`, { method: 'DELETE' });
+  }
+
+  /** Signs out one subscription and keeps the provider's other ones. */
+  removeProviderAccount(id: string, accountId: string, scope?: CredentialWriteScope) {
+    return this.request<{ ok: true }>(
+      `${provider(id)}/oauth/accounts/${encodeURIComponent(accountId)}${scoped(scope)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  /** Names one subscription. */
+  renameProviderAccount(id: string, accountId: string, label: string, scope?: CredentialWriteScope) {
+    return this.request<{ ok: true }>(
+      `${provider(id)}/oauth/accounts/${encodeURIComponent(accountId)}${scoped(scope)}`,
+      { method: 'PATCH', body: { label } },
+    );
   }
 
   // Custom OpenAI-compatible endpoints

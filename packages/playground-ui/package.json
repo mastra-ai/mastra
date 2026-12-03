@@ -1,7 +1,7 @@
 {
   "name": "@mastra/playground-ui",
   "type": "module",
-  "version": "72.0.0-alpha.17",
+  "version": "73.0.0-alpha.0",
   "description": "Mastra Playground components",
   "sideEffects": [
     "**/*.css"
@@ -240,7 +240,7 @@
   "peerDependencies": {
     "@mastra/ai-sdk": "workspace:^",
     "@mastra/client-js": "workspace:^",
-    "@mastra/core": ">=1.87.0-alpha.12 <2.0.0-0",
+    "@mastra/core": ">=1.87.0-alpha.21 <2.0.0-0",
     "@mastra/memory": ">=1.21.0-0 <2.0.0-0",
     "@mastra/react": "workspace:*",
     "@tanstack/react-query": "^5.90.21",
@@ -299,7 +299,7 @@
     "tailwind-merge": "^3.7.0",
     "tailwindcss": "4.3.3",
     "typescript": "catalog:",
-    "vite": "^8.3.5",
+    "vite": "^8.3.7",
     "vite-plugin-lib-inject-css": "^2.2.2",
     "vitest": "catalog:"
   },

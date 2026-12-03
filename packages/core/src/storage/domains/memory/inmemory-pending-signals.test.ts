@@ -33,4 +33,31 @@ describe('InMemoryMemory pending-signal rows', () => {
     await memory.saveMessages({ messages: [message] });
     expect(stored()).toEqual({ thread_id: 'thread-1', resourceId: 'resource-1' });
   });
+
+  // A process whose store predates queued rows clears the signal run on close without releasing
+  // them, leaving a queued row under a thread with no run.
+  it("releases a queued row left under a thread without a signal run to the next run's claim", async () => {
+    const db = new InMemoryDB();
+    const memory = new InMemoryMemory({ db });
+    const thread = { id: 'thread-1', resourceId: 'resource-1', createdAt: new Date(), updatedAt: new Date() };
+    await memory.saveThread({ thread });
+    await memory.setSignalRun({ threadId: thread.id, runId: 'run-1' });
+    const message = {
+      id: 'signal-1',
+      threadId: thread.id,
+      resourceId: thread.resourceId,
+      role: 'signal',
+      createdAt: new Date(),
+      content: { format: 2, parts: [{ type: 'text', text: 'hello' }] },
+    } as MastraDBMessage;
+    expect(await memory.enqueuePendingSignal({ message, queued: true })).toBe('accepted');
+    db.signalRunIds.delete(thread.id);
+    expect(db.messages.get(message.id)!.thread_id).toBe('mastra-queue:queued:thread-1');
+
+    await memory.setSignalRun({ threadId: thread.id, runId: 'run-2' });
+
+    expect(db.messages.get(message.id)!.thread_id).toBe('mastra-queue:pending:thread-1');
+    const claimed = await memory.claimPendingSignals({ threadId: thread.id, runId: 'run-2', consumedIds: [] });
+    expect(claimed.map(row => row.id)).toEqual([message.id]);
+  });
 });

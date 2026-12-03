@@ -1,6 +1,6 @@
 {
-  "attachment": ["deepseek/deepseek-v4.1-flash", "xiaomi/mimo-v2.6-flash", "z-ai/glm-5.3-flash"],
-  "temperature": ["deepseek/deepseek-v4.1-flash", "xiaomi/mimo-v2.6-flash", "z-ai/glm-5.3-flash"],
+  "attachment": ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash"],
+  "temperature": ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash"],
   "structuredOutput": ["z-ai/glm-5.3-flash"],
   "reasoning": {
     "z-ai/glm-5.3-flash": [
@@ -13,11 +13,6 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "xiaomi/mimo-v2.6-flash": [
-      {
-        "type": "toggle"
       }
     ]
   }

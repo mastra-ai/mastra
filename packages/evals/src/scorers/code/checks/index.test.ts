@@ -104,6 +104,21 @@ describe('checks.includes', () => {
     expect(result.score).toBe(0);
   });
 
+  test('should score 1 when any turn of a multi-turn run contains the expected text', async () => {
+    const scorer = checks.includes('Brooklyn');
+    // A multi-turn run passes the first turn's text as input and every turn's messages as output
+    const run = {
+      input: 'What is the weather in Brooklyn today?',
+      output: [
+        createTestMessage({ content: 'It is sunny in Brooklyn today.', role: 'assistant', id: 'o1' }),
+        createTestMessage({ content: 'OK', role: 'assistant', id: 'o2' }),
+      ],
+    } as any;
+
+    const result = await scorer.run(run);
+    expect(result.score).toBe(1);
+  });
+
   test('named export matches namespace', () => {
     expect(includes).toBe(checks.includes);
   });

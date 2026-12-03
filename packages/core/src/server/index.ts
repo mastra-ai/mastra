@@ -35,6 +35,7 @@ export type {
   ServerMCPConfig,
   ServerMCPPrimitiveFilter,
   ServerMCPOAuthConfig,
+  ServerMCPCardConfig,
   MastraMCPToolset,
 } from './types';
 export {

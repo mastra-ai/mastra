@@ -1,3 +1,4 @@
+import { Siren } from 'lucide-react';
 import type { ComponentType, SVGProps } from 'react';
 
 import { VantaIcon } from '../intake/vanta-icon';
@@ -19,6 +20,7 @@ export type CardSource =
   | 'jira-issue'
   | 'incidentio-follow-up'
   | 'vanta-vulnerability'
+  | 'platform-alert'
   | 'detail-finding'
   | 'slack-thread'
   | 'manual';
@@ -75,6 +77,13 @@ export const CARD_SOURCES: Record<CardSource, CardSourcePresentation> = {
     iconClassName: 'text-badge-red-indicator',
   },
   'vanta-vulnerability': { label: 'Vanta', linkLabel: 'Open vulnerability', Icon: VantaIcon, iconClassName: '' },
+  // A Mastra Alerts card links to its alert rule in Platform.
+  'platform-alert': {
+    label: 'Mastra Alerts',
+    linkLabel: 'Open alert rule',
+    Icon: Siren,
+    iconClassName: 'text-badge-red-indicator',
+  },
   'detail-finding': {
     label: 'Detail',
     linkLabel: 'Open finding',
@@ -101,6 +110,8 @@ export function cardSourceOf(external: { integrationId: string; type: string } |
       return 'incidentio-follow-up';
     case 'vanta':
       return 'vanta-vulnerability';
+    case 'mastra-alerts':
+      return 'platform-alert';
     case 'detail':
       return 'detail-finding';
     case 'github':

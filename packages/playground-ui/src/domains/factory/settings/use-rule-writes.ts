@@ -45,7 +45,6 @@ export interface RuleWrites {
   pending: boolean;
   move: (boardKey: string, event: RuleEvent, from: number, to: number) => Promise<IntakeRouteInfo[] | undefined>;
   toggle: (rule: IntakeRouteInfo, enabled: boolean) => Promise<IntakeRouteInfo[] | undefined>;
-  ungate: (rule: IntakeRouteInfo) => Promise<IntakeRouteInfo[] | undefined>;
   /** Whether the rule is gone now: deleted here, or by someone else first. */
   remove: (rule: IntakeRouteInfo) => Promise<boolean>;
   /**
@@ -85,14 +84,6 @@ export function useRuleWrites(factoryId: string): RuleWrites {
 
   const toggle = (rule: IntakeRouteInfo, enabled: boolean) =>
     run([{ kind: 'update', id: rule.id, patch: { enabled, expectedRevision: rule.revision } }]);
-
-  const ungate = async (rule: IntakeRouteInfo) => {
-    const done = await run([
-      { kind: 'update', id: rule.id, patch: { outsiderPullRequestsGated: false, expectedRevision: rule.revision } },
-    ]);
-    if (done) toast.success(`“${rule.name}” now matches outside authors’ pull requests`);
-    return done;
-  };
 
   const remove = (rule: IntakeRouteInfo): Promise<boolean> =>
     writes.mutateAsync([{ kind: 'delete', id: rule.id, expectedRevision: rule.revision }]).then(
@@ -159,5 +150,5 @@ export function useRuleWrites(factoryId: string): RuleWrites {
     }
   };
 
-  return { pending: writes.isPending, move, toggle, ungate, remove, save };
+  return { pending: writes.isPending, move, toggle, remove, save };
 }

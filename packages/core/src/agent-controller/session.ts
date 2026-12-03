@@ -386,6 +386,11 @@ export interface ThreadDataStore {
   setMetadata(input: { threadId: string; key: string; value: unknown }): Promise<void>;
   /** Delete a value from a thread's metadata. */
   deleteMetadata(input: { threadId: string; key: string }): Promise<void>;
+  /**
+   * Write several values into a thread's metadata in one write, queued behind the thread's other
+   * metadata writes. An `undefined` value deletes its key. Rejects when storage rejects.
+   */
+  setMetadataValues(input: { threadId: string; values: Record<string, unknown> }): Promise<void>;
   /** Whether the host has thread storage configured. When false, lifecycle persistence is a no-op. */
   hasStorage(): boolean;
   /** Persist a new or updated thread row. No-op when storage is unavailable. */
@@ -906,6 +911,16 @@ export class SessionThread {
       return;
     }
     await this.#store.setMetadata({ threadId, key, value });
+  }
+
+  /**
+   * Persist several settings to a specific thread in one write: they all land or none do.
+   * An `undefined` value deletes its setting. Unlike {@link setSettingOn}, rejects when storage
+   * rejects, for a caller that must not report success on a lost write.
+   */
+  async setSettingsOn({ threadId, settings }: { threadId: string; settings: Record<string, unknown> }): Promise<void> {
+    if (!this.#store) return;
+    await this.#store.setMetadataValues({ threadId, values: settings });
   }
 
   /** Delete a setting (metadata value) for the active thread. */
@@ -4499,6 +4514,25 @@ export class Session<TState = unknown> {
   }
 
   /**
+   * Resolve the effective memory for this session's current mode and thread without
+   * starting an agent run. Dynamic factories receive the same session-bound request
+   * context and settings as a turn; returns undefined when memory is not configured.
+   *
+   * Resolve again after changing the selected thread, mode, or memory settings.
+   *
+   * @example
+   * ```ts
+   * const memory = await session.getMemory({ requestContext });
+   * // Prepare or inspect memory before sending the first message.
+   * ```
+   */
+  async getMemory({ requestContext }: { requestContext?: RequestContext } = {}): Promise<MastraMemory | undefined> {
+    return this.machinery.getAgent().getMemory({
+      requestContext: await this.machinery.buildRequestContext(requestContext),
+    });
+  }
+
+  /**
    * The scope this session's threads carry: what `thread.create()` stamps and
    * what thread selection filters on. Both must read it here — computing it on
    * each side is what let selection drift off the controller-global state while
@@ -5195,18 +5229,21 @@ export class Session<TState = unknown> {
       if (error instanceof MastraError && error.id === 'AGENT_LIST_SUSPENDED_RUNS_NO_STORAGE') return;
       throw error;
     }
+    // The policy state is thread-scoped. If the session moved while storage was
+    // queried, a fresh queued recheck will evaluate the new active thread.
+    if (this.thread.getId() !== threadId) return;
     for (const run of runs) {
       for (const call of run.toolCalls) {
         const { toolCallId, toolName } = call;
         if (!call.requiresApproval || !toolCallId || !toolName) continue;
         const key = address(run.runId, toolCallId);
         if (handled.has(key) || this.#answeredParkedApprovals.has(key)) continue;
+        if (this.thread.getId() !== threadId) return;
         const policy = this.resolveToolApproval(toolName, threadId);
         if (policy === 'ask') continue;
         // A stored approval waits for the user's answer or a saved rule.
         if (policy === 'allow' && !this.#savedRulesAllow(toolName)) continue;
         handled.add(key);
-        this.#answeredParkedApprovals.add(key);
         const identity = {
           toolCallId,
           runId: run.runId,
@@ -5214,8 +5251,13 @@ export class Session<TState = unknown> {
           resourceId: this.identity.getResourceId(),
           requestContext: this.#parkedApprovalsRequestContext,
         };
-        if (policy === 'allow') await this.approveToolCall(identity);
-        else await this.declineToolCall(identity);
+        try {
+          if (policy === 'allow') await this.approveToolCall(identity);
+          else await this.declineToolCall(identity);
+          this.#answeredParkedApprovals.add(key);
+        } catch (error) {
+          console.error('Re-checking a parked tool approval against the current policy failed:', error);
+        }
       }
     }
   }

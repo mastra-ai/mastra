@@ -62,6 +62,8 @@ function UpdateButton() {
 }
 ```
 
+Fire the mutation from the event handler that caused it, never from a `useEffect` (`rerender-no-actions-in-effects`).
+
 **For dependent params in custom hooks:**
 
 A param is either the value or `undefined` — never add `| null` as a third absence type, and never pass a fake value like `id ?? ''` to satisfy the signature.
