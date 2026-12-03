@@ -570,6 +570,12 @@ export type MastraLLM = MastraLLMV1 | MastraLLMVNext;
  * durable); this bound only guards against a write that never completes so
  * `approveToolCall()` cannot hang forever.
  */
+/**
+ * How long a stop keeps asking the workers of a produced run to abort it. A step that runs longer than this without a
+ * worker acknowledging (a worker on an older connection, a lost control topic) is left to finish.
+ */
+const PRODUCED_STOP_TIMEOUT_MS = 120_000;
+
 const RESUME_SUSPEND_DURABILITY_TIMEOUT_MS = 30_000;
 /** Upper bound for the exponential poll backoff inside that wait. */
 const RESUME_SUSPEND_DURABILITY_MAX_POLL_INTERVAL_MS = 500;
@@ -11247,12 +11253,66 @@ export class Agent<
       this.getPubSub(),
       options.localOnly ? undefined : parkedRunId => (closing = this.#closeParkedRunSignals(parkedRunId)),
     );
-    if (aborted && parked && !options.localOnly) void this.#deleteAbortedSuspendedRun(runId, closing);
-    if (this.__hasDurableExecution() && aborted && runId && !options.localOnly) {
+    // A produced run parked in another process has no holder here to close it: the stop cancels it in storage, so a
+    // concurrent resume elsewhere either wins or finds it canceled, and its thread gets the abort and its end.
+    const parkedElsewhere =
+      aborted &&
+      parked &&
+      !options.localOnly &&
+      !agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()) &&
+      this.#producesThreadStream(false);
+    if (parkedElsewhere) void this.#stopParkedRunHeldElsewhere(runId);
+    else if (aborted && parked && !options.localOnly) void this.#deleteAbortedSuspendedRun(runId, closing);
+    if (this.__hasDurableExecution() && aborted && runId && !options.localOnly && !parkedElsewhere) {
       this.#abortLocalController(runId);
-      void this.requestRemoteAbort(runId);
+      if (this.#producesThreadStream(false)) void this.#stopRunOnWorkers(runId);
+      else void this.requestRemoteAbort(runId);
     }
     return aborted;
+  }
+
+  /**
+   * Stop a run that workers execute, over its control topic, until a worker acknowledges or the run no longer runs.
+   * The starting process of a produced run may be gone, so no process with a record of the run forwards the stop, and
+   * one request can fall between two steps, before the process that runs the next step listens. A request that a
+   * worker acknowledges ends the run with its own `abort` and `finish` and a `canceled` end; nothing else ends it.
+   * Gives up after {@link PRODUCED_STOP_TIMEOUT_MS}.
+   */
+  async #stopRunOnWorkers(runId: string): Promise<boolean> {
+    const pubsub = this.__getStreamBus(true)?.forRun(this.__usesSharedRunLog()).pubsub;
+    if (!pubsub) return false;
+    const deadline = Date.now() + PRODUCED_STOP_TIMEOUT_MS;
+    try {
+      while (Date.now() < deadline) {
+        // Each request waits a moment for its acknowledgement, which spaces the repeats.
+        if (await requestAcknowledgedAbort(pubsub, runId).catch(() => false)) return true;
+        const status = await this.executionEngine.loadRunSnapshot(runId).then(
+          snapshot => snapshot?.status,
+          () => undefined,
+        );
+        if (status !== 'running' && status !== 'pending' && status !== 'waiting') return false;
+      }
+    } catch (error) {
+      this.logger.warn('Failed to stop a durable run on its workers', { runId, error });
+    }
+    return false;
+  }
+
+  /**
+   * Stop a produced run parked by another process: cancel it in storage, which only succeeds while it is still parked,
+   * close its stored signals, then announce it through {@link #deleteFencedSuspendedRun}, which writes the abort and
+   * the run's end to its thread. The snapshot stays, canceled, so nothing deletes it unfenced.
+   */
+  async #stopParkedRunHeldElsewhere(runId: string): Promise<void> {
+    try {
+      if (!(await this.executionEngine.cancelParkedRun(runId))) return;
+      const closing = this.#closeParkedRunSignals(runId);
+      if (closing) await closing;
+      await this.#deleteFencedSuspendedRun(runId);
+      await releaseRemoteAbortListener(runId, this.#mastra);
+    } catch (error) {
+      this.logger.warn('Failed to stop a durable run parked by another process', { runId, error });
+    }
   }
 
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
@@ -11272,10 +11332,14 @@ export class Agent<
     if (options.expectedRunId !== undefined && options.expectedRunId !== runId) return false;
     // Only the thread request clears queued input before the run drains it.
     const pubsub = this.__getStreamBus(true)!.forRun(this.__usesSharedRunLog()).pubsub;
+    // A produced run's starting process may be gone, and only it acts on the thread request, so the workers are
+    // asked directly whatever the request clears.
+    const produced = this.#producesThreadStream(false);
     await Promise.all([
       agentThreadStreamRuntime.requestThreadRunAbort(this.getPubSub(), options, runId),
-      options.clearPendingSignals ? undefined : publishAbortRequest(pubsub, runId),
+      options.clearPendingSignals || produced ? undefined : publishAbortRequest(pubsub, runId),
     ]);
+    if (produced) void this.#stopRunOnWorkers(runId);
     return true;
   }
 
