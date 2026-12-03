@@ -226,9 +226,7 @@ const MessageFactoryComponent = ({ message, roles, status, fallback, ...renderer
   } else if (metadata?.status === 'warning' && status?.Warning) {
     content = status.Warning({ text: joinText(parts), message });
   } else if (metadata?.status === 'error' && status?.Error) {
-    // useChat shows a failed run as an `error` part, with no text.
-    const failure = parts.find((part): part is PartByType<'error'> => part.type === 'error');
-    content = status.Error({ text: joinText(parts) || (failure?.error.message ?? ''), message });
+    content = status.Error({ text: joinText(parts), message });
   } else {
     content = (
       <>

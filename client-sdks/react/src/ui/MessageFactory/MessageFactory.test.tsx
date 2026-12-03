@@ -455,23 +455,6 @@ describe('MessageFactory', () => {
       expect(calls.Text).not.toHaveBeenCalled();
     });
 
-    // useChat shows a failed run as a message holding an error part, with no text.
-    it('gives the Error slot why the run failed when the message holds it as an error part', () => {
-      const { renderers } = makeSpyRenderers();
-      const status: MessageStatusRenderers = {
-        Error: props => <div data-testid="error">{props.text}</div>,
-      };
-      render(
-        <MessageFactory
-          message={makeMessageWithMetadata([errorPart()], { status: 'error' })}
-          status={status}
-          {...renderers}
-        />,
-      );
-
-      expect(screen.getByTestId('error').textContent).toBe('The model request failed.');
-    });
-
     it('falls through to the parts walk when the status matches but no slot is provided', () => {
       const { calls, renderers } = makeSpyRenderers();
       render(

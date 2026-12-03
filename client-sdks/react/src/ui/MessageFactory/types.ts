@@ -141,7 +141,6 @@ export type WarningRendererProps = {
  * walk when `message.content.metadata.status === 'error'`.
  */
 export type ErrorRendererProps = {
-  /** The message's text, or why the run failed when the message holds the failure as an `error` part. */
   text: string;
   message: MastraDBMessage;
 };

@@ -1,13 +1,11 @@
 import type {
   AIV5Type,
   MastraDBMessage,
-  MastraErrorPart,
   MastraMessagePart,
   MastraMessageContentV2,
   MastraToolInvocation,
   MastraToolInvocationPart,
 } from '@mastra/core/agent/message-list';
-import { toPersistedErrorIdentity } from '@mastra/core/error';
 import type {
   AgentChunkType,
   ChunkType,
@@ -74,13 +72,15 @@ function toolErrorText(error: unknown): string {
 }
 
 /**
- * Why a run failed, in the public form the server also saves. A current server already sends that form, which passes
- * through unchanged. A server that predates it sends every own field of the error except its stack, including the
- * request url, the request body (system prompt, conversation, tool schemas) and the response headers. The transcript
- * may be kept, resent or shown in full, so those fields are dropped here.
+ * Why a run failed, as the reply's text. A current server sends the failure in its public form. A server that predates
+ * it sends the raw error, with the request url, the request body (system prompt, conversation, tool schemas) and the
+ * response headers, so only the message is kept.
  */
-const failureOf = (error: unknown): MastraErrorPart['error'] =>
-  typeof error === 'string' ? { name: 'Error', message: error } : toPersistedErrorIdentity(error);
+const failureText = (error: unknown): string => {
+  if (typeof error === 'string') return error;
+  const message = typeof error === 'object' && error !== null && 'message' in error ? error.message : undefined;
+  return typeof message === 'string' && message.trim() ? message : 'Unknown error';
+};
 
 type AgentChildMessage =
   | { type: 'text'; content: string }
@@ -1803,7 +1803,7 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
     case 'error': {
       const newMessage = newAssistantMessage(
         `error-${chunk.runId + Date.now()}`,
-        [{ type: 'error', error: failureOf(chunk.payload.error) }],
+        [{ type: 'text', text: failureText(chunk.payload.error) }],
         {
           ...metadata,
           status: 'error',

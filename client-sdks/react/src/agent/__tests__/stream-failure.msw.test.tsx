@@ -63,8 +63,8 @@ describe('useChat when the reply fails mid-stream', () => {
   });
 
   // A server that predates the public form sends the raw provider error: request url, request body with the system
-  // prompt, response headers and cause. The chat keeps only the public fields, as an error part, never as JSON text.
-  it('shows why the reply failed as an error part holding only its public fields', async () => {
+  // prompt, response headers and cause. The chat shows why the reply failed as its message, never as JSON text.
+  it('shows why the reply failed as its message, without the request details', async () => {
     const providerFailure = {
       name: 'AI_APICallError',
       message: FAILURE_MESSAGE,
@@ -97,12 +97,7 @@ describe('useChat when the reply fails mid-stream', () => {
 
     const failures = result.current.messages.filter(message => message.content.metadata?.status === 'error');
     expect(failures).toHaveLength(1);
-    expect(failures[0]!.content.parts).toEqual([
-      {
-        type: 'error',
-        error: expect.objectContaining({ name: 'AI_APICallError', message: FAILURE_MESSAGE, statusCode: 529 }),
-      },
-    ]);
+    expect(failures[0]!.content.parts).toEqual([{ type: 'text', text: FAILURE_MESSAGE }]);
     const transcript = JSON.stringify(result.current.messages);
     for (const secret of ['api.anthropic.com', 'SECRET SYSTEM PROMPT', 'secret_tool', 'sk-secret', 'secret-host']) {
       expect(transcript).not.toContain(secret);
