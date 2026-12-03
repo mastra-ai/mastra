@@ -45,6 +45,7 @@ export const initialChatRuntime: ChatRuntimeState = {
 
 type RuntimeAction =
   | { type: 'event'; event: AgentControllerEvent }
+  | { type: 'clear-model-fallback' }
   | { type: 'reset'; threadId?: string; state?: SessionStateSnapshot };
 
 type MessagePart = Extract<AgentControllerEvent, { type: 'message_start' }>['message']['content']['parts'][number];
@@ -107,6 +108,10 @@ export function runtimeReducer(state: ChatRuntimeState, action: RuntimeAction): 
     const matchingSnapshot =
       action.threadId !== undefined && action.state?.threadId === action.threadId ? action.state : undefined;
     return { ...initialChatRuntime, usage: matchingSnapshot?.tokenUsage, omProgress: matchingSnapshot?.omProgress };
+  }
+
+  if (action.type === 'clear-model-fallback') {
+    return state.fallbackModelId === undefined ? state : { ...state, fallbackModelId: undefined };
   }
 
   const event = action.event;

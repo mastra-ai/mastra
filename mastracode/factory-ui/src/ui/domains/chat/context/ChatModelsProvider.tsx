@@ -76,7 +76,8 @@ function useDraftModels(
 function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 'selection'> {
   const { sessionId, resourceId, sessionThreadId } = useChatSessionContext();
   const { state } = useChatConnection();
-  const liveFallback = useContext(ChatRuntimeContext)?.fallbackModelId;
+  const runtime = useContext(ChatRuntimeContext);
+  const liveFallback = runtime?.fallbackModelId;
   const { catalogTarget, sessionModelsQuery } = useChatModelScope();
   const catalog = sessionModelsQuery.data;
   const packSet: ModelPackSet = {
@@ -117,6 +118,7 @@ function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 's
     error: sessionModelsQuery.error ?? undefined,
     select: async next => {
       await setSessionModel(next);
+      runtime?.clearModelFallback?.();
     },
   };
 }

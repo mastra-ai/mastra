@@ -200,6 +200,33 @@ it('keeps the pack selected and shows the serving model until the next run start
   expect(requests).toEqual([]);
 });
 
+it('does not revive a previous run’s fallback when reselecting its pack', async () => {
+  const user = userEvent.setup();
+  const stream = modelFallbackStream(API);
+  const { client } = renderPicker({
+    modelId: 'anthropic/claude-sonnet-4-6',
+    modelSelection: { kind: 'pack', packId: build.id },
+    stream,
+  });
+  const trigger = await screen.findByRole('button', { name: 'Session model' });
+  await stream.emit({ type: 'agent_start' });
+  await stream.emit(modelFallbackEvent('anthropic/claude-sonnet-4-6', 'openai/gpt-5'));
+  const notice = 'Fallback: Claude Sonnet 4.6 unavailable';
+  await within(trigger).findByLabelText(notice);
+  await stream.emit({ type: 'agent_end' });
+
+  const packs = await openPacks(user);
+  await user.click(within(packs).getByRole('button', { name: 'Quick' }));
+  await waitForMutationsIdle(client);
+  expect(trigger).toHaveTextContent('Quick');
+  await user.click(within(await openPacks(user)).getByRole('button', { name: 'Build' }));
+  await waitForMutationsIdle(client);
+
+  expect(trigger).toHaveTextContent('Build');
+  expect(trigger).toHaveTextContent('Claude Sonnet 4.6');
+  expect(within(trigger).queryByLabelText(notice)).not.toBeInTheDocument();
+});
+
 async function openPacks(user: UserEvent) {
   const trigger = await screen.findByLabelText('Session model');
   await waitFor(() => expect(trigger).toBeEnabled());
