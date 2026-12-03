@@ -1,13 +1,9 @@
-import type { AggregateTracesResponse } from '@mastra/client-js';
+import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useTraceAggregate } from '@mastra/react/hooks/traces';
-import { keepPreviousData } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { selectsRunningStatus } from '../components/traces-explorer/traces-explorer-actions';
 import type { TracesFilters } from '../components/traces-explorer/traces-explorer-actions';
-import type {
-  TracesExplorerCapabilities,
-  TracesExplorerHistogram,
-} from '../components/traces-explorer/traces-explorer-data';
+import type { TracesExplorerHistogram } from '../components/traces-explorer/traces-explorer-data';
 import {
   buildTracesHistogramRequest,
   buildTracesListQuery,
@@ -17,29 +13,44 @@ import {
 } from '../components/traces-explorer/traces-explorer-support';
 import type { TracesExplorerFeatures, TracesRootSource } from '../components/traces-explorer/traces-explorer-support';
 import { useTracesDateWindow } from '../components/traces-explorer/use-traces-date-window';
+import { previousCountsOverWindow } from '@/domains/observability/lib/previous-counts-over-window';
 
 /** Compares selections, not instants: only filter or date changes move the chart's `now`. */
 const SELECTION_CLOCK = new Date(0);
-const NO_ROWS: AggregateTracesResponse['rows'] = [];
 
 export type UseTracesHistogramQueryArgs = {
   filters: TracesFilters;
-  capabilities: TracesExplorerCapabilities;
+  /** The store's capabilities; `undefined` while they load, so nothing is asked yet. */
+  capabilities?: GetObservabilityCapabilitiesResponse;
   features?: TracesExplorerFeatures;
   rootSource?: TracesRootSource;
 };
 
 /**
+ * The histogram as the host renders it: its skeleton while `isLoading`, its error part on `error`, and the
+ * previous counts in `TracesExplorer.HistogramUpdating` while `isUpdating`.
+ */
+export type TracesHistogramQuery = {
+  /** The counts; `undefined` when the store can't count these filters (render no chart) or before they load. */
+  data?: TracesExplorerHistogram;
+  isLoading: boolean;
+  /** `data` holds the previous counts over the same window while a new filter's counts load. */
+  isUpdating: boolean;
+  error?: Error;
+};
+
+/**
  * Studio's histogram counts, through the Mastra client: `aggregateTraces()` over the list's window with
- * the list's filters. `undefined` when the chart can't show (see `canShowTracesHistogram`), so it never
- * asks. Pass the result as `TracesExplorer.Histogram`'s `data`.
+ * the list's filters. In the component that calls it: `TracesExplorer.HistogramSkeleton` while `isLoading`,
+ * `TracesExplorer.HistogramError` on `error`, then `TracesExplorer.Histogram` with `data`. It never asks
+ * when the chart can't show (see `canShowTracesHistogram`): no `data` once loaded means no chart.
  */
 export function useTracesHistogramQuery({
   filters: rawFilters,
   capabilities,
   features,
   rootSource,
-}: UseTracesHistogramQueryArgs): TracesExplorerHistogram | undefined {
+}: UseTracesHistogramQueryArgs): TracesHistogramQuery {
   const {
     withQueryTrace,
     withTraceAggregate,
@@ -94,18 +105,17 @@ export function useTracesHistogramQuery({
     rootSource,
     timeRange: request.timeRange,
   });
-  const { data, isLoading, isError, isPlaceholderData } = useTraceAggregate({
+  // Over the same window, the previous counts stay while new ones load; the host dims them (`isUpdating`).
+  const { data, isLoading, isPlaceholderData, error } = useTraceAggregate({
     request,
     enabled: shown,
-    queryOptions: { placeholderData: keepPreviousData },
+    queryOptions: { placeholderData: previousCountsOverWindow(request.timeRange) },
   });
 
-  if (!shown) return undefined;
   return {
-    timeRange: request.timeRange,
-    rows: data?.rows ?? NO_ROWS,
-    isLoading,
-    isError,
-    isUpdating: isPlaceholderData,
+    data: shown && data ? { timeRange: request.timeRange, rows: data.rows } : undefined,
+    isLoading: shown && isLoading,
+    isUpdating: shown && isPlaceholderData,
+    error: (shown && error) || undefined,
   };
 }

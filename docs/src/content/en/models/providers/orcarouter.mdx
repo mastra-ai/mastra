@@ -7,7 +7,7 @@ description: "Browse OrcaRouter model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/orcarouter.svg" alt="OrcaRouter logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />OrcaRouter
 
-Access 136 OrcaRouter models through Mastra's model router. Authentication is handled automatically using the `ORCAROUTER_API_KEY` environment variable.
+Access 138 OrcaRouter models through Mastra's model router. Authentication is handled automatically using the `ORCAROUTER_API_KEY` environment variable.
 
 Learn more in the [OrcaRouter documentation](https://docs.orcarouter.ai).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "orcarouter/anthropic/claude-fable-5"
+  model: "orcarouter/amazon/ergo-1.0"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "orcarouter/amazon/ergo-1.0",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1,
+    "outputCost": 3
+  },
   {
     "model": "orcarouter/anthropic/claude-fable-5",
     "imageInput": true,
@@ -1676,6 +1688,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": null,
     "outputCost": null
+  },
+  {
+    "model": "orcarouter/z-ai/glm-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 1.4,
+    "outputCost": 4.4
   }
 ]}
 />
@@ -1694,7 +1718,7 @@ const agent = new Agent({
   name: "custom-agent",
   model: {
     url: "https://api.orcarouter.ai/v1",
-    id: "orcarouter/anthropic/claude-fable-5",
+    id: "orcarouter/amazon/ergo-1.0",
     apiKey: process.env.ORCAROUTER_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -1714,8 +1738,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "orcarouter/z-ai/glm-5.3-flash-free"
-      : "orcarouter/anthropic/claude-fable-5";
+      ? "orcarouter/z-ai/glm-5.4"
+      : "orcarouter/amazon/ergo-1.0";
   }
 });
 ```

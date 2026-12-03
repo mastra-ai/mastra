@@ -54,7 +54,7 @@ import {
   resolveIssueId,
   updateIssueState,
 } from './graphql.js';
-import type { LinearGraphqlIssue } from './graphql.js';
+import type { LinearGraphqlIssue, LinearIssueTarget } from './graphql.js';
 import { attachLinearIssueReconciler } from './issue-reconciler.js';
 import { linearIssueReconciliationInterval } from './reconciliation-config.js';
 import { buildLinearRoutes } from './routes.js';
@@ -314,6 +314,28 @@ export class LinearIntegration implements FactoryIntegration {
     return scopes.some(scope => scope === 'comments:create' || scope === 'write' || scope === 'admin');
   }
 
+  canEditIssues(connection: LinearConnectionRow): boolean {
+    return (connection.scope ?? '')
+      .split(/[\s,]+/)
+      .some(scope => scope === 'issues:create' || scope === 'write' || scope === 'admin');
+  }
+
+  async resolveIssueTarget(
+    connection: LinearConnectionRow,
+    issueId: string,
+    sourceId?: string,
+  ): Promise<LinearIssueTarget | null> {
+    const transport = linearHttpTransport(await this.getFreshAccessToken(connection));
+    const issue = await getIssue(transport, issueId, { commentsFirst: 1 });
+    if (
+      !issue ||
+      (sourceId && !this.sourceMatchesIssue(sourceId, { projectId: issue.project?.id ?? null, teamId: issue.team.id }))
+    ) {
+      return null;
+    }
+    return { transport, id: issue.id, teamId: issue.team.id };
+  }
+
   /**
    * In-flight refreshes keyed by org. Linear rotates refresh tokens, so two
    * concurrent refreshes with the same token would invalidate each other —
@@ -562,9 +584,8 @@ export class LinearIntegration implements FactoryIntegration {
     url.searchParams.set('client_id', this.#clientId);
     url.searchParams.set('redirect_uri', redirectUri);
     url.searchParams.set('response_type', 'code');
-    // `comments:create` lets the agent's linear_create_comment tool post
-    // comments; everything else the integration does is read-only.
-    url.searchParams.set('scope', 'read,comments:create');
+    // Linear's issue-specific scope allows updates without broad write access.
+    url.searchParams.set('scope', 'read,comments:create,issues:create');
     url.searchParams.set('state', state);
     url.searchParams.set('prompt', 'consent');
     return url.toString();

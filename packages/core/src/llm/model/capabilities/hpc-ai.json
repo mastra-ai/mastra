@@ -16,10 +16,10 @@
     "zai-org/glm-5.2"
   ],
   "reasoning": {
-    "openai/gpt-5.5": [
+    "zai-org/glm-5.2": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high"]
+        "values": ["high", "max"]
       }
     ],
     "anthropic/claude-opus-4.7": [
@@ -28,10 +28,10 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "deepseek/deepseek-v4-pro": [
+    "openai/gpt-5.5": [
       {
         "type": "effort",
-        "values": ["high", "max"]
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "deepseek/deepseek-v4-flash": [
@@ -40,7 +40,7 @@
         "values": ["high", "max"]
       }
     ],
-    "zai-org/glm-5.2": [
+    "deepseek/deepseek-v4-pro": [
       {
         "type": "effort",
         "values": ["high", "max"]
