@@ -703,7 +703,7 @@ describe('getDynamicMemory', () => {
     expect(fork!.config.options.observationalMemory.scope).toBe('thread');
   });
 
-  it("holds a new isolated thread's first run until its scope is stored, then isolates it", async () => {
+  it("isolates a new thread's first run while its scope write is still pending", async () => {
     vi.resetModules();
     memoryConstructorMock.mockClear();
     getOmScopeMock.mockReturnValue('resource');
@@ -740,20 +740,16 @@ describe('getDynamicMemory', () => {
     onEvent?.({ type: 'thread_created', thread: { id: 'thread-1', createdAt: new Date() } });
 
     const requestContext = createRequestContext({ projectPath: '/tmp/project' });
-    let settled = false;
-    const run = withThreadRecallScope(
+    const memory = (await withThreadRecallScope(
       getDynamicMemory({ storage: true } as never, undefined as never, undefined, { recallScopes }),
       async () => undefined,
       recallScopes,
-    )({ requestContext: requestContext as never }).finally(() => {
-      settled = true;
-    });
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(settled).toBe(false);
+    )({ requestContext: requestContext as never })) as unknown as { config: MemoryConfig };
+    expect(memory.config.options.observationalMemory.scope).toBe('thread');
 
     finishWrite();
-    const memory = (await run) as unknown as { config: MemoryConfig };
-    expect(memory.config.options.observationalMemory.scope).toBe('thread');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(stored.recallScope).toBe('thread');
   });
 
   it('splits the memory cache by recall scope', async () => {

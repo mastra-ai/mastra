@@ -2049,7 +2049,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
           controllerStartedAt,
           threadState,
         ).catch(() => {
-          // Don't crash startup if storage hiccups. A failed scope write is retried before the first run.
+          // Don't crash startup if storage hiccups. The thread's first run reads its scope from storage.
         });
         const advertisement = createSessionThreadAdvertisement({
           session,
@@ -2343,7 +2343,7 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
     base.controllerStartedAt,
     base.threadState,
   ).catch(() => {
-    // Don't crash startup if storage hiccups. A failed scope write is retried before the first run.
+    // Don't crash startup if storage hiccups. The thread's first run reads its scope from storage.
   });
   // Knowledge is opt-in: only touch Knowledge storage when a runtime is configured, and never let
   // an incompatible or failing Knowledge store stop the agent from starting.
