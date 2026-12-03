@@ -515,11 +515,11 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
  *
  * Each title is trimmed. Before writing anything it refuses a path the importer would refuse, a
  * parent without a key path, a key over {@link MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters, a page
- * already at the path, and a page the store would refuse for its key or description. On a store with transactions the parents and
- * the page are written in one transaction, so a failure writes nothing. On a store without them, a
- * store error after some parents are made leaves those parents. A parent another write creates at the
- * same moment is reused, not duplicated; a page another write creates at the same path is refused as
- * already existing.
+ * already at the path, and a page the store would refuse for its key or description. On a store with
+ * transactions the parents and the page are written in one transaction, so a failure writes nothing.
+ * On a store without them, a store error after some parents are made leaves those parents. A parent
+ * another write creates at the same moment is reused, not duplicated; a page another write creates at
+ * the same path is refused as already existing.
  */
 async function createKnowledgePageAtPath(
   run: KnowledgeRun,
@@ -547,10 +547,10 @@ async function createKnowledgePageAtPath(
   const leafKey = args.key ?? keys.at(-1)!;
   const keyProblem = knowledgePageKeyProblem(leafKey);
   if (keyProblem) throw new Error(keyProblem);
-  const long = [...keys.slice(0, -1), leafKey].find(pageKey => pageKey.length > MAX_KNOWLEDGE_PAGE_KEY_LENGTH);
+  const long = [...keys.slice(0, -1), leafKey].find(pageKey => [...pageKey].length > MAX_KNOWLEDGE_PAGE_KEY_LENGTH);
   if (long !== undefined) {
     throw new Error(
-      `Page name "${name}" is a path, but page keys must be at most ${MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters ("${long.slice(0, 20)}…" is ${long.length}).`,
+      `Page name "${name}" is a path, but page keys must be at most ${MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters ("${[...long].slice(0, 20).join('')}…" is ${[...long].length}).`,
     );
   }
   assertKnowledgePageDescriptionWithinBound(args.description || undefined);

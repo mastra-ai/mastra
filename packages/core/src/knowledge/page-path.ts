@@ -22,7 +22,7 @@ export function knowledgePagePathProblem(path: string[], targetDepth: number): s
   if (path.some(segment => !segment.trim())) return 'path segments must not be empty or blank';
   if (path.some(segment => segment.includes('\n'))) return 'path segments must not contain a newline';
   // The encoded key, which can be three times the segment.
-  if (path.some(segment => knowledgeImportKey(segment).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
+  if (path.some(segment => [...knowledgeImportKey(segment)].length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
     return `path segment keys must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters`;
   }
   if (targetDepth + path.length > MAX_KNOWLEDGE_PAGE_DEPTH) {
