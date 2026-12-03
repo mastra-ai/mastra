@@ -1583,6 +1583,30 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         }
       };
 
+      /**
+       * A processor that trips after the run was aborted (memory refusing to prepare a
+       * stopped run, #32324) ends the run aborted, like every other abort exit, not as a tripwire.
+       */
+      const bailOnProcessorAbort = async (model: MastraLanguageModel, messageId: string, stepTools?: TOOLS) => {
+        cleanupProviderToolSpans(true);
+        await options?.onAbort?.({ steps: inputData?.output?.steps ?? [], text: '' });
+        await settleEagerWorkOnAbort(controller);
+        safeEnqueue(controller, { type: 'abort', runId, from: ChunkFrom.AGENT, payload: {} });
+        return {
+          callBail: true,
+          bailReason: 'abort' as const,
+          outputStream: new MastraModelOutput<OUTPUT>({
+            model: { modelId: model.modelId, provider: model.provider, version: model.specificationVersion },
+            stream: new ReadableStream({ start: c => c.close() }),
+            messageList,
+            messageId,
+            options: { runId },
+          }),
+          runState: new AgenticRunState({ _internal, model }),
+          stepTools,
+        };
+      };
+
       if (eagerCoordinator) {
         writeScoped(scopeCtx, EAGER_TOOL_EXECUTION_KEY, 'eagerToolExecutionCoordinator', eagerCoordinator);
         // A caller abort stops further eager dispatch permanently. Work already running is
@@ -1993,6 +2017,9 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             }
           } catch (error) {
             // Handle TripWire from processInputStep - emit tripwire chunk and signal abort
+            if (error instanceof TripWire && options?.abortSignal?.aborted) {
+              return bailOnProcessorAbort(model, currentStep.messageId, tools);
+            }
             if (error instanceof TripWire) {
               logger?.warn('Streaming input processor tripwire triggered', {
                 reason: error.message,
@@ -2129,6 +2156,9 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             inputMessages = requestStepResult.prompt;
             cachedResponse = requestStepResult.response;
           } catch (error) {
+            if (error instanceof TripWire && options?.abortSignal?.aborted) {
+              return bailOnProcessorAbort(currentStep.model, currentStep.messageId, currentStep.tools);
+            }
             if (error instanceof TripWire) {
               logger?.warn('Streaming request processor tripwire triggered', {
                 reason: error.message,
