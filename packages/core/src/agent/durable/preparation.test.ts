@@ -449,7 +449,7 @@ describe('durable preparation', () => {
     const agent: Agent = new Agent({
       id: 'concurrent-agent',
       name: 'Concurrent Agent',
-      // Each preparation reads its instructions once, after its scope is open and when it starts resolving the workspace.
+      // Each preparation reads its instructions once, after its scope is open and before it resolves the workspace.
       instructions: () => {
         instructionCalls++;
         if (instructionCalls === 2) secondPreparationStarted.resolve();

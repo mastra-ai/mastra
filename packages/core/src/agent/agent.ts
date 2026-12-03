@@ -2508,21 +2508,23 @@ export class Agent<
   }
 
   /**
-   * Opens a scope in which the dynamic workspace, memory and input-processor resolvers of this
-   * agent run once for `requestContext`, and returns the function that closes it. Durable
-   * preparation opens it once its request context is final and closes it when it returns, so a
-   * caller that reuses and mutates one `RequestContext` across calls still gets a fresh
-   * resolution per call.
+   * Opens a scope in which the results of this agent's dynamic workspace, memory and
+   * input-processor resolvers for `requestContext` can be reused, and returns the function that
+   * closes it. Durable preparation opens it once its request context is final and closes it when
+   * it returns, so a caller that reuses and mutates one `RequestContext` across calls still gets a
+   * fresh resolution per call.
    *
-   * A cached resolution is reused only while both hold: the request context has exactly the
-   * entries it had when that resolution started (the same keys, each with the same value by
-   * identity), and no input-processor run lies between the resolution and its reuse. A write that
+   * A cached resolution is reused only while all of these hold: the request context has exactly
+   * the entries it had when that resolution started (the same keys, each with the same value by
+   * identity), it still had them when the resolution settled, and no input-processor run lies
+   * between the resolution and its reuse. A write that
    * changes an entry, by anyone (preparation, an input processor, a resolver, a tools callback),
    * makes the next call resolve again; storing the same value or object again changes nothing.
    * To signal a change to later resolvers, set the key to a new value; an object changed in
    * place is seen only across input processors, and state a resolver reads from outside the
    * context (a closure, a module variable, the `mastra` instance) is not re-read while the context
-   * is unchanged. Once a second scope opens on an object that already has one, nothing is cached
+   * is unchanged. A value changed and changed back while a resolution is pending is not seen
+   * either. Once a second scope opens on an object that already has one, nothing is cached
    * for that object until all of them have closed, so overlapping preparations never share or
    * invalidate each other's resolutions. A rejected resolution is dropped, so the next call runs
    * the resolver again.
@@ -2573,14 +2575,14 @@ export class Agent<
   }
 
   /**
-   * Runs `resolve` once per open preparation scope of `requestContext` and shares its promise for
-   * as long as the context's entries stay what they were when it started (see
-   * `__openPreparationScope`). Without an active memo (no scope, a paused scope, or overlapping
+   * Returns the cached result of `resolve` for `key` when the open preparation scope of
+   * `requestContext` may reuse it (see `__openPreparationScope`), and otherwise runs `resolve`
+   * and caches its promise. Without an active memo (no scope, a paused scope, or overlapping
    * scopes) it returns what `resolve` returns, untouched: callers await it exactly as they awaited
    * the resolver before scopes existed, so code that depends on the order of those awaits sees no
    * extra microtask.
    */
-  #resolveOncePerPreparation<R>(
+  #resolveWithPreparationMemo<R>(
     requestContext: RequestContext | undefined,
     key: 'workspace' | 'memory' | 'inputProcessors',
     resolve: () => R,
@@ -3456,15 +3458,16 @@ export class Agent<
   }
 
   /**
-   * Runs the configured input-processor callback, once per open preparation scope. Only the
-   * callback's result is shared: processors the agent derives from memory or the workspace read
-   * request state that preparation writes later, so they are still built per resolution.
+   * Runs the configured input-processor callback, or reuses its result under the preparation
+   * memo's rules. Only the callback's result is reused: processors the agent derives from memory
+   * or the workspace read request state that preparation writes later, so they are still built
+   * per resolution.
    */
   #resolveConfiguredInputProcessors(
     requestContext: RequestContext,
   ): InputProcessorOrWorkflow[] | Promise<InputProcessorOrWorkflow[]> {
     const inputProcessors = this.#inputProcessors!;
-    return this.#resolveOncePerPreparation(requestContext, 'inputProcessors', () =>
+    return this.#resolveWithPreparationMemo(requestContext, 'inputProcessors', () =>
       resolveDynamicArgument(inputProcessors, { requestContext }),
     );
   }
@@ -3626,9 +3629,9 @@ export class Agent<
   public getMemory({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}): Promise<
     MastraMemory | undefined
   > {
-    // Not async: outside a preparation scope it returns the resolution's own promise, so callers
+    // Not async: when the memo is off it returns the resolution's own promise, so callers
     // await it in as many microtasks as before scopes existed.
-    return this.#resolveOncePerPreparation(requestContext, 'memory', () => this.#resolveMemory(requestContext));
+    return this.#resolveWithPreparationMemo(requestContext, 'memory', () => this.#resolveMemory(requestContext));
   }
 
   /** Resolves the memory and attaches it to this agent and its Mastra instance. */
@@ -3743,9 +3746,9 @@ export class Agent<
       }
 
       const workspaceFactory = this.#workspace;
-      // Inside a preparation scope only the call that ran the factory registers the workspace.
+      // A call served from the preparation memo did not run the factory, so it does not register again.
       let ranFactory = false;
-      const resolvedWorkspace = await this.#resolveOncePerPreparation(requestContext, 'workspace', () => {
+      const resolvedWorkspace = await this.#resolveWithPreparationMemo(requestContext, 'workspace', () => {
         ranFactory = true;
         const result = resolveDynamicArgument(workspaceFactory, {
           requestContext,

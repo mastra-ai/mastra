@@ -148,7 +148,7 @@ interface DurablePreparationAgent {
     requestContext?: RequestContext,
     errorProcessorOverrides?: ErrorProcessorOrWorkflow[],
   ): Promise<LLMRequestProcessorOrWorkflow[]>;
-  /** Shares dynamic resolutions for `requestContext` until the returned function is called. */
+  /** Lets dynamic resolutions for `requestContext` be reused until the returned function is called. */
   __openPreparationScope?(requestContext: RequestContext): () => void;
   /** Turns the open scope's memo off until the returned function turns it back on, empty. */
   __pausePreparationScope?(requestContext: RequestContext): () => void;
@@ -267,7 +267,8 @@ export interface PreparationOptions<OUTPUT = undefined> {
 export async function prepareForDurableExecution<OUTPUT = undefined>(
   options: PreparationOptions<OUTPUT>,
 ): Promise<PreparationResult<OUTPUT>> {
-  // Every resolver call below shares one resolution per request while this scope is open.
+  // While this scope is open, resolver calls below reuse an earlier result while the request
+  // context is unchanged (see `Agent.__openPreparationScope`).
   let closeScope: (() => void) | undefined;
   try {
     return await prepareInScope(options, requestContext => {
