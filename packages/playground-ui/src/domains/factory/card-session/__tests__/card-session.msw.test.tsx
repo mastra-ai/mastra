@@ -8,8 +8,9 @@ import type {
   RunQueueResponse,
   SessionActivityResponse,
 } from '@mastra/client-js';
-import { useCardControls, useCardSessionPanel, useDraftCard } from '@mastra/react/hooks/factory';
+import { useBindCardSession, useCardControls, useCardSessionPanel, useDraftCard } from '@mastra/react/hooks/factory';
 import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
 import type { ReactNode } from 'react';
@@ -29,6 +30,8 @@ import { ManagedAgentSessionProvider } from '../../session/thread/managed-agent/
 import { CardDraftView } from '../card-draft-view';
 import type { CardDraftStart } from '../card-draft-view';
 import { CardSessionFrame } from '../session-frame';
+import { useCardDraftStart } from '../use-card-draft-start';
+import type { CardDraftStartOptions } from '../use-card-draft-start';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -226,6 +229,17 @@ function CardThreadPage() {
   );
 }
 
+function CardDraftStartPage({ createSession }: Pick<CardDraftStartOptions, 'createSession'>) {
+  const { item, board } = useDraftCard(FP, 'w1');
+  const bindSession = useBindCardSession(FP);
+  const start = useCardDraftStart(item, { ready: true, createSession, bindSession });
+  return item ? (
+    <CardDraftView item={item} board={board} start={start} emptyThreadState={<p>No messages yet</p>} />
+  ) : (
+    <CardDraftView.Skeleton />
+  );
+}
+
 describe('card session', () => {
   it('opens a card with no session on its draft, under the card stage bar', async () => {
     serveCard(card);
@@ -267,5 +281,41 @@ describe('card session', () => {
 
     expect(await screen.findByText("Couldn't load the board")).toBeTruthy();
     expect(screen.queryByRole('group', { name: 'Card stage' })).toBeNull();
+  });
+
+  it("records the session its first prompt starts on the card once, then opens the session's thread with the prompt", async () => {
+    serveCard(card);
+    const patches: unknown[] = [];
+    server.use(
+      http.patch(`${TEST_BASE_URL}/web/factory/work-items/w1`, async ({ request }) => {
+        patches.push(await request.json());
+        return HttpResponse.json({
+          workItem: { ...card, sessions: { chat: { sessionId: 'session-new', threadId: 'thread-new' } } },
+        });
+      }),
+    );
+    const createSession = vi.fn<CardDraftStartOptions['createSession']>(async () => ({
+      sessionId: 'session-new',
+      threadId: 'thread-new',
+    }));
+    const host = draftHost();
+    const user = userEvent.setup();
+    renderHost(host, <CardDraftStartPage createSession={createSession} />);
+
+    await user.type(await screen.findByRole('textbox', { name: 'Message' }), 'Fix it');
+    await user.keyboard('{Enter}');
+
+    await waitFor(() =>
+      expect(host.navigate).toHaveBeenCalledWith('/sessions/thread-new', {
+        replace: true,
+        state: expect.objectContaining({ handoffPrompt: 'Fix it', continuesTranscript: true }),
+      }),
+    );
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(patches).toEqual([
+      { sessions: { chat: { sessionId: 'session-new', threadId: 'thread-new', branch: 'factory/item-w1' } } },
+    ]);
+    // The card now names the session this draft started, so the draft doesn't open it a second time.
+    expect(host.navigate).toHaveBeenCalledTimes(1);
   });
 });

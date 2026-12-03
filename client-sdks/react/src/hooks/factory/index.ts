@@ -15,6 +15,7 @@ export * from './use-pull-request-subscriptions';
 export * from './use-board-content';
 export * from './use-card-controls';
 export * from './use-card-session-panel';
+export * from './use-bind-card-session';
 export * from './use-phase-auto-start';
 export * from './web-keys';
 export * from './use-factory-web';
