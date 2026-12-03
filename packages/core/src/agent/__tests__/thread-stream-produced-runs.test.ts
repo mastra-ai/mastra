@@ -848,3 +848,49 @@ describe('followers of a produced run with the starting process alive', () => {
     expect(c.runsStarted.filter(text => text === 'from a third process')).toHaveLength(1);
   }, 60_000);
 });
+
+describe('stopping a produced run whose starting process is gone', () => {
+  it('a stop from a follower reaches the worker, and followers get one aborted end and nothing after it', async () => {
+    const c = await cluster({ toolCalls: 2 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    api.kill();
+    expect(await session.agent.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: c.threadId })).toBe(
+      true,
+    );
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toEqual(['aborted']));
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed' || event.type === 'run-aborted');
+    expect(ends.map(event => [event.type, event.data.status])).toEqual([['run-completed', 'canceled']]);
+    expect(follower.texts()).toEqual([]);
+    const types = follower.types();
+    expect(types.filter(type => type === 'abort')).toHaveLength(1);
+    expect(types.slice(types.indexOf('abort') + 1)).toEqual(['thread-run-status']);
+  }, 60_000);
+
+  it('a stop of a run parked on an approval cancels it and gives followers one aborted end', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+    api.kill();
+    expect(await session.agent.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: c.threadId })).toBe(
+      true,
+    );
+
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'aborted']));
+    const workflows = await (session.agent.getMastraInstance?.() ?? session.mastra).getStorage()!.getStore('workflows');
+    expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('canceled');
+  }, 60_000);
+});
