@@ -6,7 +6,7 @@ Fixed failed model calls sending the whole model request to clients. When a mode
 
 If your client read `url`, `requestBodyValues`, `responseHeaders`, `stack`, `cause` or `details` from a streamed error, read `statusCode`, `responseBody`, `requestId`, `modelId` and `codes` instead. The raw error is still available on the server, for example in the agent's `onError` callback.
 
-`@mastra/server` now requires `@mastra/core >=1.88.0-alpha.1 <2.0.0-0`. Core forwards a durable sub-agent's errors as plain data with their stack, and from this release it turns them into this form; the server can't tell them apart from a tool's own values. Upgrade `@mastra/core` together with `@mastra/server`, to `1.88.0-alpha.1` or newer, or to `1.88.0` once it ships.
+`@mastra/server` now requires `@mastra/core >=1.88.0-0 <2.0.0-0`. Core forwards a durable sub-agent's errors as plain data with their stack, and from this release it turns them into this form; the server can't tell them apart from a tool's own values. Upgrade `@mastra/core` together with `@mastra/server`, to `1.88.0` or newer. The `1.88.0-alpha.0` prerelease predates this fix.
 
 ```ts
 // Before
