@@ -5,7 +5,6 @@ import type { LoaderFunctionArgs, ShouldRevalidateFunction } from 'react-router'
 
 import type { ApiConfig } from '../api/config';
 import { defaultModelQueryOptions } from '../hooks/use-default-model';
-import { prefetchProviderSettings } from '../hooks/use-custom-providers';
 import { providersQueryOptions } from '../hooks/use-providers';
 import { availableModelsQueryOptions } from '../hooks/useAvailableModels';
 import { factoriesQueryOptions } from '../hooks/useFactories';
@@ -17,6 +16,7 @@ import {
   prefetchBoardContent,
   prefetchBoardRouting,
   prefetchBoardSettings,
+  prefetchProviderSettings,
   sessionActivityQueryOptions,
   sessionWorkItemsQueryOptions,
   workItemActivityQueryOptions,

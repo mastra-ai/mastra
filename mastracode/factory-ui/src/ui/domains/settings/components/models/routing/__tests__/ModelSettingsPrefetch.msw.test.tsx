@@ -24,7 +24,9 @@ function recordReads() {
     if (request.method === 'GET' && pathname.startsWith('/web/')) reads.push(`${pathname}${search}`);
   };
   server.events.on('request:start', record);
-  onTestFinished(() => void server.events.removeListener('request:start', record));
+  onTestFinished(() => {
+    server.events.removeListener('request:start', record);
+  });
   return reads;
 }
 
