@@ -648,6 +648,26 @@ describe('Model provider onboarding', () => {
       });
     });
 
+    it('focuses the default model picker when its label is clicked', async () => {
+      registerAuthHandler();
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+          HttpResponse.json({
+            providers: [{ provider: 'openai', source: 'stored-org', orgCredential: 'api_key', orgKey: true }],
+          }),
+        ),
+        http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: openaiModels })),
+      );
+      const user = userEvent.setup();
+
+      renderModelSection();
+      await chooseProvider(user, 'OpenAI');
+      const picker = await screen.findByRole('button', { name: /default model: GPT-5.6 Sol$/ });
+      await user.click(screen.getByText('Factory default model'));
+
+      expect(picker).toHaveFocus();
+    });
+
     it("offers only the connected provider's models, not a typed model ID it can't save", async () => {
       registerAuthHandler();
       server.use(

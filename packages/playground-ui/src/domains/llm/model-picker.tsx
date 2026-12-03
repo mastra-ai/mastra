@@ -13,6 +13,7 @@ import { Button } from '@/ds/components/Button';
 import { comboboxTriggerClass } from '@/ds/components/Combobox/combobox-styles';
 import { DIALOG_DRAWER_BREAKPOINT_PX } from '@/ds/components/Dialog/dialog-shell';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from '@/ds/components/Drawer';
+import { useFieldControlAria } from '@/ds/components/Field/field-control-aria';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
@@ -112,12 +113,18 @@ export function ModelPicker({
     if (next.provider !== value?.provider || next.model !== value?.model) onValueChange(next);
   };
 
+  // Inside a design-system Field, the trigger is its control: clicking the Field's label focuses it. It keeps its own
+  // name, which carries the picked model.
+  const fieldControl = useFieldControlAria();
+  const describedBy = [fieldControl['aria-describedby'], blocked && blockedId].filter(Boolean).join(' ');
   const triggerProps = {
+    id: fieldControl.id,
     type: 'button' as const,
     disabled: busy,
     'aria-label': ariaLabel ?? (!children && value?.model ? `Model: ${formatModelName(value.model)}` : undefined),
     // A description, so it's read whatever name the trigger has (a caller's `aria-label` included).
-    'aria-describedby': blocked ? blockedId : undefined,
+    'aria-describedby': describedBy || undefined,
+    'aria-invalid': fieldControl['aria-invalid'],
     'aria-busy': busy,
     title: value ? `${value.provider}/${value.model}` : undefined,
   };

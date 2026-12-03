@@ -12,3 +12,5 @@ Added `leadingOption` to `ModelPicker`: a choice listed first, above the models,
   leadingOption={{ label: 'Auto', selected: onAuto, onSelect: () => pick('auto') }}
 />
 ```
+
+`ModelPicker` inside a `Field` now takes focus when the Field's label is clicked, and reads the Field's description and invalid state.

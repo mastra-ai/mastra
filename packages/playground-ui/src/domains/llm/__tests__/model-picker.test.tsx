@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelPicker } from '../model-picker';
 import type { ModelPickerProps } from '../model-picker';
 import type { ModelPickerProvider } from '../model-picker-types';
+import { Field, FieldLabel } from '@/ds/components/Field';
 
 const anthropic: ModelPickerProvider = {
   id: 'anthropic',
@@ -155,6 +156,24 @@ describe('ModelPicker', () => {
     fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: 'Auto' }));
     expect(onSelect).toHaveBeenCalledOnce();
     expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it("given a Field, takes focus when the Field's label is clicked and keeps the picked model in its name", () => {
+    render(
+      <Field>
+        <FieldLabel>Default model</FieldLabel>
+        <ModelPicker
+          appearance="field"
+          providers={[anthropic]}
+          value={{ provider: 'anthropic', model: 'claude-sonnet-4-6' }}
+          onValueChange={() => {}}
+        />
+      </Field>,
+    );
+
+    fireEvent.click(screen.getByText('Default model'));
+
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Model: Claude Sonnet 4.6' }));
   });
 
   it('given no reset, offers none even when another model than the default is picked', () => {
