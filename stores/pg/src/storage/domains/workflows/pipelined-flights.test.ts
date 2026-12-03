@@ -1,7 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { isRunFenceConflictError, setRunFenceContext, TABLE_WORKFLOW_RUN_OWNERS } from '@mastra/core/storage';
-import type { RunFence, RunFenceScope, WorkflowsStorage } from '@mastra/core/storage';
+import {
+  isRunFenceConflictError,
+  isWorkflowStepConflictError,
+  setRunFenceContext,
+  TABLE_WORKFLOW_RUN_OWNERS,
+} from '@mastra/core/storage';
+import type { RunFence, RunFenceScope, WorkflowRunHeader, WorkflowsStorage } from '@mastra/core/storage';
+import type { StepResult } from '@mastra/core/workflows';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -63,6 +69,39 @@ function roundTrips(sent: Sent[]): string[][] {
 
 const sizes = (trips: string[][]) => trips.map(trip => trip.length);
 
+const workflowName = 'wf-flights';
+
+const header = (runId: string, status = 'running') =>
+  ({
+    runId,
+    status,
+    activePaths: [],
+    activeStepsPath: {},
+    suspendedPaths: {},
+    resumeLabels: {},
+    serializedStepGraph: [],
+    waitingPaths: {},
+    timestamp: 1,
+  }) as unknown as WorkflowRunHeader;
+
+const running = (eventId: string) =>
+  ({ status: 'running', payload: {}, startedAt: 1, metadata: { startedBy: eventId } }) as StepResult<
+    any,
+    any,
+    any,
+    any
+  >;
+
+const succeeded = (eventId: string, output: unknown = 'done') =>
+  ({
+    status: 'success',
+    output,
+    payload: {},
+    startedAt: 1,
+    endedAt: 2,
+    metadata: { startedBy: eventId },
+  }) as StepResult<any, any, any, any>;
+
 // Stands in for the durable runtime's scope, as the run-fencing conformance suite does.
 const scopes = new AsyncLocalStorage<RunFenceScope | undefined>();
 const fenceContext = setRunFenceContext({ current: () => scopes.getStore(), run: (s, f) => scopes.run(s, f) });
@@ -102,6 +141,33 @@ describe.each([
       stale: { runId, ownerId: 'owner-a', generation: a.record.generation },
       current: { runId, ownerId: 'owner-b', generation: b.record.generation },
     };
+  };
+
+  /** `perTrip` round trips on a pipelined pool; one statement per round trip on a plain one. */
+  const expected = (perTrip: number[]) => (pipeline ? perTrip : perTrip.flatMap(n => Array<number>(n).fill(1)));
+  /** Runs `write` and returns the round trips of its transaction. */
+  const tripsOf = async (write: () => Promise<unknown>) => {
+    sent.length = 0;
+    await write();
+    return sizes(roundTrips(sent));
+  };
+  const rejection = (promise: Promise<unknown>) =>
+    promise.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+  /** A stored storage v2 run with `steps`. */
+  const storedRun = async (steps: Record<string, StepResult<any, any, any, any>> = {}, status = 'running') => {
+    const runId = `run-${randomUUID()}`;
+    await workflows.writeWorkflowRunCheckpoint({
+      workflowName,
+      runId,
+      header: header(runId, status),
+      steps,
+      state: {},
+    });
+    return runId;
   };
 
   beforeAll(async () => {
@@ -153,6 +219,104 @@ describe.each([
 
       expect(results).toEqual([{ n: 7 }]);
       expect(sizes(roundTrips(sent))).toEqual(pipeline ? [3, 1] : [1, 1, 1, 1]);
+    });
+  });
+
+  describe('a guarded append', () => {
+    it('starts a step in two round trips: fence, lock and guard read, then the append with COMMIT', async () => {
+      const runId = await storedRun();
+      const { current } = await takenOver(runId);
+
+      const trips = await tripsOf(() =>
+        workflows.appendWorkflowRunEntries({
+          workflowName,
+          runId,
+          steps: { first: running('e1') },
+          startGuard: { eventId: 'e1' },
+          fence: current,
+        }),
+      );
+
+      expect(trips).toEqual(expected([4, 2]));
+      expect(roundTrips(sent).at(-1)!.at(-1)).toBe('COMMIT');
+      const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
+      expect(steps?.first).toMatchObject({ status: 'running', metadata: { startedBy: 'e1' } });
+    });
+
+    it('applies a header patch in two round trips', async () => {
+      const runId = await storedRun();
+
+      let result: Awaited<ReturnType<WorkflowsStorage['appendWorkflowRunEntries']>> = null;
+      const trips = await tripsOf(async () => {
+        result = await workflows.appendWorkflowRunEntries({
+          workflowName,
+          runId,
+          steps: { first: succeeded('e1') },
+          headerPatch: { status: 'success', expectedStatus: 'running' },
+        });
+      });
+
+      expect(trips).toEqual(expected([2, 2]));
+      expect(result).toMatchObject({ headerApplied: true, header: { status: 'success' } });
+      expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('success');
+    });
+
+    it('throws missing for a run that is not stored, and writes nothing', async () => {
+      const runId = `run-${randomUUID()}`;
+
+      sent.length = 0;
+      const error = await rejection(
+        workflows.appendWorkflowRunEntries({
+          workflowName,
+          runId,
+          steps: { first: running('e1') },
+          startGuard: { eventId: 'e1' },
+        }),
+      );
+
+      expect(isWorkflowStepConflictError(error) && error.reason).toBe('missing');
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1]));
+      expect(roundTrips(sent).at(-1)).toEqual(['ROLLBACK']);
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
+    });
+
+    it('reads the whole run in a third round trip for a delivery that already completed', async () => {
+      const runId = await storedRun({ first: succeeded('e1', 'kept') });
+
+      sent.length = 0;
+      const error = await rejection(
+        workflows.appendWorkflowRunEntries({
+          workflowName,
+          runId,
+          steps: { first: running('e1') },
+          startGuard: { eventId: 'e1' },
+        }),
+      );
+
+      expect(isWorkflowStepConflictError(error) && error.reason).toBe('completed');
+      expect(isWorkflowStepConflictError(error) && error.storedSnapshot?.context.first).toMatchObject({
+        output: 'kept',
+      });
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1, 1]));
+    });
+
+    it("rejects a stale writer's append with one conflict, ahead of the guard's own rejection", async () => {
+      // A run that isn't stored: the guard would throw missing, but the fence check comes first.
+      const { stale } = await takenOver(`run-${randomUUID()}`);
+
+      sent.length = 0;
+      const { error, conflicts } = await inFenceScope(stale, () =>
+        workflows.appendWorkflowRunEntries({
+          workflowName,
+          runId: stale.runId,
+          steps: { first: running('e1') },
+          startGuard: { eventId: 'e1' },
+        }),
+      );
+
+      expect(isRunFenceConflictError(error)).toBe(true);
+      expect(conflicts).toEqual([stale]);
+      expect(sizes(roundTrips(sent))).toEqual(expected([4, 1]));
     });
   });
 });
