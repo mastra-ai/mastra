@@ -23,6 +23,11 @@ import type {
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { FactoryStorageOps } from '@mastra/core/storage';
 import {
+  fitsRuleGroupLimits,
+  PULL_REQUEST_TRUST_MIGRATION,
+  withPullRequestTrustConditions,
+} from '../../../boards/route-trust-migration.js';
+import {
   DEFAULT_INTAKE_ROUTES,
   LINKED_PULL_REQUEST_ROUTE_KEY,
   RETIRED_JOIN_ROUTE,
@@ -204,12 +209,6 @@ export interface StoredIntakeRouteInput {
   on?: RouteEvent[];
   /** Writes the route as 0.28 did, moving cards on `pull_request.opened` and filing none: how a deleted one is restored. */
   pullRequestOpenedMovesOnly?: true;
-  /**
-   * Writes the route as one stored before rules decided outsiders' pull requests, whose card moves
-   * skip an outside author's pull request: how a deleted one is restored. `false` lets them match
-   * (what every new route gets); on an update, only an explicit `false` clears the gate.
-   */
-  outsiderPullRequestsGated?: boolean;
 }
 
 export interface StoredIntakeRouteRecord {
@@ -227,12 +226,6 @@ export interface StoredIntakeRouteRecord {
    * names that event and only moves cards on it, as it always has. Writing `on` again clears it.
    */
   pullRequestOpenedMovesOnly?: true;
-  /**
-   * Set on a route stored before rules decided outsiders' pull requests: its card moves skip an
-   * outside author's pull request unless its `when` tests `pullRequest.trusted`, as they always
-   * have. Edits never change it; only an explicit `outsiderPullRequestsGated: false` patch clears it.
-   */
-  outsiderPullRequestsGated?: true;
   revision: number;
   createdBy: string;
   createdAt: Date;
@@ -326,6 +319,7 @@ export {
   PULL_REQUEST_CLOSED_ISSUE_ROUTE,
   PULL_REQUEST_UPDATED_ROUTE,
   PULL_REQUEST_REVIEW_REQUESTED_ROUTE,
+  PULL_REQUEST_OPENED_ROUTE,
   LINKED_PULL_REQUEST_ROUTE,
   LINKED_PULL_REQUEST_ROUTE_KEY,
   CATCH_ALL_INTAKE_ROUTE,
@@ -405,7 +399,11 @@ interface IntakeRouteRow extends Record<string, unknown> {
   join_closed_issue: boolean | null;
   /** Null on rows written before `pull_request.opened` filed pull requests: there it only moves a card. */
   opened_files_pull_requests?: boolean | null;
-  /** Null on rows written before rules decided outsiders' pull requests: their card moves skip them. Written since: true restores that gate, false (every new route) lets them match. */
+  /**
+   * Null or true on rows written before rules decided outsiders' pull requests: their card moves
+   * skipped them. Read only by `PULL_REQUEST_TRUST_MIGRATION`, which writes that gate into the
+   * rule's conditions and clears it; every route written since stores false.
+   */
   outsider_pull_requests_gated?: boolean | null;
   move_to_board_key: string | null;
   revision: number;
@@ -423,6 +421,8 @@ interface IntakeRouteLockRow extends Record<string, unknown> {
   intake_order_origin: 'explicit' | null;
   /** Null on projects created before the setting: they use `route-list`. */
   intake_evaluator?: IntakeEvaluator | null;
+  /** Keys of the stored-route migrations applied to the project; null before the first one. */
+  route_migrations?: string[] | null;
 }
 
 interface IntakeDecisionRow extends Record<string, unknown> {
@@ -467,6 +467,10 @@ function toIntakeDecisionRecord(row: IntakeDecisionRow): StoredIntakeDecisionRec
 
 function seededDefaults(lock: IntakeRouteLockRow): string[] {
   return lock.seeded_defaults ?? ORIGINAL_DEFAULT_KEYS;
+}
+
+function routeTrustMigrated(lock: IntakeRouteLockRow): boolean {
+  return lock.route_migrations?.includes(PULL_REQUEST_TRUST_MIGRATION) ?? false;
 }
 
 function missingDefaults(lock: IntakeRouteLockRow): (typeof DEFAULT_INTAKE_ROUTES)[number][] {
@@ -1146,11 +1150,39 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     input: StoredIntakeRouteInput,
     actor: string,
   ): Promise<StoredIntakeRouteRecord> {
-    const id = randomUUID();
+    return (await this.#addIntakeRoute(scope, input, actor, false)).route;
+  }
+
+  /**
+   * Adds the route unless one by the same name is already there, decided under the routes' lock so
+   * two callers add one. `created` says whether this call added it.
+   */
+  async createIntakeRouteUnlessNamed(
+    scope: StoredBoardScope,
+    input: StoredIntakeRouteInput,
+    actor: string,
+  ): Promise<{ route: StoredIntakeRouteRecord; created: boolean }> {
+    return this.#addIntakeRoute(scope, input, actor, true);
+  }
+
+  async #addIntakeRoute(
+    scope: StoredBoardScope,
+    input: StoredIntakeRouteInput,
+    actor: string,
+    unlessNamed: boolean,
+  ): Promise<{ route: StoredIntakeRouteRecord; created: boolean }> {
+    let id: string = randomUUID();
+    let created = true;
     checkRouteEvents(input.on ?? DEFAULT_ROUTE_EVENTS, input.when ?? null);
     await this.#ensureIntakeRoutes(scope);
     await this.#transact(async ops => {
       const rows = await lockIntakeRoutes(ops, scope);
+      const named = unlessNamed ? rows.find(row => row.name === input.name) : undefined;
+      if (named) {
+        id = named.id;
+        created = false;
+        return;
+      }
       if (boardRouteCount(rows, input.target.boardKey) >= MAX_INTAKE_ROUTES_PER_BOARD) {
         throw new StoredBoardError(
           'intake_route_limit',
@@ -1187,7 +1219,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         }
       }
     });
-    return (await this.getIntakeRoute(scope, id))!;
+    return { route: (await this.getIntakeRoute(scope, id))!, created };
   }
 
   /** Changes the fields `patch` names; the route keeps its place in the order. */
@@ -1220,9 +1252,6 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         ...(patch.name !== undefined && { name: patch.name }),
         ...(patch.enabled !== undefined && { enabled: patch.enabled }),
         ...(patch.when !== undefined && { when_condition: patch.when }),
-        // Only an explicit `false` lets outsiders' pull requests match: no other edit, Undo
-        // included, may quietly widen an older rule onto outside authors' pull requests.
-        ...(patch.outsiderPullRequestsGated === false && { outsider_pull_requests_gated: false }),
         ...(patch.target !== undefined && {
           board_key: patch.target.boardKey,
           phase_key: patch.target.phaseKey ?? null,
@@ -1302,7 +1331,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
    */
   async #ensureIntakeRoutes(scope: StoredBoardScope): Promise<void> {
     const lock = await this.ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
-    if (lock && missingDefaults(lock).length === 0) return;
+    if (lock && missingDefaults(lock).length === 0 && routeTrustMigrated(lock)) return;
     await this.#transact(async ops => {
       if (await ops.findOne(INTAKE_ROUTE_LOCKS, scopeWhere(scope))) await lockIntakeRoutes(ops, scope);
       // A racing first read inserted the lock row first: this one fails on the unique index and
@@ -1311,6 +1340,62 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         await ops.insertOne(INTAKE_ROUTE_LOCKS, { ...scopeWhere(scope), locked_at: new Date(), seeded_defaults: [] });
       // Read under the lock: a racing seeder that committed first already added what it listed.
       const current = (await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope)))!;
+      if (!routeTrustMigrated(current)) {
+        // The trust gates rules used to keep out of sight become conditions on the rules, before
+        // any default below is added (those already say what they need).
+        const resting = new Map(
+          (await readBoards(ops, scope)).map(board => [
+            board.key,
+            board.phases.filter(phase => phase.kind === 'resting').map(phase => phase.key),
+          ]),
+        );
+        for (const row of await readIntakeRoutes(ops, scope)) {
+          const when = withPullRequestTrustConditions({
+            on: routeEvents(row),
+            when: currentRuleGroup(row.when_condition),
+            gated: row.outsider_pull_requests_gated !== false,
+            restingPhases: resting.get(row.board_key) ?? [],
+          });
+          // A rule the gates never narrowed keeps its revision, so an admin's open edit still saves.
+          if (when === undefined) continue;
+          if (fitsRuleGroupLimits(when)) {
+            await updateIntakeRouteRow(ops, row, {
+              when_condition: when,
+              outsider_pull_requests_gated: false,
+              updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+            });
+            continue;
+          }
+          // Conditions too deep or long to take the gates: the rule is switched off rather than left
+          // acting for outsiders, and named in the decision log so an admin can narrow it by hand.
+          await updateIntakeRouteRow(ops, row, {
+            enabled: false,
+            outsider_pull_requests_gated: false,
+            updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+          });
+          if (!row.enabled) continue;
+          await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
+            ...scopeWhere(scope),
+            idempotency_key: `rule-retired:${row.id}`,
+            outcome: 'rule_retired',
+            evaluator: current.intake_evaluator ?? 'route-list',
+            board_key: row.board_key,
+            route_id: row.id,
+            reason:
+              "Switched off: rules now say themselves whose pull request events they act on, and this rule's conditions are too deep or too long to add that to. Add `actor.trusted` is yes for pushes, reopens and review requests, then switch it back on.",
+            source_key: null,
+            title: row.name,
+            url: null,
+            arrival: null,
+            decided_at: new Date(),
+            resolved_at: null,
+            resolved_by: null,
+          });
+        }
+        await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {
+          route_migrations: [...(current.route_migrations ?? []), PULL_REQUEST_TRUST_MIGRATION],
+        });
+      }
       const missing = missingDefaults(current);
       if (missing.length === 0) return;
       const rows = await readIntakeRoutes(ops, scope);
@@ -1600,7 +1685,6 @@ function toIntakeRouteRecord(row: IntakeRouteRow): StoredIntakeRouteRecord {
     },
     on: routeEvents(row),
     ...(routeArrivals(row).pullRequestOpenedMovesOnly && { pullRequestOpenedMovesOnly: true as const }),
-    ...(row.outsider_pull_requests_gated !== false && { outsiderPullRequestsGated: true as const }),
     revision: row.revision,
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -1737,7 +1821,7 @@ async function insertIntakeRoute(
     on_events: route.input.on ?? null,
     join_closed_issue: route.input.target.joinClosedIssue ?? false,
     opened_files_pull_requests: route.input.pullRequestOpenedMovesOnly ? null : true,
-    outsider_pull_requests_gated: route.input.outsiderPullRequestsGated === true,
+    outsider_pull_requests_gated: false,
     move_to_board_key: route.input.target.moveToBoardKey ?? null,
     revision: 1,
     created_by: route.actor,

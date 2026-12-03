@@ -11,17 +11,18 @@ import { factoryKeys } from './keys';
 // A card older than the window keeps the creator its own metadata carries.
 const MAX_ACTIVITY_PAGES = 3;
 
-/** The project's latest audit events by the given actors, at most three pages of `limit`. */
-export function useRecentAuditEvents(
-  factoryProjectId: string | undefined,
+/**
+ * The read behind `useRecentAuditEvents`, also used to load it ahead of a page: the project's latest
+ * audit events, at most three pages of `limit`, with the profile of every actor among them and among `actorIds`.
+ */
+export function recentAuditEventsQueryOptions(
+  factory: Factory | undefined,
   group: string,
   limit: number,
   actorIds: readonly string[] = [],
-): UseQueryResult<WireAuditPage> {
-  const factory = useFactory(factoryProjectId);
-  const actorKey = actorIds.toSorted().join(',');
-  return useQuery({
-    queryKey: factoryKeys.audit(factoryProjectId, `${group}:recent:${limit}`, actorKey),
+): UseQueryOptions<WireAuditPage, Error, WireAuditPage, QueryKey> {
+  return {
+    queryKey: factoryKeys.audit(factory?.factoryProjectId, `${group}:recent:${limit}`, actorIds.toSorted().join(',')),
     queryFn: factory
       ? async ({ signal }) => {
           const events: WireAuditPage['events'] = [];
@@ -40,7 +41,17 @@ export function useRecentAuditEvents(
         }
       : skipToken,
     staleTime: 15_000,
-  });
+  };
+}
+
+/** The project's latest audit events, at most three pages of `limit`, with the profiles of `actorIds`. */
+export function useRecentAuditEvents(
+  factoryProjectId: string | undefined,
+  group: string,
+  limit: number,
+  actorIds: readonly string[] = [],
+): UseQueryResult<WireAuditPage> {
+  return useQuery(recentAuditEventsQueryOptions(useFactory(factoryProjectId), group, limit, actorIds));
 }
 
 export function sessionActivityQueryOptions(

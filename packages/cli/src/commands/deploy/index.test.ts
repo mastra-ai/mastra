@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MASTRA_PROJECTS_URL } from '../auth/client.js';
 import * as credentials from '../auth/credentials.js';
 import type { ProjectDatabase } from '../db/platform-api.js';
+import { getProjectConfigToSave } from '../studio/project-config.js';
 
 const {
   confirmMock,
@@ -65,6 +66,7 @@ import {
   renderDeploymentArchitecture,
   resolveEnvironment,
   resolveProject,
+  configLinksResolvedProject,
   resolveWorkersDeployMode,
   uploadToEnvironment,
   WorkersRedisRequirementError,
@@ -93,6 +95,50 @@ describe('project resolution', () => {
       projectName: 'Worker Factory',
       projectSlug: 'worker-factory',
     });
+  });
+
+  it('treats a linked config with a stale name as already linked', async () => {
+    // Stale local name: warn, but don't rewrite the config.
+    const config = {
+      projectId: 'project-1',
+      projectName: 'stale-name',
+      projectSlug: 'platform-name',
+      organizationId: 'org-1',
+    };
+
+    const resolution = await resolveProject('token', 'org-1', config);
+
+    expect(resolution).toMatchObject({ existing: true, projectId: 'project-1', projectName: 'stale-name' });
+    expect(
+      configLinksResolvedProject(config, resolution as Extract<typeof resolution, { existing: true }>, 'org-1'),
+    ).toBe(true);
+    expect(
+      configLinksResolvedProject(
+        config,
+        { projectId: 'project-1', projectName: 'platform-name', projectSlug: 'platform-name' },
+        'org-1',
+      ),
+    ).toBe(false);
+  });
+
+  it('does not rewrite a stale local name when --project resolves to the platform name', () => {
+    const config = {
+      projectId: 'project-1',
+      projectName: 'stale-name',
+      projectSlug: 'platform-name',
+      organizationId: 'org-1',
+    };
+    // What the deploy would save: the local name stays.
+    const toSave = getProjectConfigToSave('project-1', 'platform-name', 'platform-name', 'org-1', config);
+
+    expect(toSave.projectName).toBe('stale-name');
+    expect(
+      configLinksResolvedProject(
+        config,
+        { projectId: 'project-1', projectName: toSave.projectName, projectSlug: 'platform-name' },
+        'org-1',
+      ),
+    ).toBe(true);
   });
 
   it('keeps the project ID fallback when metadata lookup fails', async () => {
@@ -308,6 +354,21 @@ describe('environment deploy upload', () => {
       'Content-Type': 'application/zip',
       'x-goog-content-length-range': '0,8',
     });
+  });
+
+  it("leaves out x-project-name when the platform name can't be a header", async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ deploy: { id: 'deploy-1', uploadUrl: 'https://u' } })))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    await uploadToEnvironment('token', 'org-1', 'project-1', 'environment-1', Buffer.from('zip'), {
+      projectName: '应用',
+    });
+
+    const headers = fetchMock.mock.calls[0]![1].headers as Record<string, string>;
+    expect(headers).not.toHaveProperty('x-project-name');
+    expect(() => new Headers(headers)).not.toThrow();
   });
 
   it('surfaces a 413 detail verbatim and does not upload', async () => {

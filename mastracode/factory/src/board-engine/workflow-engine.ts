@@ -638,8 +638,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       ...(run ? { runKey: run.idempotencyKey } : {}),
     };
     if (kind !== 'working') return { state: kind, phase, board, probes: 0, ...kept };
-    // The dispatcher's own rule for a run that starts without a person: never on an outside
-    // author's pull request event, however the phase starts.
+    // The dispatcher's own rule for a run that starts without a person. Whether an outside author's
+    // pull request event moves the card here at all is the project's routes' call (`actor.trusted`);
+    // a run an older release marked as an outside author's still waits for a person, as it does there.
     const goAhead =
       run !== undefined &&
       run.untrustedPullRequestEvent !== true &&

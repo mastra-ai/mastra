@@ -51,6 +51,8 @@ export interface SessionHost {
   navigate(href: string | { pathname: string; search?: string }, options?: SessionNavigateOptions): void;
   links: SessionLinks;
   data: SessionHostData;
+  /** What the empty composer asks for; defaults to "Ask Mastra Code". */
+  composerPlaceholder?: string;
 }
 
 export interface SessionLinks {
