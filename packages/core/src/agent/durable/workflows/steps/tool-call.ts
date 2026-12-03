@@ -2151,12 +2151,16 @@ export function createDurableToolCallStep() {
           }
         };
         let pipeline: DurableOutputPipeline = { final: false };
+        // A completion that arrives once the run parked or ended is one plain drops, since its stream is closed. It
+        // still reaches run-stream readers, but never a produced thread stream, which no reader closes for it.
+        let afterRun = true;
         if (bgRunId === runId && !leavesOutputToCaller) {
           const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+          afterRun = !(await isRunExecuting(mastra as Mastra | undefined, runId));
           if (entry?.outputProcessors?.length === 0) {
             // No output processors here: the chunks are final as they are, whatever the run's status.
             pipeline = { final: true };
-          } else if (await isRunExecuting(mastra as Mastra | undefined, runId)) {
+          } else if (!afterRun) {
             try {
               pipeline = await resolveOutputPipeline({
                 mastra: mastra as Mastra | undefined,
@@ -2176,8 +2180,14 @@ export function createDurableToolCallStep() {
         const publish = async (chunk: ChunkType, final?: true) => {
           try {
             // An unfinished completion reaches run-stream readers as today, whose reader may still process it, but
-            // never a produced thread stream, which no reader processes.
-            await emitChunkEvent(pubsub, bgRunId, chunk, final, final ? undefined : { notForThread: true });
+            // never a produced thread stream, which no reader processes; nor does one that arrived after the run.
+            await emitChunkEvent(
+              pubsub,
+              bgRunId,
+              chunk,
+              final,
+              final && !afterRun ? undefined : { notForThread: true },
+            );
           } catch (error) {
             throw new DurableChunkPublishError(error);
           }

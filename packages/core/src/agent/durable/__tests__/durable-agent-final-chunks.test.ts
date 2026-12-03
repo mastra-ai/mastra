@@ -1402,8 +1402,9 @@ describe('the result of a background task that finishes during the run', () => {
     expect(seen).toEqual([]);
   }, 30_000);
 
-  // With no output processors the chunks are final as they are, so the run's status is not read.
-  it('is published marked after the run finished for an agent without output processors', async () => {
+  // With no output processors the chunks are final as they are. A produced thread stream still takes none of them once
+  // the run ended: plain drops a completion after its stream closed, and no reader closes a thread stream for it.
+  it('is published marked after the run finished for an agent without output processors, off the thread', async () => {
     let release!: () => void;
     const finished = new Promise<void>(resolve => (release = resolve));
     const { events, full, runId, storage } = await runInProcess(
@@ -1425,6 +1426,7 @@ describe('the result of a background task that finishes during the run', () => {
     release();
     await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(1), { timeout: 10_000 });
     expect(chunkEvents(events, isBackgroundCompletion)[0]!.outputProcessed).toBe(true);
+    expect(chunkEvents(events, isBackgroundCompletion)[0]!.notForThread).toBe(true);
   }, 30_000);
 
   it('is processed once and published marked when the task fails, in the process whose tool step dispatched it', async () => {
