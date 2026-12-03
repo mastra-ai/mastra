@@ -25,6 +25,9 @@ import { describeForAllEngines, runLoopScenario, useLoopScenarioAimock } from '.
 const RESOURCE_ID = 'state-batch-user';
 const FIVE_LANES = ['knowledge', 'environment', 'sessions', 'phase', 'work-item'];
 
+const STORE_DOWN = 'thread store unavailable';
+const SESSIONS_DOWN = 'sessions backend unavailable';
+
 type ThreadOp = 'read' | 'write' | `step:${number}` | 'request';
 
 /**
@@ -33,6 +36,8 @@ type ThreadOp = 'read' | 'write' | `step:${number}` | 'request';
  */
 class CountingThreadStorage extends InMemoryMemory {
   readonly log: ThreadOp[] = [];
+  /** Makes every `updateThreadMetadata` reject, as a store that lost its connection would. */
+  failMetadataUpdates = false;
   #insideMetadataUpdate = 0;
 
   mark(op: ThreadOp) {
@@ -68,6 +73,7 @@ class CountingThreadStorage extends InMemoryMemory {
   // One write: its inner read and update are the store's own business.
   override async updateThreadMetadata(args: Parameters<InMemoryMemory['updateThreadMetadata']>[0]) {
     this.mark('write');
+    if (this.failMetadataUpdates) throw new Error(STORE_DOWN);
     this.#insideMetadataUpdate++;
     try {
       return await super.updateThreadMetadata(args);
@@ -78,11 +84,40 @@ class CountingThreadStorage extends InMemoryMemory {
 }
 
 /**
- * A memory that keeps its threads outside its storage, as `PlatformMemory` keeps them behind an
- * HTTP API. Messages still go to the storage.
+ * A memory that keeps its threads outside any storage, as `PlatformMemory` keeps them behind an
+ * HTTP API. Without `injectedStorage`, `storage` throws as `MastraMemory.storage` does for a memory
+ * without storage. With it, `storage` returns that store, as when Mastra injects its own storage.
+ * Messages go to a private store either way.
  */
 class RemoteThreadsMemory extends MockMemory {
   readonly remoteThreads = new Map<string, StorageThreadType>();
+  injectedStorage?: InMemoryStore;
+  readonly #messages: InMemoryStore;
+
+  constructor({ injectedStorage }: { injectedStorage?: InMemoryStore } = {}) {
+    const messages = new InMemoryStore();
+    super({ storage: messages });
+    this.#messages = messages;
+    this.injectedStorage = injectedStorage;
+  }
+
+  override get storage(): InMemoryStore {
+    if (this.injectedStorage) return this.injectedStorage;
+    throw new Error('Memory requires a storage provider to function.');
+  }
+
+  // Like PlatformMemory, history and the other memory processors run behind the API, not on `storage`.
+  override async getInputProcessors() {
+    return [];
+  }
+
+  override async getOutputProcessors() {
+    return [];
+  }
+
+  protected override async getMemoryStore() {
+    return (await this.#messages.getStore('memory'))!;
+  }
 
   override async getThreadById({ threadId }: { threadId: string }) {
     const thread = this.remoteThreads.get(threadId);
@@ -165,6 +200,12 @@ const noop = createTool({
 });
 
 type Llm = ReturnType<ReturnType<typeof useLoopScenarioAimock>>;
+
+/** The message of the error a run failed with, on every engine. */
+function failureOf(result: Awaited<ReturnType<typeof runLoopScenario>>): string {
+  const error = result.streamError ?? (result.output as { error?: unknown }).error;
+  return error instanceof Error ? error.message : String(error);
+}
 
 /** Step 0 calls `noop`, step 1 answers. Each request also marks the end of its step's window. */
 function twoStepFixtures(threadStore: CountingThreadStorage) {
@@ -340,7 +381,7 @@ describeForAllEngines('AIMock loop scenario: state signal tracking is written on
     const processors = FIVE_LANES.map((id, index) =>
       index === 2
         ? stateProcessor(id, () => {
-            throw new Error('sessions backend unavailable');
+            throw new Error(SESSIONS_DOWN);
           })
         : stateProcessor(id),
     );
@@ -386,17 +427,92 @@ describeForAllEngines('AIMock loop scenario: state signal tracking is written on
     expect(Object.keys(stateSignalsOf(thread)).sort()).toEqual([...FIVE_LANES, 'remote-lane'].sort());
   });
 
-  it('a memory that keeps its threads outside its storage gets the tracking through saveThread', async () => {
-    const { storage, threadStore } = createStorage();
-    const memory = new RemoteThreadsMemory({ storage });
+  it('a memory without storage that keeps its threads behind an API gets the tracking through its saveThread', async () => {
+    const { threadStore } = createStorage();
+    const memory = new RemoteThreadsMemory();
     const threadId = `state-batch-remote-${engine}`;
     await createThread(memory, threadId);
 
     await run({ threadId, memory, threadStore, processors: FIVE_LANES.map(id => stateProcessor(id)) });
 
     expect(Object.keys(stateSignalsOf(memory.remoteThreads.get(threadId))).sort()).toEqual([...FIVE_LANES].sort());
-    // Message history saves an empty thread row into the storage after the step; the tracking is not there.
-    expect(stateSignalsOf(await threadStore.getThreadById({ threadId }))).toEqual({});
+  });
+
+  it('with Mastra storage injected, an unrelated local row under the same thread id is left alone', async () => {
+    const { storage, threadStore } = createStorage();
+    const threadId = `state-batch-collision-${engine}`;
+    // A row this app kept from before it moved the thread to the platform memory: same id and resource.
+    await threadStore.saveThread({
+      thread: {
+        id: threadId,
+        title: 'Local thread',
+        resourceId: RESOURCE_ID,
+        metadata: { local: 'row' },
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-01-01T00:00:00Z'),
+      },
+    });
+    const memory = new RemoteThreadsMemory({ injectedStorage: storage });
+    await createThread(memory, threadId);
+
+    const processors = FIVE_LANES.map((id, index) =>
+      index === 1
+        ? stateProcessor(id, ({ stepNumber }) => {
+            // The platform thread changes after this step read it.
+            const remote = memory.remoteThreads.get(threadId)!;
+            if (stepNumber === 0) {
+              memory.remoteThreads.set(threadId, { ...remote, metadata: { ...remote.metadata, external: 'kept' } });
+            }
+            return { cacheKey: `${id}:v1`, contents: `${id} state v1` };
+          })
+        : stateProcessor(id),
+    );
+    await run({ threadId, memory, threadStore, processors });
+
+    const remote = memory.remoteThreads.get(threadId);
+    expect(Object.keys(stateSignalsOf(remote)).sort()).toEqual([...FIVE_LANES].sort());
+    expect(remote?.metadata?.external).toBe('kept');
+    expect((await threadStore.getThreadById({ threadId }))?.metadata).toEqual({ local: 'row' });
+  });
+
+  it('when the tracking write fails after a processor threw, the run fails with the processor error', async () => {
+    const { storage, threadStore } = createStorage();
+    const memory = new MockMemory({ storage });
+    const threadId = `state-batch-flush-fails-after-throw-${engine}`;
+    await createThread(memory, threadId);
+    threadStore.failMetadataUpdates = true;
+
+    const processors = FIVE_LANES.map((id, index) =>
+      index === 2
+        ? stateProcessor(id, () => {
+            throw new Error(SESSIONS_DOWN);
+          })
+        : stateProcessor(id),
+    );
+    const result = await run({ threadId, memory, threadStore, processors, expectStreamError: true });
+
+    expect(result.requests).toHaveLength(0);
+    expect(failureOf(result)).toContain(SESSIONS_DOWN);
+    expect(failureOf(result)).not.toContain(STORE_DOWN);
+  });
+
+  it('when the tracking write fails after every processor ran, the run fails and no model request is sent', async () => {
+    const { storage, threadStore } = createStorage();
+    const memory = new MockMemory({ storage });
+    const threadId = `state-batch-flush-fails-${engine}`;
+    await createThread(memory, threadId);
+    threadStore.failMetadataUpdates = true;
+
+    const result = await run({
+      threadId,
+      memory,
+      threadStore,
+      processors: FIVE_LANES.map(id => stateProcessor(id)),
+      expectStreamError: true,
+    });
+
+    expect(result.requests).toHaveLength(0);
+    expect(failureOf(result)).toContain(STORE_DOWN);
   });
 
   it('a thread deleted from storage before the step reads it is saved again with the tracking', async () => {
