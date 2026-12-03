@@ -8,7 +8,6 @@ import type {
   ReplaceBoardBody,
   StoredBoardResponse,
 } from '@mastra/client-js';
-import { EmptyState } from '@/ds/components/EmptyState';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
@@ -42,6 +41,7 @@ import { BoardSettingsPhaseFlow } from './phase-flow';
 import type { PhaseRunners } from './phase-runners';
 import { useBoardDraft } from './use-board-draft';
 import { useUnfinishedFields } from './use-unfinished-fields';
+import { EmptyState } from '@/ds/components/EmptyState';
 
 /** Why the draft can't be saved yet, or undefined when it can. */
 function saveHold(draft: BoardDraft, toFix: readonly StoredPhaseInfo[]): string | undefined {
@@ -54,19 +54,6 @@ function saveHold(draft: BoardDraft, toFix: readonly StoredPhaseInfo[]): string 
 export interface BoardLeaveRequest {
   onStay: () => void;
   onLeave: () => void;
-}
-
-/**
- * The leave dialog's request from a router's navigation blocker, held while it is `blocked`. Takes the blocker's shape
- * rather than a router's type, so each host passes its own router's blocker.
- */
-export function boardLeaveRequest(blocker: {
-  state: string;
-  reset?: () => void;
-  proceed?: () => void;
-}): BoardLeaveRequest | undefined {
-  const { state, reset, proceed } = blocker;
-  return state === 'blocked' && reset && proceed ? { onStay: reset, onLeave: proceed } : undefined;
 }
 
 export interface BoardCanvasProps {
