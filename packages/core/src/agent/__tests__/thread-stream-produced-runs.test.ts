@@ -962,3 +962,23 @@ describe('graceful shutdown during a produced run', () => {
     await expectFinishedWithoutInterrupted(c, follower);
   }, 60_000);
 });
+
+describe('terminal errors published outside a step', () => {
+  // Nothing was dispatched, so no worker will end the streams: the starting process does, for its caller and for
+  // followers.
+  it('a dispatch failure gives the caller and followers the error and one failed end', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    api.connection.failPublish = topic => topic === 'workflows';
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    await reader.done;
+    expect(reader.parts.filter(part => part.type === 'error')).toHaveLength(1);
+    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+    expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
+    expect(c.threadEvents().filter(event => event.type === 'run-completed')).toHaveLength(1);
+  }, 60_000);
+});
