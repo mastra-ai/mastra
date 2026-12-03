@@ -1,4 +1,5 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { CardUpdating } from '@mastra/playground-ui/domains/metrics/components/card-updating';
 import {
   DISTINCT_IDS_TITLE,
@@ -43,7 +44,15 @@ function LoadedDistinctIds({
   const ids = useMetricsDistinctIds(distinctIdsRequests(scope));
 
   if (ids.isLoading) return <DistinctIdsCardSkeleton />;
-  if (ids.error) return <DistinctIdsCardError error={ids.error} onRetry={ids.retry} totals={ids.data?.totals} />;
+  if (ids.error)
+    return (
+      <DistinctIdsCardError
+        sessionExpired={<SessionExpired />}
+        error={ids.error}
+        onRetry={ids.retry}
+        totals={ids.data?.totals}
+      />
+    );
   // The totals failed while the series is still in flight: the failure shows once both settle.
   if (!ids.data) return <DistinctIdsCardSkeleton />;
   return (

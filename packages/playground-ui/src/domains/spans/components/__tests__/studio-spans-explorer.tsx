@@ -4,6 +4,7 @@ import {
   useSpanFilterSuggestions,
   useSpansHistogram,
   useSpansListSource,
+  useTraceColumnPreferencesStorageKey,
   useTraceColumnsSupport,
 } from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
@@ -14,6 +15,7 @@ import type { UseSpansHistogramRequestArgs } from '../../hooks/use-spans-histogr
 import { useSpansListRequest, resolveSpansSupport } from '../../hooks/use-spans-list-request';
 import type { SpanSelection } from '../../span-selection';
 import { SpansExplorer } from '../spans-explorer';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { useObservabilityListFilters } from '@/domains/observability/hooks/use-observability-list-filters';
 import type { ObservabilityListUrlState } from '@/domains/observability/hooks/use-observability-list-filters';
 import { SPAN_LIST_SORT_FIELDS } from '@/domains/observability/observability-list-url-state';
@@ -72,7 +74,10 @@ function LoadedSpansExplorer({
 }: StudioSpansExplorerProps & { capabilities: GetObservabilityCapabilitiesResponse }) {
   const { withTokenSearch } = resolveSpansSupport(capabilities);
   const filters = useObservabilityListFilters(urlState, { sortFields: SPAN_LIST_SORT_FIELDS, withTokenSearch });
-  const columns = useTraceColumnPreferences({ scope: 'spans' });
+  const columns = useTraceColumnPreferences({
+    scope: 'spans',
+    storageKey: useTraceColumnPreferencesStorageKey('spans'),
+  });
   const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
   const suggestions = useSpanFilterSuggestions({ timeRange: filters.timeRange });
@@ -134,7 +139,12 @@ function LoadedSpansExplorer({
             </>
           }
           chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
-          fallback={list.isError && !list.isFetchNextPageError && <SpansExplorer.ListError error={list.error} />}
+          fallback={
+            list.isError &&
+            !list.isFetchNextPageError && (
+              <SpansExplorer.ListError sessionExpired={<SessionExpired />} error={list.error} />
+            )
+          }
         >
           {list.isLoading ? <SpansExplorer.ListSkeleton /> : spansList}
         </SpansExplorer.Body>

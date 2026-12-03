@@ -1,4 +1,5 @@
 import type { AggregateTracesResponse } from '@mastra/client-js';
+import type { ReactNode } from 'react';
 import type { DrilldownScope } from '../../drilldown';
 import type { TraceAggregateScope } from '../../lib/aggregate-gates';
 import { EDGE_BUCKET_AXIS } from '../../lib/chart-axis';
@@ -114,14 +115,16 @@ export type DistinctIdsCardErrorProps = {
   onRetry: () => void;
   /** The range totals when they did load, for the legend. */
   totals?: AggregateTracesResponse;
+  /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 };
 
 /** The card when one of its requests failed, with Retry. No total sits beside the error. */
-export function DistinctIdsCardError({ error, onRetry, totals }: DistinctIdsCardErrorProps) {
+export function DistinctIdsCardError({ error, onRetry, totals, sessionExpired }: DistinctIdsCardErrorProps) {
   const lines = linesOf(shownIds(totals));
   return (
     <ChartCard title={DISTINCT_IDS_TITLE} toolbar={lines.length > 0 && <DistinctIdsLegend lines={lines} />}>
-      <ChartCardError error={error} onRetry={onRetry} />
+      <ChartCardError error={error} onRetry={onRetry} sessionExpired={sessionExpired} />
     </ChartCard>
   );
 }

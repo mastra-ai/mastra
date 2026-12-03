@@ -62,7 +62,18 @@ export function TimeseriesWidget(props: Props) {
   return <TimeseriesView {...props} view={view} heading={heading} name={name} page={gate.page} />;
 }
 
-function TimeseriesView({ widget, view, heading: own, name, page, onDrilldown, alert, results, onRetry }: ViewProps) {
+function TimeseriesView({
+  widget,
+  view,
+  heading: own,
+  name,
+  page,
+  onDrilldown,
+  alert,
+  results,
+  onRetry,
+  sessionExpired,
+}: ViewProps) {
   // Drilldown, then the alert, then the expand link and the host's actions.
   const heading = withAction(
     own,
@@ -123,7 +134,11 @@ function TimeseriesView({ widget, view, heading: own, name, page, onDrilldown, a
     return (
       <CardUpdating updating={false}>
         <ChartCard {...layout}>
-          {hasTraceQueries ? <ChartCardError error={failed[0]?.error} onRetry={onRetry} /> : <ChartCardError />}
+          {hasTraceQueries ? (
+            <ChartCardError error={failed[0]?.error} onRetry={onRetry} sessionExpired={sessionExpired} />
+          ) : (
+            <ChartCardError />
+          )}
         </ChartCard>
       </CardUpdating>
     );

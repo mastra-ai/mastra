@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { CardUpdating } from '../../../metrics/components/card-updating';
 import { ChartArea } from '../../../metrics/components/chart-area';
 import { ChartCard } from '../../../metrics/components/chart-card';
@@ -34,6 +35,7 @@ export function ScoresWidget({
   discovered,
   results,
   onRetry,
+  sessionExpired,
   expand,
   dragHandle,
   onTitleChange,
@@ -77,6 +79,7 @@ export function ScoresWidget({
       discovered={discovered}
       results={results}
       onRetry={onRetry}
+      sessionExpired={sessionExpired}
     />
   );
 }
@@ -88,6 +91,7 @@ function ScoresView({
   discovered,
   results,
   onRetry,
+  sessionExpired,
 }: {
   heading: ViewHeading;
   view: ResolvedView<ScoresOptions>;
@@ -95,6 +99,7 @@ function ScoresView({
   discovered: (DashboardResult | undefined)[];
   results: (DashboardResult | undefined)[];
   onRetry: () => void;
+  sessionExpired?: ReactNode;
 }) {
   const { options } = view;
   const { interval } = bucketPlan(page.window.start, page.window.end);
@@ -111,7 +116,7 @@ function ScoresView({
     return (
       <CardUpdating updating={false}>
         <ChartCard {...heading}>
-          <ChartCardError error={failed[0]?.error} onRetry={onRetry} />
+          <ChartCardError error={failed[0]?.error} onRetry={onRetry} sessionExpired={sessionExpired} />
         </ChartCard>
       </CardUpdating>
     );

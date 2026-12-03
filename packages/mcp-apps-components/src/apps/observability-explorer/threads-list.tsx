@@ -1,4 +1,5 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { useObservabilityListFilters } from '@mastra/playground-ui/domains/observability/hooks/use-observability-list-filters';
 import { ThreadsExplorer } from '@mastra/playground-ui/domains/threads/components/threads-explorer';
 import { useThreadsFilterBarFields } from '@mastra/playground-ui/domains/threads/hooks/use-threads-filter-bar-fields';
@@ -9,6 +10,7 @@ import {
   useEntityNames,
   useEnvironments,
   useThreadsListSource,
+  useTraceColumnPreferencesStorageKey,
   useTraceColumnsSupport,
 } from '@mastra/react/hooks/traces';
 
@@ -21,7 +23,10 @@ export type ThreadsListProps = {
 /** The threads explorer, its records loaded through the MCP tools; the tab shows the open thread in a drawer. */
 export function ThreadsList({ capabilities, selectedThreadId, onSelectedThreadChange }: ThreadsListProps) {
   const filters = useObservabilityListFilters();
-  const columns = useTraceColumnPreferences({ scope: 'threads' });
+  const columns = useTraceColumnPreferences({
+    scope: 'threads',
+    storageKey: useTraceColumnPreferencesStorageKey('threads'),
+  });
   const { query } = useThreadsListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useThreadsListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
   const { data: entityNames } = useEntityNames();
@@ -70,7 +75,12 @@ export function ThreadsList({ capabilities, selectedThreadId, onSelectedThreadCh
             )}
           </div>
         }
-        fallback={list.isError && !list.isFetchNextPageError && <ThreadsExplorer.ListError error={list.error} />}
+        fallback={
+          list.isError &&
+          !list.isFetchNextPageError && (
+            <ThreadsExplorer.ListError sessionExpired={<SessionExpired />} error={list.error} />
+          )
+        }
       >
         {listSlot}
       </ThreadsExplorer.Body>

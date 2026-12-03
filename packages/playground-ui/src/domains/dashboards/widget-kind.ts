@@ -47,6 +47,8 @@ export type WidgetKindProps<Options> = {
   results: (DashboardResult | undefined)[];
   /** Asks the host to send the failed requests again. */
   onRetry: () => void;
+  /** Shown in place of a failed request's error when the session expired (a 401), e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 };
 
 /** What a card's Create alert button watches: its open view, with the page's filters applied. */

@@ -17,6 +17,7 @@ import { useMetricsFilters } from '../../../../hooks/use-metrics-filters';
 import { traceAggregateGate } from '../../../../lib/aggregate-gates';
 import type { TraceAggregateScope } from '../../../../lib/aggregate-gates';
 import { distinctIdsRequests } from '../../../../lib/distinct-ids';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 
 export type DistinctIdsProps = {
   /** Called with the time range of the clicked bucket. */
@@ -55,7 +56,15 @@ function LoadedDistinctIds({
   const ids = useMetricsDistinctIds(distinctIdsRequests(scope));
 
   if (ids.isLoading) return <DistinctIdsCardSkeleton />;
-  if (ids.error) return <DistinctIdsCardError error={ids.error} onRetry={ids.retry} totals={ids.data?.totals} />;
+  if (ids.error)
+    return (
+      <DistinctIdsCardError
+        sessionExpired={<SessionExpired />}
+        error={ids.error}
+        onRetry={ids.retry}
+        totals={ids.data?.totals}
+      />
+    );
   // The totals failed while the series is still in flight: the failure shows once both settle.
   if (!ids.data) return <DistinctIdsCardSkeleton />;
   return (

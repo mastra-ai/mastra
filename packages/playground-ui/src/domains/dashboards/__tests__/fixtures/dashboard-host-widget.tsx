@@ -8,6 +8,7 @@ import type { DashboardEnvironment } from '../../lib/gate';
 import { plannedQueries, planWidget } from '../../lib/plan-widget';
 import type { WidgetState } from '../../widget-kind';
 import { useAggregateDashboardEnvironment } from './use-aggregate-dashboard-environment';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 
 type HeldProps = DashboardWidgetSlotProps & { state: WidgetState; onStateChange: (next: WidgetState) => void };
 
@@ -20,6 +21,7 @@ function Connected({ env, ...props }: HeldProps & { env: DashboardEnvironment })
   const sent = useDashboardResults(plan.status === 'ready' ? plan.requests : []);
   return (
     <StatelessWidget
+      sessionExpired={<SessionExpired />}
       {...props}
       env={env}
       discovered={discovered.results}

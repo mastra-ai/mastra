@@ -13,20 +13,14 @@ import type { PreparedWidget, StoredWidget } from '../lib/prepare-widget';
 import type { AnyWidgetKind, DashboardAlert, DashboardExpand } from '../widget-kind';
 import { DashboardGrid, DashboardGridCell, DashboardGridRow } from './dashboard-grid';
 import type { DashboardSpan } from './dashboard-grid';
-import type { StatelessWidgetProps } from './stateless-widget';
+import { DashboardWidgetSlot } from './dashboard-widget-slot';
+import type { DashboardWidgetSlotProps } from './dashboard-widget-slot';
 import { WidgetError } from './widget-error';
 import { ErrorBoundary } from '@/ds/components/ErrorBoundary';
 import { MetricsCard } from '@/ds/components/MetricsCard';
 import type { MetricsCardDragHandleProps } from '@/ds/components/MetricsCard';
 
-/**
- * What the host's widget gets for each cell: everything `StatelessWidget` takes but what the host
- * holds and loads, i.e. the page `env`, the user's picks (`state`) and the answers to its requests.
- */
-export type DashboardWidgetSlotProps = Omit<
-  StatelessWidgetProps,
-  'env' | 'state' | 'onStateChange' | 'discovered' | 'results' | 'onRetry'
->;
+export type { DashboardWidgetSlotProps } from './dashboard-widget-slot';
 
 export type DashboardRendererProps = {
   definition: DashboardDefinition;
@@ -133,15 +127,16 @@ export function DashboardRenderer({
                   )}
                 >
                   {prepared.ok ? (
-                    renderWidget({
-                      prepared,
-                      scope,
-                      onDrilldown,
-                      expand,
-                      dragHandle: handle,
-                      actions,
-                      alert: handle ? undefined : alert,
-                    })
+                    <DashboardWidgetSlot
+                      renderWidget={renderWidget}
+                      prepared={prepared}
+                      scope={scope}
+                      onDrilldown={onDrilldown}
+                      expand={expand}
+                      dragHandle={handle}
+                      actions={actions}
+                      alert={handle ? undefined : alert}
+                    />
                   ) : (
                     <WidgetError widget={heading} message={prepared.message} dragHandle={handle} />
                   )}

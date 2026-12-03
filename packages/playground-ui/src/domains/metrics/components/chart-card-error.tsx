@@ -1,6 +1,6 @@
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/react/hooks/query';
+import type { ReactNode } from 'react';
 import { PermissionDenied } from '@/domains/auth/components/permission-denied';
-import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { Button } from '@/ds/components/Button';
 import { MetricsCard } from '@/ds/components/MetricsCard';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
@@ -26,11 +26,16 @@ export type ChartCardErrorProps = {
   error?: unknown;
   /** Lets the user try a failed request again. */
   onRetry?: () => void;
+  /**
+   * Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`.
+   * Without it, the card reads as any other failure.
+   */
+  sessionExpired?: ReactNode;
 };
 
 /** Fills a chart card's body when its data failed to load. */
-export function ChartCardError({ error, onRetry }: ChartCardErrorProps) {
-  if (is401UnauthorizedError(error)) return <SessionExpired />;
+export function ChartCardError({ error, onRetry, sessionExpired }: ChartCardErrorProps) {
+  if (sessionExpired && is401UnauthorizedError(error)) return sessionExpired;
   if (is403ForbiddenError(error)) return <PermissionDenied resource="traces" />;
   const refused = refusalReason(error);
   if (refused) {

@@ -277,6 +277,25 @@ describe('DashboardRenderer', () => {
       expect(screen.getByTestId('note-b')).toBeDefined();
     });
 
+    it("keeps the host's own render error to its own widget", () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { container } = renderWithProviders(
+        <MetricsProvider preset="24h" filterTokens={[]} onPresetChange={() => {}} onFilterTokensChange={() => {}}>
+          <DashboardRenderer
+            renderWidget={widget => {
+              if (widget.prepared.widget.id === 'a') throw new Error('Host failed.');
+              return <DashboardHostWidget {...widget} />;
+            }}
+            definition={definition(note('a', 'x'), note('b', 'Still here'))}
+            kinds={[noteKind]}
+            scope="project"
+          />
+        </MetricsProvider>,
+      );
+      expect(within(cell(container, 'a')).getByText('Host failed.')).toBeDefined();
+      expect(screen.getByTestId('note-b').textContent).toBe('Still here');
+    });
+
     it('keeps a failing request to its own widget', async () => {
       server.use(
         http.post(`${TEST_BASE_URL}/api/observability/metrics/aggregate`, () =>
@@ -328,6 +347,18 @@ describe('DashboardRenderer', () => {
       // The header row, then one per model.
       await waitFor(() => expect(within(widget).getAllByRole('row')).toHaveLength(3), { timeout: 5000 });
     }, 15_000);
+
+    it("shows the host's way back in when the session expired", async () => {
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/metrics/breakdown`, () =>
+          HttpResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+        ),
+      );
+      const { container } = renderDashboard(definition(modelsWidget));
+      const widget = cell(container, 'models');
+      expect(await within(widget).findByText('Session Expired', undefined, { timeout: 5000 })).toBeDefined();
+      expect(within(widget).queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
 
     it('renders a widget that threw again once the page filters change', () => {
       const page = (environment?: string) => (

@@ -18,7 +18,19 @@ import { Txt } from '@/ds/components/Txt';
 const isAggregate = (query: DashboardQuery | undefined) => query !== undefined && aggregateSource(query) !== undefined;
 
 export function TableView(props: TableTabProps & { index: number; page: DashboardPageContext }) {
-  const { view, index, page, widget, onDrilldown, state, onStateChange, results, onRetry, projectLabel } = props;
+  const {
+    view,
+    index,
+    page,
+    widget,
+    onDrilldown,
+    state,
+    onStateChange,
+    results,
+    onRetry,
+    sessionExpired,
+    projectLabel,
+  } = props;
   const { options, queries } = view;
   const onClick = useDrilldown(widget, view, onDrilldown);
   const { columns } = parseColumns(view.columns);
@@ -50,7 +62,11 @@ export function TableView(props: TableTabProps & { index: number; page: Dashboar
     return (
       <CardUpdating updating={false}>
         <TableFrame {...props}>
-          <ChartCardError error={waited.find(r => r.isError)?.error} onRetry={onRetry} />
+          <ChartCardError
+            error={waited.find(r => r.isError)?.error}
+            onRetry={onRetry}
+            sessionExpired={sessionExpired}
+          />
         </TableFrame>
       </CardUpdating>
     );
