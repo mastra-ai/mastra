@@ -10,6 +10,7 @@ export * from './use-board-settings';
 export * from './use-attention-reasons';
 export * from './use-new-board';
 export * from './prefetch-board-content';
+export * from './use-pull-request-subscriptions';
 export * from './web-keys';
 export * from './use-factory-web';
 export * from './use-factory-skills';

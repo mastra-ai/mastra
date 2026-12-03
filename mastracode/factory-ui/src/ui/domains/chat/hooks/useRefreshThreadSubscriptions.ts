@@ -5,8 +5,7 @@ import type { ChangeRequestProvider } from '@internal/factory-contract';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 import { useChatTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatTranscript';
 import type { TranscriptState } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
-
-import { pullRequestSubscriptionsQueryKey } from '../../factory/services/githubSubscriptions';
+import { factoryWebKeys } from '@mastra/react/hooks/factory';
 
 function notificationKey(entries: TranscriptState['entries']): string {
   return entries
@@ -49,6 +48,8 @@ export function useRefreshThreadSubscriptions(
     const newNotification = seen.notificationIds !== notificationIds;
     if (!runSettled && !newNotification) return;
     if (!active) return;
-    void queryClient.invalidateQueries({ queryKey: pullRequestSubscriptionsQueryKey(sessionId, threadId, provider) });
+    void queryClient.invalidateQueries({
+      queryKey: factoryWebKeys.pullRequestSubscriptions(provider, sessionId, threadId),
+    });
   }, [active, busy, notificationIds, provider, queryClient, sessionId, sessionKey, threadId]);
 }

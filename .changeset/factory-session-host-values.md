@@ -48,6 +48,7 @@ The following are removed: `useThreadSubscriptions`, `useHostSessionRepository`,
 **Platform migration** (`SharedFactorySession.tsx`)
 
 - Delete the fake `useProject`, `useProjects`, `useProjectSettings`, `useViewer`, `useUserSession`, `useSessionList`, `useSessionRepository`, `pullRequestSubscriptions`, `useTakeSessionOwnership` and `useSessionCard` members.
-- Pass `viewer` as a value, for example `{ authEnabled: false }`.
-- Leave out `project`, `userSession`, `parkedSessionIds`, `takeSessionOwnership`, `readPlanFile`, the workspace callbacks, `workspacePath` and `slots`. A managed agent session has none of them.
+- Pass `viewer` as a value, keeping today's: `{ authEnabled: true, user }` with the user from `useAuth`.
+- Leave out `project`, `userSession`, `parkedSessionIds`, `takeSessionOwnership`, `readPlanFile`, the workspace callbacks, `workspacePath` and `slots.SubmitPlan`. A managed agent session has none of them.
+- Keep the "Add credits" action on a gateway out-of-credits error by passing `slots.gatewayCreditsAction`: a component that reads `useMastraGatewayCreditsQuery()` from `@mastra/react/hooks/factory` and renders `<AddGatewayCreditsAction credits={credits} />` once it has them. Without the slot, the error shows no action.
 - Optionally, add voice with `useSessionVoice` from `@mastra/react/hooks/factory`.

@@ -1,5 +1,4 @@
-import type { LiveSessionResponse } from '@internal/factory-contract';
-import type { FactoryProject, FactoryUserSession, WorkItem } from '@mastra/client-js';
+import type { FactoryProject, FactoryUserSession, LiveSessionResponse, WorkItem } from '@mastra/client-js';
 import { createContext, useContext } from 'react';
 import type { AnchorHTMLAttributes, ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes } from 'react';
 
@@ -44,6 +43,7 @@ export interface SessionHost {
   location: { pathname: string; search: string; state: unknown };
   LinkComponent: ForwardRefExoticComponent<SessionLinkProps & RefAttributes<HTMLAnchorElement>>;
   navigate(href: string | { pathname: string; search?: string }, options?: SessionNavigateOptions): void;
+  links: SessionLinks;
   data: SessionHostData;
   /** Parts of the session view the host draws because they read its own backend. */
   slots?: SessionSlots;
