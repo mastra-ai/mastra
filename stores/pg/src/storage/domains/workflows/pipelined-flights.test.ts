@@ -539,4 +539,50 @@ describe.each([
       expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('running');
     });
   });
+
+  describe('a run ownership claim', () => {
+    const claim = (runId: string, ownerId: string, force = false) =>
+      workflows.claimRunOwnership({ runId, ownerId, leaseMs: 60_000, force });
+
+    it('takes a first claim in three round trips: lock, insert, COMMIT', async () => {
+      const runId = `run-${randomUUID()}`;
+      let result: Awaited<ReturnType<WorkflowsStorage['claimRunOwnership']>> | undefined;
+      const trips = await tripsOf(async () => {
+        result = await claim(runId, 'owner-a');
+      });
+
+      expect(trips).toEqual(expected([2, 1, 1]));
+      expect(result).toMatchObject({ acquired: true, record: { ownerId: 'owner-a' } });
+    });
+
+    it('takes over a claimed run in two round trips: lock, then the update and the read with COMMIT', async () => {
+      const runId = `run-${randomUUID()}`;
+      const first = await claim(runId, 'owner-a');
+
+      let result: Awaited<ReturnType<WorkflowsStorage['claimRunOwnership']>> | undefined;
+      const trips = await tripsOf(async () => {
+        result = await claim(runId, 'owner-b', true);
+      });
+
+      expect(trips).toEqual(expected([2, 3]));
+      expect(result).toMatchObject({
+        acquired: true,
+        record: { ownerId: 'owner-b', generation: first.record!.generation + 1 },
+      });
+      expect(await workflows.getRunOwnership({ runId })).toMatchObject({ ownerId: 'owner-b' });
+    });
+
+    it('returns the current owner of a live claim it refuses, in the same two round trips', async () => {
+      const runId = `run-${randomUUID()}`;
+      const first = await claim(runId, 'owner-a');
+
+      let result: Awaited<ReturnType<WorkflowsStorage['claimRunOwnership']>> | undefined;
+      const trips = await tripsOf(async () => {
+        result = await claim(runId, 'owner-b');
+      });
+
+      expect(trips).toEqual(expected([2, 3]));
+      expect(result).toEqual({ acquired: false, record: first.record });
+    });
+  });
 });

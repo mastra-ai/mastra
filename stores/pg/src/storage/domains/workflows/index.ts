@@ -2055,11 +2055,15 @@ export class WorkflowsPG extends WorkflowsStorage {
   }
 
   async #readRunOwner(q: Queryable, runId: string): Promise<RunOwnershipRecord | null> {
-    const row = await q.oneOrNone<RunOwnerRow>(
-      `SELECT ${RUN_OWNER_COLUMNS} FROM ${this.#runOwnersTable()} WHERE "runId" = $1`,
-      [runId],
-    );
+    const row = await this.#readRunOwnerRow(q, runId);
     return row ? toRunOwnershipRecord(runId, row) : null;
+  }
+
+  /** The run's ownership row. Returns the statement's own promise, so a commit flight can carry it. */
+  #readRunOwnerRow(q: Queryable, runId: string): Promise<RunOwnerRow | null> {
+    return q.oneOrNone<RunOwnerRow>(`SELECT ${RUN_OWNER_COLUMNS} FROM ${this.#runOwnersTable()} WHERE "runId" = $1`, [
+      runId,
+    ]);
   }
 
   #ownershipError(operation: string, runId: string, error: unknown): MastraError {
@@ -2103,18 +2107,28 @@ export class WorkflowsPG extends WorkflowsStorage {
         }
         // The lease check runs in this statement, after the row lock is held, so
         // it reads the database clock at the moment the claim actually happens.
-        const claimed = await t.oneOrNone<RunOwnerRow>(
-          `UPDATE ${table}
-           SET generation = generation + 1, "ownerId" = $2, "leaseExpiresAt" = ${DB_NOW_MS} + $3,
-               "updatedAt" = ${DB_NOW_MS}
-           WHERE "runId" = $1
-             AND ($4::bigint IS NULL OR generation = $4)
-             AND ($5::boolean OR "leaseExpiresAt" IS NULL OR "leaseExpiresAt" <= ${DB_NOW_MS})
-           RETURNING ${RUN_OWNER_COLUMNS}`,
-          [runId, ownerId, leaseMs, expectedGeneration ?? null, force === true],
+        // The read behind it, with COMMIT, sees what a read after a refused claim sees; a claim
+        // that succeeded ignores it. Both return at most one row, so only a server error rejects.
+        const [claimed, current] = await runFlight(
+          t,
+          () =>
+            [
+              t.oneOrNone<RunOwnerRow>(
+                `UPDATE ${table}
+                 SET generation = generation + 1, "ownerId" = $2, "leaseExpiresAt" = ${DB_NOW_MS} + $3,
+                     "updatedAt" = ${DB_NOW_MS}
+                 WHERE "runId" = $1
+                   AND ($4::bigint IS NULL OR generation = $4)
+                   AND ($5::boolean OR "leaseExpiresAt" IS NULL OR "leaseExpiresAt" <= ${DB_NOW_MS})
+                 RETURNING ${RUN_OWNER_COLUMNS}`,
+                [runId, ownerId, leaseMs, expectedGeneration ?? null, force === true],
+              ),
+              this.#readRunOwnerRow(t, runId),
+            ] as const,
+          { commit: true },
         );
         if (claimed) return { acquired: true, record: toRunOwnershipRecord(runId, claimed) };
-        return { acquired: false, record: await this.#readRunOwner(t, runId) };
+        return { acquired: false, record: current && toRunOwnershipRecord(runId, current) };
       });
     } catch (error) {
       throw this.#ownershipError('CLAIM_RUN_OWNERSHIP', runId, error);
