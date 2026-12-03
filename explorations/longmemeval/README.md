@@ -26,34 +26,42 @@ Current LLMs show a 30-60% performance drop when tested on LongMemEval, revealin
 
 ## Quick Start
 
+The benchmark is its own pnpm project, outside the monorepo workspace. Build the Mastra packages it links, then install it:
+
 ```bash
-# From packages/longmemeval directory
+# From the monorepo root
+pnpm install
+pnpm turbo build --filter @mastra/core --filter @mastra/memory --filter @mastra/rag --filter @mastra/libsql --filter @mastra/fastembed
 
-# 1. Set your API keys
+cd explorations/longmemeval
+pnpm install
+
+# API keys for the models and the dataset download
 export OPENAI_API_KEY=your_openai_key_here
-export HF_TOKEN=your_huggingface_token_here  # For automatic dataset download
+export HF_TOKEN=your_huggingface_token_here
 
-# 2. Run a benchmark (downloads datasets automatically if needed)
-pnpm bench:s          # Run small dataset (10 parallel requests)
-pnpm bench:m          # Run medium dataset (10 parallel requests)
-pnpm bench:oracle     # Run oracle dataset (10 parallel requests)
-
-# Or run quick 10-question tests
-pnpm bench:s:quick    # Test with 10 questions from small dataset
-pnpm bench:m:quick    # Test with 10 questions from medium dataset
-pnpm bench:oracle:quick # Test with 10 questions from oracle dataset
+# Download the datasets, then prepare and run a quick 10-question benchmark
+pnpm download
+pnpm run prep semantic-recall
+pnpm run bench semantic-recall
 ```
 
-**Note:** The benchmark will automatically download datasets on first run. Get your HuggingFace token from https://huggingface.co/settings/tokens
+Get your HuggingFace token from https://huggingface.co/settings/tokens. Run `pnpm run prep` without arguments to list the memory configs and run variants.
 
 ## Manual Setup
 
 ### 1. Install Dependencies
 
+The benchmark is its own pnpm project with its own lockfile. It links the Mastra packages from this repository, so build those first.
+
 ```bash
 # From the monorepo root
 pnpm install
-pnpm build
+pnpm turbo build --filter @mastra/core --filter @mastra/memory --filter @mastra/rag --filter @mastra/libsql --filter @mastra/fastembed
+
+# Then install the benchmark
+cd explorations/longmemeval
+pnpm install
 ```
 
 ### 2. Download Dataset
@@ -72,61 +80,57 @@ If automatic download fails, see [DATA_DOWNLOAD_GUIDE.md](./DATA_DOWNLOAD_GUIDE.
 
 ### Run Benchmark
 
+Each run first prepares data for a memory config (`pnpm run prep <config>`), then benchmarks it (`pnpm run bench <config>`). Pick the size of the run with `--variant` (default `quick`, 10 questions):
+
 ```bash
-# From packages/longmemeval directory
+# From explorations/longmemeval
 
-# Quick commands for each dataset (10 parallel requests)
-pnpm bench:s          # Small dataset (full run)
-pnpm bench:m          # Medium dataset (full run)
-pnpm bench:oracle     # Oracle dataset (full run)
+# Quick test run (10 questions)
+pnpm run prep observational-memory
+pnpm run bench observational-memory
 
-# Quick test runs (10 questions only, 5 parallel)
-pnpm bench:s:quick    # Small dataset (quick test)
-pnpm bench:m:quick    # Medium dataset (quick test)
-pnpm bench:oracle:quick # Oracle dataset (quick test)
+# Full run over every question
+pnpm run prep observational-memory --variant full
+pnpm run bench observational-memory --variant full
 
-# Advanced: Use full CLI with custom options
-pnpm cli run --dataset longmemeval_s --model gpt-4o
+# Override subset size or parallelism (bench only runs questions that were prepared)
+pnpm run prep semantic-recall --subset 25
+pnpm run bench semantic-recall --subset 25 --concurrency 20
 
-# Adjust parallelization (default: 5)
-pnpm cli run --dataset longmemeval_s --model gpt-4o --concurrency 20
+# Resume a partial run
+pnpm run bench semantic-recall --resume
 
 # Graceful shutdown: Press Ctrl+C to stop and save progress
-
-# Run with specific memory configuration
-pnpm cli run --dataset longmemeval_s --memory-config last-k --model gpt-4o
-pnpm cli run --dataset longmemeval_s --memory-config semantic-recall --model gpt-4o
-pnpm cli run --dataset longmemeval_s --memory-config working-memory --model gpt-4o
-
-# Custom subset size
-pnpm cli run --dataset longmemeval_oracle --model gpt-4o --subset 25
 ```
+
+Run `pnpm run prep --help` or `pnpm run bench --help` for every option.
 
 ### View Dataset Statistics
 
 ```bash
-pnpm cli stats --dataset longmemeval_s
+pnpm exec tsx src/cli.ts stats --dataset longmemeval_s
 ```
 
 ### Evaluate Existing Results
 
 ```bash
-pnpm cli evaluate --results ./results/run_12345/results.jsonl --dataset longmemeval_s
+pnpm exec tsx src/cli.ts evaluate --results ./results/run_12345/results.jsonl --dataset longmemeval_s
 ```
 
 ### Generate Report
 
 ```bash
-pnpm cli report --results ./results/
+pnpm exec tsx src/cli.ts report --results ./results/
 ```
 
 ## Memory Configurations
 
-- **full-history**: Provide complete chat history (baseline)
-- **last-k**: Use Mastra's lastMessages configuration (last 20 messages)
-- **semantic-recall**: Use Mastra's semantic recall feature (requires vector store)
-- **working-memory**: Use Mastra's working memory with template
-- **combined**: Combination of last-k and semantic recall
+- **semantic-recall** (alias `semantic`): Use Mastra's semantic recall feature (requires vector store)
+- **working-memory** (alias `working`): Use Mastra's working memory with template
+- **combined**: Combination of semantic recall and working memory
+- **observational-memory** (alias `om`): Use Mastra's observational memory, with many `om-*` variants
+
+Run `pnpm run prep` without arguments for the full list.
 
 ## Output
 
