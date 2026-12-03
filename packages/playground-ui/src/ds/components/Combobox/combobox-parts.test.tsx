@@ -180,11 +180,11 @@ const models: Provider[] = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtr
 }));
 
 /** Every model picked, each chip with a logo. */
-function ModelsField({ initial = models }: { initial?: Provider[] }) {
+function ModelsField({ initial = models, maxLines }: { initial?: Provider[]; maxLines?: number }) {
   const [value, setValue] = useState(initial);
   return (
     <ComboboxRoot multiple items={models} value={value} onValueChange={setValue} autoHighlight>
-      <ComboboxChips>
+      <ComboboxChips maxLines={maxLines}>
         <ComboboxValue>
           {(items: Provider[]) => (
             <>
@@ -218,12 +218,12 @@ class ReportingResizeObserver implements ResizeObserver {
   disconnect() {}
 }
 
-function layOutChips({ areaWidth = 250, chipWidth = 100 } = {}) {
+function layOutChips({ areaWidth = 250, chipWidth = 100, moreWidth = 60 } = {}) {
   vi.stubGlobal('ResizeObserver', ReportingResizeObserver);
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     const isChip = this.getAttribute('data-slot') === 'combobox-chip';
     const isArea = this.querySelector(':scope > [data-slot=combobox-chip-input]') !== null;
-    return new DOMRect(0, 0, isChip ? chipWidth : isArea ? areaWidth : 60, 22);
+    return new DOMRect(0, 0, isChip ? chipWidth : isArea ? areaWidth : moreWidth, 22);
   });
 }
 
@@ -496,6 +496,21 @@ describe('Combobox parts', () => {
 
       await screen.findByRole('button', { name: 'Show 5 more' });
       expect(shownChips()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    });
+
+    it('shortens "+N more" to "+N" when the field is too narrow for it and the input', async () => {
+      // A 61px line, and "+8 more" alone takes 68px: the input would wrap below it.
+      vi.restoreAllMocks();
+      layOutChips({ areaWidth: 61, moreWidth: 68 });
+      render(<ModelsField maxLines={1} />);
+
+      const more = await screen.findByRole('button', { name: 'Show 8 more' });
+      // "+8", then the screen reader name.
+      expect(more.textContent).toBe('+8Show 8 more');
+      expect(shownChips()).toEqual([]);
+
+      await userEvent.click(more);
+      expect(await screen.findByRole('listbox')).toBeTruthy();
     });
 
     it('leaves Shift+ArrowLeft to the search text', async () => {

@@ -394,6 +394,7 @@ function useChipOverflow(
 ) {
   const [chipCount, setChipCount] = React.useState(0);
   const [hiddenCount, setHiddenCount] = React.useState(0);
+  const [compact, setCompact] = React.useState(false);
 
   React.useLayoutEffect(() => {
     const area = chipsRef.current;
@@ -402,13 +403,13 @@ function useChipOverflow(
       Array.from(area.children).filter(
         (child): child is HTMLElement => child instanceof HTMLElement && child.dataset.slot === slot,
       );
-    // The input's own minimum width, read while the field isn't cramped (cramped, it drops to 0).
+    // The input's own minimum width, read while the field isn't compact (compact, it drops to 0).
     let inputMinWidth = 0;
+    let compactNow = false;
     const measure = () => {
       const chips = slotted('combobox-chip');
       const [input] = slotted('combobox-chip-input');
-      if (input && !area.hasAttribute('data-cramped'))
-        inputMinWidth = parseFloat(getComputedStyle(input).minWidth) || 0;
+      if (input && !compactNow) inputMinWidth = parseFloat(getComputedStyle(input).minWidth) || 0;
       // Unrounded widths throughout: `clientWidth` rounds, and could keep a chip the browser wraps.
       const { visible, cramped } = visibleChipCount({
         widths: chips.map(chip => chip.getBoundingClientRect().width),
@@ -418,8 +419,10 @@ function useChipOverflow(
         moreWidth: moreSizerRef.current?.getBoundingClientRect().width ?? 0,
         inputWidth: inputMinWidth,
       });
-      // Too narrow for "+N more" and the input's minimum even with every chip folded: the input shrinks to fit.
-      area.toggleAttribute('data-cramped', cramped);
+      // Too narrow for "+N more" and the input's minimum even with every chip folded: "+N more" says "+N" and the
+      // input shrinks to the rest of the line.
+      compactNow = cramped;
+      setCompact(cramped);
       chips.forEach((chip, index) => {
         const hidden = index >= visible;
         chip.toggleAttribute('data-overflow', hidden);
@@ -451,7 +454,7 @@ function useChipOverflow(
     };
   }, [chipsRef, moreSizerRef, maxLines]);
 
-  return { chipCount, hiddenCount };
+  return { chipCount, hiddenCount, compact };
 }
 
 const shownChipSelector = ':scope > [data-slot=combobox-chip]:not([data-overflow])';
@@ -515,7 +518,7 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines 
   const chipsRef = React.useRef<HTMLDivElement>(null);
   const moreSizerRef = React.useRef<HTMLSpanElement>(null);
   const [multiline, setMultiline] = React.useState(false);
-  const { chipCount, hiddenCount } = useChipOverflow(chipsRef, moreSizerRef, maxLines);
+  const { chipCount, hiddenCount, compact } = useChipOverflow(chipsRef, moreSizerRef, maxLines);
   const moreLabelId = React.useId();
   const [previousKey, nextKey] = useDirection() === 'rtl' ? ['ArrowRight', 'ArrowLeft'] : ['ArrowLeft', 'ArrowRight'];
 
@@ -556,7 +559,7 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines 
           'relative flex min-w-0 flex-1 flex-wrap gap-[3px]',
           // Folded chips leave the flow but keep their size for measuring; the input goes after "+N more".
           '[&>[data-overflow]]:invisible [&>[data-overflow]]:absolute [&>[data-slot=combobox-chip-input]]:order-1',
-          'data-cramped:[&>[data-slot=combobox-chip-input]]:min-w-0',
+          compact && '[&>[data-slot=combobox-chip-input]]:min-w-0',
         )}
       >
         {children}
@@ -568,7 +571,7 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines 
           aria-labelledby={moreLabelId}
           className={cn(chipClass, 'cursor-pointer pr-2 text-muted-foreground not-data-disabled:hover:text-foreground')}
         >
-          +{hiddenCount} more
+          {compact ? `+${hiddenCount}` : `+${hiddenCount} more`}
           <span id={moreLabelId} className="sr-only">
             Show {hiddenCount} more
           </span>
