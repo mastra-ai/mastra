@@ -64,6 +64,7 @@ export interface AgentStreamEvent<T = unknown> {
   /**
    * Set on a chunk its producer could not make final, which the plain engine would drop: a background task's result
    * published after the run parked or ended. A produced thread stream does not take it; run-stream readers still do.
+   * @internal
    */
   notForThread?: boolean;
 }

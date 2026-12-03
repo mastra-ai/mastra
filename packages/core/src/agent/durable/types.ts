@@ -461,7 +461,10 @@ export interface DurableLLMStepOutput {
   stepFinishPayload?: unknown;
   /** Deferred step-finish chunk carried until continuation policy resolves. */
   deferredStepFinishChunk?: unknown;
-  /** This step wrote a tripwire part to the run's produced thread stream */
+  /**
+   * This step wrote a tripwire part to the run's produced thread stream, so later steps write nothing more to it.
+   * @internal
+   */
   threadTripwire?: boolean;
   /** When this step's inference streamed its first chunk (the first one is kept for the generation) */
   completionStartTime?: Date;
@@ -585,7 +588,10 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
   deadlineTimeout?: { timeoutType: 'total'; timeoutMs: number };
   /** Set when abort() stopped this tool call; carried so any worker ends the run as aborted */
   runAborted?: boolean;
-  /** This tool call wrote a tripwire part to the run's produced thread stream */
+  /**
+   * This tool call wrote a tripwire part to the run's produced thread stream, so later steps write nothing more to it.
+   * @internal
+   */
   threadTripwire?: boolean;
   /** Error if tool execution failed */
   error?: {
@@ -644,7 +650,11 @@ export interface DurableAgenticExecutionOutput {
   deadlineTimeout?: { timeoutType: 'total'; timeoutMs: number };
   /** Set when abort() stopped a tool call this iteration */
   runAborted?: boolean;
-  /** A step of this iteration wrote a tripwire part to the run's produced thread stream */
+  /**
+   * A step of this iteration wrote a tripwire part to the run's produced thread stream, so later steps write nothing
+   * more to it.
+   * @internal
+   */
   threadTripwire?: boolean;
   /** Step-finish chunk awaiting the loop's final continuation decision */
   deferredStepFinishChunk?: unknown;

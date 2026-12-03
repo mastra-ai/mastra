@@ -465,6 +465,7 @@ export class DefaultAgentExecutionEngine {
    * the approval. Only the call that won the cancel publishes. A failed publish does
    * not undo the abort: the cancel is already stored, and a refused resume on this
    * server retries the publish.
+   * @param aroundPublish - Runs the publish, so a produced thread stream gets the abort before it and its end after it
    */
   async announceCanceledRun(runId: string, pubsub: PubSub, aroundPublish?: TerminalPublishWrapper): Promise<void> {
     try {
