@@ -18,6 +18,7 @@ import {
   createKnowledgePageStoreTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
+  createKnowledgeUnicodeCaseSearchTests,
   knowledgeStoreThroughTransactions,
 } from '@internal/storage-test-utils';
 import { createClient } from '@libsql/client';
@@ -71,8 +72,13 @@ createKnowledgeSequenceTests(async () => {
   return store;
 });
 
+createKnowledgeUnicodeCaseSearchTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
+
 describe('through transaction views', () => {
   createKnowledgePageStoreTests(() =>
+    knowledgeStoreThroughTransactions(new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' })),
+  );
+  createKnowledgeUnicodeCaseSearchTests(() =>
     knowledgeStoreThroughTransactions(new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' })),
   );
 });

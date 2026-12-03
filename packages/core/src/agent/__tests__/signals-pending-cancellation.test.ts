@@ -2709,19 +2709,22 @@ describe('Agent signals: pending cancellation', () => {
             ).toHaveLength(1),
           );
           await pubsub.flush();
-          expect(winner.drainPendingSignals(winnerRunId, pubsub).map(signal => signal.id)).toEqual([
-            pending.signal.id,
-            idle.signal.id,
-          ]);
+          // Pending input joins the winner's turn; queued input waits for it to end.
+          expect(winner.drainPendingSignals(winnerRunId, pubsub).map(signal => signal.id)).toEqual([pending.signal.id]);
           expect(winner.drainPendingSignals(winnerRunId, pubsub)).toEqual([]);
           expect(getStreamCount()).toBe(1);
           expect(pubsub.owners.get(key)).toBe(winnerRunId);
           finishWinner();
         }
         await stream.text;
-        await vi.waitFor(() => expect(getStreamCount()).toBe(ownership === 'lose' ? 1 : 3));
+        await vi.waitFor(() => expect(getStreamCount()).toBe(ownership === 'lose' ? 2 : 3));
         await vi.waitFor(() => expect(pubsub.owners.get(key)).toBeUndefined());
         const prompts = model.doStreamCalls.slice(1).map(call => JSON.stringify(call.prompt));
+        if (ownership === 'lose') {
+          // "idle B" gets its own turn once the winner ends.
+          expect(prompts.at(-1)).toContain('idle B');
+          expect(prompts.at(-1)).not.toContain('pending A');
+        }
         if (ownership === 'retain') {
           expect(prompts[0]).toContain('pending A');
           expect(prompts[0]).not.toContain('idle B');

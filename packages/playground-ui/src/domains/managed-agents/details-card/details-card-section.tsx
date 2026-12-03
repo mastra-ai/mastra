@@ -15,7 +15,7 @@ export function DetailsCardSection({ label, action, onEdit, children }: DetailsC
   return (
     <section className="group/section flex flex-col gap-2 border-b border-surface-rim px-4 py-3 last:border-b-0">
       <div className="flex min-h-5 items-center justify-between gap-2">
-        <Txt as="h3" variant="caption" tone="muted">
+        <Txt as="h3" variant="column" tone="muted">
           {label}
         </Txt>
         <span className="flex items-center gap-1">

@@ -1079,6 +1079,9 @@ export class SessionRunEngine {
               );
             }
           } catch (error) {
+            // The stop that claimed this gate has done all it will. Release whoever waits on it instead of leaving
+            // them to time out; its teardown is not fired here.
+            deferredAbortOrigin?.settle?.();
             // The gate was released when the answer was accepted. If the resume
             // failed while the run is still parked on this call, re-arm the gate
             // so the answer can be retried instead of being lost.

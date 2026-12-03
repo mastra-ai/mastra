@@ -126,6 +126,48 @@ describe('boards authored through the API', () => {
     expect(board.initialPhase).toBe('inbox');
   });
 
+  it('keep the agent a phase names through save and reload, and leave code-agent phases unchanged', () => {
+    const agentId = '3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f';
+    const stored = (runner: StoredPhaseInput['runner']) =>
+      boardDefinitionOf(
+        compileStoredBoard(storedBoardInputSchema.parse({ key: 'bugs', name: 'Bugs', phases: phases({ runner }) })),
+      ).phases[1]?.runner;
+
+    expect(stored({ context: 'work', agentId })).toEqual({ context: 'work', agentId });
+    // The default agent stays implicit, whether the board left it out or named it.
+    expect(stored({ context: 'work' })).toEqual({ context: 'work' });
+    expect(stored({ context: 'work', agentId: 'code-agent' })).toEqual({ context: 'work' });
+    expect(
+      storedBoardInputSchema.safeParse({
+        key: 'bugs',
+        name: 'Bugs',
+        phases: phases({ runner: { agentId: 'not an id' } }),
+      }).error?.issues[0]?.message,
+    ).toBe('Phase "doing" runner.agentId must be an agent id.');
+  });
+
+  it('keep the pack or model a phase names through save and reload, and leave a phase without one unchanged', () => {
+    const pack = { kind: 'pack', packId: '5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11' } as const;
+    const model = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'low' } as const;
+    const stored = (runner: StoredPhaseInput['runner']) =>
+      boardDefinitionOf(
+        compileStoredBoard(storedBoardInputSchema.parse({ key: 'bugs', name: 'Bugs', phases: phases({ runner }) })),
+      ).phases[1]?.runner;
+
+    expect(stored({ context: 'work', model: pack })).toEqual({ context: 'work', model: pack });
+    expect(stored({ context: 'work', model })).toEqual({ context: 'work', model });
+    expect(stored({ context: 'work' })).toEqual({ context: 'work' });
+    expect(
+      storedBoardInputSchema.safeParse({
+        key: 'bugs',
+        name: 'Bugs',
+        phases: phases({ runner: { model: { kind: 'pack', packId: 'two words' } } }),
+      }).error?.issues[0]?.message,
+    ).toBe(
+      `Phase "doing" runner.model must be { kind: 'pack', packId } or { kind: 'model', modelId: 'provider/model', thinkingLevel }.`,
+    );
+  });
+
   it('accept a valid board', () => {
     const input = { key: 'bugs', name: 'Bugs', description: null, phases: phases({ nextPhases: null }) };
     expect(storedBoardInputSchema.parse(input)).toEqual(input);
@@ -145,7 +187,7 @@ describe('boards authored through the API', () => {
       storedBoardInputSchema.safeParse({
         key: 'bugs',
         name: 'Bugs',
-        phases: phases({ runner: { agentId: 'x' } as never }),
+        phases: phases({ runner: { unknown: 'x' } as never }),
       }).success,
     ).toBe(false);
   });

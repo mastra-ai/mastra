@@ -1,5 +1,5 @@
-import type { InstalledBoardInfo, InstalledPhaseInfo, IntakeRouteInfo } from '@mastra/client-js';
-import { approvalText, toolLabel } from '../rules/phase-summary';
+import type { BoardCatalogResponse, InstalledBoardInfo, InstalledPhaseInfo, IntakeRouteInfo } from '@mastra/client-js';
+import { approvalText, phaseAgentName, phaseModelName, toolLabel } from '../rules/phase-summary';
 import { AutoStartSwitch } from './auto-start-switch';
 import { useBoardNavigation } from './board-navigation';
 import { Muted, PhaseSetupCard } from './phase-walkthrough';
@@ -21,12 +21,13 @@ const SHOWN_RULES = 3;
  * where cards go next. Starting on its own can be switched on its step.
  */
 /** A phase as the walkthrough reads it, with Factory's tool labels and approval wording. */
-function installedPhaseOutline(phase: InstalledPhaseInfo): PhaseOutline {
+function installedPhaseOutline(phase: InstalledPhaseInfo, agents: BoardCatalogResponse['agents']): PhaseOutline {
   return {
     key: phase.id,
     name: phase.name ?? phase.title,
     kind: phase.kind,
-    runs: Boolean(phase.skill),
+    // The host's agent works the card even when the phase gives it no skill.
+    runs: Boolean(phase.skill || phaseAgentName(phase, agents)),
     tools: phase.tools?.map(toolLabel),
     exitTool: phase.exitTool ? { id: phase.exitTool.id, approval: approvalText(phase.exitTool) } : null,
     nextPhases: phase.nextPhases,
@@ -43,6 +44,8 @@ export function BoardPhaseSetupCard({
   arriving,
   rulesLoading,
   boards,
+  agents,
+  modelPacks,
 }: {
   factoryId: string;
   boardId: string;
@@ -53,14 +56,20 @@ export function BoardPhaseSetupCard({
   arriving: IntakeRouteInfo[] | undefined;
   rulesLoading: boolean;
   boards: readonly InstalledBoardInfo[] | undefined;
+  /** The catalog's agents. Without them the card names no agent. */
+  agents?: BoardCatalogResponse['agents'];
+  /** The catalog's model packs. Without them the card names no model. */
+  modelPacks?: Pick<BoardCatalogResponse, 'modelPacks' | 'defaultModelPackId'>;
 }) {
   const { LinkComponent: Link, boardConfigHref } = useBoardNavigation();
+  const agent = phaseAgentName(phase, agents);
+  const model = phaseModelName(phase, modelPacks && { ...modelPacks, agents });
   return (
     <PhaseSetupCard
       boardId={boardId}
       label={label}
-      phase={installedPhaseOutline(phase)}
-      phases={phases.map(installedPhaseOutline)}
+      phase={installedPhaseOutline(phase, agents)}
+      phases={phases.map(candidate => installedPhaseOutline(candidate, agents))}
       actions={
         <Button
           variant="ghost"
@@ -101,9 +110,19 @@ export function BoardPhaseSetupCard({
       }
       starts={<AutoStartSwitch factoryId={factoryId} boardId={boardId} phase={phase} label={label} />}
       agent={
-        <Txt as="span" variant="caption" tone="ink" className="truncate">
-          {phase.skill}
-        </Txt>
+        <>
+          {agent && (
+            <Txt as="span" variant="caption" tone="ink" className="truncate">
+              {agent}
+            </Txt>
+          )}
+          {phase.skill && (
+            <Txt as="span" variant="caption" tone="ink" className="truncate">
+              {phase.skill}
+            </Txt>
+          )}
+          {model && <Muted>{model}</Muted>}
+        </>
       }
     />
   );
