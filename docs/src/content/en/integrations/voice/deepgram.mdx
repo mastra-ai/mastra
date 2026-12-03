@@ -186,7 +186,7 @@ Converts speech to text using the configured listening model.
 ]}
 />
 
-Returns: `Promise<object>` with `transcript` (the transcribed text), `words` (word-level results from Deepgram), and `raw` (the full Deepgram response). When `diarize` is `true`, the object also includes `speakerSegments`, a list of `{ word, speaker, start, end }` entries.
+Returns: `Promise<object>` with `transcript` (the transcribed text), `words` (word-level results from Deepgram), and `raw` (the full Deepgram response). When `diarize` is `true`, the object also includes `speakerSegments`, a list of `{ word, speaker, start, end }` entries. When Deepgram returns no transcript alternative, `listen()` returns an empty `transcript` and `words` without `speakerSegments`, even with `diarize` set.
 
 ### `getSpeakers()`
 
