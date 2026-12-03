@@ -6,11 +6,13 @@ import type { ProcessorState, ProcessorStreamWriter } from '../../../processors'
 import { ProcessorRunner } from '../../../processors/runner';
 import type { RequestContext } from '../../../request-context';
 import type { ChunkType } from '../../../stream/types';
+import { restoreRequestContext } from '../../request-context-snapshot';
 import { emitChunkEvent } from '../../streams/events';
-import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
+import { isDurableAgentLike } from '../../types';
+import { getLiveRunRequestContext, getRunRegistryEntry, setRunRegistryEntry } from '../run-registry';
 import type { DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
 import { leavesOutputProcessorsToCaller } from './call-output-processors';
-import { rebuildRunToolsFromMastra } from './resolve-runtime';
+import { DurableAgentNotFoundError, DurableProcessorRebuildError, resolveRunAgent } from './resolve-runtime';
 
 /**
  * The output processors a process runs for a run's chunks, and whether what it publishes is final.
@@ -26,14 +28,6 @@ export interface DurableOutputPipeline {
    * chunks unmarked and the starting process's reader runs them.
    */
   final: boolean;
-}
-
-/** A failed run-stream publish, told apart from a processor failure by callers that swallow only the former. */
-export class DurableChunkPublishFailure extends Error {
-  constructor(error: unknown) {
-    super(error instanceof Error ? error.message : String(error), { cause: error });
-    this.name = 'DurableChunkPublishFailure';
-  }
 }
 
 /**
@@ -67,14 +61,70 @@ export function outputPipelineFromEntry(
 }
 
 /**
- * The pipeline for a step that holds no processors of its own (the loop predicate, the goal step),
- * rebuilding them from the agent when this process executed no step of the run. Evented engines
- * evaluate the predicate in whichever process handles the iteration's end, so without the rebuild
- * those chunks would go out unprocessed.
+ * Installs the agent's output processors and fresh states on the run's entry in this process, and
+ * nothing else. The goal step needs them to process one data part; building the agent's tools for that
+ * (MCP connections included) could fail a run whose agent has no output processors at all.
+ * @returns The entry, or undefined when this process cannot resolve the run's agent
+ * @throws DurableProcessorRebuildError when listing the agent's output processors fails
+ */
+async function installOutputProcessors(options: {
+  mastra: Mastra;
+  runId: string;
+  input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'>;
+  requestContext?: RequestContext;
+}): Promise<RunRegistryEntry | undefined> {
+  const { mastra, runId, input } = options;
+  let agent: Awaited<ReturnType<typeof resolveRunAgent>>;
+  try {
+    agent = await resolveRunAgent(mastra, input.agentId, runId, input.agentVersionId);
+  } catch (error) {
+    if (error instanceof DurableAgentNotFoundError) return undefined;
+    throw error;
+  }
+  const requestContext = restoreRequestContext(input.requestContextEntries, options.requestContext);
+  let outputProcessors: RunRegistryEntry['outputProcessors'];
+  try {
+    outputProcessors = await agent.listOutputProcessors(requestContext);
+  } catch (error) {
+    throw new DurableProcessorRebuildError(input.agentId, error);
+  }
+  const processorAgent = isDurableAgentLike(agent) && agent.agent !== agent ? agent.agent : agent;
+  const entry = getRunRegistryEntry(runId, mastra);
+  if (!entry) {
+    // Not hydrated: the next step in this process that needs the run's tools or model still rebuilds them.
+    setRunRegistryEntry(
+      runId,
+      {
+        isPlaceholder: true,
+        tools: {},
+        outputProcessors,
+        processorStates: new Map<string, ProcessorState>(),
+        agent: processorAgent,
+        requestContext,
+        requestContextRebuilt: true,
+      } as unknown as RunRegistryEntry,
+      mastra,
+    );
+    return getRunRegistryEntry(runId, mastra);
+  }
+  // Only fill what the entry lacks: a step of this run in this process may hold live processors.
+  entry.outputProcessors ??= outputProcessors;
+  entry.processorStates ??= new Map<string, ProcessorState>();
+  entry.agent ??= processorAgent;
+  if (!entry.requestContext) {
+    entry.requestContext = requestContext;
+    entry.requestContextRebuilt = true;
+  }
+  return entry;
+}
+
+/**
+ * The pipeline for the goal step, which holds no processors of its own, rebuilding them from the agent
+ * when this process executed no step of the run. The evented engine runs it in whichever process
+ * handles the iteration, so without the rebuild its feedback signal would go out unprocessed.
  *
- * @throws DurableProcessorRebuildError when the agent resolved but its processors could not be rebuilt,
- * which fails the step and the run: publishing unprocessed output instead could leak what a
- * redaction processor exists to hide.
+ * @throws DurableProcessorRebuildError when listing the agent's output processors fails: publishing
+ * unprocessed output instead could leak what a redaction processor exists to hide.
  */
 export async function resolveOutputPipeline(options: {
   mastra?: Mastra;
@@ -91,21 +141,10 @@ export async function resolveOutputPipeline(options: {
   let entry = getRunRegistryEntry(runId, mastra);
   if (leavesOutputProcessorsToCaller(input.options, entry, requestContext, runId)) return { final: false };
   if (!entry?.outputProcessors || !entry.processorStates) {
-    const rebuilt = await rebuildRunToolsFromMastra({
-      mastra,
-      runId,
-      agentId: input.agentId,
-      agentVersionId: input.agentVersionId,
-      state: input.state,
-      options: input.options,
-      requestContextEntries: input.requestContextEntries,
-      requestContext,
-      rehydrateProcessors: true,
-      logger,
-    });
     // No Mastra, or an agent this process cannot resolve: its processors are unknown here.
-    if (!rebuilt) return { final: false };
-    entry = getRunRegistryEntry(runId, mastra);
+    if (!mastra) return { final: false };
+    entry = await installOutputProcessors({ mastra, runId, input, requestContext });
+    if (!entry) return { final: false };
   }
   return outputPipelineFromEntry(entry, agentName, logger);
 }
@@ -127,8 +166,6 @@ export function pipelineRequestContext(
  * Run a chunk plain passes through the output processors and publish what they return, marked
  * processed. A blocked chunk publishes a tripwire instead; a dropped one publishes nothing.
  * @returns The processed chunk, or null when a processor dropped or blocked it
- * @throws DurableChunkPublishFailure when publishing failed, so callers that tolerate a lost publish
- * can still fail on a processor error
  */
 export async function publishProcessedChunk(
   pubsub: PubSub,
@@ -138,21 +175,13 @@ export async function publishProcessedChunk(
   context: Pick<
     ProcessChunkDeps,
     'requestContext' | 'messageList' | 'observabilityContext' | 'onProcessorError' | 'endSpansAfterProcessing'
-  > & { streamWriter?: ProcessorStreamWriter; onEmit?: (chunk: ChunkType) => void },
+  > & { streamWriter?: ProcessorStreamWriter },
 ): Promise<ChunkType | null> {
-  const publish = async (published: ChunkType, marked: boolean) => {
-    try {
-      await emitChunkEvent(pubsub, runId, published, marked || undefined);
-    } catch (error) {
-      throw new DurableChunkPublishFailure(error);
-    }
-    context.onEmit?.(published);
-  };
   if (!pipeline.final) {
-    await publish(chunk, false);
+    await emitChunkEvent(pubsub, runId, chunk);
     return chunk;
   }
-  const { onEmit: _onEmit, streamWriter, ...deps } = context;
+  const { streamWriter, ...deps } = context;
   return processAndEmitChunk(chunk, {
     ...deps,
     runner: pipeline.runner,
@@ -160,9 +189,9 @@ export async function publishProcessedChunk(
     // Plain enqueues what processOutputStream writes past the output processors.
     streamWriter: streamWriter ?? {
       custom: async data => {
-        await publish(data as ChunkType, true);
+        await emitChunkEvent(pubsub, runId, data as ChunkType, true);
       },
     },
-    emitChunk: published => publish(published, true),
+    emitChunk: published => emitChunkEvent(pubsub, runId, published, true),
   });
 }

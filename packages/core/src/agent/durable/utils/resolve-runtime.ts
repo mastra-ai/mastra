@@ -209,7 +209,11 @@ export class DurableAgentNotFoundError extends Error {
   }
 }
 
-async function resolveRunAgent(
+/**
+ * The run's agent as this process registers it, pinned to the version the run started on.
+ * @throws DurableAgentNotFoundError when this process has no such agent or version
+ */
+export async function resolveRunAgent(
   mastra: Mastra,
   agentId: string,
   runId: string,

@@ -3,9 +3,10 @@
  * that reads the run stream without the run's processors (a follower, later a thread-stream writer)
  * sees what the caller sees.
  *
- * Two Mastra instances share storage and a pubsub that delivers each event as JSON, as a pubsub that
- * reaches other processes does. A starts the run and reads its stream but runs no workers, so B, which
- * holds only what the run persisted, executes every step.
+ * Two Mastra instances share storage, a server cache and a pubsub that delivers each event as JSON, as
+ * a pubsub that reaches other processes does. A starts the run and reads its stream; it runs the run's
+ * first steps and then stops taking steps, so B, which holds only what the run persisted, executes the
+ * rest.
  */
 import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
@@ -15,6 +16,7 @@ import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
 import type { OutputProcessor } from '../../../processors';
 import { InMemoryStore } from '../../../storage/mock';
 import type { ChunkType } from '../../../stream/types';
@@ -94,7 +96,8 @@ async function tailRunStream(pubsub: EventEmitterPubSub, runId: string) {
     if (
       streamEvent.type === AgentStreamEventTypes.CHUNK ||
       streamEvent.type === AgentStreamEventTypes.STEP_START ||
-      streamEvent.type === AgentStreamEventTypes.ERROR
+      streamEvent.type === AgentStreamEventTypes.ERROR ||
+      streamEvent.type === AgentStreamEventTypes.SUSPENDED
     ) {
       events.push(streamEvent);
     }
@@ -109,8 +112,12 @@ async function tailRunStream(pubsub: EventEmitterPubSub, runId: string) {
 function rewriting(id: string, from: string, to: string, seen: Array<{ host: string; type: string }>, host: string) {
   return {
     id,
+    // Data parts (signals a processor hook or the goal writes) reach only processors that opt in.
+    processDataParts: true,
     processOutputStream: async ({ part }) => {
-      seen.push({ host, type: part.type });
+      // The goal's feedback signal is told apart from other signals by its attributes.
+      const goal = part.type === 'data-signal' && JSON.stringify(part).includes('goal-judge');
+      seen.push({ host, type: goal ? 'goal-signal' : part.type });
       if (part.type === 'text-delta') {
         return { ...part, payload: { ...part.payload, text: part.payload.text.replaceAll(from, to) } };
       }
@@ -128,12 +135,29 @@ afterEach(async () => {
 });
 
 /**
- * Starts a run on A and reads it there. A runs the first model step, then stops taking steps before
- * it dispatches the next ones, as a deploy does, so B executes the tool step and every later step.
+ * Starts a run on A and reads it there. A runs until the test's gate opens (the first model call or
+ * a tool call), then stops taking steps before it dispatches the next ones, as a deploy does, so B
+ * executes every later step.
+ * @param build - The agent's config on each instance; `storage` is shared, for memory
+ * @param streamOptions - Options of the call that starts the run on A
+ * @param before - Runs on A's agent before the run starts (an objective to judge)
+ * @param until - When given, the run is read until this holds instead of until its stream ends, for a
+ * run that parks (its stream stays open on suspend)
  */
 async function runOnWorker(
-  build: (host: string, gate: Handover) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
+  build: (
+    host: string,
+    gate: Handover,
+    ctx: { storage: InMemoryStore },
+  ) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
   streamOptions: Record<string, unknown> = {},
+  {
+    before,
+    until,
+  }: {
+    before?: (agent: any) => Promise<void>;
+    until?: (tail: AgentStreamEvent<any>[], chunks: ChunkType<any>[]) => boolean;
+  } = {},
 ) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
@@ -147,7 +171,7 @@ async function runOnWorker(
       id: 'final-chunks-agent',
       name: 'Final Chunks Agent',
       instructions: 'Answer.',
-      ...build(host, gate),
+      ...build(host, gate, { storage }),
       durable: { executionEngine: 'evented' },
     });
     const mastra = new Mastra({ agents: { 'final-chunks-agent': agent }, storage, pubsub, cache, logger: false });
@@ -160,7 +184,9 @@ async function runOnWorker(
 
   const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
   const tail = await tailRunStream(pubsub, runId);
-  const output = await a.getAgent('final-chunks-agent').stream('Answer.', { runId, maxSteps: 3, ...streamOptions });
+  const agentA = a.getAgent('final-chunks-agent');
+  await before?.(agentA);
+  const output = await agentA.stream('Answer.', { runId, maxSteps: 3, ...streamOptions });
   const chunks: ChunkType<any>[] = [];
   const read = (async () => {
     for await (const chunk of output.fullStream) chunks.push(chunk);
@@ -173,9 +199,13 @@ async function runOnWorker(
   await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
   gate.release();
   await stopped;
+  if (until) {
+    await vi.waitFor(() => expect(until(tail, chunks)).toBe(true), { timeout: 15_000 });
+    return { chunks, full: undefined, tail, agentA, runId };
+  }
   await read;
   const full = await output.getFullOutput().catch(error => ({ error, text: undefined }));
-  return { chunks, full, tail };
+  return { chunks, full, tail, agentA, runId };
 }
 
 const lookup = createTool({
@@ -393,6 +423,124 @@ describe('a processor that drops the error a failed step ends with', () => {
     const published = tail.filter(event => event.data?.type === 'error');
     expect(published).toHaveLength(1);
     expect(published[0]!.outputProcessed).toBe(true);
+  }, 30_000);
+});
+
+/** A model both instances share that answers with `answer`, its first call held at `gate`. */
+function gatedTextModel(calls: string[], host: string, answer: string, gate: Handover) {
+  return new MockLanguageModelV2({
+    doStream: async () => {
+      calls.push(host);
+      if (calls.length === 1) {
+        gate.entered();
+        await gate.released;
+      }
+      return modelStream(text(answer));
+    },
+  }) as LanguageModelV2;
+}
+
+const THREAD = { thread: 'final-chunks-thread', resource: 'final-chunks-user' };
+
+/** A goal whose judge passes the first answer, so the goal step writes one feedback signal and the run ends. */
+const passingGoal = () => ({
+  judge: 'mock-judge',
+  maxRuns: 3,
+  scorer: { id: 'goal-scorer', name: 'Goal Scorer', run: async () => ({ score: 1, reason: 'Goal achieved' }) } as any,
+});
+
+/** Sets the thread's objective, so the goal step judges the run's answer. */
+const setObjective = async (agent: any) => {
+  await agent.setObjective('Name the city', { threadId: THREAD.thread, resourceId: THREAD.resource });
+};
+
+/** The goal step's feedback signal, as the run stream carries it. */
+const goalSignals = (tail: AgentStreamEvent<any>[]) =>
+  tail.filter(event => event.data?.type === 'data-signal' && JSON.stringify(event.data).includes('goal-judge'));
+
+/** The goal step's feedback signal, as the caller reads it. */
+const goalSignalChunks = (chunks: ChunkType<any>[]) =>
+  chunks.filter(chunk => chunk.type === 'data-signal' && JSON.stringify(chunk).includes('goal-judge'));
+
+describe('the goal step on a worker that executed no other step of the run', () => {
+  // Review A, B1: the goal step rebuilt the agent's whole toolset to process one feedback signal, so a
+  // tool that failed to build there (an MCP server briefly down) cost the signal for an agent whose
+  // processors it never needed. It now installs the output processors and nothing else.
+  it('publishes its feedback signal for an agent without output processors whose tools fail there', async () => {
+    const modelCalls: string[] = [];
+    const { chunks, full, tail } = await runOnWorker(
+      (host, gate, { storage }) => ({
+        model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+        // Message history would add an output processor of its own.
+        memory: new MockMemory({ storage, enableMessageHistory: false }),
+        goal: passingGoal(),
+        // The tools only fail on B, which needs none of them: A answered without calling any.
+        tools: () => {
+          if (host === 'B') throw new Error('MCP server unreachable');
+          return {};
+        },
+      }),
+      { memory: THREAD },
+      { before: setObjective },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A']);
+    const signals = goalSignals(tail);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.outputProcessed).toBe(true);
+    expect(goalSignalChunks(chunks)).toHaveLength(1);
+  }, 30_000);
+
+  it('runs the agent processor once on its feedback signal, in that process', async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    const { chunks, full, tail } = await runOnWorker(
+      (host, gate, { storage }) => ({
+        model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+        memory: new MockMemory({ storage }),
+        goal: passingGoal(),
+        outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
+      }),
+      { memory: THREAD },
+      { before: setObjective },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A']);
+    const signals = goalSignals(tail);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.outputProcessed).toBe(true);
+    // B ran the processor on the signal, as plain's outputWriter does, and the caller's reader did not.
+    expect(seen.filter(entry => entry.type === 'goal-signal')).toEqual([{ host: 'B', type: 'goal-signal' }]);
+    expect(goalSignalChunks(chunks)).toHaveLength(1);
+  }, 30_000);
+
+  // The signal must not go out unprocessed for an agent whose processors that process cannot list.
+  // goal-core swallows a failed signal write, as plain does, so the goal step goes on; finalize then
+  // needs the same processors and fails the run.
+  it('publishes no unprocessed signal and fails the run when the processors cannot be listed there', async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    const { chunks, tail } = await runOnWorker(
+      (host, gate, { storage }) => ({
+        model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+        memory: new MockMemory({ storage }),
+        goal: passingGoal(),
+        outputProcessors: () => {
+          if (host === 'B') throw new Error('processor config store unreachable');
+          return [rewriting('redact', 'Paris', '[city]', seen, host)];
+        },
+      }),
+      { memory: THREAD },
+      { before: setObjective },
+    );
+
+    expect(modelCalls).toEqual(['A']);
+    expect(goalSignals(tail)).toEqual([]);
+    const errors = chunks.filter(chunk => chunk.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(JSON.stringify(errors[0])).toContain('Failed to rebuild processor pipeline');
   }, 30_000);
 });
 
