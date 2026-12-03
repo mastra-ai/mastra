@@ -2204,7 +2204,7 @@ export function createDurableToolCallStep() {
             // run goes on, so only a positive signal counts as the end: this process finished the run, or
             // its stored status is terminal. A run in any other state gets its processors, rebuilt when
             // the entry is gone, rather than a raw result.
-            !hasRunEnded(runId) &&
+            !hasRunEnded(runId, mastra as Mastra | undefined) &&
             !(await hasRunEndedInStorage(mastra as Mastra | undefined, runId))
           ) {
             try {
