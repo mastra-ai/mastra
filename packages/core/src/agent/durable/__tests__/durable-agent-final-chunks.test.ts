@@ -265,6 +265,85 @@ describe('a worker that cannot rebuild what the run needs', () => {
   );
 });
 
+describe('output processors on a run whose steps execute in another process', () => {
+  // A redaction processor must hide the city in an error too. B produces the error of a call that never
+  // ran; before, B published it unmarked and only the caller's reader, with its own state, rewrote it.
+  it('rewrites a tool error where it is produced, once, and every reader sees the rewrite', async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    const { chunks, full, tail } = await runOnWorker((host, gate) => ({
+      model: scriptedModel(modelCalls, host, { toolName: 'lookupParis', answer: 'Sorry.', handover: gate }),
+      tools: { lookup },
+      outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
+    }));
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A', 'B']);
+    const callerError = chunks.find(chunk => chunk.type === 'tool-error');
+    expect(JSON.stringify(callerError)).toContain('lookup[city]');
+    expect(JSON.stringify(callerError)).not.toContain('Paris');
+    // What crossed the pubsub is already rewritten and marked, so a reader without processors shows it too.
+    const published = tail.filter(event => event.data?.type === 'tool-error');
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).not.toContain('Paris');
+    // B ran the processor on it; the caller's reader did not run it again.
+    expect(seen.filter(entry => entry.type === 'tool-error')).toEqual([{ host: 'B', type: 'tool-error' }]);
+    // Each chunk the caller read went through the processor exactly once, whichever process produced it.
+    for (const type of ['step-start', 'tool-call', 'tool-error', 'text-delta']) {
+      expect(seen.filter(entry => entry.type === type).length, type).toBe(
+        chunks.filter(chunk => chunk.type === type).length,
+      );
+    }
+  }, 30_000);
+});
+
+describe('a processor that drops the error a failed step ends with', () => {
+  // Plain falls back to the original error chunk when a processor drops or blocks it, so the caller
+  // always learns that the step failed. The durable step publishes the same chunk, processed and marked.
+  it('cannot hide the failure from readers', async () => {
+    const pubsub = new JsonEventEmitterPubSub();
+    const model = new MockLanguageModelV2({
+      doStream: async () => {
+        throw new Error('provider is down');
+      },
+    }) as LanguageModelV2;
+    const agent = new Agent({
+      id: 'fatal-error-agent',
+      name: 'Fatal Error Agent',
+      instructions: 'Answer.',
+      model,
+      outputProcessors: [
+        {
+          id: 'drop-errors',
+          processOutputStream: async ({ part }) => (part.type === 'error' ? null : part),
+        } satisfies OutputProcessor,
+      ],
+      durable: { executionEngine: 'evented' },
+    });
+    const mastra = new Mastra({
+      agents: { 'fatal-error-agent': agent },
+      storage: new InMemoryStore(),
+      pubsub,
+      logger: false,
+    });
+    cleanup.push(() => mastra.shutdown());
+
+    const runId = `fatal-error-run-${Math.random().toString(36).slice(2)}`;
+    const tail = await tailRunStream(pubsub, runId);
+    const output = await mastra.getAgent('fatal-error-agent').stream('Answer.', { runId });
+    const chunks: ChunkType<any>[] = [];
+    for await (const chunk of output.fullStream) chunks.push(chunk);
+
+    const errors = chunks.filter(chunk => chunk.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(JSON.stringify(errors[0])).toContain('provider is down');
+    const published = tail.filter(event => event.data?.type === 'error');
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+  }, 30_000);
+});
+
 describe("a call's own outputProcessors on a run whose steps execute in another process", () => {
   // COR-1705: B cannot hold the caller's processors, so it runs none and the caller's reader runs them.
   // Before, B ran the agent's own processors, which the call had replaced, and marked their output.
