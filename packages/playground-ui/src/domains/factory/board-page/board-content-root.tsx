@@ -1,6 +1,7 @@
 import { BUSY_CARD_MOVE_REFUSAL, DEFAULT_BOARD_ID } from '@internal/factory-contract';
 import type { WorkItem } from '@mastra/client-js';
 import { useMemo, useState } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import { BoardEmptyStateActions, boardLoop, canMoveTo, relatedWorkItemIndex, WorkItemCard } from '..';
 import type { DragPayload } from '../board';
 import {
@@ -72,13 +73,14 @@ export function BoardContentRoot({
   const [retryingId, setRetryingId] = useState<string>();
   const decide = (
     action: (decisionId: string) => Promise<unknown>,
-    setPending?: (decisionId: string | undefined) => void,
+    setPending?: Dispatch<SetStateAction<string | undefined>>,
   ) => {
     return (decisionId: string) => {
       setPending?.(decisionId);
       tracked(action)(decisionId)
         .catch(() => {})
-        .finally(() => setPending?.(undefined));
+        // A later decision started since keeps its own marker.
+        .finally(() => setPending?.(pending => (pending === decisionId ? undefined : pending)));
     };
   };
   const approve = decide(actions.approveDecision, setApprovingId);
