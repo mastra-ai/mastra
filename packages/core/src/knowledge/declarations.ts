@@ -47,14 +47,6 @@ export interface KnowledgeScopeDeclaration {
   access?: KnowledgeAccessRule[];
   /** Opts this agent pattern into binding identities from the running Agent. */
   mint?: 'run-identity';
-  /**
-   * When a held scope of this type gets its scope page. By default a write run creates every scope it
-   * holds when it starts. `'on-write'` waits for the first write into a scope that doesn't exist yet, but
-   * only when this declaration and any concrete-address declaration of the scope set nothing besides
-   * `access`, `belongsTo`, `create` and `pinnedContextPriority`, and `access` grants `self` the `owner`
-   * role; otherwise the scope is still created at start. Reads never create scopes either way.
-   */
-  create?: 'on-write';
   /** Tree placement only; grants nothing. A scope pattern, e.g. `org:$orgId`. */
   belongsTo?: string;
   /** Child scopes created with this scope, at `<address>/<name>`. */
@@ -151,8 +143,6 @@ export function knowledgeMemoryScopes(
       access: [{ principal: 'self', role: 'owner' }],
       belongsTo: 'resource:$resourceId',
       pinnedContextPriority: 2,
-      // Most threads never write Knowledge.
-      create: 'on-write',
     },
     'resource:$resourceId': {
       access: [{ principal: 'self', role: 'owner' }],
@@ -411,9 +401,6 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
         `Knowledge scope patterns "${overlap.key}" and "${key}" overlap; patterns of a type must be pairwise disjoint.`,
       );
     }
-    if (declaration.create !== undefined && declaration.create !== 'on-write') {
-      throw new KnowledgeDeclarationError(`Knowledge scope "${key}" has an unknown create value; use 'on-write'.`);
-    }
     const compiled: CompiledKnowledgeDeclaration = { key, pattern, declaration, rules: [], children: [] };
     byType.set(pattern.type, [...existing, compiled]);
     all.set(key, compiled);
@@ -428,9 +415,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
         `Knowledge scope "${address}" doesn't match a declared pattern; declare its pattern first.`,
       );
     }
-    const unsupported = (['belongsTo', 'children', 'pages', 'create'] as const).filter(
-      field => declaration[field] !== undefined,
-    );
+    const unsupported = (['belongsTo', 'children', 'pages'] as const).filter(field => declaration[field] !== undefined);
     if (unsupported.length) {
       throw new KnowledgeDeclarationError(
         `Knowledge scope "${address}" is an address of "${owner.key}" and can only add displayLabel, description, access, pinnedContext and pinnedContextPriority; declare ${unsupported.join(', ')} on "${owner.key}".`,

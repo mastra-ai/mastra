@@ -60,13 +60,6 @@ export const knowledge = new Knowledge({
     isOptional: true,
   },
   {
-    name: 'create',
-    type: "'on-write'",
-    description:
-      "When a held scope of this type gets its scope page. By default a write run creates every scope it holds when it starts. `'on-write'` waits for the first write into a scope that doesn't exist yet, but only when the scope's declaration, and any concrete-address declaration of it, set nothing besides `access`, `belongsTo`, `create` and `pinnedContextPriority`, and `access` grants `self` the `owner` role. Otherwise the scope is still created when the run starts. Until then, a run holding the scope still treats its address, and names that normalize to it, as the scope: writes create it, searches scoped to it find nothing, and reading or listing it by address is not found rather than a page with that name. A body link to the address points at a page with that name, if one exists, until the scope is created. Reads never create scopes. Patterns only.",
-    isOptional: true,
-  },
-  {
     name: 'belongsTo',
     type: 'string',
     description:
@@ -282,7 +275,7 @@ Declare the pattern first. A concrete address with no matching pattern fails at 
 Knowledge scope "feature:acme:a" doesn't match a declared pattern; declare its pattern first.
 ```
 
-A concrete address can add `description`, `displayLabel`, `access`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children`, `pages` and `create` on the pattern.
+A concrete address can add `description`, `displayLabel`, `access`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
 
 ## Run scopes
 
@@ -290,7 +283,9 @@ A run's scopes come from host code: the `MASTRA_SCOPES_KEY` request context key,
 
 With Knowledge attached, every scope a run holds must match a declared type. A type that only names who a run is still needs a declaration, even an empty one such as `'role:$orgId:support': {}`.
 
-A run has exactly one Memory resource and one thread. `knowledgeMemoryScopes()` places a user's `resource:` scope under the org held by its first writing run, and that placement doesn't change. Give a user who works in several orgs a resource ID per org, such as `acme-dana` and `globex-dana`.
+A run that writes creates the scopes it holds when it starts, except a scope that doesn't exist yet and whose declaration, and any concrete-address declaration of it, set nothing besides `access`, `belongsTo` and `pinnedContextPriority`, with `access` granting `self` the `owner` role. Such a scope is created by the first write into it instead, placed by `belongsTo` as it would be at start. A scope with `children`, `pages`, `mint`, `pinnedContext`, a `description` or `displayLabel`, or a `self` role below `owner` is still created when the run starts. Until a deferred scope exists, a run holding it still lists it, treats its address, and names that normalize to it, as the scope: writes create it, searches scoped to it find nothing, and reading it by address finds nothing rather than a page with that name. A body link to the address points at a page with that name, if one exists, until the scope is created. Runs that only read create nothing.
+
+A run has exactly one Memory resource and one thread. `knowledgeMemoryScopes()` places a user's `resource:` scope under the org held by the first run that writes into it or its thread, and that placement doesn't change. Give a user who works in several orgs a resource ID per org, such as `acme-dana` and `globex-dana`.
 
 `MASTRA_SCOPES_KEY` is reserved: the server ignores it in request bodies. It needs a `@mastra/server` release that reserves it.
 

@@ -50,7 +50,7 @@ type MaterializeRun = {
 export const KNOWLEDGE_STORE_DECLARATIONS_TTL_MS = 30_000;
 
 /** Declaration fields that read and authorize the same whether or not the scope exists yet. */
-const DEFERRABLE = new Set(['access', 'belongsTo', 'create', 'pinnedContextPriority']);
+const DEFERRABLE = new Set(['access', 'belongsTo', 'pinnedContextPriority']);
 
 /** Declaration-backed access and lazy scope creation shared by the Knowledge lifecycle and tools. @internal */
 export class KnowledgeScopeRuntime {
@@ -99,19 +99,7 @@ export class KnowledgeScopeRuntime {
     // first. When that fails, ones that compile on their own are added until a pass adds none, then
     // the rest without each one in turn, which keeps a group that only compiles together next to one
     // that doesn't compile.
-    let pending = Object.entries(stored)
-      .filter(([name]) => !Object.hasOwn(this.#config, name))
-      .map(([name, declaration]): [string, KnowledgeScopeDeclaration] => {
-        // A value from a newer core degrades to the default (created at write start) instead of
-        // skipping the declaration.
-        if (!declaration || typeof declaration !== 'object') return [name, declaration];
-        if (declaration.create === undefined || declaration.create === 'on-write') return [name, declaration];
-        this.warn(
-          `Knowledge ignored the store's create value ${JSON.stringify(declaration.create)} on "${name}"; its scopes are created when a write run starts.`,
-        );
-        const { create: _create, ...rest } = declaration;
-        return [name, rest];
-      });
+    let pending = Object.entries(stored).filter(([name]) => !Object.hasOwn(this.#config, name));
     const failures = new Map<string, unknown>();
     const skippedReasons = new Map<string, string>();
     const add = (entries: typeof pending, failed?: string) => {
@@ -460,15 +448,17 @@ export class KnowledgeScopeRuntime {
   }
 
   /**
-   * Whether a write run leaves this held scope, if absent, for its first write. Only a `create: 'on-write'`
-   * scope whose pattern and any concrete-address declaration use nothing but fields whose effect doesn't
-   * need the scope's row, and whose `self` is already owner (so no parent grant could add a role), waits.
+   * Whether a write run leaves this held scope, if absent, for its first write instead of creating it
+   * at start. It waits only when its declaration and any concrete-address declaration set nothing
+   * besides `access`, `belongsTo` and `pinnedContextPriority` (fields whose effect doesn't need the
+   * scope's row), and `access` grants `self` the `owner` role (so no parent grant could add a role);
+   * otherwise it is created at start. Reads never create scopes either way.
    */
   defersOnWrite(address: string): boolean {
     const match = this.compiled.match(address);
     const declaration = match?.compiled.declaration;
     return (
-      declaration?.create === 'on-write' &&
+      !!declaration &&
       [declaration, match!.concrete ?? {}].every(entry => Object.keys(entry).every(key => DEFERRABLE.has(key))) &&
       !!declaration.access?.some(rule => rule.principal === 'self' && rule.role === 'owner')
     );
