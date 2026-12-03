@@ -5,121 +5,81 @@ import {
   BoardPhaseSetupCard,
   BoardStageCardsError,
   PhaseArrivalRules,
+  StartsToggle,
+  onItsOwn,
   phaseArrivals,
+  startsText,
   useBoardRequest,
 } from '@mastra/playground-ui/domains/factory';
-import type { BoardContentActions, BoardLayout } from '@mastra/playground-ui/domains/factory';
+import type { BoardLayout } from '@mastra/playground-ui/domains/factory';
 import {
-  useAttentionReasons,
-  useBoardActivity,
-  useBoardAgents,
+  useBoardContent,
   useBoardModelPacks,
-  useBoardPhasesQuery,
-  useCardSessions,
   useIntakeRoutesQuery,
-  useItemDecisions,
-  useRunQueue,
-  useWorkItemFilterOptionsQuery,
+  usePhaseAutoStart,
 } from '@mastra/react/hooks/factory';
-import { useEffect, useMemo, useRef } from 'react';
+import { useMemo } from 'react';
 
 import type { BoardIntakeState } from '../../domains/factory/hooks/useBoardIntakeSetup';
 import type { FactoryProject } from '../../domains/workspaces/services/github';
-import { AutoStartSwitch } from './AutoStartSwitch';
 import { useBoardHost } from './useBoardHost';
-import { useBoardWrites } from './useBoardWrites';
 
 /**
- * Factory's board: reads what `BoardContent` shows through the Factory hooks, and picks the skeleton while
+ * Factory's board: reads what `BoardContent` shows through `useBoardContent`, and picks the skeleton while
  * the board's view loads and the error when it failed. Mount it under the board's `BoardNavigationProvider`.
  */
-export function HostedBoard({
-  factory,
-  definition,
-  boards,
-}: {
-  factory: FactoryProject;
-  definition: InstalledBoardInfo;
-  /** The project's boards, from the catalog the page read to find this one. */
-  boards: readonly InstalledBoardInfo[];
-}) {
+export function HostedBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
   const factoryProjectId = factory.id;
   const { host, intake } = useBoardHost(factory, definition);
   const request = useBoardRequest({ factoryProjectId, definition, viewer: host.viewer });
-  const phases = useBoardPhasesQuery(factoryProjectId, request.phases);
-  const sessions = useCardSessions(factoryProjectId);
-  const decisions = useItemDecisions(factoryProjectId);
-  const attentionReasons = useAttentionReasons(factoryProjectId, decisions.effectByItem);
-  const runQueue = useRunQueue(factoryProjectId);
-  const filterOptions = useWorkItemFilterOptionsQuery(factoryProjectId);
-  // Keyed by the people the filters name: read before they answer, the activity would download twice.
-  const activity = useBoardActivity(
+  const { phases, chrome, data, actions } = useBoardContent(
     factoryProjectId,
     definition.id,
-    filterOptions.isPending ? undefined : (filterOptions.data?.actorIds ?? []),
+    request,
+    host.viewer?.userId,
   );
   const intakeRoutes = useIntakeRoutesQuery(factoryProjectId);
-  const agents = useBoardAgents(factoryProjectId).data;
   const modelPacks = useBoardModelPacks(factoryProjectId).data;
   const arrivals = useMemo(
     () => phaseArrivals(intakeRoutes.data?.intakeRoutes ?? [], definition),
     [intakeRoutes.data, definition],
   );
 
-  const { writes, evaluatingStages } = useBoardWrites(factoryProjectId, host.viewer?.userId);
-  const snapshotCurrent = !phases.isPlaceholderData;
-  const nextAnswer = useNextAnswer(snapshotCurrent, phases.data);
+  const phaseSetup = (phase: InstalledPhaseInfo) => (
+    <PhaseSetup
+      factoryId={factoryProjectId}
+      definition={definition}
+      phase={phase}
+      boards={chrome.boards}
+      arriving={arrivals.get(phase.id) ?? []}
+      rulesState={intakeRoutes.isPending ? 'pending' : intakeRoutes.isError ? 'error' : 'success'}
+      agents={chrome.agents}
+      modelPacks={modelPacks}
+    />
+  );
 
-  const { layout } = request.view;
-  if (phases.isPending) return <BoardContent.Skeleton definition={definition} layout={layout} />;
   if (phases.isError) return <BoardContent.Error error={phases.error} onRetry={() => void phases.refetch()} />;
-
-  const actions: BoardContentActions = {
-    ...writes,
-    loadMore: (stage, listed) => {
-      // Every phase waits for a changed view's first answer; a phase already listed deeper asks for more.
-      const viewAnswering = !snapshotCurrent && Object.keys(request.phases.windows).length === 0;
-      if (viewAnswering) return nextAnswer();
-      return request.deepen(stage, listed) ? nextAnswer() : Promise.resolve();
-    },
-  };
-
+  if (!data) {
+    return (
+      <BoardContent.Skeleton
+        definition={definition}
+        request={request}
+        host={host}
+        data={chrome}
+        phaseSetup={phaseSetup}
+      />
+    );
+  }
   return (
     <BoardContent
       factoryProjectId={factoryProjectId}
       definition={definition}
       request={request}
       host={host}
-      data={{
-        snapshot: phases.data,
-        snapshotCurrent,
-        boards,
-        sessions,
-        decisions,
-        attentionReasons,
-        runQueue: runQueue.data,
-        filterOptions: filterOptions.data,
-        activity: activity.data,
-        agents,
-        intakeRoutes: intakeRoutes.data?.intakeRoutes,
-        // Only with every read that says who holds a card answered does the board refuse a move itself.
-        ownersKnown: snapshotCurrent && decisions.isCurrent && runQueue.isSuccess && sessions.current,
-        evaluatingStages,
-      }}
+      data={data}
       actions={actions}
-      intakePlaceholder={intakePlaceholder(intake, definition, layout)}
-      phaseSetup={phase => (
-        <PhaseSetup
-          factoryId={factoryProjectId}
-          definition={definition}
-          phase={phase}
-          boards={boards}
-          arriving={arrivals.get(phase.id) ?? []}
-          rulesState={intakeRoutes.isPending ? 'pending' : intakeRoutes.isError ? 'error' : 'success'}
-          agents={agents}
-          modelPacks={modelPacks}
-        />
-      )}
+      intakePlaceholder={intakePlaceholder(intake, definition, request.view.layout)}
+      phaseSetup={phaseSetup}
     />
   );
 }
@@ -148,10 +108,11 @@ function PhaseSetup({
   boards: readonly InstalledBoardInfo[];
   arriving: readonly IntakeRouteInfo[];
   rulesState: 'pending' | 'error' | 'success';
-  agents: BoardCatalogResponse['agents'];
+  agents: BoardCatalogResponse['agents'] | undefined;
   modelPacks: Pick<BoardCatalogResponse, 'modelPacks' | 'defaultModelPackId'> | undefined;
 }) {
   const label = phase.name ?? phase.title;
+  const { autoStart, autoStartWhen, setAutoStart } = usePhaseAutoStart(factoryId, definition.id, phase);
   return (
     <BoardPhaseSetupCard
       boardId={definition.id}
@@ -174,24 +135,17 @@ function PhaseSetup({
           />
         )
       }
-      starts={<AutoStartSwitch factoryId={factoryId} boardId={definition.id} phase={phase} label={label} />}
+      starts={
+        <StartsToggle
+          label={label}
+          autoStart={autoStart}
+          starts={startsText({ autoStart, autoStartWhen })}
+          toggle={autoStart ? onItsOwn('Start automatically', autoStartWhen) : 'Start automatically'}
+          onChange={setAutoStart}
+        />
+      }
       agents={agents}
       modelPacks={modelPacks}
     />
   );
-}
-
-/**
- * A promise for the board's next answer to the view it asks for: resolved once `answered` holds for
- * `data` other than the one on screen when it was asked, so a deeper phase settles once it shows.
- */
-function useNextAnswer(answered: boolean, data: unknown) {
-  const waiting = useRef<(() => void)[]>([]);
-  useEffect(() => {
-    if (!answered) return;
-    const settled = waiting.current;
-    waiting.current = [];
-    for (const resolve of settled) resolve();
-  }, [answered, data]);
-  return () => new Promise<void>(resolve => waiting.current.push(resolve));
 }

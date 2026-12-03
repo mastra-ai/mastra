@@ -8,9 +8,11 @@ export const BoardContent = Object.assign(BoardContentRoot, {
   Error: BoardContentError,
 });
 export type {
+  BoardChromeData,
   BoardContentActions,
   BoardContentData,
   BoardContentProps,
+  BoardContentSkeletonProps,
   BoardHost,
   BoardIntakeSetup,
   BoardItemDecisions,
