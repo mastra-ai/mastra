@@ -280,11 +280,11 @@ describe('importer flush statements (LibSQL)', () => {
       // The same flush with no items is the host's own cost; the items add only the sequence phase.
       const baseline = (await flush([])).statements;
       // Per sequence the sink adds one node read and one sequence read to the store's bulk upsert,
-      // which sequence-batch-writes.test.ts pins at 9 statements for 200 items and 21 for 500; inside
+      // which sequence-batch-writes.test.ts pins at 9 statements for 200 items and 19 for 500; inside
       // the flush's transaction that upsert is a savepoint, which adds SAVEPOINT and RELEASE.
       for (const [n, store] of [
         [200, 9],
-        [500, 21],
+        [500, 19],
       ] as const) {
         const written = await flush(items(n, `m${n}`));
         expect(written.receipt).toMatchObject({ refused: [], items: { created: n, refused: 0 } });

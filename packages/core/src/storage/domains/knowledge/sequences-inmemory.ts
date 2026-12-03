@@ -189,14 +189,13 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       externalId: knowledgeSequencePageItemId(page.id),
       writtenAt: stored?.writtenAt ?? new Date(),
       editedAt: null,
-      author: null,
       body: null,
       links: [],
       properties: null,
       type: null,
-      externalParentId: null,
       ...fields,
       pageId: page.id,
+      placementIdentity: null,
       deletedAt: null,
       writtenBy: actor ?? page.updatedBy.author,
       version: (stored?.version ?? 0) + 1,
@@ -313,8 +312,6 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
         input.items,
         {
           items: async ids => ids.flatMap(id => this.#s.items.get(keyOf(sequenceId, id)) ?? []).map(copy),
-          children: async ids =>
-            all().filter(item => item.externalParentId !== null && ids.includes(item.externalParentId)),
           holders: async positions =>
             all().flatMap(item =>
               item.position !== null && positions.includes(item.position)
@@ -408,13 +405,6 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
         const time = item.occurredAt?.getTime();
         if (since !== undefined && (time === undefined || time < since)) return false;
         if (until !== undefined && (time === undefined || time >= until)) return false;
-        if (
-          input.externalParentId !== undefined &&
-          item.externalId !== input.externalParentId &&
-          item.externalParentId !== input.externalParentId
-        ) {
-          return false;
-        }
         if (!knowledgeSequenceTypeMatches(typeFilter, item.type)) return false;
         if (after) {
           const side = compare(item, after);

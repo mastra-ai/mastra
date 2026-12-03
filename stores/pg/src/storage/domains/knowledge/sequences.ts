@@ -65,9 +65,6 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "writtenAt" timestamptz NOT NULL,
       "editedAt" timestamptz,
       "deletedAt" timestamptz,
-      "authorSourceId" text,
-      "authorName" text,
-      "externalParentId" text COLLATE "C",
       "type" text COLLATE "C",
       "title" text,
       "body" text,
@@ -76,12 +73,12 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "searchText" text NOT NULL,
       "version" integer NOT NULL,
       "writtenBy" text NOT NULL,
+      "placementIdentity" text,
       "pageId" text,
       UNIQUE ("sequenceId", "externalId")
     )`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_order ON ${t.items} ("sequenceId", "occurredAt", "id")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
-    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_parent ON ${t.items} ("sequenceId", "externalParentId", "occurredAt", "id") WHERE "externalParentId" IS NOT NULL`,
   ];
 }
 
@@ -107,11 +104,6 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   writtenAt: new Date(row.writtenAt),
   editedAt: date(row.editedAt),
   deletedAt: date(row.deletedAt),
-  author:
-    row.authorSourceId === null
-      ? null
-      : { sourceId: row.authorSourceId, ...(row.authorName === null ? {} : { name: row.authorName }) },
-  externalParentId: row.externalParentId ?? null,
   type: row.type ?? null,
   title: row.title ?? null,
   body: row.body ?? null,
@@ -119,6 +111,7 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   properties: row.properties ?? null,
   version: Number(row.version),
   writtenBy: row.writtenBy,
+  placementIdentity: row.placementIdentity ?? null,
   pageId: row.pageId ?? null,
 });
 
@@ -132,9 +125,6 @@ const PG_SEQUENCE_ITEM_COLUMNS = [
   'writtenAt',
   'editedAt',
   'deletedAt',
-  'authorSourceId',
-  'authorName',
-  'externalParentId',
   'type',
   'title',
   'body',
@@ -143,6 +133,7 @@ const PG_SEQUENCE_ITEM_COLUMNS = [
   'searchText',
   'version',
   'writtenBy',
+  'placementIdentity',
 ] as const;
 
 /** PostgreSQL binds up to 65,535 parameters a statement; chunks stay at 100 rows, far under it. */
@@ -172,16 +163,7 @@ async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemBat
     if (result.status !== 'created' && result.status !== 'updated') continue;
     const { item } = result;
     if (!mayBeUnstorable(item)) continue;
-    const text = [
-      item.externalId,
-      item.externalParentId,
-      item.type,
-      item.title,
-      item.body,
-      item.author?.sourceId,
-      item.author?.name,
-      item.writtenBy,
-    ].join('');
+    const text = [item.externalId, item.type, item.title, item.body, item.writtenBy, item.placementIdentity].join('');
     await tx.one('SELECT $1::text, $2::jsonb, $3::jsonb', [
       text,
       JSON.stringify(item.links),
@@ -196,12 +178,9 @@ const bindable = (value: string) => !value.includes('\u0000');
 function unstorableField(item: KnowledgeSequenceItemRecord): string | undefined {
   for (const [field, value] of Object.entries({
     externalId: item.externalId,
-    externalParentId: item.externalParentId,
     type: item.type,
     title: item.title,
     body: item.body,
-    authorSourceId: item.author?.sourceId,
-    authorName: item.author?.name,
     writtenBy: item.writtenBy,
   }))
     if (value?.includes('\u0000')) return field;
@@ -355,9 +334,6 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           item.writtenAt,
           item.editedAt,
           item.deletedAt,
-          item.author?.sourceId ?? null,
-          item.author?.name ?? null,
-          item.externalParentId,
           item.type,
           item.title,
           item.body,
@@ -366,10 +342,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           knowledgeSequenceItemSearchText(item),
           item.version,
           item.writtenBy,
+          item.placementIdentity,
         ];
         const at = values.length;
         values.push(...row);
-        return `(${row.map((_, i) => `$${at + i + 1}${i === 14 || i === 15 ? '::jsonb' : ''}`).join(', ')}, NULL)`;
+        return `(${row.map((_, i) => `$${at + i + 1}${i === 11 || i === 12 ? '::jsonb' : ''}`).join(', ')}, NULL)`;
       });
       const stored = await tx.any(
         `INSERT INTO ${this.#t.items} (${PG_SEQUENCE_ITEM_COLUMNS.map(column => `"${column}"`).join(', ')}, "pageId")
@@ -630,13 +607,6 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
             return item ? [item] : [];
           });
         },
-        children: async externalIds =>
-          (
-            await tx.any(
-              `SELECT "externalId", "externalParentId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalParentId" = ANY($2::text[])`,
-              [sequenceId, externalIds.filter(bindable)],
-            )
-          ).map(row => ({ externalId: row.externalId, externalParentId: row.externalParentId })),
         holders: async positions => {
           const keys = [...new Set(positions.filter(bindable))];
           const missing = keys.filter(key => !lookedUpPositions.has(key));
@@ -704,17 +674,16 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           return keys.map(key => neighbors.get(key)!);
         },
       };
-      const plan = (items: typeof input.items) =>
-        planKnowledgeSequenceItemUpserts(sequence, items, reads, { refusals: input.refusals });
+      const plan = (items: typeof input.items, onResult?: (result: KnowledgeSequenceItemBatchResult) => void) =>
+        planKnowledgeSequenceItemUpserts(sequence, items, reads, { refusals: input.refusals, onResult });
+      // A refusal at its turn must not hide an earlier mutation PostgreSQL can't store: check the
+      // results planned before it, in input order, from the one pass.
+      const before: KnowledgeSequenceItemBatchResult[] = [];
       let planned: Awaited<ReturnType<typeof plan>>;
       try {
-        planned = await plan(input.items);
+        planned = await plan(input.items, result => before.push(result));
       } catch (error) {
-        // A refusal at its turn must not hide an earlier mutation PostgreSQL can't store: replan up to
-        // each input that might hold one. Only a refused batch pays for this.
-        for (const [i, item] of input.items.entries()) {
-          if (mayBeUnstorable(item)) await refuseUnstorable(tx, (await plan(input.items.slice(0, i + 1))).results);
-        }
+        await refuseUnstorable(tx, before);
         throw error;
       }
       if (input.refusals === 'report') {
@@ -873,10 +842,6 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     if (!input.includeDeleted) where.push(`e."deletedAt" IS NULL`);
     if (input.since) where.push(`e."occurredAt" >= ${arg(input.since.getTime())}`);
     if (input.until) where.push(`e."occurredAt" < ${arg(input.until.getTime())}`);
-    if (input.externalParentId !== undefined) {
-      const parent = arg(input.externalParentId);
-      where.push(`(e."externalId" = ${parent} OR e."externalParentId" = ${parent})`);
-    }
     if (typeFilter) where.push(typeSql('e.', typeFilter, arg));
     if (after) {
       const value = after.orderBy === 'position' ? after.position : after.occurredAt;

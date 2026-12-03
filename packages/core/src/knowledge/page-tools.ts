@@ -190,8 +190,6 @@ function itemSummary(item: KnowledgeSequenceItemRecord, pageRef: string, childRe
     ...(item.position !== null ? { position: item.position } : {}),
     ...(item.editedAt ? { editedAt: item.editedAt.toISOString() } : {}),
     ...(item.deletedAt ? { deleted: true as const } : {}),
-    ...(item.author ? { author: item.author.name ?? item.author.sourceId } : {}),
-    ...(item.externalParentId ? { parent: item.externalParentId } : {}),
     ...(item.type !== null ? { type: item.type } : {}),
     ...(item.title !== null ? { title: item.title } : {}),
     ...(childRef ? { page: childRef } : {}),
@@ -446,7 +444,7 @@ function searchTool(host: KnowledgePageToolHost) {
   return createTool({
     id: 'knowledge_search',
     description:
-      'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated messages, e.g. a Slack channel). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
+      'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated entries, e.g. events or messages). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
       'Items match by keyword only, not by meaning. `in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
       'Results are the best matches up to `limit`; more may match, so narrow the query or raise `limit` when a list looks short.',
     inputSchema: {
@@ -793,7 +791,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       'For a long page, ask for its `outline` of headings with their line numbers, read one `section`, or `match` terms to see only the lines that contain them, with `context` lines around each. ' +
       'Those part reads return just that part of the body. ' +
       (canEdit ? 'To edit part of a long body, pass the `range` a read gave you to knowledge_page. ' : '') +
-      `A sequence page (ordered items: dated ones such as a Slack channel, or ones in a set order such as runbook steps) comes with its first ${SEQUENCE_READ_ITEMS} items: newest first when dated, first by position otherwise. Its child pages are items too. Read more of them with \`sequence\`: a \`cursor\`, a time range (dated sequences), the other order, one parent item and its replies, or some types. ` +
+      `A sequence page (ordered items: dated ones such as events or messages, or ones in a set order such as runbook steps) comes with its first ${SEQUENCE_READ_ITEMS} items: newest first when dated, first by position otherwise. Its child pages are items too. Read more of them with \`sequence\`: a \`cursor\`, a time range (dated sequences), the other order, or some types. ` +
       'An item ref (`<page ref>@<item id>`, from a read or a search) reads that one item.',
     inputSchema: {
       type: 'object',
@@ -872,11 +870,6 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
               enum: ['desc', 'asc'],
               description:
                 'desc or asc. Dated sequences default to desc (newest first), position sequences to asc (first first).',
-            },
-            parent: {
-              type: 'string',
-              minLength: 1,
-              description: "One parent item's externalId. Returns the parent and the items under it.",
             },
             types: typesSchema,
             untyped: untypedSchema,
@@ -1004,7 +997,6 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           since: sequenceSince,
           until: sequenceUntil,
           order: args.order,
-          externalParentId: args.parent,
           ...(args.types ? { types: args.types } : {}),
           ...(args.untyped ? { untyped: true } : {}),
           cursor: args.cursor,
@@ -1157,9 +1149,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       }
       if (latest) {
         const dated = sequence!.orderBy === 'timeline';
-        const narrow = dated
-          ? 'sequence: { since, until, order, parent, types }'
-          : 'sequence: { order, parent, types }';
+        const narrow = dated ? 'sequence: { since, until, order, types }' : 'sequence: { order, types }';
         const first = dated ? `latest ${SEQUENCE_READ_ITEMS}` : `first ${SEQUENCE_READ_ITEMS}, by position,`;
         more.push(
           latest.nextCursor
@@ -2333,7 +2323,6 @@ type SequenceWriteInput = {
   links?: { url: string; title?: string }[];
   properties?: Record<string, unknown>;
   type?: string;
-  parent?: string;
   occurredAt?: string;
   position?: string;
   after?: string;
@@ -2356,7 +2345,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
     id: 'knowledge_sequence',
     description:
       'Write items on a sequence page (a time-ordered log, or an ordered list). You edit and remove only items you wrote; an owner of the scope may remove any item. ' +
-      'op "append": adds an item to the sequence `in` (needs contributor): any of `title`, `body`, `links`, `properties`, and optionally `type`, `parent` (an item ref, to reply under it), ' +
+      'op "append": adds an item to the sequence `in` (needs contributor): any of `title`, `body`, `links`, `properties`, and optionally `type`, ' +
       '`occurredAt` (ISO date-time, defaults to now on a timeline, at most a minute ahead and a day back), and on an ordered list `position`, `after` or `before` (an item ref). ' +
       'op "edit": replaces the content of your `item` (its ref) at `version`, the version you last read. op "remove": removes your `item` at `version`. ' +
       (canRead ? 'Read items and their refs with knowledge_read.' : 'Item refs come back from append.'),
@@ -2372,7 +2361,6 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         links: sequenceLinksSchema,
         properties: { type: 'object', description: 'A JSON object of structured fields.' },
         type: { type: 'string', description: 'The item kind, e.g. "deploy".' },
-        parent: { type: 'string', minLength: 1, description: 'Append: the item ref to reply under.' },
         occurredAt: {
           type: 'string',
           pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
@@ -2476,36 +2464,16 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
           if (occurredAt.getTime() > now + AGENT_ITEM_AHEAD_MS || occurredAt.getTime() < now - AGENT_ITEM_BACK_MS)
             throw new Error('knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.');
         } else if (sequence.orderBy === 'timeline') occurredAt = new Date();
-        let parent: KnowledgeSequenceItemRecord | undefined;
-        let rooted = false;
-        const deletedParent = () => new Error(`Item "${args.parent}" is deleted; reply to a live item.`);
-        if (args.parent) {
-          parent = (await itemAt(args.parent, page)).item;
-          if (parent.deletedAt) throw deletedParent();
-          if (parent.externalParentId) {
-            // One level: a reply to a reply goes under its root, looked up by its exact id. The
-            // sequence is readable: the reply was just read under the run's scope.
-            const root = (
-              await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: [parent.externalParentId] })
-            ).get(parent.externalParentId);
-            if (!root) throw new KnowledgeNotFoundError(args.parent);
-            parent = root;
-            rooted = true;
-          }
-          if (parent.deletedAt) throw deletedParent();
-        }
         const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
         const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
         const { result, ref } = await bound(page, async (tx, locked) => {
           sameSchema(locked, sequence);
-          if (parent && !(await liveItem(tx, page.id, parent.externalId))) throw deletedParent();
           const [one] = await tx.upsertItems({
             sequenceId: page.id,
             items: [
               {
                 externalId: `agent:${encodeKnowledgeScopeId(agentId)}/${createKnowledgeUlid()}`,
                 occurredAt: occurredAt ?? null,
-                externalParentId: parent?.externalId ?? null,
                 ...content(),
                 ...(args.position !== undefined ? { position: args.position } : {}),
                 ...(after !== undefined ? { after } : {}),
@@ -2518,9 +2486,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
           });
           return one!;
         });
-        const out = itemSummary(result.item, ref);
-        // Says where a reply to a reply landed.
-        return rooted ? { item: out, parentIs: `${ref}@${parent!.id}` } : { item: out };
+        return { item: itemSummary(result.item, ref) };
       }
 
       const itemRef = args.item!;
@@ -2564,7 +2530,6 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
               externalId: item.externalId,
               occurredAt: now.occurredAt,
               editedAt: new Date(),
-              externalParentId: now.externalParentId,
               ...content(),
               ...(args.position !== undefined ? { position: args.position } : {}),
               ...(after !== undefined ? { after } : {}),

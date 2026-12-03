@@ -3316,7 +3316,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       const receipt = await run([
         message('m1', { occurredAt: '2026-11-29T10:00:01.000Z' }),
         channel({ orderBy: 'timeline' }),
-        message('m2', { occurredAt: '2026-11-29T10:00:02.000Z', externalParentId: 'm1' }),
+        message('m2', { occurredAt: '2026-11-29T10:00:02.000Z' }),
       ]);
       expect(receipt).toMatchObject({
         outcome: 'succeeded',
@@ -3324,9 +3324,9 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       });
       const { sequence, items } = await sequencePage('feed/general');
       expect(sequence).toMatchObject({ orderBy: 'timeline' });
-      expect(items.map(i => [i.externalId, i.externalParentId ?? null, i.body])).toEqual([
-        ['m1', null, 'message m1'],
-        ['m2', 'm1', 'message m2'],
+      expect(items.map(i => [i.externalId, i.body])).toEqual([
+        ['m1', 'message m1'],
+        ['m2', 'message m2'],
       ]);
     });
 
@@ -3368,7 +3368,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         message('m1'),
         message('agent:mine'),
         message('page:01ABC'),
-        message('m2', { externalParentId: 'missing' }),
+        message('m2', { title: 'two\nlines' }),
         {
           op: 'sequenceItem',
           sequence: 'nowhere',
