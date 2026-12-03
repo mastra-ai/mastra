@@ -858,6 +858,11 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         }
 
         try {
+          // The one chunk of a run that is not final at the source: it goes out unmarked, and the
+          // starting process's reader runs the output processors over it. ChannelReplyStreamProcessor
+          // pairs step-finish with the step's earlier parts, so it needs the state of the process that
+          // ran the model step, after the step's tools ran. This process may hold neither, and the model
+          // step runs before the tools. Processor state shared across servers is Linear COR-1401.
           await this.emitChunk(rt, deferredChunk);
           if (nextCursor) state.responseMessagesCursor = nextCursor;
         } catch (error) {
