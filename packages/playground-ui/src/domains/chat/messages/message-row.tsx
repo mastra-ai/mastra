@@ -1,5 +1,5 @@
 import type { MastraDBMessage, MastraErrorPart } from '@mastra/core/agent/message-list';
-import { useMcpAppTools } from '@mastra/react/hooks/mcps';
+import type { McpAppToolInfo } from '@mastra/react/hooks/mcps';
 import { MessageFactory } from '@mastra/react/ui';
 import type { MessageRenderers } from '@mastra/react/ui';
 import { memo, useMemo } from 'react';
@@ -8,6 +8,8 @@ import { MessageAttachments } from '../attachments/message-attachments';
 import { splitMessageAttachments } from '../attachments/split-message-attachments';
 import { AssistantMessageActions, DatasetSaveAction } from '@/domains/chat';
 import { ChatRunningContext, useChatRunning } from '@/domains/chat/context/chat-context';
+import { ChatInterface } from '@/domains/chat/messages/gen-ui/chat-interface';
+import { SPEC_PART_TYPE } from '@/domains/chat/messages/gen-ui/gen-ui-interface';
 import { AssistantTextPartRenderer } from '@/domains/chat/messages/renderers/assistant-text-part-renderer';
 import { DataPartRenderer } from '@/domains/chat/messages/renderers/data-part-renderer';
 import { messageTextKind } from '@/domains/chat/messages/renderers/message-text-kind';
@@ -20,6 +22,7 @@ import { UserTextPartRenderer } from '@/domains/chat/messages/renderers/user-tex
 import {
   getSignalType,
   isRecord,
+  getTaskSignalData,
   isSignalData,
   isUserSignalType,
   toReactiveSignalData,
@@ -28,12 +31,12 @@ import { parseSkillActivation } from '@/domains/chat/messages/skill-activation';
 import { SkillMessage } from '@/domains/chat/messages/skill-message';
 import { ToolCallEffects } from '@/domains/chat/tools/tool-call-effects';
 import { ToolCard } from '@/domains/chat/tools/tool-card';
-import type { DataMessagePart } from '@/domains/chat/tools/tool-card';
+import type { DataMessagePart, ToolCardProps } from '@/domains/chat/tools/tool-card';
 import { badgeStatus, isSettledState } from '@/domains/chat/tools/tool-card-kind';
 import type { ToolCardContext } from '@/domains/chat/tools/tool-card-kind';
 import { collectToolGroups } from '@/domains/chat/tools/tool-groups';
 import { useRevealedParts } from '@/ds/components/ai/message-reveal';
-import { ToolCallGroup } from '@/ds/components/ai/tool-call';
+import { isTaskTool, ToolCallGroup } from '@/ds/components/ai/tool-call';
 import { Arriving } from '@/ds/components/Arrival';
 import { Message, MessageActions, MessageCopyButton } from '@/ds/components/Message';
 import { Notice } from '@/ds/components/Notice';
@@ -47,7 +50,16 @@ export interface MessageRowProps extends Omit<React.HTMLAttributes<HTMLDivElemen
   onStopSpeaking?: () => void;
   readOnly?: boolean;
   footer?: ReactNode;
+  /** The agent's MCP app tools (`useMcpAppTools`), so their calls are grouped and drawn as apps. */
+  mcpAppTools?: Record<string, McpAppToolInfo>;
+  /**
+   * Draws each tool call; defaults to the live `ToolCard` of a chat. A record read back elsewhere (a
+   * trace) passes `RecordedToolCard`, which needs no request and no provider.
+   */
+  renderToolCard?: (props: ToolCardProps) => ReactNode;
 }
+
+const renderLiveToolCard = (props: ToolCardProps) => <ToolCard {...props} />;
 
 type MessagePart = MastraDBMessage['content']['parts'][number];
 
@@ -61,7 +73,7 @@ const getMessageDisplayRole = (message: MastraDBMessage): MastraDBMessage['role'
 
 const toReactiveSignalMessage = (message: MastraDBMessage): MastraDBMessage | null => {
   const data = toReactiveSignalData(message);
-  if (!isSignalData(data)) return null;
+  if (!isSignalData(data) || (data.type === 'state' && getTaskSignalData(data))) return null;
   const parts: MastraDBMessage['content']['parts'] = [{ type: 'data-signal', data }];
   return {
     ...message,
@@ -113,6 +125,13 @@ const getTextFromParts = (message: MastraDBMessage): string =>
     .map(part => part.text)
     .join('\n');
 
+// Task tools draw in the docked TaskPanel, so a reply of only task calls has nothing to show.
+const onlyTaskTools = (parts: MessagePart[]): boolean =>
+  parts.some(part => part.type === 'tool-invocation') &&
+  parts.every(
+    part => part.type === 'step-start' || (part.type === 'tool-invocation' && isTaskTool(part.toolInvocation.toolName)),
+  );
+
 const hasVisibleAssistantText = (message: MastraDBMessage, metadata: Record<string, unknown> | undefined): boolean =>
   message.content.parts.some(part => {
     if (part.type !== 'text') return false;
@@ -143,6 +162,8 @@ export const MessageRow = memo(function MessageRow({
   onStopSpeaking,
   readOnly,
   footer,
+  mcpAppTools,
+  renderToolCard = renderLiveToolCard,
   className,
   ...rootProps
 }: MessageRowProps) {
@@ -152,7 +173,6 @@ export const MessageRow = memo(function MessageRow({
   const dataParts = useMemo(() => getDataParts(message), [message]);
   const running = useChatRunning();
   const isRunning = running.isRunning && running.activeRunId !== undefined && metadata?.runId === running.activeRunId;
-  const { data: mcpAppTools } = useMcpAppTools();
   const parts = dbMessage?.content.parts ?? NO_PARTS;
   const revealed = useRevealedParts(parts, isStreaming(parts));
   const shownParts = isProse(parts, metadata) ? revealed : parts;
@@ -169,9 +189,8 @@ export const MessageRow = memo(function MessageRow({
         const members = group.map(readToolPart);
         return (
           <>
-            {members.map(member => (
-              <ToolCallEffects key={member.toolCallId} {...member} readOnly={readOnly} />
-            ))}
+            {/* A call read back has nothing to do to the page: its effects belong to the live chat. */}
+            {!readOnly && members.map(member => <ToolCallEffects key={member.toolCallId} {...member} />)}
             <Arriving>
               <ToolCallGroup
                 steps={members.map(member => ({
@@ -191,7 +210,7 @@ export const MessageRow = memo(function MessageRow({
                       className="flex items-start gap-2"
                     >
                       <div className="min-w-0 flex-1">
-                        <ToolCard {...member} metadata={metadata} dataParts={dataParts} readOnly={readOnly} />
+                        {renderToolCard({ ...member, metadata, dataParts, readOnly })}
                       </div>
                       {incomplete && (
                         <Txt as="span" variant="meta" className="mt-1 shrink-0">
@@ -209,20 +228,36 @@ export const MessageRow = memo(function MessageRow({
       if (toolGroups.memberKeys.has(fields.toolCallId)) return null;
       return (
         <>
-          <ToolCallEffects {...fields} readOnly={readOnly} />
-          <Arriving>
-            <ToolCard {...fields} metadata={metadata} dataParts={dataParts} readOnly={readOnly} />
-          </Arriving>
+          {!readOnly && <ToolCallEffects {...fields} />}
+          <Arriving>{renderToolCard({ ...fields, metadata, dataParts, readOnly })}</Arriving>
         </>
       );
     };
     return {
       Reasoning: part => <ReasoningPartRenderer part={part} />,
-      Data: part => (
-        <Arriving>
-          <DataPartRenderer part={part} />
-        </Arriving>
-      ),
+      Data: part => {
+        if (part.type === SPEC_PART_TYPE) {
+          // An interface is built from all of the reply's spec parts, drawn where the first one sits.
+          const specParts = shownParts.filter(shown => shown.type === SPEC_PART_TYPE);
+          if (part !== specParts[0]) return null;
+          return (
+            <Arriving>
+              <ChatInterface
+                messageId={message.id}
+                parts={specParts}
+                chatRunning={running.isRunning}
+                revealing={revealing}
+                readOnly={readOnly}
+              />
+            </Arriving>
+          );
+        }
+        return (
+          <Arriving>
+            <DataPartRenderer part={part} />
+          </Arriving>
+        );
+      },
       ToolInvocation: renderTool,
       DynamicTool: renderTool,
       Error: (part: MastraErrorPart) => (
@@ -231,7 +266,18 @@ export const MessageRow = memo(function MessageRow({
         </Notice>
       ),
     };
-  }, [metadata, dataParts, readOnly, toolGroups, isRunning]);
+  }, [
+    metadata,
+    dataParts,
+    readOnly,
+    toolGroups,
+    isRunning,
+    renderToolCard,
+    shownParts,
+    message.id,
+    running.isRunning,
+    revealing,
+  ]);
 
   const userRenderers = useMemo<MessageRenderers>(
     () => ({
@@ -300,6 +346,7 @@ export const MessageRow = memo(function MessageRow({
     );
   }
 
+  if (onlyTaskTools(parts)) return null;
   const showActionBar = hasVisibleAssistantText(message, metadata);
 
   return (

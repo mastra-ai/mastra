@@ -12,7 +12,7 @@ import { loose, Route } from './route.js';
 
 export interface IntakeIntegration {
   id: string;
-  intake: Pick<Intake, 'listSources' | 'listItems' | 'bindingLabelFilters'>;
+  intake: Pick<Intake, 'listSources' | 'listItems' | 'bindingLabelFilters' | 'bindingRequiresAdmin'>;
 }
 
 interface AggregatedIntakeItem extends Omit<IntakeItem, 'source'> {
@@ -32,6 +32,8 @@ export interface IntakeRoutesDeps extends RouteDependencies {
   /** Factory project domain handle, used to validate binding targets. */
   projects?: { get(input: { orgId: string; id: string }): Promise<unknown | null> };
   integrations?: IntakeIntegration[];
+  /** Sources newly selected by a config save, so their existing items can be brought in. */
+  onSourcesSelected?: (args: { orgId: string; integrationId: string; sourceIds: string[] }) => void;
 }
 
 /** One integration that failed while the rest of the aggregation succeeded. */
@@ -43,6 +45,10 @@ export interface IntakeIntegrationFailure {
 type SettledIntegration<T> = { integrationId: string; value: T } | IntakeIntegrationFailure;
 
 const PROVIDER_READ_TIMEOUT_MS = 15_000;
+
+function syncedSourceIds(selection: { enabled: boolean; sourceIds: string[] | null } | undefined): string[] {
+  return selection?.enabled ? (selection.sourceIds ?? []) : [];
+}
 
 /** The Intake contract takes no abort signal, so a slow read is abandoned, not cancelled. */
 function withTimeout<T>(
@@ -282,7 +288,15 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
           }
 
           await intake.ensureReady();
+          const before = await intake.getConfig({ orgId: tenant.orgId, integrationIds });
           await intake.mergeConfig({ orgId: tenant.orgId, config: registeredConfig });
+          const after = await intake.getConfig({ orgId: tenant.orgId, integrationIds });
+          for (const integrationId of Object.keys(registeredConfig)) {
+            const synced = new Set(syncedSourceIds(before[integrationId]));
+            const added = syncedSourceIds(after[integrationId]).filter(sourceId => !synced.has(sourceId));
+            if (added.length > 0)
+              this.deps.onSourcesSelected?.({ orgId: tenant.orgId, integrationId, sourceIds: added });
+          }
           await audit.emit({
             context: loose(c),
             input: {
@@ -345,6 +359,20 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
               400,
             );
           }
+          if (
+            binding.factoryProjectId &&
+            integration?.intake.bindingRequiresAdmin &&
+            this.deps.auth.enabled() &&
+            !(await this.deps.auth.isOrganizationAdmin(loose(c), tenant.orgId))
+          ) {
+            return c.json(
+              {
+                error: 'organization_admin_required',
+                message: `Organization administrator access is required to bind a project to ${binding.integrationId}.`,
+              },
+              403,
+            );
+          }
           if (binding.factoryProjectId && projects) {
             const project = await projects.get({ orgId: tenant.orgId, id: binding.factoryProjectId });
             if (!project) return c.json({ error: 'factory_project_not_found' }, 404);
@@ -373,6 +401,8 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
               integrationId: binding.integrationId,
               sourceId: binding.sourceId,
               factoryProjectId: binding.factoryProjectId,
+              // Past the admin check above, so this save is an admin's (or auth is off).
+              adminApproved: integration?.intake.bindingRequiresAdmin === true,
             };
             try {
               if (shared) {

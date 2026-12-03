@@ -1,7 +1,7 @@
-import { AlertDialog } from '@mastra/playground-ui/components/AlertDialog';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
-import { IconTrashCan } from '@mastra/playground-ui/icons/central/IconTrashCan';
+import { DeleteAgentConfirmation } from '@mastra/playground-ui/domains/agents/components/delete-agent-confirmation';
+import { TrashIcon } from '@mastra/playground-ui/icons/TrashIcon';
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useStoredAgentMutations, useStoredAgentDependents } from '@mastra/react/hooks/agents';
 import { useState } from 'react';
@@ -60,36 +60,20 @@ const DeleteAgentDialog = ({
   });
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialog.Content data-testid="agent-builder-delete-agent-dialog">
-        <AlertDialog.Header>
-          <AlertDialog.Title>Delete agent?</AlertDialog.Title>
-          <AlertDialog.Description>
-            This permanently deletes &quot;{agentName}&quot; and removes its conversation history. This cannot be
-            undone.
-          </AlertDialog.Description>
-        </AlertDialog.Header>
-        <AlertDialog.Body>
-          <AgentImpactWarnings agentId={agentId} variant="delete" enabled={open} />
-        </AlertDialog.Body>
-        <AlertDialog.Footer>
-          <AlertDialog.Cancel data-testid="agent-builder-delete-agent-cancel" disabled={isPending}>
-            Cancel
-          </AlertDialog.Cancel>
-          <Button
-            icon={<IconTrashCan />}
-            variant="destructive"
-            data-testid="agent-builder-delete-agent-confirm"
-            disabled={isPending || isDependentsLoading}
-            onClick={() => {
-              onConfirm();
-            }}
-          >
-            {isPending ? 'Deleting…' : 'Delete agent'}
-          </Button>
-        </AlertDialog.Footer>
-      </AlertDialog.Content>
-    </AlertDialog>
+    <DeleteAgentConfirmation
+      open={open}
+      onOpenChange={onOpenChange}
+      description={
+        <>
+          This permanently deletes &quot;{agentName}&quot; and removes its conversation history. This cannot be undone.
+        </>
+      }
+      isPending={isPending}
+      isDependentsLoading={isDependentsLoading}
+      onConfirm={onConfirm}
+    >
+      <AgentImpactWarnings agentId={agentId} variant="delete" enabled={open} />
+    </DeleteAgentConfirmation>
   );
 };
 
@@ -105,7 +89,7 @@ export const DeleteAgentPanelButton = ({ agentId, agentName, disabled = false }:
   return (
     <>
       <Button
-        icon={<IconTrashCan />}
+        icon={<TrashIcon />}
         onClick={() => setOpen(true)}
         disabled={disabled || isPending}
         data-testid="agent-builder-delete-agent"
@@ -140,7 +124,7 @@ export const DeleteAgentMenuItem = ({ agentId, agentName, disabled = false }: De
           setOpen(true);
         }}
       >
-        <IconTrashCan />
+        <TrashIcon />
         <span>Delete agent</span>
       </DropdownMenu.Item>
       <DeleteAgentDialog

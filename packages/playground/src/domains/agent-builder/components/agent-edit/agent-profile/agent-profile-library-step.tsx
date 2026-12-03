@@ -1,8 +1,8 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { IconArrowRight } from '@mastra/playground-ui/icons/central/IconArrowRight';
-import { IconCheckmark1 } from '@mastra/playground-ui/icons/central/IconCheckmark1';
+import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconLibrary } from '@mastra/playground-ui/icons/central/IconLibrary';
-import { IconPlusLarge } from '@mastra/playground-ui/icons/central/IconPlusLarge';
+import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { AgentStepContainer } from './agent-step-container';
@@ -35,11 +35,8 @@ export const AgentProfileLibraryStep = ({ agentId }: AgentProfileLibraryStepProp
       title="Add to your library"
       description="Adding your agent to the library makes it visible to everyone in your workspace, so teammates can discover it, try it out, and copy it as a starting point for their own agents."
       cta={
-        <Button onClick={handleContinue} disabled={isStreaming}>
-          Continue{' '}
-          <Icon>
-            <IconArrowRight />
-          </Icon>
+        <Button iconEnd={<IconArrowRight />} onClick={handleContinue} disabled={isStreaming}>
+          Continue
         </Button>
       }
     >
@@ -51,15 +48,15 @@ export const AgentProfileLibraryStep = ({ agentId }: AgentProfileLibraryStepProp
           <IconLibrary />
         </Icon>
         {isInLibrary ? (
-          <p className="flex items-center gap-2 text-placeholder" data-testid="agent-builder-library-added">
+          <p className="flex items-center gap-2 text-subtle-foreground" data-testid="agent-builder-library-added">
             <Icon>
-              <IconCheckmark1 />
+              <IconCheckmark2Medium />
             </Icon>
             Added to your library
           </p>
         ) : (
           <Button
-            icon={<IconPlusLarge />}
+            icon={<IconPlusMedium />}
             variant="primary"
             onClick={() => requestChange('public')}
             disabled={isStreaming}

@@ -1,9 +1,9 @@
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowLeft } from '@mastra/playground-ui/icons/central/IconArrowLeft';
-import { IconPlusLarge } from '@mastra/playground-ui/icons/central/IconPlusLarge';
+import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { useStoredSkills } from '@mastra/react/hooks/agents';
 import { useCurrentUser } from '@mastra/react/hooks/auth';
 import { useState } from 'react';
@@ -38,11 +38,7 @@ export default function AgentBuilderSkillsView() {
   return <AgentBuilderSkillViewPage skill={storedSkill} />;
 }
 
-const AgentBuilderSkillViewSkeleton = () => (
-  <div className="flex h-screen w-screen items-center justify-center">
-    <Spinner />
-  </div>
-);
+const AgentBuilderSkillViewSkeleton = () => <BrandLoader fill />;
 
 interface PageProps {
   skill: NonNullable<ReturnType<typeof useStoredSkill>['data']>;
@@ -86,7 +82,7 @@ const AgentBuilderSkillViewPage = ({ skill }: PageProps) => {
               size="md"
               onClick={() => setCopyOpen(true)}
               data-testid="skill-view-copy-button"
-              icon={<IconPlusLarge />}
+              icon={<IconPlusMedium />}
             >
               Copy to my skills
             </Button>

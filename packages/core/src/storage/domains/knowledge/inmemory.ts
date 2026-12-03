@@ -1,10 +1,16 @@
 import type { InMemoryDB } from '../inmemory-db';
 import { KNOWLEDGE_STORAGE_CONTRACT_VERSION, KNOWLEDGE_STORAGE_SCHEMA_VERSION, KnowledgeStorage } from './base';
+import { InMemoryKnowledgeImportersStorage } from './importers-inmemory';
 import type { KnowledgePageStore } from './pages';
 import { InMemoryKnowledgePageStore } from './pages-inmemory';
 
 export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   readonly #pageStore = new InMemoryKnowledgePageStore();
+  readonly #importers = new InMemoryKnowledgeImportersStorage();
+
+  override get importers(): InMemoryKnowledgeImportersStorage {
+    return this.#importers;
+  }
 
   // Schema-4 page store.
   override materializeScope(
@@ -30,6 +36,58 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   override getPage(input: Parameters<KnowledgePageStore['getPage']>[0]): ReturnType<KnowledgePageStore['getPage']> {
     return this.#pageStore.getPage(input);
   }
+  override getPageParents(
+    input: Parameters<KnowledgeStorage['getPageParents']>[0],
+  ): ReturnType<KnowledgeStorage['getPageParents']> {
+    return this.#pageStore.getPageParents(input);
+  }
+
+  override getPageChains(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageChains']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageChains']>> {
+    return this.#pageStore.getPageChains(input);
+  }
+
+  override getPagesByPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesByPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesByPaths']>> {
+    return this.#pageStore.getPagesByPaths(input);
+  }
+
+  override getPagesAtPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesAtPaths']>> {
+    return this.#pageStore.getPagesAtPaths(input);
+  }
+
+  override listPinsByTier(
+    input: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPinsByTier']>> {
+    return this.#pageStore.listPinsByTier(input);
+  }
+
+  override getLastChildPositions(
+    input: Parameters<NonNullable<KnowledgeStorage['getLastChildPositions']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getLastChildPositions']>> {
+    return this.#pageStore.getLastChildPositions(input);
+  }
+
+  override getPageSubtrees(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {
+    return this.#pageStore.getPageSubtrees(input);
+  }
+
+  override listNotesByPages(
+    input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
+    return this.#pageStore.listNotesByPages(input);
+  }
+  override applyPageWrites(
+    input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
+    return this.#pageStore.applyPageWrites(input);
+  }
   override listScopeDeclarations(): ReturnType<KnowledgePageStore['listScopeDeclarations']> {
     return this.#pageStore.listScopeDeclarations();
   }
@@ -49,6 +107,12 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['getPageByPath']> {
     return this.#pageStore.getPageByPath(input);
   }
+  override findPagesByNames(
+    input: Parameters<NonNullable<KnowledgeStorage['findPagesByNames']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
+    return this.#pageStore.findPagesByNames(input);
+  }
+
   override findPagesByName(
     input: Parameters<KnowledgePageStore['findPagesByName']>[0],
   ): ReturnType<KnowledgePageStore['findPagesByName']> {
@@ -173,8 +237,48 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return this.#pageStore.listPins(input);
   }
 
+  #transactionTail: Promise<unknown> = Promise.resolve();
+
   constructor(_config: { db: InMemoryDB }) {
     super();
+  }
+
+  /**
+   * In memory there is no second connection: transactions run one at a time and roll back by
+   * restoring a snapshot of pages and importer rows, and a read on this store (or a write from
+   * outside the transaction) while one runs sees and shares its state: an outside write made during
+   * a transaction that rolls back is rolled back with it. Each store call
+   * on the view, and each nested `transaction`, undoes its own writes when it fails.
+   */
+  override transaction<T>(operation: (tx: KnowledgeStorage) => Promise<T>): Promise<T> {
+    const run = this.#transactionTail.then(() => this.#savepoint(() => operation(this.#view())));
+    this.#transactionTail = run.catch(() => undefined);
+    return run;
+  }
+
+  async #savepoint<T>(operation: () => Promise<T>): Promise<T> {
+    const before = this.#pageStore.snapshot();
+    const importersBefore = this.#importers.snapshot();
+    try {
+      return await operation();
+    } catch (error) {
+      this.#pageStore.restore(before);
+      this.#importers.restore(importersBefore);
+      throw error;
+    }
+  }
+
+  #view(): KnowledgeStorage {
+    return new Proxy(this, {
+      get: (target, property, receiver) => {
+        if (property === 'transaction') {
+          return <T>(operation: (tx: KnowledgeStorage) => Promise<T>) => target.#savepoint(() => operation(receiver));
+        }
+        const value = Reflect.get(target, property, target);
+        if (typeof value !== 'function' || !(property in target.#pageStore)) return value;
+        return (...args: unknown[]) => target.#savepoint(() => value.apply(target, args));
+      },
+    });
   }
 
   override getCapabilities() {
@@ -184,6 +288,14 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsTransactions: true,
+      supportsActivityDateRange: true,
+      supportsActivityAscending: true,
+      supportsPageRekey: true,
+      // Transactions run one at a time. A write made on the store outside any transaction runs at
+      // once and is seen by an open one (see `transaction`); `lockPages` doesn't hold it off either,
+      // so reading again under the lock would add no isolation from it.
+      serializedWriteTransactions: true,
     } as const;
   }
 
@@ -193,6 +305,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
 
   override async dangerouslyReset(): Promise<void> {
     await this.dangerouslyClearAll();
+    this.#importers.clearOnReset();
   }
 
   async dangerouslyClearAll(): Promise<void> {

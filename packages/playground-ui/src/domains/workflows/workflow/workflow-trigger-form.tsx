@@ -1,11 +1,9 @@
-import { Loader2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { ZodSchema } from 'zod';
 
 import { WorkflowInputData } from './workflow-input-data';
 import { Button } from '@/ds/components/Button';
 import { IconPlay } from '@/ds/icons/central/IconPlay';
-import { Icon } from '@/ds/icons/Icon';
 
 export interface WorkflowTriggerFormProps {
   zodSchema: ZodSchema | null;
@@ -47,11 +45,7 @@ export function WorkflowTriggerForm({
         submitButtonLabel={submitButtonLabel}
         inputTypeLabel="Next run input"
         submitButtonVariant="primary"
-        submitButtonIcon={
-          <Icon>
-            <IconPlay />
-          </Icon>
-        }
+        submitButtonIcon={<IconPlay />}
         onSubmit={onExecute}
         isProcessorWorkflow={isProcessorWorkflow}
         submitActions={submitActions}
@@ -69,16 +63,7 @@ export function WorkflowTriggerForm({
         {leftActions ?? <div />}
         <div className="flex items-center gap-1">
           {submitActions}
-          <Button variant="primary" disabled={isStreaming} onClick={() => onExecute(null)}>
-            {isStreaming ? (
-              <Icon>
-                <Loader2 className="animate-spin" />
-              </Icon>
-            ) : (
-              <Icon>
-                <IconPlay />
-              </Icon>
-            )}
+          <Button variant="primary" onClick={() => onExecute(null)} icon={<IconPlay />} loading={isStreaming}>
             {submitButtonLabel}
           </Button>
         </div>

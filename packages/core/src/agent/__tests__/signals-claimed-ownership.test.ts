@@ -509,7 +509,22 @@ describe('Agent signals: claimed thread ownership', () => {
     it('runs a plain wake that arrives during owner discovery with its own caller tenant', async () => {
       // A wake without requireClaimedOwner (the background-task finish report) that lands while a
       // discovery is in flight is handed to the same remote owner.
-      const pubsub = new ControlledLeasePubSub();
+      let releaseSecondRequest!: () => void;
+      const secondRequestReleased = new Promise<void>(resolve => (releaseSecondRequest = resolve));
+      class HeldSecondRequestPubSub extends ControlledLeasePubSub {
+        override async publish(topic: string, event: any): Promise<void> {
+          // The plain wake may join the first run when it reaches the owner while that run is in flight, and
+          // then runs as that run's caller. Hold its request until the first run ends so it starts its own.
+          if (
+            event.data?.type === 'idle-signal-enqueued' &&
+            JSON.stringify(event.data.signal).includes('task finished')
+          ) {
+            await secondRequestReleased;
+          }
+          return super.publish(topic, event);
+        }
+      }
+      const pubsub = new HeldSecondRequestPubSub();
       const ownerRuntime = agentThreadStreamRuntime;
       const senderRuntime = new AgentThreadStreamRuntime();
       const owner = createTenantOwner('discovery-tenant-owner', pubsub);
@@ -551,16 +566,14 @@ describe('Agent signals: claimed thread ownership', () => {
           pubsub,
         );
 
-        await expect(Promise.all([first.accepted, second.accepted])).resolves.toEqual([
-          expect.objectContaining({ action: 'deliver' }),
-          expect.objectContaining({ action: 'deliver' }),
-        ]);
-        const runs = [
-          await withTimeout(firstRun, 'Timed out waiting for the first owner run'),
-          await withTimeout(readNextRunWithParts(iterator), 'Timed out waiting for the second owner run'),
-        ];
-        expect(runs.map(run => run.value.text).sort()).toEqual(['report for acme', 'report for globex']);
+        await expect(first.accepted).resolves.toEqual(expect.objectContaining({ action: 'deliver' }));
+        const runs = [await withTimeout(firstRun, 'Timed out waiting for the first owner run')];
+        releaseSecondRequest();
+        await expect(second.accepted).resolves.toEqual(expect.objectContaining({ action: 'deliver' }));
+        runs.push(await withTimeout(readNextRunWithParts(iterator), 'Timed out waiting for the second owner run'));
+        expect(runs.map(run => run.value.text)).toEqual(['report for acme', 'report for globex']);
       } finally {
+        releaseSecondRequest();
         claim.unsubscribe();
         subscription.unsubscribe();
       }
@@ -1125,10 +1138,12 @@ describe('Agent signals: claimed thread ownership', () => {
       );
       await pubsub.flush();
       expect(
-        agentThreadStreamRuntime.cancelQueuedMessages(
-          ownerAgent,
-          { ...target, signalIds: [cancelledInput.signal.id] },
-          pubsub,
+        (
+          await agentThreadStreamRuntime.cancelQueuedMessages(
+            ownerAgent,
+            { ...target, signalIds: [cancelledInput.signal.id] },
+            pubsub,
+          )
         ).cancelledSignalIds,
       ).toEqual([cancelledInput.signal.id]);
       releaseLease();
@@ -1357,7 +1372,7 @@ describe('Agent signals: claimed thread ownership', () => {
         await pubsub.flush();
 
         // The queued wake is cancelled while its reservation is still being admitted.
-        agentThreadStreamRuntime.cancelQueuedMessages(
+        await agentThreadStreamRuntime.cancelQueuedMessages(
           ownerAgent,
           { ...target, signalIds: [`wake-cancel-queued-${kind}`] },
           pubsub,
@@ -1866,7 +1881,7 @@ describe('Agent signals: claimed thread ownership', () => {
       await expect(queuedSignal.accepted).resolves.toMatchObject({ action: 'deliver' });
       expect(getStreamCount()).toBe(1);
 
-      const cancelled = ownerRuntime.cancelQueuedMessages(
+      const cancelled = await ownerRuntime.cancelQueuedMessages(
         ownerAgent,
         { ...target, signalIds: [queuedSignal.signal.id] },
         pubsub,
@@ -1953,7 +1968,7 @@ describe('Agent signals: claimed thread ownership', () => {
 
       // The input cuts the held request short, and the request's abort cancels the input at once,
       // before its delivery has finished.
-      let cancelledIds: string[] | undefined;
+      let cancelledIds: Promise<{ cancelledSignalIds: string[] }> | undefined;
       const queued = sendRemote('cancel me as I arrive', attributes);
       cancelOnAbort = () => {
         cancelOnAbort = undefined;
@@ -1961,10 +1976,10 @@ describe('Agent signals: claimed thread ownership', () => {
           ownerAgent,
           { ...target, signalIds: [queued.signal.id] },
           pubsub,
-        ).cancelledSignalIds;
+        );
       };
       await expect(queued.accepted).resolves.toMatchObject({ action: 'deliver' });
-      expect(cancelledIds).toEqual([queued.signal.id]);
+      expect(await cancelledIds).toEqual({ cancelledSignalIds: [queued.signal.id] });
 
       const retry = sendRemote('cancel me as I arrive', attributes);
       await expect(retry.accepted).rejects.toThrow('cancelled before it ran');
@@ -2039,7 +2054,7 @@ describe('Agent signals: claimed thread ownership', () => {
       await expect(queuedA.accepted).resolves.toMatchObject({ action: 'deliver' });
       await expect(queuedB.accepted).resolves.toMatchObject({ action: 'deliver' });
 
-      const cancelled = ownerRuntime.cancelQueuedMessages(
+      const cancelled = await ownerRuntime.cancelQueuedMessages(
         a.agent,
         { ...a.target, signalIds: ['shared-signal-id'] },
         pubsub,
@@ -2466,7 +2481,8 @@ describe('Agent signals: claimed thread ownership', () => {
       // start and then loses the lease. Only a SYNCHRONOUS throw reaches the
       // drain's catch, so the cancellation must land synchronously with it.
       vi.spyOn(pubsub, 'transferLease').mockImplementationOnce(() => {
-        ownerRuntime.cancelQueuedMessages(
+        // The queued part of the cancellation is synchronous; nothing waits on storage here.
+        void ownerRuntime.cancelQueuedMessages(
           ownerAgent,
           { resourceId: target.resourceId, threadId: target.threadId, signalIds: [queuedSignal.signal.id] },
           pubsub,
@@ -2636,7 +2652,7 @@ describe('Agent signals: claimed thread ownership', () => {
       await expect(first.accepted).rejects.toThrow('Claimed thread owner was released');
       // A released owner sends no reply, so the sender is refused when its acceptance window ends.
       await expect(queued.accepted).rejects.toThrow('Claimed thread owner did not accept signal');
-      expect(agent.cancelQueuedMessages({ ...scope, signalIds: [queued.signal.id] })).toEqual({
+      expect(await agent.cancelQueuedMessages({ ...scope, signalIds: [queued.signal.id] })).toEqual({
         cancelledSignalIds: [],
       });
       await vi.waitFor(() => expect(pubsub.subscriberCount(topic)).toBe(0));
@@ -2677,7 +2693,7 @@ describe('Agent signals: claimed thread ownership', () => {
       });
       await pubsub.flush();
       await nextTick();
-      expect(agent.cancelQueuedMessages({ ...scope, signalIds: [queued.signal.id] })).toEqual({
+      expect(await agent.cancelQueuedMessages({ ...scope, signalIds: [queued.signal.id] })).toEqual({
         cancelledSignalIds: [],
       });
       releaseFirst();
@@ -3613,45 +3629,52 @@ describe('Agent signals: claimed thread ownership', () => {
   });
 
   it('paces claimed-owner discovery retries when pubsub publish fails immediately', async () => {
-    let discoveryRequests = 0;
-    class FailingDiscoveryPubSub extends EventEmitterPubSub {
-      override async publish(...args: Parameters<EventEmitterPubSub['publish']>): Promise<void> {
-        const [topic, event] = args;
-        if (
-          topic === 'agent.thread-owner-discovery' &&
-          (event.data as { type?: string } | undefined)?.type === 'thread-owner-request'
-        ) {
-          discoveryRequests++;
-          throw new Error('pubsub unavailable');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let discoveryRequests = 0;
+      class FailingDiscoveryPubSub extends EventEmitterPubSub {
+        override async publish(...args: Parameters<EventEmitterPubSub['publish']>): Promise<void> {
+          const [topic, event] = args;
+          if (
+            topic === 'agent.thread-owner-discovery' &&
+            (event.data as { type?: string } | undefined)?.type === 'thread-owner-request'
+          ) {
+            discoveryRequests++;
+            throw new Error('pubsub unavailable');
+          }
+          return super.publish(...args);
         }
-        return super.publish(...args);
       }
-    }
-    const pubsub = new FailingDiscoveryPubSub();
-    const senderAgent = new Agent({
-      id: 'failing-discovery-sender-agent',
-      name: 'Failing Discovery Sender Agent',
-      instructions: 'Test',
-      model: createTextStreamModel('sender response'),
-      pubsub,
-    });
+      const pubsub = new FailingDiscoveryPubSub();
+      const senderAgent = new Agent({
+        id: 'failing-discovery-sender-agent',
+        name: 'Failing Discovery Sender Agent',
+        instructions: 'Test',
+        model: createTextStreamModel('sender response'),
+        pubsub,
+      });
 
-    const signalResult = new AgentThreadStreamRuntime().sendSignal(
-      senderAgent,
-      { type: 'user-message', contents: 'wake nobody' },
-      {
-        resourceId: 'failing-discovery-user',
-        threadId: 'failing-discovery-thread',
-        ifIdle: { behavior: 'wake', requireClaimedOwner: true },
-      },
-      pubsub,
-    );
-    // The whole message survives storage and display: no NUL from the internal thread key.
-    await expect(signalResult.accepted).rejects.toThrow(
-      'No claimed thread owner responded for thread failing-discovery-thread (resource failing-discovery-user) within 1000ms',
-    );
-    // 100 + 200 + 400 + remaining 300ms fits in the 1s budget.
-    expect(discoveryRequests).toBeLessThanOrEqual(4);
+      const signalResult = new AgentThreadStreamRuntime().sendSignal(
+        senderAgent,
+        { type: 'user-message', contents: 'wake nobody' },
+        {
+          resourceId: 'failing-discovery-user',
+          threadId: 'failing-discovery-thread',
+          ifIdle: { behavior: 'wake', requireClaimedOwner: true },
+        },
+        pubsub,
+      );
+      // The whole message survives storage and display: no NUL from the internal thread key.
+      const rejected = expect(signalResult.accepted).rejects.toThrow(
+        'No claimed thread owner responded for thread failing-discovery-thread (resource failing-discovery-user) within 1000ms',
+      );
+      await vi.advanceTimersByTimeAsync(1_100);
+      await rejected;
+      // Requests at 0, 100, 300 and 700ms; the next backoff (800ms) would pass the 1s deadline.
+      expect(discoveryRequests).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('stops claimed-owner discovery retries at the deadline when timers fire a millisecond early', async () => {

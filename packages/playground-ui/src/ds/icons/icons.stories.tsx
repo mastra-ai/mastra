@@ -4,11 +4,8 @@ import { Icon } from './Icon';
 import type { IconSize } from './Icon';
 import {
   AgentIcon,
-  AgentCoinIcon,
-  AgentNetworkCoinIcon,
   AiIcon,
   ApiIcon,
-  BranchIcon,
   ByteDanceIcon,
   CohereBrandIcon,
   FireworksIcon,
@@ -20,29 +17,18 @@ import {
   StepFunIcon,
   UpstageIcon,
   CheckIcon,
+  CircleDotIcon,
   ClaudeIcon,
-  ChevronIcon,
   CommitIcon,
   CrossIcon,
-  DbIcon,
-  DebugIcon,
   DeepSeekIcon,
-  DeploymentIcon,
-  DividerIcon,
   DocsIcon,
-  EnvIcon,
-  FiltersIcon,
   FolderIcon,
   GeminiIcon,
-  GithubCoinIcon,
   GithubIcon,
   GoogleIcon,
-  HomeIcon,
-  InfoIcon,
   JudgeIcon,
-  LatencyIcon,
   LogsIcon,
-  McpCoinIcon,
   McpServerIcon,
   MetaIcon,
   MicrosoftIcon,
@@ -55,34 +41,29 @@ import {
   OpenRouterIcon,
   PromptIcon,
   QwenIcon,
-  RepoIcon,
   SakanaIcon,
   SettingsIcon,
   SlashIcon,
   TencentIcon,
-  ToolCoinIcon,
   ToolsIcon,
   TraceIcon,
-  TsIcon,
   TypesafeIcon,
-  VariablesIcon,
-  WorkflowCoinIcon,
   WorkflowIcon,
   XaiIcon,
   ZaiIcon,
 } from './index';
 import { Button } from '@/ds/components/Button';
-import { IconBell } from '@/ds/icons/central/IconBell';
-import { IconCheckmark1 } from '@/ds/icons/central/IconCheckmark1';
-import { IconChevronBottom } from '@/ds/icons/central/IconChevronBottom';
+import { IconBell2 } from '@/ds/icons/central/IconBell2';
+import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
+import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconFolder1 } from '@/ds/icons/central/IconFolder1';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
+import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { IconPlay } from '@/ds/icons/central/IconPlay';
-import { IconPlusLarge } from '@/ds/icons/central/IconPlusLarge';
-import { IconSettingsGear1 } from '@/ds/icons/central/IconSettingsGear1';
+import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
+import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
-import { IconTrashCan } from '@/ds/icons/central/IconTrashCan';
 import { Sizes } from '@/ds/tokens/sizes';
 
 const meta: Meta<typeof Icon> = {
@@ -115,45 +96,26 @@ export const CentralIcons: Story = {
 
 const icons = [
   { name: 'AgentIcon', component: AgentIcon },
-  { name: 'AgentCoinIcon', component: AgentCoinIcon },
-  { name: 'AgentNetworkCoinIcon', component: AgentNetworkCoinIcon },
   { name: 'AiIcon', component: AiIcon },
   { name: 'ApiIcon', component: ApiIcon },
-  { name: 'BranchIcon', component: BranchIcon },
   { name: 'CheckIcon', component: CheckIcon },
-  { name: 'ChevronIcon', component: ChevronIcon },
+  { name: 'CircleDotIcon', component: CircleDotIcon },
   { name: 'CommitIcon', component: CommitIcon },
   { name: 'CrossIcon', component: CrossIcon },
-  { name: 'DbIcon', component: DbIcon },
-  { name: 'DebugIcon', component: DebugIcon },
-  { name: 'DeploymentIcon', component: DeploymentIcon },
-  { name: 'DividerIcon', component: DividerIcon },
   { name: 'DocsIcon', component: DocsIcon },
-  { name: 'EnvIcon', component: EnvIcon },
-  { name: 'FiltersIcon', component: FiltersIcon },
   { name: 'FolderIcon', component: FolderIcon },
-  { name: 'GithubCoinIcon', component: GithubCoinIcon },
   { name: 'GithubIcon', component: GithubIcon },
   { name: 'GoogleIcon', component: GoogleIcon },
-  { name: 'HomeIcon', component: HomeIcon },
-  { name: 'InfoIcon', component: InfoIcon },
   { name: 'JudgeIcon', component: JudgeIcon },
-  { name: 'LatencyIcon', component: LatencyIcon },
   { name: 'LogsIcon', component: LogsIcon },
-  { name: 'McpCoinIcon', component: McpCoinIcon },
   { name: 'McpServerIcon', component: McpServerIcon },
   { name: 'MemoryIcon', component: MemoryIcon },
   { name: 'OpenAIIcon', component: OpenAIIcon },
   { name: 'PromptIcon', component: PromptIcon },
-  { name: 'RepoIcon', component: RepoIcon },
   { name: 'SettingsIcon', component: SettingsIcon },
   { name: 'SlashIcon', component: SlashIcon },
-  { name: 'ToolCoinIcon', component: ToolCoinIcon },
   { name: 'ToolsIcon', component: ToolsIcon },
   { name: 'TraceIcon', component: TraceIcon },
-  { name: 'TsIcon', component: TsIcon },
-  { name: 'VariablesIcon', component: VariablesIcon },
-  { name: 'WorkflowCoinIcon', component: WorkflowCoinIcon },
   { name: 'WorkflowIcon', component: WorkflowIcon },
 ];
 
@@ -245,18 +207,6 @@ export const AgentIcons: Story = {
         </Icon>
         <span className="text-caption text-muted-foreground">Agent</span>
       </div>
-      <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
-          <AgentCoinIcon />
-        </Icon>
-        <span className="text-caption text-muted-foreground">AgentCoin</span>
-      </div>
-      <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
-          <AgentNetworkCoinIcon />
-        </Icon>
-        <span className="text-caption text-muted-foreground">AgentNetworkCoin</span>
-      </div>
     </div>
   ),
 };
@@ -269,12 +219,6 @@ export const WorkflowIcons: Story = {
           <WorkflowIcon />
         </Icon>
         <span className="text-caption text-muted-foreground">Workflow</span>
-      </div>
-      <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
-          <WorkflowCoinIcon />
-        </Icon>
-        <span className="text-caption text-muted-foreground">WorkflowCoin</span>
       </div>
     </div>
   ),
@@ -289,19 +233,12 @@ export const ToolIcons: Story = {
         </Icon>
         <span className="text-caption text-muted-foreground">Tools</span>
       </div>
-      <div className="flex flex-col items-center gap-2 rounded-lg bg-card p-3">
-        <Icon size="lg" className="text-foreground">
-          <ToolCoinIcon />
-        </Icon>
-        <span className="text-caption text-muted-foreground">ToolCoin</span>
-      </div>
     </div>
   ),
 };
 
 const brandIcons = [
   { name: 'Github', component: GithubIcon },
-  { name: 'GithubCoin', component: GithubCoinIcon },
   { name: 'Google', component: GoogleIcon },
   { name: 'OpenAI', component: OpenAIIcon },
   { name: 'Claude', component: ClaudeIcon },
@@ -348,16 +285,16 @@ export const BrandIcons: Story = {
 };
 
 const strokeGlyphs = [
-  IconPlusLarge,
+  IconPlusMedium,
   IconMagnifyingGlass,
-  IconSettingsGear1,
-  IconChevronBottom,
-  IconTrashCan,
+  IconSettingsGear5,
+  IconChevronDownMedium,
+  IconPencil,
   IconSquareBehindSquare1,
   IconCrossMedium,
-  IconCheckmark1,
+  IconCheckmark2Medium,
   IconFolder1,
-  IconBell,
+  IconBell2,
 ];
 
 // Every lucide icon draws its line from `--icon-stroke-width`, however it is sized.
@@ -389,10 +326,10 @@ export const Stroke: Story = {
         </div>
       ))}
       <div className="flex items-center gap-3">
-        <Button size="sm" icon={<IconPlusLarge />}>
+        <Button size="sm" icon={<IconPlusMedium />}>
           Add header
         </Button>
-        <Button size="md" icon={<IconPlusLarge />}>
+        <Button size="md" icon={<IconPlusMedium />}>
           Add header
         </Button>
         <Button size="lg" icon={<IconPlay />}>

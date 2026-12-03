@@ -1,4 +1,3 @@
-import { Loader2 } from 'lucide-react';
 import { Button } from '@/ds/components/Button';
 import { IconStop } from '@/ds/icons/central/IconStop';
 
@@ -32,9 +31,10 @@ export function WorkflowCancelButton({
       size="icon-md"
       tooltip={label}
       onClick={onCancel}
-      disabled={disabled || !!cancelMessage || isCancelling}
+      disabled={disabled || !!cancelMessage}
+      loading={isCancelling}
     >
-      {isCancelling ? <Loader2 className="motion-safe:animate-spin" /> : <IconStop />}
+      <IconStop />
     </Button>
   );
 }

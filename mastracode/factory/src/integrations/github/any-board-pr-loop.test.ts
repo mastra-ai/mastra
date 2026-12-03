@@ -1,18 +1,32 @@
+import { createHmac } from 'node:crypto';
+import { AuthStorage } from '@mastra/code-sdk/auth/storage';
 import { RequestContext } from '@mastra/core/request-context';
 import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
+import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
+import { DispatcherBoardEngine } from '../../board-engine/engine.js';
 import { createBoardRegistry } from '../../boards/index.js';
-import { ProjectBoardCache } from '../../boards/project-boards.js';
 
+import { ProjectBoardCache } from '../../boards/project-boards.js';
 import { createTriageWorkRegistry } from '../../boards/test-utils.js';
 import { workSeedWithSelfReview } from '../../boards/work-migrations.js';
+import { assembleFactoryApiRoutes } from '../../routes/surface.js';
+import { fakeRouteAuth, mountApiRoutes } from '../../routes/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
-import { createFactoryTransitionTools } from '../../rules/tools.js';
+import { createFactoryOutcomeTools } from '../../rules/tools.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
+import { LiveSessions } from '../../session/live-sessions.js';
+import { createStateSigner } from '../../state-signing.js';
+import { AuditDomain } from '../../storage/domains/audit/domain.js';
 import type { StoredBoardInput } from '../../storage/domains/boards/base.js';
-import { createFactoryStorageForTests, createIsolatedFactoryPostgresForTests } from '../../storage/test-utils.js';
+import {
+  createFactoryStorageForTests,
+  createIsolatedFactoryPostgresForTests,
+  finishQueuedRunsForTests,
+} from '../../storage/test-utils.js';
 import { resolveGithubRules } from './default-rules.js';
+import { GithubIntegration } from './integration.js';
 import { GithubRules } from './rules.js';
 
 /**
@@ -130,7 +144,12 @@ function issueOpened() {
   };
 }
 
-function pullRequest(action: 'opened' | 'synchronize' | 'closed', deliveryId: string, merged = false) {
+function pullRequest(
+  action: 'opened' | 'synchronize' | 'closed',
+  deliveryId: string,
+  merged = false,
+  sender = 'maintainer',
+) {
   return {
     event: 'pull_request',
     deliveryId,
@@ -138,7 +157,7 @@ function pullRequest(action: 'opened' | 'synchronize' | 'closed', deliveryId: st
       action,
       installation: { id: 7 },
       repository: { id: 10, full_name: 'acme/repo' },
-      sender: { login: 'maintainer' },
+      sender: { login: sender, type: sender.endsWith('[bot]') ? 'Bot' : 'User' },
       pull_request: {
         number: 17,
         title: 'PR 17',
@@ -148,6 +167,48 @@ function pullRequest(action: 'opened' | 'synchronize' | 'closed', deliveryId: st
         merged,
         head: { ref: 'factory/issue-42', sha: SHA },
         base: { ref: 'main' },
+      },
+    },
+  };
+}
+
+/** A maintainer's "Request changes" review on the pull request. */
+function personRequestingChanges(deliveryId: string) {
+  const pull = pullRequest('opened', deliveryId).payload;
+  return {
+    event: 'pull_request_review',
+    deliveryId,
+    payload: {
+      ...pull,
+      action: 'submitted',
+      review: {
+        id: 100,
+        state: 'changes_requested',
+        body: 'This needs a different approach.',
+        html_url: 'https://github.com/acme/repo/pull/17#pullrequestreview-100',
+        user: { login: 'maintainer' },
+        commit_id: SHA,
+      },
+    },
+  };
+}
+
+/** Factory's reviewer posting its request-changes review, which reaches Factory before the verdict is recorded. */
+function factoryReviewRequestingChanges(deliveryId: string) {
+  const pull = pullRequest('opened', deliveryId, false, 'factory-app[bot]').payload;
+  return {
+    event: 'pull_request_review',
+    deliveryId,
+    payload: {
+      ...pull,
+      action: 'submitted',
+      review: {
+        id: 99,
+        state: 'commented',
+        body: '## Verdict: request changes\n\nReviewed head: ' + SHA,
+        html_url: 'https://github.com/acme/repo/pull/17#pullrequestreview-99',
+        user: { login: 'factory-app[bot]' },
+        commit_id: SHA,
       },
     },
   };
@@ -193,10 +254,8 @@ async function harness(
     orgId: 'org-1',
     connectionId: connection.id,
     repositoryId: repository.id,
-    createdByUserId: 'user-1',
-    sandboxProvider: 'local',
-    sandboxWorkdir: '/workspace',
   });
+  await seeded.intake.saveConfig({ orgId: 'org-1', config: { github: { enabled: true, sourceIds: ['acme/repo'] } } });
 
   if (loop.storedWithSelfReview) {
     // The project's Work row as Factory stored it back then: its row is its board from then on.
@@ -256,17 +315,26 @@ async function harness(
     github: {
       rules: resolveGithubRules(),
       slug: 'factory-app',
-      getRepositoryCollaboratorPermission: vi.fn().mockResolvedValue('write'),
+      // GitHub never lists an app bot as a collaborator: its permission lookup answers nothing.
+      getRepositoryCollaboratorPermission: vi.fn(async (_installationId: number, _repository: string, login: string) =>
+        login.endsWith('[bot]') ? undefined : 'write',
+      ),
     } as never,
     sourceControl,
     integrationStorage,
     projects: seeded.projects,
+    intake: seeded.intake,
     storage: workItems,
     boards,
     configVersion,
   });
+  /** Threads whose agent run is live, as the session controller would list them. */
+  const liveThreads = new Set<string>();
   const dispatcher = new FactoryDecisionDispatcher({
-    controller: { getSession: vi.fn(async () => undefined), listActiveThreadRuns: () => [] } as never,
+    controller: {
+      getSession: vi.fn(async () => undefined),
+      listActiveThreadRuns: () => [...liveThreads].map(threadId => ({ threadId })),
+    } as never,
     transitionService,
     storage: workItems,
     boards,
@@ -291,8 +359,9 @@ async function harness(
         const decision = entry.decision as { role: string; skillName: string };
         return `${decision.role}:${decision.skillName}`;
       });
-  /** A person moving the card, the way the board UI does. */
+  /** A person moving the card, the way the board UI does, once what was queued for it has run. */
   const move = async (id: string, stage: string) => {
+    await finishQueuedRunsForTests(workItems, new Date(Date.parse('2030-01-01T00:00:00Z') + 1000 * tick++));
     const current = await card(id);
     return transitionService.transition({
       ...scope,
@@ -333,21 +402,33 @@ async function harness(
       session: { id: `session-${sessions}`, ownerId: 'code', modeId: 'build' },
       getState: () => ({ factoryProjectId: project.id }),
     });
-    const tools = await createFactoryTransitionTools({ requestContext, storage: workItems, transitionService, boards });
-    const transition = tools.factory_transition_work_item as unknown as {
+    const tools = await createFactoryOutcomeTools({ requestContext, storage: workItems, boards });
+    const report = tools.factory_report_outcome as unknown as {
       execute: (input: unknown, context: unknown) => Promise<unknown>;
     };
     const verdict = tools.factory_record_review_verdict as
-      | { execute: (input: unknown, context: unknown) => Promise<unknown> }
-      | undefined;
+      { execute: (input: unknown, context: unknown) => Promise<unknown> } | undefined;
+    const binding = async () =>
+      (await workItems.findActiveRunBindingForSession({
+        orgId: 'org-1',
+        factoryProjectId: project.id,
+        sessionId: `resource-${session}`,
+      }))!;
+    const session = sessions;
     return {
       tools,
-      /** The agent's own move, through the tool it is given. */
-      transition: async (stage: string) =>
-        transition.execute(
-          { stage, expectedRevision: (await card(id)).revision, rationale: 'Maintenance: ready to plan.' },
-          { requestContext, agent: { toolCallId: `transition-${sessions}` } },
+      threadId: `thread-${session}`,
+      /** The agent reports how its phase ended, through the tool it is given. */
+      report: (outcome: string) =>
+        report.execute(
+          { outcome, reason: 'Maintenance: ready to plan.' },
+          { requestContext, agent: { toolCallId: `report-${session}` } },
         ),
+      /** The agent's run ends: Factory applies the outcome it reported through the board engine. */
+      runEnds: async () => {
+        const engine = new DispatcherBoardEngine({ transitionService, workItems, boards });
+        return engine.runEnded(await binding(), engine);
+      },
       verdict: (input: { verdict: 'approve' | 'request changes'; findings?: string }) =>
         verdict!.execute(
           { reviewedHeadSha: SHA, ...input },
@@ -372,8 +453,78 @@ async function harness(
     }
   };
   const decisions = () => workItems.listDeferredDecisions('org-1', project.id);
-  return { decisions, deliver, settle, card, cards, runs, move, agent, authored, phases };
+  const webhook = () => {
+    const secret = 'test-webhook-secret';
+    const github = new GithubIntegration({
+      appId: '1',
+      privateKey: 'unused',
+      clientId: 'unused',
+      clientSecret: 'unused',
+      slug: 'factory-app',
+      webhookSecret: secret,
+    });
+    vi.spyOn(github, 'getRepositoryCollaboratorPermission').mockResolvedValue('write');
+    const auth = fakeRouteAuth();
+    const app = new Hono();
+    mountApiRoutes(
+      app,
+      assembleFactoryApiRoutes({
+        controllerId: 'factory-test',
+        controller: {} as never,
+        liveSessions: new LiveSessions({ onSessionCreated: vi.fn(), onSessionDeleted: vi.fn() }),
+        auth,
+        authStorage: new AuthStorage('/dev/null'),
+        audit: new AuditDomain({ auth, audit: seeded.audit, projects: seeded.projects }),
+        publicOrigin: 'http://localhost',
+        stateSigner: createStateSigner(secret),
+        factoryStorage: storage,
+        integrationStorage: seeded.integrations,
+        sourceControlStorage: seeded.sourceControl,
+        domains: { ...seeded, modelCredentials: seeded.credentials },
+        integrations: [{ integration: github, ready: true, ensureReady: async () => {} }],
+        intakeReady: true,
+        factoryReady: true,
+        knowledgeEnabled: false,
+        mcpEnabled: false,
+        configVersion,
+        boardRegistry: boards,
+        storedBoards: { storage: seeded.boards, cache: boards },
+        factoryTransitionService: transitionService,
+      }),
+    );
+    return async (delivery: ReturnType<typeof pullRequest>) => {
+      const body = JSON.stringify(delivery.payload);
+      const response = await app.request('/web/github/webhook', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': delivery.event,
+          'x-github-delivery': delivery.deliveryId,
+          'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`,
+        },
+        body,
+      });
+      expect(response.status).toBe(202);
+      await settle();
+    };
+  };
+  return { decisions, deliver, settle, card, cards, runs, move, agent, authored, phases, liveThreads, webhook };
 }
+
+it('attaches a pull request opened by webhook to its existing stored-board card', async () => {
+  const h = await harness('libsql', LOOPS[0]!);
+  await h.deliver(issueOpened());
+  const [issue] = await h.cards();
+  expect(issue).toMatchObject({ board: 'ship', stages: ['inbox'] });
+  for (const stage of LOOPS[0]!.toBuild) {
+    await expect(h.move(issue!.id, stage)).resolves.toMatchObject({ status: 'accepted' });
+  }
+  await h.authored(issue!.id);
+
+  await h.webhook()(pullRequest('opened', 'delivery-opened', false, 'factory-app[bot]'));
+
+  expect(await h.cards()).toMatchObject([{ id: issue!.id, board: 'ship', stages: [LOOPS[0]!.review] }]);
+});
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull request loop on %s', backend => {
   describe.each(LOOPS)('on $name', loop => {
@@ -388,6 +539,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       return issue!.id;
     }
 
+    async function cardInReview(h: Awaited<ReturnType<typeof harness>>) {
+      const id = await cardInBuild(h);
+      await h.authored(id);
+      await h.deliver(pullRequest('opened', 'delivery-opened'));
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      return id;
+    }
+
     it('builds (self-reviewing where the board has a self-review phase), attaches the pull request it opens, reviews it, re-reviews a push and finishes on merge', async () => {
       const h = await harness(backend, loop);
       const id = await cardInBuild(h);
@@ -399,6 +558,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
         await expect(
           selfReviewer.verdict({ verdict: 'request changes', findings: 'Missing test.' }),
         ).resolves.toMatchObject({ status: 'recorded', verdict: 'request changes' });
+        // The verdict is the phase's outcome; the card moves once the reviewer's run ends.
+        expect(await h.card(id)).toMatchObject({ stages: [loop.selfReview] });
+        await expect(selfReviewer.runEnds()).resolves.toBe(true);
         expect(await h.card(id)).toMatchObject({
           stages: [loop.build],
           metadata: expect.objectContaining({ selfReviewVerdict: 'request changes', selfReviewRounds: 1 }),
@@ -418,26 +580,122 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       expect(reviewed.metadata).toMatchObject({ openPullRequestNumber: 17 });
       expect(await h.runs(id)).toContain('review:factory-review');
 
-      // The reviewer of the pull request records its verdict there; the card stays put.
-      const reviewer = await h.agent(id, 'review');
-      await expect(reviewer.verdict({ verdict: 'request changes' })).resolves.toMatchObject({ status: 'recorded' });
-      expect(await h.card(id)).toMatchObject({
-        stages: [loop.review],
-        metadata: expect.objectContaining({ reviewVerdict: 'request changes', reviewedHeadSha: SHA }),
-      });
-
       // A push re-enters the review phase, which queues a fresh review pass.
       const before = (await h.runs(id)).filter(run => run === 'review:factory-review').length;
       await h.deliver(pullRequest('synchronize', 'delivery-push'));
       expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
       expect((await h.runs(id)).filter(run => run === 'review:factory-review')).toHaveLength(before + 1);
 
+      // The reviewer posts its review on the pull request, then records its verdict: the posted
+      // review waits out the live review run, so the verdict still lands.
+      const reviewer = await h.agent(id, 'review');
+      h.liveThreads.add(reviewer.threadId);
+      await h.deliver(factoryReviewRequestingChanges('delivery-review'));
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      await expect(reviewer.verdict({ verdict: 'request changes' })).resolves.toMatchObject({ status: 'recorded' });
+      expect(await h.card(id)).toMatchObject({
+        stages: [loop.review],
+        metadata: expect.objectContaining({ reviewVerdict: 'request changes', reviewedHeadSha: SHA }),
+      });
+      // Requested changes send the card back to its build phase once the review run ends; the
+      // posted review then finds it there and only hands its message to the build pass.
+      h.liveThreads.delete(reviewer.threadId);
+      await expect(reviewer.runEnds()).resolves.toBe(true);
+      await h.settle();
+      expect(await h.card(id)).toMatchObject({ stages: [loop.build] });
+      expect((await h.runs(id)).filter(run => run === 'work:factory-build').length).toBeGreaterThan(0);
+
+      // The builder pushes its fixes and hands the card on, which reviews them again.
+      const rounds = (await h.runs(id)).filter(run => run === 'review:factory-review').length;
+      const builder = await h.agent(id, 'work');
+      // Work names its outcome to PR review 'review'; a stored Work board, whose Building still has
+      // its self-review phase, and Ship name it after the phase itself.
+      await builder.report(loop.board === 'work' && !loop.storedWithSelfReview ? 'review' : loop.review);
+      await expect(builder.runEnds()).resolves.toBe(true);
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      expect((await h.runs(id)).filter(run => run === 'review:factory-review')).toHaveLength(rounds + 1);
+
       // The merge finishes the card in the board's completing phase.
       await h.deliver(pullRequest('closed', 'delivery-merged', true));
       expect(await h.card(id)).toMatchObject({ board: loop.board, stages: [loop.completed] });
     });
 
-    it("sends the card back to rest when its pull request closes unmerged", async () => {
+    it("sends the card back to Building when the reviewer's run ends after its review but before its verdict", async () => {
+      const h = await harness(backend, loop);
+      const id = await cardInReview(h);
+      const reviewer = await h.agent(id, 'review');
+      h.liveThreads.add(reviewer.threadId);
+      await h.deliver(factoryReviewRequestingChanges('delivery-review'));
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      h.liveThreads.delete(reviewer.threadId);
+      await h.settle();
+      await h.settle();
+      await h.settle();
+      await h.settle();
+      expect(await h.card(id)).toMatchObject({ stages: [loop.build] });
+    });
+
+    it('keeps the card in Review when the reviewer approves after first requesting changes', async () => {
+      const h = await harness(backend, loop);
+      const id = await cardInReview(h);
+      const reviewer = await h.agent(id, 'review');
+      await reviewer.verdict({ verdict: 'request changes' });
+      await expect(reviewer.verdict({ verdict: 'approve' })).resolves.toMatchObject({ status: 'recorded' });
+      await reviewer.runEnds();
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+    });
+
+    it('sends the card back to Building at once when a person requests changes with no run in flight', async () => {
+      const h = await harness(backend, loop);
+      const id = await cardInReview(h);
+      await h.deliver(personRequestingChanges('delivery-person'));
+      expect(await h.card(id)).toMatchObject({ stages: [loop.build] });
+    });
+
+    it("waits out the live review run before a person's change request sends the card back", async () => {
+      const h = await harness(backend, loop);
+      const id = await cardInReview(h);
+      const reviewer = await h.agent(id, 'review');
+      h.liveThreads.add(reviewer.threadId);
+      await h.deliver(personRequestingChanges('delivery-person'));
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+      await expect(reviewer.verdict({ verdict: 'approve' })).resolves.toMatchObject({ status: 'recorded' });
+      h.liveThreads.delete(reviewer.threadId);
+      await h.settle();
+      await h.settle();
+      await h.settle();
+      await h.settle();
+      expect(await h.card(id)).toMatchObject({ stages: [loop.build] });
+    });
+
+    // Factory's app bot is never a collaborator, so its permission lookup answers nothing: its
+    // authorship is its trust signal. The reviews its own opened pull request and pushes queue
+    // start without a person, like a maintainer's.
+    it("reviews Factory's own pull request and its pushes without a person when Factory's app sends the events", async () => {
+      const h = await harness(backend, loop);
+      const id = await cardInBuild(h);
+      await h.authored(id);
+      const reviews = async () =>
+        (await h.decisions()).filter(
+          entry =>
+            entry.workItemId === id &&
+            entry.decision.type === 'invokeSkill' &&
+            (entry.decision as { skillName?: string }).skillName === 'factory-review',
+        );
+
+      await h.deliver(pullRequest('opened', 'delivery-opened', false, 'factory-app[bot]'));
+      expect(await h.card(id)).toMatchObject({ board: loop.board, stages: [loop.review] });
+      const opened = await reviews();
+      expect(opened.length).toBeGreaterThanOrEqual(1);
+      expect(opened.map(entry => entry.status)).not.toContain('proposed');
+
+      await h.deliver(pullRequest('synchronize', 'delivery-push', false, 'factory-app[bot]'));
+      const pushed = await reviews();
+      expect(pushed).toHaveLength(opened.length + 1);
+      expect(pushed.map(entry => entry.status)).not.toContain('proposed');
+    });
+
+    it('sends the card back to rest when its pull request closes unmerged', async () => {
       const h = await harness(backend, loop);
       const id = await cardInBuild(h);
       await h.authored(id);
@@ -500,7 +758,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])("a triage agent'
       expect(issue).toMatchObject({ board: 'ship', stages: ['think'], autonomyArmedAt: null });
 
       const triage = await h.agent(issue!.id, 'triage');
-      await expect(triage.transition('plan')).resolves.toMatchObject({ status: 'accepted' });
+      await expect(triage.report('plan')).resolves.toMatchObject({ status: 'reported', outcome: 'plan', to: 'Plan' });
+      expect(await h.card(issue!.id)).toMatchObject({ stages: ['think'] });
+      await expect(triage.runEnds()).resolves.toBe(true);
       await h.settle();
 
       expect(await h.card(issue!.id)).toMatchObject({ board: 'ship', stages: ['plan'] });

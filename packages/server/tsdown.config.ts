@@ -1,4 +1,5 @@
 import { generateTypes } from '@internal/types-builder';
+import { assertLatin1Dist } from '@internal/types-builder/check-ascii-output';
 import { defineConfig } from 'tsdown';
 
 export default defineConfig({
@@ -21,13 +22,22 @@ export default defineConfig({
   clean: true,
   dts: false,
   treeshake: true,
-  sourcemap: true,
+  // Escape non-ASCII in strings, templates, regex literals and identifiers, including bundled
+  // third-party code. V8 stores a script at one byte per character only when every character is
+  // Latin-1, so one wider character doubles the memory a Cloudflare Worker spends holding its own
+  // source. `assertLatin1Dist` enforces it in `onSuccess`.
+  outputOptions: {
+    charset: 'ascii',
+  },
   // The `@mastra/agent-builder` package has `typescript` as a peer dependency and we don't want to bundle it
   deps: {
-    neverBundle: ['typescript'],
-    alwaysBundle: ['@internal/core', '@internal/voice', '@mastra/schema-compat'],
+    // `@mastra/schema-compat/validation-runtime` stays an import so export conditions can pick the Workers
+    // implementation when the app is bundled. Every other schema-compat entry is bundled.
+    neverBundle: ['typescript', '@mastra/schema-compat/validation-runtime'],
+    alwaysBundle: ['@internal/core', '@internal/voice', /^@mastra\/schema-compat(?:$|\/(?!validation-runtime$))/],
   },
   onSuccess: async () => {
+    assertLatin1Dist(`${process.cwd()}/dist`);
     await generateTypes(process.cwd(), new Set(['@internal/core', '@mastra/schema-compat', '@internal/voice']));
   },
 });

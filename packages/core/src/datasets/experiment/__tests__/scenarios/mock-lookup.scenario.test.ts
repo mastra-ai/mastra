@@ -6,7 +6,7 @@ describe('Replay tool lookup', () => {
     const live: string[] = [];
     const { item, summary } = await runToolMockScenario({
       toolMockMatchMode: 'lookup',
-      unmockedToolPolicy: 'deny',
+      itemUnmockedToolPolicy: 'deny',
       tools: { search: recordingTool('search', live), charge: recordingTool('charge', live) },
       toolMocks: [
         { toolName: 'search', args: { q: 'first' }, output: { answer: 'one' } },

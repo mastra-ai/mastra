@@ -263,6 +263,44 @@ function memoryThreadId(memory: ResolveAgentScopesInput['memory']): string | und
 }
 
 /**
+ * True when `value` contains a lone UTF-16 surrogate: a high surrogate (0xd800–0xdbff) that is
+ * not followed by a low one, or a low surrogate (0xdc00–0xdfff) that does not follow a high one.
+ * Derived-ID encoders such as `encodeURIComponent` throw a `URIError` on either.
+ */
+function hasLoneSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Rejects a Memory identity that cannot be encoded as a well-formed URI. The message never
+ * interpolates the malformed value, so it stays safe to log and echo back to a client.
+ *
+ * Exported only for `thread-stream-topic` to guard direct runtime identities at the single
+ * thread-key constructor; it is module-internal and is not part of the package's public API.
+ */
+export function assertWellFormedMemoryId(field: 'threadId' | 'resourceId', value: string | undefined): void {
+  if (value === undefined || !hasLoneSurrogate(value)) return;
+  throw new MastraError({
+    id: 'AGENT_MEMORY_ID_INVALID',
+    domain: ErrorDomain.AGENT,
+    category: ErrorCategory.USER,
+    text: `Agent memory ${field} must be well-formed Unicode without lone surrogates.`,
+    // Server handlers map `details.status` to the HTTP status; `field` names the offending option.
+    details: { status: 400, field },
+  });
+}
+
+/**
  * Resolves the scopes an agent run acts with, and the Memory resource/thread they imply.
  *
  * The incoming scopes (the reserved `mastra__scopes` request-context key and the call's `scopes`)
@@ -351,6 +389,13 @@ export function resolveAgentScopes(input: ResolveAgentScopesInput): ResolvedAgen
   } else {
     threadId = threadFromContext || threadFromMemory || input.threadId || snapshot?.threadId;
   }
+
+  // Derived-ID encoders (e.g. `encodeURIComponent` in the thread-stream topic) throw a `URIError`
+  // on a lone surrogate, which surfaces as an HTTP 500. Reject the resolved identity as a client
+  // error instead. This runs after precedence and conflict resolution, so the reported field is
+  // the identity the run would actually use.
+  assertWellFormedMemoryId('resourceId', resourceId);
+  assertWellFormedMemoryId('threadId', threadId);
 
   return { scopes, resourceId: resourceId || undefined, threadId: threadId || undefined };
 }

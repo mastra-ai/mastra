@@ -8,8 +8,10 @@ import { PgFactoryStorage } from '@mastra/pg';
 import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { projectModelPacksOf } from '../boards/board-model-packs.js';
 import { compileBoardDefinition } from '../boards/define-board.js';
 import { ownReviewBoard, ProjectBoardCache } from '../boards/project-boards.js';
+import type { ProjectAgents } from '../boards/project-boards.js';
 import { createBoardRegistry } from '../boards/registry.js';
 import type { InstalledBoard } from '../boards/registry.js';
 import { reviewBoard } from '../boards/review.js';
@@ -25,6 +27,7 @@ import { QueueHealthStorage } from '../storage/domains/queue-health/base.js';
 import { SourceControlStorage } from '../storage/domains/source-control/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { BoardRoutes } from './boards.js';
+import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { ProjectRoutes } from './projects.js';
 import type { RouteAuth } from './route.js';
 import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
@@ -99,7 +102,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
   function replica(
     domains: Client,
     orgId: string,
-    options: { auth?: RouteAuth; clock?: { now: number }; release?: InstalledBoard | null } = {},
+    options: {
+      auth?: RouteAuth;
+      clock?: { now: number };
+      release?: InstalledBoard | null;
+      /** The agents each project has, as a host that runs them resolves them. */
+      agents?: ProjectAgents['list'];
+    } = {},
   ) {
     const clock = options.clock ?? { now: 0 };
     const codeRegistry = createBoardRegistry({
@@ -114,6 +123,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       // As MastraFactory wires it: a project still using the retired Review board keeps it.
       reviewBoardInUse: scope => domains.workItems.reviewBoardInUse(scope),
       releaseReviewCards: (ops, scope) => domains.workItems.releaseReviewCards(ops, scope, { open: 'move' }),
+      ...(options.agents ? { projectAgents: { list: options.agents } } : {}),
+      // As MastraFactory wires it: a phase names a pack of the set the project's runs route on.
+      projectModelPacks: projectModelPacksOf(domains.projects),
       recheckMs: RECHECK_MS,
       now: () => clock.now,
       warn: () => {},
@@ -142,7 +154,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
         workItems: domains.workItems,
         boardRegistry: cache,
         queueHealth: domains.queueHealth,
-        liveSessions: { isRunning: () => false, parked: () => undefined, parkedIn: () => [] } as never,
+        liveSessions: { parked: () => undefined, parkedIn: () => [] } as never,
       }).routes(),
       ...new ProjectRoutes({
         auth,
@@ -482,9 +494,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     const cases = [
       {
         ...editPhase(work, 'planning', () => undefined),
+        // A phase's outcomes follow its moves, so the ones into Planning go too.
         phases: editPhase(work, 'planning', () => undefined).phases.map(phase => ({
           ...phase,
           nextPhases: phase.nextPhases?.filter(next => next !== 'planning'),
+          ...(phase.outcomes ? { outcomes: phase.outcomes.filter(outcome => outcome.to !== 'planning') } : {}),
         })),
       },
       editPhase(work, 'planning', phase => ({
@@ -492,6 +506,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
         // The exit tool's next phase must be one of nextPhases, so it goes too.
         exitTool: { id: 'submit_plan', autoApprove: false },
         nextPhases: phase.nextPhases?.filter(next => next !== 'execute'),
+        outcomes: phase.outcomes?.filter(outcome => outcome.to !== 'execute'),
       })),
       editPhase(work, 'done', phase => ({ ...phase, kind: 'resting' })),
     ];
@@ -832,6 +847,160 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     const response = await replicaA.send('POST', base, { key: 'broken', name: 'Broken', phases });
     expect(response).toEqual({ status: 422, body: { error: 'invalid_board', message: expected } });
     expect(await catalogBoard(replicaA.send, base, 'broken')).toBeUndefined();
+  });
+
+  it("stores a phase's outcomes, lists them in the catalog, and refuses one going to a phase it cannot move to", async () => {
+    const { base, replicaA } = await setup();
+    const phases = (to: string) => [
+      { key: 'backlog', name: 'Backlog', kind: 'resting' as const, nextPhases: ['build'] },
+      {
+        key: 'build',
+        name: 'Build',
+        kind: 'working' as const,
+        runner: { context: 'work' },
+        nextPhases: ['done'],
+        outcomes: [{ key: 'ship', label: 'Ready to ship', to }],
+      },
+      { key: 'done', name: 'Done', kind: 'terminal' as const },
+    ];
+
+    const refused = await replicaA.send('POST', base, { key: 'shipping', name: 'Shipping', phases: phases('backlog') });
+    expect(refused).toEqual({
+      status: 422,
+      body: {
+        error: 'invalid_board',
+        message: 'Phase "build" outcome "ship" goes to "backlog", which is not one of its nextPhases (done).',
+      },
+    });
+    expect(await catalogBoard(replicaA.send, base, 'shipping')).toBeUndefined();
+
+    expect(
+      (await replicaA.send('POST', base, { key: 'shipping', name: 'Shipping', phases: phases('done') })).status,
+    ).toBe(201);
+    const catalog = await catalogBoard(replicaA.send, base, 'shipping');
+    expect(catalog?.phases.find((phase: { id: string }) => phase.id === 'build')?.outcomes).toEqual([
+      { key: 'ship', label: 'Ready to ship', to: 'done' },
+    ]);
+  });
+
+  it("lists a project's agents, and stores a board only in a project that has the agent it names", async () => {
+    const { a, orgId, scope, base } = await setup();
+    const other = await a.projects.create({ orgId, userId: ADMIN, input: { name: 'Globex' } });
+    const otherBase = `/web/factory/projects/${other.id}/boards`;
+    const host = replica(a, orgId, {
+      agents: async project =>
+        project.factoryProjectId === scope.factoryProjectId ? [{ id: 'support-agent', name: 'Support' }] : [],
+    });
+    const supportBugs = {
+      ...bugsBoard,
+      phases: bugsBoard.phases.map(phase =>
+        phase.key === 'fixing' ? { ...phase, runner: { context: 'work', agentId: 'support-agent' } } : phase,
+      ),
+    };
+
+    const refused = await host.send('POST', otherBase, supportBugs);
+    expect(refused.status).toBe(422);
+    expect(refused.body).toEqual({
+      error: 'unknown_agent',
+      message: "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but this project has no such agent.",
+    });
+    expect((await host.send('GET', otherBase)).body.agents).toEqual([{ id: 'code-agent', name: 'Code agent' }]);
+
+    expect((await host.send('POST', base, supportBugs)).status).toBe(201);
+    const catalog = (await host.send('GET', base)).body;
+    expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(catalog)).toEqual(catalog);
+    expect(catalog.agents).toEqual([
+      { id: 'code-agent', name: 'Code agent' },
+      { id: 'support-agent', name: 'Support' },
+    ]);
+    const fixing = (await catalogBoard(host.send, base, 'bugs'))!.phases.find(
+      (phase: { id: string }) => phase.id === 'fixing',
+    );
+    expect(fixing).toMatchObject({ agentId: 'support-agent', context: 'work' });
+    expect((await getBoard(host.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
+      context: 'work',
+      agentId: 'support-agent',
+    });
+  });
+
+  it("lists the Factory's model packs and the pack each phase names, the same for every member", async () => {
+    const { a, orgId, scope, base, replicaA } = await setup();
+    const pack = (id: string, name: string, modelId: string) => ({
+      id,
+      name,
+      models: [{ modelId, thinkingLevel: 'medium' as const }],
+    });
+    const strong = pack('strong', 'Strong', 'anthropic/claude-opus-4-6');
+    const cheap = pack('cheap', 'Cheap', 'deepseek/deepseek-flash');
+    await a.projects.update({
+      orgId,
+      id: scope.factoryProjectId,
+      input: { modelPackSet: { modelPacks: [strong, cheap], defaultModelPackId: strong.id } },
+    });
+    const onModel = (model: Record<string, unknown>) => ({
+      ...bugsBoard,
+      phases: bugsBoard.phases.map(phase =>
+        phase.key === 'fixing' ? { ...phase, runner: { context: 'work', model } } : phase,
+      ),
+    });
+    const onPack = (packId: string) => onModel({ kind: 'pack', packId });
+
+    const refused = await replicaA.send('POST', base, onPack('retired'));
+    expect(refused.status).toBe(422);
+    expect(refused.body).toEqual({
+      error: 'unknown_model_pack',
+      message:
+        "Board 'bugs' phase 'fixing' names model pack 'retired', which this project doesn't have: its runs use the default pack.",
+    });
+
+    expect((await replicaA.send('POST', base, onPack(cheap.id))).status).toBe(201);
+    const catalog = (await replicaA.send('GET', base)).body;
+    expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(catalog)).toEqual(catalog);
+    // The packs carry their models, so the phase picker can show what each runs.
+    expect(catalog.modelPacks).toEqual([strong, cheap]);
+    expect(catalog.defaultModelPackId).toBe('strong');
+    const phases = (await catalogBoard(replicaA.send, base, 'bugs'))!.phases as Array<Record<string, unknown>>;
+    expect(phases.find(phase => phase.id === 'fixing')).toMatchObject({
+      model: { kind: 'pack', packId: 'cheap' },
+      context: 'work',
+    });
+    // A phase that names none runs on the default pack, and says nothing.
+    expect(phases.every(phase => phase.id === 'fixing' || !('model' in phase))).toBe(true);
+    expect((await getBoard(replicaA.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
+      context: 'work',
+      model: { kind: 'pack', packId: 'cheap' },
+    });
+
+    // A phase on a single model keeps it and its thinking level, unchecked against the packs.
+    const flash = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'low' };
+    const edit = (board: { name: string; phases: unknown[] }, expectedRevision: number) => ({
+      name: board.name,
+      phases: board.phases,
+      expectedRevision,
+    });
+    const flashed = await replicaA.send('PATCH', `${base}/bugs`, edit(onModel(flash), 1));
+    expect(flashed.status).toBe(200);
+    expect((await getBoard(replicaA.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
+      context: 'work',
+      model: flash,
+    });
+    expect(
+      (await replicaA.send('POST', base, { ...onModel({ kind: 'model', modelId: 'flash' }), key: 'chores' })).body,
+    ).toMatchObject({ error: 'invalid_board', message: expect.stringContaining('runner.model') });
+    const packed = await replicaA.send('PATCH', `${base}/bugs`, edit(onPack(cheap.id), 2));
+    expect(packed.status).toBe(200);
+    expect((await replicaA.send('GET', base, undefined, MEMBER)).body).toEqual(catalog);
+
+    // Runs that use each person's own packs follow no phase pack: the board lists none and flags the phase.
+    await a.projects.update({ orgId, id: scope.factoryProjectId, input: { modelScope: 'user' } });
+    replicaA.clock.now += RECHECK_MS;
+    const personal = (await replicaA.send('GET', base)).body;
+    expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(personal)).toEqual(personal);
+    expect(personal.modelPacks).toEqual([]);
+    expect(personal.defaultModelPackId).toBeNull();
+    expect((personal.boards as Array<Record<string, any>>).find(board => board.id === 'bugs')?.problems).toEqual([
+      "Board 'bugs' phase 'fixing' names model pack 'cheap', which this project doesn't have: its runs use the default pack.",
+    ]);
   });
 
   it('refuses a runner skill that does not exist, and warns about a review skill outside review', async () => {

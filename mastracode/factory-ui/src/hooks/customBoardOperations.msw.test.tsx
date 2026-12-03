@@ -5,10 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { releaseBoard } from '../../e2e/ui/board-catalog';
 import { server } from '../../e2e/ui/msw-server';
 import { renderHookWithProviders, waitForMutationsIdle } from '../../e2e/ui/render';
-import { useBoardComposer } from '../ui/domains/factory/hooks/useBoardComposer';
-import { useBoardItems } from '../ui/domains/factory/hooks/useBoardItems';
-import { factoryAttentionTargetPath } from '../ui/domains/factory/services/attention';
-import type { WorkItem } from '../ui/domains/factory/services/workItems';
+import { useBoardComposer, useBoardItems } from '@mastra/playground-ui/domains/factory';
+import { MemoryRouter } from 'react-router';
+import { useRouterBoardNavigation } from '../ui/pages/board/useRouterBoardNavigation';
+import type { WorkItem } from '@internal/factory-contract';
 
 const item: WorkItem = {
   id: 'release-1',
@@ -119,12 +119,9 @@ describe('custom board operations', () => {
   );
 
   it('links custom-board cards through the custom route', () => {
-    expect(
-      factoryAttentionTargetPath('fp-1', {
-        kind: 'work-item',
-        board: 'release',
-        workItemId: item.id,
-      }),
-    ).toBe('/factories/fp-1/boards/release?item=release-1');
+    const { result } = renderHookWithProviders(() => useRouterBoardNavigation('fp-1', 'release'), {
+      inner: MemoryRouter,
+    });
+    expect(result.current.boardCardHref('release', item.id)).toBe('/factories/fp-1/boards/release?item=release-1');
   });
 });

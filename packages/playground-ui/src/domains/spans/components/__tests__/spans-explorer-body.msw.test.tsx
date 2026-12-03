@@ -27,9 +27,9 @@ import {
   spanQueryCapabilities,
   spanRowsPage,
 } from '../../__tests__/fixtures/spans';
-import type { SpanSelection } from '../span-detail-panel';
-import { SpansExplorerBody } from '../spans-explorer-body';
-import type { SpansExplorerPanelArgs } from '../spans-explorer-body';
+import type { SpanSelection } from '../../span-selection';
+import { StudioSpansExplorer } from './studio-spans-explorer';
+import type { SpansExplorerPanelArgs } from './studio-spans-explorer';
 import { OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@/domains/observability/list-polling';
 import { savedViewFromSearchParams } from '@/domains/observability/saved-view-state';
 import { SavedViewsProvider } from '@/domains/observability/saved-views';
@@ -61,7 +61,7 @@ const renderBody = (selection?: SpanSelection) => {
   const onSelectionChange = vi.fn<(selection: SpanSelection | undefined) => void>();
   const renderPanel = vi.fn<(args: SpansExplorerPanelArgs) => null>(() => null);
   renderWithProviders(
-    <SpansExplorerBody selection={selection} onSelectionChange={onSelectionChange} renderPanel={renderPanel} />,
+    <StudioSpansExplorer selection={selection} onSelectionChange={onSelectionChange} renderPanel={renderPanel} />,
   );
   return { onSelectionChange, renderPanel };
 };
@@ -83,7 +83,7 @@ const renderBodyAtUrl = (initial: string, savedViews?: SavedViewsSource) => {
   const body = (
     <SearchParamsHost initial={initial}>
       {urlState => (
-        <SpansExplorerBody
+        <StudioSpansExplorer
           selection={undefined}
           onSelectionChange={() => {}}
           renderPanel={() => null}
@@ -109,16 +109,16 @@ function BodyWithTracesColumns() {
   const traces = useTraceColumnPreferences();
   return (
     <>
-      <SpansExplorerBody selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />
+      <StudioSpansExplorer selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />
       <output data-testid="traces-columns">{traces.preferences.visibleColumns.join(',')}</output>
     </>
   );
 }
 
 const openColumnsMenu = async () => {
-  const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Columns' });
-  await waitFor(() => expect(button.disabled).toBe(false));
-  fireEvent.click(button);
+  // The host holds the picker's place with a disabled button until it knows what the store offers.
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Columns' }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Columns' }));
 };
 
 const turnOnStreamingColumns = async () => {
@@ -130,7 +130,7 @@ const turnOnStreamingColumns = async () => {
 
 const currentSearchParams = () => new URLSearchParams(screen.getByTestId('search-params').textContent ?? '');
 
-describe('SpansExplorerBody', () => {
+describe('StudioSpansExplorer', () => {
   useFixedChartSize(1200, 800);
   // Base UI ScrollArea calls getAnimations once a ResizeObserver exists; jsdom has no Web Animations API.
   beforeAll(() => {
@@ -140,218 +140,161 @@ describe('SpansExplorerBody', () => {
     window.localStorage.clear();
   });
 
-  describe('when text search is supported', () => {
-    const renderSearchableBody = async (initial: string) => {
-      setHandlers(spanRowsPage, {
-        ...spanAggregateCapabilities,
-        capabilities: { ...spanAggregateCapabilities.capabilities, spanQueryTextSearch: true },
-      });
-      server.use(
-        http.post(SPANS_AGGREGATE_URL, () => HttpResponse.json(spanCountsAggregate({ to: new Date().toISOString() }))),
-      );
-      const result = renderBodyAtUrl(initial);
-      await waitFor(() => expect(result.queries.length).toBeGreaterThan(0));
-      return result;
+  describe('indexed content filters', () => {
+    const searchable = {
+      ...spanAggregateCapabilities,
+      capabilities: {
+        ...spanAggregateCapabilities.capabilities,
+        spanQueryTokenSearch: true,
+        spanAggregateTokenSearch: true,
+      },
     };
-
-    it('marks an invalid restored search with a validation warning', async () => {
-      setHandlers(spanRowsPage, {
-        ...spanQueryCapabilities,
-        capabilities: { ...spanQueryCapabilities.capabilities, spanQueryTextSearch: true },
-      });
-      const { queries } = renderBodyAtUrl('textSearch=ab');
+    it('offers exists first when adding an Error filter on a search-enabled host', async () => {
+      setHandlers(spanRowsPage, searchable);
+      server.use(
+        http.post(SPANS_AGGREGATE_URL, () => HttpResponse.json<AggregateSpansResponse>({ rows: [], truncated: false })),
+      );
+      const { queries } = renderBodyAtUrl('');
       await waitFor(() => expect(queries.length).toBeGreaterThan(0));
-      expect(screen.getByRole('group', { name: 'Contains text ab' }).getAttribute('aria-invalid')).toBe('true');
-      expect(screen.getByTitle('Enter between 3 and 256 characters to search')).toBeTruthy();
-      expect(queries.at(-1)).not.toHaveProperty('textSearch');
-    });
-
-    it('applies a corrected restored search', async () => {
-      setHandlers(spanRowsPage, {
-        ...spanQueryCapabilities,
-        capabilities: { ...spanQueryCapabilities.capabilities, spanQueryTextSearch: true },
-      });
-      const { queries } = renderBodyAtUrl('textSearch=ab');
-      await waitFor(() => expect(queries.length).toBeGreaterThan(0));
-      fireEvent.click(screen.getByRole('combobox', { name: 'Value: ab' }));
-      const editor = screen.getByPlaceholderText('Type a value…');
-      fireEvent.change(editor, { target: { value: 'needle' } });
-      fireEvent.keyDown(editor, { key: 'Enter' });
-      await waitFor(() => expect(queries.at(-1)).toHaveProperty('textSearch', 'needle'));
-      expect(screen.getByRole('group', { name: 'Contains text needle' }).getAttribute('aria-invalid')).toBeNull();
-    });
-
-    it('does not offer an existing search field when editing another chip', async () => {
-      setHandlers(spanRowsPage, {
-        ...spanQueryCapabilities,
-        capabilities: { ...spanQueryCapabilities.capabilities, spanQueryTextSearch: true },
-      });
-      const { queries } = renderBodyAtUrl('filter.status=error&textSearch=needle');
-      await waitFor(() => expect(queries.length).toBeGreaterThan(0));
-      const original = queries.at(-1);
-      fireEvent.click(screen.getByRole('combobox', { name: 'Field: Status' }));
-      await screen.findByRole('option', { name: 'Span name' });
-      expect(screen.queryByRole('option', { name: 'Contains text' })).toBeNull();
-      expect(queries.at(-1)).toEqual(original);
-    });
-
-    it('preserves an editable empty search after changing the field', async () => {
-      setHandlers(spanRowsPage, {
-        ...spanQueryCapabilities,
-        capabilities: { ...spanQueryCapabilities.capabilities, spanQueryTextSearch: true },
-      });
-      const { queries } = renderBodyAtUrl('filter.status=error');
-      await waitFor(() => expect(queries.length).toBeGreaterThan(0));
-      fireEvent.click(screen.getByRole('combobox', { name: 'Field: Status' }));
-      fireEvent.click(await screen.findByRole('option', { name: 'Contains text' }));
-      expect(await screen.findByRole('button', { name: 'Remove Contains text filter' })).toBeTruthy();
-      expect(currentSearchParams().get('textSearch')).toBe('');
-      expect(queries.at(-1)).not.toHaveProperty('textSearch');
-    });
-
-    it('applies text entered into an empty search chip', async () => {
-      setHandlers(spanRowsPage, {
-        ...spanQueryCapabilities,
-        capabilities: { ...spanQueryCapabilities.capabilities, spanQueryTextSearch: true },
-      });
-      const { queries } = renderBodyAtUrl('filter.status=error');
-      await waitFor(() => expect(queries.length).toBeGreaterThan(0));
-      fireEvent.click(screen.getByRole('combobox', { name: 'Field: Status' }));
-      fireEvent.click(await screen.findByRole('option', { name: 'Contains text' }));
-      expect(await screen.findByRole('button', { name: 'Remove Contains text filter' })).toBeTruthy();
-      expect(currentSearchParams().get('textSearch')).toBe('');
-      expect(queries.at(-1)).not.toHaveProperty('textSearch');
-      fireEvent.click(screen.getByRole('combobox', { name: 'Value: …' }));
-      const editor = screen.getByPlaceholderText('Type a value…');
-      fireEvent.change(editor, { target: { value: 'needle' } });
-      fireEvent.keyDown(editor, { key: 'Enter' });
-      await waitFor(() => expect(queries.at(-1)).toHaveProperty('textSearch', 'needle'));
-    });
-
-    it('removes an empty draft from the URL', async () => {
-      setHandlers(spanRowsPage, {
-        ...spanQueryCapabilities,
-        capabilities: { ...spanQueryCapabilities.capabilities, spanQueryTextSearch: true },
-      });
-      const { queries } = renderBodyAtUrl('filter.status=error');
-      await waitFor(() => expect(queries.length).toBeGreaterThan(0));
-      fireEvent.click(screen.getByRole('combobox', { name: 'Field: Status' }));
-      fireEvent.click(await screen.findByRole('option', { name: 'Contains text' }));
-      expect(await screen.findByRole('button', { name: 'Remove Contains text filter' })).toBeTruthy();
-      expect(currentSearchParams().get('textSearch')).toBe('');
-      expect(queries.at(-1)).not.toHaveProperty('textSearch');
-      fireEvent.click(screen.getByRole('button', { name: 'Remove Contains text filter' }));
-      await waitFor(() => expect(currentSearchParams().has('textSearch')).toBe(false));
-    });
-
-    it('applies normalized search without losing other filters', async () => {
-      const { queries } = await renderSearchableBody('filter.status=error');
-      const originalWhere = queries.at(-1)?.where;
       const input = screen.getByRole('combobox', { name: 'Add filter' });
       fireEvent.focus(input);
-      fireEvent.change(input, { target: { value: 'Contains text' } });
-      fireEvent.click(await screen.findByRole('option', { name: 'Contains text' }));
-      fireEvent.change(input, { target: { value: 'NEEDLE' } });
-      expect(queries.at(-1)).not.toHaveProperty('textSearch');
-      fireEvent.keyDown(input, { key: 'Enter' });
-      await waitFor(() => expect(queries.at(-1)).toHaveProperty('textSearch', 'needle'));
-      expect(queries.at(-1)?.where).toEqual(originalWhere);
+      fireEvent.change(input, { target: { value: 'Error' } });
+      fireEvent.click(await screen.findByRole('option', { name: 'Error', exact: true }));
+      expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual([
+        'exists',
+        'does not exist',
+        'contains words',
+      ]);
+      fireEvent.click(screen.getByRole('option', { name: 'exists', exact: true }));
+      await waitFor(() =>
+        expect(queries.at(-1)?.where).toEqual({ op: 'and', args: [{ op: 'exists', path: 'error' }] }),
+      );
+      expect(screen.getByRole('group', { name: 'Error exists' }).getAttribute('aria-invalid')).not.toBe('true');
     });
-
-    it('preserves the entered search in the URL', async () => {
-      const { queries } = await renderSearchableBody('filter.status=error');
-      const input = screen.getByRole('combobox', { name: 'Add filter' });
-      fireEvent.focus(input);
-      fireEvent.change(input, { target: { value: 'Contains text' } });
-      fireEvent.click(await screen.findByRole('option', { name: 'Contains text' }));
-      fireEvent.change(input, { target: { value: 'NEEDLE' } });
-      expect(queries.at(-1)).not.toHaveProperty('textSearch');
-      fireEvent.keyDown(input, { key: 'Enter' });
-      await waitFor(() => expect(queries.at(-1)).toHaveProperty('textSearch', 'needle'));
-      expect(currentSearchParams().get('textSearch')).toBe('NEEDLE');
+    it.each(['exists', 'notExists'])('keeps Error %s valid on search-enabled hosts', async operator => {
+      setHandlers(spanRowsPage, searchable);
+      server.use(
+        http.post(SPANS_AGGREGATE_URL, () => HttpResponse.json<AggregateSpansResponse>({ rows: [], truncated: false })),
+      );
+      const { queries } = renderBodyAtUrl(`filter.error=&filter.error.op=${operator}`);
+      await waitFor(() => expect(queries.length).toBeGreaterThan(0));
+      const label = operator === 'exists' ? 'exists' : 'does not exist';
+      expect(screen.getByRole('group', { name: `Error ${label}` }).getAttribute('aria-invalid')).not.toBe('true');
+      expect(queries.at(-1)?.where).toEqual({ op: 'and', args: [{ op: operator, path: 'error' }] });
     });
-
-    it('hides the histogram after applying search', async () => {
-      const { queries } = await renderSearchableBody('filter.status=error');
-      const input = screen.getByRole('combobox', { name: 'Add filter' });
-      fireEvent.focus(input);
-      fireEvent.change(input, { target: { value: 'Contains text' } });
-      fireEvent.click(await screen.findByRole('option', { name: 'Contains text' }));
-      fireEvent.change(input, { target: { value: 'NEEDLE' } });
-      expect(queries.at(-1)).not.toHaveProperty('textSearch');
-      fireEvent.keyDown(input, { key: 'Enter' });
-      await waitFor(() => expect(queries.at(-1)).toHaveProperty('textSearch', 'needle'));
-      expect(screen.queryByRole('region', { name: 'Spans over time' })).toBeNull();
-    });
-
-    it('rejects an oversized edit without changing the applied search', async () => {
-      const { queries } = await renderSearchableBody('filter.status=error&textSearch=NEEDLE');
-      fireEvent.click(screen.getByRole('combobox', { name: 'Value: NEEDLE' }));
-      const editor = screen.getByPlaceholderText('Type a value…');
-      fireEvent.change(editor, { target: { value: 'x'.repeat(257) } });
-      fireEvent.keyDown(editor, { key: 'Enter' });
-      expect(await screen.findByText('Enter between 3 and 256 characters to search')).toBeTruthy();
-      expect(currentSearchParams().get('textSearch')).toBe('NEEDLE');
-    });
-
-    it('applies a valid edit', async () => {
-      const { queries } = await renderSearchableBody('filter.status=error&textSearch=NEEDLE');
-      fireEvent.click(screen.getByRole('combobox', { name: 'Value: NEEDLE' }));
-      const editor = screen.getByPlaceholderText('Type a value…');
-      fireEvent.change(editor, { target: { value: 'updated' } });
-      fireEvent.keyDown(editor, { key: 'Enter' });
-      await waitFor(() => expect(queries.at(-1)).toHaveProperty('textSearch', 'updated'));
-    });
-
-    it('removes search without losing other filters', async () => {
-      const { queries } = await renderSearchableBody('filter.status=error&textSearch=NEEDLE');
-      const originalWhere = queries.at(-1)?.where;
-      fireEvent.click(screen.getByRole('button', { name: 'Remove Contains text filter' }));
-      await waitFor(() => expect(queries.at(-1)).not.toHaveProperty('textSearch'));
-      expect(currentSearchParams().has('textSearch')).toBe(false);
-      expect(queries.at(-1)?.where).toEqual(originalWhere);
-    });
-
-    it('restores the histogram after removing search', async () => {
-      const { queries } = await renderSearchableBody('filter.status=error&textSearch=NEEDLE');
-      fireEvent.click(screen.getByRole('button', { name: 'Remove Contains text filter' }));
-      await waitFor(() => expect(queries.at(-1)).not.toHaveProperty('textSearch'));
-      await screen.findByRole('region', { name: 'Spans over time' });
-    });
-
-    it('restores search from the URL without requesting an unfiltered histogram', async () => {
-      setHandlers(spanRowsPage, {
-        ...spanAggregateCapabilities,
-        capabilities: { ...spanAggregateCapabilities.capabilities, spanQueryTextSearch: true },
-      });
+    it.each(['spanQueryTokenSearch', 'spanAggregateTokenSearch'] as const)(
+      'disables search for the whole page without %s',
+      async capability => {
+        setHandlers(spanRowsPage, {
+          ...searchable,
+          capabilities: { ...searchable.capabilities, [capability]: false },
+        });
+        server.use(
+          http.post(SPANS_AGGREGATE_URL, () =>
+            HttpResponse.json<AggregateSpansResponse>({ rows: [], truncated: false }),
+          ),
+        );
+        const { queries } = renderBodyAtUrl('filter.all=needle&filter.all.op=hasAllTokens');
+        await waitFor(() => expect(queries.length).toBeGreaterThan(0));
+        expect(tokenTerms(queries.at(-1))).toEqual([]);
+        const input = screen.getByRole('combobox', { name: 'Add filter' });
+        fireEvent.focus(input);
+        fireEvent.change(input, { target: { value: 'Any Content' } });
+        expect(screen.queryByRole('option', { name: 'Any Content' })).toBeNull();
+      },
+    );
+    it.each([
+      ['all', 'Any Content'],
+      ['input', 'Input'],
+      ['output', 'Output'],
+      ['error', 'Error'],
+      ['inputPreview', 'Input Preview'],
+      ['outputPreview', 'Output Preview'],
+      ['errorPreview', 'Error Preview'],
+    ] as const)('uses the same %s search for lists and histograms', async (field, label) => {
+      setHandlers(spanRowsPage, searchable);
       const aggregate = vi.fn();
       server.use(
-        http.post(SPANS_AGGREGATE_URL, () => {
-          aggregate();
+        http.post(SPANS_AGGREGATE_URL, async ({ request }) => {
+          const body = spanAggregateRequestSchema.parse(await request.json());
+          planSpanAggregate(body, { allowTokenSearch: true });
+          aggregate(body);
           return HttpResponse.json<AggregateSpansResponse>({ rows: [], truncated: false });
         }),
       );
-      const { queries } = renderBodyAtUrl('textSearch=needle');
+      const { queries } = renderBodyAtUrl(`filter.${field}=OK&filter.${field}.op=hasAllTokens`);
       await waitFor(() => expect(queries.length).toBeGreaterThan(0));
-      expect(queries.at(-1)).toHaveProperty('textSearch', 'needle');
-      expect(screen.getByRole('button', { name: 'Remove Contains text filter' })).toBeTruthy();
-      expect(screen.getByText('needle')).toBeTruthy();
-      expect(screen.queryByRole('region', { name: 'Spans over time' })).toBeNull();
-      expect(aggregate).not.toHaveBeenCalled();
+      expect(queries.at(-1)?.where).toEqual({
+        op: 'and',
+        args: [{ op: 'hasAllTokens', left: { path: field }, right: { literal: 'OK' } }],
+      });
+      expect(screen.getByRole('button', { name: `Remove ${label} filter` })).toBeTruthy();
+      expect(screen.getByText('contains words')).toBeTruthy();
+      await waitFor(() => expect(aggregate).toHaveBeenCalled());
+      expect(aggregate.mock.calls.at(-1)?.[0].where).toEqual(queries.at(-1)?.where);
+      expect(screen.getByRole('region', { name: 'Spans over time' })).toBeTruthy();
     });
-  });
-
-  describe('when text search is unavailable', () => {
-    it('ignores a search restored from a shared URL', async () => {
-      setHandlers(spanRowsPage);
-      const { queries } = renderBodyAtUrl('textSearch=needle');
+    it('adds Any Content with the word operator and preserves it in the URL', async () => {
+      setHandlers(spanRowsPage, searchable);
+      server.use(
+        http.post(SPANS_AGGREGATE_URL, () => HttpResponse.json<AggregateSpansResponse>({ rows: [], truncated: false })),
+      );
+      const { queries } = renderBodyAtUrl('filter.status=error');
       await waitFor(() => expect(queries.length).toBeGreaterThan(0));
-      expect(queries.at(-1)).not.toHaveProperty('textSearch');
-      expect(screen.queryByRole('button', { name: 'Remove Contains text filter' })).toBeNull();
       const input = screen.getByRole('combobox', { name: 'Add filter' });
       fireEvent.focus(input);
-      fireEvent.change(input, { target: { value: 'Contains text' } });
-      expect(screen.queryByRole('option', { name: 'Contains text' })).toBeNull();
+      fireEvent.change(input, { target: { value: 'Any Content' } });
+      fireEvent.click(await screen.findByRole('option', { name: 'Any Content' }));
+      fireEvent.change(input, { target: { value: 'id' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(tokenTerms(queries.at(-1))).toEqual(['id']));
+      expect(currentSearchParams().get('filter.all')).toBe('id');
+      expect(currentSearchParams().get('filter.all.op')).toBe('hasAllTokens');
+      expect(currentSearchParams().has('textSearch')).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Any Content filter' }));
+      await waitFor(() => expect(tokenTerms(queries.at(-1))).toEqual([]));
+      expect(queries.at(-1)?.where).toEqual({
+        op: 'and',
+        args: [{ op: 'eq', left: { path: 'status' }, right: { literal: 'error' } }],
+      });
+      await screen.findByRole('region', { name: 'Spans over time' });
+    });
+    it.each(['---', 'x'.repeat(257)])('rejects invalid edits without changing the applied search: %s', async value => {
+      setHandlers(spanRowsPage, searchable);
+      server.use(
+        http.post(SPANS_AGGREGATE_URL, () => HttpResponse.json<AggregateSpansResponse>({ rows: [], truncated: false })),
+      );
+      const { queries } = renderBodyAtUrl('filter.input=needle&filter.input.op=hasAllTokens');
+      await waitFor(() => expect(queries.length).toBeGreaterThan(0));
+      fireEvent.click(screen.getByRole('combobox', { name: 'Value: needle' }));
+      const editor = screen.getByPlaceholderText('Type a value…');
+      fireEvent.change(editor, { target: { value } });
+      fireEvent.keyDown(editor, { key: 'Enter' });
+      expect(await screen.findByText('Enter words to search (up to 256 characters)')).toBeTruthy();
+      expect(tokenTerms(queries.at(-1))).toEqual(['needle']);
+    });
+    it.each([
+      ['all', 'Any Content'],
+      ['input', 'Input'],
+      ['output', 'Output'],
+      ['error', 'Error'],
+      ['inputPreview', 'Input Preview'],
+      ['outputPreview', 'Output Preview'],
+      ['errorPreview', 'Error Preview'],
+    ] as const)('does not send %s token predicates without the span capability', async (field, label) => {
+      setHandlers(spanRowsPage, {
+        ...spanQueryCapabilities,
+        capabilities: { ...spanQueryCapabilities.capabilities, traceQueryTokenSearch: true },
+      });
+      const { queries } = renderBodyAtUrl(`filter.${field}=needle&filter.${field}.op=hasAllTokens`);
+      await waitFor(() => expect(queries.length).toBeGreaterThan(0));
+      expect(tokenTerms(queries.at(-1))).toEqual([]);
+      expect(screen.queryByRole('button', { name: `Remove ${label} filter` })).toBeNull();
+      expect(screen.queryByText('needle')).toBeNull();
+      const input = screen.getByRole('combobox', { name: 'Add filter' });
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: 'Any Content' } });
+      expect(screen.queryByRole('option', { name: 'Any Content' })).toBeNull();
     });
   });
 
@@ -475,15 +418,6 @@ describe('SpansExplorerBody', () => {
       expect(columns.compareDocumentPosition(timeRange) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
     });
 
-    it('lists each span', async () => {
-      setHandlers(spanRowsPage);
-
-      renderBody();
-
-      expect(await screen.findByText('agent run: weather')).toBeTruthy();
-      expect(screen.getByText('tool: get-weather')).toBeTruthy();
-    });
-
     it('hands the listed spans to the panel, in list order', async () => {
       setHandlers(spanRowsPage);
 
@@ -518,7 +452,7 @@ describe('SpansExplorerBody', () => {
       const renderPanel = vi.fn<(args: SpansExplorerPanelArgs) => null>(() => null);
       const onSelectionChange = vi.fn();
       const { rerender } = renderWithProviders(
-        <SpansExplorerBody selection={undefined} onSelectionChange={onSelectionChange} renderPanel={renderPanel} />,
+        <StudioSpansExplorer selection={undefined} onSelectionChange={onSelectionChange} renderPanel={renderPanel} />,
       );
       await screen.findByText('agent run: weather');
       await act(async () => {
@@ -528,7 +462,7 @@ describe('SpansExplorerBody', () => {
       const spans = renderPanel.mock.lastCall?.[0].spans;
       expect(spans).toContainEqual({ traceId: endedSpan.traceId, spanId: endedSpan.spanId });
       rerender(
-        <SpansExplorerBody
+        <StudioSpansExplorer
           selection={firstListedSpan}
           onSelectionChange={onSelectionChange}
           renderPanel={renderPanel}
@@ -581,6 +515,27 @@ describe('SpansExplorerBody', () => {
     });
   });
 
+  describe('while the first page loads', () => {
+    it('holds the time range until it lands', async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      setHandlers(spanRowsPage);
+      server.use(
+        http.post(SPANS_QUERY_URL, async () => {
+          await held;
+          return HttpResponse.json(spanRowsPage);
+        }),
+      );
+
+      renderBody();
+      const timeRange = await screen.findByRole('button', { name: 'Last 7 days', hidden: true });
+      expect(timeRange.hasAttribute('disabled')).toBe(true);
+
+      release();
+      await waitFor(() => expect(timeRange.hasAttribute('disabled')).toBe(false));
+    });
+  });
+
   describe('when the span query fails', () => {
     it('shows the error in place of the list', async () => {
       setHandlers(spanRowsPage);
@@ -589,16 +544,6 @@ describe('SpansExplorerBody', () => {
       renderBody();
 
       expect(await screen.findByText('Failed to load spans')).toBeTruthy();
-    });
-  });
-
-  describe('when the window has no spans', () => {
-    it('shows the empty state', async () => {
-      setHandlers(emptySpanRows);
-
-      renderBody();
-
-      expect(await screen.findByRole('heading', { name: 'No spans for the last 7 days' })).toBeTruthy();
     });
   });
 
@@ -898,7 +843,7 @@ describe('SpansExplorerBody', () => {
 type SpanQueryBody = { timeRange: { from: string; to: string }; where?: unknown; orderBy?: Array<{ field: string }> };
 type AggregateBody = { timeRange: { from: string; to: string }; where?: unknown };
 
-describe('SpansExplorerBody histogram', () => {
+describe('StudioSpansExplorer histogram', () => {
   useFixedChartSize(1200, 800);
   beforeAll(() => {
     Element.prototype.getAnimations ??= () => [];
@@ -921,7 +866,7 @@ describe('SpansExplorerBody histogram', () => {
   }: {
     capabilities?: GetObservabilityCapabilitiesResponse;
     spans?: QuerySpansResult;
-    aggregate?: (body: AggregateBody) => Response;
+    aggregate?: (body: AggregateBody) => Response | Promise<Response>;
   } = {}) =>
     server.use(
       http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(capabilities)),
@@ -949,7 +894,7 @@ describe('SpansExplorerBody histogram', () => {
 
   const renderSettled = async () => {
     const { queryClient } = renderWithProviders(
-      <SpansExplorerBody selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />,
+      <StudioSpansExplorer selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />,
     );
     await screen.findByText('agent run: weather');
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -1013,6 +958,32 @@ describe('SpansExplorerBody histogram', () => {
       const timeRange = onAggregate.mock.lastCall?.[0].timeRange;
       expect(Date.parse(timeRange?.to ?? '') - Date.parse(timeRange?.from ?? '')).toBe(24 * 60 * 60 * 1000);
       expect(timeRange).toEqual(onSpanQuery.mock.lastCall?.[0].timeRange);
+    });
+
+    it("holds the chart's place, without counts on the new range's axis, until the new counts arrive", async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      setHistogramHandlers({
+        aggregate: async body => {
+          // Only the new range's request waits, so the week's counts land first.
+          if (onAggregate.mock.calls.length > 1) await held;
+          return HttpResponse.json<AggregateSpansResponse>(spanCountsAggregate(body.timeRange));
+        },
+      });
+      await renderSettled();
+      const region = () => screen.getByRole('region', { name: 'Spans over time' });
+      expect(await within(region()).findByText(/21 spans/i)).toBeTruthy();
+
+      const picker = screen.getByRole('group', { name: 'Time range', hidden: true });
+      fireEvent.click(within(picker).getByRole('button', { name: 'Last 7 days', hidden: true }));
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Last 24 hours', hidden: true }));
+
+      await waitFor(() => expect(region().getAttribute('aria-busy')).toBe('true'));
+      expect(within(region()).queryByText(/spans, \d+ errors/i)).toBeNull();
+
+      release();
+      // The chart replaces the skeleton's region, so each try looks it up again.
+      await waitFor(() => expect(within(region()).getByText(/21 spans/i)).toBeTruthy());
     });
   });
 
@@ -1177,7 +1148,7 @@ describe('SpansExplorerBody histogram', () => {
       setHistogramHandlers({ spans: emptySpanRows });
 
       renderWithProviders(
-        <SpansExplorerBody selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />,
+        <StudioSpansExplorer selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />,
       );
 
       expect(await screen.findByRole('heading', { name: 'No spans for the last 7 days' })).toBeTruthy();
@@ -1185,3 +1156,17 @@ describe('SpansExplorerBody histogram', () => {
     });
   });
 });
+
+function tokenTerms(value: unknown): unknown[] {
+  if (!value || typeof value !== 'object') return [];
+  if (
+    'op' in value &&
+    value.op === 'hasAllTokens' &&
+    'right' in value &&
+    value.right &&
+    typeof value.right === 'object' &&
+    'literal' in value.right
+  )
+    return [value.right.literal];
+  return Object.values(value).flatMap(child => (Array.isArray(child) ? child.flatMap(tokenTerms) : tokenTerms(child)));
+}

@@ -1,4 +1,3 @@
-import { Loader2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
@@ -52,9 +51,10 @@ export function WorkflowDebugControls({
           aria-label="Run next step"
           onClick={onRunNextStep}
           disabled={actionsDisabled}
-          icon={isStreaming ? <Loader2 className="motion-safe:animate-spin" /> : <IconStepForwards />}
+          icon={<IconStepForwards />}
+          loading={isStreaming}
         >
-          {isStreaming ? 'Running step…' : 'Run next step'}
+          Run next step
         </Button>
 
         <Button

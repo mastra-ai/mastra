@@ -2,12 +2,16 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { RouterSessionHost } from '../../context/RouterSessionHost';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
-import type { NotificationEntry, TimelineEntry } from '../../services/transcript';
-import { TranscriptEntries } from '../Transcript';
+import type {
+  NotificationEntry,
+  TimelineEntry,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 
 const factoryId = 'fp-1';
 const PHASE = 'plan-session';
@@ -39,7 +43,7 @@ describe('A notification that a followed card’s phase session waits on someone
     refusal = undefined;
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/work-items`, () =>
-        HttpResponse.json({ workItems: [], runningSessionIds: [], parkedSessionIds }),
+        HttpResponse.json({ workItems: [], parkedSessionIds }),
       ),
       http.post(`${TEST_BASE_URL}/web/user-sessions/:sessionId/parked-approval`, async ({ params, request }) => {
         if (refusal) return HttpResponse.json({ error: refusal.error }, { status: refusal.status });
@@ -54,12 +58,14 @@ describe('A notification that a followed card’s phase session waits on someone
   function renderNotice(entry: TimelineEntry) {
     const view = renderWithProviders(
       <MemoryRouter initialEntries={[`/factories/${factoryId}/user/threads/my-session`]}>
-        <Routes>
-          <Route
-            path="/factories/:factoryId/user/threads/:threadId"
-            element={<TranscriptEntries entries={[entry]} onApprove={() => {}} onRespond={() => {}} />}
-          />
-        </Routes>
+        <RouterSessionHost>
+          <Routes>
+            <Route
+              path="/factories/:factoryId/user/threads/:threadId"
+              element={<TranscriptEntries entries={[entry]} onApprove={() => {}} onRespond={() => {}} />}
+            />
+          </Routes>
+        </RouterSessionHost>
       </MemoryRouter>,
     );
     return { ...view, notice: within(screen.getByRole('group', { name: 'Waiting session' })) };

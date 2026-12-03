@@ -32,7 +32,7 @@ import { ProviderLogo } from '@mastra/playground-ui/domains/llm';
 import { IconAlignmentLeft } from '@mastra/playground-ui/icons/central/IconAlignmentLeft';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { IconBuildings } from '@mastra/playground-ui/icons/central/IconBuildings';
-import { IconCheckmark1 } from '@mastra/playground-ui/icons/central/IconCheckmark1';
+import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconExclamationTriangle } from '@mastra/playground-ui/icons/central/IconExclamationTriangle';
 import { IconFileText } from '@mastra/playground-ui/icons/central/IconFileText';
 import { IconGlobe } from '@mastra/playground-ui/icons/central/IconGlobe';
@@ -45,7 +45,7 @@ import { cn } from '@mastra/playground-ui/utils/cn';
 import type { MastraDBMessageMetadata, RequireApprovalEntry } from '@mastra/react';
 import { MessageFactory } from '@mastra/react/ui';
 import type { MessageRenderers, MessageStatusRenderers, DynamicToolPart, ToolInvocationPart } from '@mastra/react/ui';
-import { Loader2, GlobeLockIcon } from 'lucide-react';
+import { GlobeLockIcon } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useFormContext } from 'react-hook-form';
@@ -95,12 +95,13 @@ const ToolApprovalPrompt = ({ toolCallId, toolName }: { toolCallId: string; tool
       <div className="flex items-center gap-2">
         <Button
           variant="default"
+          icon={<IconCheckmark2Medium />}
           onClick={handleApprove}
           disabled={decided}
+          loading={pending === 'approve'}
           data-testid="agent-builder-chat-tool-approve"
           aria-label={`Approve ${toolName}`}
         >
-          <Icon>{pending === 'approve' ? <Loader2 className="animate-spin" /> : <IconCheckmark1 />}</Icon>
           Approve
         </Button>
         <Button
@@ -109,12 +110,8 @@ const ToolApprovalPrompt = ({ toolCallId, toolName }: { toolCallId: string; tool
           disabled={decided}
           data-testid="agent-builder-chat-tool-decline"
           aria-label={`Decline ${toolName}`}
+          loading={pending === 'decline'}
         >
-          {pending === 'decline' && (
-            <Icon>
-              <Loader2 className="animate-spin" />
-            </Icon>
-          )}
           Decline
         </Button>
       </div>
@@ -298,7 +295,7 @@ export const ErrorMessage = ({ error, onRetry }: { error: ParsedStreamError; onR
       data-testid="agent-builder-chat-error"
     >
       <div className="flex items-start gap-2.5">
-        <IconExclamationTriangle className="mt-0.5 size-4 shrink-0 text-warning-foreground" aria-hidden />
+        <IconExclamationTriangle className="mt-0.5 size-icon-md shrink-0 text-warning-foreground" aria-hidden />
         <div className="flex min-w-0 flex-col gap-1">
           <Txt as="p" variant="subheading" tone="ink">
             Something went wrong while building the agent.
@@ -342,7 +339,7 @@ export const ErrorMessage = ({ error, onRetry }: { error: ParsedStreamError; onR
           </div>
           <CollapsibleContent>
             <Code
-              className="max-h-48 overflow-auto rounded-md bg-sidebar p-2 text-caption break-all whitespace-pre-wrap text-muted-foreground"
+              className="max-h-48 overflow-auto rounded-md bg-nested p-2 text-caption break-all whitespace-pre-wrap text-muted-foreground"
               data-testid="agent-builder-chat-error-details"
               code={error.details}
             />

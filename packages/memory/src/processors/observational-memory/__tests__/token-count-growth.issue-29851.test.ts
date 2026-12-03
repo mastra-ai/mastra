@@ -113,7 +113,7 @@ describe('OM token counting work in long tool runs (#29851)', () => {
     expect(await new TokenCounter().countMessageAsync(fresh)).toBe(asyncCount);
   });
 
-  it('still recounts nested result, args, and modelOutput edits on the same objects', async () => {
+  it('recounts nested result, args, and modelOutput edits once the edit changes the content hash', async () => {
     const counter = new TokenCounter();
     const part = toolPart(1);
     const message = assistant([part]);
@@ -142,32 +142,27 @@ describe('OM token counting work in long tool runs (#29851)', () => {
 
   it('still counts image content in tool results as an attachment, and recounts when it changes', async () => {
     const counter = new TokenCounter();
+    const image = (width: number, height: number) => ({
+      type: 'media',
+      mediaType: 'image/png',
+      data: 'iVBORw0KGgo'.repeat(10),
+      providerMetadata: { mastra: { imageDimensions: { width, height } } },
+    });
     const part = toolPart(1);
-    part.toolInvocation.result = {
-      type: 'content',
-      value: [
-        { type: 'text', text: 'screenshot' },
-        { type: 'media', mediaType: 'image/png', data: 'iVBORw0KGgo'.repeat(10) },
-      ],
-    };
+    part.toolInvocation.result = { type: 'content', value: [{ type: 'text', text: 'screenshot' }, image(100, 100)] };
     const message = assistant([part]);
-    const withImage = await counter.countMessageAsync(message);
+    const small = await counter.countMessageAsync(message);
 
-    const textOnly = assistant([
-      {
-        ...toolPart(1),
-        toolInvocation: {
-          ...toolPart(1).toolInvocation,
-          result: { type: 'content', value: [{ type: 'text', text: 'screenshot' }] },
-        },
-      },
-    ]);
-    expect(withImage).not.toBe(await new TokenCounter().countMessageAsync(textOnly));
+    // Default estimator: a 100x100 image is low detail (85 tokens); 2048x2048 is high detail,
+    // scaled to 768x768 = 4 tiles (85 + 4 * 170 = 765). Counted as JSON instead, changing the
+    // dimensions would move the count by a token or two, and a stale cached estimate by none.
+    part.toolInvocation.result.value[1] = image(2048, 2048);
+    const large = await counter.countMessageAsync(message);
+    expect(large - small).toBe(680);
 
-    part.toolInvocation.result.value[1].data = 'iVBORw0KGgo'.repeat(4000);
     const fresh = JSON.parse(JSON.stringify(message));
     delete fresh.content.parts[0].providerMetadata;
-    expect(await counter.countMessageAsync(message)).toBe(await new TokenCounter().countMessageAsync(fresh));
+    expect(large).toBe(await new TokenCounter().countMessageAsync(fresh));
   });
 
   it('refreshes status when a background tool result lands while the step saves', async () => {
@@ -307,6 +302,56 @@ describe('OM token counting work in long tool runs (#29851)', () => {
 
     expect(context.buffered).toBe(true);
     expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  // From #30768: history reloaded from storage arrives as new objects. A count stored with it is
+  // read back instead of recounting, and an edit that replaces the content is counted again.
+  it('does not re-estimate unchanged history reloaded from storage, and recounts edited history', async () => {
+    const storage = new InMemoryMemory({ db: new InMemoryDB() });
+    await storage.saveThread({
+      thread: { id: 't', resourceId: 'r', createdAt: new Date(), updatedAt: new Date(), metadata: {} },
+    });
+    const om = new ObservationalMemory({
+      storage,
+      scope: 'thread',
+      observation: { model: 'test-model', messageTokens: 1_000_000_000, bufferTokens: false, bufferOnIdle: false },
+      reflection: { model: 'test-model', observationTokens: 1_000_000_000 },
+    });
+    const history = (payload: string) => ({
+      ...assistant([
+        {
+          type: 'tool-invocation',
+          toolInvocation: {
+            state: 'result',
+            toolCallId: 'history-call',
+            toolName: 'git_diff',
+            args: {},
+            result: { diff: payload },
+          },
+        },
+      ]),
+      id: 'history',
+    });
+    const original = `unique diff line ${Date.now()} `.repeat(4_000);
+    // Counted before it's saved, as the Agent does.
+    const saved = history(original);
+    new TokenCounter().countMessage(saved);
+    await storage.saveMessages({ messages: [saved] });
+
+    const estimates = vi.spyOn(TokenCounter.prototype, 'countString');
+    const largeEstimates = () => estimates.mock.calls.filter(([text]) => text.length > 10_000).length;
+
+    const first = await om.getStatus({ threadId: 't', resourceId: 'r' });
+    const reloaded = await om.getStatus({ threadId: 't', resourceId: 'r' });
+    expect(reloaded.pendingTokens).toBe(first.pendingTokens);
+    expect(largeEstimates()).toBe(0);
+
+    await storage.updateMessages({
+      messages: [{ id: 'history', content: history(`${original} and an edited tail`).content }],
+    });
+    const edited = await om.getStatus({ threadId: 't', resourceId: 'r' });
+    expect(largeEstimates()).toBe(1);
+    expect(edited.pendingTokens).toBeGreaterThan(first.pendingTokens);
   });
 
   it('serializes each prior tool result at most twice per step as a long tool run grows', async () => {

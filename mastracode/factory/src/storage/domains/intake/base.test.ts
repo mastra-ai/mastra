@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
+import { createLegacyIntakeTablesForTests } from '../../test-utils.js';
 import { FactoryProjectsStorage } from '../projects/base.js';
 import { DEFAULT_INTAKE_CONFIG, IntakeStorage } from './base.js';
 
@@ -90,6 +91,46 @@ describe('IntakeStorage', () => {
     expect(await storage.getConfig({ orgId: 'org2' })).toEqual(DEFAULT_INTAKE_CONFIG);
   });
 
+  it('adds sources on top of the selection, and a paused selection starts from nothing', async () => {
+    const storage = await makeStorage();
+    await storage.saveConfig({
+      orgId: 'org1',
+      config: { github: { enabled: true, sourceIds: ['a'] }, linear: { enabled: false, sourceIds: ['team'] } },
+    });
+
+    await storage.addSources({ orgId: 'org1', integrationId: 'github', sourceIds: ['b', 'a'] });
+    await storage.addSources({ orgId: 'org1', integrationId: 'linear', sourceIds: ['other'] });
+    await storage.addSources({ orgId: 'org2', integrationId: 'github', sourceIds: ['c'] });
+
+    expect(await storage.getConfig({ orgId: 'org1' })).toEqual({
+      github: { enabled: true, sourceIds: ['a', 'b'] },
+      linear: { enabled: true, sourceIds: ['other'] },
+    });
+    expect(await storage.getConfig({ orgId: 'org2' })).toEqual({ github: { enabled: true, sourceIds: ['c'] } });
+  });
+
+  it('keeps every source when repositories are linked at the same time', async () => {
+    const storage = await makeStorage();
+    await storage.saveConfig({ orgId: 'org1', config: { github: { enabled: true, sourceIds: ['a'] } } });
+
+    await Promise.all(
+      ['b', 'c', 'd'].map(id => storage.addSources({ orgId: 'org1', integrationId: 'github', sourceIds: [id] })),
+    );
+
+    expect((await storage.getConfig({ orgId: 'org1' })).github?.sourceIds?.toSorted()).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('adds sources once per migration, so a source removed afterwards stays removed', async () => {
+    const storage = await makeStorage();
+    const sourcesByOrg = async () => new Map([['org1', ['acme/repo']]]);
+    await storage.addSourcesOnce({ migration: 'seed', integrationId: 'github', sourcesByOrg });
+    await storage.saveConfig({ orgId: 'org1', config: { github: { enabled: false, sourceIds: null } } });
+
+    await storage.addSourcesOnce({ migration: 'seed', integrationId: 'github', sourcesByOrg });
+
+    expect(await storage.getConfig({ orgId: 'org1' })).toEqual({ github: { enabled: false, sourceIds: null } });
+  });
+
   describe('legacy per-member selections', () => {
     // File-backed so a per-member deployment can write rows, close, and a later boot folds them.
     function tempDatabaseUrl(): string {
@@ -102,6 +143,7 @@ describe('IntakeStorage', () => {
       const backend = new LibSQLFactoryStorage({ id: 'intake-test-legacy', url });
       backend.registerDomain(new IntakeStorage());
       await backend.init();
+      await createLegacyIntakeTablesForTests(backend);
       const now = new Date();
       try {
         for (const row of rows) {
@@ -202,6 +244,7 @@ describe('IntakeStorage', () => {
           factoryProjectId: 'proj-2',
           labels: null,
           createdAt: expect.any(Date),
+          approvedAt: null,
         },
       ]);
       expect(await storage.listBoundSourceIds({ ...binding, factoryProjectId: 'proj-1' })).toEqual([]);
@@ -218,6 +261,7 @@ describe('IntakeStorage', () => {
         factoryProjectId: 'proj-1',
         labels: null,
         createdAt: expect.any(Date),
+        approvedAt: null,
       });
 
       expect(await storage.clearBinding(binding)).toBeNull();
@@ -273,6 +317,7 @@ describe('IntakeStorage', () => {
           factoryProjectId: 'proj-1',
           labels: null,
           createdAt: expect.any(Date),
+          approvedAt: null,
         },
       ]);
     });
@@ -331,6 +376,42 @@ describe('IntakeStorage', () => {
         // Trimmed and de-duplicated case-insensitively, keeping the spelling the user typed first.
         { factoryProjectId: 'B', labels: ['Payments'] },
         { factoryProjectId: 'C', labels: ['mobile', 'ios'] },
+      ]);
+    });
+
+    it("records an admin's save as approval and keeps it through a later save that isn't one", async () => {
+      const storage = await makeStorage(undefined, { org1: ['A', 'B'] });
+      const alerts = { orgId: 'org1', integrationId: 'mastra-alerts', sourceId: 'org1' };
+      await storage.setSharedBinding({ ...alerts, factoryProjectId: 'A', labels: null, userId: 'member' });
+      await storage.setSharedBinding({
+        ...alerts,
+        factoryProjectId: 'B',
+        labels: ['x'],
+        userId: 'admin',
+        adminApproved: true,
+      });
+      const approval = async () =>
+        (await storage.listBindings({ orgId: 'org1', integrationId: 'mastra-alerts' })).map(b => [
+          b.factoryProjectId,
+          b.approvedAt instanceof Date,
+        ]);
+      expect(await approval()).toEqual([
+        ['A', false],
+        ['B', true],
+      ]);
+
+      // An admin saving the stored binding again approves it; a save that isn't an admin's revokes nothing.
+      await storage.setSharedBinding({
+        ...alerts,
+        factoryProjectId: 'A',
+        labels: null,
+        userId: 'admin',
+        adminApproved: true,
+      });
+      await storage.setSharedBinding({ ...alerts, factoryProjectId: 'B', labels: ['y'], userId: 'member' });
+      expect(await approval()).toEqual([
+        ['A', true],
+        ['B', true],
       ]);
     });
 
@@ -418,19 +499,19 @@ describe('IntakeStorage', () => {
       const backend = new LibSQLFactoryStorage({ id: 'intake-test-legacy-bindings', url });
       backend.registerDomain(new IntakeStorage());
       await backend.init();
+      await createLegacyIntakeTablesForTests(backend);
       try {
         await backend.ops.deleteMany('intake_source_subscriptions', {});
         await backend.ops.deleteMany('intake_data_migrations', {});
-        for (const [integrationId, sourceId, factoryProjectId, board] of [
-          ['jira', 'OPS', 'proj-1', 'work'],
-          ['linear', 'team-1', 'proj-2', null],
+        for (const [integrationId, sourceId, factoryProjectId] of [
+          ['jira', 'OPS', 'proj-1'],
+          ['linear', 'team-1', 'proj-2'],
         ] as const) {
           await backend.ops.insertOne('intake_source_bindings', {
             org_id: 'org1',
             integration_id: integrationId,
             source_id: sourceId,
             factory_project_id: factoryProjectId,
-            board,
             created_by_user_id: 'alice',
             created_at: legacyCreatedAt,
             updated_at: legacyCreatedAt,
@@ -465,6 +546,8 @@ describe('IntakeStorage', () => {
           factoryProjectId: 'proj-1',
           labels: null,
           createdAt: legacyCreatedAt,
+          // Saved before approval existed: inert for an integration whose bindings need an admin.
+          approvedAt: null,
         },
         {
           integrationId: 'linear',
@@ -472,6 +555,7 @@ describe('IntakeStorage', () => {
           factoryProjectId: 'proj-2',
           labels: null,
           createdAt: legacyCreatedAt,
+          approvedAt: null,
         },
       ]);
     });
@@ -515,6 +599,51 @@ describe('IntakeStorage', () => {
       ]);
       // The old collection is left exactly as the earlier build wrote it, for a rollback.
       expect(await legacyRows(url)).toEqual(before);
+    });
+  });
+
+  describe('a database created by this release', () => {
+    it('never gets the pre-upgrade intake tables, and keeps selections and bindings across reboots', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'intake-fresh-'));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const url = `file:${join(dir, 'intake.db')}`;
+      const config = { github: { enabled: true, sourceIds: ['acme/app'] } };
+
+      const firstBoot = await makeStorage(url, { org1: ['proj-1'] });
+      await firstBoot.saveConfig({ orgId: 'org1', config });
+      await firstBoot.setBinding({
+        orgId: 'org1',
+        integrationId: 'linear',
+        sourceId: 'team-1',
+        factoryProjectId: 'proj-1',
+        userId: 'user1',
+      });
+      await firstBoot.dangerouslyClearAll();
+      await firstBoot.saveConfig({ orgId: 'org1', config });
+      await firstBoot.setBinding({
+        orgId: 'org1',
+        integrationId: 'linear',
+        sourceId: 'team-1',
+        factoryProjectId: 'proj-1',
+        userId: 'user1',
+      });
+
+      const secondBoot = await makeStorage(url);
+      expect(await secondBoot.getConfig({ orgId: 'org1' })).toEqual(config);
+      expect(await secondBoot.listBindings({ orgId: 'org1' })).toMatchObject([
+        { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: 'proj-1', labels: null },
+      ]);
+
+      const backend = new LibSQLFactoryStorage({ id: 'intake-test-fresh-read', url });
+      try {
+        for (const table of ['intake_settings', 'intake_source_bindings']) {
+          expect(await backend.collectionExists(table), table).toBe(false);
+        }
+        expect(await backend.collectionExists('intake_source_subscriptions')).toBe(true);
+        expect(await backend.collectionExists('intake_data_migrations')).toBe(true);
+      } finally {
+        await backend.close();
+      }
     });
   });
 });

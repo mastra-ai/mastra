@@ -3,7 +3,7 @@ import { Steps } from './steps';
 import { Button } from '@/ds/components/Button';
 import { CodeBlock } from '@/ds/components/CodeBlock';
 import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
-import { IconKey1 } from '@/ds/icons/central/IconKey1';
+import { IconKey2 } from '@/ds/icons/central/IconKey2';
 
 const meta: Meta<typeof Steps> = {
   title: 'Navigation/Steps/Guide',
@@ -30,8 +30,7 @@ export const Default: Story = {
     <Steps>
       <Steps.Step title="Create an API key">
         <div>
-          <Button variant="primary" size="md">
-            <IconKey1 />
+          <Button icon={<IconKey2 />} variant="primary" size="md">
             Create API key
           </Button>
         </div>

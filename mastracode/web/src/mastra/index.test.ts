@@ -65,6 +65,8 @@ describe('platform entry (src/mastra/index.ts)', () => {
       'SLACK_APP_SIGNING_SECRET',
       'SLACK_APP_TOKEN',
       'MASTRACODE_DISPATCH_MAX_IN_FLIGHT',
+      'MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT',
+      'FACTORY_BOARD_ENGINE',
     ]) {
       vi.stubEnv(name, '');
     }
@@ -107,78 +109,68 @@ describe('platform entry (src/mastra/index.ts)', () => {
 
   it('forwards the dispatcher concurrency environment setting to the factory', { timeout: 60_000 }, async () => {
     vi.stubEnv('MASTRACODE_DISPATCH_MAX_IN_FLIGHT', '7');
+    vi.stubEnv('MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT', '0');
     await import('./index.js');
 
     expect(factoryConfigs).toHaveLength(1);
-    expect(factoryConfigs[0]?.dispatcher).toEqual({ maxInFlight: 7 });
+    expect(factoryConfigs[0]?.dispatcher).toEqual({ maxInFlight: 7, maxInteractiveInFlight: 0 });
   });
 
-  it('uses the installed GitHub rules to retriage linked issue updates without moving their stage', async () => {
+  it(
+    'keeps the default board engine when FACTORY_BOARD_ENGINE is unset or dispatcher',
+    { timeout: 60_000 },
+    async () => {
+      await import('./index.js');
+      vi.resetModules();
+      vi.stubEnv('FACTORY_BOARD_ENGINE', 'dispatcher');
+      await import('./index.js');
+
+      expect(factoryConfigs).toHaveLength(2);
+      expect(factoryConfigs[0]).not.toHaveProperty('boardEngine');
+      expect(factoryConfigs[1]).not.toHaveProperty('boardEngine');
+    },
+  );
+
+  it('runs boards on the workflow engine when FACTORY_BOARD_ENGINE is workflow', { timeout: 60_000 }, async () => {
+    vi.stubEnv('FACTORY_BOARD_ENGINE', ' workflow ');
+    const { createWorkflowBoardEngine } = await import('@mastra/factory');
+    await import('./index.js');
+
+    expect(factoryConfigs).toHaveLength(1);
+    expect(factoryConfigs[0]?.boardEngine).toBe(createWorkflowBoardEngine);
+  });
+
+  it('refuses to boot on an unknown FACTORY_BOARD_ENGINE', { timeout: 60_000 }, async () => {
+    vi.stubEnv('FACTORY_BOARD_ENGINE', 'workflows');
+
+    await expect(import('./index.js')).rejects.toThrow(
+      'FACTORY_BOARD_ENGINE must be "dispatcher" or "workflow", got "workflows".',
+    );
+    expect(factoryConfigs).toHaveLength(0);
+  });
+
+  it('uses the installed GitHub rules, which run Triage once instead of on every issue edit or comment', async () => {
     vi.stubEnv('GITHUB_APP_ID', '123');
     vi.stubEnv('GITHUB_APP_PRIVATE_KEY', 'test-private-key');
     vi.stubEnv('GITHUB_APP_CLIENT_ID', 'client-id');
     vi.stubEnv('GITHUB_APP_CLIENT_SECRET', 'client-secret');
     vi.stubEnv('GITHUB_APP_SLUG', 'factory-app');
     vi.stubEnv('GITHUB_APP_WEBHOOK_SECRET', 'test-webhook-secret');
-    const { factoryConfigVersion } = await import('./index.js');
+    await import('./index.js');
     const { GithubIntegration } = await import('@mastra/factory/integrations/github/integration');
+    const { defaultGithubRules } = await import('@mastra/factory/integrations/github/default-rules');
     const github = factoryConfigs[0]?.integrations?.find(
       (integration): integration is InstanceType<typeof GithubIntegration> => integration instanceof GithubIntegration,
     );
     expect(github).toBeDefined();
     if (!github) throw new Error('Expected the configured GitHub integration');
-    const item = {
-      id: 'issue-42',
-      source: 'github-issue' as const,
-      sourceKey: 'github-issue:42',
-      parentWorkItemId: null,
-      title: 'Issue 42',
-      url: 'https://github.com/acme/repo/issues/42',
-      stages: ['planning'],
-    };
-    const base = {
-      tenant: { orgId: 'org-1', projectId: 'project-1' },
-      actor: { type: 'github' as const, login: 'contributor', trusted: true, factoryAuthored: false },
-      causalChain: [],
-      configVersion: factoryConfigVersion,
-      factory: { createdAt: '2030-01-01T00:00:00.000Z' },
-      repository: { id: 10, fullName: 'acme/repo' },
-      item,
-      board: 'work' as const,
-      itemRevision: 3,
-    };
 
-    const { issueEdited, issueCommentCreated } = github.rules;
-
-    expect(
-      issueEdited?.({
-        ...base,
-        ingress: { type: 'github', id: '7:issue-update' },
-        cause: 'github.issueEdited',
-        event: 'issueEdited',
-        deliveryId: 'issue-update',
-        issue: { number: 42, title: 'Issue 42', url: item.url },
-        issueChange: { title: false, body: true },
-      }),
-    ).toMatchObject({
-      type: 'invokeSkill',
-      idempotencyKey: '7:issue-update:factory-triage',
-    });
-    expect(
-      issueCommentCreated?.({
-        ...base,
-        ingress: { type: 'github', id: '7:comment-created' },
-        cause: 'github.issueCommentCreated',
-        event: 'issueCommentCreated',
-        deliveryId: 'comment-created',
-        issue: { number: 42, title: 'Issue 42', url: item.url },
-        issueComment: { id: 100, author: 'contributor', body: 'New lead' },
-      }),
-    ).toMatchObject({
-      type: 'invokeSkill',
-      idempotencyKey: '7:comment-created:factory-triage',
-    });
-    expect(item.stages).toEqual(['planning']);
+    // The entry overrides none of Factory's GitHub rules: a new issue is filed and triaged, and later
+    // edits or comments on it start no Triage run of their own.
+    expect(github.rules).toEqual(defaultGithubRules);
+    expect(github.rules.issueOpened).toBeTypeOf('function');
+    expect(github.rules.issueEdited).toBeNull();
+    expect(github.rules.issueCommentCreated).toBeNull();
   });
 
   it('installs no GitHub rule overrides on whichever integration is installed', { timeout: 60_000 }, async () => {

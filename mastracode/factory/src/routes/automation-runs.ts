@@ -15,17 +15,16 @@
  * tenant user.
  */
 
+import type { AuditAction, AuditTarget } from '@internal/factory-contract';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
-import type { Context } from 'hono';
 
+import type { Context } from 'hono';
 import { boardForWorkItem, createBoardRegistry } from '../boards/index.js';
 import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
 import { workLaneForRole } from '../boards/legacy-plan-role.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
-import type { AuditAction } from '../storage/domains/audit/actions.js';
-import type { AuditTarget } from '../storage/domains/audit/base.js';
 import type { AuditEmitter, AuditRecorder } from '../storage/domains/audit/domain.js';
 import { auditRequestContext } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -79,8 +78,6 @@ export interface AutomationRunRoutesDeps extends RouteDependencies {
   projects: FactoryProjectsStorage;
   /** Work-items domain backing `commitRuleEvaluation`. */
   workItems: WorkItemsStorage;
-  /** Config version stamped on the committed rule evaluation. */
-  configVersion: string;
   /** The project's boards, whose phases name the roles a run can start in; defaults to the built-in boards. */
   boards?: BoardRegistry | ProjectBoardSource;
 }
@@ -183,7 +180,7 @@ export class AutomationRunRoutes extends Route<AutomationRunRoutesDeps> {
   }
 
   routes(): ApiRoute[] {
-    const { workItems, configVersion } = this.deps;
+    const { workItems } = this.deps;
     const contract = FACTORY_ROUTE_CONTRACTS.workItemAutomationRun;
 
     return [
@@ -240,8 +237,7 @@ export class AutomationRunRoutes extends Route<AutomationRunRoutesDeps> {
             orgId: resolved.orgId,
             factoryProjectId: resolved.factoryProjectId,
             workItemId: item.id,
-            ingress: { identity: idempotencyKey, triggerType: 'external-orchestrator.invoke-skill' },
-            configVersion,
+            ingress: { identity: idempotencyKey },
             expectedRevision: request.expectedRevision,
             actor: { type: 'system', id: 'factory-external-orchestrator' },
             outcome: { status: 'accepted' },

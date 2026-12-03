@@ -34,6 +34,7 @@ interface AgentGenerateResult {
   totalUsage?: Record<string, unknown>;
   reasoningText?: string;
   traceId?: string;
+  spanId?: string;
   error?: Error;
   scoringData?: ScoringData;
 }
@@ -506,6 +507,7 @@ async function executeAgent(
       output: trimmedOutput,
       error: conversation && result.error ? { message: result.error.message, stack: result.error.stack } : null,
       traceId,
+      spanId: result.spanId ?? null,
       scorerInput: scoringData?.input,
       scorerOutput: scoringData?.output,
       ...(toolMockReport ? { toolMockReport } : {}),

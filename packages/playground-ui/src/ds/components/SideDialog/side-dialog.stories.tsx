@@ -1,6 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Icon } from '../../icons/Icon';
 import { Button } from '../Button';
 import { Section } from '../Section';
 import { TextAndIcon } from '../Text';
@@ -11,7 +10,7 @@ import { IconFileArrowRightIn } from '@/ds/icons/central/IconFileArrowRightIn';
 import { IconHashtag } from '@/ds/icons/central/IconHashtag';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { IconTag } from '@/ds/icons/central/IconTag';
-import { IconTrashCan } from '@/ds/icons/central/IconTrashCan';
+import { TrashIcon } from '@/ds/icons/TrashIcon';
 
 const meta: Meta<typeof SideDialog> = {
   title: 'Layout/SideDialog',
@@ -82,16 +81,10 @@ const DetailDialogDemo = ({ level = 1 }: { level?: 1 | 2 | 3 }) => {
             onNext={index < items.length - 1 ? () => setIndex(index + 1) : undefined}
           />
           <div className="ml-auto flex items-center gap-2">
-            <Button size="sm">
-              <Icon>
-                <IconPencil />
-              </Icon>
+            <Button icon={<IconPencil />} size="sm">
               Edit
             </Button>
-            <Button size="sm">
-              <Icon>
-                <IconTrashCan />
-              </Icon>
+            <Button icon={<TrashIcon />} size="sm">
               Delete
             </Button>
           </div>

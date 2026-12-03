@@ -7,7 +7,7 @@ description: "Browse Hetzner model IDs, capabilities, and context windows. Learn
 
 # <img src="https://models.dev/logos/hetzner.svg" alt="Hetzner logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Hetzner
 
-Access 2 Hetzner models through Mastra's model router. Authentication is handled automatically using the `HETZNER_API_KEY` environment variable.
+Access 5 Hetzner models through Mastra's model router. Authentication is handled automatically using the `HETZNER_API_KEY` environment variable.
 
 Learn more in the [Hetzner documentation](https://experiments.hetzner.com).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "hetzner/Qwen/Qwen3.6-35B-A3B-FP8"
+  model: "hetzner/Aleph-Alpha/Kolibri-1"
 });
 
 // Generate a response
@@ -46,8 +46,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 <ProviderModelsTable
   models={[
   {
-    "model": "hetzner/Qwen/Qwen3.6-35B-A3B-FP8",
-    "imageInput": true,
+    "model": "hetzner/Aleph-Alpha/Kolibri-1",
+    "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
@@ -58,14 +58,26 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": null
   },
   {
-    "model": "hetzner/Qwen3.8-27B",
+    "model": "hetzner/zai-org/GLM-5.3",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "hetzner/zai-org/GLM-5.3-Flash",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
     "inputCost": null,
     "outputCost": null
   }
@@ -85,8 +97,8 @@ const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
   model: {
-    url: "https://inference.hetzner.com/api/v1",
-    id: "hetzner/Qwen/Qwen3.6-35B-A3B-FP8",
+    url: "https://inference.hetzner.com/v1",
+    id: "hetzner/Aleph-Alpha/Kolibri-1",
     apiKey: process.env.HETZNER_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -106,8 +118,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.task === "complex";
     return useAdvanced
-      ? "hetzner/Qwen3.8-27B"
-      : "hetzner/Qwen/Qwen3.6-35B-A3B-FP8";
+      ? "hetzner/zai-org/GLM-5.3-Flash"
+      : "hetzner/Aleph-Alpha/Kolibri-1";
   }
 });
 ```

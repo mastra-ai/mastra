@@ -1,22 +1,29 @@
+import {
+  DEFAULT_BOARD_ID,
+  isOpenPullRequestSource,
+  isPullRequestCard,
+  pullRequestSourceNumber,
+  pullRequestSources,
+  reviewedPullRequest,
+  trustedPullRequestSource,
+  workItemBranch,
+  workItemBranchSource,
+} from '@internal/factory-contract';
 import type {
+  BoardPhaseKind,
   FactoryRuleBoardClosure,
   FactoryRuleBoardFlow,
   FactoryRuleIntakeTarget,
   FactoryRulePhaseContext,
-} from '../rules/types.js';
+  SourcedItem,
+  WorkItemSourceRow,
+} from '@internal/factory-contract';
+export { sourceExternalId } from '@internal/factory-contract';
 import type { Card } from '../storage/domains/work-items/base.js';
 import type { MetricsPhaseOutcomes } from '../storage/domains/work-items/metrics.js';
-import type { WorkItemSourceRow } from '../storage/domains/work-items/work-item-schema.js';
-import { workItemBranch, workItemBranchSource } from '../work-item-branch.js';
-import { DEFAULT_BOARD_ID } from './default-board.js';
 import { REVIEW_CONTEXT } from './define-board.js';
-import type {
-  BoardEventIntegration,
-  BoardEventRules,
-  BoardPhase,
-  BoardPhaseKind,
-  BoardToolResultRuleHandler,
-} from './define-board.js';
+import type { BoardEventIntegration, BoardEventRules, BoardPhase, BoardToolResultRuleHandler } from './define-board.js';
+import { workStageCarries } from './legacy-plan-role.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
 import { reviewBoard } from './review.js';
 import { workBoard } from './work.js';
@@ -35,6 +42,28 @@ export interface PhaseSemantics {
  */
 export function boardForWorkItem(item: Pick<Card, 'board'>): string {
   return item.board ?? DEFAULT_BOARD_ID;
+}
+
+/**
+ * Whether a run in `role` is the one working the card in `stage`: the phase runs in that context.
+ * A Work card planned before Planning ran in the `work` context still holds its `plan` session.
+ */
+export function roleWorksPhase(board: InstalledBoard | undefined, stage: string, role: string): boolean {
+  const phase = board?.phases[stage];
+  if (phase?.kind !== 'working') return false;
+  return phase.runner.context === role || workStageCarries(board, stage, role, undefined) === true;
+}
+
+/** The phase a run in `role` works the card in; none while the card rests or another context works it. */
+export function phaseWorkedBy(
+  boards: Pick<BoardRegistry, 'get'>,
+  item: Pick<Card, 'board' | 'stages'>,
+  role: string,
+): Extract<BoardPhase<string>, { kind: 'working' }> | undefined {
+  const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
+  const board = boards.get(boardForWorkItem(item));
+  const phase = stage === undefined ? undefined : board?.phases[stage];
+  return phase?.kind === 'working' && roleWorksPhase(board, stage!, role) ? phase : undefined;
 }
 
 const flows = new WeakMap<object, FactoryRuleBoardFlow>();
@@ -186,65 +215,11 @@ export function withBoardFlow(
   return item ? { flow: cardBoardFlow(boards, item) } : {};
 }
 
-interface SourcedItem {
-  readonly workItem?: { readonly sources?: readonly WorkItemSourceRow[] } | null;
-}
-
-/**
- * A card whose own primary source is a pull or merge request: an outside contributor's
- * PR filed on its own card, or a PR card filed before PRs attached to their issue's card.
- * An issue card with an attached PR is not one; see {@link hasPullRequest}.
- */
-export function isPullRequestCard(item: { readonly source: string }): boolean {
-  return item.source === 'github-pr' || item.source === 'gitlab-pr';
-}
-
-/** Every pull or merge request source on a card, oldest first. */
-export function pullRequestSources(item: SourcedItem): WorkItemSourceRow[] {
-  return (item.workItem?.sources ?? []).filter(source => source.sourceType === 'pull-request');
-}
-
 /** Whether a card carries a pull or merge request: its own, or one attached to its issue. */
 export function hasPullRequest(item: SourcedItem & { readonly source?: string }): boolean {
   return (
     (item.source !== undefined && isPullRequestCard({ source: item.source })) || pullRequestSources(item).length > 0
   );
-}
-
-/** The provider number (GitHub PR number, GitLab MR IID) a pull request source names. */
-export function pullRequestSourceNumber(source: Pick<WorkItemSourceRow, 'metadata'>): number | undefined {
-  const metadata = source.metadata ?? {};
-  const value = metadata.githubPullRequestNumber ?? metadata.gitlabMergeRequestIid ?? metadata.number;
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
-}
-
-function openSource(source: Pick<WorkItemSourceRow, 'state' | 'metadata'>): boolean {
-  const state = source.state ?? source.metadata?.state;
-  return state !== 'closed' && state !== 'merged' && source.metadata?.merged !== true;
-}
-
-/**
- * The pull request a PR review pass on this card reviews: the one the card's
- * `openPullRequestNumber` names, else the newest open one, else the newest one.
- */
-export function reviewedPullRequest(
-  item: SourcedItem & { readonly metadata?: Record<string, unknown> | null },
-): WorkItemSourceRow | undefined {
-  const sources = pullRequestSources(item);
-  const pointer = item.metadata?.openPullRequestNumber;
-  return (
-    (typeof pointer === 'number' ? sources.find(source => pullRequestSourceNumber(source) === pointer) : undefined) ??
-    sources.findLast(openSource) ??
-    sources.at(-1)
-  );
-}
-
-/** The newest still-open pull request on a card other than `except`, for re-pointing `openPullRequestNumber`. */
-export function newestOpenPullRequestNumber(item: SourcedItem, except?: number): number | null {
-  const open = pullRequestSources(item).filter(
-    source => openSource(source) && pullRequestSourceNumber(source) !== except,
-  );
-  return (open.length ? pullRequestSourceNumber(open.at(-1)!) : undefined) ?? null;
 }
 
 interface SessionedItem {
@@ -268,15 +243,19 @@ export function cardOwnsBranch(item: SessionedItem & BranchedItem, headBranch: s
   return buildBranch === headBranch || Object.values(item.sessions).some(session => session?.branch === headBranch);
 }
 
-/** The newest open pull request the card's own sessions opened, other than `except`. */
+/**
+ * The newest open pull request the card's own sessions opened, other than `except`. A branch name
+ * is anyone's to pick, so an outsider's pull request on the card's branch name never counts.
+ */
 export function newestOwnedOpenPullRequestNumber(
-  item: SourcedItem & SessionedItem & BranchedItem,
+  item: SourcedItem & SessionedItem & BranchedItem & { readonly metadata?: Record<string, unknown> | null },
   except?: number,
 ): number | null {
   const open = pullRequestSources(item).filter(
     source =>
-      openSource(source) &&
+      isOpenPullRequestSource(source) &&
       pullRequestSourceNumber(source) !== except &&
+      trustedPullRequestSource(item, source) &&
       typeof source.metadata?.headBranch === 'string' &&
       cardOwnsBranch(item, source.metadata.headBranch),
   );
@@ -528,7 +507,12 @@ export function boundChangeRequestNumber(boards: Pick<BoardRegistry, 'get'>, ite
   const number = reviewedChangeRequest({ ...item, source })?.number;
   if (number !== undefined) return String(number);
   // A GitHub key ends in its number (`github-pr:34`); a GitLab key is encoded, so its digits mean nothing.
-  return source === 'github-pr' ? /(\d+)$/.exec(item.externalSource?.externalId ?? '')?.[1] : undefined;
+  return source === 'github-pr' ? trailingDigits(item.externalSource?.externalId ?? '') : undefined;
 }
 
-export { sourceExternalId } from '../work-items/source-external-id.js';
+/** The run of digits ending `value`, scanned from the end so it stays linear (unlike an unanchored `/(\d+)$/`). */
+function trailingDigits(value: string): string | undefined {
+  let start = value.length;
+  while (start > 0 && value.charCodeAt(start - 1) >= 48 && value.charCodeAt(start - 1) <= 57) start--;
+  return start < value.length ? value.slice(start) : undefined;
+}
