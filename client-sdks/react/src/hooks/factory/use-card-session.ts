@@ -18,7 +18,10 @@ export interface DraftCard {
   board: InstalledBoardInfo | undefined;
 }
 
-/** The card a draft starts a session for, once its board's catalog has loaded, and that board. */
+/**
+ * The card a draft starts a session for, once its board's catalog has loaded, and that board.
+ * A route loader can prefetch it with `workItemQueryOptions` and `boardCatalogQueryOptions`.
+ */
 export function useDraftCard(factoryProjectId: string | undefined, workItemId: string | undefined): DraftCard {
   const card = useWorkItemQuery(factoryProjectId, workItemId);
   const catalog = useBoardCatalog(factoryProjectId);
@@ -38,7 +41,10 @@ export interface SessionCard {
   boardsFailed: boolean;
 }
 
-/** The card holding the thread `threadId` of session `sessionId`. */
+/**
+ * The card holding the thread `threadId` of session `sessionId`.
+ * A route loader can prefetch it with `sessionWorkItemsQueryOptions` and `boardCatalogQueryOptions`.
+ */
 export function useSessionCard(
   factoryProjectId: string | undefined,
   sessionId: string | undefined,

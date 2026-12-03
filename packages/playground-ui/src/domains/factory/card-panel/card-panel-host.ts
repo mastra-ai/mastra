@@ -17,13 +17,6 @@ export interface CardSourceDescriptionQuery {
   isError: boolean;
 }
 
-/** The repository a session started from a card would work in. */
-export interface CardRepositoryState {
-  repository: CardPanelRepository | undefined;
-  loading: boolean;
-  failed: boolean;
-}
-
 export interface CardWorkspaceSlots {
   repository?: { slug: string; provider: 'github' | 'gitlab' };
   changeRequest?: { badge: ReactNode; status: PullRequestStatus | undefined };

@@ -1,4 +1,3 @@
-import type { DraftCard } from '@mastra/react/hooks/factory';
 import type { ReactNode } from 'react';
 
 import { NO_SESSION_CARD, SessionCardContext } from '../card-panel/session-card-context';
@@ -8,7 +7,7 @@ import { WorkspaceFilesToggle } from '../session/frame/workspace-files-toggle';
 import type { WorkspacePanelPage, WorkspaceViewerRenderer } from '../session/frame/workspace-panel-context';
 import { WorkspacePanelDock } from '../session/frame/workspace-panel-dock';
 import { useCardDraftFrame } from './use-card-draft-frame';
-import type { CardDraftFrameValues } from './use-card-draft-frame';
+import type { CardDraftFrameCard } from './use-card-draft-frame';
 import { useCardSessionFrame } from './use-card-session-frame';
 import type { CardSessionFrameOptions } from './use-card-session-frame';
 
@@ -48,26 +47,26 @@ export function SessionFrame({
 
 /**
  * One frame for a card's draft and the thread it starts, so a Start keeps the header and panel
- * mounted. The host reads the data (`useSessionCard`, `useDraftCard`) and passes the results in;
+ * mounted. The host reads the data (`useSessionCard`, `useDraftCard`) and passes the values in;
  * the frame hands `sessionCard` to the thread below it through `SessionCardContext`. Needs a
- * `CardPanelHostContext` above it.
+ * `CardPanelHostContext` above it, and `SessionHost.workItemId` set on a card's draft.
  */
 export function CardSessionFrame({
   draft,
-  draftRepository,
+  draftOverview,
   renderViewer,
   children,
   ...options
 }: CardSessionFrameOptions & {
-  /** The card the route drafts a session for, from `useDraftCard`; absent off a card's draft. */
-  draft?: DraftCard;
-  /** The repository the draft's session would start in. */
-  draftRepository?: CardDraftFrameValues['repository'];
+  /** The card the route drafts a session for; absent off a card's draft. */
+  draft?: CardDraftFrameCard;
+  /** The draft panel's body: `CardDraftOverview`, or `CardDraftOverview.Skeleton` while the host reads. */
+  draftOverview?: ReactNode;
   renderViewer?: WorkspaceViewerRenderer;
   children: ReactNode;
 }) {
   const thread = useCardSessionFrame(options);
-  const slots = useCardDraftFrame(draft, { repository: draftRepository, viewerId: options.viewerId }) ?? thread;
+  const slots = useCardDraftFrame(draft, { overview: draftOverview, viewerId: options.viewerId }) ?? thread;
   return (
     <SessionCardContext.Provider value={options.sessionCard ?? NO_SESSION_CARD}>
       <SessionFrame slots={slots} renderViewer={renderViewer}>

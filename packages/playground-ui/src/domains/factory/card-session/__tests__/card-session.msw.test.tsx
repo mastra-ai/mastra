@@ -205,10 +205,14 @@ const draftStart = (): CardDraftStart => ({ ready: true, start: vi.fn(), ownsSes
 const draftHost = () => sessionHost({ routeKind: 'card-draft', workItemId: 'w1', draftSessionId: 'draft-1' });
 
 function CardDraftPage() {
-  const draft = useDraftCard(FP, 'w1');
+  const { item, board } = useDraftCard(FP, 'w1');
   return (
-    <CardSessionFrame draft={draft}>
-      <CardDraftView draft={draft} start={draftStart()} emptyThreadState={<p>No messages yet</p>} />
+    <CardSessionFrame draft={{ item, board }}>
+      {item ? (
+        <CardDraftView item={item} board={board} start={draftStart()} emptyThreadState={<p>No messages yet</p>} />
+      ) : (
+        <CardDraftView.Skeleton />
+      )}
     </CardSessionFrame>
   );
 }

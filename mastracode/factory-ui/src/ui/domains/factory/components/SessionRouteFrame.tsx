@@ -9,8 +9,8 @@ import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 import { renderFactoryWorkspaceViewer } from '../../workspace-viewer/context/WorkspaceFilesProvider';
 import { UserSessionSharing } from '../../workspaces/components/UserSessionSharing';
-import { useCardRepositoryState } from '../hooks/useCardRepositoryState';
 import { useOpenSession } from '../hooks/useOpenSession';
+import { CardDraftPanelOverview } from './CardDraftPanelOverview';
 import { RouterCardPanelHost } from './RouterCardPanelHost';
 import { SessionContextMenu } from './SessionContextMenu';
 import { ThreadSubscriptionsRefresh } from './ThreadSubscriptionsRefresh';
@@ -24,7 +24,6 @@ export function SessionRouteFrame({ children }: { children: ReactNode }) {
   const { session, isUserThread, title, loading } = useOpenSession();
   const { workItemId, sessionId, threadId } = useSessionHost();
   const draft = useDraftCard(factoryId, workItemId);
-  const draftRepository = useCardRepositoryState(factoryId, workItemId ? draft.item : undefined);
   const sessionCard = useSessionCard(factoryId, sessionId, threadId);
   const projectFailed = useFactoryQuery(factoryId).isLoadingError;
   const viewerId = useFactoryAuth().data?.user?.userId;
@@ -32,8 +31,12 @@ export function SessionRouteFrame({ children }: { children: ReactNode }) {
   return (
     <RouterCardPanelHost factoryId={factoryId}>
       <CardSessionFrame
-        draft={workItemId ? draft : undefined}
-        draftRepository={draftRepository}
+        draft={workItemId ? { item: draft.item, board: draft.board } : undefined}
+        draftOverview={
+          workItemId && draft.item ? (
+            <CardDraftPanelOverview factoryId={factoryId} item={draft.item} catalog={draft.catalog} />
+          ) : undefined
+        }
         sessionCard={sessionCard}
         workspacePath={workspacePath}
         projectFailed={projectFailed}

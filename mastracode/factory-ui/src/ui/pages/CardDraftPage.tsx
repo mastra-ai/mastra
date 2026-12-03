@@ -1,3 +1,4 @@
+import { buttonVariants } from '@mastra/playground-ui/components/Button';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { CardDraftView } from '@mastra/playground-ui/domains/factory/card-session';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
@@ -10,12 +11,13 @@ import { useFactoryAuth } from '../../hooks/useFactoryAuth';
 import { useDraftModelGuards } from '../domains/chat/hooks/useDraftModelGuards';
 import { useStartCardSessionFromDraft } from '../domains/factory/hooks/useStartCardSessionFromDraft';
 import { settingsSectionPath } from '../domains/settings/settingsSections';
+import { factoryHomePath } from '../domains/workspaces/services/factoryPaths';
 
 export function CardDraftPage({ workItemId }: { workItemId: string }) {
   const { factoryId = '', workItemId: routedWorkItemId } = useParams<{ factoryId: string; workItemId?: string }>();
   const guards = useDraftModelGuards(factoryId, 'factory');
   const draft = useDraftCard(factoryId, workItemId);
-  const { item } = draft;
+  const { card, item, board } = draft;
   const factory = guards.activeFactory;
   const unconfigured = guards.missingModel || guards.missingCredential !== undefined;
   const drafting = Boolean(routedWorkItemId && item && factory && !unconfigured);
@@ -27,13 +29,34 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
   );
   const viewerId = useFactoryAuth().data?.user?.userId;
 
+  // While the route is the card's draft, this page picks what shows; once the started thread owns
+  // the route, the view stays mounted on the card it already has, so the transcript does too.
+  if (routedWorkItemId) {
+    if (card.isLoadingError) {
+      return <CardDraftView.Error message={card.error.message} onRetry={() => void card.refetch()} />;
+    }
+    if (card.data === null) {
+      return (
+        <CardDraftView.NotFound
+          backSlot={
+            <Link to={factoryHomePath({ id: factoryId })} className={buttonVariants({ variant: 'primary' })}>
+              Back to the board
+            </Link>
+          }
+        />
+      );
+    }
+    if (!factory) return <CardDraftView.Skeleton />;
+  }
+  if (!item) return <CardDraftView.Skeleton />;
+
   return (
     <CardDraftView
-      draft={draft}
+      item={item}
+      board={board}
       start={draftStart}
       viewerId={viewerId}
       emptyThreadState={<EmptyThreadState />}
-      pending={!factory}
       unconfigured={card => (unconfigured ? <DraftStart heading={card.title} guards={guards} /> : undefined)}
       notices={
         <>

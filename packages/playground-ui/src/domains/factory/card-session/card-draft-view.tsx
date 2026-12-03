@@ -1,6 +1,6 @@
 import { cardThreadSession } from '@internal/factory-contract';
 import type { WorkItem } from '@internal/factory-contract';
-import type { DraftCard } from '@mastra/react/hooks/factory';
+import type { InstalledBoardInfo } from '@mastra/client-js';
 import { useEffect, useEffectEvent } from 'react';
 import type { ReactNode } from 'react';
 
@@ -10,7 +10,7 @@ import { SessionView } from '../session/thread/chat/components/SessionView';
 import type { DraftSessionStart } from '../session/thread/chat/context/DraftSessionStartContext';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
 import { useContinueIntoThread } from '../session/thread/chat/context/transcriptKey';
-import { Button, buttonVariants } from '@/ds/components/Button';
+import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { IconTicket } from '@/ds/icons/central/IconTicket';
@@ -25,15 +25,15 @@ export interface CardDraftStart extends DraftSessionStart {
 }
 
 export interface CardDraftViewProps {
-  /** The card the page drafts for, from `useDraftCard`. The host keeps it once the started thread owns the route. */
-  draft: DraftCard;
+  /** The card the page drafts for. The host keeps it once the started thread owns the route. */
+  item: WorkItem;
+  /** The board the card sits on. */
+  board: InstalledBoardInfo | undefined;
   start: CardDraftStart;
   /** Shown in the started thread before its first message lands. */
   emptyThreadState: ReactNode;
   /** The signed-in user, whose own moves the stage bar tells apart. */
   viewerId?: string;
-  /** The host's own data is still loading. */
-  pending?: boolean;
   /** Drawn instead of the draft while the host can't start a session, e.g. no model configured. */
   unconfigured?: (item: WorkItem) => ReactNode;
   /** Shown above the draft's composer. */
@@ -46,20 +46,24 @@ export interface CardDraftViewProps {
  * The page of a card with no session yet. Its first message starts the card's session, and the
  * thread opens in place: the transcript stays mounted, so the message stays on screen. A card that
  * already has a session someone else started opens that session instead.
+ *
+ * Needs `SessionHost.workItemId` set to the card while the route is the card's draft. The host reads
+ * the card and draws `CardDraftView.Skeleton`, `CardDraftView.Error` or `CardDraftView.NotFound`
+ * until it has one.
  */
 export function CardDraftView({
-  draft: { card, item, board },
+  item,
+  board,
   start,
   viewerId,
   emptyThreadState,
-  pending = false,
   unconfigured,
   notices,
   children,
 }: CardDraftViewProps) {
-  const { factoryProjectId, workItemId: routedWorkItemId, LinkComponent, links } = useSessionHost();
+  const { factoryProjectId, workItemId: routedWorkItemId } = useSessionHost();
   const continueIntoThread = useContinueIntoThread();
-  const cardSession = item && cardThreadSession(item, board?.phases, currentItemStage(item, board) ?? '');
+  const cardSession = cardThreadSession(item, board?.phases, currentItemStage(item, board) ?? '');
   const openedSession =
     routedWorkItemId && cardSession && !start.ownsSession(cardSession.sessionId) ? cardSession : undefined;
   const openedSessionId = openedSession?.sessionId;
@@ -77,50 +81,7 @@ export function CardDraftView({
         <SessionView emptyState={emptyThreadState} />
       </>
     );
-  if (card.isLoadingError) {
-    return (
-      <div className={draftPageClass}>
-        <EmptyState
-          as="h2"
-          iconSlot={<IconTicket />}
-          titleSlot="Could not load this card"
-          descriptionSlot={card.error.message}
-          actionSlot={
-            <Button variant="primary" onClick={() => void card.refetch()}>
-              Try again
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
-  if (card.data === null) {
-    return (
-      <div className={draftPageClass}>
-        <EmptyState
-          as="h2"
-          iconSlot={<IconTicket />}
-          titleSlot="This card no longer exists"
-          descriptionSlot="It was removed from the board."
-          actionSlot={
-            factoryProjectId ? (
-              <LinkComponent href={links.project(factoryProjectId)} className={buttonVariants({ variant: 'primary' })}>
-                Back to the board
-              </LinkComponent>
-            ) : undefined
-          }
-        />
-      </div>
-    );
-  }
-  if (!item || !factoryProjectId || pending) {
-    return (
-      <div className={draftPageClass} aria-busy="true">
-        <Skeleton aria-label="Loading card" className="h-8 w-2/3" />
-        <Skeleton className="h-36 w-full rounded-xl" />
-      </div>
-    );
-  }
+  if (!factoryProjectId) return <CardDraftViewSkeleton />;
   const unconfiguredView = openedSession ? undefined : unconfigured?.(item);
   if (unconfiguredView) return unconfiguredView;
 
@@ -143,3 +104,57 @@ export function CardDraftView({
     </>
   );
 }
+
+/** Shown while the host reads the card. */
+function CardDraftViewSkeleton() {
+  return (
+    <div className={draftPageClass} aria-busy="true">
+      <Skeleton aria-label="Loading card" className="h-8 w-2/3" />
+      <Skeleton className="h-36 w-full rounded-xl" />
+    </div>
+  );
+}
+
+export interface CardDraftViewErrorProps {
+  /** What went wrong reading the card. */
+  message: string;
+  onRetry: () => void;
+}
+
+/** Shown when the host couldn't read the card. */
+function CardDraftViewError({ message, onRetry }: CardDraftViewErrorProps) {
+  return (
+    <div className={draftPageClass}>
+      <EmptyState
+        as="h2"
+        iconSlot={<IconTicket />}
+        titleSlot="Could not load this card"
+        descriptionSlot={message}
+        actionSlot={
+          <Button variant="primary" onClick={onRetry}>
+            Try again
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
+/** Shown when the card was deleted. `backSlot` leads back to the board, as the host links it. */
+function CardDraftViewNotFound({ backSlot }: { backSlot?: ReactNode }) {
+  return (
+    <div className={draftPageClass}>
+      <EmptyState
+        as="h2"
+        iconSlot={<IconTicket />}
+        titleSlot="This card no longer exists"
+        descriptionSlot="It was removed from the board."
+        actionSlot={backSlot}
+      />
+    </div>
+  );
+}
+
+CardDraftView.Skeleton = CardDraftViewSkeleton;
+CardDraftView.Error = CardDraftViewError;
+CardDraftView.NotFound = CardDraftViewNotFound;
