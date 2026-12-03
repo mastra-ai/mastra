@@ -181,6 +181,8 @@ const ABORT_STREAM_GRACE_MS = 5_000;
 /** How long a session waits for another process to save a run it parked, before offering the parked call. */
 const STORED_CALL_WAIT_MS = 10_000;
 const STORED_CALL_POLL_MS = 100;
+/** How often a call offered for a run another process holds checks whether it was answered there. */
+const ANSWERED_ELSEWHERE_POLL_MS = 1_000;
 
 /** `agent_end.abortReason` when an observational-memory failure stopped the run. */
 const MEMORY_FAILURE_ABORT_REASON = 'memory-failure';
@@ -1052,82 +1054,89 @@ export class SessionRunEngine {
         };
         const armedBindingGeneration = this.#session.run.bindingGeneration();
         let approvalPromise = armApproval();
+        const stopWatchingElsewhere = heldElsewhere
+          ? this.#releaseWhenAnsweredElsewhere(agent, binding, toolCallId)
+          : undefined;
 
-        while (true) {
-          const approval = await approvalPromise;
+        try {
+          while (true) {
+            const approval = await approvalPromise;
 
-          // Detaching the host releases the gate without a decision: the run
-          // stays parked in storage, so there is nothing to resume or settle.
-          if (approval.decision === 'detached') break;
+            // Detaching the host releases the gate without a decision: the run
+            // stays parked in storage, so there is nothing to resume or settle.
+            if (approval.decision === 'detached') break;
 
-          // A gated `session.abort()` releases a parked gate as a decline and
-          // defers the stream/signal teardown to us, so the decline can still be
-          // driven through the (live) agent run and persist an `output-denied`
-          // result. Claim that captured origin to detect it: the session's abort
-          // flag is not a usable proxy for "this run was aborted while parked",
-          // because it is shared across run generations and threads — a successor
-          // run's abort (or one scoped to another thread) would otherwise cancel
-          // this parked gate's continuation.
-          const deferredAbortOrigin = this.#session.takeDeferredAbortOrigin();
-          const deferredAbort = deferredAbortOrigin !== undefined;
+            // A gated `session.abort()` releases a parked gate as a decline and
+            // defers the stream/signal teardown to us, so the decline can still be
+            // driven through the (live) agent run and persist an `output-denied`
+            // result. Claim that captured origin to detect it: the session's abort
+            // flag is not a usable proxy for "this run was aborted while parked",
+            // because it is shared across run generations and threads — a successor
+            // run's abort (or one scoped to another thread) would otherwise cancel
+            // this parked gate's continuation.
+            const deferredAbortOrigin = this.#session.takeDeferredAbortOrigin();
+            const deferredAbort = deferredAbortOrigin !== undefined;
 
-          let dispatchAttempted = false;
-          const onDispatch = () => {
-            dispatchAttempted = true;
-          };
-          try {
-            if (!deferredAbort && approval.decision === 'approve') {
-              await this.#session.approveToolCall(
-                {
-                  toolCallId,
-                  requestContext: approval.requestContext ?? requestContext,
-                  ...binding,
-                },
-                onDispatch,
-              );
-            } else {
-              await this.#session.declineToolCall(
-                {
-                  toolCallId,
-                  requestContext: approval.requestContext ?? requestContext,
-                  ...binding,
-                  declineContext: deferredAbort
-                    ? { reason: ABORTED_BY_USER_REASON, message: ABORTED_BY_USER_REASON }
-                    : approval.declineContext,
-                },
-                onDispatch,
-              );
+            let dispatchAttempted = false;
+            const onDispatch = () => {
+              dispatchAttempted = true;
+            };
+            try {
+              if (!deferredAbort && approval.decision === 'approve') {
+                await this.#session.approveToolCall(
+                  {
+                    toolCallId,
+                    requestContext: approval.requestContext ?? requestContext,
+                    ...binding,
+                  },
+                  onDispatch,
+                );
+              } else {
+                await this.#session.declineToolCall(
+                  {
+                    toolCallId,
+                    requestContext: approval.requestContext ?? requestContext,
+                    ...binding,
+                    declineContext: deferredAbort
+                      ? { reason: ABORTED_BY_USER_REASON, message: ABORTED_BY_USER_REASON }
+                      : approval.declineContext,
+                  },
+                  onDispatch,
+                );
+              }
+            } catch (error) {
+              // The stop that claimed this gate has done all it will. Release whoever waits on it instead of leaving
+              // them to time out; its teardown is not fired here.
+              deferredAbortOrigin?.settle?.();
+              // The gate was released when the answer was accepted. If the resume
+              // failed while the run is still parked on this call, re-arm the gate
+              // so the answer can be retried instead of being lost.
+              if (
+                deferredAbort ||
+                binding.abortSignal?.aborted ||
+                this.#session.run.bindingGeneration() !== armedBindingGeneration ||
+                (dispatchAttempted && !(await this.#isAwaitingApproval(agent, binding, toolCallId)))
+              ) {
+                throw error;
+              }
+              this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) });
+              approvalPromise = armApproval();
+              continue;
             }
-          } catch (error) {
-            // The stop that claimed this gate has done all it will. Release whoever waits on it instead of leaving
-            // them to time out; its teardown is not fired here.
-            deferredAbortOrigin?.settle?.();
-            // The gate was released when the answer was accepted. If the resume
-            // failed while the run is still parked on this call, re-arm the gate
-            // so the answer can be retried instead of being lost.
-            if (
-              deferredAbort ||
-              binding.abortSignal?.aborted ||
-              this.#session.run.bindingGeneration() !== armedBindingGeneration ||
-              (dispatchAttempted && !(await this.#isAwaitingApproval(agent, binding, toolCallId)))
-            ) {
-              throw error;
-            }
-            this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) });
-            approvalPromise = armApproval();
-            continue;
-          }
 
-          if (deferredAbort) {
-            // The denial chunk the agent emits for this decline can never reach
-            // us: we are blocking the consumer loop that would read it, and the
-            // teardown below ends the loop. Settle the call locally so the
-            // display state shows the denied result instead of a call stuck
-            // mid-flight.
-            this.settleToolCallAsDenied(state, { toolCallId, toolName, args: toolArgs });
-            this.#session.completeDeferredAbort(deferredAbortOrigin);
+            if (deferredAbort) {
+              // The denial chunk the agent emits for this decline can never reach
+              // us: we are blocking the consumer loop that would read it, and the
+              // teardown below ends the loop. Settle the call locally so the
+              // display state shows the denied result instead of a call stuck
+              // mid-flight.
+              this.settleToolCallAsDenied(state, { toolCallId, toolName, args: toolArgs });
+              this.#session.completeDeferredAbort(deferredAbortOrigin);
+            }
+            break;
           }
-          break;
+        } finally {
+          stopWatchingElsewhere?.();
         }
         break;
       }
@@ -1690,6 +1699,35 @@ export class SessionRunEngine {
       await new Promise(resolve => setTimeout(resolve, STORED_CALL_POLL_MS));
     }
     return false;
+  }
+
+  /**
+   * While a call from a run another process holds is offered here, watch
+   * storage for it to stop awaiting approval: it was answered on the holding
+   * process (or the run ended there). Release the local gate without a
+   * decision then, so it is not resumed twice and stops showing as waiting,
+   * and the consumer loop goes on to read the run's continuation. Returns a
+   * stop function.
+   */
+  #releaseWhenAnsweredElsewhere(
+    agent: Agent,
+    binding: { threadId?: string; runId?: string; resourceId?: string; abortSignal?: AbortSignal },
+    toolCallId: string,
+  ): () => void {
+    let stopped = false;
+    const gate = { toolCallId, threadId: binding.threadId, runId: binding.runId };
+    void (async () => {
+      while (!stopped && !binding.abortSignal?.aborted) {
+        await new Promise(resolve => setTimeout(resolve, ANSWERED_ELSEWHERE_POLL_MS));
+        if (stopped || !this.#session.approval.isArmed(gate)) continue;
+        if (await this.#isAwaitingApproval(agent, binding, toolCallId)) continue;
+        if (stopped) return;
+        this.#session.displayState.clearPendingApprovals(this.#session.approval.detach(gate));
+      }
+    })();
+    return () => {
+      stopped = true;
+    };
   }
 
   private finishStreamState(state: StreamState): { message: MastraDBMessage; suspended?: boolean } {

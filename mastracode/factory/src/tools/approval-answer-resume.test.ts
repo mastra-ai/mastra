@@ -482,6 +482,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         owner,
         profileLookups,
         waitingOn,
+        waitingOnIn,
         shipped,
         sourceControl,
         workItems: seeded.workItems,
@@ -720,6 +721,41 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           expect(fixture.reopened!.mode.get()).toBe('build');
           expect(await fixture.reopened!.thread.getSettingOn({ threadId, key: 'currentModeId' })).toBe('build');
         });
+      },
+    );
+
+    // The reopened process offers the call too, but the person may still answer on the process
+    // that parked it. The reopened session must then stop offering it, without resuming the run
+    // a second time. (COR-1692)
+    it.skipIf(backend !== 'postgres' || !process.env.FACTORY_TEST_REDIS_URL)(
+      'stops offering a call on a second process once it is answered where it parked, and runs it once',
+      async () => {
+        const fixture = await parkedPhaseSession({ parkedOn: 'release', answeredOnSecondProcess: true });
+        const requestsBefore = mock.getRequests().length;
+
+        expect(
+          fixture.session.respondToToolApproval({ decision: 'approve', toolCallId: PARKED.release.toolCallId }),
+        ).toMatchObject({ accepted: true });
+
+        await vi.waitFor(() => expect(fixture.shipped).toEqual(['1.2.0']), { timeout: 30_000 });
+        await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), {
+          timeout: 30_000,
+        });
+        await vi.waitFor(() => expect(fixture.waitingOnIn(fixture.reopened!)).toBeUndefined(), { timeout: 10_000 });
+        await new Promise(resolve => setTimeout(resolve, 1_500));
+        // One continuation, resumed once: the model's reply after the tool is saved once.
+        const threadId = fixture.phase.sessionId;
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await fixture.reopened!.thread.listMessages({ threadId })).filter(
+                message => message.role === 'assistant' && JSON.stringify(message.content).includes('Carrying on.'),
+              ),
+            ).toHaveLength(1),
+          { timeout: 10_000 },
+        );
+        expect(fixture.shipped).toEqual(['1.2.0']);
+        expect(fixture.errors).toEqual([]);
       },
     );
 
