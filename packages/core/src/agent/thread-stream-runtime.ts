@@ -7037,9 +7037,12 @@ export class AgentThreadStreamRuntime {
     // which subscribers cannot reconcile (and would release a lease that is
     // still being acquired).
     const finished = record.output._waitUntilFinished();
+    // A stream kept off the thread is forgotten on every way out of this watcher, not only where its discard goes out.
+    const forgetUnregistered = () => state.unregisteredStreamIds.delete(record.streamId);
     void Promise.allSettled(registered ? [finished, registered] : [finished]).then(async () => {
       if (isDisabled?.()) {
         state.watchedThreadStreamIds.delete(record.streamId);
+        forgetUnregistered();
         return;
       }
       this.#cleanupPreparedRun(state, record.runId);
@@ -7056,9 +7059,13 @@ export class AgentThreadStreamRuntime {
         await Promise.resolve(record.broadcastFinished);
       }
       state.watchedThreadStreamIds.delete(record.streamId);
-      if (isDisabled?.()) return;
+      if (isDisabled?.()) {
+        forgetUnregistered();
+        return;
+      }
 
       if (record.output.status === 'suspended' && this.#isSuspendedRun(state, record.runId)) {
+        forgetUnregistered();
         void this.#publishRunSuspended(pubsub, key, record).catch(() => {});
         return;
       }
@@ -7104,8 +7111,11 @@ export class AgentThreadStreamRuntime {
       // cleanup above stays immediate.
       void Promise.resolve(record.broadcastFinished).then(() => {
         // A run shutdown hands back gets its terminal event and lease release from shutdown.
-        if (isDisabled?.() || state.shutdownStreams.has(record.streamId)) return;
-        if (state.unregisteredStreamIds.delete(record.streamId)) {
+        if (isDisabled?.() || state.shutdownStreams.has(record.streamId)) {
+          forgetUnregistered();
+          return;
+        }
+        if (forgetUnregistered()) {
           // Followers never saw this stream start, and the run it belongs to may still be parked for another
           // resume. `run-discarded` ends the stream as one that never ran, and leaves the run's other streams alone.
           // Nothing of it was published, so there is nothing to trim.
