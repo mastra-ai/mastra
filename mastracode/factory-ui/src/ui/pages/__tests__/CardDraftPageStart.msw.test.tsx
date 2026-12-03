@@ -136,7 +136,9 @@ describe("a card draft's first prompt", () => {
       ),
     );
     await client.refetchQueries({ queryKey: factoryKeys.workItem(FACTORY_ID, CARD_ID) });
-    await waitFor(() => expect(client.getQueryData(factoryKeys.workItem(FACTORY_ID, CARD_ID))).toMatchObject({ workItems: [] }));
+    await waitFor(() =>
+      expect(client.getQueryData(factoryKeys.workItem(FACTORY_ID, CARD_ID))).toMatchObject({ workItems: [] }),
+    );
 
     expect(screen.getByRole('region', { name: 'Conversation' })).toBe(conversation);
     expect(within(conversation).getByText('repair the facts')).toBeInTheDocument();
