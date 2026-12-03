@@ -31,10 +31,13 @@ async function world(config: KnowledgeScopeDeclarations) {
 }
 type World = Awaited<ReturnType<typeof world>>;
 
-/** Runs a scenario with `proj:$projId` created at start (main) and with `create: 'on-write'`. */
+/**
+ * Runs a scenario with `proj:$projId` created at start (main: a `displayLabel` takes it off the deferral
+ * allow-list without changing what the model sees) and as declared, deferred when the allow-list lets it.
+ */
 async function both(proj: Declaration, extra: KnowledgeScopeDeclarations, scenario: (w: World) => Promise<unknown>) {
-  const eager = await scenario(await world({ ...org, 'proj:$projId': proj, ...extra }));
-  const lazy = await scenario(await world({ ...org, 'proj:$projId': { ...proj, create: 'on-write' }, ...extra }));
+  const eager = await scenario(await world({ ...org, 'proj:$projId': { ...proj, displayLabel: 'Project' }, ...extra }));
+  const lazy = await scenario(await world({ ...org, 'proj:$projId': proj, ...extra }));
   return { eager, lazy };
 }
 
@@ -55,7 +58,7 @@ const projPins = async ({ call, store, runtime }: World) => {
 const sortRefs = (message: string) =>
   message.replace(/refs: (.*)\.$/, (_, refs: string) => `refs: ${refs.split(', ').sort().join(', ')}.`);
 
-describe("create: 'on-write' reads the same as creating at start", () => {
+describe('a deferred scope reads the same as creating at start', () => {
   it('lists a declared description before the first write', async () => {
     const { eager, lazy } = await both({ access: owner, description: 'Project space' }, {}, projListing);
     expect(eager).toMatchObject({ description: 'Project space' });
@@ -91,7 +94,7 @@ describe("create: 'on-write' reads the same as creating at start", () => {
   it('a scope declared with only the allowed fields defers', async () => {
     const { store, call } = await world({
       ...org,
-      'proj:$projId': { access: owner, belongsTo: 'org:$orgId', pinnedContextPriority: 3, create: 'on-write' },
+      'proj:$projId': { access: owner, belongsTo: 'org:$orgId', pinnedContextPriority: 3 },
       'proj:p1': { access: [{ principal: 'org:acme', role: 'viewer' }], pinnedContextPriority: 4 },
     });
 
@@ -105,7 +108,6 @@ describe("create: 'on-write' reads the same as creating at start", () => {
     expect(Object.keys(knowledgeMemoryScopes()['thread:$threadId']!).sort()).toEqual([
       'access',
       'belongsTo',
-      'create',
       'pinnedContextPriority',
     ]);
   });
@@ -113,7 +115,7 @@ describe("create: 'on-write' reads the same as creating at start", () => {
 
 // Where waiting can't match creating at start without changing link or name resolution. Stated as
 // trade-offs; the Memory thread's runs always hold its resource, so (b) doesn't reach it.
-describe("create: 'on-write' until the first write (trade-offs)", () => {
+describe('a deferred scope until the first write (trade-offs)', () => {
   const proj = { access: owner, belongsTo: 'org:$orgId' } satisfies Declaration;
 
   it('a link to the scope resolves once the first write creates it, not before', async () => {
@@ -166,7 +168,7 @@ describe("create: 'on-write' until the first write (trade-offs)", () => {
   });
 });
 
-describe("create: 'on-write' is no more destructive than creating at start", () => {
+describe('a deferred scope is no more destructive than creating at start', () => {
   const outcome = (promise: Promise<Record<string, any>>) =>
     promise.then(
       () => 'ok',
@@ -308,7 +310,7 @@ describe("create: 'on-write' is no more destructive than creating at start", () 
   });
 });
 
-describe("create: 'on-write' search before any write run (trade-offs)", () => {
+describe('a deferred scope search before any write run (trade-offs)', () => {
   const outcome = (promise: Promise<Record<string, any>>) =>
     promise.then(
       result => result.results,
@@ -332,7 +334,7 @@ describe("create: 'on-write' search before any write run (trade-offs)", () => {
   });
 });
 
-describe("create: 'on-write' refusals leave no scope behind", () => {
+describe('a deferred scope refusals leave no scope behind', () => {
   const outcome = (promise: Promise<Record<string, any>>) =>
     promise.then(
       () => 'ok',

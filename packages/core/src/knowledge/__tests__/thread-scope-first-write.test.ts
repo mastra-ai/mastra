@@ -19,13 +19,14 @@ const scopes: KnowledgeScopeDeclarations = {
 
 const held = ['org:acme', 'team:eng', 'resource:u-1', 'thread:t-1'];
 
-describe('Knowledge Memory thread scope is created by its first write', () => {
+describe('Knowledge Memory thread and resource scopes are created by their first write', () => {
   let store: KnowledgeStorage;
   let tools: ReturnType<typeof buildKnowledgePageTools>;
 
   const call = async (tool: string, input: Record<string, unknown>) =>
     (await tools[tool]!.execute!(input as never, agentRunContext('a', held) as never)) as Record<string, any>;
   const thread = async () => (await store.getScopesByAddress(['thread:t-1']))[0];
+  const resource = async () => (await store.getScopesByAddress(['resource:u-1']))[0];
 
   beforeEach(async () => {
     store = (await new InMemoryStore().getStore('knowledge'))!;
@@ -41,35 +42,48 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     );
   });
 
-  it('a write to another scope leaves no thread scope, and still creates every other held scope at start', async () => {
+  it('a write to another scope leaves no thread or resource scope, and still creates every other held scope at start', async () => {
     await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
 
     expect(await thread()).toBeUndefined();
+    expect(await resource()).toBeUndefined();
     // #31308: a held scope with no page yet lists with its first-write role and `empty`.
     const before = (await call('knowledge_read', {})).scopes.find((s: any) => s.address === 'thread:t-1');
     expect(before).toMatchObject({ role: 'owner', can: 'write', empty: true });
+    const listed = (await call('knowledge_read', {})).scopes.find((s: any) => s.address === 'resource:u-1');
+    expect(listed).toMatchObject({ role: 'owner', can: 'write', empty: true });
+    // The tenant (self editor) and a scope with children and pages are still created at start.
     const created = await store.getScopesByAddress(['org:acme', 'resource:u-1', 'team:eng', 'team:eng/internal']);
-    expect(created.map(scope => scope.address).sort()).toEqual([
-      'org:acme',
-      'resource:u-1',
-      'team:eng',
-      'team:eng/internal',
-    ]);
+    expect(created.map(scope => scope.address).sort()).toEqual(['org:acme', 'team:eng', 'team:eng/internal']);
     const [team] = await store.getScopesByAddress(['team:eng']);
     expect(await store.getPageByPath({ scopeId: team!.id, path: ['readme'], read: 'all' })).toMatchObject({
       name: 'Readme',
     });
-    const [resource] = await store.getScopesByAddress(['resource:u-1']);
-    const [org] = await store.getScopesByAddress(['org:acme']);
-    expect(resource!.parentId).toBe(org!.id);
   });
 
-  it('a page created in the thread scope creates it, placed under the resource, and the page lands there', async () => {
+  it('the tenant, where self is only editor, is created at start by a write elsewhere', async () => {
+    await call('knowledge_page', { op: 'write', scope: 'team:eng', name: 'Rota' });
+
+    expect(await store.getScopesByAddress(['org:acme'])).toHaveLength(1);
+    expect(await resource()).toBeUndefined();
+  });
+
+  it('a page created in the resource scope creates it, placed under the tenant, and leaves the thread', async () => {
+    const result = await call('knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'Prefs' });
+
+    const [org] = await store.getScopesByAddress(['org:acme']);
+    expect((await resource())?.parentId).toBe(org!.id);
+    expect((await store.getPage({ id: result.page.id, read: 'all' }))?.scopeId).toBe((await resource())!.id);
+    expect(await thread()).toBeUndefined();
+  });
+
+  it('a page created in the thread scope creates the resource, then the thread under it, and the page lands there', async () => {
     const result = await call('knowledge_page', { op: 'write', scope: 'thread:t-1', key: 'plan', name: 'Plan' });
 
     const scope = await thread();
-    const [resource] = await store.getScopesByAddress(['resource:u-1']);
-    expect(scope?.parentId).toBe(resource!.id);
+    const [org] = await store.getScopesByAddress(['org:acme']);
+    expect((await resource())?.parentId).toBe(org!.id);
+    expect(scope?.parentId).toBe((await resource())!.id);
     const page = await store.getPageByPath({ scopeId: scope!.id, path: ['plan'], read: 'all' });
     expect(page?.id).toBe(result.page.id);
     expect((await call('knowledge_read', { page: 'thread:t-1#plan' })).page.name).toBe('Plan');
@@ -98,10 +112,13 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     expect(await store.getScopesByAddress(['org:acme', 'team:eng', 'resource:u-1', 'thread:t-1'])).toEqual([]);
   });
 
-  it('a thread declaration without create is created at write start, as before', async () => {
-    const { create: _create, ...eager } = scopes['thread:$threadId']!;
+  it('a thread or resource declaration with a field off the allow-list is created at write start, as before', async () => {
     const runtime = new KnowledgeScopeRuntime(
-      { ...scopes, 'thread:$threadId': eager },
+      {
+        ...scopes,
+        'thread:$threadId': { ...scopes['thread:$threadId']!, displayLabel: 'Thread' },
+        'resource:$resourceId': { ...scopes['resource:$resourceId']!, description: 'You' },
+      },
       async () => store,
       () => {},
     );
@@ -113,9 +130,10 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
 
     expect(await thread()).toBeDefined();
+    expect(await resource()).toBeDefined();
   });
 
-  it('carries create through declarations the store serves as JSON (Platform: config scopes are empty)', async () => {
+  it('defers through declarations the store serves as JSON (Platform: config scopes are empty)', async () => {
     const served = JSON.parse(JSON.stringify(scopes)) as KnowledgeScopeDeclarations;
     store.getScopeDeclarations = async () => served;
     const runtime = new KnowledgeScopeRuntime(
@@ -130,30 +148,34 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
 
     await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
     expect(await thread()).toBeUndefined();
+    expect(await resource()).toBeUndefined();
     const created = await store.getScopesByAddress(['org:acme', 'resource:u-1', 'team:eng', 'team:eng/internal']);
-    expect(created).toHaveLength(4);
+    expect(created).toHaveLength(3);
 
     await call('knowledge_page', { op: 'write', scope: 'thread:t-1', key: 'plan', name: 'Plan' });
-    expect(await thread()).toBeDefined();
+    expect((await thread())?.parentId).toBe((await resource())!.id);
   });
 
-  it('rejects an unknown create value in config, and create on a concrete address', () => {
-    expect(
-      () =>
-        new KnowledgeScopeRuntime(
-          { 'x:$id': { create: 'later' as never } },
-          async () => store,
-          () => {},
-        ),
-    ).toThrow(/unknown create value/);
-    expect(
-      () =>
-        new KnowledgeScopeRuntime(
-          { 'x:$id': {}, 'x:one': { create: 'on-write' } },
-          async () => store,
-          () => {},
-        ),
-    ).toThrow(/declare create on "x:\$id"/);
+  it('a stray create key from an unreleased build is an unknown field: the thread is created at start, as on main', async () => {
+    const served = JSON.parse(JSON.stringify(scopes)) as KnowledgeScopeDeclarations;
+    served['thread:$threadId'] = { ...served['thread:$threadId']!, create: 'on-write' } as never;
+    store.getScopeDeclarations = async () => served;
+    const warnings: string[] = [];
+    const runtime = new KnowledgeScopeRuntime(
+      {},
+      async () => store,
+      m => warnings.push(m),
+    );
+    tools = buildKnowledgePageTools(
+      { runtime, getStorage: async () => store },
+      { read: true, write: true, pins: false },
+    );
+
+    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+
+    // As on main: the thread is created at start, and its resource with it as its parent.
+    expect((await thread())?.parentId).toBe((await resource())!.id);
+    expect(warnings).toEqual([]);
   });
 
   describe('an existing thread scope', () => {
@@ -198,30 +220,6 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
         name: 'Goals',
       });
     });
-  });
-
-  it('a store-served create value it does not know degrades to created at start, with one warning', async () => {
-    const served = JSON.parse(JSON.stringify(scopes)) as KnowledgeScopeDeclarations;
-    served['thread:$threadId'] = { ...served['thread:$threadId']!, create: 'on-first-read' as never };
-    store.getScopeDeclarations = async () => served;
-    const warnings: string[] = [];
-    const runtime = new KnowledgeScopeRuntime(
-      {},
-      async () => store,
-      m => warnings.push(m),
-    );
-    tools = buildKnowledgePageTools(
-      { runtime, getStorage: async () => store },
-      { read: true, write: true, pins: false },
-    );
-
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
-    await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Rota' });
-
-    expect(await thread()).toBeDefined();
-    expect(warnings).toEqual([
-      expect.stringMatching(/ignored the store's create value "on-first-read" on "thread:\$threadId"/),
-    ]);
   });
 
   it('a held custom scope placed under the thread creates the thread with it at write start', async () => {
@@ -317,7 +315,7 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     expect(child?.parentId).toBe((await thread())?.id);
   });
 
-  describe('a custom on-write scope defers only when deferring matches creating at start', () => {
+  describe('a custom scope defers only when deferring matches creating at start', () => {
     const base = {
       'org:$orgId': { access: [{ principal: 'self', role: 'editor' }] },
     } satisfies KnowledgeScopeDeclarations;
@@ -340,7 +338,6 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
       const templated = withProj({
         access: [{ principal: 'self', role: 'owner' }],
         pages: [{ key: 'readme', name: 'Readme' }],
-        create: 'on-write',
       });
       await as(templated, ['org:acme'], { op: 'write', scope: 'org:acme', name: 'Readme' });
 
@@ -357,7 +354,6 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
           { principal: 'self', role: 'viewer' },
           { principal: 'org:$orgId', role: 'editor' },
         ],
-        create: 'on-write',
       });
 
       await as(viaParent, ['org:acme', 'proj:p1'], { op: 'write', scope: 'proj:p1', name: 'Plan' });
@@ -372,7 +368,6 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
           { principal: 'self', role: 'viewer' },
           { principal: 'org:$orgId', role: 'editor' },
         ],
-        create: 'on-write',
       });
 
       await expect(as(viaParent, ['org:acme'], { op: 'write', scope: 'proj:p1', name: 'Plan' })).rejects.toThrow();
@@ -383,7 +378,6 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
       const withChildren = withProj({
         access: [{ principal: 'self', role: 'owner' }],
         children: [{ name: 'notes' }],
-        create: 'on-write',
       });
 
       await as(withChildren, ['org:acme', 'proj:p1'], { op: 'write', scope: 'org:acme', name: 'Holidays' });
@@ -392,7 +386,7 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     });
 
     it('a self owner without templates still defers', async () => {
-      const lazy = withProj({ access: [{ principal: 'self', role: 'owner' }], create: 'on-write' });
+      const lazy = withProj({ access: [{ principal: 'self', role: 'owner' }] });
 
       await as(lazy, ['org:acme', 'proj:p1'], { op: 'write', scope: 'org:acme', name: 'Holidays' });
 
@@ -467,6 +461,69 @@ describe('Knowledge Memory thread scope is created by its first write', () => {
     it('a read by address is not found rather than the named page, and creates nothing', async () => {
       await expect(call('knowledge_read', { page: 'thread:t-1' })).rejects.toThrow(/not found/);
       expect(await thread()).toBeUndefined();
+    });
+  });
+
+  describe('the deferred resource scope', () => {
+    const as = async (principals: string[], tool: string, input: Record<string, unknown>) =>
+      (await buildKnowledgePageTools(
+        {
+          runtime: new KnowledgeScopeRuntime(
+            scopes,
+            async () => store,
+            () => {},
+          ),
+          getStorage: async () => store,
+        },
+        { read: true, write: true, pins: false },
+      )[tool]!.execute!(input as never, agentRunContext('a', principals) as never)) as Record<string, any>;
+
+    it('a first write from a run without the tenant leaves it unlinked until a run holds both (#29775)', async () => {
+      await as(['resource:u-1'], 'knowledge_page', { op: 'write', scope: 'resource:u-1', name: 'Prefs' });
+      expect((await resource())?.parentId ?? null).toBeNull();
+
+      await as(['org:acme', 'resource:u-1'], 'knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+
+      const [org] = await store.getScopesByAddress(['org:acme']);
+      expect((await resource())?.parentId).toBe(org!.id);
+    });
+
+    describe('its address never resolves to a page with that name', () => {
+      let decoy: Record<string, any>;
+      beforeEach(async () => {
+        ({ page: decoy } = await call('knowledge_page', {
+          op: 'write',
+          scope: 'org:acme',
+          name: 'resource:u-1',
+          body: 'decoy',
+        }));
+        expect(await resource()).toBeUndefined();
+      });
+      const decoyPage = async () => store.getPage({ id: decoy.id, read: 'all' });
+
+      it('delete is refused as a scope page, creating nothing', async () => {
+        await expect(call('knowledge_page', { op: 'delete', page: 'resource:u-1' })).rejects.toThrow(/is a scope page/);
+        expect((await decoyPage())?.body).toBe('decoy');
+        expect(await resource()).toBeUndefined();
+      });
+
+      it('move is refused as a scope page, creating nothing', async () => {
+        const home = (await decoyPage())?.scopeId;
+        await expect(call('knowledge_page', { op: 'move', page: 'resource:u-1', scope: 'team:eng' })).rejects.toThrow(
+          /is a scope page/,
+        );
+        expect((await decoyPage())?.scopeId).toBe(home);
+        expect(await resource()).toBeUndefined();
+      });
+
+      it('merge is refused as a scope page, creating nothing', async () => {
+        const { page: other } = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Other' });
+        await expect(call('knowledge_page', { op: 'merge', page: 'resource:u-1', into: other.id })).rejects.toThrow(
+          /is a scope page/,
+        );
+        expect((await decoyPage())?.body).toBe('decoy');
+        expect(await resource()).toBeUndefined();
+      });
     });
   });
 });
