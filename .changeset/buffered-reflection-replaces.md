@@ -1,0 +1,12 @@
+---
+'@mastra/core': patch
+'@mastra/pg': patch
+'@mastra/libsql': patch
+'@mastra/mysql': patch
+'@mastra/mongodb': patch
+'@mastra/mssql': patch
+'@mastra/oracledb': patch
+'@mastra/convex': patch
+---
+
+Fixed Observational Memory duplicating observations when several processes buffered a reflection for the same thread or resource at once. A second buffered reflection used to be appended to the first, and its token counts added, so activation replaced the reflected observations with two or more summaries of the same lines. A buffered reflection now replaces the stored one only when nothing is buffered yet or the stored one covers fewer observation lines, and its token counts are stored as they are. See [#32378](https://github.com/mastra-ai/mastra/issues/32378).

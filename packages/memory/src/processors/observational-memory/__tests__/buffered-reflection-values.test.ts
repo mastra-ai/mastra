@@ -158,13 +158,14 @@ describe('buffered reflection extracted thread values (#27262)', () => {
     await prepare(f.memory, f.threadId, f.resourceId);
     const record = await f.om.getRecord(f.threadId, f.resourceId);
     if (!record) throw new Error('Missing head');
-    // Another writer extends the same record's buffer without this extraction result.
+    // Another writer replaces the same record's buffer with a reflection of more lines, without
+    // this extraction result.
     await f.store.updateBufferedReflection({
       id: record.id,
-      reflection: '* newer buffered fact',
+      reflection: `${record.bufferedReflection}\n\n* newer buffered fact`,
       tokenCount: 5,
       inputTokenCount: 10,
-      reflectedObservationLineCount: record.reflectedObservationLineCount ?? 0,
+      reflectedObservationLineCount: (record.reflectedObservationLineCount ?? 0) + 1,
     });
     await reachActivation(f);
     expect(await values(f.memory, f.threadId)).toMatchObject({ extracted: { priority: 'original' } });
@@ -336,12 +337,11 @@ describe('buffered reflection extracted thread values (#27262)', () => {
       expect(await values(f.memory, f.threadId)).toMatchObject({ extracted: { priority: 'prepared' } });
     });
 
-    // Technical: updateBufferedReflection appends to the stored buffer, so the activated text
-    // starts with the snapshot's buffer and can look like the snapshot's buffer plus an append.
+    // Technical: another writer replaces the stored buffer with a reflection whose text starts with
+    // the snapshot's buffer, so the activated text can look like the snapshot's buffer plus more.
     // The swap only activates the buffer the activation read; the extended buffer stays stored
     // and activates on the next turn, without the values staged for the shorter buffer.
     it.each([
-      ['an empty tail', '', 0, '* newer buffered fact'],
       ['a whitespace-only tail', '\n \t', 1, '* newer buffered fact'],
       ['a tail the extension also reflected', '\n* later fact', 1, '* later fact condensed by the other writer'],
     ] as const)(
@@ -356,7 +356,7 @@ describe('buffered reflection extracted thread values (#27262)', () => {
         writeDuringSwap(f, snapshot =>
           f.store.updateBufferedReflection({
             id: snapshot.id,
-            reflection: extension,
+            reflection: `${snapshot.bufferedReflection}\n\n${extension}`,
             tokenCount: 50,
             inputTokenCount: 100,
             reflectedObservationLineCount: (snapshot.reflectedObservationLineCount ?? 0) + extraReflectedLines,
@@ -383,6 +383,32 @@ describe('buffered reflection extracted thread values (#27262)', () => {
         });
       },
     );
+
+    // Technical: a second reflection of the same lines never lands (#32378), so the activation
+    // consumes the buffer it read and publishes the values staged for it.
+    it('activates the read buffer when another writer reflects the same lines during the swap', async () => {
+      const f = await setup(() => reflection('prepared'), 500);
+      await prepare(f.memory, f.threadId, f.resourceId);
+      const prepared = await f.om.getRecord(f.threadId, f.resourceId);
+      const preparedBuffer = prepared?.bufferedReflection;
+      writeDuringSwap(f, snapshot =>
+        f.store.updateBufferedReflection({
+          id: snapshot.id,
+          reflection: '* the same lines condensed by the other writer',
+          tokenCount: 50,
+          inputTokenCount: 100,
+          reflectedObservationLineCount: snapshot.reflectedObservationLineCount ?? 0,
+        }),
+      );
+      const { writer, reflectionActivations } = recordingWriter();
+      await reachActivation(f, f.memory, { tail: '', writer });
+      expect(reflectionActivations()).toHaveLength(1);
+      expect(await f.om.getRecord(f.threadId, f.resourceId)).toMatchObject({
+        generationCount: 1,
+        activeObservations: preparedBuffer,
+      });
+      expect(await values(f.memory, f.threadId)).toMatchObject({ extracted: { priority: 'prepared' } });
+    });
 
     // Technical: the extension repeats the unreflected tail and moves the reflected line count
     // past it, so the stored buffer and cut produce the same text as the snapshot's buffer and

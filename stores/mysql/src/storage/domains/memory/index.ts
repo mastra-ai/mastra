@@ -6,6 +6,7 @@ import {
   isBufferedReflectionUnchangedSince,
   maxObservationCursor,
   planReflectionGenerationText,
+  shouldReplaceBufferedReflection,
   withObservationalMemoryLifecycleColumns,
   withBufferedReflectionVerified,
 } from '@internal/core/memory';
@@ -2717,37 +2718,43 @@ export class MemoryMySQL extends MemoryStorage {
 
   async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<void> {
     try {
-      const nowSql = transformToSqlValue(new Date());
-      const br = omCol('bufferedReflection');
-
-      const [result] = await this.#fenced(undefined, 'updateBufferedReflection', q =>
-        q.execute(
+      await this.withOMTransaction(async connection => {
+        const row = await this.lockOMRow(connection, input.id);
+        if (!row) throwOMNotFound(input.id, 'UPDATE_BUFFERED_REFLECTION');
+        // Every buffered reflection summarizes from line 0, so it replaces the stored one only when
+        // nothing is buffered or the stored one covers fewer lines (#32378). Decided on the locked
+        // row: MySQL evaluates SET assignments left to right, so one conditional UPDATE would test
+        // later columns against the values it just wrote.
+        if (
+          !shouldReplaceBufferedReflection(
+            {
+              bufferedReflection: row.bufferedReflection,
+              reflectedObservationLineCount:
+                row.reflectedObservationLineCount === null ? null : Number(row.reflectedObservationLineCount),
+            },
+            input.reflectedObservationLineCount,
+          )
+        ) {
+          return;
+        }
+        await connection.execute(
           `UPDATE ${OM_TABLE_QUOTED} SET
-          ${br} = CASE
-            WHEN ${br} IS NOT NULL AND ${br} != ''
-            THEN CONCAT(${br}, CHAR(10), CHAR(10), ?)
-            ELSE ?
-          END,
-          ${omCol('bufferedReflectionTokens')} = COALESCE(${omCol('bufferedReflectionTokens')}, 0) + ?,
-          ${omCol('bufferedReflectionInputTokens')} = COALESCE(${omCol('bufferedReflectionInputTokens')}, 0) + ?,
+          ${omCol('bufferedReflection')} = ?,
+          ${omCol('bufferedReflectionTokens')} = ?,
+          ${omCol('bufferedReflectionInputTokens')} = ?,
           ${omCol('reflectedObservationLineCount')} = ?,
           ${omCol('updatedAt')} = ?
         WHERE ${omCol('id')} = ?`,
           [
             input.reflection,
-            input.reflection,
             input.tokenCount,
             input.inputTokenCount,
             input.reflectedObservationLineCount,
-            nowSql,
+            transformToSqlValue(new Date()),
             input.id,
           ],
-        ),
-      );
-
-      if ((result as ResultSetHeader).affectedRows === 0) {
-        throwOMNotFound(input.id, 'UPDATE_BUFFERED_REFLECTION');
-      }
+        );
+      }, 'updateBufferedReflection');
     } catch (error) {
       rethrowOrWrapOM(error, input.id, 'UPDATE_BUFFERED_REFLECTION');
     }

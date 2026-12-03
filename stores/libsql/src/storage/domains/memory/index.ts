@@ -75,6 +75,8 @@ import {
 const OM_TABLE = 'mastra_observational_memory' as const;
 /** Canonical head order: newest generation, then earliest createdAt, then lowest id. */
 const OM_HEAD_ORDER = `"generationCount" DESC, "createdAt" ASC, id ASC`;
+/** Whether a buffered reflection of `?4` lines replaces the stored one (`shouldReplaceBufferedReflection`). */
+const OM_REPLACES_BUFFERED_REFLECTION = `("bufferedReflection" IS NULL OR "bufferedReflection" = '' OR "reflectedObservationLineCount" IS NULL OR "reflectedObservationLineCount" < ?4)`;
 /** Lifecycle writes aimed at a retired record follow `supersededBy` to the head at most this many times. */
 const OM_MAX_HEAD_HOPS = 3;
 /** Optimistic lifecycle writes rerun at most this many times when another process changes the row. */
@@ -3465,19 +3467,17 @@ export class MemoryLibSQL extends MemoryStorage {
         this.#runFenceCheck(undefined, 'updateBufferedReflection'),
         writer =>
           writer.execute({
+            // Every buffered reflection summarizes from line 0, so it replaces the stored one only
+            // when nothing is buffered or the stored one covers fewer lines (#32378). The row still
+            // matches when the write loses, so a missing record stays distinguishable.
             sql: `UPDATE "${OM_TABLE}" SET
-            "bufferedReflection" = CASE
-              WHEN "bufferedReflection" IS NOT NULL AND "bufferedReflection" != ''
-              THEN "bufferedReflection" || char(10) || char(10) || ?
-              ELSE ?
-            END,
-            "bufferedReflectionTokens" = COALESCE("bufferedReflectionTokens", 0) + ?,
-            "bufferedReflectionInputTokens" = COALESCE("bufferedReflectionInputTokens", 0) + ?,
-            "reflectedObservationLineCount" = ?,
-            "updatedAt" = ?
-          WHERE id = ?`,
+            "bufferedReflection" = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN ?1 ELSE "bufferedReflection" END,
+            "bufferedReflectionTokens" = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN ?2 ELSE "bufferedReflectionTokens" END,
+            "bufferedReflectionInputTokens" = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN ?3 ELSE "bufferedReflectionInputTokens" END,
+            "reflectedObservationLineCount" = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN ?4 ELSE "reflectedObservationLineCount" END,
+            "updatedAt" = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN ?5 ELSE "updatedAt" END
+          WHERE id = ?6`,
             args: [
-              input.reflection,
               input.reflection,
               input.tokenCount,
               input.inputTokenCount,

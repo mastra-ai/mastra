@@ -1,4 +1,4 @@
-import { withBufferedReflectionVerified } from '@internal/core/memory';
+import { shouldReplaceBufferedReflection, withBufferedReflectionVerified } from '@internal/core/memory';
 import { MessageList } from '../../../agent/message-list';
 import type { MastraDBMessage, StorageThreadType } from '../../../memory/types';
 import { normalizePerPage, calculatePagination } from '../../base';
@@ -1518,10 +1518,10 @@ export class InMemoryMemory extends MemoryStorage {
       throw new Error(`Observational memory record not found: ${id}`);
     }
 
-    const existing = record.bufferedReflection || '';
-    record.bufferedReflection = existing ? `${existing}\n\n${reflection}` : reflection;
-    record.bufferedReflectionTokens = (record.bufferedReflectionTokens || 0) + tokenCount;
-    record.bufferedReflectionInputTokens = (record.bufferedReflectionInputTokens || 0) + inputTokenCount;
+    if (!shouldReplaceBufferedReflection(record, reflectedObservationLineCount)) return;
+    record.bufferedReflection = reflection;
+    record.bufferedReflectionTokens = tokenCount;
+    record.bufferedReflectionInputTokens = inputTokenCount;
     record.reflectedObservationLineCount = reflectedObservationLineCount;
     record.updatedAt = new Date();
   }

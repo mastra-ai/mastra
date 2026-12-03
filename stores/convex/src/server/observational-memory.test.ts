@@ -515,30 +515,41 @@ describe('handleObservationalMemoryOperation', () => {
     expect(db.patch).not.toHaveBeenCalled();
   });
 
-  it('omUpdateBufferedReflection appends content and accumulates token counters', async () => {
+  it('omUpdateBufferedReflection replaces the buffer only with a reflection of more lines', async () => {
     const { ctx, docs } = createFakeOMDb([
       storedOMDoc({
-        bufferedReflection: 'first part',
+        bufferedReflection: 'summary of lines 1-10',
         bufferedReflectionTokens: 100,
         bufferedReflectionInputTokens: 1000,
+        reflectedObservationLineCount: 10,
       }),
     ]);
+    const write = (reflection: string, tokenCount: number, reflectedObservationLineCount: number) =>
+      handleObservationalMemoryOperation(ctx, OM_TABLE, {
+        op: 'omUpdateBufferedReflection',
+        tableName: OM_TABLE,
+        id: 'om-1',
+        reflection,
+        tokenCount,
+        inputTokenCount: reflectedObservationLineCount * 100,
+        reflectedObservationLineCount,
+        updatedAt: '2026-06-05T04:00:00.000Z',
+      });
 
-    await handleObservationalMemoryOperation(ctx, OM_TABLE, {
-      op: 'omUpdateBufferedReflection',
-      tableName: OM_TABLE,
-      id: 'om-1',
-      reflection: 'second part',
-      tokenCount: 50,
-      inputTokenCount: 500,
-      reflectedObservationLineCount: 12,
-      updatedAt: '2026-06-05T04:00:00.000Z',
+    // A second reflection of the same lines does not land (#32378).
+    await write('another summary of lines 1-10', 50, 10);
+    expect(docs[0]).toMatchObject({
+      bufferedReflection: 'summary of lines 1-10',
+      bufferedReflectionTokens: 100,
+      bufferedReflectionInputTokens: 1000,
+      reflectedObservationLineCount: 10,
     });
 
+    await write('summary of lines 1-12', 60, 12);
     expect(docs[0]).toMatchObject({
-      bufferedReflection: 'first part\n\nsecond part',
-      bufferedReflectionTokens: 150,
-      bufferedReflectionInputTokens: 1500,
+      bufferedReflection: 'summary of lines 1-12',
+      bufferedReflectionTokens: 60,
+      bufferedReflectionInputTokens: 1200,
       reflectedObservationLineCount: 12,
     });
   });

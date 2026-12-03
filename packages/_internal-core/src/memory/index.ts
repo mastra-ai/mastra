@@ -169,12 +169,26 @@ export interface BufferedReflectionState {
 }
 
 /**
+ * Whether a buffered reflection of the first `reflectedObservationLineCount` lines should replace
+ * the stored one. Every buffered reflection summarizes the observations from line 0, so it lands
+ * only when nothing is buffered or the stored one covers fewer lines: the first writer for a slice
+ * wins, and a summary of a longer prefix supersedes a shorter one. (#32378)
+ */
+export function shouldReplaceBufferedReflection(
+  stored: BufferedReflectionState,
+  reflectedObservationLineCount: number,
+): boolean {
+  if (!stored.bufferedReflection) return true;
+  if (stored.reflectedObservationLineCount === undefined || stored.reflectedObservationLineCount === null) return true;
+  return stored.reflectedObservationLineCount < reflectedObservationLineCount;
+}
+
+/**
  * Whether the stored buffered reflection and reflected line count are still the ones in
  * `snapshot`, so a buffered-reflection swap activates exactly the buffer the caller read.
  *
- * Another writer can extend the buffer (`updateBufferedReflection` appends and moves the line
- * count) after the caller's read. The activated text alone cannot tell the two apart: an
- * extension that repeats the unreflected tail and moves the cut past it produces the same text.
+ * Another writer can replace the buffer with a reflection of more lines (and a larger line count)
+ * after the caller's read, so the caller's snapshot no longer describes what is stored.
  * A snapshot without a buffered reflection (callers that never read one) is not checked.
  */
 export function isBufferedReflectionUnchangedSince(

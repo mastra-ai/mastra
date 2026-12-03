@@ -193,17 +193,17 @@ export async function updateBufferedReflection(
   try {
     await ctx.db.tx(async (client, connection) => {
       await assertMemoryFence(ctx, client, fence, 'updateBufferedReflection');
+      // Every buffered reflection summarizes from line 0, so it replaces the stored one only when
+      // nothing is buffered or the stored one covers fewer lines (#32378). The row still matches
+      // when the write loses, so a missing record stays distinguishable.
+      const replaces = `(${OM_BUFFERED_REFLECTION} IS NULL OR DBMS_LOB.GETLENGTH(${OM_BUFFERED_REFLECTION}) = 0 OR ${OM_REFLECTED_OBSERVATION_LINE_COUNT} IS NULL OR ${OM_REFLECTED_OBSERVATION_LINE_COUNT} < :reflectedObservationLineCount)`;
       const result = await connection.execute(
         `UPDATE ${table(ctx, TABLE_OBSERVATIONAL_MEMORY)}
-           SET ${OM_BUFFERED_REFLECTION} = CASE
-                 WHEN ${OM_BUFFERED_REFLECTION} IS NOT NULL AND DBMS_LOB.GETLENGTH(${OM_BUFFERED_REFLECTION}) > 0
-                 THEN ${OM_BUFFERED_REFLECTION} || CHR(10) || CHR(10) || :reflection
-                 ELSE :reflection
-               END,
-               ${OM_BUFFERED_REFLECTION_TOKENS} = COALESCE(${OM_BUFFERED_REFLECTION_TOKENS}, 0) + :tokenCount,
-               ${OM_BUFFERED_REFLECTION_INPUT_TOKENS} = COALESCE(${OM_BUFFERED_REFLECTION_INPUT_TOKENS}, 0) + :inputTokenCount,
-               ${OM_REFLECTED_OBSERVATION_LINE_COUNT} = :reflectedObservationLineCount,
-               ${OM_UPDATED_AT} = :updatedAt
+           SET ${OM_BUFFERED_REFLECTION} = CASE WHEN ${replaces} THEN :reflection ELSE ${OM_BUFFERED_REFLECTION} END,
+               ${OM_BUFFERED_REFLECTION_TOKENS} = CASE WHEN ${replaces} THEN :tokenCount ELSE ${OM_BUFFERED_REFLECTION_TOKENS} END,
+               ${OM_BUFFERED_REFLECTION_INPUT_TOKENS} = CASE WHEN ${replaces} THEN :inputTokenCount ELSE ${OM_BUFFERED_REFLECTION_INPUT_TOKENS} END,
+               ${OM_REFLECTED_OBSERVATION_LINE_COUNT} = CASE WHEN ${replaces} THEN :reflectedObservationLineCount ELSE ${OM_REFLECTED_OBSERVATION_LINE_COUNT} END,
+               ${OM_UPDATED_AT} = CASE WHEN ${replaces} THEN :updatedAt ELSE ${OM_UPDATED_AT} END
            WHERE id = :id`,
         {
           id: input.id,

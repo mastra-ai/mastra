@@ -4188,20 +4188,19 @@ export class MemoryPG extends MemoryStorage {
       });
       const nowStr = new Date().toISOString();
 
-      // Append reflection to existing buffered content
+      // Every buffered reflection summarizes from line 0, so it replaces the stored one only when
+      // nothing is buffered or the stored one covers fewer lines (#32378). The row still matches
+      // when the write loses, so a missing record stays distinguishable.
+      const replaces = `("bufferedReflection" IS NULL OR "bufferedReflection" = '' OR "reflectedObservationLineCount" IS NULL OR "reflectedObservationLineCount" < $4)`;
       const result = await this.#fenced(undefined, 'updateBufferedReflection', q =>
         q.query(
           `UPDATE ${tableName} SET
-          "bufferedReflection" = CASE 
-            WHEN "bufferedReflection" IS NOT NULL AND "bufferedReflection" != '' 
-            THEN "bufferedReflection" || E'\\n\\n' || $1
-            ELSE $1
-          END,
-          "bufferedReflectionTokens" = COALESCE("bufferedReflectionTokens", 0) + $2,
-          "bufferedReflectionInputTokens" = COALESCE("bufferedReflectionInputTokens", 0) + $3,
-          "reflectedObservationLineCount" = $4,
-          "updatedAt" = $5,
-          "updatedAtZ" = $6
+          "bufferedReflection" = CASE WHEN ${replaces} THEN $1 ELSE "bufferedReflection" END,
+          "bufferedReflectionTokens" = CASE WHEN ${replaces} THEN $2 ELSE "bufferedReflectionTokens" END,
+          "bufferedReflectionInputTokens" = CASE WHEN ${replaces} THEN $3 ELSE "bufferedReflectionInputTokens" END,
+          "reflectedObservationLineCount" = CASE WHEN ${replaces} THEN $4 ELSE "reflectedObservationLineCount" END,
+          "updatedAt" = CASE WHEN ${replaces} THEN $5 ELSE "updatedAt" END,
+          "updatedAtZ" = CASE WHEN ${replaces} THEN $6 ELSE "updatedAtZ" END
         WHERE id = $7`,
           [
             input.reflection,

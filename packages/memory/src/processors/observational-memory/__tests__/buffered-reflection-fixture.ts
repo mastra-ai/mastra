@@ -337,9 +337,9 @@ async function idleReply(threadId: string, resourceId: string): Promise<MastraDB
 }
 
 /**
- * Another writer extends this activation's buffer between the head check and the swap. The
- * extension repeats the snapshot's unreflected tail and moves the reflected line count past it,
- * so storage would build exactly the text the snapshot's buffer would have produced.
+ * Another writer replaces this activation's buffer between the head check and the swap with a
+ * reflection of one more line whose text is the snapshot's buffer plus that line, so storage would
+ * build exactly the text the snapshot's buffer would have produced.
  * Returns what the user can observe after that turn and after the next one.
  */
 export async function runBufferExtendedWithUnreflectedTail(env: BufferedReflectionEnv) {
@@ -353,7 +353,7 @@ export async function runBufferExtendedWithUnreflectedTail(env: BufferedReflecti
   writeDuringSwap(f, snapshot =>
     f.store.updateBufferedReflection({
       id: snapshot.id,
-      reflection: tail,
+      reflection: `${snapshot.bufferedReflection}\n\n${tail}`,
       tokenCount: 5,
       inputTokenCount: 10,
       reflectedObservationLineCount: (snapshot.reflectedObservationLineCount ?? 0) + 1,
@@ -419,7 +419,7 @@ export async function runLegacyAdapterExtendedBufferFailsClosed(env: BufferedRef
     snapshot =>
       f.store.updateBufferedReflection({
         id: snapshot.id,
-        reflection: tail,
+        reflection: `${snapshot.bufferedReflection}\n\n${tail}`,
         tokenCount: 5,
         inputTokenCount: 10,
         reflectedObservationLineCount: (snapshot.reflectedObservationLineCount ?? 0) + 1,

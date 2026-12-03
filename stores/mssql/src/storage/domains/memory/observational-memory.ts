@@ -30,6 +30,9 @@ import { getSchemaName, getTableName } from '../utils';
 
 /** Canonical head order: newest generation, then earliest createdAt, then lowest id. */
 const OM_HEAD_ORDER = '[generationCount] DESC, [createdAt] ASC, [id] ASC';
+/** Whether a buffered reflection of `@lineCount` lines replaces the stored one (`shouldReplaceBufferedReflection`). */
+const OM_REPLACES_BUFFERED_REFLECTION =
+  "([bufferedReflection] IS NULL OR [bufferedReflection] = N'' OR [reflectedObservationLineCount] IS NULL OR [reflectedObservationLineCount] < @lineCount)";
 /** Max `supersededBy` hops when redirecting a write aimed at a retired record. */
 const OM_MAX_HEAD_HOPS = 3;
 /** Attempts for an OM transaction chosen as a deadlock victim or timed out on a lock. */
@@ -593,17 +596,16 @@ export class MssqlObservationalMemory {
           .input('lineCount', sql.Int, input.reflectedObservationLineCount)
           .input('now', DATE_TYPE(), new Date())
           .input('id', ID_TYPE(), input.id)
+          // Every buffered reflection summarizes from line 0, so it replaces the stored one only
+          // when nothing is buffered or the stored one covers fewer lines (#32378). The row still
+          // matches when the write loses, so a missing record stays distinguishable.
           .query(
             `UPDATE ${this.#table} SET
-              [bufferedReflection] = CASE
-                WHEN [bufferedReflection] IS NOT NULL AND [bufferedReflection] <> N''
-                THEN CONCAT([bufferedReflection], NCHAR(10), NCHAR(10), @reflection)
-                ELSE @reflection
-              END,
-              [bufferedReflectionTokens] = COALESCE([bufferedReflectionTokens], 0) + @tokenCount,
-              [bufferedReflectionInputTokens] = COALESCE([bufferedReflectionInputTokens], 0) + @inputTokenCount,
-              [reflectedObservationLineCount] = @lineCount,
-              [updatedAt] = @now
+              [bufferedReflection] = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN @reflection ELSE [bufferedReflection] END,
+              [bufferedReflectionTokens] = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN @tokenCount ELSE [bufferedReflectionTokens] END,
+              [bufferedReflectionInputTokens] = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN @inputTokenCount ELSE [bufferedReflectionInputTokens] END,
+              [reflectedObservationLineCount] = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN @lineCount ELSE [reflectedObservationLineCount] END,
+              [updatedAt] = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN @now ELSE [updatedAt] END
             WHERE [id] = @id`,
           );
         if (result.rowsAffected[0] === 0) throwNotFound(input.id, 'UPDATE_BUFFERED_REFLECTION');

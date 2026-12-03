@@ -2698,38 +2698,27 @@ export class MemoryStorageMongoDB extends MemoryStorage {
     try {
       const collection = await this.getCollection(OM_TABLE);
 
-      // First get current record to merge buffered content
-      const doc = await collection.findOne({ id: input.id });
-      if (!doc) {
-        throw new MastraError({
-          id: createStorageErrorId('MONGODB', 'UPDATE_BUFFERED_REFLECTION', 'NOT_FOUND'),
-          text: `Observational memory record not found: ${input.id}`,
-          domain: ErrorDomain.STORAGE,
-          category: ErrorCategory.THIRD_PARTY,
-          details: { id: input.id },
-        });
-      }
-
-      const existingContent = (doc.bufferedReflection as string) || '';
-      const existingTokens = Number(doc.bufferedReflectionTokens || 0);
-      const existingInputTokens = Number(doc.bufferedReflectionInputTokens || 0);
-
-      // Merge content
-      const newContent = existingContent ? `${existingContent}\n\n${input.reflection}` : input.reflection;
-      const newTokens = existingTokens + input.tokenCount;
-      const newInputTokens = existingInputTokens + input.inputTokenCount;
-
+      // Every buffered reflection summarizes from line 0, so it replaces the stored one only when
+      // nothing is buffered or the stored one covers fewer lines (#32378). One conditional update,
+      // so two writers that read the same record cannot both land.
       const result = await withRunFence(
         this.#connector,
         this.#runFenceCheck(undefined, 'updateBufferedReflection'),
         session =>
           collection.updateOne(
-            { id: input.id },
+            {
+              id: input.id,
+              $or: [
+                { bufferedReflection: { $in: [null, ''] } },
+                { reflectedObservationLineCount: null },
+                { reflectedObservationLineCount: { $lt: input.reflectedObservationLineCount } },
+              ],
+            },
             {
               $set: {
-                bufferedReflection: newContent,
-                bufferedReflectionTokens: newTokens,
-                bufferedReflectionInputTokens: newInputTokens,
+                bufferedReflection: input.reflection,
+                bufferedReflectionTokens: input.tokenCount,
+                bufferedReflectionInputTokens: input.inputTokenCount,
                 reflectedObservationLineCount: input.reflectedObservationLineCount,
                 updatedAt: new Date(),
               },
@@ -2738,7 +2727,8 @@ export class MemoryStorageMongoDB extends MemoryStorage {
           ),
       );
 
-      if (result.matchedCount === 0) {
+      // A losing write matches nothing; only a missing record is an error.
+      if (result.matchedCount === 0 && !(await collection.findOne({ id: input.id }, { projection: { _id: 1 } }))) {
         throw new MastraError({
           id: createStorageErrorId('MONGODB', 'UPDATE_BUFFERED_REFLECTION', 'NOT_FOUND'),
           text: `Observational memory record not found: ${input.id}`,

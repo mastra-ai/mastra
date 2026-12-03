@@ -221,6 +221,20 @@ export function isBufferedReflectionUnchanged(
   return Number(stored.reflectedObservationLineCount ?? 0) === snapshot.reflectedObservationLineCount;
 }
 
+/**
+ * Whether a buffered reflection of `reflectedObservationLineCount` lines replaces the stored one.
+ * Every buffered reflection summarizes from line 0, so it lands only when nothing is buffered or
+ * the stored one covers fewer lines. Mirrors core's `shouldReplaceBufferedReflection`. (#32378)
+ */
+function shouldReplaceBufferedReflection(
+  stored: BufferedReflectionFields,
+  reflectedObservationLineCount: number,
+): boolean {
+  if (!stored.bufferedReflection) return true;
+  if (stored.reflectedObservationLineCount === undefined || stored.reflectedObservationLineCount === null) return true;
+  return Number(stored.reflectedObservationLineCount) < reflectedObservationLineCount;
+}
+
 type OMDoc = Record<string, any> & { _id: any };
 
 /** Canonical head order: generationCount DESC, createdAt ASC, id ASC. */
@@ -651,11 +665,11 @@ export async function handleObservationalMemoryOperation(
     case 'omUpdateBufferedReflection': {
       const doc = requireRecord(await findRecordById(ctx, convexTable, request.id), request.id);
 
-      const existingContent = (doc.bufferedReflection as string) || '';
+      if (!shouldReplaceBufferedReflection(doc, request.reflectedObservationLineCount)) return { ok: true };
       await ctx.db.patch(doc._id, {
-        bufferedReflection: existingContent ? `${existingContent}\n\n${request.reflection}` : request.reflection,
-        bufferedReflectionTokens: Number(doc.bufferedReflectionTokens || 0) + request.tokenCount,
-        bufferedReflectionInputTokens: Number(doc.bufferedReflectionInputTokens || 0) + request.inputTokenCount,
+        bufferedReflection: request.reflection,
+        bufferedReflectionTokens: request.tokenCount,
+        bufferedReflectionInputTokens: request.inputTokenCount,
         reflectedObservationLineCount: request.reflectedObservationLineCount,
         updatedAt: request.updatedAt,
       });

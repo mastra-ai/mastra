@@ -1656,6 +1656,76 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
         expect(updated?.reflectedObservationLineCount).toBe(5);
       });
 
+      // Every buffered reflection summarizes the observations from line 0, so a second one for the
+      // same lines must not be appended: activation would replace those lines with both. (#32378)
+      it('keeps one buffered reflection when two writers reflect the same lines', async () => {
+        const input = createSampleOMInput();
+        const record = await memoryStorage.initializeObservationalMemory(input);
+        const lines = Array.from({ length: 20 }, (_, i) => `- line ${i + 1}`);
+        await memoryStorage.updateActiveObservations({
+          id: record.id,
+          observations: lines.join('\n'),
+          tokenCount: 200,
+          lastObservedAt: new Date(),
+        });
+
+        await memoryStorage.updateBufferedReflection({
+          id: record.id,
+          reflection: '- summary A of lines 1-10',
+          tokenCount: 30,
+          inputTokenCount: 100,
+          reflectedObservationLineCount: 10,
+        });
+        await memoryStorage.updateBufferedReflection({
+          id: record.id,
+          reflection: '- summary B of lines 1-10',
+          tokenCount: 50,
+          inputTokenCount: 100,
+          reflectedObservationLineCount: 10,
+        });
+
+        const stored = await memoryStorage.getObservationalMemory(input.threadId, input.resourceId);
+        expect(stored).toMatchObject({
+          bufferedReflection: '- summary A of lines 1-10',
+          bufferedReflectionTokens: 30,
+          bufferedReflectionInputTokens: 100,
+          reflectedObservationLineCount: 10,
+        });
+
+        const next = await memoryStorage.swapBufferedReflectionToActive({ currentRecord: stored!, tokenCount: 130 });
+        expect(next.activeObservations).toBe(`- summary A of lines 1-10\n\n${lines.slice(10).join('\n')}`);
+      });
+
+      it('replaces the buffered reflection only with one that covers more lines', async () => {
+        const input = createSampleOMInput();
+        const record = await memoryStorage.initializeObservationalMemory(input);
+        await memoryStorage.updateActiveObservations({
+          id: record.id,
+          observations: Array.from({ length: 20 }, (_, i) => `- line ${i + 1}`).join('\n'),
+          tokenCount: 200,
+          lastObservedAt: new Date(),
+        });
+        const write = (reflection: string, tokenCount: number, reflectedObservationLineCount: number) =>
+          memoryStorage.updateBufferedReflection({
+            id: record.id,
+            reflection,
+            tokenCount,
+            inputTokenCount: reflectedObservationLineCount * 10,
+            reflectedObservationLineCount,
+          });
+
+        await write('- summary of lines 1-10', 30, 10);
+        await write('- summary of lines 1-15', 40, 15);
+        await write('- summary of lines 1-5', 20, 5);
+
+        expect(await memoryStorage.getObservationalMemory(input.threadId, input.resourceId)).toMatchObject({
+          bufferedReflection: '- summary of lines 1-15',
+          bufferedReflectionTokens: 40,
+          bufferedReflectionInputTokens: 150,
+          reflectedObservationLineCount: 15,
+        });
+      });
+
       it('should swap buffered reflection to active and create new generation', async () => {
         const input = createSampleOMInput();
         const record = await memoryStorage.initializeObservationalMemory(input);
@@ -1973,10 +2043,9 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
         expect(await rows(input)).toHaveLength(2);
       });
 
-      // Another process extends the buffered reflection after this caller read it. The extension
-      // repeats the unreflected tail and moves the reflected line count past it, so the activated
-      // text would be the same either way; only the stored buffer tells them apart. (#27262)
-      it('C5b: buffered reflection swap activates nothing when the buffer was extended after the snapshot', async () => {
+      // Another process replaces the buffered reflection with one that covers more lines after this
+      // caller read it, so the caller's snapshot no longer describes the stored buffer. (#27262)
+      it('C5b: buffered reflection swap activates nothing when the buffer was replaced after the snapshot', async () => {
         const input = createSampleOMInput();
         const record = await memoryStorage.initializeObservationalMemory(input);
         await memoryStorage.commitActiveObservations({
@@ -1995,9 +2064,9 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
         const stale = await snapshot(input);
         await memoryStorage.updateBufferedReflection({
           id: record.id,
-          reflection: '- L2',
+          reflection: '- condensed L1-L2',
           tokenCount: 2,
-          inputTokenCount: 5,
+          inputTokenCount: 10,
           reflectedObservationLineCount: 2,
         });
 
@@ -2014,7 +2083,7 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
         expect(await head(input)).toMatchObject({
           id: record.id,
           activeObservations: '- L1\n- L2',
-          bufferedReflection: '- condensed\n\n- L2',
+          bufferedReflection: '- condensed L1-L2',
           reflectedObservationLineCount: 2,
         });
 
@@ -2027,7 +2096,7 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
         });
         expect(next.id).toBe(newRecordId);
         expect(next.bufferedReflectionVerified).toBe(true);
-        expect(next.activeObservations).toBe('- condensed\n\n- L2');
+        expect(next.activeObservations).toBe('- condensed L1-L2');
       });
 
       it('C6: appends land on the head, dedupe by cycleId, skip covered retries, and never move lastBufferedAtTime back', async () => {
