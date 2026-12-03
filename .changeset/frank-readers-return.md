@@ -20,3 +20,34 @@ With a structuring model (`structuredOutput.model`), the structured result is bu
 - A durable or evented run that fails no longer saves `metadata.structuredOutput` on the assistant message, as on a regular agent.
 - With a structuring model, the `object` and `object-result` chunks no longer pass through the reader's output processors, as on a regular agent.
 - When the model step runs on a worker in another process, that worker only has the JSON schema saved with the run, without Zod refinements, transforms or preprocessing. A value that only the original Zod schema accepts (for example through `z.coerce`) then fails the run under `strict`, and under `warn` the reader gets no object for it.
+
+**Migrating from the old strict-failure behavior**
+
+`errorStrategy` defaults to `'strict'`. Before, a durable or evented run whose answer failed validation finished with reason `stop` and no object. Now it fails, like a regular agent:
+
+```ts
+const result = await agent.stream('Extract the user', {
+  structuredOutput: { schema: userSchema },
+});
+
+// Before: 'stop', and the object was missing
+// After: 'error', with the validation error in `result.error`
+const finishReason = await result.finishReason;
+```
+
+To keep the run successful when the answer does not validate, choose a non-fatal strategy:
+
+```ts
+await agent.stream('Extract the user', {
+  structuredOutput: {
+    schema: userSchema,
+    errorStrategy: 'fallback',
+    fallbackValue: { name: 'unknown' },
+  },
+});
+
+// Or log a warning and finish without an object:
+await agent.stream('Extract the user', {
+  structuredOutput: { schema: userSchema, errorStrategy: 'warn' },
+});
+```
