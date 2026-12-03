@@ -3890,7 +3890,7 @@ describe('ProcessorRunner', () => {
         const stepWriteStarted = deferred();
         const releaseStepWrite = deferred();
         const stepWriteDone = deferred();
-        const lateSignalPublished = deferred();
+        const order: string[] = [];
         let stepWriteSeen = false;
         let stepWriting = false;
         // Holds the step's tracking write open until the test lets it land.
@@ -3899,6 +3899,7 @@ describe('ProcessorRunner', () => {
           stepWriteStarted.resolve();
           await releaseStepWrite.promise;
           const written = await write();
+          order.push('step write landed');
           stepWriteDone.resolve();
           return written;
         };
@@ -3926,6 +3927,11 @@ describe('ProcessorRunner', () => {
           // A whole-thread save made during the step's write lands after it, as a slower write would.
           if (stepWriting) await stepWriteDone.promise;
           return saveThread(args);
+        });
+        const getThreadById = memory.getThreadById.bind(memory);
+        vi.spyOn(memory, 'getThreadById').mockImplementation(args => {
+          if (stepWriting) order.push('late read');
+          return getThreadById(args);
         });
 
         const requestContext = new RequestContext();
@@ -3962,26 +3968,130 @@ describe('ProcessorRunner', () => {
           memory,
           threadId: 'thread-1',
           resourceId: 'resource-1',
-          // The late signal is streamed after any read it does and before it is saved.
-          writer: {
-            custom: async () => {
-              if (stepWriting) lateSignalPublished.resolve();
-            },
-          },
         });
 
         await stepWriteStarted.promise;
         stepWriting = true;
         const late = keptSend!({ cacheKey: 'progress:v1', contents: 'progress' });
-        await lateSignalPublished.promise;
-        // One macrotask turn: the in-memory store resolves through microtasks, so the late send gets
-        // as far as it can (its read, or waiting for the step's write) before that write lands.
+        // Gives a late send that does not wait for the step's write the chance to read first. The
+        // order assertion below, not this turn, is what tells the two apart.
         await new Promise(resolve => setImmediate(resolve));
         releaseStepWrite.resolve();
         await Promise.all([step, late]);
 
+        // The late send reads the thread only once the step's tracking is stored.
+        expect(order[0]).toBe('step write landed');
+        expect(order).toContain('late read');
         const stored = (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any;
         expect(Object.keys(stored?.stateSignals ?? {}).sort()).toEqual([...lanes, 'progress'].sort());
+      },
+    );
+
+    /**
+     * One runner over two batched steps on one thread. In step 0 the lanes store `v1` and `progress`
+     * stores `A` and keeps its sendStateSignal; in step 1 the lanes store `v2` and `progress` stores `B`.
+     */
+    async function runTwoBatchedSteps(threadHome: 'in its storage' | 'behind its own API') {
+      const storage = new InMemoryStore();
+      const store = (await storage.getStore('memory'))!;
+      const memory = threadHome === 'in its storage' ? new MockMemory({ storage }) : new ThreadApiMemory();
+      await memory.saveThread({
+        thread: {
+          id: 'thread-1',
+          resourceId: 'resource-1',
+          title: 'Thread',
+          metadata: {},
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+      const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
+      let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<any>) | undefined;
+      const r = new ProcessorRunner({
+        inputProcessors: [
+          ...lanes.map(id => ({
+            id,
+            computeStateSignal: ({ stepNumber }: { stepNumber: number }) => ({
+              cacheKey: `${id}:v${stepNumber + 1}`,
+              contents: `${id} state ${stepNumber + 1}`,
+            }),
+          })),
+          {
+            id: 'progress',
+            computeStateSignal: ({ stepNumber, sendStateSignal }) => {
+              if (stepNumber === 0) keptSend = sendStateSignal;
+              const value = stepNumber === 0 ? 'A' : 'B';
+              return { cacheKey: `progress:${value}`, contents: `progress ${value}` };
+            },
+          },
+        ],
+        outputProcessors: [],
+        logger: mockLogger,
+        agentName: 'test-agent',
+      });
+      // One list for the run, as the loop keeps it: step 0's signals stay in the window.
+      const messageList = new MessageList({ threadId: 'thread-1' });
+      for (const stepNumber of [0, 1]) {
+        await r.runProcessInputStep({
+          messageList,
+          stepNumber,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+      }
+      const stateSignals = async () =>
+        ((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)?.stateSignals ?? {};
+      return { memory, store, lanes, keptSend: keptSend!, stateSignals };
+    }
+
+    describe.each(['in its storage', 'behind its own API'] as const)(
+      'a sendStateSignal kept from an earlier step (threads %s)',
+      threadHome => {
+        it('keeps the newer tracking of the next step and versions from it', async () => {
+          const { lanes, keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
+          const before = await stateSignals();
+          expect(before.progress).toMatchObject({ currentCacheKey: 'progress:B', version: 2 });
+
+          const sent = await keptSend({ cacheKey: 'progress:C', contents: 'progress C' });
+
+          const after = await stateSignals();
+          for (const id of lanes) {
+            expect(after[id]).toMatchObject({ currentCacheKey: `${id}:v2`, version: 2 });
+          }
+          expect(after.progress).toMatchObject({
+            currentCacheKey: 'progress:C',
+            version: 3,
+            lastSnapshotSignalId: sent.id,
+          });
+        });
+
+        it('sends the earlier step value again when the next step replaced it', async () => {
+          const { keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
+
+          const sent = await keptSend({ cacheKey: 'progress:A', contents: 'progress A' });
+
+          expect(sent).not.toMatchObject({ skipped: true });
+          expect((await stateSignals()).progress).toMatchObject({ currentCacheKey: 'progress:A', version: 3 });
+        });
+
+        it('rejects with the storage error when the late write fails', async () => {
+          const { memory, store, keptSend } = await runTwoBatchedSteps(threadHome);
+          const storeDown = new Error('thread store unavailable');
+          vi.spyOn(store, 'updateThreadMetadata').mockRejectedValue(storeDown);
+          vi.spyOn(memory, 'saveThread').mockRejectedValue(storeDown);
+
+          await expect(keptSend({ cacheKey: 'progress:C', contents: 'progress C' })).rejects.toThrow(
+            'thread store unavailable',
+          );
+        });
       },
     );
   });

@@ -433,7 +433,13 @@ export class StateSignalStepBatch {
     this.#stored = Boolean(stored);
     const loaded = stored ?? this.#fallbackThread;
     if (!loaded) return null;
-    this.#thread = {
+    this.#thread = this.#normalize(loaded);
+    return this.#thread;
+  }
+
+  /** A full thread for this step's ids from a stored or request-context thread. */
+  #normalize(loaded: Partial<StorageThreadType> & { id: string }): StorageThreadType {
+    return {
       ...loaded,
       id: this.#threadId,
       resourceId: loaded.resourceId ?? this.#resourceId,
@@ -441,26 +447,60 @@ export class StateSignalStepBatch {
       updatedAt: loaded.updatedAt ?? new Date(),
       metadata: loaded.metadata,
     };
-    return this.#thread;
   }
 
   /**
    * Publishes a signal against the step's thread and keeps its tracking for {@link flush}.
-   * Call {@link getThread} first. A signal published after the step ended, for example by a
-   * processor that kept `sendStateSignal` for background work, is written at once through the same
-   * merged write, after the step's own write, so neither drops the other's tracking.
+   * Resolves `null` when no thread can be loaded.
+   *
+   * A signal sent after the step ended, by a processor that kept `sendStateSignal` for background
+   * work, runs as one task after the batch's previous write: it reads the thread again, publishes
+   * against the stored tracking (a later step may have changed it), and writes its own entry
+   * through the same merged write. Late signals stay in order and never drop each other's tracking.
    */
-  async publish(args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>): Promise<ApplyStateSignalResult> {
-    const thread = this.#thread;
-    if (!thread) throw new Error(`State signal published before thread ${this.#threadId} was loaded`);
+  async publish(args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>): Promise<ApplyStateSignalResult | null> {
+    if (this.#closed) return this.#publishLate(args);
+    const thread = await this.getThread();
+    if (!thread) return null;
     const result = await publishStateSignal({ ...args, thread, threadId: this.#threadId });
     if (result.skipped) return result;
 
     // Mutated in place: callers hold this object and later signals of the step must see this tracking.
     thread.metadata = setStateSignalMetadata(thread.metadata, result.stateId, result.tracking);
     this.#changed.set(result.stateId, result.tracking);
+    // The step ended while this signal was being published: write it now.
     if (this.#closed) await this.flush();
     return result;
+  }
+
+  /** {@link publish} for a signal sent after the step ended: read, publish and write as one queued task. */
+  #publishLate(args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>): Promise<ApplyStateSignalResult | null> {
+    const task = this.#lastWrite
+      .catch(() => {})
+      .then(async () => {
+        const stored = await this.#memory.getThreadById({ threadId: this.#threadId });
+        if (stored) {
+          this.#stored = true;
+          this.#thread = this.#normalize(stored);
+        } else if (!this.#thread && this.#fallbackThread) {
+          this.#thread = this.#normalize(this.#fallbackThread);
+        }
+        // Not found again: keep the step's copy, so the write below still creates the row.
+        const thread = this.#thread;
+        if (!thread) return null;
+        const result = await publishStateSignal({ ...args, thread, threadId: this.#threadId });
+        if (result.skipped) return result;
+        thread.metadata = setStateSignalMetadata(thread.metadata, result.stateId, result.tracking);
+        this.#changed.set(result.stateId, result.tracking);
+        await this.#write();
+        return result;
+      });
+    // The caller gets the task's error; the chain only needs to know it settled.
+    this.#lastWrite = task.then(
+      () => {},
+      () => {},
+    );
+    return task;
   }
 
   /**

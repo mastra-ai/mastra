@@ -610,6 +610,9 @@ export class ProcessorRunner {
             beforeAddSignal: beforeAddStateSignal,
             writeSignal: signal => writer?.custom(signal.toDataPart()),
           });
+          if (!batchResult) {
+            throw new Error(`[Processor:${processor.id}] computeStateSignal could not load thread ${resolvedThreadId}`);
+          }
           return batchResult.skipped ? batchResult : batchResult.signal;
         }
         const sendResult = await applyStateSignal({
@@ -2124,11 +2127,6 @@ export class ProcessorRunner {
               );
             }
             if (stateSignalBatch) {
-              if (!(await stateSignalBatch.getThread())) {
-                throw new Error(
-                  `[Processor:${processor.id}] sendStateSignal could not load thread ${resolvedThreadId}`,
-                );
-              }
               const batchResult = await stateSignalBatch.publish({
                 input: stateSignal,
                 messageList,
@@ -2136,6 +2134,11 @@ export class ProcessorRunner {
                 beforeAddSignal: rotateResponseMessageId,
                 writeSignal: signal => writer?.custom(signal.toDataPart()),
               });
+              if (!batchResult) {
+                throw new Error(
+                  `[Processor:${processor.id}] sendStateSignal could not load thread ${resolvedThreadId}`,
+                );
+              }
               return batchResult.skipped ? batchResult : batchResult.signal;
             }
             const loadedThread =
