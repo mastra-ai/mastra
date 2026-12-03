@@ -10,6 +10,7 @@ import type { SerializableDurableOptions } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { createRunMessageList } from '../../utils/run-message-list';
 import {
+  awaitCompletionPublishes,
   foldBackgroundResults,
   hasAppliedBackgroundResults,
   settleFinishedBackgroundResults,
@@ -96,6 +97,15 @@ export function createDurableBackgroundTaskCheckStep() {
           },
           waitTimeoutMs ?? 1000,
         );
+        // Their chunks go out before this check's step-finish, as plain enqueues them before it. The
+        // task's hooks do not wait for the output processors, so the run does, here. At the limit the
+        // step goes on and the chunks follow whenever the processors finish, after this step, or after
+        // FINISH where no reader takes them. Only publishes in this process are seen.
+        if (!(await awaitCompletionPublishes(registryEntry))) {
+          params.mastra?.getLogger?.()?.warn?.('[DurableAgent] Background task results are still being processed', {
+            runId,
+          });
+        }
       }
       // onResult wrote finished results into the tool-call step's message list, not into the
       // transcript in workflow state that the next model call reads.

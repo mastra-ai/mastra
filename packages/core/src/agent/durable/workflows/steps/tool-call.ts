@@ -129,7 +129,7 @@ import {
 } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
-import { recordBackgroundResult } from '../shared/background-results';
+import { recordBackgroundResult, trackCompletionPublish } from '../shared/background-results';
 import { calculateAccumulatedUsage, carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState } from '../shared/message-list-state';
 import { responseRecordSchema } from '../shared/schemas';
@@ -354,29 +354,6 @@ function toolResultRequestContext(
 
 /** What the stream reports for a background task result its output processors failed on. */
 export const BACKGROUND_RESULT_PROCESSOR_FAILURE = 'An output processor failed on this background task result';
-
-/**
- * How long a background task's completion hook waits for its chunks to be published before it lets
- * the task's terminal event go out. A background check waiting for the task resumes on that event.
- */
-const BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS = 30_000;
-
-/**
- * Waits for `published`, at most {@link BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS}.
- * @returns True when it settled in time
- */
-async function awaitBackgroundCompletionPublish(published: Promise<void>): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<false>(resolve => {
-    timer = setTimeout(() => resolve(false), BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS);
-    timer.unref?.();
-  });
-  try {
-    return await Promise.race([published.then(() => true as const), timedOut]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 class DurableOutputProcessorError extends Error {
   constructor(error: unknown) {
@@ -2124,6 +2101,12 @@ export function createDurableToolCallStep() {
        * goes out instead, marked, carrying nothing from the tool; plain's stream errors there. A failure
        * after something went out (a held part that fails as it is released) and a failed publish are
        * logged and end the call's chunks there. The result is still saved through onResult.
+       *
+       * The task's hooks (saving the result, announcing the task's completion) do not wait for this, so
+       * a processor may wait for that completion. The run waits instead: a background check before its
+       * step goes on and the finish before FINISH await what this process is still publishing, at most
+       * 30 s each, after which the chunks follow whenever the processors finish. A check or finish
+       * executed by another process does not see these and does not wait.
        * @param bgRunId - The run that dispatched the task
        * @param chunks - The chunks to publish, in order
        * @param task - The task's id and how it ended, for the tool-error that replaces them on a failure
@@ -2395,31 +2378,25 @@ export function createDurableToolCallStep() {
                   },
                 } as ChunkType);
               }
-              // onResult waits for this, so the chunks precede the task's terminal event, which is
-              // what a waiting background check resumes on.
               const task = {
                 taskId: chunk.payload.taskId,
                 status: chunk.type === 'background-task-failed' ? ('failed' as const) : ('completed' as const),
               };
+              // The task's hooks do not wait for these: saving the result and announcing the task's
+              // completion must not depend on output processors, which may themselves wait for that
+              // completion. The run waits for them instead, before the step after a background check
+              // and before FINISH, in this process.
               backgroundCompletionPublished = backgroundCompletionPublished.then(() =>
                 publishBackgroundCompletion(bgRunId, completionChunks, task),
               );
+              const runEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined) ?? registryEntry;
+              if (runEntry) trackCompletionPublish(runEntry, backgroundCompletionPublished);
             } catch {
               // PubSub may be closed — ignore
             }
           },
 
           onResult: async (params: any) => {
-            // The completion's chunks go out before the task's terminal event, which follows this hook.
-            // A processor or store that hangs past the limit no longer holds that event: the hook goes
-            // on, a waiting background check resumes, and the chunks are published whenever the
-            // processors finish, after the event and maybe after the run's next steps.
-            if (!(await awaitBackgroundCompletionPublish(backgroundCompletionPublished))) {
-              logger?.warn?.('[DurableAgent] Publishing a background task result is taking too long; going on', {
-                runId,
-                toolCallId,
-              });
-            }
             if (!messageList) {
               if (info.disposition === 'awaited') {
                 const error = new Error('Cannot reconcile an awaited background task without a message list');

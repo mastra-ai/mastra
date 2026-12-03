@@ -20,6 +20,53 @@ export type BackgroundResultRecord = {
 
 const BACKGROUND_RESULTS = createRunScopeKey<Map<string, BackgroundResultRecord>>('durable-background-results');
 
+const COMPLETION_PUBLISHES = createRunScopeKey<Set<Promise<void>>>('durable-background-completion-publishes');
+
+/**
+ * How long the run waits for a background completion's chunks before it moves past them (the next
+ * step after a background check, or FINISH).
+ */
+export const BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS = 30_000;
+
+/**
+ * Records a background completion's chunks being processed and published in this process. The task's
+ * own hooks do not wait for them, since a processor may itself wait for the task's completion; the run
+ * waits for them instead, through {@link awaitCompletionPublishes}.
+ * @param publish - Settles once the chunks went out or were given up; it must not reject
+ */
+export function trackCompletionPublish(entry: RunRegistryEntry, publish: Promise<void>): void {
+  const scope = (entry.runScope ??= createRunScope());
+  let pending = scope.get(COMPLETION_PUBLISHES);
+  if (!pending) scope.set(COMPLETION_PUBLISHES, (pending = new Set()));
+  pending.add(publish);
+  const settled = () => pending.delete(publish);
+  void publish.then(settled, settled);
+}
+
+/**
+ * Waits for the background completions this process is still publishing for the run, so their chunks
+ * reach readers before the run moves past them. Publishes running in another process are not seen here.
+ * @returns False when `timeoutMs` passed first
+ */
+export async function awaitCompletionPublishes(
+  entry: RunRegistryEntry | undefined,
+  timeoutMs: number = BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS,
+): Promise<boolean> {
+  const pending = [...(entry?.runScope?.get(COMPLETION_PUBLISHES) ?? [])];
+  if (pending.length === 0) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.all(pending).then(() => true),
+      new Promise<false>(resolve => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Returns the record for `taskId`, replacing one left by an earlier attempt of the tool-call step. */
 export function recordBackgroundResult(
   entry: RunRegistryEntry,

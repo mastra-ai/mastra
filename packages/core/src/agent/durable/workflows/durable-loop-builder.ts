@@ -94,6 +94,7 @@ import {
   expandDurableSteps,
   carriedSpanClocks,
 } from './shared';
+import { awaitCompletionPublishes } from './shared/background-results';
 import {
   createDurableBackgroundTaskCheckStep,
   createDurableGoalStep,
@@ -1389,6 +1390,15 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               state: () => params.getState([CONSUMED_SIGNAL_IDS_KEY]),
             });
             if (closing) await closing;
+
+            // Background results this process is still processing go out before FINISH, after which no
+            // reader takes them. At the limit FINISH goes out and they follow it, unread. Publishes in
+            // another process are not seen here.
+            if (!(await awaitCompletionPublishes(getRunRegistryEntry(state.runId, mastra as Mastra | undefined)))) {
+              logger?.warn?.('[DurableAgent] Background task results are still being processed at the end of the run', {
+                runId: state.runId,
+              });
+            }
 
             if (pubsub) {
               await emitFinishEvent(pubsub, state.runId, {

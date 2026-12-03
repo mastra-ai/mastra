@@ -12,6 +12,7 @@ import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provide
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { BackgroundTaskManager } from '../../../background-tasks/manager';
 import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
@@ -19,7 +20,6 @@ import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { OutputProcessor } from '../../../processors';
 import { REPROCESS_PART_KEY } from '../../../processors/stream-reprocess';
-import { BackgroundTasksInMemory } from '../../../storage/domains/background-tasks/inmemory';
 import { InMemoryStore } from '../../../storage/mock';
 import type { ChunkType } from '../../../stream/types';
 import { createTool } from '../../../tools';
@@ -948,6 +948,7 @@ function backgroundLookup(
  * `storage` backs memory
  * @param streamOptions - Options of the call
  * @param read - False to return without reading the run, for a run that parks
+ * @param onTaskComplete - Mastra's hook for a finished background task
  * @returns Every event of the run stream in order, `FINISH` included, and what the caller read
  */
 async function runInProcess(
@@ -958,7 +959,7 @@ async function runInProcess(
     getMastra: () => Mastra;
   }) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
   streamOptions: Record<string, unknown> = {},
-  { read = true }: { read?: boolean } = {},
+  { read = true, onTaskComplete }: { read?: boolean; onTaskComplete?: () => void } = {},
 ) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
@@ -976,7 +977,7 @@ async function runInProcess(
     storage,
     pubsub,
     logger: false,
-    backgroundTasks: { enabled: true },
+    backgroundTasks: { enabled: true, ...(onTaskComplete ? { onTaskComplete } : {}) },
   });
   mastraInstance = mastra;
   cleanup.push(() => mastra.shutdown());
@@ -1032,29 +1033,27 @@ describe('the result of a background task that finishes during the run', () => {
   // published it unmarked, so only the starting process's reader processed it.
   it('is processed once where the task finished and published marked, in one process', async () => {
     const seen: string[] = [];
-    // The waiting background check goes on once a read finds the task finished (the task's status turns
-    // terminal before its hooks run), and then waits only for the task's completion hook. The processor
-    // holds the completion until such a read happened, then until the check's step-finish is out or it
-    // gave up a fixed number of event-loop turns. While the hook waits for the publish that step-finish
-    // cannot come, so the turns run out; a hook that did not wait would let it out first.
+    // The waiting background check stops waiting once a read finds the task finished, then waits for
+    // the completion's publish before its step-finish. The processor holds the completion until the
+    // check stopped waiting, then until that step-finish is out or it gave up a fixed number of
+    // event-loop turns. While the check waits for the publish the step-finish cannot come, so the turns
+    // run out; a check that did not wait would let it out first.
     let checkResumed!: () => void;
     const stepFinished = new Promise<void>(resolve => (checkResumed = resolve));
-    let readFinished!: () => void;
-    const finishedRead = new Promise<void>(resolve => (readFinished = resolve));
-    const getTask = BackgroundTasksInMemory.prototype.getTask;
-    const spy = vi.spyOn(BackgroundTasksInMemory.prototype, 'getTask').mockImplementation(async function (
-      this: BackgroundTasksInMemory,
-      taskId: string,
+    let waitEnded!: () => void;
+    const checkStoppedWaiting = new Promise<void>(resolve => (waitEnded = resolve));
+    const waitForNextTask = BackgroundTaskManager.prototype.waitForNextTask;
+    const spy = vi.spyOn(BackgroundTaskManager.prototype, 'waitForNextTask').mockImplementation(async function (
+      this: BackgroundTaskManager,
+      ...args
     ) {
-      // Only the check's read before it waits for the hooks: the manager reads the task too.
-      const fromCheck = new Error().stack?.includes('settleFinishedBackgroundResults');
-      const task = await getTask.call(this, taskId);
-      if (fromCheck && task?.status === 'completed') readFinished();
+      const task = await waitForNextTask.apply(this, args);
+      waitEnded();
       return task;
     });
     cleanup.push(async () => spy.mockRestore());
     const hold = async () => {
-      await finishedRead;
+      await checkStoppedWaiting;
       let done = false;
       void stepFinished.then(() => (done = true));
       for (let turn = 0; turn < 100_000 && !done; turn++) await new Promise(resolve => setImmediate(resolve));
@@ -1081,6 +1080,97 @@ describe('the result of a background task that finishes during the run', () => {
     expect(JSON.stringify(chunks.filter(isBackgroundCompletion))).toContain('Rome');
     expect(seen).toEqual(['A']);
     expectBeforeWhatTheCheckResumes(events, published[0]!);
+  }, 30_000);
+
+  // The task's hooks waited for the output processors, so a processor that itself waits for the task's
+  // completion stalled them until a 30 s limit.
+  it('does not hold the task back when a processor waits for its completion', async () => {
+    let announce!: () => void;
+    const taskCompleted = new Promise<void>(resolve => (announce = resolve));
+    const seen: string[] = [];
+    const started = Date.now();
+    const { events, chunks, full } = await runInProcess(
+      ({ pubsub, runId }) => ({
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, runId) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, 'A', () => taskCompleted)],
+      }),
+      {},
+      { onTaskComplete: () => announce() },
+    );
+
+    expect(full?.error).toBeUndefined();
+    // Far below the 30 s limits a stall waits out.
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).toContain('Rome');
+    expect(JSON.stringify(chunks.filter(isBackgroundCompletion))).toContain('Rome');
+    expect(seen).toEqual(['A']);
+  }, 20_000);
+
+  // Published after FINISH, the result never reached the caller's stream.
+  it('reaches the caller before the finish when its processing outlasts the answer', async () => {
+    let releaseTask!: () => void;
+    const answering = new Promise<void>(resolve => (releaseTask = resolve));
+    let processing!: () => void;
+    const processorStarted = new Promise<void>(resolve => (processing = resolve));
+    let finishSeen!: () => void;
+    const finished = new Promise<void>(resolve => (finishSeen = resolve));
+    let modelCalls = 0;
+    // The answer releases the task and returns once the task's result is being processed, so the run
+    // heads for FINISH while the processor still holds it.
+    const model = new MockLanguageModelV2({
+      doStream: async () => {
+        if (++modelCalls === 1) {
+          return modelStream(
+            [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' }],
+            'tool-calls',
+          );
+        }
+        releaseTask();
+        await processorStarted;
+        return modelStream(text('Done.'));
+      },
+    }) as LanguageModelV2;
+    // Holds the result until FINISH is out or it gave up a fixed number of event-loop turns. While the
+    // run waits for the publish FINISH cannot come, so the turns run out; a run that did not wait would
+    // publish FINISH first.
+    const hold = async () => {
+      processing();
+      let done = false;
+      void finished.then(() => (done = true));
+      for (let turn = 0; turn < 100_000 && !done; turn++) await new Promise(resolve => setImmediate(resolve));
+    };
+    const { events, chunks, full } = await runInProcess(
+      ({ pubsub, runId }) => {
+        void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+          if (event.type === AgentStreamEventTypes.FINISH) finishSeen();
+        });
+        return {
+          model,
+          tools: { lookup: backgroundLookup(pubsub, runId, { until: answering }) },
+          backgroundTasks: { tools: { lookup: true } },
+          outputProcessors: [rewritingBackgroundResults('redact', 'Rome', [], 'A', hold)],
+        };
+      },
+      // The first background check does not wait for the task, which finishes during the answer.
+      { _skipBgTaskWait: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(events.indexOf(published[0]!)).toBeLessThan(
+      events.findIndex(event => event.type === AgentStreamEventTypes.FINISH),
+    );
+    const atCaller = chunks.findIndex(isBackgroundCompletion);
+    expect(atCaller).toBeGreaterThan(-1);
+    expect(JSON.stringify(chunks[atCaller])).toContain('Rome');
+    expect(atCaller).toBeLessThan(chunks.findIndex(chunk => chunk.type === 'finish'));
   }, 30_000);
 
   it('is processed once in the process whose tool step dispatched it', async () => {
