@@ -393,6 +393,7 @@ export class StateSignalStepBatch {
   #stored = false;
   readonly #changed = new Map<string, StateSignalTracking>();
   #closed = false;
+  #lastWrite: Promise<void> = Promise.resolve();
 
   constructor({
     memory,
@@ -413,11 +414,6 @@ export class StateSignalStepBatch {
     this.#resourceId = resourceId;
     this.#memoryConfig = memoryConfig;
     this.#fallbackThread = fallbackThread;
-  }
-
-  /** True once the step ended. Signals sent after that read and save the thread on their own. */
-  get closed(): boolean {
-    return this.#closed;
   }
 
   /**
@@ -450,7 +446,9 @@ export class StateSignalStepBatch {
 
   /**
    * Publishes a signal against the step's thread and keeps its tracking for {@link flush}.
-   * Call {@link getThread} first. A signal that finishes after the step ended is written at once.
+   * Call {@link getThread} first. A signal published after the step ended, for example by a
+   * processor that kept `sendStateSignal` for background work, is written at once through the same
+   * merged write, after the step's own write, so neither drops the other's tracking.
    */
   async publish(args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>): Promise<ApplyStateSignalResult> {
     const thread = this.#thread;
@@ -473,9 +471,17 @@ export class StateSignalStepBatch {
    * (a memory without storage, a memory whose threads live elsewhere, or a thread only the request
    * context had) the thread is saved whole through the memory, which creates the row as the
    * unbatched path does.
+   *
+   * Writes run one after another: a late signal's write waits for the step's write to settle.
    */
-  async flush(): Promise<void> {
+  flush(): Promise<void> {
     this.#closed = true;
+    const write = this.#lastWrite.catch(() => {}).then(() => this.#write());
+    this.#lastWrite = write;
+    return write;
+  }
+
+  async #write(): Promise<void> {
     const thread = this.#thread;
     if (!thread || this.#changed.size === 0) return;
     const changed = Object.fromEntries(this.#changed);

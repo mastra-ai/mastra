@@ -39,6 +39,22 @@ const mockLogger: IMastraLogger = {
   listLogsByRunId: vi.fn(() => []),
 } as any;
 
+/**
+ * A memory without storage that keeps its threads behind its own API, as `PlatformMemory` does:
+ * `storage` throws as `MastraMemory.storage` does without storage.
+ */
+class ThreadApiMemory extends MockMemory {
+  readonly #threads = new InMemoryStore();
+
+  override get storage(): InMemoryStore {
+    throw new Error('Memory requires a storage provider to function.');
+  }
+
+  protected override async getMemoryStore() {
+    return (await this.#threads.getStore('memory'))!;
+  }
+}
+
 describe('ProcessorRunner', () => {
   let messageList: MessageList;
   let runner: ProcessorRunner;
@@ -3860,6 +3876,114 @@ describe('ProcessorRunner', () => {
       const stored = (await store.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any;
       expect(Object.keys(stored?.stateSignals ?? {}).sort()).toEqual([...lanes, 'work-item'].sort());
     });
+
+    // A processor can keep sendStateSignal and call it from background work (a timer, a promise it
+    // did not await) while the step is still writing its tracking.
+    it.each(['in its storage', 'behind its own API'] as const)(
+      'a state signal sent while the step is still writing its tracking keeps that tracking (threads %s)',
+      async threadHome => {
+        const deferred = <T = void>() => {
+          let resolve!: (value: T) => void;
+          const promise = new Promise<T>(r => (resolve = r));
+          return { promise, resolve };
+        };
+        const stepWriteStarted = deferred();
+        const releaseStepWrite = deferred();
+        const stepWriteDone = deferred();
+        const lateSignalPublished = deferred();
+        let stepWriteSeen = false;
+        let stepWriting = false;
+        // Holds the step's tracking write open until the test lets it land.
+        const holdStepWrite = async <T>(write: () => Promise<T>) => {
+          stepWriteSeen = true;
+          stepWriteStarted.resolve();
+          await releaseStepWrite.promise;
+          const written = await write();
+          stepWriteDone.resolve();
+          return written;
+        };
+
+        const storage = new InMemoryStore();
+        const store = (await storage.getStore('memory'))!;
+        const memory = threadHome === 'in its storage' ? new MockMemory({ storage }) : new ThreadApiMemory();
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+        const updateThreadMetadata = store.updateThreadMetadata.bind(store);
+        vi.spyOn(store, 'updateThreadMetadata').mockImplementation(args =>
+          stepWriteSeen ? updateThreadMetadata(args) : holdStepWrite(() => updateThreadMetadata(args)),
+        );
+        const saveThread = memory.saveThread.bind(memory);
+        vi.spyOn(memory, 'saveThread').mockImplementation(async args => {
+          if (!stepWriteSeen && threadHome === 'behind its own API') return holdStepWrite(() => saveThread(args));
+          // A whole-thread save made during the step's write lands after it, as a slower write would.
+          if (stepWriting) await stepWriteDone.promise;
+          return saveThread(args);
+        });
+
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+        const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
+        let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<unknown>) | undefined;
+        const r = new ProcessorRunner({
+          inputProcessors: [
+            ...lanes.map(id => ({
+              id,
+              computeStateSignal: () => ({ cacheKey: `${id}:v1`, contents: `${id} state` }),
+            })),
+            {
+              id: 'progress',
+              computeStateSignal: ({ sendStateSignal }) => {
+                keptSend = sendStateSignal;
+                return undefined;
+              },
+            },
+          ],
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+
+        const step = r.runProcessInputStep({
+          messageList: new MessageList({ threadId: 'thread-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+          // The late signal is streamed after any read it does and before it is saved.
+          writer: {
+            custom: async () => {
+              if (stepWriting) lateSignalPublished.resolve();
+            },
+          },
+        });
+
+        await stepWriteStarted.promise;
+        stepWriting = true;
+        const late = keptSend!({ cacheKey: 'progress:v1', contents: 'progress' });
+        await lateSignalPublished.promise;
+        // One macrotask turn: the in-memory store resolves through microtasks, so the late send gets
+        // as far as it can (its read, or waiting for the step's write) before that write lands.
+        await new Promise(resolve => setImmediate(resolve));
+        releaseStepWrite.resolve();
+        await Promise.all([step, late]);
+
+        const stored = (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any;
+        expect(Object.keys(stored?.stateSignals ?? {}).sort()).toEqual([...lanes, 'progress'].sort());
+      },
+    );
   });
 
   describe('applyMessagesToMessageList', () => {

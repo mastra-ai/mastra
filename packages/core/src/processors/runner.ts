@@ -601,7 +601,8 @@ export class ProcessorRunner {
       deltasSinceSnapshot,
       tracking,
       sendStateSignal: async stateSignal => {
-        if (stateSignalBatch && !stateSignalBatch.closed) {
+        // Also after the step ended: the batch then writes at once, merged after the step's own write.
+        if (stateSignalBatch) {
           const batchResult = await stateSignalBatch.publish({
             input: stateSignal,
             messageList,
@@ -610,12 +611,6 @@ export class ProcessorRunner {
             writeSignal: signal => writer?.custom(signal.toDataPart()),
           });
           return batchResult.skipped ? batchResult : batchResult.signal;
-        }
-        if (stateSignalBatch) {
-          // The step ended and wrote its tracking; start this save from the stored thread, not from
-          // the copy taken when this processor ran.
-          const latest = await resolvedMemory.getThreadById({ threadId: resolvedThreadId });
-          if (latest) thread = { ...thread, metadata: latest.metadata };
         }
         const sendResult = await applyStateSignal({
           input: stateSignal,
@@ -2128,7 +2123,7 @@ export class ProcessorRunner {
                 `[Processor:${processor.id}] sendStateSignal requires Mastra memory with an active resourceId and threadId`,
               );
             }
-            if (stateSignalBatch && !stateSignalBatch.closed) {
+            if (stateSignalBatch) {
               if (!(await stateSignalBatch.getThread())) {
                 throw new Error(
                   `[Processor:${processor.id}] sendStateSignal could not load thread ${resolvedThreadId}`,
