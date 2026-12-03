@@ -198,8 +198,9 @@ async function indexNames(collection: Collection<Document>): Promise<string[]> {
   return indexes.map(index => index.name).sort();
 }
 
+/** MongoDB caps database names at 63 bytes, so the prefix has to stay short. */
 function uniqueDbName(prefix: string): string {
-  return `workflow_run_indexes_${prefix}_${randomUUID().replaceAll('-', '')}`;
+  return `wf_idx_${prefix}_${randomUUID().replaceAll('-', '')}`;
 }
 
 async function dropDatabase(dbName: string): Promise<void> {
@@ -501,7 +502,11 @@ describe('MongoDB workflow run filter indexes', () => {
       expect(rejection?.code).toBe(11000);
     }
 
-    function configuredStore(dbName: string, indexes: MongoDBIndexConfig[], skipDefaultIndexes?: boolean): MongoDBStore {
+    function configuredStore(
+      dbName: string,
+      indexes: MongoDBIndexConfig[],
+      skipDefaultIndexes?: boolean,
+    ): MongoDBStore {
       return new MongoDBStore({
         id: 'mongodb-workflows-index-reconciliation',
         uri: URI,
@@ -627,8 +632,12 @@ describe('MongoDB workflow run filter indexes', () => {
       const client = new MongoClient(URI);
       try {
         const collection = client.db(dbName).collection(TABLE_WORKFLOW_SNAPSHOT);
-        // What a database initialized by the un-reconciled change looks like: a non-unique compound.
+        // What a database initialized by the un-reconciled change looks like: a non-unique compound,
+        // next to the standalone filter index the published layout already had.
         await collection.createIndex(resourceCompound);
+        // The two standalone filter indexes the published layout had before this change.
+        await collection.createIndex({ resourceId: 1 });
+        await collection.createIndex({ 'snapshot.status': 1 });
         await collection.insertMany(resourcePair('resource-blocked'));
 
         const failure: unknown = await store.init().then(
@@ -644,11 +653,12 @@ describe('MongoDB workflow run filter indexes', () => {
         expect(message).toContain('unique');
         expect(message).toContain('dropIndex');
 
-        // Nothing was dropped, deduplicated or rewritten.
+        // Nothing was dropped, deduplicated or rewritten, and the legacy single is untouched.
         const compound = await indexByName(collection, RESOURCE_INDEX);
         expect(compound).toBeDefined();
         expect(compound!.unique).toBeFalsy();
         expect(await collection.countDocuments()).toBe(2);
+        expect(await indexNames(collection)).toEqual(expect.arrayContaining(LEGACY_FILTER_INDEXES));
       } finally {
         await store.close();
         await client.close();
@@ -659,7 +669,11 @@ describe('MongoDB workflow run filter indexes', () => {
     it('rejects an ambiguous configuration whose name belongs to another key pattern', async () => {
       const dbName = uniqueDbName('ambiguous');
       const store = configuredStore(dbName, [
-        { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { resourceId: 1 }, options: { name: RESOURCE_INDEX, unique: true } },
+        {
+          collection: TABLE_WORKFLOW_SNAPSHOT,
+          keys: { resourceId: 1 },
+          options: { name: RESOURCE_INDEX, unique: true },
+        },
       ]);
       const client = new MongoClient(URI);
       try {
