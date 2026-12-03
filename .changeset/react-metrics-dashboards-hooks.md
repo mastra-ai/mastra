@@ -23,10 +23,16 @@ const activity = useMetricsActivity(filters);
 
 **`@mastra/react/hooks/dashboards`**
 
-`useDashboardResults` sends a dashboard widget's requests and returns their answers, with `retry` to send the failed ones again. Requests that several widgets share go out once.
+`useDashboardResults` sends a dashboard widget's requests and returns their answers, with `retry` to send the failed ones again. Requests that several widgets share go out once. Like the aggregate hooks, it needs an `AggregateLimiterProvider` (or `MetricsProvider`) above it.
 
 ```tsx
 import { useDashboardResults } from '@mastra/react/hooks/dashboards';
+import { AggregateLimiterProvider } from '@mastra/react/hooks/metrics';
 
+<AggregateLimiterProvider>
+  <Dashboard />
+</AggregateLimiterProvider>;
+
+// In each widget
 const { results, retry } = useDashboardResults(plan.requests);
 ```

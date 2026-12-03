@@ -25,14 +25,21 @@ const FETCHING_HOOK_MODULES = [
 const LOADING_PROP_NAMES =
   '^(is(Loading|Fetching|Pending|Error|Updating|Refetching|Submitting|Deleting|Downloading|Saving|PlaceholderData|Flagging|Tagging|Requesting|Importing|Creating|Duplicating|Renaming)\\w*|is[A-Z]\\w*Loading|loading)$';
 
-/** Flags a value import of a hook whose name matches `names` from one of `modules`. */
+/**
+ * Flags a value import of a hook whose name matches `names` from one of `modules`, and a value
+ * re-export of a server hook: a domain barrel hands hosts its own hooks, never `@mastra/react`'s.
+ */
 const fetchingHookImports = (names: string, modules = FETCHING_HOOK_MODULES) =>
-  modules
-    .map(
+  [
+    ...modules.map(
       pattern =>
         `ImportDeclaration[importKind!="type"][source.value=/${pattern}/] > ImportSpecifier[importKind!="type"][imported.name=/${names}/]`,
-    )
-    .join(', ');
+    ),
+    ...SERVER_HOOK_MODULES.flatMap(pattern => [
+      `ExportNamedDeclaration[exportKind!="type"][source.value=/${pattern}/] > ExportSpecifier[exportKind!="type"][local.name=/${names}/]`,
+      `ExportAllDeclaration[exportKind!="type"][source.value=/${pattern}/]`,
+    ]),
+  ].join(', ');
 
 const neverFetchSelectors = [
   {

@@ -126,10 +126,11 @@ export type DashboardExpand = {
 };
 
 /**
- * One kind of widget, self-contained: the renderer only looks it up by name, checks each view's
- * options against `optionsSchema`, sends what `discover` then `requests` plan, and renders
- * `component` with the answers. A kind planning neither sends nothing; a host's own kind may still
- * fetch in its component (`ViewGate`, `useDashboardRequests` from `@mastra/react/hooks/dashboards`).
+ * One kind of widget, self-contained: the renderer only looks it up by name and checks each view's
+ * options against `optionsSchema`. The host sends what `discover` then `requests` plan (with
+ * `useDashboardResults` from `@mastra/react/hooks/dashboards`) and renders `component` with the
+ * answers through `StatelessWidget`, from `DashboardRenderer`'s `renderWidget`. A kind planning
+ * neither sends nothing; the host's own component for it loads what it needs.
  */
 export type WidgetKind<Options = unknown> = {
   kind: string;

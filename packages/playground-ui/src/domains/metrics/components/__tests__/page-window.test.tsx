@@ -2,8 +2,8 @@
 import type { AggregateTracesArgs } from '@mastra/client-js';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { useMetricsTraceAggregate } from '@mastra/react/hooks/metrics';
-import { screen, waitFor } from '@testing-library/react';
-import { useEffect, useState } from 'react';
+import { fireEvent, screen } from '@testing-library/react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { describe, expect, it } from 'vitest';
 import { useMetricsFilters } from '../../hooks/use-metrics-filters';
@@ -24,13 +24,15 @@ function GatedProbe({ name }: { name: string }) {
   return gate.status === 'ready' ? <WindowProbe name={name} scope={gate.scope} /> : null;
 }
 
-function MountLater({ children }: { children: ReactNode }) {
+/** Adds its card when asked, so the test decides when it mounts. */
+function AddLater({ children }: { children: ReactNode }) {
   const [shown, setShown] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setShown(true), 40);
-    return () => clearTimeout(timer);
-  }, []);
-  return shown ? children : null;
+  if (shown) return children;
+  return (
+    <button type="button" onClick={() => setShown(true)}>
+      Add a card
+    </button>
+  );
 }
 
 describe('the page window', () => {
@@ -46,14 +48,16 @@ describe('the page window', () => {
       renderInMetrics(
         <>
           <GatedProbe name="first" />
-          <MountLater>
+          <AddLater>
             <GatedProbe name="second" />
-          </MountLater>
+          </AddLater>
         </>,
       );
 
-      await waitFor(() => expect(screen.getByText('second loaded')).toBeTruthy());
-      expect(screen.getByText('first loaded')).toBeTruthy();
+      expect(await screen.findByText('first loaded')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Add a card' }));
+
+      expect(await screen.findByText('second loaded')).toBeTruthy();
       expect(windows).toHaveLength(1);
     });
   });

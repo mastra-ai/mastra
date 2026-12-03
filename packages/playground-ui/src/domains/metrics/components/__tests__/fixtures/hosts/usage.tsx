@@ -28,8 +28,11 @@ export type UsageProps = {
 export function Usage({ onViewTraces, onAgentClick, onModelClick, onThreadClick }: UsageProps) {
   const [view, setView] = useState<UsageView>('agents');
   const card = { view, onViewChange: setView, onViewTraces };
-  if (view === 'models') return <SpendUsage card={card} dimension="model" onRowClick={onModelClick} />;
-  if (view === 'threads') return <SpendUsage card={card} dimension="threadId" onRowClick={onThreadClick} />;
+  // Keyed by dimension: a newly opened view loads on its own instead of showing the previous view's rows.
+  if (view === 'models') return <SpendUsage key="model" card={card} dimension="model" onRowClick={onModelClick} />;
+  if (view === 'threads') {
+    return <SpendUsage key="threadId" card={card} dimension="threadId" onRowClick={onThreadClick} />;
+  }
   return <AgentsUsage card={card} onRowClick={onAgentClick} />;
 }
 

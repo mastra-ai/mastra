@@ -13,6 +13,7 @@
 <DashboardRenderer definition={definition} scope="project" onDrilldown={openDrilldown} />;
 
 // After
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { useDashboardResults } from '@mastra/react/hooks/dashboards';
 
 function Widget({ env, ...props }) {
@@ -34,10 +35,25 @@ function Widget({ env, ...props }) {
   );
 }
 
+type HeldWidgetProps = DashboardWidgetSlotProps & { state: WidgetState; onStateChange: (next: WidgetState) => void };
+
+// Trace and span aggregates wait on the server's capabilities; a metrics-only widget doesn't load them.
+function AggregateWidget(props: HeldWidgetProps) {
+  const capabilities = useObservabilityCapabilities();
+  const filters = useMetricsFilters();
+  const gates = capabilities.isLoading ? LOADING_DASHBOARD_GATES : dashboardGates(capabilities.data, filters);
+  return <Widget {...props} env={useDashboardEnvironment(gates)} />;
+}
+
+function MetricsWidget(props: HeldWidgetProps) {
+  return <Widget {...props} env={useDashboardEnvironment()} />;
+}
+
 function HostWidget(props: DashboardWidgetSlotProps) {
   const [state, setState] = useState<WidgetState>({});
-  const env = useDashboardEnvironment();
-  return <Widget {...props} env={env} state={state} onStateChange={setState} />;
+  const held = { ...props, state, onStateChange: setState };
+  if (needsAggregates(plannedQueries(props.prepared, state))) return <AggregateWidget {...held} />;
+  return <MetricsWidget {...held} />;
 }
 
 <DashboardRenderer
