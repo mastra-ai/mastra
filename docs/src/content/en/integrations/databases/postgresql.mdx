@@ -112,7 +112,7 @@ const storage = new PostgresStore({
     name: 'pipeline',
     type: 'boolean',
     description:
-      "Recommended. Sends the statements of a transaction without waiting for each reply, which saves network round trips, and works through PgBouncer in transaction mode. Don't combine it with `query_timeout`. Defaults to false.",
+      "Recommended. Sends the statements of a transaction without waiting for each reply, which saves network round trips on workflow run writes, and works through PgBouncer in transaction mode. Don't combine it with `query_timeout`. Defaults to false.",
     isOptional: true,
   },
   {
