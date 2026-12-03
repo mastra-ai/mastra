@@ -322,22 +322,25 @@ A correct reply doesn't mean the agent saved the right fact. The next conversati
 
 ```typescript title="tests/memory.test.ts"
 test("stores the user's new city", async () => {
+  const threadId = `thread-berlin-${crypto.randomUUID()}`
+  const resourceId = `user-berlin-${crypto.randomUUID()}`
+
   await supportAgent.generate('I moved to Berlin last week', {
-    memory: { thread: 'thread-berlin', resource: 'user-berlin' },
+    memory: { thread: threadId, resource: resourceId },
   })
 
   await memory!.settled()
 
   const workingMemory = await memory!.getWorkingMemory({
-    threadId: 'thread-berlin',
-    resourceId: 'user-berlin',
+    threadId,
+    resourceId,
   })
 
   expect(workingMemory).toContain('Berlin')
 })
 ```
 
-[`memory.settled()`](/reference/memory/settled) waits for background memory work to finish before you read it back. Without it, the assertion can run before the memory is written.
+[`memory.settled()`](/reference/memory/settled) waits for background memory work to finish before you read it back. Without it, the assertion can run before the memory is written. The test also generates new thread and resource IDs on every run. If storage persists between runs, a fixed ID would still hold `Berlin` from an earlier run, and the test would pass even if the agent stopped saving the city.
 
 ## Save test cases in a dataset
 
