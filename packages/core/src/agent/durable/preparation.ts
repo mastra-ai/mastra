@@ -420,58 +420,17 @@ async function prepareInScope<OUTPUT>(
   // used to resolve in, and nothing is written until all of them succeeded.
   const [{ model, modelList, fallbackTimeouts }, instructions, { workspace, workspaceInstructions }, resolvedMemory] =
     await settleInOrder([
-      // Resolve and validate the complete model selection before durable preparation
-      // can persist a thread or run user-defined processors, tools, or hooks.
-      async () => {
-        const resolved = await typedAgent.__getModelAndModelList({
-          requestContext,
-          model: (execOptions as { model?: DynamicArgument<MastraModelConfig> }).model,
-        });
-        if (!resolved.model) {
-          throw new Error('Agent model not available');
-        }
-        for (const timeout of resolved.fallbackTimeouts) {
-          validateModelTimeoutSettings(timeout);
-        }
-        return resolved;
-      },
-      // Per-call `options.instructions` overrides the agent's default instructions
-      // to mirror non-durable Agent.stream() behavior.
-      async () => execOptions?.instructions || (await typedAgent.getInstructions({ requestContext })),
-      async () => {
-        const workspace = await typedAgent.getWorkspace({ requestContext });
-        let workspaceInstructions: string | undefined;
-        // Durable preparation runs processInput processors below, but workspace
-        // instructions are a processInputStep concern in the non-durable path.
-        // Add them here once so durable runs get the same workspace context.
-        if (workspace) {
-          const hasFs =
-            typeof workspace.hasFilesystemConfig === 'function'
-              ? workspace.hasFilesystemConfig()
-              : !!workspace.filesystem;
-          const hasSb =
-            typeof workspace.hasSandboxConfig === 'function' ? workspace.hasSandboxConfig() : !!workspace.sandbox;
-          if (hasFs || hasSb) {
-            workspaceInstructions =
-              typeof workspace.getInstructionsAsync === 'function'
-                ? await workspace.getInstructionsAsync({ requestContext })
-                : workspace.getInstructions({ requestContext });
-          }
-        }
-        return { workspace, workspaceInstructions };
-      },
-      // Reads only: authorization comes before the thread read, and a missing thread is created
-      // once the whole group succeeded.
-      async () => {
-        const memory = await typedAgent.getMemory({ requestContext });
-        if (!memory || !threadId || !resourceId) return { memory, existingThread: undefined };
-        await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
-        const existingThread = await memory.getThreadById({ threadId });
-        if (existingThread) {
-          assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName: publicAgentName });
-        }
-        return { memory, existingThread };
-      },
+      resolveModel(typedAgent, requestContext, (execOptions as { model?: DynamicArgument<MastraModelConfig> }).model),
+      resolveAgentInstructions(typedAgent, requestContext, execOptions?.instructions),
+      resolveWorkspaceAndInstructions(typedAgent, requestContext),
+      resolveMemoryAndThread({
+        agent: typedAgent,
+        requestContext,
+        threadId,
+        resourceId,
+        agentName: publicAgentName,
+        authorizeMemory,
+      }),
     ]);
 
   // 5. Create MessageList
@@ -598,27 +557,9 @@ async function prepareInScope<OUTPUT>(
     outputProcessors,
     { errorProcessors, hasConfiguredErrorProcessors, llmRequestInputProcessors },
   ] = await settleInOrder([
-    () => typedAgent.listInputProcessors(requestContext),
-    // Call-time outputProcessors replace constructor-level ones (parity with
-    // Agent.listResolvedOutputProcessors which uses overrides-first semantics).
-    async () =>
-      execOptions?.outputProcessors
-        ? execOptions.outputProcessors
-        : await typedAgent.listOutputProcessors(requestContext),
-    // Error processors resolve once: call-time errorProcessors replace the resolved list, including
-    // the defaults, and the request lane reuses the result, so it waits for them.
-    // `hasConfiguredErrorProcessors` excludes framework defaults and gates the implicit retry-cap
-    // warning, since the defaults self-limit.
-    async () => {
-      const resolved = await typedAgent.__resolveRunErrorProcessors(requestContext, execOptions?.errorProcessors);
-      // Uncombined processors for processLLMRequest — combined (workflow-wrapped)
-      // processors are skipped by ProcessorRunner.runProcessLLMRequest.
-      const llmRequestInputProcessors = await typedAgent.__listLLMRequestProcessors(
-        requestContext,
-        resolved.errorProcessors,
-      );
-      return { ...resolved, llmRequestInputProcessors };
-    },
+    resolveInputProcessors(typedAgent, requestContext),
+    resolveOutputProcessors(typedAgent, requestContext, execOptions?.outputProcessors),
+    resolveErrorAndLLMRequestProcessors(typedAgent, requestContext, execOptions?.errorProcessors),
   ]);
 
   // Open AGENT_RUN here so processor_run spans (and their MEMORY_OPERATION
@@ -1205,22 +1146,140 @@ async function prepareInScope<OUTPUT>(
   };
 }
 
-type SettledBranches<T extends readonly (() => unknown)[]> = {
-  -readonly [K in keyof T]: T[K] extends () => infer R ? Awaited<R> : never;
-};
+type SettledBranches<T extends readonly Promise<unknown>[]> = { -readonly [K in keyof T]: Awaited<T[K]> };
 
 /**
- * Starts every branch at once, waits for all of them, then returns their values in order. When
- * branches fail, throws the error of the first one in `branches`, which lists them in the order
- * they ran one after another before, so the error a caller gets does not depend on which branch
- * settled first. A branch that throws synchronously counts as a rejection, and waiting for all of
- * them leaves no rejection unhandled.
+ * Waits for every branch, all started by the caller at once, then returns their values in order.
+ * When branches fail, throws the error of the first one in `branches`, which lists them in the
+ * order they ran one after another before, so the error a caller gets does not depend on which
+ * branch settled first. Each branch is an `async` function, so one that throws counts as a
+ * rejection, and waiting for all of them leaves no rejection unhandled.
  */
-async function settleInOrder<const T extends readonly (() => unknown)[]>(branches: T): Promise<SettledBranches<T>> {
-  const settled = await Promise.allSettled(branches.map(async branch => branch()));
+async function settleInOrder<const T extends readonly Promise<unknown>[]>(branches: T): Promise<SettledBranches<T>> {
+  const settled = await Promise.allSettled(branches);
   const rejected = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
   if (rejected) throw rejected.reason;
   return settled.map(result => (result as PromiseFulfilledResult<unknown>).value) as SettledBranches<T>;
+}
+
+/** Resolves and validates the complete model selection, before anything is persisted or user processors, tools or hooks run. */
+async function resolveModel(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+  modelOverride: DynamicArgument<MastraModelConfig> | undefined,
+): Promise<Awaited<ReturnType<DurablePreparationAgent['__getModelAndModelList']>>> {
+  const resolved = await agent.__getModelAndModelList({
+    requestContext,
+    model: modelOverride,
+  });
+  if (!resolved.model) {
+    throw new Error('Agent model not available');
+  }
+  for (const timeout of resolved.fallbackTimeouts) {
+    validateModelTimeoutSettings(timeout);
+  }
+  return resolved;
+}
+
+/** Resolves the agent instructions, unless the call passed its own. */
+async function resolveAgentInstructions(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+  callInstructions: AgentExecutionOptions['instructions'],
+): Promise<AgentExecutionOptions['instructions'] | AgentInstructions> {
+  // Per-call `options.instructions` overrides the agent's default instructions
+  // to mirror non-durable Agent.stream() behavior.
+  return callInstructions || (await agent.getInstructions({ requestContext }));
+}
+
+/** Resolves the workspace, then the instructions it adds to the system prompt. */
+async function resolveWorkspaceAndInstructions(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+): Promise<{ workspace: Workspace | undefined; workspaceInstructions: string | undefined }> {
+  const workspace = await agent.getWorkspace({ requestContext });
+  let workspaceInstructions: string | undefined;
+  // Durable preparation runs processInput processors below, but workspace
+  // instructions are a processInputStep concern in the non-durable path.
+  // Add them here once so durable runs get the same workspace context.
+  if (workspace) {
+    const hasFs =
+      typeof workspace.hasFilesystemConfig === 'function' ? workspace.hasFilesystemConfig() : !!workspace.filesystem;
+    const hasSb = typeof workspace.hasSandboxConfig === 'function' ? workspace.hasSandboxConfig() : !!workspace.sandbox;
+    if (hasFs || hasSb) {
+      workspaceInstructions =
+        typeof workspace.getInstructionsAsync === 'function'
+          ? await workspace.getInstructionsAsync({ requestContext })
+          : workspace.getInstructions({ requestContext });
+    }
+  }
+  return { workspace, workspaceInstructions };
+}
+
+/** Resolves the memory and reads the thread without writing, in a fixed order: authorization, thread read, ownership check. */
+async function resolveMemoryAndThread({
+  agent,
+  requestContext,
+  threadId,
+  resourceId,
+  agentName,
+  authorizeMemory,
+}: {
+  agent: DurablePreparationAgent;
+  requestContext: RequestContext;
+  threadId: string | undefined;
+  resourceId: string | undefined;
+  agentName: string;
+  authorizeMemory: (permission: MastraFGAPermissionInput) => Promise<void>;
+}): Promise<{ memory: MastraMemory | undefined; existingThread: StorageThreadType | null | undefined }> {
+  const memory = await agent.getMemory({ requestContext });
+  if (!memory || !threadId || !resourceId) return { memory, existingThread: undefined };
+  await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
+  const existingThread = await memory.getThreadById({ threadId });
+  if (existingThread) {
+    assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName });
+  }
+  return { memory, existingThread };
+}
+
+/** Resolves the input processors, combined into one workflow. */
+async function resolveInputProcessors(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+): Promise<InputProcessorOrWorkflow[]> {
+  return agent.listInputProcessors(requestContext);
+}
+
+/** Resolves the output processors, unless the call passed its own. */
+async function resolveOutputProcessors(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+  callOutputProcessors: OutputProcessorOrWorkflow[] | undefined,
+): Promise<OutputProcessorOrWorkflow[]> {
+  // Call-time outputProcessors replace constructor-level ones (parity with
+  // Agent.listResolvedOutputProcessors which uses overrides-first semantics).
+  return callOutputProcessors ? callOutputProcessors : await agent.listOutputProcessors(requestContext);
+}
+
+/** Resolves the error processors, then the LLM-request processors, which take them as input. */
+async function resolveErrorAndLLMRequestProcessors(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+  callErrorProcessors: ErrorProcessorOrWorkflow[] | undefined,
+): Promise<{
+  errorProcessors: ErrorProcessorOrWorkflow[];
+  hasConfiguredErrorProcessors: boolean;
+  llmRequestInputProcessors: LLMRequestProcessorOrWorkflow[];
+}> {
+  // Error processors resolve once: call-time errorProcessors replace the resolved list, including
+  // the defaults, and the request lane reuses the result, so it waits for them.
+  // `hasConfiguredErrorProcessors` excludes framework defaults and gates the implicit retry-cap
+  // warning, since the defaults self-limit.
+  const resolved = await agent.__resolveRunErrorProcessors(requestContext, callErrorProcessors);
+  // Uncombined processors for processLLMRequest — combined (workflow-wrapped)
+  // processors are skipped by ProcessorRunner.runProcessLLMRequest.
+  const llmRequestInputProcessors = await agent.__listLLMRequestProcessors(requestContext, resolved.errorProcessors);
+  return { ...resolved, llmRequestInputProcessors };
 }
 
 /**
