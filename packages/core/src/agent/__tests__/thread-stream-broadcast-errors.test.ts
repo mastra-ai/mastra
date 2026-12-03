@@ -252,6 +252,43 @@ describe('a failed run as thread subscribers see it', () => {
     expectNothingPrivate(stored);
   });
 
+  // A processor can reject a run with the failure behind it in the tripwire's metadata.
+  it("broadcasts a processor rejection's error in its public form, with the rest of its metadata", async () => {
+    const pubsub = new LeasePubSub();
+    const rejecting = new Agent({
+      id: 'rejecting',
+      name: 'Rejecting',
+      instructions: SUPERVISOR_PROMPT,
+      model: new MockLanguageModelV2({
+        doStream: async () => ({ rawCall: { rawPrompt: null, rawSettings: {} }, warnings: [], stream: textReply() }),
+      }),
+      memory: new MockMemory(),
+      inputProcessors: [
+        {
+          id: 'gatekeeper',
+          processInput: ({ abort }) =>
+            abort('Rejected', { metadata: { error: gatewayRefusal(SUPERVISOR_PROMPT), attempt: 1 } }),
+        },
+      ],
+    });
+    const mastra = new Mastra({ agents: { rejecting }, storage: new InMemoryStore(), logger: false, pubsub });
+    const agent = mastra.getAgent('rejecting');
+    let rejectedError: unknown;
+
+    const live = await subscriberChunks(agent, async () => {
+      const run = await agent.stream('hello', { memory, maxRetries: 0 });
+      await drain(run);
+      rejectedError = (run.tripwire?.metadata as { error?: unknown } | undefined)?.error;
+    });
+
+    expect(live.find(chunk => chunk.type === 'tripwire')?.payload.metadata).toEqual({
+      error: PUBLIC_FAILURE,
+      attempt: 1,
+    });
+    expectNothingPrivate(live);
+    expect(rejectedError).toBeInstanceOf(APICallError);
+  });
+
   // A durable sub-agent's failure reaches the supervisor as plain data with its stack, not as an `Error`.
   it.each(['regular', 'durable'] as const)(
     "hands a %s sub-agent's failed model call to the supervisor's own stream in its public form",
