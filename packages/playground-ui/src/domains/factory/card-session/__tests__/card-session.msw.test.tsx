@@ -273,14 +273,16 @@ describe('card session', () => {
     expect(within(stageBar).getByRole('button', { name: 'Change stage from Backlog' })).toBeTruthy();
   });
 
-  it("notes the board couldn't be read in place of the stage bar", async () => {
+  it("notes the board couldn't be read next to the card's stage, which can't be moved", async () => {
     serveCard({ ...card, sessions: { chat: { sessionId: THREAD, threadId: THREAD } } });
     server.use(http.get(`${API}/boards`, () => HttpResponse.json({ error: 'down' }, { status: 500 })));
     const host = sessionHost({ routeKind: 'user-thread', sessionId: THREAD, threadId: THREAD });
     renderHost(host, <CardThreadPage />);
 
     expect(await screen.findByText("Couldn't load the board")).toBeTruthy();
-    expect(screen.queryByRole('group', { name: 'Card stage' })).toBeNull();
+    const stage = screen.getByRole('group', { name: 'Card stage' });
+    expect(within(stage).getByText("Couldn't load the board")).toBeTruthy();
+    expect(within(stage).queryByRole('button', { name: /^Change stage/ })).toBeNull();
   });
 
   it("records the session its first prompt starts on the card once, then opens the session's thread with the prompt", async () => {
