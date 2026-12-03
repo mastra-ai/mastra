@@ -1,4 +1,5 @@
 import { describeFactoryStorageContract } from '@internal/storage-test-utils';
+import type { CollectionSchema } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -240,21 +241,54 @@ describe('PgFactoryStorage capabilities', () => {
     }
   });
 
-  it('still rejects invalid collections when init is disabled', async () => {
-    const storage = new PgFactoryStorage({ connectionString, disableInit: true });
+  it.each([
+    ['init is disabled', true],
+    ['init runs', false],
+  ])('rejects invalid identifiers before issuing any SQL when %s', async (_, disableInit) => {
+    const storage = new PgFactoryStorage({ connectionString, disableInit });
+    const id = { type: 'uuid-pk' as const };
+    const label = { type: 'text' as const };
+    const invalid: Array<[CollectionSchema, RegExp]> = [
+      [{ name: 'bad name', columns: { id } }, /invalid collection identifier/],
+      [{ name: 'no_pk', columns: { label } }, /exactly one primary key/],
+      [{ name: 'bad_column', columns: { id, 'a-b': label } }, /invalid column identifier/],
+      [
+        { name: 'bad_index', columns: { id, label }, indexes: [{ name: 'a-b', columns: ['label'] }] },
+        /invalid index identifier/,
+      ],
+      [
+        { name: 'bad_index_column', columns: { id, label }, indexes: [{ name: 'ok_idx', columns: ['a-b'] }] },
+        /invalid column identifier/,
+      ],
+      [
+        { name: 'bad_unique', columns: { id, label }, uniqueIndexes: [{ name: 'a-b', columns: ['label'] }] },
+        /invalid index identifier/,
+      ],
+      [
+        {
+          name: 'bad_where_not_null',
+          columns: { id, label },
+          uniqueIndexes: [{ name: 'ok_unique', columns: ['label'], whereNotNull: 'a-b' }],
+        },
+        /invalid column identifier/,
+      ],
+      [
+        {
+          name: 'bad_where_null',
+          columns: { id, label },
+          uniqueIndexes: [{ name: 'ok_unique', columns: ['label'], whereNull: 'a-b' }],
+        },
+        /invalid column identifier/,
+      ],
+    ];
+    const query = vi.spyOn(storage.authDatabase().pool as Pool, 'query');
     try {
-      await expect(
-        storage.ensureCollections([{ name: 'bad name', columns: { id: { type: 'uuid-pk' } } }]),
-      ).rejects.toThrow(/invalid collection identifier/);
-      await expect(
-        storage.ensureCollections([{ name: 'no_pk', columns: { label: { type: 'text' } } }]),
-      ).rejects.toThrow(/exactly one primary key/);
-      await expect(
-        storage.ensureCollections([
-          { name: 'bad_column', columns: { id: { type: 'uuid-pk' }, 'a-b': { type: 'text' } } },
-        ]),
-      ).rejects.toThrow(/invalid column identifier/);
+      for (const [schema, error] of invalid) {
+        await expect(storage.ensureCollections([schema])).rejects.toThrow(error);
+      }
+      expect(query).not.toHaveBeenCalled();
     } finally {
+      query.mockRestore();
       await storage.close();
     }
   });

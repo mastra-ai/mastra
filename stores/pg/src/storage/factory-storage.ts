@@ -608,6 +608,14 @@ export class PgFactoryStorage extends FactoryStorage {
     assertIdentifier('collection', schema.name);
     primaryKeyOf(schema); // validates exactly one pk
     for (const name of Object.keys(schema.columns)) assertIdentifier('column', name);
+    for (const index of [...(schema.uniqueIndexes ?? []), ...(schema.indexes ?? [])]) {
+      assertIdentifier('index', index.name);
+      index.columns.forEach(column => assertIdentifier('column', column));
+    }
+    for (const index of schema.uniqueIndexes ?? []) {
+      if (index.whereNotNull) assertIdentifier('column', index.whereNotNull);
+      if (index.whereNull) assertIdentifier('column', index.whereNull);
+    }
   }
 
   async #ensureCollection(schema: CollectionSchema): Promise<void> {
@@ -662,14 +670,10 @@ export class PgFactoryStorage extends FactoryStorage {
     }
 
     for (const index of schema.uniqueIndexes ?? []) {
-      assertIdentifier('index', index.name);
-      index.columns.forEach(column => assertIdentifier('column', column));
       let where = '';
       if (index.whereNotNull) {
-        assertIdentifier('column', index.whereNotNull);
         where = ` WHERE "${index.whereNotNull}" IS NOT NULL`;
       } else if (index.whereNull) {
-        assertIdentifier('column', index.whereNull);
         where = ` WHERE "${index.whereNull}" IS NULL`;
       }
       await this.#pool.query(
@@ -679,8 +683,6 @@ export class PgFactoryStorage extends FactoryStorage {
       );
     }
     for (const index of schema.indexes ?? []) {
-      assertIdentifier('index', index.name);
-      index.columns.forEach(column => assertIdentifier('column', column));
       await this.#pool.query(
         `CREATE INDEX IF NOT EXISTS "${index.name}" ON "${schema.name}" (${index.columns
           .map(c => `"${c}"`)
