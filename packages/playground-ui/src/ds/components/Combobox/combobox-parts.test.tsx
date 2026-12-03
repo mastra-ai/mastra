@@ -210,21 +210,48 @@ function ModelsField({ initial = models, maxLines }: { initial?: Provider[]; max
  * take four lines, past the default three. The observer reports each element once it's observed, as browsers do.
  */
 class ReportingResizeObserver implements ResizeObserver {
+  static instances = new Set<ReportingResizeObserver>();
+  /** Reports a resize to every observer, as after the field's column changes width. */
+  static resizeAll() {
+    act(() => ReportingResizeObserver.instances.forEach(observer => observer.callback([], observer)));
+  }
   constructor(private callback: ResizeObserverCallback) {}
   observe() {
+    ReportingResizeObserver.instances.add(this);
     queueMicrotask(() => act(() => this.callback([], this)));
   }
   unobserve() {}
-  disconnect() {}
+  disconnect() {
+    ReportingResizeObserver.instances.delete(this);
+  }
 }
 
-function layOutChips({ areaWidth = 250, chipWidth = 100, moreWidth = 60 } = {}) {
+const isChipsArea = (element: Element) => element.querySelector(':scope > [data-slot=combobox-chip-input]') !== null;
+
+/** Lays the chips out; returns a function that changes the area's width (report it with `resizeAll`). */
+function layOutChips({ areaWidth = 250, chipWidth = 100, moreWidth = 60, inputMinWidth = 0, gap = 0 } = {}) {
+  let width = areaWidth;
   vi.stubGlobal('ResizeObserver', ReportingResizeObserver);
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     const isChip = this.getAttribute('data-slot') === 'combobox-chip';
-    const isArea = this.querySelector(':scope > [data-slot=combobox-chip-input]') !== null;
-    return new DOMRect(0, 0, isChip ? chipWidth : isArea ? areaWidth : moreWidth, 22);
+    return new DOMRect(0, 0, isChip ? chipWidth : isChipsArea(this) ? width : moreWidth, 22);
   });
+  const getComputedStyle = window.getComputedStyle.bind(window);
+  vi.spyOn(window, 'getComputedStyle').mockImplementation(element => {
+    const style = getComputedStyle(element);
+    const isInput = element.getAttribute('data-slot') === 'combobox-chip-input';
+    return new Proxy(style, {
+      get(target, property) {
+        if (property === 'minWidth' && isInput) return `${inputMinWidth}px`;
+        if (property === 'columnGap' && isChipsArea(element)) return `${gap}px`;
+        const value: unknown = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  });
+  return (next: number) => {
+    width = next;
+  };
 }
 
 function CompactPicker({ onValueChange }: { onValueChange?: (value: Provider | null) => void }) {
@@ -511,6 +538,38 @@ describe('Combobox parts', () => {
 
       await userEvent.click(more);
       expect(await screen.findByRole('listbox')).toBeTruthy();
+    });
+
+    it('reserves the input and gap beside "+N more" before shortening it', async () => {
+      // "+8 more" 68px, then a 3px gap and the input's 48px minimum: 119px. One line, every chip folded.
+      vi.restoreAllMocks();
+      layOutChips({ areaWidth: 117, moreWidth: 68, inputMinWidth: 48, gap: 3 });
+      const { unmount } = render(<ModelsField maxLines={1} />);
+      expect((await screen.findByRole('button', { name: 'Show 8 more' })).textContent).toBe('+8Show 8 more');
+      unmount();
+
+      vi.restoreAllMocks();
+      layOutChips({ areaWidth: 119, moreWidth: 68, inputMinWidth: 48, gap: 3 });
+      render(<ModelsField maxLines={1} />);
+      expect((await screen.findByRole('button', { name: 'Show 8 more' })).textContent).toBe('+8 moreShow 8 more');
+    });
+
+    it('moves focus to the last chip shown when a resize folds the focused chip', async () => {
+      vi.restoreAllMocks();
+      const resizeArea = layOutChips();
+      render(<ModelsField />);
+      await screen.findByRole('button', { name: 'Show 3 more' });
+      const user = userEvent.setup();
+      await user.click(modelsInput());
+      await user.keyboard('{Escape}{ArrowLeft}');
+      expect(document.activeElement?.textContent).toBe('Echo');
+
+      // 150px: one chip per line, so only Alpha and Bravo stay.
+      resizeArea(150);
+      ReportingResizeObserver.resizeAll();
+
+      expect(shownChips()).toEqual(['Alpha', 'Bravo']);
+      expect(document.activeElement?.textContent).toBe('Bravo');
     });
 
     it('leaves Shift+ArrowLeft to the search text', async () => {

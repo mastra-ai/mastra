@@ -423,6 +423,10 @@ function useChipOverflow(
       // input shrinks to the rest of the line.
       compactNow = cramped;
       setCompact(cramped);
+      // A resize can fold the focused chip; inert, it would drop focus to the page. Move it to the last chip shown
+      // (or the input) first.
+      const focused = chips.findIndex(chip => chip.contains(document.activeElement));
+      if (focused >= visible) (chips[visible - 1] ?? input)?.focus();
       chips.forEach((chip, index) => {
         const hidden = index >= visible;
         chip.toggleAttribute('data-overflow', hidden);

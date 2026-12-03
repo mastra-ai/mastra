@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
+import { expect, waitFor, within } from 'storybook/test';
 import { Button } from '../Button';
 import { Dialog, DialogBody, DialogCancel, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Field, FieldError, FieldLabel } from '../Field';
@@ -346,6 +347,33 @@ export const MultipleOneLine: Story = {
       <ModelsPicker initial={models.slice(0, 8)} maxLines={1} />
     </Field>
   ),
+};
+
+/**
+ * A column narrower than the field's 100px minimum: the field keeps its width and overflows the column, with "+N"
+ * and room to type on one line.
+ */
+export const MultipleNarrowColumn: Story = {
+  render: () => (
+    <div className="w-17.5">
+      <Field>
+        <FieldLabel>Models</FieldLabel>
+        <ModelsPicker initial={models.slice(0, 8)} maxLines={1} />
+      </Field>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const more = await canvas.findByRole('button', { name: 'Show 8 more' });
+    const input = canvas.getByRole('combobox', { name: 'Models' });
+    const field = input.closest('[data-slot=combobox-chips]');
+    if (!field) throw new Error('Missing chips field');
+    await waitFor(() => expect(more).toHaveTextContent(/^\+8/));
+    await expect(field.getBoundingClientRect().width).toBeGreaterThanOrEqual(100);
+    // "+N" and the input on the same row, with room to type.
+    await expect(Math.round(input.getBoundingClientRect().top)).toBe(Math.round(more.getBoundingClientRect().top));
+    await expect(input.getBoundingClientRect().width).toBeGreaterThanOrEqual(20);
+  },
 };
 
 export const MultipleEmpty: Story = {
