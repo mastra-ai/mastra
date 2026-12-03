@@ -208,6 +208,67 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
     expect(await output.toolCalls).toEqual([]);
   });
 
+  // COR-1547 (D1): a caller that cancels while the error processors handle the validation failure
+  // ends the run as cancelled, as on plain: no retry, and no validation error for the cancelled run.
+  it('ends a run cancelled while error processors handle a validation failure as an abort', async () => {
+    const controller = new AbortController();
+    const { chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      errorProcessors: [
+        {
+          id: 'cancel-while-handling',
+          processAPIError: () => {
+            controller.abort();
+          },
+        },
+      ],
+      abortSignal: controller.signal,
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema: z.object({ name: z.string().min(3) }) },
+      collectChunks: true,
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: '{"name":"Jo"}' });
+      },
+    });
+
+    expect(requests).toHaveLength(1);
+    expect(chunks.map(chunk => chunk.type)).toContain('abort');
+    expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+  });
+
+  // COR-1547 (D1): a caller that cancels while the answer is still being validated (a slow async
+  // refinement) ends the run as cancelled, with no error processors configured too: the run must not
+  // report a validation failure the caller no longer waits for.
+  it('ends a run cancelled while its answer is validated as an abort', async () => {
+    const controller = new AbortController();
+    const schema = z.object({ name: z.string() }).refine(async () => {
+      controller.abort();
+      return false;
+    }, 'Name rejected');
+
+    const { chunks, requests } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      errorProcessors: [],
+      abortSignal: controller.signal,
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema },
+      collectChunks: true,
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: '{"name":"Jo"}' });
+      },
+    });
+
+    const types = chunks.map(chunk => chunk.type);
+    expect(requests).toHaveLength(1);
+    expect(types.slice(-2)).toEqual(['abort', 'finish']);
+    expect(types).not.toContain('error');
+    expect(types).not.toContain('object-result');
+  });
+
   // COR-1547 (D1): an error processor that asks for a retry gets one, as on plain, and the retried
   // answer becomes the object.
   it('retries the model when an error processor asks for it after a validation failure', async () => {
