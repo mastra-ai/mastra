@@ -130,6 +130,34 @@ async function measuredFlush(knowledge: Knowledge, pathClient: Client, bindingId
 }
 
 describe('importer flush statements (LibSQL)', () => {
+  it('refuses a NUL item while importing valid siblings without truncation', async () => {
+    const nulClient = createClient({ url: `file:${join(dir, 'nul.db')}` });
+    try {
+      const flush = await measuredRun(nulClient, 'nul-items');
+      const ops: KnowledgeImporterOp[] = [
+        { op: 'upsert', item: { sourceId: 'general', title: 'General', body: '', sequence: {} } },
+        ...['before', 'bad\u0000suffix', 'after'].map(
+          (body, i): KnowledgeImporterOp => ({
+            op: 'sequenceItem',
+            sequence: 'general',
+            sequenceItem: { externalId: `m${i}`, body, occurredAt: '2026-11-23T12:00:00Z' },
+          }),
+        ),
+      ];
+      const { receipt } = await flush(ops);
+      expect(receipt.items).toMatchObject({ created: 2, refused: 1 });
+      const rows = await nulClient.execute(
+        'SELECT externalId, body FROM mastra_knowledge_sequence_items ORDER BY externalId',
+      );
+      expect(rows.rows.map(row => [row.externalId, row.body])).toEqual([
+        ['m0', 'before'],
+        ['m2', 'after'],
+      ]);
+    } finally {
+      nulClient.close();
+    }
+  });
+
   it('saves 5, 20 or 40 pages in at most 60 statements, settle slice included', async () => {
     const knowledge = new Knowledge({
       scopes: { 'docs:$orgId': {} },
