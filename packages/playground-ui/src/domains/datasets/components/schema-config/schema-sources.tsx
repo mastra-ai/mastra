@@ -1,12 +1,11 @@
 import type { GetWorkflowResponse } from '@mastra/client-js';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { scorerSchemas } from './source-schemas';
 import type { ImportSchemas, ScorerTarget, SourceSchemas } from './source-schemas';
 import { Notice } from '@/ds/components/Notice';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
 import { Txt } from '@/ds/components/Txt';
-import { usePendingAction } from '@/hooks/use-pending-action';
 
 /** A source's row: the "Import from" field, the source's own controls, then a note under them. */
 export function SourceRow({
@@ -48,9 +47,25 @@ export function WorkflowSource({
   disabled,
 }: WorkflowSourceProps) {
   const [workflowId, setWorkflowId] = useState<string>();
-  const load = usePendingAction(async (id: string) => {
-    onImport(`workflow:${id}`, await onLoadWorkflowSchema(id));
-  });
+  const [load, setLoad] = useState<'loading' | 'failed'>();
+  // The load of the workflow picked last: picking another workflow, or leaving this source, drops its response.
+  const latestLoad = useRef<AbortController>(undefined);
+  useEffect(() => () => latestLoad.current?.abort(), []);
+
+  const loadSchema = async (id: string) => {
+    latestLoad.current?.abort();
+    const controller = new AbortController();
+    latestLoad.current = controller;
+    setLoad('loading');
+    try {
+      const schemas = await onLoadWorkflowSchema(id);
+      if (controller.signal.aborted) return;
+      setLoad(undefined);
+      onImport(`workflow:${id}`, schemas);
+    } catch {
+      if (!controller.signal.aborted) setLoad('failed');
+    }
+  };
   const options = Object.entries(workflows);
 
   return (
@@ -62,7 +77,7 @@ export function WorkflowSource({
             value={workflowId ?? ''}
             onValueChange={id => {
               setWorkflowId(id);
-              void load.run(id);
+              void loadSchema(id);
             }}
             disabled={disabled}
           >
@@ -83,7 +98,7 @@ export function WorkflowSource({
               )}
             </SelectContent>
           </Select>
-          {load.isRunning && (
+          {load === 'loading' && (
             <Txt as="span" variant="caption" tone="muted">
               Loading schema...
             </Txt>
@@ -91,7 +106,7 @@ export function WorkflowSource({
         </>
       }
       note={
-        load.failed && (
+        load === 'failed' && (
           <Notice variant="destructive" role="alert">
             <Notice.Message>Could not load the workflow schema.</Notice.Message>
           </Notice>

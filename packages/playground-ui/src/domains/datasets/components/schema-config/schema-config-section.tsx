@@ -29,7 +29,11 @@ export type { SourceSchemas };
 
 export interface SchemaConfigSectionProps {
   value: DatasetSchemas;
-  onChange: (schemas: DatasetSchemas) => void;
+  /**
+   * Applies an update to the schemas as they are when it runs, like a state updater: an import that resolves
+   * later merges into the user's latest edits.
+   */
+  onChange: (update: (schemas: DatasetSchemas) => DatasetSchemas) => void;
   /** The workflows the host loaded, offered as an import source. */
   workflows: Record<string, Pick<GetWorkflowResponse, 'name'>>;
   /** Loads a workflow's schemas once the user picks it; the section shows its progress and failure. */
@@ -47,6 +51,23 @@ const toSchemaValue = (schema: SourceSchemas['inputSchema']): SchemaValue => {
   if (!schema || typeof schema !== 'object') return null;
   return { ...schema };
 };
+
+/**
+ * The schemas once a source's schemas are imported into them. The first import fills only the enabled empty
+ * schemas; an import from another source overwrites the enabled ones. Disabled schemas stay off.
+ */
+function withImportedSchemas(current: DatasetSchemas, imported: SourceSchemas, overwrite: boolean): DatasetSchemas {
+  const fills = (schema: SchemaValue, next: SourceSchemas['inputSchema']) =>
+    Boolean(next) && schema !== null && (overwrite || isEmptyObjectSchema(schema));
+  const fillInput = fills(current.inputSchema, imported.inputSchema);
+  const fillOutput = fills(current.outputSchema, imported.outputSchema);
+  if (!fillInput && !fillOutput) return current;
+  return {
+    ...current,
+    inputSchema: fillInput ? toSchemaValue(imported.inputSchema) : current.inputSchema,
+    outputSchema: fillOutput ? toSchemaValue(imported.outputSchema) : current.outputSchema,
+  };
+}
 
 function SectionTrigger({ disabled }: { disabled?: boolean }) {
   return (
@@ -106,16 +127,7 @@ export function SchemaConfigSection({
     const overwrite = importedSourceKey !== undefined && importedSourceKey !== sourceKey;
     setImportedSourceKey(sourceKey);
     setSourceSchemas(schemas);
-    const fills = (current: SchemaValue, next: SourceSchemas['inputSchema']) =>
-      Boolean(next) && current !== null && (overwrite || isEmptyObjectSchema(current));
-    const fillInput = fills(value.inputSchema, schemas.inputSchema);
-    const fillOutput = fills(value.outputSchema, schemas.outputSchema);
-    if (!fillInput && !fillOutput) return;
-    onChange({
-      ...value,
-      inputSchema: fillInput ? toSchemaValue(schemas.inputSchema) : value.inputSchema,
-      outputSchema: fillOutput ? toSchemaValue(schemas.outputSchema) : value.outputSchema,
-    });
+    onChange(current => withImportedSchemas(current, schemas, overwrite));
   };
 
   const pickSource = (next: SourceType) => {
@@ -177,7 +189,7 @@ export function SchemaConfigSection({
         <SchemaField
           label="Input Schema"
           value={value.inputSchema}
-          onChange={inputSchema => onChange({ ...value, inputSchema })}
+          onChange={inputSchema => onChange(current => ({ ...current, inputSchema }))}
           sourceSchema={offered && toSchemaValue(offered.inputSchema)}
           autoPopulate={offered !== undefined}
         />
@@ -185,7 +197,7 @@ export function SchemaConfigSection({
         <SchemaField
           label="Ground Truth Schema"
           value={value.outputSchema}
-          onChange={outputSchema => onChange({ ...value, outputSchema })}
+          onChange={outputSchema => onChange(current => ({ ...current, outputSchema }))}
           sourceSchema={offered && toSchemaValue(offered.outputSchema)}
           autoPopulate={offered !== undefined}
         />
@@ -193,7 +205,7 @@ export function SchemaConfigSection({
         <SchemaField
           label="Request Context Schema"
           value={value.requestContextSchema}
-          onChange={requestContextSchema => onChange({ ...value, requestContextSchema })}
+          onChange={requestContextSchema => onChange(current => ({ ...current, requestContextSchema }))}
           autoPopulate={false}
         />
       </CollapsibleContent>

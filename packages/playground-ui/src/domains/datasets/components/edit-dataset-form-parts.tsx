@@ -35,7 +35,7 @@ type EditDatasetFormState = {
 
 type EditDatasetFormAction =
   | { type: 'setStringField'; field: 'name' | 'description'; value: string }
-  | { type: 'setSchemas'; schemas: DatasetSchemas }
+  | { type: 'updateSchemas'; update: (schemas: DatasetSchemas) => DatasetSchemas }
   | { type: 'setScorerIds'; scorerIds: string[] }
   | { type: 'saveStarted' }
   | { type: 'saveFailed'; validationError?: string };
@@ -58,8 +58,11 @@ function editDatasetFormReducer(state: EditDatasetFormState, action: EditDataset
   switch (action.type) {
     case 'setStringField':
       return { ...state, [action.field]: action.value };
-    case 'setSchemas':
-      return { ...state, schemas: action.schemas, validationError: undefined };
+    case 'updateSchemas': {
+      const schemas = action.update(state.schemas);
+      if (schemas === state.schemas) return state;
+      return { ...state, schemas, validationError: undefined };
+    }
     case 'setScorerIds':
       return { ...state, scorerIds: action.scorerIds };
     case 'saveStarted':
@@ -226,7 +229,7 @@ export function EditDatasetFormSchemas(props: Pick<SchemaConfigSectionProps, 'wo
     <SchemaConfigSection
       {...props}
       value={state.schemas}
-      onChange={schemas => dispatch({ type: 'setSchemas', schemas })}
+      onChange={update => dispatch({ type: 'updateSchemas', update })}
       disabled={state.status === 'saving'}
       defaultOpen={hasSchemas}
     />

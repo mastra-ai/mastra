@@ -6,7 +6,8 @@ import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { SchemaConfigSection, SchemaConfigSectionSkeleton } from '../schema-config/schema-config-section';
-import type { DatasetSchemas, SchemaConfigSectionProps } from '../schema-config/schema-config-section';
+import type { DatasetSchemas, SchemaConfigSectionProps, SourceSchemas } from '../schema-config/schema-config-section';
+import { scorerSchemas } from '../schema-config/source-schemas';
 import { workflow } from '@/domains/experiments/components/__tests__/fixtures/target-registries';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
@@ -33,18 +34,22 @@ function Section({
       {...props}
       defaultOpen
       value={value}
-      onChange={next => {
-        setValue(next);
-        onChange(next);
-      }}
+      onChange={update =>
+        setValue(current => {
+          const next = update(current);
+          onChange(next);
+          return next;
+        })
+      }
     />
   );
 }
 
 /** The section as a host renders it: the host lists the workflows and loads a workflow's schema on demand. */
 function StudioSchemaSection({ onChange }: { onChange: (schemas: DatasetSchemas) => void }) {
-  const { data: workflows, isLoading } = useWorkflows();
-  if (isLoading || !workflows) return <SchemaConfigSectionSkeleton />;
+  const { data: workflows, isPending } = useWorkflows();
+  if (isPending) return <SchemaConfigSectionSkeleton />;
+  if (!workflows) return null;
   return (
     <Section
       workflows={workflows}
@@ -69,6 +74,26 @@ const pick = async (select: string, name: string) => {
 const pickSource = (source: string) => pick('Import from', source);
 
 const weather: Record<string, GetWorkflowResponse> = { weather: workflow('Weather') };
+const weatherAndBilling: Record<string, GetWorkflowResponse> = { ...weather, billing: workflow('Billing') };
+
+const billingSchema = {
+  inputSchema: { type: 'object', properties: { invoice: { type: 'string' } } },
+  outputSchema: { type: 'object', properties: { total: { type: 'number' } } },
+};
+
+/** Loads each workflow's schema when the test says so, to settle the loads in any order. */
+function deferredSchemaLoads() {
+  const loads = new Map<string, PromiseWithResolvers<SourceSchemas>>();
+  const load = (workflowId: string) => {
+    const pending = loads.get(workflowId) ?? Promise.withResolvers<SourceSchemas>();
+    loads.set(workflowId, pending);
+    return pending;
+  };
+  return {
+    onLoadWorkflowSchema: (workflowId: string) => load(workflowId).promise,
+    resolve: (workflowId: string, schemas: SourceSchemas) => act(async () => load(workflowId).resolve(schemas)),
+  };
+}
 
 describe('SchemaConfigSection', () => {
   describe('when the host has the workflows', () => {
@@ -110,6 +135,81 @@ describe('SchemaConfigSection', () => {
       await pick('Workflow', 'Weather');
 
       await waitFor(() => expect(onChange).toHaveBeenCalledWith(expect.objectContaining(workflowSchema)));
+    });
+  });
+
+  describe('when the user picks another workflow while the first one loads', () => {
+    it('imports only the workflow picked last', async () => {
+      const loads = deferredSchemaLoads();
+      const onChange = vi.fn<(schemas: DatasetSchemas) => void>();
+      renderWithProviders(
+        <Section workflows={weatherAndBilling} onLoadWorkflowSchema={loads.onLoadWorkflowSchema} onChange={onChange} />,
+      );
+
+      // After an earlier import, each workflow import overwrites the schemas.
+      await pickSource('Agent');
+      await pickSource('Workflow');
+      await pick('Workflow', 'Weather');
+      await pick('Workflow', 'Billing');
+      await loads.resolve('billing', billingSchema);
+      await loads.resolve('weather', workflowSchema);
+
+      expect(onChange.mock.lastCall?.[0]).toEqual(expect.objectContaining(billingSchema));
+      expect(onChange).not.toHaveBeenCalledWith(expect.objectContaining(workflowSchema));
+      expect(screen.queryByText('Loading schema...')).toBeNull();
+    });
+
+    it('keeps loading the last pick when the first one settles', async () => {
+      const loads = deferredSchemaLoads();
+      renderWithProviders(
+        <Section workflows={weatherAndBilling} onLoadWorkflowSchema={loads.onLoadWorkflowSchema} onChange={vi.fn()} />,
+      );
+
+      await pickSource('Workflow');
+      await pick('Workflow', 'Weather');
+      await pick('Workflow', 'Billing');
+      await loads.resolve('weather', workflowSchema);
+
+      expect(screen.getByText('Loading schema...')).toBeTruthy();
+    });
+  });
+
+  describe('when the user imports from another source while a workflow loads', () => {
+    it('keeps the other source schemas', async () => {
+      const loads = deferredSchemaLoads();
+      const onChange = vi.fn<(schemas: DatasetSchemas) => void>();
+      renderWithProviders(
+        <Section workflows={weather} onLoadWorkflowSchema={loads.onLoadWorkflowSchema} onChange={onChange} />,
+      );
+
+      await pickSource('Agent');
+      await pickSource('Workflow');
+      await pick('Workflow', 'Weather');
+      await pickSource('Scorer');
+      await loads.resolve('weather', workflowSchema);
+
+      expect(onChange.mock.lastCall?.[0]).toEqual(expect.objectContaining(scorerSchemas('agent')));
+      expect(onChange).not.toHaveBeenCalledWith(expect.objectContaining(workflowSchema));
+    });
+  });
+
+  describe('when the user edits the schemas while a workflow loads', () => {
+    it('keeps the edits beside the imported schemas', async () => {
+      const loads = deferredSchemaLoads();
+      const onChange = vi.fn<(schemas: DatasetSchemas) => void>();
+      renderWithProviders(
+        <Section workflows={weather} onLoadWorkflowSchema={loads.onLoadWorkflowSchema} onChange={onChange} />,
+      );
+
+      await pickSource('Workflow');
+      await pick('Workflow', 'Weather');
+      fireEvent.click(screen.getByRole('switch', { name: 'Request Context Schema' }));
+      await loads.resolve('weather', workflowSchema);
+
+      expect(onChange.mock.lastCall?.[0]).toEqual({
+        ...workflowSchema,
+        requestContextSchema: { type: 'object', properties: {} },
+      });
     });
   });
 
