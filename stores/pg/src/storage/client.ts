@@ -252,9 +252,11 @@ export interface TxClient {
    * A statement issued after `fn` returned, while the flight is still open, throws, and so do a
    * nested flight and a savepoint inside a flight. Such a refusal while the flight is open, or a
    * throw from `fn` after it issued a statement, also makes the transaction roll back, even when the
-   * caller (or `fn` itself) catches it. Without pipelining, and in a transaction with a `deadlineAt`, the statements run
-   * one after another; members behind a failing one still run and are rolled back with the
-   * transaction. The transaction's `COMMIT` or `ROLLBACK` waits for the flight, so a member that
+   * caller (or `fn` itself) catches it.
+   *
+   * Without pipelining, and in a transaction with a `deadlineAt`, the statements run one after
+   * another; members behind a failing one still run and are rolled back with the transaction. The
+   * transaction's `COMMIT` or `ROLLBACK` waits for the flight, so a member that
    * never settles holds the transaction open.
    *
    * With `commit: true` the flight sends `COMMIT` behind its statements and ends the transaction;
