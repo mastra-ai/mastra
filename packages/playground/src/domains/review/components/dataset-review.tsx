@@ -37,8 +37,9 @@ import { useInfiniteCompletedItems, useInfiniteReviewItems } from '@mastra/react
 import type { ReactNode } from 'react';
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { ProposalTag } from './proposal-tag';
+import { useAgentModelChoice } from '@/domains/datasets/components/experiment-trigger/use-agent-model-choice';
 import { StudioExperimentResultDetail } from '@/domains/experiments/components/studio-experiment-result-detail';
-import { LLMProviders, LLMModels } from '@/domains/llm';
+import { ModelField, useDefaultModel } from '@/domains/llm';
 import { BulkTagPicker } from '@/domains/shared/components/bulk-tag-picker';
 
 const REVIEW_LIST_COLUMNS = [
@@ -154,8 +155,9 @@ export function DatasetReview({
 
   const [showAnalyzeDialog, setShowAnalyzeDialog] = useState(false);
   const [analyzePrompt, setAnalyzePrompt] = useState('');
-  const [analyzeProvider, setAnalyzeProvider] = useState('');
-  const [analyzeModel, setAnalyzeModel] = useState('');
+  // Starts on the admin's default model, else a Mastra Gateway one, until another is picked.
+  const analyzeModelChoice = useAgentModelChoice(useDefaultModel());
+  const { provider: analyzeProvider, modelId: analyzeModel } = analyzeModelChoice;
 
   const [proposedAssignments, setProposedAssignments] = useState<
     Array<{ itemId: string; tags: string[]; reason: string; accepted: boolean }>
@@ -578,16 +580,13 @@ export function DatasetReview({
             <DialogDescription>Use an LLM to automatically suggest tags for the selected items.</DialogDescription>
           </DialogHeader>
           <DialogBody>
-            <div className="grid grid-cols-2 gap-2">
-              <Field className="gap-1">
-                <FieldLabel>Provider</FieldLabel>
-                <LLMProviders value={analyzeProvider} onValueChange={setAnalyzeProvider} />
-              </Field>
-              <Field className="gap-1">
-                <FieldLabel>Model</FieldLabel>
-                <LLMModels llmId={analyzeProvider} value={analyzeModel} onValueChange={setAnalyzeModel} />
-              </Field>
-            </div>
+            <Field className="gap-1">
+              <FieldLabel>Model</FieldLabel>
+              <ModelField
+                value={{ provider: analyzeProvider, model: analyzeModel }}
+                onValueChange={({ provider, model }) => analyzeModelChoice.setModel({ provider, modelId: model })}
+              />
+            </Field>
             <Txt variant="meta" tone="muted">
               {selectedItemIds.size} item{selectedItemIds.size !== 1 ? 's' : ''} will be analyzed
             </Txt>

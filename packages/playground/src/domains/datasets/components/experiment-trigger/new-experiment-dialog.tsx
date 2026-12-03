@@ -166,13 +166,11 @@ export function NewExperimentDialog({
                 />
                 {isAgentTarget && (
                   <AgentModelField
-                    provider={agentModelChoice.provider}
-                    modelId={agentModelChoice.modelId}
+                    value={{ provider: agentModelChoice.provider, modelId: agentModelChoice.modelId }}
+                    agentModel={target?.defaultModel}
                     canReset={agentModelChoice.canReset}
-                    onProviderChange={agentModelChoice.setProvider}
-                    onModelIdChange={agentModelChoice.setModelId}
+                    onValueChange={agentModelChoice.setModel}
                     onReset={agentModelChoice.reset}
-                    container={contentRef}
                   />
                 )}
               </div>
