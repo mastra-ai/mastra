@@ -4,8 +4,10 @@ Add Context.dev web search and Markdown scraping tools to Mastra agents with sha
 
 ## Installation
 
+Use the `alpha` tag until the first stable release. The untagged install points to an empty placeholder until then.
+
 ```bash
-npm install @mastra/context
+npm install @mastra/context@alpha
 npm install @mastra/core zod
 ```
 
