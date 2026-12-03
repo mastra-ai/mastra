@@ -22,8 +22,8 @@ export function usePendingPlanFeedback() {
   const { data } = useSessionHost();
   const prompt = pendingSubmitPlan(transcript.entries);
   const { respondToSuspension, replying } = useChatSessionActions();
-  // Reading the plan file comes before the reply starts, so it holds the composer too.
-  const [readingPlan, setReadingPlan] = useState(false);
+  // Held from the plan file read until the reply settles, so the composer takes no second answer in between.
+  const [sending, setSending] = useState(false);
 
   /** The plan the feedback answers: inline on the call, else read from the file it points at. */
   const rejectedPlan = async (toolCallId: string) => {
@@ -38,30 +38,34 @@ export function usePendingPlanFeedback() {
   };
 
   const submitFeedback = async (feedback: string) => {
-    if (!prompt || !feedback.trim() || readingPlan || replying) return;
-    setReadingPlan(true);
-    const { path, title, plan } = await rejectedPlan(prompt.toolCallId).finally(() => setReadingPlan(false));
-    const resumeData: PlanResume = {
-      action: 'rejected',
-      feedback: feedback.trim(),
-      ...(path ? { path } : {}),
-      ...(title ? { title } : {}),
-      ...(plan ? { plan } : {}),
-    };
+    if (!prompt || !feedback.trim() || sending || replying) return;
+    setSending(true);
     try {
-      await respondToSuspension(prompt.toolCallId, resumeData, { quietWhenEnded: true });
-    } catch (error) {
-      // Nothing will ever answer a prompt whose run has ended, so drop its card.
-      // The caller decides what to do with the text instead.
-      if (isEndedPrompt(error)) resolvePrompt(prompt.id);
-      throw error;
+      const { path, title, plan } = await rejectedPlan(prompt.toolCallId);
+      const resumeData: PlanResume = {
+        action: 'rejected',
+        feedback: feedback.trim(),
+        ...(path ? { path } : {}),
+        ...(title ? { title } : {}),
+        ...(plan ? { plan } : {}),
+      };
+      try {
+        await respondToSuspension(prompt.toolCallId, resumeData, { quietWhenEnded: true });
+      } catch (error) {
+        // Nothing will ever answer a prompt whose run has ended, so drop its card.
+        // The caller decides what to do with the text instead.
+        if (isEndedPrompt(error)) resolvePrompt(prompt.id);
+        throw error;
+      }
+      resolvePrompt(prompt.id);
+    } finally {
+      setSending(false);
     }
-    resolvePrompt(prompt.id);
   };
 
   return {
     pending: Boolean(prompt),
-    isSubmitting: replying || readingPlan,
+    isSubmitting: replying || sending,
     submitFeedback,
   };
 }
