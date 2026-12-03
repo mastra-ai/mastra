@@ -59,7 +59,7 @@ export type PagePlaced = (
   tx: PageExecutor,
   pageId: string,
   from: string | null,
-  options?: { reposition?: boolean },
+  options?: { reposition?: boolean; actor?: string },
 ) => Promise<void>;
 
 export const KNOWLEDGE_PAGE_TABLES = {
@@ -466,9 +466,20 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   }
 
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity, links). */
-  async clearAll(): Promise<void> {
+  /** `alsoClear` empties in the same transaction, so either every table clears or none does. */
+  async clearAll(alsoClear: string[] = []): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.links, T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.pages]) {
+      for (const table of [
+        ...alsoClear,
+        T.links,
+        T.activity,
+        T.pinAudiences,
+        T.pins,
+        T.mentions,
+        T.stamps,
+        T.notes,
+        T.pages,
+      ]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
       // seq starts again at 1, so positions held from before must be refused, not resumed.
@@ -1245,15 +1256,20 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           input.sourceId,
         ],
       });
-      const children = await this.#query(tx, `SELECT * FROM "${T.pages}" WHERE parentId = ? AND isScope = 0`, [
-        input.sourceId,
-      ]);
+      const children = await this.#query(
+        tx,
+        `SELECT * FROM "${T.pages}" WHERE parentId = ? AND isScope = 0 ORDER BY position, id`,
+        [input.sourceId],
+      );
       for (const child of children) {
         await this.#rehome(tx, child, target, {
           position: String(child.position),
           countLimitId: input.sourceId,
         });
-        await this.#placed?.(tx, String(child.id), input.sourceId, { reposition: true });
+        await this.#placed?.(tx, String(child.id), input.sourceId, {
+          reposition: true,
+          actor: input.provenance.author,
+        });
       }
       await this.#placed?.(tx, input.sourceId, source.parentId === null ? null : String(source.parentId));
       await tx.execute({

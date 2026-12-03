@@ -110,9 +110,14 @@ describe('Knowledge sequence reads through the agent tools', () => {
     const thread = await acme()('knowledge_read', { page: 'general', sequence: { parent: 'root', order: 'asc' } });
     expect(thread.sequence.items.map((e: Result) => e.externalId)).toEqual(['root', 'reply']);
 
-    await expect(acme()('knowledge_read', { page: 'general', sequence: { since: 'yesterday' } })).rejects.toThrow(
-      /since/,
+    // The zoned date-time shape is in the input schema, so the tool's input validation refuses it.
+    const refused = { error: true, message: expect.stringMatching(/since: must match pattern/) };
+    expect(await acme()('knowledge_read', { page: 'general', sequence: { since: 'yesterday' } })).toMatchObject(
+      refused,
     );
+    expect(await acme()('knowledge_search', { query: 'deploy', since: 'yesterday' })).toMatchObject(refused);
+    // A date the shape admits but the calendar doesn't is still refused when the tool runs.
+    await expect(acme()('knowledge_search', { query: 'deploy', until: '2026-02-30T00:00Z' })).rejects.toThrow(/until/);
     await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Plain', body: 'Not a sequence.' });
     await expect(acme()('knowledge_read', { page: 'Plain', sequence: {} })).rejects.toThrow(/not a sequence/);
   });
@@ -218,6 +223,16 @@ describe('Knowledge sequence reads through the agent tools', () => {
     expect(read.page.body).toBeUndefined();
 
     await expect(globex()('knowledge_read', { page: `${id}@${hit.ref.split('@')[1]}` })).rejects.toThrow();
+  });
+
+  it('reads a page whose whole name looks like an item ref when the sequence has no such item', async () => {
+    await sequence('org:acme', 'general');
+    const name = 'general@01JAAAAAAAAAAAAAAAAAAAAAAA';
+    await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name, body: 'Not an item.' });
+
+    const read = await acme()('knowledge_read', { page: name });
+    expect(read.item).toBeUndefined();
+    expect(read.page).toMatchObject({ name, body: 'Not an item.' });
   });
 
   it('finds items by keyword beside pages, narrowed by in, since and until, and never from a hidden sequence', async () => {

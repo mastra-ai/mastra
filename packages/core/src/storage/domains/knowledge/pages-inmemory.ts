@@ -102,10 +102,13 @@ export interface InMemoryKnowledgePageSnapshot {
 
 /** How the page store tells the sequences a child page arrived, moved, was renamed, merged or deleted. */
 export interface InMemoryKnowledgePagePlacement {
+  /** Runs page changes under the same per-sequence lock as item writes. */
+  serialize<T>(sequenceIds: (string | null)[], write: () => T | Promise<T>): Promise<T>;
   /** Before the page changes: the position a page takes under `parentId`, or undefined to choose as usual. May refuse. */
   pagePosition(parentId: string, pageId: string, requested: string | undefined): string | undefined;
   /** After the page changed; `from` is its parent before. Never refuses. */
-  pagePlaced(page: KnowledgePage, from: string | null): void;
+  /** `actor` records who moved `page` when that is not its last editor, e.g. a merge of its parent. */
+  pagePlaced(page: KnowledgePage, from: string | null, actor?: string): void;
 }
 
 export class InMemoryKnowledgePageStore implements KnowledgePageStore {
@@ -747,6 +750,10 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   async createPage(input: Parameters<Store['createPage']>[0]) {
+    return this.placement?.serialize([input.parentId], () => this.#createPage(input)) ?? this.#createPage(input);
+  }
+
+  #createPage(input: Parameters<Store['createPage']>[0]) {
     const parent = this.#livePage(input.parentId);
     const scopeId = parent.isScope ? parent.id : parent.scopeId;
     const id = input.id ?? crypto.randomUUID();
@@ -764,6 +771,11 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   async updatePage(input: Parameters<Store['updatePage']>[0]) {
+    const parentId = this.#livePage(input.id).parentId;
+    return this.placement?.serialize([input.id, parentId], () => this.#updatePage(input)) ?? this.#updatePage(input);
+  }
+
+  #updatePage(input: Parameters<Store['updatePage']>[0]) {
     const page = this.#livePage(input.id);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
     if (input.name !== undefined && !input.name.trim()) throw new Error('Knowledge page name must not be empty');
@@ -809,6 +821,13 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   async movePage(input: Parameters<Store['movePage']>[0]) {
+    const from = this.#livePage(input.id).parentId;
+    return (
+      this.placement?.serialize([input.id, from, input.parentId], () => this.#movePage(input)) ?? this.#movePage(input)
+    );
+  }
+
+  #movePage(input: Parameters<Store['movePage']>[0]) {
     const page = this.#livePage(input.id);
     if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be moved`);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
@@ -835,6 +854,14 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   async mergePages(input: Parameters<Store['mergePages']>[0]) {
+    const parentId = this.#livePage(input.sourceId).parentId;
+    return (
+      this.placement?.serialize([parentId, input.sourceId, input.targetId], () => this.#mergePages(input)) ??
+      this.#mergePages(input)
+    );
+  }
+
+  #mergePages(input: Parameters<Store['mergePages']>[0]) {
     const source = this.#livePage(input.sourceId);
     const target = this.#livePage(input.targetId);
     if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
@@ -848,7 +875,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       child.parentId = target.id;
       child.position = this.placement?.pagePosition(target.id, child.id, undefined) ?? position;
       position = child.position;
-      this.placement?.pagePlaced(child, source.id);
+      this.placement?.pagePlaced(child, source.id, input.provenance.author);
     }
     for (const { page } of subtree) if (page.id !== source.id) page.scopeId = target.scopeId;
     for (const page of this.#pages.values()) {
@@ -886,6 +913,11 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   async deletePage(input: Parameters<Store['deletePage']>[0]) {
+    const parentId = this.#livePage(input.id).parentId;
+    return this.placement?.serialize([input.id, parentId], () => this.#deletePage(input)) ?? this.#deletePage(input);
+  }
+
+  #deletePage(input: Parameters<Store['deletePage']>[0]) {
     const page = this.#livePage(input.id);
     if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be deleted`);
     this.#checkVersion(page.id, page.version, input.expectedVersion);

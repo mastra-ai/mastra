@@ -290,8 +290,8 @@ export class KnowledgeSequencePageItemError extends Error {
 
 /**
  * The keys child pages take as page items when a `position` sequence is marked: their own positions in
- * order, with a key that is missing or repeats an earlier sibling's replaced by one between its
- * neighbours. Returns `[pageId, position]` in order; the caller writes changed keys back to the pages.
+ * order, with a key that is missing, is not a sequence position key, or repeats an earlier sibling's
+ * replaced by one between its neighbours, so every kept key round-trips through a cursor. Returns `[pageId, position]` in order; the caller writes changed keys back to the pages.
  */
 export function knowledgeSequenceMarkPositions(
   children: { id: string; position?: string | null }[],
@@ -308,14 +308,26 @@ export function knowledgeSequenceMarkPositions(
   const placed: [string, string][] = [];
   for (const [index, child] of sorted.entries()) {
     const previous = placed.at(-1)?.[1];
-    if (child.position && (previous === undefined || child.position > previous)) {
-      placed.push([child.id, child.position]);
+    const fits = (c: { position?: string | null }) =>
+      !!c.position && KNOWLEDGE_SEQUENCE_POSITION.test(c.position) && (previous === undefined || c.position > previous);
+    if (fits(child)) {
+      placed.push([child.id, child.position!]);
       continue;
     }
-    const next = sorted.slice(index + 1).find(c => c.position && (previous === undefined || c.position > previous));
+    const next = sorted.slice(index + 1).find(fits);
     placed.push([child.id, knowledgePositionBetween(previous, next?.position ?? undefined)]);
   }
   return placed;
+}
+
+/**
+ * Refuses a child page's explicit position that is not a sequence position key (`[0-9a-z]`, not ending
+ * in `0`), so its item's cursor can decode it.
+ */
+export function checkKnowledgeSequencePagePosition(position: string): void {
+  if (!KNOWLEDGE_SEQUENCE_POSITION.test(position)) {
+    invalid('position', `${JSON.stringify(position)} is not a sequence position key.`);
+  }
 }
 
 /** Refuses a child page's position that another item of its `position` sequence holds. */
@@ -462,8 +474,9 @@ export abstract class KnowledgeSequencesStorage {
   }): Promise<KnowledgeSequenceItemRecord | null>;
   abstract listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage>;
   /**
-   * Keyword search over item text ({@link knowledgeSequenceItemSearchText}). Ranked by how many query words match, then newest
-   * `occurredAt` (undated last), then `id`. A page item matches on its page's name. Deleted items never match. The visibility filter applies before the
+   * Keyword search over item text ({@link knowledgeSequenceItemSearchText}). Ranked by how many query words match, then the
+   * sequence's own order: newest `occurredAt` first (undated last) on a `timeline` sequence, `position` ascending on a
+   * `position` sequence whatever its items are dated; then `id`. A page item matches on its page's name. Deleted items never match. The visibility filter applies before the
    * limit, so a hidden sequence can't take a slot.
    */
   abstract searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]>;
@@ -725,6 +738,16 @@ export function checkKnowledgeSequenceReadLimit(limit: number): void {
   }
 }
 
+/** Refuses (RangeError) a purge whose cutoff is not a valid date or whose batch is not a positive whole number. */
+export function checkKnowledgeSequencePurge(input: { deletedBefore: Date; limit: number }): void {
+  if (!(input.deletedBefore instanceof Date) || Number.isNaN(input.deletedBefore.getTime())) {
+    throw new RangeError('A sequence purge takes a valid deletedBefore date.');
+  }
+  if (!Number.isSafeInteger(input.limit) || input.limit < 1) {
+    throw new RangeError('A sequence purge takes a limit of 1 or more.');
+  }
+}
+
 /**
  * The key a new or moved item takes on a `position` sequence. `neighbour(externalId, side)` returns
  * that item's position and the position next to it on `side`, skipping the item being written, or
@@ -746,6 +769,16 @@ export async function knowledgeSequenceItemPosition(
       invalid('position', `${JSON.stringify(input.position)} is held by another item.`);
     }
     return input.position;
+  }
+  // A replay of a relative placement (same edit time, same item) keeps its key, even if items arrived around it since.
+  if (
+    (input.after !== undefined || input.before !== undefined) &&
+    stored?.position &&
+    !stored.deletedAt &&
+    input.editedAt &&
+    sameKnowledgeSequenceItem(stored, input, stored.position)
+  ) {
+    return stored.position;
   }
   for (const side of ['after', 'before'] as const) {
     const anchor = input[side];
@@ -995,12 +1028,23 @@ export async function planKnowledgeSequenceItemUpserts(
   const changed = new Set<string>();
   for (const input of items) {
     const stored = now.get(input.externalId);
+    // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
+    if (stored?.deletedAt && !input.restore) {
+      results.push({ status: 'ignored', reason: 'deleted', item: copyKnowledgeSequenceItem(stored) });
+      continue;
+    }
+    if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
+      results.push({ status: 'ignored', reason: 'stale', item: copyKnowledgeSequenceItem(stored) });
+      continue;
+    }
     const position = positioned ? await place(input, stored) : null;
     const fields = {
       occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
       position,
       editedAt: input.editedAt ? new Date(input.editedAt) : null,
-      author: input.author ? { ...input.author } : null,
+      author: input.author
+        ? { sourceId: input.author.sourceId, ...(input.author.name == null ? {} : { name: input.author.name }) }
+        : null,
       ...knowledgeSequenceItemContent(input),
       writtenBy: input.writtenBy,
       pageId: null,
@@ -1020,19 +1064,9 @@ export async function planKnowledgeSequenceItemUpserts(
       };
       status = 'created';
     } else {
-      if (stored.deletedAt && !input.restore) {
-        results.push({ status: 'ignored', reason: 'deleted', item: copyKnowledgeSequenceItem(stored) });
+      if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
+        results.push({ status: 'unchanged', item: copyKnowledgeSequenceItem(stored) });
         continue;
-      }
-      if (!stored.deletedAt) {
-        if (sameKnowledgeSequenceItem(stored, input, position)) {
-          results.push({ status: 'unchanged', item: copyKnowledgeSequenceItem(stored) });
-          continue;
-        }
-        if (isStaleKnowledgeSequenceEdit(stored, input)) {
-          results.push({ status: 'ignored', reason: 'stale', item: copyKnowledgeSequenceItem(stored) });
-          continue;
-        }
       }
       checkParent(input.externalId, fields.externalParentId);
       item = { ...stored, ...fields, deletedAt: null, version: stored.version + 1 };
@@ -1068,7 +1102,7 @@ export function planKnowledgeSequenceItemRemoves(
       body: null,
       links: [],
       properties: null,
-      deletedAt: input.deletedAt ?? new Date(),
+      deletedAt: input.deletedAt ? new Date(input.deletedAt) : new Date(),
       writtenBy: input.writtenBy,
       version: item.version + 1,
     };

@@ -98,6 +98,13 @@ export function importerHostConformance(
         const ops = [upsert('a'), item('a', '1')];
         await refused(() => t.flush(run, 1, ops, { cursor: 'after-items' }), 409, 'unsupported');
         await refused(() => t.flush(run, 1, [removeItem('a', '1')]), 409, 'unsupported');
+        // A sequence declaration on a page op would save an ordinary page and leave the importer
+        // believing the page became a sequence.
+        const declared: KnowledgeImporterOp = {
+          op: 'upsert',
+          item: { sourceId: 'a', title: 'A', body: 'body of a', sequence: { orderBy: 'timeline' } },
+        };
+        await refused(() => t.flush(run, 1, [declared]), 409, 'unsupported');
         // Nothing of the refused flush committed: seq 1 is still free and the state didn't move.
         const next = await t.flush(run, 1, [upsert('b')]);
         check(next.seq === 1 && next.created === 1, 'after an unsupported refusal, seq 1 is still the next seq');
