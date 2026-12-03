@@ -2,6 +2,7 @@ export {
   SaveAsDatasetItemDialog,
   type SaveAsDatasetItemDialogProps,
   type SaveAsDatasetItemInitialValues,
+  type SaveAsDatasetPickerProps,
   type CreateDatasetDialogRenderProps,
 } from './save-as-dataset-item-dialog';
 export {

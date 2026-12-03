@@ -1,7 +1,7 @@
 'use client';
 
 import type { AddDatasetItemParams, DatasetRecord } from '@mastra/client-js';
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
 import { useDatasetItemDraft } from '../hooks/use-dataset-item-draft';
 import { parseJsonField, parseToolMocksField, parseTrajectoryField } from '../utils/item-fields';
@@ -53,56 +53,54 @@ export type SaveAsDatasetItemDialogProps = {
   /** The dataset field: `SaveAsDatasetItemDialog.DatasetPicker` with the host's datasets, or its skeleton. */
   picker: ReactNode;
   /**
-   * Adds the item to the picked dataset; the panel closes once it resolves. A rejection carrying schema
-   * errors shows them under their field; any other is toasted.
+   * The dataset the item goes to: the host's pick, once it is one of the datasets it loaded. Saving waits for
+   * it, so a pick that left the list (deleted, or created and not yet listed) is never sent.
+   */
+  datasetId?: string;
+  /**
+   * Adds the item to `datasetId`; the panel closes once it resolves. A rejection carrying schema errors shows
+   * them under their field; any other is toasted.
    */
   onAdd: (datasetId: string, item: SavedItem) => Promise<void>;
-  /**
-   * Renders a create-dataset dialog. When set, the Dataset select offers "Create dataset" as its
-   * first option and selects the new dataset once created.
-   */
-  renderCreateDatasetDialog?: (props: CreateDatasetDialogRenderProps) => ReactNode;
+  /** Rendered inside the panel, e.g. the host's create-dataset dialog, so it nests in the panel's focus scope. */
+  children?: ReactNode;
 };
 
-type PickContextValue = {
-  pickedDatasetId: string;
-  pick: (datasetId: string) => void;
+export interface SaveAsDatasetPickerProps {
+  /** The datasets to pick from, as the host loaded them. */
+  datasets: DatasetRecord[];
+  /** The picked dataset id; `''` when none is picked yet. */
+  value: string;
+  onValueChange: (datasetId: string) => void;
+  /** When set, "Create dataset" is offered first and calls this instead of selecting. */
   onCreateDataset?: () => void;
-};
+}
 
 /** Whether the form is saving: the pick holds still meanwhile. */
 const SavingContext = createContext(false);
 
-const PickContext = createContext<PickContextValue | undefined>(undefined);
-
-function usePick() {
-  const context = useContext(PickContext);
-  if (!context) throw new Error('SaveAsDatasetItemDialog parts must be rendered inside <SaveAsDatasetItemDialog>.');
-  return context;
-}
-
-/** The dataset field over the datasets the host loaded. */
-export function DatasetPicker({ datasets }: { datasets: DatasetRecord[] }) {
-  const { pickedDatasetId, pick, onCreateDataset } = usePick();
+/**
+ * The dataset field over the datasets the host loaded. The host keeps the pick: a pick that is not listed
+ * shows no selection, and the field stays open to pick again.
+ */
+export function DatasetPicker({ datasets, value, onValueChange, onCreateDataset }: SaveAsDatasetPickerProps) {
   const isSaving = useContext(SavingContext);
-  // A just-created dataset is picked before the host's refetch lists it: the field waits for it meanwhile.
-  const isListed = datasets.some(dataset => dataset.id === pickedDatasetId);
-  const isWaitingForPick = Boolean(pickedDatasetId) && !isListed;
+  const isListed = datasets.some(dataset => dataset.id === value);
 
   return (
     <Field>
       <FieldLabel required>Dataset</FieldLabel>
       <Select
         // Base UI resets an unmatched non-null value to null when items change; null means "no selection".
-        value={isListed ? pickedDatasetId : null}
-        onValueChange={value => {
-          if (value === CREATE_DATASET_VALUE) onCreateDataset?.();
-          else if (value) pick(value);
+        value={isListed ? value : null}
+        onValueChange={next => {
+          if (next === CREATE_DATASET_VALUE) onCreateDataset?.();
+          else if (next) onValueChange(next);
         }}
-        disabled={isSaving || isWaitingForPick}
+        disabled={isSaving}
       >
         <SelectTrigger>
-          <SelectValue placeholder={isWaitingForPick ? 'Loading datasets...' : 'Select a dataset'} />
+          <SelectValue placeholder="Select a dataset" />
         </SelectTrigger>
         <SelectContent>
           {onCreateDataset && <SelectItem value={CREATE_DATASET_VALUE}>Create dataset</SelectItem>}
@@ -124,8 +122,13 @@ export function DatasetPicker({ datasets }: { datasets: DatasetRecord[] }) {
 }
 
 /** The dataset field when the host failed to load the datasets: retry, and "Create dataset" when offered. */
-export function DatasetPickerError({ onRetry }: { onRetry: () => void }) {
-  const { onCreateDataset } = usePick();
+export function DatasetPickerError({
+  onRetry,
+  onCreateDataset,
+}: {
+  onRetry: () => void;
+  onCreateDataset?: () => void;
+}) {
   return <DatasetPickerLoadError onRetry={onRetry} onCreateDataset={onCreateDataset} />;
 }
 
@@ -165,21 +168,20 @@ function parseItem(values: SaveAsValues): { item: SavedItem } | { error: ItemFie
 
 type SaveAsValues = { input: string; groundTruth: string; trajectory: string; toolMocks: string };
 
-type SaveAsFormProps = Pick<SaveAsDatasetItemDialogProps, 'initialValues' | 'source' | 'picker' | 'onClose'> & {
-  /** Saves the item to the picked dataset. */
-  onSave: (item: SavedItem) => Promise<void>;
-  canSave: boolean;
-};
+type SaveAsFormProps = Pick<
+  SaveAsDatasetItemDialogProps,
+  'initialValues' | 'source' | 'picker' | 'onClose' | 'datasetId' | 'onAdd'
+>;
 
 /** The item's editors, seeded from the initial values each time the panel opens. */
-function SaveAsForm({ initialValues, source, picker, onClose, onSave, canSave }: SaveAsFormProps) {
+function SaveAsForm({ initialValues, source, picker, onClose, datasetId, onAdd }: SaveAsFormProps) {
   const { draft, edit, errors, refuse, showApiErrors } = useDatasetItemDraft<SaveAsValues>(() => ({
     input: initialValues.input,
     groundTruth: initialValues.groundTruth,
     trajectory: initialValues.trajectory ?? '',
     toolMocks: initialValues.toolMocks ?? '',
   }));
-  const saving = usePendingAction(onSave, {
+  const saving = usePendingAction(onAdd, {
     onError: error => {
       if (showApiErrors(error)) return;
       toast.error(`Failed to save item: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -188,10 +190,11 @@ function SaveAsForm({ initialValues, source, picker, onClose, onSave, canSave }:
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!datasetId) return;
     const parsed = parseItem(draft);
     if ('error' in parsed) return refuse(parsed.error);
     // The source is passed through as is; it is not editable here.
-    if (await saving.run(source ? { ...parsed.item, source } : parsed.item)) onClose();
+    if (await saving.run(datasetId, source ? { ...parsed.item, source } : parsed.item)) onClose();
   };
 
   return (
@@ -213,7 +216,7 @@ function SaveAsForm({ initialValues, source, picker, onClose, onSave, canSave }:
           icon={<IconCheckmark2Medium />}
           type="submit"
           variant="default"
-          disabled={!canSave}
+          disabled={!datasetId}
           loading={saving.isRunning}
         >
           Save item
@@ -223,7 +226,7 @@ function SaveAsForm({ initialValues, source, picker, onClose, onSave, canSave }:
   );
 }
 
-/** Saves data (a score, a trace…) as an item of a dataset the user picks. It never fetches. */
+/** Saves data (a score, a trace…) as an item of the dataset the host picks. It never fetches. */
 export function SaveAsDatasetItemDialogRoot({
   initialValues,
   breadcrumb,
@@ -232,62 +235,43 @@ export function SaveAsDatasetItemDialogRoot({
   depth = 2,
   source,
   picker,
+  datasetId,
   onAdd,
-  renderCreateDatasetDialog,
+  children,
 }: SaveAsDatasetItemDialogProps) {
-  const [pickedDatasetId, setPickedDatasetId] = useState('');
-  const [isCreateDatasetOpen, setIsCreateDatasetOpen] = useState(false);
-
-  const close = () => {
-    setPickedDatasetId('');
-    onClose();
-  };
-
   return (
-    <PickContext.Provider
-      value={{
-        pickedDatasetId,
-        pick: setPickedDatasetId,
-        onCreateDataset: renderCreateDatasetDialog ? () => setIsCreateDatasetOpen(true) : undefined,
-      }}
+    <DataPanel
+      open={isOpen}
+      onClose={onClose}
+      title="Save as Dataset Item"
+      description="Save data as a dataset item"
+      depth={depth}
     >
-      <DataPanel
-        open={isOpen}
-        onClose={close}
-        title="Save as Dataset Item"
-        description="Save data as a dataset item"
-        depth={depth}
-      >
-        <DataPanel.Header>
-          <DataPanel.Heading>
-            Save as Dataset Item
-            <b className="whitespace-nowrap">{breadcrumb}</b>
-          </DataPanel.Heading>
-          <DataPanel.HeaderActions>
-            <DataPanel.CloseButton icon="x" onClick={close} label="Close save as dataset item" tooltip="Close" />
-          </DataPanel.HeaderActions>
-        </DataPanel.Header>
+      <DataPanel.Header>
+        <DataPanel.Heading>
+          Save as Dataset Item
+          <b className="whitespace-nowrap">{breadcrumb}</b>
+        </DataPanel.Heading>
+        <DataPanel.HeaderActions>
+          <DataPanel.CloseButton icon="x" onClick={onClose} label="Close save as dataset item" tooltip="Close" />
+        </DataPanel.HeaderActions>
+      </DataPanel.Header>
 
-        <DataPanel.Content>
-          {isOpen && (
-            <SaveAsForm
-              initialValues={initialValues}
-              source={source}
-              picker={picker}
-              onClose={close}
-              onSave={item => onAdd(pickedDatasetId, item)}
-              canSave={Boolean(pickedDatasetId)}
-            />
-          )}
-        </DataPanel.Content>
+      <DataPanel.Content>
+        {isOpen && (
+          <SaveAsForm
+            initialValues={initialValues}
+            source={source}
+            picker={picker}
+            onClose={onClose}
+            datasetId={datasetId}
+            onAdd={onAdd}
+          />
+        )}
+      </DataPanel.Content>
 
-        {/* Rendered inside the drawer so the dialog nests in its focus scope instead of dismissing it. */}
-        {renderCreateDatasetDialog?.({
-          open: isCreateDatasetOpen,
-          onOpenChange: setIsCreateDatasetOpen,
-          onSuccess: setPickedDatasetId,
-        })}
-      </DataPanel>
-    </PickContext.Provider>
+      {/* Rendered inside the drawer so a dialog nests in its focus scope instead of dismissing it. */}
+      {children}
+    </DataPanel>
   );
 }

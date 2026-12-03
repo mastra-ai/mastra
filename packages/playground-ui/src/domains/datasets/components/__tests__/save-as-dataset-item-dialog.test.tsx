@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ChangeEvent, PropsWithChildren, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SaveAsDatasetItemDialog } from '../save-as-dataset-item-dialog';
 import type { SaveAsDatasetItemInitialValues } from '../save-as-dataset-item-dialog';
-import { buildDatasetItem, buildListDatasetsResponse } from './fixtures/datasets';
+import { buildDataset, buildDatasetItem, buildListDatasetsResponse } from './fixtures/datasets';
 import { StudioSaveAsDatasetItemDialog } from './studio-save-as-dataset-item-dialog';
 import { LinkComponentProvider } from '@/lib/framework';
 import { Toaster, toast } from '@/lib/toast';
@@ -33,8 +33,14 @@ vi.mock('@/ds/components/Select', () => ({
     children,
     value,
     onValueChange,
-  }: PropsWithChildren<{ value?: string; onValueChange?: (value: string) => void }>) => (
-    <select aria-label="Dataset" value={value} onChange={event => onValueChange?.(event.target.value)}>
+    disabled,
+  }: PropsWithChildren<{ value?: string | null; onValueChange?: (value: string) => void; disabled?: boolean }>) => (
+    <select
+      aria-label="Dataset"
+      value={value ?? ''}
+      disabled={disabled}
+      onChange={event => onValueChange?.(event.target.value)}
+    >
       <option value="" />
       {children}
     </select>
@@ -111,17 +117,63 @@ describe('SaveAsDatasetItemDialog', () => {
             breadcrumb={<span>Trace</span>}
             isOpen
             onClose={vi.fn()}
-            picker={<SaveAsDatasetItemDialog.DatasetPicker datasets={buildListDatasetsResponse().datasets} />}
+            picker={
+              <SaveAsDatasetItemDialog.DatasetPicker
+                datasets={buildListDatasetsResponse().datasets}
+                value="dataset-1"
+                onValueChange={vi.fn()}
+              />
+            }
+            datasetId="dataset-1"
             onAdd={onAdd}
           />,
         ),
       );
 
-      fireEvent.change(screen.getByRole('combobox', { name: 'Dataset' }), { target: { value: 'dataset-1' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save item' }));
 
       await waitFor(() => expect(onAdd).toHaveBeenCalledWith('dataset-1', { input: { q: 1 } }));
       expect(requests).toEqual([]);
+    });
+  });
+
+  describe('when the picked dataset leaves the list', () => {
+    it('blocks saving until the user picks a listed dataset again', async () => {
+      let listed = [buildDataset(), buildDataset({ id: 'dataset-2', name: 'Dataset 2' })];
+      const addedTo = vi.fn<(datasetId: string) => void>();
+      server.use(
+        http.get(`${BASE_URL}/api/datasets`, () => HttpResponse.json(buildListDatasetsResponse(listed))),
+        http.post(`${BASE_URL}/api/datasets/:datasetId/items`, ({ params }) => {
+          addedTo(String(params.datasetId));
+          return HttpResponse.json(buildDatasetItem({ datasetId: String(params.datasetId) }));
+        }),
+      );
+      const queryClient = noRetryClient();
+      render(
+        <MastraReactProvider baseUrl={BASE_URL}>
+          <QueryClientProvider client={queryClient}>
+            {dialog({ input: '{"q":1}', groundTruth: '' })}
+          </QueryClientProvider>
+        </MastraReactProvider>,
+      );
+      await screen.findByRole('option', { name: 'Dataset 1' });
+      fireEvent.change(screen.getByRole('combobox', { name: 'Dataset' }), { target: { value: 'dataset-1' } });
+
+      // Deleted elsewhere: the next load no longer lists it.
+      listed = [buildDataset({ id: 'dataset-2', name: 'Dataset 2' })];
+      await act(() => queryClient.invalidateQueries());
+
+      await waitFor(() => expect(screen.queryByRole('option', { name: 'Dataset 1' })).toBeNull());
+      const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save item' });
+      expect(save.disabled).toBe(true);
+      const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Dataset' });
+      expect(picker.disabled).toBe(false);
+
+      fireEvent.change(picker, { target: { value: 'dataset-2' } });
+      fireEvent.click(save);
+
+      await waitFor(() => expect(addedTo).toHaveBeenCalledWith('dataset-2'));
+      expect(addedTo).not.toHaveBeenCalledWith('dataset-1');
     });
   });
 

@@ -14,4 +14,5 @@ export type {
   CreateDatasetDialogRenderProps,
   SaveAsDatasetItemInitialValues,
   SaveAsDatasetItemDialogProps,
+  SaveAsDatasetPickerProps,
 } from './save-as-dataset-item-dialog-parts';
