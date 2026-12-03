@@ -15,10 +15,11 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 
 vi.hoisted(() => {
-  // A dead process's leases lapse within a test's patience; renewals run every third of it. The run's execution lease
-  // follows the same setting, and on a store without run fencing it is the run's only claim, so the TTL must leave a
-  // loaded machine room for a late renewal: at 300 ms one starved renewal lost the run, which then ended as failed.
-  process.env.MASTRA_AGENT_THREAD_LEASE_TTL_MS = '1000';
+  // A dead process's leases lapse one TTL after its last renewal; renewals run every third of it. The run's execution
+  // lease follows the same setting, and on a store without run fencing only the starting process renews it, so the
+  // TTL must leave a loaded machine room for a late renewal: at 300 ms a starved renewal lost the run, which then
+  // ended as failed. No case here needs a short lapse.
+  process.env.MASTRA_AGENT_THREAD_LEASE_TTL_MS = '3000';
 });
 
 import { InMemoryServerCache } from '../../cache';
