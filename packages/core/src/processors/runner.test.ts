@@ -5,7 +5,9 @@ import { MessageList } from '../agent/message-list';
 import { createSignal } from '../agent/signals';
 import { TripWire } from '../agent/trip-wire';
 import type { IMastraLogger } from '../logger';
+import { MockMemory } from '../memory/mock';
 import { RequestContext } from '../request-context';
+import { InMemoryStore } from '../storage';
 import type { ChunkType } from '../stream';
 import { ChunkFrom } from '../stream/types';
 import { createStep, createWorkflow } from '../workflows';
@@ -3791,6 +3793,72 @@ describe('ProcessorRunner', () => {
       expect(firstTracking?.version).toBe(1);
       expect(secondTracking?.version).toBe(2);
       expect(secondTracking?.lastSignalId).not.toBe(firstTracking?.lastSignalId);
+    });
+
+    // Agents always hand the runner one combined processor workflow, so only a direct runner reaches
+    // the batch through plain processors and through sendStateSignal from processInputStep.
+    it('batches plain state processors and processInputStep signals into one thread read and one write', async () => {
+      const ml = new MessageList({ threadId: 'thread-1' });
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const store = (await storage.getStore('memory'))!;
+      await memory.saveThread({
+        thread: {
+          id: 'thread-1',
+          resourceId: 'resource-1',
+          title: 'Thread',
+          metadata: {},
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+
+      const reads = vi.spyOn(memory, 'getThreadById');
+      const saves = vi.spyOn(memory, 'saveThread');
+      const metadataUpdates = vi.spyOn(store, 'updateThreadMetadata');
+
+      const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
+      const sent: unknown[] = [];
+      const r = new ProcessorRunner({
+        inputProcessors: [
+          ...lanes.map(id => ({
+            id,
+            computeStateSignal: () => ({ cacheKey: `${id}:v1`, contents: `${id} state` }),
+          })),
+          {
+            id: 'work-item',
+            processInputStep: async ({ sendStateSignal }) => {
+              sent.push(await sendStateSignal!({ cacheKey: 'work-item:v1', contents: 'work item' }));
+              sent.push(await sendStateSignal!({ cacheKey: 'work-item:v1', contents: 'work item' }));
+            },
+          },
+        ],
+        outputProcessors: [],
+        logger: mockLogger,
+        agentName: 'test-agent',
+      });
+
+      await r.runProcessInputStep({
+        messageList: ml,
+        stepNumber: 0,
+        steps: [],
+        model: {} as any,
+        tools: {},
+        retryCount: 0,
+        requestContext,
+        memory,
+        threadId: 'thread-1',
+        resourceId: 'resource-1',
+      });
+
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(metadataUpdates).toHaveBeenCalledTimes(1);
+      expect(saves).not.toHaveBeenCalled();
+      expect(sent[1]).toMatchObject({ skipped: true, reason: 'unchanged' });
+      const stored = (await store.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any;
+      expect(Object.keys(stored?.stateSignals ?? {}).sort()).toEqual([...lanes, 'work-item'].sort());
     });
   });
 
