@@ -576,6 +576,13 @@ describe.each([
       });
 
       expect(trips).toEqual(expected([3, 2]));
+      // The fence check before the run lock: claim row first, then the run row, as a claim locks them.
+      expect(kinds(roundTrips(sent))).toEqual(
+        expectedKinds([
+          ['BEGIN', 'fence', 'lock'],
+          ['update', 'COMMIT'],
+        ]),
+      );
       expect(updated!).toMatchObject({ header: { status: 'success' } });
       expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('success');
     });
@@ -834,6 +841,13 @@ describe.each([
       );
 
       expect(trips).toEqual(expected([4, 2]));
+      // The reads after the run lock, so they see every reference committed before the lock was granted.
+      expect(kinds(roundTrips(sent))).toEqual(
+        expectedKinds([
+          ['BEGIN', 'lock', 'read', 'read'],
+          ['delete', 'COMMIT'],
+        ]),
+      );
       expect(await drafts(runId)).toBe(0);
     });
 
