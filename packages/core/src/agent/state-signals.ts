@@ -231,33 +231,34 @@ export function createStateSignalInput(
   return { stateId, signal, mode, cacheKey };
 }
 
-export async function applyStateSignal({
-  input,
-  memory,
-  thread,
-  resourceId,
-  threadId,
-  memoryConfig,
-  messageList,
-  activeStateSignals,
-  defaultId,
-  acceptedAt,
-  beforeAddSignal,
-  writeSignal,
-}: {
+type PublishStateSignalArgs = {
   input: AgentStateSignalInput | (Omit<AgentStateSignalInput, 'id'> & { id?: string });
-  memory: MastraMemory;
   thread: StorageThreadType;
-  resourceId: string;
   threadId: string;
-  memoryConfig?: MemoryConfigInternal;
   messageList?: MessageList;
   activeStateSignals?: ActiveStateSignal[];
   defaultId?: string;
   acceptedAt?: Date;
   beforeAddSignal?: () => void;
   writeSignal?: (signal: CreatedAgentSignal) => Promise<void> | void;
-}): Promise<ApplyStateSignalResult> {
+};
+
+/**
+ * Adds and publishes a state signal and returns its next tracking without saving the thread.
+ * The caller stores `tracking` under `metadata.mastra.stateSignals[stateId]`; {@link applyStateSignal}
+ * does that right away, the processor runner batches it per step.
+ */
+export async function publishStateSignal({
+  input,
+  thread,
+  threadId,
+  messageList,
+  activeStateSignals,
+  defaultId,
+  acceptedAt,
+  beforeAddSignal,
+  writeSignal,
+}: PublishStateSignalArgs): Promise<ApplyStateSignalResult> {
   const { stateId, signal, cacheKey, mode } = createStateSignalInput(input, { defaultId, acceptedAt });
   const activeSignals =
     activeStateSignals ?? (messageList ? getActiveStateSignals(messageList, stateId, threadId) : []);
@@ -319,17 +320,34 @@ export async function applyStateSignal({
     }),
   };
 
+  return { skipped: false, signal: updatedSignal, stateId, version, tracking: nextTracking };
+}
+
+export async function applyStateSignal({
+  memory,
+  resourceId,
+  memoryConfig,
+  ...args
+}: PublishStateSignalArgs & {
+  memory: MastraMemory;
+  resourceId: string;
+  memoryConfig?: MemoryConfigInternal;
+}): Promise<ApplyStateSignalResult> {
+  const result = await publishStateSignal(args);
+  if (result.skipped) return result;
+
+  const { thread, threadId } = args;
   await memory.saveThread({
     thread: {
       ...thread,
       id: threadId,
       resourceId: thread.resourceId ?? resourceId,
       createdAt: thread.createdAt ?? new Date(),
-      updatedAt: new Date(updatedAt),
-      metadata: setStateSignalMetadata(thread.metadata, stateId, nextTracking),
+      updatedAt: result.tracking.updatedAt ? new Date(result.tracking.updatedAt) : new Date(),
+      metadata: setStateSignalMetadata(thread.metadata, result.stateId, result.tracking),
     },
     memoryConfig,
   });
 
-  return { skipped: false, signal: updatedSignal, stateId, version, tracking: nextTracking };
+  return result;
 }
