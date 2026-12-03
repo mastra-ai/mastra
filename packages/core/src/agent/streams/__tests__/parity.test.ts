@@ -36,13 +36,17 @@ const TERMINAL = new Set<string>([
   AgentStreamEventTypes.SUSPENDED,
 ]);
 
+const PROCESSED = ' (processed)';
+
 /** One label per event, with consecutive repeats (e.g. text deltas) collapsed. */
 function describeEvents(events: Published[]): string[] {
   const labels = events.map(event => {
     const data = event.data as any;
     switch (event.type) {
       case AgentStreamEventTypes.CHUNK:
-        return `chunk:${data?.type}${event.outputProcessed ? ' (processed)' : ''}`;
+        return `chunk:${data?.type}${event.outputProcessed ? PROCESSED : ''}`;
+      case AgentStreamEventTypes.STEP_START:
+        return `${event.type}${event.outputProcessed ? PROCESSED : ''}`;
       case AgentStreamEventTypes.SUSPENDED:
         return `suspended:${data?.type}:${data?.toolName}`;
       case AgentStreamEventTypes.ERROR:
@@ -110,8 +114,11 @@ async function recordBothEngines(getMock: () => any, scenario: Scenario) {
   // The default loop reports iterations through `onIterationComplete` only and
   // doesn't need the durable replay boundary; all other published events match.
   const plain = await recordRun(getMock, 'plain', scenario);
-  expect(plain).toEqual(
-    durable.filter(
+  // Durable steps mark the chunks they publish final, so readers do not run the output processors
+  // again. The plain engine publishes from its single process, past the processors, and marks nothing.
+  const unmarked = (labels: string[]) => labels.map(label => label.replace(PROCESSED, ''));
+  expect(unmarked(plain)).toEqual(
+    unmarked(durable).filter(
       label => label !== AgentStreamEventTypes.ITERATION_COMPLETE && label !== AgentStreamEventTypes.ITERATION_START,
     ),
   );
@@ -139,10 +146,10 @@ describe('agent stream events: plain Agent vs default and evented engine parity'
       [
         "chunk:start",
         "iteration-start",
-        "step-start",
-        "chunk:text-start",
-        "chunk:text-delta",
-        "chunk:text-end",
+        "step-start (processed)",
+        "chunk:text-start (processed)",
+        "chunk:text-delta (processed)",
+        "chunk:text-end (processed)",
         "chunk:step-finish",
         "iteration-complete",
         "finish:stop:model_finished",
@@ -166,19 +173,19 @@ describe('agent stream events: plain Agent vs default and evented engine parity'
       [
         "chunk:start",
         "iteration-start",
-        "step-start",
-        "chunk:tool-call-input-streaming-start",
-        "chunk:tool-call-delta",
-        "chunk:tool-call-input-streaming-end",
-        "chunk:tool-call",
-        "chunk:tool-result",
+        "step-start (processed)",
+        "chunk:tool-call-input-streaming-start (processed)",
+        "chunk:tool-call-delta (processed)",
+        "chunk:tool-call-input-streaming-end (processed)",
+        "chunk:tool-call (processed)",
+        "chunk:tool-result (processed)",
         "chunk:step-finish",
         "iteration-complete",
         "iteration-start",
-        "step-start",
-        "chunk:text-start",
-        "chunk:text-delta",
-        "chunk:text-end",
+        "step-start (processed)",
+        "chunk:text-start (processed)",
+        "chunk:text-delta (processed)",
+        "chunk:text-end (processed)",
         "chunk:step-finish",
         "iteration-complete",
         "finish:stop:model_finished",
@@ -215,12 +222,12 @@ describe('agent stream events: plain Agent vs default and evented engine parity'
       [
         "chunk:start",
         "iteration-start",
-        "step-start",
-        "chunk:tool-call-input-streaming-start",
-        "chunk:tool-call-delta",
-        "chunk:tool-call-input-streaming-end",
-        "chunk:tool-call",
-        "chunk:tool-call-approval",
+        "step-start (processed)",
+        "chunk:tool-call-input-streaming-start (processed)",
+        "chunk:tool-call-delta (processed)",
+        "chunk:tool-call-input-streaming-end (processed)",
+        "chunk:tool-call (processed)",
+        "chunk:tool-call-approval (processed)",
         "suspended:approval:lookup",
       ]
     `);
@@ -239,9 +246,9 @@ describe('agent stream events: plain Agent vs default and evented engine parity'
       [
         "chunk:start",
         "iteration-start",
-        "step-start",
-        "chunk:error",
-        "chunk:step-finish",
+        "step-start (processed)",
+        "chunk:error (processed)",
+        "chunk:step-finish (processed)",
         "iteration-complete",
         "finish:error:model_finished",
       ]
@@ -275,12 +282,12 @@ describe('agent stream events: plain Agent vs default and evented engine parity'
       [
         "chunk:start",
         "iteration-start",
-        "step-start",
-        "chunk:tool-call-input-streaming-start",
-        "chunk:tool-call-delta",
-        "chunk:tool-call-input-streaming-end",
-        "chunk:tool-call",
-        "chunk:tool-result",
+        "step-start (processed)",
+        "chunk:tool-call-input-streaming-start (processed)",
+        "chunk:tool-call-delta (processed)",
+        "chunk:tool-call-input-streaming-end (processed)",
+        "chunk:tool-call (processed)",
+        "chunk:tool-result (processed)",
         "chunk:step-finish",
         "finish:abort",
       ]
