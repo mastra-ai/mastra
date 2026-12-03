@@ -218,12 +218,12 @@ class ReportingResizeObserver implements ResizeObserver {
   disconnect() {}
 }
 
-function layOutChips() {
+function layOutChips({ areaWidth = 250, chipWidth = 100 } = {}) {
   vi.stubGlobal('ResizeObserver', ReportingResizeObserver);
-  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(250);
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-    const width = this.getAttribute('data-slot') === 'combobox-chip' ? 100 : 60;
-    return new DOMRect(0, 0, width, 22);
+    const isChip = this.getAttribute('data-slot') === 'combobox-chip';
+    const isArea = this.querySelector(':scope > [data-slot=combobox-chip-input]') !== null;
+    return new DOMRect(0, 0, isChip ? chipWidth : isArea ? areaWidth : 60, 22);
   });
 }
 
@@ -419,7 +419,7 @@ describe('Combobox parts', () => {
   });
 
   describe('when chips pass the line limit', () => {
-    beforeEach(layOutChips);
+    beforeEach(() => layOutChips());
     afterEach(() => {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
@@ -485,6 +485,27 @@ describe('Combobox parts', () => {
       expect(document.activeElement?.textContent).toBe('Delta');
 
       await user.keyboard('{ArrowRight}{ArrowRight}');
+      expect(document.activeElement).toBe(modelsInput());
+    });
+
+    it('wraps a chip that overflows the line by a fraction of a pixel', async () => {
+      // Two 124.9px chips need 249.8px; a 249.6px line (rounded up to 250 by `clientWidth`) can't take them.
+      vi.restoreAllMocks();
+      layOutChips({ areaWidth: 249.6, chipWidth: 124.9 });
+      render(<ModelsField />);
+
+      await screen.findByRole('button', { name: 'Show 5 more' });
+      expect(shownChips()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    });
+
+    it('leaves Shift+ArrowLeft to the search text', async () => {
+      render(<ModelsField />);
+      await screen.findByRole('button', { name: 'Show 3 more' });
+      const user = userEvent.setup();
+
+      await user.click(modelsInput());
+      await user.keyboard('{Escape}{Shift>}{ArrowLeft}{/Shift}');
+
       expect(document.activeElement).toBe(modelsInput());
     });
 

@@ -402,17 +402,24 @@ function useChipOverflow(
       Array.from(area.children).filter(
         (child): child is HTMLElement => child instanceof HTMLElement && child.dataset.slot === slot,
       );
+    // The input's own minimum width, read while the field isn't cramped (cramped, it drops to 0).
+    let inputMinWidth = 0;
     const measure = () => {
       const chips = slotted('combobox-chip');
       const [input] = slotted('combobox-chip-input');
-      const visible = visibleChipCount({
+      if (input && !area.hasAttribute('data-cramped'))
+        inputMinWidth = parseFloat(getComputedStyle(input).minWidth) || 0;
+      // Unrounded widths throughout: `clientWidth` rounds, and could keep a chip the browser wraps.
+      const { visible, cramped } = visibleChipCount({
         widths: chips.map(chip => chip.getBoundingClientRect().width),
-        lineWidth: area.clientWidth,
+        lineWidth: area.getBoundingClientRect().width,
         gap: parseFloat(getComputedStyle(area).columnGap) || 0,
         maxLines,
         moreWidth: moreSizerRef.current?.getBoundingClientRect().width ?? 0,
-        inputWidth: input ? parseFloat(getComputedStyle(input).minWidth) || 0 : 0,
+        inputWidth: inputMinWidth,
       });
+      // Too narrow for "+N more" and the input's minimum even with every chip folded: the input shrinks to fit.
+      area.toggleAttribute('data-cramped', cramped);
       chips.forEach((chip, index) => {
         const hidden = index >= visible;
         chip.toggleAttribute('data-overflow', hidden);
@@ -487,7 +494,11 @@ function skipHiddenChips(event: React.KeyboardEvent<HTMLDivElement>, previousKey
   const shown = shownChips(area);
   const lastShown = shown[shown.length - 1];
   const { key, target } = event;
-  if (target === input && key === previousKey && input.selectionStart === 0) return moveFocus(event, lastShown);
+  if (target === input && key === previousKey && input.selectionStart === 0) {
+    // A modified arrow (Shift to select, Alt or ⌘ to jump) stays with the text; Base UI would take it to a chip.
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return event.stopPropagation();
+    return moveFocus(event, lastShown);
+  }
   if (target === lastShown && key === nextKey) return moveFocus(event, input);
   if (target instanceof HTMLElement && shown.includes(target) && (key === 'Backspace' || key === 'Delete'))
     refocusAfterRemoval(area, shown.indexOf(target));
@@ -545,6 +556,7 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines 
           'relative flex min-w-0 flex-1 flex-wrap gap-[3px]',
           // Folded chips leave the flow but keep their size for measuring; the input goes after "+N more".
           '[&>[data-overflow]]:invisible [&>[data-overflow]]:absolute [&>[data-slot=combobox-chip-input]]:order-1',
+          'data-cramped:[&>[data-slot=combobox-chip-input]]:min-w-0',
         )}
       >
         {children}
@@ -576,7 +588,8 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines 
 
 /**
  * How many chips fit in `maxLines` lines with "+N more" (when some are left out) and the input's minimum width
- * after them, laid out as flex-wrap does: each goes on the current line if it fits, else starts the next.
+ * after them, laid out as flex-wrap does: each goes on the current line if it fits, else starts the next. `cramped`
+ * when even none fit that way.
  */
 function visibleChipCount({
   widths,
@@ -594,7 +607,7 @@ function visibleChipCount({
   inputWidth: number;
 }) {
   // Not laid out (a hidden tab, jsdom): show every chip.
-  if (lineWidth <= 0) return widths.length;
+  if (lineWidth <= 0) return { visible: widths.length, cramped: false };
   const fits = (count: number) => {
     let line = 1;
     let x = 0;
@@ -613,7 +626,7 @@ function visibleChipCount({
   };
   let count = widths.length;
   while (count > 0 && !fits(count)) count -= 1;
-  return count;
+  return { visible: count, cramped: !fits(count) };
 }
 
 type ComboboxChipProps = BaseCombobox.Chip.Props & {
