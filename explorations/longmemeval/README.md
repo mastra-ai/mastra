@@ -50,10 +50,16 @@ pnpm bench:oracle:quick # Test with 10 questions from oracle dataset
 
 ### 1. Install Dependencies
 
+The benchmark is its own pnpm project with its own lockfile. It links the Mastra packages from this repository, so build those first.
+
 ```bash
 # From the monorepo root
 pnpm install
-pnpm build
+pnpm turbo build --filter @mastra/core --filter @mastra/memory --filter @mastra/rag --filter @mastra/libsql --filter @mastra/fastembed
+
+# Then install the benchmark
+cd explorations/longmemeval
+pnpm install
 ```
 
 ### 2. Download Dataset
