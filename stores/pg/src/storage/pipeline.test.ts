@@ -8,7 +8,14 @@ import type { DbClient, TxClient } from './client';
 import { connectionString, TEST_CONFIG } from './test-utils';
 import { PostgresStore } from '.';
 
-const host = TEST_CONFIG as PostgresStoreConfig & { host: string; port: number; database: string; user: string };
+// Without the pipeline flag that PG_TEST_PIPELINE adds to TEST_CONFIG.
+const { pipeline: _pipeline, ...host } = TEST_CONFIG as PostgresStoreConfig & {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  pipeline?: boolean;
+};
 
 const stores: PostgresStore[] = [];
 afterEach(async () => {

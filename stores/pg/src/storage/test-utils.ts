@@ -16,6 +16,8 @@ export const TEST_CONFIG: PostgresStoreConfig = {
   database: process.env.POSTGRES_DB || 'postgres',
   user: process.env.POSTGRES_USER || 'postgres',
   password: process.env.POSTGRES_PASSWORD || 'postgres',
+  // Runs every suite built on TEST_CONFIG, including the shared conformance and engine cases, on pipelined connections.
+  ...(process.env.PG_TEST_PIPELINE === 'true' && { pipeline: true }),
 } as PostgresStoreConfig;
 
 export const connectionString = `postgresql://${(TEST_CONFIG as any).user}:${(TEST_CONFIG as any).password}@${(TEST_CONFIG as any).host}:${(TEST_CONFIG as any).port}/${(TEST_CONFIG as any).database}`;
