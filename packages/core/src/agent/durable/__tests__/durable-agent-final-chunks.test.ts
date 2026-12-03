@@ -298,6 +298,65 @@ describe('output processors on a run whose steps execute in another process', ()
   }, 30_000);
 });
 
+describe('signal parts', () => {
+  // Plain enqueues signal parts past the output processors, so a processor never filters a user's
+  // message or a feedback signal out of the stream. Before, the durable reader processed them.
+  it('reach readers final and pass no output processor', async () => {
+    const pubsub = new JsonEventEmitterPubSub();
+    let calls = 0;
+    const model = new MockLanguageModelV2({
+      doStream: async () => modelStream(text(++calls === 1 ? 'Draft.' : 'Final answer.')),
+    }) as LanguageModelV2;
+    const seen: string[] = [];
+    const agent = new Agent({
+      id: 'signal-parts-agent',
+      name: 'Signal Parts Agent',
+      instructions: 'Answer.',
+      model,
+      outputProcessors: [
+        {
+          id: 'count-and-reject-first-draft',
+          processOutputStream: async ({ part }) => {
+            seen.push(part.type);
+            return part;
+          },
+          // The retry sends the rejection back to the model as a feedback signal on the next attempt.
+          processOutputStep: async ({ abort, retryCount, messageList }) => {
+            if (retryCount === 0) abort('Too short, try again', { retry: true });
+            return messageList;
+          },
+        } satisfies OutputProcessor,
+      ],
+      durable: { executionEngine: 'evented' },
+    });
+    const mastra = new Mastra({
+      agents: { 'signal-parts-agent': agent },
+      storage: new InMemoryStore(),
+      pubsub,
+      logger: false,
+    });
+    cleanup.push(() => mastra.shutdown());
+
+    const runId = `signal-parts-run-${Math.random().toString(36).slice(2)}`;
+    const tail = await tailRunStream(pubsub, runId);
+    const output = await mastra
+      .getAgent('signal-parts-agent')
+      .stream('Answer.', { runId, maxSteps: 3, maxProcessorRetries: 1 });
+    for await (const _chunk of output.fullStream) {
+      // drain
+    }
+
+    expect(calls).toBe(2);
+    const signals = tail.filter(event => event.data?.type === 'data-signal');
+    expect(signals).toHaveLength(1);
+    expect(JSON.stringify(signals[0]!.data)).toContain('Too short, try again');
+    expect(signals[0]!.outputProcessed).toBe(true);
+    // The processor saw the rest of the stream but not the signal.
+    expect(seen).toContain('text-delta');
+    expect(seen).not.toContain('data-signal');
+  }, 30_000);
+});
+
 describe('a processor that drops the error a failed step ends with', () => {
   // Plain falls back to the original error chunk when a processor drops or blocks it, so the caller
   // always learns that the step failed. The durable step publishes the same chunk, processed and marked.
