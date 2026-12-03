@@ -232,7 +232,6 @@ describe('GitLabRules', () => {
           gitlabIssueIid: 42,
           identifier: 'acme/app#42',
           authorTrusted: true,
-          autoStartCandidate: true,
           assignees: ['grace'],
           labelColors: { bug: '#428BCA' },
         },
@@ -278,7 +277,7 @@ describe('GitLabRules', () => {
     await expect(service.ingest(issueOpened())).resolves.toMatchObject({ status: 'committed' });
     expect(gitlab.getProjectMemberAccessLevel).toHaveBeenCalledWith('direct', PROJECT_ID, 'maintainer');
     expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-      { actor: { trusted: true }, decision: { metadata: { authorTrusted: true, autoStartCandidate: true } } },
+      { actor: { trusted: true }, decision: { metadata: { authorTrusted: true } } },
     ]);
   });
 
@@ -289,7 +288,7 @@ describe('GitLabRules', () => {
     expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
       {
         actor: { type: 'gitlab', trusted: false },
-        decision: { metadata: { authorTrusted: false, autoStartCandidate: false } },
+        decision: { metadata: { authorTrusted: false } },
       },
     ]);
   });
@@ -310,7 +309,6 @@ describe('GitLabRules', () => {
           metadata: {
             author: 'external-author',
             authorTrusted: false,
-            autoStartCandidate: false,
           },
         },
       },
@@ -359,7 +357,7 @@ describe('GitLabRules', () => {
     expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
       {
         actor: { username: 'external-editor', trusted: false },
-        decision: { metadata: { author: 'maintainer', authorTrusted: true, autoStartCandidate: false } },
+        decision: { metadata: { author: 'maintainer', authorTrusted: true } },
       },
     ]);
   });
@@ -380,7 +378,7 @@ describe('GitLabRules', () => {
       }),
     ).resolves.toMatchObject({ status: 'committed' });
     expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-      { decision: { metadata: { authorTrusted: false, autoStartCandidate: false } } },
+      { decision: { metadata: { authorTrusted: false } } },
     ]);
   });
 
@@ -449,7 +447,7 @@ describe('GitLabRules', () => {
     expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
       {
         actor: { username: 'external-editor', trusted: false },
-        decision: { metadata: { author: 'maintainer', authorTrusted: true, autoStartCandidate: false } },
+        decision: { metadata: { author: 'maintainer', authorTrusted: true } },
       },
     ]);
   });
@@ -469,7 +467,6 @@ describe('GitLabRules', () => {
           metadata: {
             author: 'external-author',
             authorTrusted: false,
-            autoStartCandidate: false,
           },
         },
       },
@@ -1343,7 +1340,7 @@ describe('merge request cards on the Work board', () => {
     expect(card).toMatchObject({
       board: 'work',
       stages: ['intake'],
-      metadata: { authorTrusted: false, autoStartCandidate: false },
+      metadata: { authorTrusted: false },
     });
     expect((await decisions()).filter(entry => entry.decision.type === 'invokeSkill')).toEqual([]);
   });

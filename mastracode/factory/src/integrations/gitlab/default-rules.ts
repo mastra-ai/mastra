@@ -14,7 +14,6 @@ import {
   reviewedPullRequest,
   reviewsPullRequest,
   sourceExternalId,
-  trustedPullRequestSource,
 } from '../../boards/index.js';
 import {
   closedByRoutes,
@@ -35,16 +34,7 @@ function actorUsername(context: Pick<FactoryGitLabRuleContext, 'actor'>): string
   return context.actor.type === 'gitlab' ? context.actor.username : undefined;
 }
 
-function trustedGitLabActor(context: Pick<FactoryGitLabRuleContext, 'actor'>): boolean {
-  return context.actor.type === 'gitlab' && context.actor.trusted;
-}
 
-function createdAfterFactory(createdAt: string | undefined, factoryCreatedAt: string): boolean {
-  if (!createdAt) return false;
-  const sourceCreatedAt = Date.parse(createdAt);
-  const projectCreatedAt = Date.parse(factoryCreatedAt);
-  return Number.isFinite(sourceCreatedAt) && Number.isFinite(projectCreatedAt) && sourceCreatedAt > projectCreatedAt;
-}
 
 /**
  * The card whose session authored the merge request, as opposed to the merge request's own card,
@@ -69,18 +59,6 @@ function attachedMergeRequest(context: FactoryGitLabRuleContext): boolean {
   return pullRequestSources(item).some(source => isEventMergeRequest(context, source));
 }
 
-/**
- * Whether the event's merge request is an outsider's linked to the card that no person picked as
- * its working merge request: what happens to it settles nothing about the card.
- */
-function unpickedOutsiderMergeRequest(context: FactoryGitLabRuleContext): boolean {
-  const { item } = context;
-  if (!item || !attachedMergeRequest(context) || context.mergeRequest?.factoryAuthored) return false;
-  const source = pullRequestSources(item).find(candidate => isEventMergeRequest(context, candidate))!;
-  if (trustedPullRequestSource(item, source)) return false;
-  const working = workingPullRequest(item);
-  return working === undefined || !isEventMergeRequest(context, working);
-}
 
 /**
  * Whether a source row is the event's merge request. Iids repeat across GitLab projects, so
@@ -121,10 +99,6 @@ function issueOpened(context: FactoryGitLabRuleContext) {
         ? { author: context.issue.author ?? actorUsername(context) }
         : {}),
       authorTrusted: context.issue.authorTrusted,
-      autoStartCandidate:
-        trustedGitLabActor(context) &&
-        context.issue.authorTrusted &&
-        createdAfterFactory(context.issue.createdAt, context.factory.createdAt),
       assignees: context.issue.assignees ?? [],
       labels: context.issue.labels ?? [],
       labelColors: context.issue.labelColors ?? {},
@@ -178,9 +152,6 @@ function materializeMergeRequest(context: FactoryGitLabRuleContext) {
       ...(context.pullRequestHome?.alsoCloses
         ? { [CLOSES_WORK_ITEM_IDS_KEY]: context.pullRequestHome.alsoCloses }
         : {}),
-      autoStartCandidate:
-        ((trustedGitLabActor(context) && context.mergeRequest.authorTrusted) || context.mergeRequest.factoryAuthored) &&
-        createdAfterFactory(context.mergeRequest.createdAt, context.factory.createdAt),
       state: context.mergeRequest.state,
       draft: context.mergeRequest.draft,
       merged: context.mergeRequest.merged,
@@ -303,7 +274,6 @@ function mergeRequestClosed(context: FactoryGitLabRuleContext) {
     // where its board's cards rest.
     const initialPhase = context.flow?.initialPhase;
     if (!initialPhase || !attachedMergeRequest(context) || !inPullRequestReview(context)) return;
-    if (unpickedOutsiderMergeRequest(context)) return;
     const other = workingPullRequest(context.item, context.mergeRequest.number);
     if (other && isOpenPullRequestSource(other)) return;
     return pullRequestMoveByRoutes('pull_request.closed', {
