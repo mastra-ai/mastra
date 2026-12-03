@@ -752,6 +752,8 @@ export function createContinuedResultTransferTest({
         continued: { stepId: 'step', eventId: 'first' },
         startGuard: { eventId: 'next' },
       });
+      const startSeen = transfers.seen();
+      transfers.reset();
       await workflows.appendWorkflowRunEntriesContinuing({
         workflowName,
         runId,
@@ -759,10 +761,13 @@ export function createContinuedResultTransferTest({
         continued: { stepId: 'step' },
         completionGuard: { eventId: 'first', pruneOnly: true },
       });
-      const seen = transfers.seen();
+      const pruneSeen = transfers.seen();
 
-      expect(seen).toContain(workflowName);
-      expect(seen).not.toContain(marker);
+      // Each write was recorded, and neither sent nor received the result.
+      for (const seen of [startSeen, pruneSeen]) {
+        expect(seen).toContain(workflowName);
+        expect(seen).not.toContain(marker);
+      }
       // Both writes marked the stored result, which still holds the output.
       const stored = await workflows.loadWorkflowRun({ workflowName, runId, successfulSteps: 'full' });
       expect(stored!.steps.step).toMatchObject({ output: { marker }, metadata: { __continuationStarted: true } });

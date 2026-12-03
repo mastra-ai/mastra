@@ -1678,8 +1678,9 @@ export class WorkflowsPG extends WorkflowsStorage {
    * `previousStep`; under a prune, the guarded step itself. That step is read as `status` and
    * `metadata` only, which is what the condition and the prune's guard look at, unless step
    * patches follow its latest entry or its payload isn't a JSON object: then its stored result is
-   * read as the guard read on `main` gives it, decides, and is written marked. Otherwise it is `copied`, which the append statement copies from the stored entry. A
-   * prune rejected as `stale` reads the step in full, for the result the rejection reports.
+   * read as the guard read on `main` gives it, decides, and is written marked. Otherwise it is
+   * `copied`, which the append statement copies from the stored entry. A prune rejected as `stale`
+   * reads the step in full, for the result the rejection reports.
    */
   async #checkStepGuards(
     t: Queryable,
