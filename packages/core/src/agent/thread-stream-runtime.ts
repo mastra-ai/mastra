@@ -364,6 +364,13 @@ function sanitizeBroadcastPart(part: unknown): unknown {
     return part;
   }
 
+  // A reader rebuilds a step's response messages from the run stream with its own state, and they hold tool results
+  // as the transcript has them, without output processors. A follower cannot check either, and none reads them.
+  if (typed.type === 'step-finish' && '_durableResponseMessages' in payload) {
+    const { _durableResponseMessages: _messages, ...rest } = payload;
+    return stripModelSnapshots({ ...typed, payload: rest });
+  }
+
   return stripModelSnapshots(part);
 }
 
