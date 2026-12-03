@@ -565,6 +565,22 @@ export function createWorkflowStepGuardTests({
         expect(await load()).toEqual(before);
       });
 
+      // The guard looks the step up by name, where an `Object.prototype` member would stand in for it.
+      it.each(['constructor', 'toString'])('rejects a prune by name of an unstored step named %s', async stepId => {
+        const { b, runId, load } = await setupFinished();
+        const before = await load();
+        await expect(
+          continuing(b, {
+            workflowName,
+            runId,
+            steps: {},
+            continued: { stepId },
+            completionGuard: { eventId: 'first', pruneOnly: true },
+          }),
+        ).rejects.toMatchObject({ code: 'WORKFLOW_STEP_CONFLICT', reason: 'stale' });
+        expect(await load()).toEqual(before);
+      });
+
       it('rejects a prune by name of a step that is not stored', async () => {
         const { b, runId, load } = await setupFinished();
         const before = await load();

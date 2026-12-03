@@ -1336,6 +1336,10 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       throw new WorkflowStepConflictError('stale', full!.snapshot.context[stepId]);
     }
     if (!run) return null;
+    // The guard looks a step up by name, so an unstored step named like an `Object.prototype` member
+    // passes as an unstamped row. A prune by name then has no stored result to mark; refuse it as the
+    // guard refuses any other step that isn't stored.
+    if (pruneByName && continuedStored === undefined) throw new WorkflowStepConflictError('stale');
 
     const { context } = run.snapshot;
     const written: Record<string, StepResult<any, any, any, any>> = {};

@@ -1764,6 +1764,10 @@ export class WorkflowsPG extends WorkflowsStorage {
       throw new WorkflowStepConflictError('completed', error.storedResult, stored.requestContext, stored);
     }
     if (!snapshot) return null;
+    // The guard looks a step up by name, so an unstored step named like an `Object.prototype` member
+    // passes as an unstamped row. A prune by name then has no stored result to mark; refuse it as the
+    // guard refuses any other step that isn't stored.
+    if (pruneByName && continuedStored === undefined) throw new WorkflowStepConflictError('stale');
 
     const written: Record<string, StepResult<any, any, any, any>> = {};
     // The step whose entry the append statement copies from its stored one.

@@ -10,6 +10,7 @@ import type {
 } from '../../run-fencing';
 import { runFencingNotSupportedError } from '../../run-fencing';
 import type { UpdateWorkflowStateOptions, WorkflowRun, WorkflowRuns, StorageListWorkflowRunsInput } from '../../types';
+import { WorkflowStepConflictError } from '../../workflow-step-guard';
 import type { WorkflowStepStartGuard, WorkflowStepCompletionGuard } from '../../workflow-step-guard';
 import { StorageDomain } from '../base';
 import { isStateCheckpointDue } from './journal';
@@ -435,10 +436,14 @@ export abstract class WorkflowsStorage extends StorageDomain {
       runId: args.runId,
       stepIds: [stepId],
     });
-    const result = loaded?.[stepId];
+    // Own keys only: a step id such as `constructor` must not find an inherited member.
+    const result = loaded && Object.hasOwn(loaded, stepId) ? loaded[stepId] : undefined;
     if (args.completionGuard) {
       const { continued: _continued, startGuard: _startGuard, completionGuard, ...append } = args;
-      // A missing result is passed on as it is, for the guard to reject.
+      // A stored run without the step has no result to mark: refused as the guard refuses a step
+      // that isn't stored, which it can't tell for a step named like an `Object.prototype` member.
+      if (loaded && result === undefined) throw new WorkflowStepConflictError('stale');
+      // A run that isn't stored is passed on, for the guard to reject as `missing`.
       return this.appendWorkflowRunEntries({ ...append, steps: { [stepId]: result! }, completionGuard });
     }
     const { continued, startGuard, completionGuard: _completionGuard, ...append } = args;
