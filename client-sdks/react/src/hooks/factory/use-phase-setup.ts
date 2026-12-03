@@ -65,16 +65,18 @@ export function usePhaseSetup(factoryProjectId: string, boardKey: string): Phase
   const [asked, setAsked] = useState<ReadonlyMap<string, boolean>>(NOTHING_ASKED);
   // One save at a time, each against the board the one before stored, so two switches never race.
   const saves = useRef<Promise<unknown>>(Promise.resolve());
-  // The project lets the caller edit boards (read off the intake routes the cards list anyway), and this
-  // board can be edited at all: the retired Review board is read-only.
+  // The project lets the caller edit boards (read off the intake routes the cards list anyway), and the catalog
+  // lists this board as editable: the retired Review board is read-only, and a board not listed offers nothing.
+  // Servers older than `editable` leave it out, and every board they serve can be edited.
+  const listed = boards.find(board => board.id === boardKey);
   const canEdit =
-    factory !== undefined &&
-    intakeRoutes.data?.canEdit === true &&
-    boards.find(board => board.id === boardKey)?.editable !== false;
+    factory !== undefined && intakeRoutes.data?.canEdit === true && listed !== undefined && listed.editable !== false;
 
   const saveAutoStart = async (phaseId: string, on: boolean) => {
     // Read here, not on mount: only someone switching a phase needs the stored board and its revision.
-    const { board } = await queryClient.fetchQuery(storedBoardQueryOptions(factory, boardKey));
+    const { board, canEdit: mayEdit } = await queryClient.fetchQuery(storedBoardQueryOptions(factory, boardKey));
+    // A queued save goes out later: the board or the caller's rights may have changed since the switch showed.
+    if (!board.editable || mayEdit === false) throw new Error(`${board.name} can't be edited`);
     return save.mutateAsync(
       {
         name: board.name,
