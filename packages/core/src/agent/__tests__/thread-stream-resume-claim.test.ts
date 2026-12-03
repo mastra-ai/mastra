@@ -726,7 +726,9 @@ describe('thread identity on durable execution claims', () => {
       await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended']), { timeout: 5_000 });
 
       const resumer = await c.boot('resumer', { workers: false });
-      const refusedBefore = api.connection.renewAnswers.filter(answer => !answer.renewed).length;
+      const refusedBefore = api.connection.renewAnswers.filter(
+        answer => answer.owner === parkedOwner && !answer.renewed,
+      ).length;
       const refused =
         failure === 'its run-registered publish rejects with a value that is not an Error'
           ? Number.NaN
