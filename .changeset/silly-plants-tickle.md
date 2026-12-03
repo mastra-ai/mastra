@@ -1,0 +1,15 @@
+---
+'@mastra/pg': minor
+---
+
+Added an experimental `pipeline` option to `PostgresStore`. With it on, the store's pool uses query pipelining: a transaction sends `BEGIN` and its statements without waiting for each reply, so every transaction saves at least one round trip to the database. This matters most when the database is far from the application.
+
+```ts
+const storage = new PostgresStore({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+  pipeline: true,
+});
+```
+
+A pool you pass yourself gets the same behavior when it is created with `new Pool({ pipeline: true })`. It works through PgBouncer in transaction mode. Don't combine it with a pool-level `query_timeout`: a timeout closes the connection and fails every query in flight on it.

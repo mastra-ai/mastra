@@ -108,6 +108,13 @@ const storage = new PostgresStore({
     isOptional: true,
   },
   {
+    name: 'pipeline',
+    type: 'boolean',
+    description:
+      'Experimental. Creates the pool with query pipelining, so a transaction sends its statements without waiting for each reply and takes fewer round trips. Defaults to false. See [Query pipelining](#query-pipelining).',
+    isOptional: true,
+  },
+  {
     name: 'disableInit',
     type: 'boolean',
     description:
@@ -352,6 +359,28 @@ export const mastra = new Mastra({
 ```
 
 `disableInit: true` also makes explicit `init()` calls a no-op, so leave it off the store in the deployment script.
+
+### Query pipelining
+
+When the database is far from your application, each round trip adds latency to every transaction. Set `pipeline: true` to let a transaction send `BEGIN` and its statements without waiting for each reply:
+
+```typescript title="src/mastra/index.ts"
+import { PostgresStore } from '@mastra/pg'
+
+const storage = new PostgresStore({
+  id: 'pg-storage',
+  connectionString: process.env.DATABASE_URL,
+  pipeline: true,
+})
+```
+
+With the option on, every transaction saves one round trip, and statements that the store groups together reach the server at once. The server still runs them in order, so results don't change. Pipelining works directly against PostgreSQL and through PgBouncer in transaction mode.
+
+A pool you pass yourself gets the same behavior when you create it with `new Pool({ pipeline: true })`.
+
+:::warning
+Don't set `query_timeout` on a pipelined pool. When a query times out, `pg` closes the connection, which fails every other query in flight on it.
+:::
 
 ### Using an existing pool
 
