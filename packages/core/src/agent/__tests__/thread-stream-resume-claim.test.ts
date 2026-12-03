@@ -1196,6 +1196,9 @@ describe('thread identity on durable execution claims', () => {
     // Every reply arrives late and nobody else takes the thread: the parked renewal comes back and takes the lapsed
     // lease back.
     { situation: 'gets a late retake too', after: 'parked renewal restored' },
+    // The retake never gets an answer: the resume gives up on it after the bound, and the parked renewal comes back and
+    // takes the lapsed lease back.
+    { situation: 'gets no answer to its retake', after: 'parked renewal restored' },
   ] as const)(
     'a resume whose late lease transfer $situation is refused and runs nothing',
     async ({ situation, after }) => {
@@ -1219,6 +1222,12 @@ describe('thread identity on durable execution claims', () => {
             if (owner !== toOwner) return;
             api.connection.beforeAcquire = undefined;
             await c.leases.acquireLease(c.threadKey, ANOTHER_HOLDER, 60_000);
+          };
+        } else if (situation === 'gets no answer to its retake') {
+          api.connection.beforeAcquire = async owner => {
+            if (owner !== toOwner) return;
+            api.connection.beforeAcquire = undefined;
+            await new Promise<never>(() => {});
           };
         } else {
           // The retake commits, and its reply arrives once the lease it took expired too.
