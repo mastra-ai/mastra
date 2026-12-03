@@ -243,7 +243,7 @@ function CardDraftStartPage({ createSession }: Pick<CardDraftStartOptions, 'crea
 
 const otherCard: WireCard = { ...card, id: 'w2', title: 'Tidy the settings page' };
 
-/** Starts whichever card it shows, and moves on to the next card while a start runs. */
+/** Starts whichever card it shows, and switches cards while a start runs. */
 function CardDraftStartSwitcher({ createSession }: Pick<CardDraftStartOptions, 'createSession'>) {
   const [workItemId, setWorkItemId] = useState('w1');
   const { item } = useDraftCard(FP, workItemId);
@@ -252,6 +252,7 @@ function CardDraftStartSwitcher({ createSession }: Pick<CardDraftStartOptions, '
   return (
     <>
       <h1>{item.title}</h1>
+      <p>{start.ownsSession('session-w1') ? 'The draft keeps session-w1' : 'The draft opens session-w1'}</p>
       <button
         type="button"
         disabled={!start.ready}
@@ -259,8 +260,8 @@ function CardDraftStartSwitcher({ createSession }: Pick<CardDraftStartOptions, '
       >
         Start
       </button>
-      <button type="button" onClick={() => setWorkItemId('w2')}>
-        Next card
+      <button type="button" onClick={() => setWorkItemId(shown => (shown === 'w1' ? 'w2' : 'w1'))}>
+        Other card
       </button>
     </>
   );
@@ -403,7 +404,7 @@ describe('card session', () => {
     await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
   });
 
-  it("leaves the next card's start alone when the card the draft left finishes starting", async () => {
+  it("leaves the other card's start alone when the card the draft left finishes starting, and opens its thread on return", async () => {
     serveCard(card);
     server.use(
       http.get(`${API}/work-items`, ({ request }) => {
@@ -423,7 +424,7 @@ describe('card session', () => {
 
     await screen.findByRole('heading', { name: 'Fix the login redirect' });
     await user.click(screen.getByRole('button', { name: 'Start' }));
-    await user.click(screen.getByRole('button', { name: 'Next card' }));
+    await user.click(screen.getByRole('button', { name: 'Other card' }));
     await screen.findByRole('heading', { name: 'Tidy the settings page' });
     await user.click(screen.getByRole('button', { name: 'Start' }));
     expect(screen.getByRole('button', { name: 'Start' }).hasAttribute('disabled')).toBe(true);
@@ -432,5 +433,9 @@ describe('card session', () => {
 
     expect(screen.getByRole('button', { name: 'Start' }).hasAttribute('disabled')).toBe(true);
     expect(host.navigate).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Other card' }));
+    await screen.findByRole('heading', { name: 'Fix the login redirect' });
+    expect(screen.getByText('The draft opens session-w1')).toBeTruthy();
   });
 });

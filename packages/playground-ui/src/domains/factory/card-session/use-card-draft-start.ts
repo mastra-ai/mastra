@@ -97,8 +97,13 @@ export function useCardDraftStart(
       const message = error instanceof Error ? error.message : 'Session creation failed';
       throw new Error(`Could not create the session: ${message}. Try again.`, { cause: error });
     }
+    if (shownItemId.current !== startedItem.id) {
+      // Whoever left stays where they went. The card's draft lets go of the session, so coming back to
+      // the card opens the thread its start recorded.
+      setStarts(all => ({ ...all, [startedItem.id]: IDLE }));
+      return;
+    }
     settle('started', session.sessionId);
-    if (shownItemId.current !== startedItem.id) return;
     stashHandoffFiles(session.sessionId, files);
     continueIntoThread(
       session,
