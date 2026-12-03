@@ -759,3 +759,92 @@ describe('an evented run on a pubsub that stays in one process', () => {
     for (const part of parts) expect(String(part.data.sourceId)).not.toMatch(/^exec:/);
   }, 30_000);
 });
+
+describe('followers of a produced run with the starting process alive', () => {
+  // The starting process reads the run itself for its local followers, and its own workers may run the steps and write
+  // every part to the thread too. A follower there reads the local copy; one elsewhere reads the thread. `client-js`
+  // runs a client tool for each tool-call part it reads, so a part shown twice runs the tool twice.
+  it('a follower in the starting process, in the worker and in a third process each get every part once', async () => {
+    const c = await cluster({ toolCalls: 2 });
+    const api = await c.boot('api', { workers: true });
+    const worker = await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const followers = {
+      api: await follow(api.agent, c.threadId),
+      worker: await follow(worker.agent, c.threadId),
+      session: await follow(session.agent, c.threadId),
+    };
+    c.openTools();
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    await reader.done;
+    for (const follower of Object.values(followers)) {
+      await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    }
+    for (const [where, follower] of Object.entries(followers)) {
+      expect({ where, calls: follower.toolCalls() }).toEqual({ where, calls: ['call-inspect-0', 'call-inspect-1'] });
+      expect({ where, texts: follower.texts() }).toEqual({ where, texts: [ANSWER] });
+      expect({ where, starts: follower.types().filter(type => type === 'start').length }).toEqual({ where, starts: 1 });
+    }
+  }, 60_000);
+
+  // The process that ended the run publishes its end while the starting process may still read the run. Until the
+  // local record ends, the thread stays active there, and a message queued behind the run waits for that end.
+  it('a follow-up queued in the starting process starts once, after the local end, when the end arrives first', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    // The starting process reads the run's FINISH only once the run's end reached its thread subscription.
+    const ended = Promise.withResolvers<void>();
+    api.connection.holdDelivery = (topic, event) => {
+      if (topic.startsWith('agent.thread-stream.') && (event.data as { type?: string })?.type === 'run-completed') {
+        ended.resolve();
+        return undefined;
+      }
+      return topic.startsWith('agent.stream.') && event.type === 'finish' ? ended.promise : undefined;
+    };
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    const queued = api.agent.queueMessage('follow up', { resourceId: RESOURCE, threadId: c.threadId });
+    c.openTools();
+    await ended.promise;
+    // The end arrived; the local record still reads the run, so the thread's active run is unchanged here.
+    expect(api.activeRunId()).toBe(runId);
+    await queued.accepted;
+    await waitFor(() => expect(follower.statuses()).toEqual(['success', 'success']));
+    expect(c.runsStarted.filter(text => text === 'follow up')).toHaveLength(1);
+    expect(
+      new Set(
+        c
+          .threadEvents()
+          .filter(event => event.type === 'run-registered')
+          .map(e => e.data.runId),
+      ).size,
+    ).toBe(2);
+  }, 60_000);
+
+  // V8: a message queued in a third process may start at the run's end, ahead of a follow-up queued in the live
+  // starting process. Each starts once, whichever goes first.
+  it('a message queued in a third process and a follow-up in the starting process each start once', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    const fromApi = api.agent.queueMessage('from the starting process', { resourceId: RESOURCE, threadId: c.threadId });
+    const fromSession = session.agent.queueMessage('from a third process', {
+      resourceId: RESOURCE,
+      threadId: c.threadId,
+    });
+    c.openTools();
+    await Promise.all([fromApi.accepted, fromSession.accepted]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success', 'success', 'success']));
+    expect(c.runsStarted.filter(text => text === 'from the starting process')).toHaveLength(1);
+    expect(c.runsStarted.filter(text => text === 'from a third process')).toHaveLength(1);
+  }, 60_000);
+});
