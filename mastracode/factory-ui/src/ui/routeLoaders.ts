@@ -108,6 +108,8 @@ export const prefetchAppLayout: Prefetch = (services, { params, request }) => {
   if (!factoryId) return;
   const { queryClient, api } = services;
   void queryClient.query(serverStatusQueryOptions(api.client)).catch(noop);
+  // Says whether to ask an admin still on the legacy GitHub App to switch to the Mastra Factory apps.
+  void queryClient.query(githubStatusQueryOptions(api.baseUrl)).catch(noop);
   const { pathname } = new URL(request.url);
   if (isSettingsPath(pathname)) return;
   void queryClient.query(serverFeaturesQueryOptions(api.client)).catch(noop);
