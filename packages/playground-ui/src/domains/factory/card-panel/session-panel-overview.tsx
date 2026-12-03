@@ -5,13 +5,14 @@ import { overviewSectionClass } from '../session/session-layout';
 import { CardPanelOverview, CardPanelOverviewSkeleton } from './card-overview';
 import type { CardWorkspaceSlot } from './card-panel-host';
 import { ChangeRequestList } from './change-request-list';
-import { useHostSessionCard, useSessionSubscriptions } from './use-session-panel';
+import { useOpenSessionCard } from './session-card-context';
+import { useSessionSubscriptions } from './use-session-panel';
 
 /** The session panel's overview: the card the thread works on, else the pull requests it follows. */
 export function SessionPanelOverview({ workspace }: { workspace: CardWorkspaceSlot | undefined }) {
   const { session, links } = useSessionSubscriptions();
   const { repository, provider } = session;
-  const card = useHostSessionCard();
+  const card = useOpenSessionCard();
   const pullRequestsFailed = session.failed || links.failed;
 
   // All at once: a section arriving late would push down the ones under it.

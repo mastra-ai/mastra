@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { PanelSubject } from '../session/session-panel';
-import { useHostSessionCard } from './use-session-panel';
+import { useOpenSessionCard } from './session-card-context';
 import { IconUser } from '@/ds/icons/central/IconUser';
 
 export interface SessionPanelSubjectFallback {
@@ -19,7 +19,7 @@ export function SessionPanelSubject({
   lead: ReactNode | undefined;
   fallback?: SessionPanelSubjectFallback;
 }) {
-  const card = useHostSessionCard();
+  const card = useOpenSessionCard();
 
   if (card.loading) return <PanelSubject lead={lead} loading />;
   if (card.item) return <PanelSubject lead={lead} title={card.item.title} />;

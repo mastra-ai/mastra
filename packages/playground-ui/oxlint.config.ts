@@ -94,7 +94,10 @@ export default defineConfig({
       rules: { 'playground-ui/font-mono': 'off' },
     },
     {
-      files: ['src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{ts,tsx}'],
+      files: [
+        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{ts,tsx}',
+        'src/domains/factory/card-session/**/*.{ts,tsx}',
+      ],
       rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors] },
     },
     {
@@ -106,6 +109,7 @@ export default defineConfig({
         // Pure helpers over records: a record's own `isError` field is data, not a loading flag.
         'src/domains/{datasets,experiments}/**/utils/**',
         'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/card-session/**/__tests__/**',
       ],
       rules: { 'mastra/restricted-syntax': 'off' },
     },

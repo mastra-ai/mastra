@@ -30,7 +30,10 @@ import { ChatTranscriptProvider } from './ChatTranscriptProvider';
 import { useChatMessagePreparation } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatMessagePreparation';
 import { TranscriptLoading } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/TranscriptLoading';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
-import { TranscriptContinuationContext, useTranscriptKey } from './transcriptKey';
+import {
+  TranscriptContinuationContext,
+  useTranscriptKey,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/transcriptKey';
 
 function modelLockedReason(session: FactoryUserSession | undefined): string | undefined {
   if (session?.capabilities?.switchModel !== false) return undefined;

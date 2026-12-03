@@ -15,6 +15,7 @@ import {
   sessionWorkItemsQueryOptions,
   workItemActivityQueryOptions,
   workItemQueryOptions,
+  workItemSessionRepositoryQueryOptions,
   workItemStartersQueryOptions,
 } from '@mastra/react/hooks/factory';
 import { factoryProjectQueryOptions } from '../hooks/useFactoryDefaultModel';
@@ -187,15 +188,22 @@ export const prefetchDraft: Prefetch = (services, args) => {
     .catch(noop);
 };
 
-/** A card's draft offers the card's own actions under the composer. */
+/**
+ * A card's draft offers the card's own actions under the composer, and its panel names the
+ * repository the session would start in, read once the card answers.
+ */
 export const prefetchCardDraft: Prefetch = (services, args) => {
   prefetchComposer(services, args);
   const { factoryId, workItemId } = args.params;
   if (!factoryId || !workItemId) return;
   const { queryClient, api } = services;
-  void queryClient.query(workItemQueryOptions(api.mastra.getFactory(factoryId), workItemId)).catch(noop);
-  void queryClient.query(boardCatalogQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
-  void queryClient.query(boardDecisionsQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
+  const factory = api.mastra.getFactory(factoryId);
+  void queryClient
+    .query(workItemQueryOptions(factory, workItemId))
+    .then(item => (item ? queryClient.query(workItemSessionRepositoryQueryOptions(factory, item)) : undefined))
+    .catch(noop);
+  void queryClient.query(boardCatalogQueryOptions(factory)).catch(noop);
+  void queryClient.query(boardDecisionsQueryOptions(factory)).catch(noop);
 };
 
 // The loader fills in what is missing; the page's own queries refresh what is cached.

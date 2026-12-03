@@ -16,7 +16,6 @@ import {
   useUserSessionQuery,
   useWorkspacesQuery,
 } from '../../../../hooks/useWorkspaces';
-import { useSessionCard } from '../../factory/hooks/useSessionCard';
 import { useSessionRepository } from '../../factory/hooks/useSessionRepository';
 import {
   pullRequestSubscriptionsQuery,
@@ -88,7 +87,6 @@ export function useFactorySessionData(): SessionHostData {
           invalidateSessionQueries(queryClient, projectId),
         ]);
       },
-      useSessionCard,
       useSessionRepository,
       pullRequestSubscriptions: {
         use: function usePullRequestSubscriptions(sessionId, threadId, provider, enabled) {
@@ -132,6 +130,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
   const sessionId = (threadMatch ?? sessionMatch)?.params.sessionId;
   const threadId = threadMatch?.params.threadId ?? userThreadMatch?.params.threadId;
   const draftSessionId = (userDraftMatch ?? cardDraftMatch)?.params.draftSessionId;
+  const workItemId = cardDraftMatch?.params.workItemId;
 
   const data = useFactorySessionData();
   const host = useMemo<SessionHost>(() => {
@@ -140,6 +139,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
     return {
       factoryProjectId,
       sessionId,
+      workItemId,
       threadId,
       draftSessionId,
       routeKind,
@@ -164,7 +164,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
       },
       data,
     };
-  }, [factoryProjectId, sessionId, threadId, draftSessionId, routeKind, location, navigate, data]);
+  }, [factoryProjectId, sessionId, threadId, draftSessionId, workItemId, routeKind, location, navigate, data]);
 
   return <SessionHostContext.Provider value={host}>{children}</SessionHostContext.Provider>;
 }

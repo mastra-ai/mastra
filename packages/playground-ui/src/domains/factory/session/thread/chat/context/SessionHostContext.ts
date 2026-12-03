@@ -45,6 +45,8 @@ export interface SessionHost {
   sessionId: string | undefined;
   threadId: string | undefined;
   draftSessionId: string | undefined;
+  /** The card a `card-draft` page starts a session for; absent on every other page. */
+  workItemId?: string;
   routeKind: SessionRouteKind;
   location: { pathname: string; search: string; state: unknown };
   LinkComponent: ForwardRefExoticComponent<SessionLinkProps & RefAttributes<HTMLAnchorElement>>;
@@ -121,8 +123,6 @@ export interface SessionHostData {
   onSessionTitleChanged(projectId: string | undefined, sessionId: string, title: string): Promise<void>;
   /** Refreshes the project's session lists and activity, and its cards. */
   invalidateSessions(projectId: string | undefined): Promise<void>;
-  /** The card the open thread works on. Absent where sessions have no cards. */
-  useSessionCard?(): SessionCardState;
   /** The repository the open session works in. */
   useSessionRepository?(): SessionRepositoryState;
   /** Pull requests a thread follows. Absent where threads can't follow pull requests. */
