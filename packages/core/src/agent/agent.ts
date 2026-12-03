@@ -1190,6 +1190,7 @@ export class Agent<
     {
       openCount: number;
       overlapped: boolean;
+      paused: boolean;
       resolutions: Map<string, { promise: Promise<unknown>; entries: Map<string, unknown> }>;
     }
   >();
@@ -2513,15 +2514,18 @@ export class Agent<
    * caller that reuses and mutates one `RequestContext` across calls still gets a fresh
    * resolution per call.
    *
-   * A cached resolution is reused only while the request context holds exactly the entries it
-   * held when that resolution started: the same keys, each with the same value by identity. Any
-   * `set`, `delete` or `clear` since then, by anyone (preparation, an input processor, a resolver,
-   * a tools callback), makes the next call resolve again. A value changed in place (a field of an
-   * object stored under a key) is not seen, and neither is state a resolver reads from outside the
-   * context (a closure, a module variable, the `mastra` instance). Once a second scope opens on an object that already
-   * has one, nothing is cached for that object until all of them have closed, so overlapping
-   * preparations never share or invalidate each other's resolutions. A rejected resolution is
-   * dropped, so the next call runs the resolver again.
+   * A cached resolution is reused only while both hold: the request context has exactly the
+   * entries it had when that resolution started (the same keys, each with the same value by
+   * identity), and no input-processor run lies between the resolution and its reuse. A write that
+   * changes an entry, by anyone (preparation, an input processor, a resolver, a tools callback),
+   * makes the next call resolve again; storing the same value or object again changes nothing.
+   * To signal a change to later resolvers, set the key to a new value; an object changed in
+   * place is seen only across input processors, and state a resolver reads from outside the
+   * context (a closure, a module variable, the `mastra` instance) is not re-read while the context
+   * is unchanged. Once a second scope opens on an object that already has one, nothing is cached
+   * for that object until all of them have closed, so overlapping preparations never share or
+   * invalidate each other's resolutions. A rejected resolution is dropped, so the next call runs
+   * the resolver again.
    * @internal
    */
   __openPreparationScope(requestContext: RequestContext): () => void {
@@ -2530,7 +2534,7 @@ export class Agent<
       scope.overlapped = true;
       scope.resolutions.clear();
     } else {
-      scope = { openCount: 0, overlapped: false, resolutions: new Map() };
+      scope = { openCount: 0, overlapped: false, paused: false, resolutions: new Map() };
       this.#preparationScopes.set(requestContext, scope);
     }
     scope.openCount++;
@@ -2547,11 +2551,34 @@ export class Agent<
   }
 
   /**
+   * Turns the memo of the open scope on `requestContext` off until the returned function is
+   * called, which turns it back on, empty. Durable preparation pauses it while input processors
+   * run: their purpose is to transform the request, so they are where an object in the context is
+   * most likely changed in place, which the entries comparison cannot see. Every getter during
+   * them, and the first ones after them, resolve against the context as it is then.
+   * @internal
+   */
+  __pausePreparationScope(requestContext: RequestContext): () => void {
+    const scope = this.#preparationScopes.get(requestContext);
+    if (!scope) return () => {};
+    scope.paused = true;
+    scope.resolutions.clear();
+    let resumed = false;
+    return () => {
+      if (resumed) return;
+      resumed = true;
+      scope.paused = false;
+      scope.resolutions.clear();
+    };
+  }
+
+  /**
    * Runs `resolve` once per open preparation scope of `requestContext` and shares its promise for
    * as long as the context's entries stay what they were when it started (see
-   * `__openPreparationScope`). Without an active memo (no scope, or overlapping scopes) it returns
-   * what `resolve` returns, untouched: callers await it exactly as they awaited the resolver before
-   * scopes existed, so code that depends on the order of those awaits sees no extra microtask.
+   * `__openPreparationScope`). Without an active memo (no scope, a paused scope, or overlapping
+   * scopes) it returns what `resolve` returns, untouched: callers await it exactly as they awaited
+   * the resolver before scopes existed, so code that depends on the order of those awaits sees no
+   * extra microtask.
    */
   #resolveOncePerPreparation<R>(
     requestContext: RequestContext | undefined,
@@ -2559,7 +2586,7 @@ export class Agent<
     resolve: () => R,
   ): R | Promise<Awaited<R>> {
     const scope = requestContext ? this.#preparationScopes.get(requestContext) : undefined;
-    if (!scope || scope.overlapped) return resolve();
+    if (!scope || scope.overlapped || scope.paused) return resolve();
     // Taken before the resolver runs, so a resolver that writes the context invalidates its own entry.
     const entries = contextEntriesOf(requestContext);
     if (!entries) return resolve();

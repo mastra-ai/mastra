@@ -150,6 +150,8 @@ interface DurablePreparationAgent {
   ): Promise<LLMRequestProcessorOrWorkflow[]>;
   /** Shares dynamic resolutions for `requestContext` until the returned function is called. */
   __openPreparationScope?(requestContext: RequestContext): () => void;
+  /** Turns the open scope's memo off until the returned function turns it back on, empty. */
+  __pausePreparationScope?(requestContext: RequestContext): () => void;
 }
 
 /**
@@ -693,6 +695,9 @@ async function prepareInScope<OUTPUT>(
   // memory, OM, message history) can access it here.
   let tripwireData: RunRegistryEntry['tripwire'];
   if (inputProcessors.length > 0) {
+    // Input processors may change an object in the context in place, which the memo cannot see,
+    // so it is off while they run and starts empty after them, however they end.
+    const resumeScope = typedAgent.__pausePreparationScope?.(requestContext);
     try {
       const { ProcessorRunner } = await import('../../processors/runner');
       const runner = new ProcessorRunner({
@@ -743,6 +748,8 @@ async function prepareInScope<OUTPUT>(
           });
         throw inputProcessorError;
       }
+    } finally {
+      resumeScope?.();
     }
   }
 
