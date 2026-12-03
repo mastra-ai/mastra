@@ -3619,7 +3619,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         },
         output: {
           text,
-          toolCalls: shouldRetry ? [] : toolCalls, // Clear tool calls on retry
+          toolCalls: processOutputStepTripwire ? [] : toolCalls, // Rejected tool calls must never execute
           usage: usage ?? inputData.output?.usage,
           steps,
           ...(object ? { object } : {}),

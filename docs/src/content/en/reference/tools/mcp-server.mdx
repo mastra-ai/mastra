@@ -174,6 +174,13 @@ The constructor accepts an `MCPServerConfig` object with the following propertie
       "Cache hints (`ttlMs` / `cacheScope`) advertised on cacheable results, keyed by operation: 'tools/list', 'prompts/list', 'resources/list', 'resources/templates/list', 'resources/read' and 'server/discover'.",
   },
   {
+    name: 'serverCard',
+    type: 'boolean | MCPServerCardOptions',
+    isOptional: true,
+    description:
+      'Serves an experimental [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) from `startHTTP()` at `<httpPath>/server-card`: public metadata clients and registries read before connecting. `true` derives every field from the server. An object overrides `name`, `title`, `description`, `websiteUrl`, `repository`, `icons`, or `url` (the public endpoint as an absolute `http` or `https` URL without credentials and not a template, listed in normalized form, which also lets shared caches store the card). The constructor checks the `name`, `title`, `description`, `url`, and `websiteUrl` overrides and throws on an invalid one, such as a `title` over 100 characters or a relative `websiteUrl`. `repository` and `icons` are published as given. Off by default.',
+  },
+  {
     name: 'legacy',
     type: "'reject' | 'stateless'",
     isOptional: true,
@@ -364,9 +371,9 @@ A powerful feature of `MCPServer` is its ability to automatically expose your Ma
 
 - **Tool Functionality**:
   - **Description**: The generated tool's description will be in the format: "Ask agent `<AgentName>` a question. Agent description: `<agent description>`".
-  - **Input**: The tool expects a single object argument with a `message` property (string): `{ message: "Your question for the agent" }`.
+  - **Input**: The tool expects an object argument with a `message` property (string), plus optional `threadId` and `resourceId` strings used to continue a conversation when the agent has memory: `{ message: "Your question for the agent", threadId: "...", resourceId: "..." }`.
   - **Execution**: When this tool is called, it invokes the corresponding agent's `generate()` method with the provided `message`.
-  - **Output**: The direct result from the agent's `generate()` method is returned as the output of the tool.
+  - **Output**: The direct result from the agent's `generate()` method is returned as the output of the tool. When the call runs with memory (see [Continuing a conversation with memory](#continuing-a-conversation-with-memory)), the output also carries a `threadId` field naming the conversation the run used.
 
 - **Name collisions.** If an explicit tool defined in the `tools` configuration has the same name as an agent-derived tool (e.g., a tool with the name `ask_myAgentKey` alongside an agent keyed as `myAgentKey`), the _explicitly defined tool will take precedence_. The agent won't be converted into a tool in this conflicting case, and a warning will be logged.
 
@@ -381,6 +388,16 @@ The description for this generated tool will be: "Ask agent `<agent.name>` a que
 For an agent to be converted into a tool, it **must** have a non-empty `description` string property set in its configuration when it was instantiated (e.g., `new Agent({ id: 'my-agent', name: 'myAgent', description: 'This agent does X.', ... })`). If an agent is passed to `MCPServer` with a missing or empty `description`, an error will be thrown when the `MCPServer` is instantiated, and server setup will fail.
 
 Clients can use MCP to access your agents' generative capabilities and ask them questions directly.
+
+### Continuing a conversation with memory
+
+When an agent is configured with [memory](/docs/memory/overview), a caller can continue a conversation through the generated `ask_<agentKey>` tool by passing `threadId` and `resourceId` alongside `message`:
+
+- **Both `threadId` and `resourceId`**: reads and writes that specific conversation.
+- **Only `resourceId`**: starts a new conversation. The server creates a fresh `threadId`, uses it for the run, and returns it in the tool output as the `threadId` field. Pass that value back on later calls to continue the same conversation.
+- **Neither**: the call stays stateless, exactly as before this behavior existed. The agent runs without memory and nothing is persisted.
+
+Thread and resource ids select a conversation. They don't authenticate the caller. The agent still checks that the thread belongs to the resource, and a thread id with no resource id is rejected. A deployment that needs tenant isolation must establish the trusted identity itself, either through the transport's authentication or by setting the reserved request-context keys in [`mapAuthInfoToUser`](#authentication-context). When the trusted request context already carries those keys (`mastra__threadId` and `mastra__resourceId`), they win over the ids a caller sends in the tool arguments, so a request body can't route memory to another user's thread.
 
 ### Accessing MCP context in tools
 
@@ -685,6 +702,14 @@ This method closes the server and releases all resources.
 async close(): Promise<void>
 ```
 
+### `getServerCard()`
+
+The method returns the server's MCP Server Card for its Streamable HTTP endpoint at `url`, applying the `serverCard` overrides. Use it to serve the card from your own HTTP framework. When `name` isn't already a reverse-DNS name such as `com.example/weather`, the card's name is built from the host of `url` and the server `id`. A `title` or `description` taken from the server is shortened to 100 characters, and a blank one falls back to the server `name`. A `title` or `description` override over 100 characters isn't shortened: the constructor rejects it.
+
+```typescript oxfmt:false
+getServerCard({ url }: { url: string }): ServerCard
+```
+
 ### `getServerInfo()`
 
 The method returns the server's basic information.
@@ -826,6 +851,9 @@ export type MCPServerResources = {
     requestContext: RequestContext
   }) => Promise<ResourceTemplate[]>
 
+  // Optional callback to suggest template variable values; see Argument completion
+  complete?: (params: { uri: string } & MCPServerCompletionRequest) => Promise<MCPServerCompletion>
+
   // Shape of the answer a suspended getResourceContent expects
   resumeSchema?: StandardSchemaWithJSON
 }
@@ -949,6 +977,9 @@ export type MCPServerPrompts = {
     params: { name: string; args?: Record<string, unknown> } & MCPServerRequest,
   ) => Promise<PromptMessage[] | void>
 
+  // Optional callback to suggest argument values; see Argument completion
+  complete?: (params: { name: string } & MCPServerCompletionRequest) => Promise<MCPServerCompletion>
+
   // Shape of the answer a suspended getPromptMessages expects
   resumeSchema?: StandardSchemaWithJSON
 }
@@ -1015,6 +1046,81 @@ await serverWithPrompts.prompts.notifyListChanged();
 - Validate all required arguments in `getPromptMessages`.
 - Return an error for unknown prompts or missing required arguments.
 - Notify clients whenever prompts change.
+
+## Argument completion
+
+Clients can ask the server to suggest values while a user fills in a prompt argument or a resource template variable (`completion/complete`). Add a `complete` callback to `prompts`, `resources`, or both. The server declares the `completions` capability only when at least one `complete` callback is set. Without one, `completion/complete` fails with `Method not found`.
+
+```typescript oxfmt:false
+// On MCPServerPrompts
+complete?: (
+  params: { name: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>
+
+// On MCPServerResources; `uri` is the template's `uriTemplate`
+complete?: (
+  params: { uri: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>
+
+export interface MCPServerCompletionRequest {
+  argument: { name: string; value: string }
+  context?: { arguments?: Record<string, string> }
+  extra: MCPRequestHandlerExtra
+  requestContext: RequestContext
+}
+
+export interface MCPServerCompletion {
+  values: string[]
+  total?: number
+  hasMore?: boolean
+}
+```
+
+`argument.value` is what the user has typed so far. `context.arguments` holds the values of the arguments the user already chose, so a callback can narrow its suggestions. The callback receives the same `extra` and `requestContext` as the other prompt and resource callbacks.
+
+The server checks each request before it calls your callback:
+
+- The prompt must be in the caller's `listPrompts`, and `argument.name` must be one of its `arguments`.
+- `ref.uri` must be one of the caller's `resourceTemplates`, either its `uriTemplate` or a concrete URI that matches it, and `argument.name` must be one of its variables. The callback always receives the template's `uriTemplate` as `uri`.
+- Otherwise the request fails with `Invalid params` (`-32602`). If the callback throws or returns something other than `{ values: string[] }`, the request fails with `Internal error` (`-32603`).
+
+When only one of `prompts.complete` and `resources.complete` is set, a valid request for the other kind returns no values.
+
+A response carries at most 100 values. When the callback returns more, the server sends the first 100, sets `hasMore: true`, and sets `total` to the number returned unless the callback set it. The server also sets `hasMore: true` when `total` is larger than the number of values sent, so a callback that returns one page of results and the full `total` doesn't need to set `hasMore` itself.
+
+Example:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+
+const languages = ['javascript', 'python', 'rust', 'typescript']
+const frameworks = new Map([['python', ['django', 'fastapi', 'flask']]])
+
+const server = new MCPServer({
+  id: 'review-server',
+  name: 'Review Server',
+  version: '1.0.0',
+  tools: {},
+  prompts: {
+    listPrompts: async () => [
+      {
+        name: 'code-review',
+        arguments: [{ name: 'language', required: true }, { name: 'framework' }],
+      },
+    ],
+    getPromptMessages: async ({ args }) => [
+      { role: 'user', content: { type: 'text', text: `Review this ${args?.language} code.` } },
+    ],
+    complete: async ({ argument, context }) => {
+      const options =
+        argument.name === 'language'
+          ? languages
+          : (frameworks.get(context?.arguments?.language ?? '') ?? [])
+      return { values: options.filter(value => value.startsWith(argument.value)) }
+    },
+  },
+})
+```
 
 ## Dynamic tool management
 

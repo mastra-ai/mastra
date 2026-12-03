@@ -29,7 +29,7 @@ jobs:
     name: Mastra Code E2E
     if: ${{ !contains(fromJSON(inputs.skip_jobs), 'job:mastracode-e2e') || !contains(fromJSON(inputs.skip_jobs), 'job:mastracode-om') }}
     runs-on: starsling-ubuntu-26.04
-    timeout-minutes: 146
+    timeout-minutes: 156
     permissions:
       contents: read
       id-token: write
@@ -125,4 +125,15 @@ jobs:
           pnpm --dir mastracode/web exec vitest run --project e2e:mastracode-web
           e2e/web/om-config.scenario.test.ts
           e2e/web/om-record.scenario.test.ts
+          --reporter=dot
+
+      # Boots the web entry and checks it shares a Redis server cache when REDIS_URL
+      # is set. No other CI job runs mastracode/web's unit tests. Named after the OM
+      # suite so scripts/test-tiers/update.mjs counts it under job:mastracode-om.
+      - name: 'Mastra Code web host OM scenarios: web entry server cache'
+        if: ${{ !cancelled() && steps.om_build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: >-
+          pnpm --dir mastracode/web exec vitest run --project unit:mastracode-web
+          src/mastra/redis-server-cache.test.ts
           --reporter=dot

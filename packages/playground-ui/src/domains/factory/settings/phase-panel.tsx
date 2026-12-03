@@ -1,3 +1,4 @@
+import { useAvailableModelsQuery, useBoardAgents, useBoardModelPacks } from '@mastra/react/hooks/factory';
 import {
   PhaseSettingsPanel,
   DEFAULT_SESSION,
@@ -15,7 +16,7 @@ import {
   CARD_FACTS,
 } from '..';
 
-import type { StoredPhaseInfo, RuleField } from '..';
+import type { PanelModelPacks, StoredPhaseInfo, RuleField } from '..';
 import type { BoardSettingsSkill } from './board-settings-host';
 import { useBoardSettingsHost } from './board-settings-host';
 import { ConditionCells } from './condition-cells';
@@ -69,6 +70,17 @@ export function PhasePanel({
   onClose: () => void;
 }) {
   const host = useBoardSettingsHost();
+  const agents = useBoardAgents(factoryId).data;
+  const modelPacksQuery = useBoardModelPacks(factoryId);
+  const modelPacks = panelModelPacks(modelPacksQuery);
+  // Only a code agent's working phase in a project sharing packs offers models, and a gateway's catalog has thousands.
+  const agentId = phase.runner?.agentId;
+  const offersModels =
+    phase.kind === 'working' &&
+    (agentId === undefined || agentId === agents?.[0]?.id) &&
+    modelPacks?.status === 'ready' &&
+    modelPacks.packs.length > 0;
+  const models = useAvailableModelsQuery({ factoryProjectId: factoryId, enabled: offersModels }).data;
   const sources = host.sourceSuggestions;
   const exitToolId = phase.exitTool?.id ?? '';
   const skillName = phase.runner?.skill;
@@ -90,6 +102,10 @@ export function PhasePanel({
       nextPhases={nextPhasesOf(phase, phases)}
       requiredNextPhases={requiredNextPhases}
       kindLocked={kindLocked}
+      agents={agents}
+      modelPacks={modelPacks}
+      models={models}
+      modelPacksHref={host.modelPacksHref?.()}
       skills={skills}
       skillsEditable={skillsEditable}
       skillHref={skillName ? host.skillHref(skillName) : undefined}
@@ -173,4 +189,17 @@ export function PhasePanel({
       onClose={onClose}
     />
   );
+}
+
+/**
+ * What the panel knows of the packs a phase can name. A retry in flight shows as loading, not as the old
+ * error. A host that lists no packs serves no phase models, so the panel has no model row.
+ */
+function panelModelPacks(query: ReturnType<typeof useBoardModelPacks>): PanelModelPacks | undefined {
+  if (query.data && !query.isError) {
+    const { modelPacks, defaultModelPackId } = query.data;
+    return modelPacks && { status: 'ready', packs: modelPacks, defaultPackId: defaultModelPackId ?? undefined };
+  }
+  if (query.isError && !query.isFetching) return { status: 'error', onRetry: () => void query.refetch() };
+  return { status: 'loading' };
 }

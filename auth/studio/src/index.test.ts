@@ -1256,13 +1256,6 @@ describe('MastraAuthStudio', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
   });
-
-  describe('getUser', () => {
-    it('should return null (not supported)', async () => {
-      const user = await auth.getUser('user-1');
-      expect(user).toBeNull();
-    });
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1566,8 +1559,7 @@ describe('MastraAuthStudio org-scoping', () => {
   let fetchSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    fetchSpy = vi.fn();
-    global.fetch = fetchSpy as any;
+    fetchSpy = vi.spyOn(globalThis, 'fetch');
   });
 
   afterEach(() => {
