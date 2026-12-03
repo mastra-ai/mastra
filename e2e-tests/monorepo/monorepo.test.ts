@@ -221,6 +221,33 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
       );
     });
 
+    it('streams a failed model call without the model request', async () => {
+      const res = await fetch(`http://localhost:${port}/api/agents/gateway-failure-agent/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'What is the refund override code?' }] }),
+      });
+      const body = await res.text();
+      const errors = body
+        .split('\n\n')
+        .filter(frame => frame.startsWith('data: ') && frame !== 'data: [DONE]')
+        .map(frame => JSON.parse(frame.slice('data: '.length)))
+        .filter(chunk => chunk.type === 'error');
+
+      expect(res.status).toBe(200);
+      expect(errors.map(chunk => chunk.payload.error)).toEqual([
+        expect.objectContaining({
+          name: 'AI_APICallError',
+          message: 'e2e gateway refused the request',
+          statusCode: 400,
+          isRetryable: false,
+        }),
+      ]);
+      for (const secret of ['e2e-override-1234', '/e2e-gateway', 'requestBodyValues', '    at ']) {
+        expect(body).not.toContain(secret);
+      }
+    });
+
     it('should list a registered MCP server and execute its tool', async () => {
       const listRes = await fetch(`http://localhost:${port}/api/mcp/v0/servers`);
       const list = await listRes.json();
