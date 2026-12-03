@@ -31,7 +31,31 @@ You can check each behavior in two places:
 
 ## Create the support agent
 
-The support agent uses [working memory](/docs/memory/working-memory) scoped to the resource. A user's profile persists across all of their threads. Message history is on by default. The agent is registered on the Mastra instance as `supportAgent`, and the instance provides storage for memory:
+The support agent uses [working memory](/docs/memory/working-memory) scoped to the resource. A user's profile persists across all of their threads. Message history is on by default. The agent is registered on the Mastra instance as `supportAgent`, and the instance provides storage for memory.
+
+The agent has one tool, `issueRefund`. This version returns a fixed result instead of calling a payments system. Replace the body of `execute` with your own refund logic:
+
+```typescript title="src/mastra/tools/issue-refund.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const issueRefund = createTool({
+  id: 'issue-refund',
+  description: 'Issues a refund for an order',
+  inputSchema: z.object({
+    orderId: z.string(),
+  }),
+  outputSchema: z.object({
+    status: z.enum(['refunded', 'failed']),
+  }),
+  execute: async ({ orderId }) => {
+    // Call your payments system with orderId here
+    return { status: 'refunded' }
+  },
+})
+```
+
+The agent uses working memory and the refund tool:
 
 ```typescript title="src/mastra/agents/support-agent.ts"
 import { Agent } from '@mastra/core/agent'
