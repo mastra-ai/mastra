@@ -40,6 +40,9 @@ describe('parseArguments', () => {
     ['--message', '--patch', '@mastra/core'],
     ['-m', '-s', '--patch', '@mastra/core'],
     ['--patch', '--message', 'Fixed'],
+    ['--message', '--'],
+    ['-m', '--', 'text'],
+    ['--patch', '--'],
   ])('rejects %s without a value', (...args) => {
     expect(() => parseArguments(args)).toThrow(/needs a value/);
   });
@@ -48,6 +51,7 @@ describe('parseArguments', () => {
     expect(parseArguments(['--message=-leading dash']).message).toBe('-leading dash');
     expect(parseArguments(['-m', '-']).message).toBe('-');
     expect(parseArguments(['-m', '-1 fewer bug']).message).toBe('-1 fewer bug');
+    expect(parseArguments(['--message=--']).message).toBe('--');
   });
 });
 

@@ -37,10 +37,11 @@ export function parseArguments(args: string[]): CliArgs {
     tokens: true,
   });
 
-  // A string option with no operand takes the next flag as its value (`--message --patch x`); the
-  // `--message=-text` form is still allowed for text that starts with a dash.
+  // A string option with no operand takes the next flag or the `--` separator as its value
+  // (`--message --patch x`, `--message --`); the `--message=-text` form is still allowed for text
+  // that starts with a dash.
   for (const token of tokens) {
-    if (token.kind === 'option' && !token.inlineValue && token.value && /^--?[a-zA-Z]/.test(token.value)) {
+    if (token.kind === 'option' && !token.inlineValue && token.value && /^(--?[a-zA-Z]|--$)/.test(token.value)) {
       throw new Error(`--${token.name} needs a value`);
     }
   }
