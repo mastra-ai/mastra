@@ -1,4 +1,4 @@
-import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
+import { knowledgePageKeyProblem, knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import type { JSONSchema7 } from 'json-schema';
 import { estimateTokenCount } from 'tokenx';
 import type {
@@ -10,6 +10,7 @@ import type {
   KnowledgeStorage,
 } from '../storage/domains/knowledge';
 import {
+  assertKnowledgePageDescriptionWithinBound,
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
   KnowledgeUnsupportedCapabilityError,
@@ -40,7 +41,7 @@ import {
   knowledgeBodyWindow,
 } from './page-body';
 import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
-import { knowledgeImportKey, knowledgePagePathProblem } from './page-path';
+import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from './page-path';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { KnowledgeAmbiguousNameError, KnowledgeNotFoundError, KnowledgeRun } from './run';
@@ -362,23 +363,29 @@ async function bestEffort<T>(
 }
 
 /**
- * Where a page named with a path like "a/b/c" goes: titles split on "/" and trimmed, the last one the
- * page's title, each earlier one a page under `parent` found by key path or created empty, keyed
- * {@link knowledgeImportKey} of its title as the importer keys its folders. The page's key is `key`
- * when given, else the last title's key. Refuses a path the importer would refuse, a parent without
- * a key path, and a page already at the path, before writing anything. A parent another write creates
- * at the same moment is reused, not duplicated.
+ * Creates a page named with a path like "a/b/c": titles split on "/" as the importer splits a path,
+ * the last one the page's title, each earlier one a page under `parent` found by key path or created
+ * empty, keyed {@link knowledgeImportKey} of its title as the importer keys its folders. The page's
+ * key is `key` when given, else the last title's key.
+ *
+ * Before writing anything it refuses a path the importer would refuse, a parent without a key path,
+ * a page already at the path, a path through a page this run can't read (as not found), and a page
+ * the store would refuse for its key or description. On a store with transactions the parents and
+ * the page are written in one transaction, so a failure writes nothing. On a store without them, a
+ * store error after some parents are made leaves those parents. A parent another write creates at the
+ * same moment is reused, not duplicated; a page another write creates at the same path is refused as
+ * already existing.
  */
-async function placeKnowledgePagePath(
+async function createKnowledgePageAtPath(
   run: KnowledgeRun,
   parent: KnowledgePage,
-  name: string,
-  key: string | undefined,
-): Promise<{ parent: KnowledgePage; key: string; name: string; made: KnowledgePage[] }> {
-  const { storage, provenance } = run;
-  const titles = name.split('/').map(title => title.trim());
-  const chain = await storage.getPageParents({ parentId: parent.id, read: 'all' });
-  const scopeId = chain.at(-1)!.id;
+  args: { name: string; key?: string; description?: string; body?: string },
+): Promise<{ created: KnowledgePage; made: KnowledgePage[] }> {
+  const { provenance } = run;
+  const { name } = args;
+  const titles = name.split('/');
+  const chain = await run.storage.getPageParents({ parentId: parent.id, read: 'all' });
+  const scope = chain.at(-1)!;
   const parentKeys = chain
     .slice(0, -1)
     .reverse()
@@ -391,39 +398,67 @@ async function placeKnowledgePagePath(
     );
   }
   const keys = titles.map(knowledgeImportKey);
-  const leafKey = key ?? keys.at(-1)!;
-  const at = (depth: number) => [...(parentKeys as string[]), ...keys.slice(0, depth)];
-  const existing = await Promise.all(
-    [...titles.slice(0, -1).map((_, i) => at(i + 1)), [...at(titles.length - 1), leafKey]].map(path =>
-      storage.getPageByPath({ scopeId, path, read: 'all' }),
-    ),
-  );
-  // A page under an existing parent with the leaf's key: only possible when every parent exists.
-  if (existing.at(-1)) {
-    throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
-  }
-  let under = parent;
-  const made: KnowledgePage[] = [];
-  for (let i = 0; i < titles.length - 1; i++) {
-    const found = existing[i];
-    if (found) {
-      under = found;
-      continue;
+  const leafKey = args.key ?? keys.at(-1)!;
+  const keyProblem = knowledgePageKeyProblem(leafKey);
+  if (keyProblem) throw new Error(keyProblem);
+  assertKnowledgePageDescriptionWithinBound(args.description || undefined);
+  const from = parentKeys as string[];
+  const paths = [
+    ...titles.slice(0, -1).map((_, i) => [...from, ...keys.slice(0, i + 1)]),
+    [...from, ...keys.slice(0, -1), leafKey],
+  ];
+  for (const path of paths) {
+    const [any, readable] = await Promise.all(
+      (['all', run.read] as const).map(read => run.storage.getPageByPath({ scopeId: scope.id, path, read })),
+    );
+    if (any && !readable) throw new KnowledgeNotFoundError(`${scope.address}#${path.join('/')}`);
+    if (!any) break;
+    // A page under an existing parent with the leaf's key: only possible when every parent exists.
+    if (path === paths.at(-1)) {
+      throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
     }
+  }
+  const changed = (segments: string[]) =>
+    new Error(`"${segments.join('/')}" changed while "${name}" was being created; try again.`);
+  const isConflict = (error: unknown) => (error as Error | undefined)?.name === 'KnowledgePageKeyConflictError';
+  const write = async (storage: KnowledgeStorage) => {
+    const made: KnowledgePage[] = [];
+    const at = await ensureKnowledgePagePath(storage, {
+      scopeId: scope.id,
+      from: { page: parent, keys: from },
+      segments: titles.slice(0, -1),
+      read: run.read,
+      changed,
+      create: async (under, key, title, path) => {
+        try {
+          const page = await storage.createPage({ parentId: under.id, key, name: title, body: '', provenance });
+          made.push(page);
+          return page;
+        } catch (error) {
+          if (!isConflict(error)) throw error;
+          // Another write made this parent first: use it.
+          const raced = await storage.getPageByPath({ scopeId: scope.id, path, read: run.read });
+          if (!raced || raced.parentId !== under.id || raced.key !== key) throw changed(path.slice(from.length));
+          return raced;
+        }
+      },
+    });
     try {
-      under = await storage.createPage({ parentId: under.id, key: keys[i], name: titles[i]!, body: '', provenance });
-      made.push(under);
+      const created = await storage.createPage({
+        parentId: at.page.id,
+        key: leafKey,
+        name: titles.at(-1)!,
+        description: args.description,
+        body: args.body,
+        provenance,
+      });
+      return { created, made };
     } catch (error) {
-      if ((error as Error | undefined)?.name !== 'KnowledgePageKeyConflictError') throw error;
-      // Another write made this parent first: use it.
-      const raced = await storage.getPageByPath({ scopeId, path: at(i + 1), read: 'all' });
-      if (!raced || raced.parentId !== under.id || raced.key !== keys[i]) {
-        throw new Error(`"${titles.slice(0, i + 1).join('/')}" changed while "${name}" was being created; try again.`);
-      }
-      under = raced;
+      if (!isConflict(error)) throw error;
+      throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
     }
-  }
-  return { parent: under, key: leafKey, name: titles.at(-1)!, made };
+  };
+  return run.storage.getCapabilities().supportsTransactions ? run.storage.transaction(write) : write(run.storage);
 }
 
 async function visibleNote(run: KnowledgeRun, id: string): Promise<{ note: KnowledgeNote; page: KnowledgePage }> {
@@ -1502,23 +1537,25 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         if (parent.id !== scope.id && parent.scopeId !== scope.id) {
           throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
         }
-        const placed = args.name.includes('/')
-          ? await placeKnowledgePagePath(run, parent, args.name, args.key)
-          : { parent, key: args.key, name: args.name, made: [] };
-        const created = await storage.createPage({
-          parentId: placed.parent.id,
-          key: placed.key,
-          name: placed.name,
-          description: args.description,
-          body: args.body,
-          provenance,
-        });
-        for (const page of [...placed.made, created]) {
+        const { created, made } = args.name.includes('/')
+          ? await createKnowledgePageAtPath(run, parent, args as typeof args & { name: string })
+          : {
+              created: await storage.createPage({
+                parentId: parent.id,
+                key: args.key,
+                name: args.name,
+                description: args.description,
+                body: args.body,
+                provenance,
+              }),
+              made: [],
+            };
+        for (const page of [...made, created]) {
           await embed(host, index => index.indexPage(page), pageEmbedFailed(storage, page));
         }
         await updateKnowledgeLinks(host.warn, async () => {
           await syncKnowledgePageBodyLinks(storage, created);
-          await refreshKnowledgeLinksTo(storage, [...placed.made, created]);
+          await refreshKnowledgeLinksTo(storage, [...made, created]);
         });
         return done(created, { links: await bodyLinks(created) });
       }

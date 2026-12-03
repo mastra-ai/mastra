@@ -73,11 +73,87 @@ describe('knowledge_page create with a path in name', () => {
     expect(nested.page.ref).toBe('org:acme#runbooks/deploy/rollback');
   });
 
-  it('trims segments and keys them as the importer does', async () => {
-    const { page } = withStore();
+  it('keys segments as the importer does, untrimmed', async () => {
+    const { page, storage } = withStore();
     const created = await page({ name: 'CI / CD' });
-    expect(created.page.name).toBe('CD');
-    expect(created.page.ref).toBe('org:acme#CI/CD');
+    expect(created.page.name).toBe(' CD');
+    expect((await pages(storage)).map(p => [p.name, p.key])).toEqual([
+      ['CI ', 'CI '],
+      [' CD', ' CD'],
+    ]);
+  });
+
+  describe.each([
+    ['with transactions', true],
+    ['without transactions', false],
+  ])('on a store %s', (_, transactions) => {
+    it.each([
+      ['a key with "#"', { key: 'C#' }, 'must not contain'],
+      ['a key with "/"', { key: 'a/b' }, 'must not contain'],
+      ['a description over the token cap', { description: 'word '.repeat(300) }, 'token limit'],
+    ])('refuses a page with %s under missing parents without writing anything', async (_, leaf, problem) => {
+      const { page, storage } = withStore();
+      const store = (await storage.getStore('knowledge'))!;
+      const capabilities = store.getCapabilities();
+      vi.spyOn(store, 'getCapabilities').mockReturnValue({ ...capabilities, supportsTransactions: transactions });
+      await expect(page({ name: 'p/q', ...leaf })).rejects.toThrow(problem);
+      expect(await pages(storage)).toEqual([]);
+    });
+  });
+
+  it('writes nothing when the store fails the page after making its parents', async () => {
+    const { page, storage } = withStore();
+    const store = (await storage.getStore('knowledge'))!;
+    const realCreate = store.createPage.bind(store);
+    vi.spyOn(store, 'createPage').mockImplementation(async input => {
+      if (input.key === 'q') throw new Error('store down');
+      return realCreate(input);
+    });
+    await expect(page({ name: 'p/r/q' })).rejects.toThrow('store down');
+    expect(await pages(storage)).toEqual([]);
+  });
+
+  it('leaves the parents made so far on a store without transactions', async () => {
+    const { page, storage } = withStore();
+    const store = (await storage.getStore('knowledge'))!;
+    const capabilities = store.getCapabilities();
+    vi.spyOn(store, 'getCapabilities').mockReturnValue({ ...capabilities, supportsTransactions: false });
+    const realCreate = store.createPage.bind(store);
+    vi.spyOn(store, 'createPage').mockImplementation(async input => {
+      if (input.key === 'q') throw new Error('store down');
+      return realCreate(input);
+    });
+    await expect(page({ name: 'p/q' })).rejects.toThrow('store down');
+    expect((await pages(storage)).map(p => p.name)).toEqual(['p']);
+  });
+
+  it('refuses a path through a page the run cannot read as not found, writing nothing', async () => {
+    const { page, storage } = withStore();
+    await page({ name: 'Hidden', key: 'p' });
+    const store = (await storage.getStore('knowledge'))!;
+    const realLookup = store.getPageByPath.bind(store);
+    // Stands in for a page outside the run's read view: visible to read:'all' only.
+    vi.spyOn(store, 'getPageByPath').mockImplementation(async input =>
+      input.read !== 'all' && input.path[0] === 'p' ? null : realLookup(input),
+    );
+    await expect(page({ name: 'p/q' })).rejects.toThrow('Knowledge page "org:acme#p" not found.');
+    expect((await pages(storage)).map(p => p.name)).toEqual(['Hidden']);
+  });
+
+  it('refuses a page another write creates at the same path at the same moment as already existing', async () => {
+    const { page, storage } = withStore();
+    await page({ name: 'P', key: 'p' });
+    const store = (await storage.getStore('knowledge'))!;
+    const realCreate = store.createPage.bind(store);
+    let raced = false;
+    vi.spyOn(store, 'createPage').mockImplementation(async input => {
+      if (!raced && input.key === 'q') {
+        raced = true;
+        await realCreate({ ...input, name: 'Q by someone else' });
+      }
+      return realCreate(input);
+    });
+    await expect(page({ name: 'p/q' })).rejects.toThrow('"p/q" already exists at that path');
   });
 
   it.each([
@@ -120,16 +196,24 @@ describe('knowledge_page create with a path in name', () => {
   it('reuses a parent another write created between the lookup and the create', async () => {
     const { page, storage } = withStore();
     const store = (await storage.getStore('knowledge'))!;
-    const realCreate = store.createPage.bind(store);
-    let raced = false;
-    vi.spyOn(store, 'createPage').mockImplementation(async input => {
-      if (!raced && input.key === 'a') {
-        raced = true;
-        await realCreate({ ...input, name: 'A by someone else' });
+    const realLookup = store.getPageByPath.bind(store);
+    let lookups = 0;
+    // The walk's lookup of "a" (after the preflight's) misses, and someone else makes "a" right then.
+    vi.spyOn(store, 'getPageByPath').mockImplementation(async input => {
+      if (input.read !== 'all' && input.path.join('/') === 'a' && ++lookups === 2) {
+        await store.createPage({
+          parentId: input.scopeId,
+          key: 'a',
+          name: 'A by someone else',
+          provenance: { author: 'host' },
+        });
+        return null;
       }
-      return realCreate(input);
+      return realLookup(input);
     });
     const created = await page({ name: 'a/b' });
+    // The preflight's, the walk's, and the re-read after the conflict.
+    expect(lookups).toBe(3);
     expect(created.page.ref).toBe('org:acme#a/b');
     expect((await pages(storage)).map(p => p.name)).toEqual(['A by someone else', 'b']);
   });
