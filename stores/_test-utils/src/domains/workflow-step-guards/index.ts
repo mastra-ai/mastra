@@ -673,3 +673,100 @@ export function createWorkflowStepGuardTests({
     });
   });
 }
+
+/**
+ * What a store's database client sent and received, recorded by the adapter's test: every
+ * statement's arguments and every returned row, as text.
+ */
+export type RecordedTransfers = {
+  /** Forget what was recorded so far. */
+  reset(): void;
+  /** Everything recorded since the last `reset`. */
+  seen(): string;
+};
+
+/**
+ * Storage v2 only: marking a step continued by name (`appendWorkflowRunEntriesContinuing`) keeps
+ * the step's result inside the database, which is why the method exists. `storage` must run on a
+ * database client the adapter's test wraps to record into `transfers`.
+ */
+export function createContinuedResultTransferTest({
+  storage,
+  transfers,
+}: {
+  storage: MastraStorage;
+  transfers: RecordedTransfers;
+}) {
+  describe('Marking a step continued by name (storage v2)', () => {
+    it("never sends the marked step's result between the store and its database", async () => {
+      const workflows = (await storage.getStore('workflows'))!;
+      expect(workflows.supportsWorkflowStepGuards() && workflows.supportsRunJournal()).toBe(true);
+      const workflowName = 'continued-result-transfer';
+      const runId = randomUUID();
+      const marker = `continued-result-${randomUUID()}`;
+      await workflows.writeWorkflowRunCheckpoint({
+        workflowName,
+        runId,
+        header: {
+          runId,
+          status: 'running',
+          activePaths: [],
+          activeStepsPath: {},
+          serializedStepGraph: [],
+          suspendedPaths: {},
+          waitingPaths: {},
+          resumeLabels: {},
+          timestamp: Date.now(),
+        },
+        steps: {},
+        state: {},
+      });
+      await workflows.appendWorkflowRunEntries({
+        workflowName,
+        runId,
+        steps: { step: { status: 'running', startedAt: 1, payload: {}, metadata: { startedBy: 'first' } } },
+        startGuard: { eventId: 'first' },
+      });
+      await workflows.appendWorkflowRunEntries({
+        workflowName,
+        runId,
+        steps: {
+          step: {
+            status: 'success',
+            payload: {},
+            output: { marker },
+            startedAt: 1,
+            endedAt: 2,
+            metadata: { startedBy: 'first' },
+          },
+        },
+        completionGuard: { eventId: 'first' },
+      });
+
+      transfers.reset();
+      // A successor starts and marks `step`, then a control entry prunes it by name.
+      await workflows.appendWorkflowRunEntriesContinuing({
+        workflowName,
+        runId,
+        steps: { next: { status: 'running', startedAt: 3, payload: {}, metadata: { startedBy: 'next' } } },
+        continued: { stepId: 'step', eventId: 'first' },
+        startGuard: { eventId: 'next' },
+      });
+      await workflows.appendWorkflowRunEntriesContinuing({
+        workflowName,
+        runId,
+        steps: {},
+        continued: { stepId: 'step' },
+        completionGuard: { eventId: 'first', pruneOnly: true },
+      });
+      const seen = transfers.seen();
+
+      expect(seen).toContain(workflowName);
+      expect(seen).not.toContain(marker);
+      // Both writes marked the stored result, which still holds the output.
+      const stored = await workflows.loadWorkflowRun({ workflowName, runId, successfulSteps: 'full' });
+      expect(stored!.steps.step).toMatchObject({ output: { marker }, metadata: { __continuationStarted: true } });
+      expect(stored!.steps.next).toMatchObject({ status: 'running' });
+    });
+  });
+}
