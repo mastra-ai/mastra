@@ -4,10 +4,13 @@
  * Not on Cloudflare Workers: there a promise belongs to the request that created it, and once that request ends,
  * awaiting the promise from another request hangs or fails with "This promise was created by a request that has
  * since ended", depending on the workerd version. Settled promises can be shared. Workers are recognised by the
- * user agent Cloudflare documents for them; Node, Bun and Deno report their own.
+ * user agent Cloudflare documents for them; Node, Bun and Deno report their own. Workers without a global `navigator`
+ * (the `no_global_navigator` flag, or compatibility dates before 2022-03-21) are recognised by `WebSocketPair`, a
+ * global only workerd defines.
  */
 export function canSharePendingPromises(): boolean {
-  return typeof navigator === 'undefined' || navigator.userAgent !== 'Cloudflare-Workers';
+  if (typeof navigator !== 'undefined') return navigator.userAgent !== 'Cloudflare-Workers';
+  return !('WebSocketPair' in globalThis);
 }
 
 /**

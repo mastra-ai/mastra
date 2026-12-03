@@ -34,6 +34,12 @@ describe('canSharePendingPromises', () => {
     onWorkers();
     expect(canSharePendingPromises()).toBe(false);
   });
+
+  it('is false on Cloudflare Workers without a global navigator', () => {
+    vi.stubGlobal('navigator', undefined);
+    vi.stubGlobal('WebSocketPair', class {});
+    expect(canSharePendingPromises()).toBe(false);
+  });
 });
 
 describe('keepSetupPromise', () => {
@@ -118,6 +124,31 @@ describe('storage setup on Workers', () => {
     await second;
     await store.initKnowledge();
     await store.init();
+    expect(initSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a finished Knowledge init when an older concurrent attempt fails', async () => {
+    onWorkers();
+    const knowledge = new InMemoryKnowledgeStorage({ db: new InMemoryDB() });
+    const runs: ReturnType<typeof deferred<void>>[] = [];
+    const initSpy = vi.spyOn(knowledge, 'init').mockImplementation(() => {
+      if (runs.length === 2) return Promise.resolve();
+      const run = deferred<void>();
+      runs.push(run);
+      return run.promise;
+    });
+    const store = new MastraCompositeStore({ id: 'workers-knowledge-failure', domains: { knowledge } });
+
+    const first = store.initKnowledge();
+    const second = store.initKnowledge();
+    await vi.waitFor(() => expect(initSpy).toHaveBeenCalledTimes(2));
+
+    runs[1]!.resolve();
+    await second;
+    runs[0]!.reject(new Error('boom'));
+    await expect(first).rejects.toThrow('boom');
+
+    await store.initKnowledge();
     expect(initSpy).toHaveBeenCalledTimes(2);
   });
 });
