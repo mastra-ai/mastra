@@ -66,6 +66,30 @@ const items = (n: number, label: string) =>
     writtenBy: 'slack',
   }));
 
+describe('LibSQL sequence encoding', () => {
+  it('refuses NUL text without truncating it and keeps valid report-mode siblings', async () => {
+    const sequenceId = await sequence('nul-report');
+    const input = items(3, 'nul');
+    input[1]!.body = 'a\u0000b';
+    const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+    expect(results.map(result => result.status)).toEqual(['created', 'refused', 'created']);
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.body),
+    ).toEqual(['message 2', 'message 0']);
+  });
+
+  it('rolls back valid siblings when NUL text is refused in default throw mode', async () => {
+    const sequenceId = await sequence('nul-throw');
+    const input = items(3, 'nul');
+    input[1]!.body = 'a\u0000b';
+    await expect(store.sequences!.upsertItems({ sequenceId, items: input })).rejects.toMatchObject({
+      name: 'KnowledgeSequenceItemInvalidError',
+      field: 'body',
+    });
+    expect((await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items).toEqual([]);
+  });
+});
+
 /** The sequence read, then one read and one write per chunk. */
 const formula = (n: number) => 1 + 2 * Math.ceil(n / LIBSQL_SEQUENCE_ITEM_CHUNK);
 

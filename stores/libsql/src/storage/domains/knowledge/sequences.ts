@@ -509,13 +509,32 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     refusals?: 'throw' | 'report';
   }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return [];
-    const { planKnowledgeSequenceItemUpserts } = await loadCore();
+    const { planKnowledgeSequenceItemUpserts, KnowledgeSequenceItemInvalidError } = await loadCore();
     const { sequenceId } = input;
     return this.#transaction(async tx => {
       const sequence = await this.#liveSequence(tx, sequenceId);
+      // libSQL truncates bound TEXT at NUL. JSON fields escape it and retain the full value.
+      const refused = new Map<number, KnowledgeSequenceItemBatchResult>();
+      const accepted: typeof input.items = [];
+      let firstError: Error | undefined;
+      for (const [index, item] of input.items.entries()) {
+        const field = Object.entries(item).find(
+          ([, value]) => typeof value === 'string' && value.includes('\u0000'),
+        )?.[0];
+        if (field) {
+          const error = new KnowledgeSequenceItemInvalidError(field, 'must not contain a NUL byte.');
+          if (input.refusals !== 'report') {
+            firstError = error;
+            break;
+          }
+          refused.set(index, { status: 'refused', error });
+        } else {
+          accepted.push(item);
+        }
+      }
       const { results, writes } = await planKnowledgeSequenceItemUpserts(
         sequence,
-        input.items,
+        accepted,
         {
           items: externalIds => this.#items(tx, sequenceId, externalIds),
           children: async externalIds =>
@@ -575,13 +594,16 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         },
         { refusals: input.refusals },
       );
-      return storedResults(
+      if (firstError) throw firstError;
+      const stored = storedResults(
         results,
         await this.#write(
           tx,
           writes.map(write => write.item),
         ),
       );
+      let next = 0;
+      return input.items.map((_, index) => refused.get(index) ?? stored[next++]!);
     });
   }
 
