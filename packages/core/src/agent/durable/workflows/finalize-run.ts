@@ -171,7 +171,7 @@ export async function runDurableFinishSideEffects({
   let rebuiltMemory: MastraMemory | undefined;
   // A call that passed its own outputProcessors holds them only in the process that prepared the run.
   // Elsewhere finalize runs no output processors, not even the agent's own, which the call replaced.
-  const leavesOutputToCaller = leavesOutputProcessorsToCaller(initData.options, registryEntry);
+  const leavesOutputToCaller = leavesOutputProcessorsToCaller(initData.options, registryEntry, requestContext, runId);
   const needsProcessorRebuild = !leavesOutputToCaller && registryEntry?.outputProcessors === undefined;
   const needsMemoryRebuild = !!durableState?.threadId && !registryEntry?.saveQueueManager;
   if ((needsProcessorRebuild || needsMemoryRebuild) && mastra) {
@@ -733,7 +733,10 @@ export async function runDurableDeadlineOutputPass({
   }
 
   // A call that replaced the output processors keeps them in the preparing process only; none run elsewhere.
-  if (!leavesOutputProcessorsToCaller(initData.options, entry) && entry.outputProcessors?.length) {
+  if (
+    !leavesOutputProcessorsToCaller(initData.options, entry, requestContext, runId) &&
+    entry.outputProcessors?.length
+  ) {
     const runner = new ProcessorRunner({
       inputProcessors: entry.inputProcessors ?? [],
       outputProcessors: entry.outputProcessors,

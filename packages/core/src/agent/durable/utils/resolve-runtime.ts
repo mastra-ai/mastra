@@ -547,7 +547,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       if (error instanceof DurableProcessorRebuildError || error instanceof DurableAgentNotFoundError) throw error;
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
       // A run whose call replaced the output processors runs none here, so losing the agent's own costs nothing.
-      if (rebuiltAgent && !leavesOutputProcessorsToCaller(input.options, globalEntry))
+      if (rebuiltAgent && !leavesOutputProcessorsToCaller(input.options, globalEntry, options.requestContext, runId))
         await assertNoOutputProcessorsLost(rebuiltAgent, agentId, input, options.requestContext, error);
       logger?.debug?.(`[DurableAgent:${agentId}] Failed to get agent from Mastra: ${error}`);
       model = resolveModel(input.modelConfig, mastra);

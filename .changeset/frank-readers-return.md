@@ -8,7 +8,7 @@ Fixed structured output on durable and evented agents. The process that runs the
 
 In these cases the model step publishes no structured result. The reader builds it from the text after the step, as before, and a validation failure is reported by the reader without failing the run:
 
-- the call passes `outputProcessors` and the model step runs on a worker in another process, which does not have those processors;
+- the call, or a resume, passes `outputProcessors` and the model step runs on a worker in another process, which does not have those processors;
 - an input processor or `prepareStep` gives the step its own structured output schema;
 - the agent has output processors and the model step runs on a worker that holds no processor state for the run.
 
@@ -20,3 +20,34 @@ With a structuring model (`structuredOutput.model`), the structured result is bu
 - A durable or evented run that fails no longer saves `metadata.structuredOutput` on the assistant message, as on a regular agent.
 - With a structuring model, the `object` and `object-result` chunks no longer pass through the reader's output processors, as on a regular agent.
 - When the model step runs on a worker in another process, that worker only has the JSON schema saved with the run, without Zod refinements, transforms or preprocessing. A value that only the original Zod schema accepts (for example through `z.coerce`) then fails the run under `strict`, and under `warn` the reader gets no object for it.
+
+**Migrating from the old strict-failure behavior**
+
+`errorStrategy` defaults to `'strict'`. Before, a durable or evented run whose answer failed validation finished with reason `stop` and succeeded; only the stream reported the validation error. Now the run fails, like a regular agent:
+
+```ts
+const result = await agent.stream('Extract the user', {
+  structuredOutput: { schema: userSchema },
+});
+
+// Before: 'stop', and the run succeeded; only the stream reported the validation error
+// After: 'error', with the validation error in `result.error`
+const finishReason = await result.finishReason;
+```
+
+To keep the run successful when the answer does not validate, choose a non-fatal strategy:
+
+```ts
+await agent.stream('Extract the user', {
+  structuredOutput: {
+    schema: userSchema,
+    errorStrategy: 'fallback',
+    fallbackValue: { name: 'unknown' },
+  },
+});
+
+// Or log a warning and finish without an object:
+await agent.stream('Extract the user', {
+  structuredOutput: { schema: userSchema, errorStrategy: 'warn' },
+});
+```

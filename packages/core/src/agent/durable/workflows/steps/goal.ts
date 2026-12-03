@@ -142,6 +142,8 @@ export function createDurableGoalStep() {
           const leaves = leavesOutputProcessorsToCaller(
             (getInitData() as DurableAgenticWorkflowInput).options,
             getRunRegistryEntry(state.runId, mastra),
+            params.requestContext,
+            state.runId,
           );
           return emitChunkEvent(pubsub, state.runId, chunk as any, leaves ? undefined : true);
         },

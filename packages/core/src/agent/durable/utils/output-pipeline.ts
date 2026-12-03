@@ -89,7 +89,7 @@ export async function resolveOutputPipeline(options: {
   const { mastra, runId, input, requestContext, logger } = options;
   const agentName = input.agentName ?? input.agentId;
   let entry = getRunRegistryEntry(runId, mastra);
-  if (leavesOutputProcessorsToCaller(input.options, entry)) return { final: false };
+  if (leavesOutputProcessorsToCaller(input.options, entry, requestContext, runId)) return { final: false };
   if (!entry?.outputProcessors || !entry.processorStates) {
     const rebuilt = await rebuildRunToolsFromMastra({
       mastra,

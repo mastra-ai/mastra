@@ -735,7 +735,7 @@ export function createDurableToolCallStep() {
       // A call that passed its own outputProcessors holds them only in the process that prepared the run.
       // Anywhere else this step runs no output processors, not even the agent's own, which the call
       // replaced, and publishes every chunk unmarked, so the starting process's reader applies them.
-      const leavesOutputToCaller = leavesOutputProcessorsToCaller(agentOptions, registryEntry);
+      const leavesOutputToCaller = leavesOutputProcessorsToCaller(agentOptions, registryEntry, requestContext, runId);
       /** The mark for chunks that are final where they are produced, unless the reader still processes them. */
       const finalMark = leavesOutputToCaller ? undefined : true;
       /** The entry whose output processors this step runs; none when they are left to the caller's reader. */

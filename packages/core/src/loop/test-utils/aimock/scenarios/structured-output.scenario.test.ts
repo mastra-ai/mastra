@@ -3,6 +3,7 @@ import { stepCountIs } from '@internal/ai-sdk-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
+import { MockMemory } from '../../../../memory/mock';
 import type { Processor } from '../../../../processors';
 import { createTool } from '../../../../tools';
 import {
@@ -116,6 +117,102 @@ describeForAllEngines(
 
       expect(await output.text).toBe(JSON.stringify({ city: 'Paris', owner: '[redacted]' }));
       expect(await output.object).toEqual({ city: 'Paris', owner: '[redacted]' });
+    });
+
+    // COR-1547: an output processor's processOutputStep runs after the model stream, so the rejected
+    // attempt's object-result is already out when it asks for a retry, on plain as on the durable
+    // engines. The retry's step-finish tells readers to drop it, so the caller's object and the
+    // saved message come from the accepted attempt.
+    it('keeps the accepted object when processOutputStep rejects an answer and retries', async () => {
+      const llm = getMock();
+      const rejected = { city: 'Lyon' };
+      const accepted = { city: 'Paris' };
+      const rejectFirstAnswer: Processor = {
+        id: 'reject-first-answer',
+        processOutputStep: async ({ abort, retryCount, messageList }) => {
+          if (retryCount === 0) abort('Answer rejected, please regenerate', { retry: true });
+          return messageList;
+        },
+      };
+      const memory = new MockMemory();
+
+      const { output, chunks } = await runLoopScenario({
+        engine,
+        llm,
+        prompt: 'Which city?',
+        structuredOutput: { schema: z.object({ city: z.string() }) },
+        outputProcessors: [rejectFirstAnswer],
+        maxProcessorRetries: 2,
+        memory,
+        threadId: 'retry-thread',
+        resourceId: 'retry-user',
+        collectChunks: true,
+        fixtures: m => {
+          m.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: JSON.stringify(rejected) });
+          m.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: JSON.stringify(accepted) });
+        },
+      });
+
+      expect(await output.object).toEqual(accepted);
+      const frames = chunks
+        .filter(chunk => chunk.type === 'object-result' || chunk.type === 'step-finish')
+        .map(chunk =>
+          chunk.type === 'object-result'
+            ? (chunk as { object?: { city?: string } }).object?.city
+            : `step-finish:${(chunk as { payload: { stepResult: { reason: string } } }).payload.stepResult.reason}`,
+        );
+      expect(frames).toEqual(['Lyon', 'step-finish:retry', 'Paris', 'step-finish:stop']);
+
+      const { messages } = await memory.recall({ threadId: 'retry-thread', resourceId: 'retry-user' });
+      const assistant = messages.filter(message => message.role === 'assistant');
+      expect(assistant.map(message => message.content.metadata?.structuredOutput)).toEqual([accepted]);
+    });
+
+    // COR-1547: a processOutputStep that blocks the answer without a retry also runs after the
+    // model stream, so on every engine the blocked answer's object-result is already out before the
+    // step-finish that reports the tripwire. As on plain, the stream reader settles `output.object`
+    // with that object (it only drops it for a retry), and nothing is saved.
+    it('emits the blocked object before the tripwire when processOutputStep rejects an answer', async () => {
+      const llm = getMock();
+      const blocked = { city: 'Lyon' };
+      const blockAnswer: Processor = {
+        id: 'block-answer',
+        processOutputStep: async ({ abort }) => {
+          abort('Answer rejected');
+        },
+      };
+      const memory = new MockMemory();
+
+      const { output, chunks } = await runLoopScenario({
+        engine,
+        llm,
+        prompt: 'Which city?',
+        structuredOutput: { schema: z.object({ city: z.string() }) },
+        outputProcessors: [blockAnswer],
+        memory,
+        threadId: 'block-thread',
+        resourceId: 'block-user',
+        collectChunks: true,
+        fixtures: m => {
+          m.on({ endpoint: 'chat' }, { content: JSON.stringify(blocked) });
+        },
+      });
+
+      const frames = chunks
+        .filter(chunk => ['object-result', 'step-finish', 'finish', 'tripwire', 'error'].includes(chunk.type))
+        .map(chunk =>
+          chunk.type === 'object-result'
+            ? (chunk as { object?: { city?: string } }).object?.city
+            : chunk.type === 'step-finish' || chunk.type === 'finish'
+              ? `${chunk.type}:${(chunk as { payload: { stepResult: { reason: string } } }).payload.stepResult.reason}`
+              : chunk.type,
+        );
+      expect(frames).toEqual(['Lyon', 'step-finish:tripwire', 'finish:tripwire']);
+      expect(await output.finishReason).toBe('tripwire');
+      expect(await output.object).toEqual(blocked);
+
+      const { messages } = await memory.recall({ threadId: 'block-thread', resourceId: 'block-user' });
+      expect(messages.filter(message => message.role === 'assistant')).toEqual([]);
     });
 
     // COR-1547: each model attempt builds its own object. An attempt whose stream fails after part of

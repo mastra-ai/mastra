@@ -93,7 +93,7 @@ import {
   getStepSegment,
   markRunActive,
 } from '../../run-registry';
-import { segmentSpanData } from '../../segment-spans';
+import { segmentCallOutputProcessors, segmentSpanData } from '../../segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, durableRunSignalsStore, storedSignalDrain } from '../../stored-signal-drain';
 import {
   createStepStartChunk,
@@ -373,7 +373,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       // A call that passed its own outputProcessors holds them only in the process that prepared the run.
       // Anywhere else this step runs no output processors, not even the agent's own, which the call
       // replaced, and publishes every chunk unmarked, so the starting process's reader applies them.
-      const leavesOutputToCaller = leavesOutputProcessorsToCaller(execOptions, signalOwner);
+      const leavesOutputToCaller = leavesOutputProcessorsToCaller(execOptions, signalOwner, requestContext, runId);
       /** The mark for chunks that are final where they are produced, unless the reader still processes them. */
       const finalMark = leavesOutputToCaller ? undefined : true;
       // A run that keeps its signals in storage stores them itself, from whichever process runs this step. The ids

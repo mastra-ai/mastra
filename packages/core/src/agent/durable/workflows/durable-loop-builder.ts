@@ -428,12 +428,17 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
    */
   #emitSignalPart(
     runtime: DurableLoopRuntime,
-    options: DurableAgenticWorkflowInput['options'] | undefined,
+    params: { getInitData(): unknown; requestContext?: any },
     chunk: unknown,
   ): void | Promise<void> {
     if (!runtime.pubsub) return;
     // A process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
-    const leaves = leavesOutputProcessorsToCaller(options, getRunRegistryEntry(runtime.runId, runtime.mastra));
+    const leaves = leavesOutputProcessorsToCaller(
+      (params.getInitData() as DurableAgenticWorkflowInput).options,
+      getRunRegistryEntry(runtime.runId, runtime.mastra),
+      params.requestContext,
+      runtime.runId,
+    );
     return emitChunkEvent(runtime.pubsub, runtime.runId, chunk as any, leaves ? undefined : true);
   }
 
@@ -489,8 +494,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             drainPendingSignals,
             rotateResponseMessageId: sealMessageId => list().rotateResponseMessageId(sealMessageId),
             addSignal: signal => list().addSignal(signal),
-            emitChunk: chunk =>
-              this.#emitSignalPart(rt, (stepParams.getInitData() as DurableAgenticWorkflowInput).options, chunk),
+            emitChunk: chunk => this.#emitSignalPart(rt, stepParams, chunk),
             sealMessageId: execOutput.messageId,
             // Durable's shipped contract: drain is best-effort — redelivery
             // re-runs this site and signals stay queued on failure.
@@ -933,7 +937,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             drainPendingSignals,
             rotateResponseMessageId: () => list().rotateResponseMessageId(),
             addSignal: signal => list().addSignal(signal),
-            emitChunk: chunk => this.#emitSignalPart(rt, initData.options, chunk),
+            emitChunk: chunk => this.#emitSignalPart(rt, params, chunk),
             // Durable's shipped contract: drain is best-effort — redelivery
             // re-runs this site and signals stay queued on failure.
             errorPolicy: 'best-effort',
@@ -1306,6 +1310,8 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             const finalMark = leavesOutputProcessorsToCaller(
               initData.options,
               getRunRegistryEntry(state.runId, mastra as Mastra | undefined),
+              requestContext,
+              state.runId,
             )
               ? undefined
               : true;

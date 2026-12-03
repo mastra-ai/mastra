@@ -79,7 +79,7 @@ export function createDurableBackgroundTaskCheckStep() {
         // process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
         emitChunk: chunk => {
           if (!pubsub) return;
-          const leaves = leavesOutputProcessorsToCaller(initData.options, registryEntry);
+          const leaves = leavesOutputProcessorsToCaller(initData.options, registryEntry, params.requestContext, runId);
           return emitChunkEvent(pubsub, runId, chunk as any, leaves ? undefined : true);
         },
       });

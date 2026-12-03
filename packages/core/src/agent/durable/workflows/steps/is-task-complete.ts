@@ -138,7 +138,12 @@ export function createDurableIsTaskCompleteStep(defaultMaxSteps: number = Durabl
         // process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
         emitChunk: chunk => {
           if (!pubsub) return;
-          const leaves = leavesOutputProcessorsToCaller(initData.options, getRunRegistryEntry(state.runId, mastra));
+          const leaves = leavesOutputProcessorsToCaller(
+            initData.options,
+            getRunRegistryEntry(state.runId, mastra),
+            params.requestContext,
+            state.runId,
+          );
           return emitChunkEvent(pubsub, state.runId, chunk as any, leaves ? undefined : true);
         },
         logger: mastra?.getLogger?.(),
