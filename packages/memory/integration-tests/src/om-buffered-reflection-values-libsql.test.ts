@@ -29,6 +29,7 @@ import {
   expectedSuccessfulActivationPreservesNextGenerationCycle,
   runBufferExtendedWithUnreflectedTail,
   runCrossProcessClearAllowsRecreatedGen0Buffering,
+  runDelayedShorterStaging,
   runEmptyAfterReflectionRetries,
   runLegacyAdapterExtendedBufferFailsClosed,
   runLocalClearDuringReflectionStart,
@@ -90,6 +91,16 @@ describe('buffered reflection extracted values (LibSQL file database)', () => {
 
   it('does not buffer a reflection for recreated memory after a local clear during onReflectionStart', async () => {
     expect(await runLocalClearDuringReflectionStart(env)).toEqual(expectedLocalClearDuringReflectionStart);
+  });
+
+  it('publishes the longer reflection values when the shorter writer stages last', async () => {
+    const outcome = await runDelayedShorterStaging(env);
+    expect(outcome.activeObservations).toContain('condensed longer');
+    expect(outcome.values).toMatchObject({
+      currentTask: 'longer task',
+      threadTitle: 'longer title',
+      extracted: { priority: 'longer' },
+    });
   });
 
   it('buffers again after afterReflection empties a buffered reflection', async () => {

@@ -42,18 +42,29 @@ export async function stageBufferedReflectionValues(
   const digest = reflectionDigest(record.bufferedReflection);
   await storage.updateThreadMetadata({
     id: record.threadId,
-    update: thread => ({
-      ...thread.metadata,
-      mastra: {
-        ...getMastraMetadata(thread.metadata),
-        omBufferedReflection: {
-          recordId: record.id,
-          reflectionDigest: digest,
-          reflectedObservationLineCount: record.reflectedObservationLineCount ?? 0,
-          values: values ?? {},
+    update: thread => {
+      const mastra = getMastraMetadata(thread.metadata);
+      const pending = pendingValuesSchema.safeParse(mastra.omBufferedReflection);
+      const lineCount = record.reflectedObservationLineCount ?? 0;
+      if (
+        pending.success &&
+        pending.data.recordId === record.id &&
+        pending.data.reflectedObservationLineCount > lineCount
+      )
+        return;
+      return {
+        ...thread.metadata,
+        mastra: {
+          ...mastra,
+          omBufferedReflection: {
+            recordId: record.id,
+            reflectionDigest: digest,
+            reflectedObservationLineCount: lineCount,
+            values: values ?? {},
+          },
         },
-      },
-    }),
+      };
+    },
   });
 }
 

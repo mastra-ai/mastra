@@ -13,6 +13,8 @@ import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
 import type { ProcessorStreamWriter } from '@mastra/core/processors';
 import type { MastraCompositeStore, MemoryStorage, ObservationalMemoryRecord } from '@mastra/core/storage';
 
+import { stageBufferedReflectionValues } from '../buffered-reflection-values';
+
 /** The OM engine surface the scenarios drive (source build in unit tests, dist in integration tests). */
 export interface FixtureOM {
   beginTurn(opts: { threadId: string; resourceId: string; messageList: MessageList }): {
@@ -162,6 +164,40 @@ export async function prepare(
   options?: TurnOptions,
 ) {
   return runTurn(await engine(memory), memory, threadId, resourceId, writer, options);
+}
+
+export async function runDelayedShorterStaging(env: BufferedReflectionEnv) {
+  const f = await setup(env, () => reflection('shorter'));
+  await prepare(f.memory, f.threadId, f.resourceId);
+  const shorterRecord = await f.om.getRecord(f.threadId, f.resourceId);
+  if (!shorterRecord) throw new Error('Missing shorter buffer');
+  const shorter = { ...shorterRecord };
+  const applied = await f.store.updateBufferedReflection({
+    id: shorter.id,
+    reflection: '* condensed longer',
+    tokenCount: 10,
+    inputTokenCount: 100,
+    reflectedObservationLineCount: (shorter.reflectedObservationLineCount ?? 0) + 1,
+  });
+  if (!applied) throw new Error('Longer buffer was not accepted');
+  const longer = await f.om.getRecord(f.threadId, f.resourceId);
+  if (!longer) throw new Error('Missing longer buffer');
+  await stageBufferedReflectionValues(f.store, longer, {
+    priority: 'longer',
+    task: 'longer task',
+    title: 'longer title',
+  });
+  // The shorter write was accepted first, but its metadata update arrives last.
+  await stageBufferedReflectionValues(f.store, shorter, {
+    priority: 'shorter',
+    task: 'shorter task',
+    title: 'shorter title',
+  });
+  await reachActivation(f);
+  return {
+    activeObservations: (await f.om.getRecord(f.threadId, f.resourceId))?.activeObservations,
+    values: await values(f.memory, f.threadId),
+  };
 }
 
 export async function setup(

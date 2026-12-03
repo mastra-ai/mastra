@@ -27,6 +27,7 @@ import {
   reflection,
   runBufferExtendedWithUnreflectedTail,
   runCrossProcessClearAllowsRecreatedGen0Buffering,
+  runDelayedShorterStaging,
   runEmptyAfterReflectionRetries,
   runLegacyAdapterExtendedBufferFailsClosed,
   runLocalClearDuringReflectionStart,
@@ -171,6 +172,16 @@ describe('buffered reflection extracted thread values (#27262)', () => {
     await reachActivation(f);
     expect(await values(f.memory, f.threadId)).toMatchObject({ extracted: { priority: 'original' } });
     expect((await f.om.getRecord(f.threadId, f.resourceId))?.activeObservations).toContain('newer buffered fact');
+  });
+
+  it('publishes the longer reflection values when the shorter writer stages last', async () => {
+    const outcome = await runDelayedShorterStaging(env);
+    expect(outcome.activeObservations).toContain('condensed longer');
+    expect(outcome.values).toMatchObject({
+      currentTask: 'longer task',
+      threadTitle: 'longer title',
+      extracted: { priority: 'longer' },
+    });
   });
 
   it('publishes the accepted writer values when a rejected writer has the same summary (#32378)', async () => {
