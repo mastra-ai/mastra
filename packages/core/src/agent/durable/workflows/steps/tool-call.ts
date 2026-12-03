@@ -357,6 +357,32 @@ function toolResultRequestContext(
   return getLiveRunRequestContext(registryEntry, runId, stepRequestContext) ?? stepRequestContext;
 }
 
+/** What the stream reports for a background task result its output processors failed on. */
+export const BACKGROUND_RESULT_PROCESSOR_FAILURE = 'An output processor failed on this background task result';
+
+/**
+ * How long a background task's completion hook waits for its chunks to be published before it lets
+ * the task's terminal event go out. A background check waiting for the task resumes on that event.
+ */
+const BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS = 30_000;
+
+/**
+ * Waits for `published`, at most {@link BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS}.
+ * @returns True when it settled in time
+ */
+async function awaitBackgroundCompletionPublish(published: Promise<void>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<false>(resolve => {
+    timer = setTimeout(() => resolve(false), BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([published.then(() => true as const), timedOut]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 class DurableOutputProcessorError extends Error {
   constructor(error: unknown) {
     super(error instanceof Error ? error.message : String(error), { cause: error });
@@ -2094,37 +2120,89 @@ export function createDurableToolCallStep() {
        * go through the run's output processors while the run executes, as the step's own results do: a
        * processor may drop one, a block publishes a tripwire. A run that finished or parked, a run whose
        * call replaced the processors, and a process that cannot learn them publish unmarked for readers,
-       * as before. When the processors fail, nothing is published, since the raw chunk could leak what a
-       * redaction processor exists to hide; the result is still saved through onResult.
+       * as before. The run's status is read from storage, and the engine persists the end of a run
+       * after it publishes FINISH, so a completion just after the end can still run the processors,
+       * whose output then goes out after FINISH, where no reader takes it.
+       *
+       * When the processors fail on a chunk, or cannot be listed, the raw chunk could leak what a
+       * redaction processor exists to hide, so a fixed tool-error for the call goes out instead, marked,
+       * carrying nothing from the tool; plain's stream errors there. The result is still saved through
+       * onResult.
        * @param bgRunId - The run that dispatched the task
        * @param chunks - The chunks to publish, in order
+       * @param task - The task's id and how it ended, for the tool-error that replaces them on a failure
        */
-      const publishBackgroundCompletion = async (bgRunId: string, chunks: ChunkType[]) => {
+      const publishBackgroundCompletion = async (
+        bgRunId: string,
+        chunks: ChunkType[],
+        task: { taskId: string; status: 'completed' | 'failed' },
+      ) => {
         if (!pubsub || chunks.length === 0) return;
-        const pipeline: DurableOutputPipeline | undefined =
-          bgRunId === runId && (await isRunExecuting(mastra as Mastra | undefined, runId))
-            ? await resolveOutputPipeline({
+        const publishProcessorFailure = async (error: unknown) => {
+          logger?.error?.('[DurableAgent] Output processors failed on a background task result', {
+            runId,
+            toolCallId,
+            error,
+          });
+          try {
+            await emitChunkEvent(
+              pubsub,
+              bgRunId,
+              {
+                type: 'tool-error',
+                runId: bgRunId,
+                from: ChunkFrom.AGENT,
+                payload: {
+                  toolCallId,
+                  toolName,
+                  error: { name: 'DurableOutputProcessorError', message: BACKGROUND_RESULT_PROCESSOR_FAILURE },
+                  providerMetadata: backgroundResultMetadata(task.taskId, task.status),
+                },
+              } as ChunkType,
+              true,
+            );
+          } catch (emitError) {
+            logger?.error?.('[DurableAgent] Failed to publish a background task result', {
+              runId,
+              toolCallId,
+              error: emitError,
+            });
+          }
+        };
+        let pipeline: DurableOutputPipeline = { final: false };
+        if (bgRunId === runId && !leavesOutputToCaller) {
+          const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+          if (entry?.outputProcessors?.length === 0) {
+            // No output processors here: the chunks are final as they are, whatever the run's status.
+            pipeline = { final: true };
+          } else if (await isRunExecuting(mastra as Mastra | undefined, runId)) {
+            try {
+              pipeline = await resolveOutputPipeline({
                 mastra: mastra as Mastra | undefined,
                 runId,
                 input: initData as unknown as DurableAgenticWorkflowInput,
                 requestContext,
                 logger,
-              }).catch(error => {
-                logger?.error?.('[DurableAgent] Could not resolve the output processors for a background result', {
-                  runId,
-                  toolCallId,
-                  error,
-                });
-                return undefined;
-              })
-            : { final: false };
-        if (!pipeline) return;
-        for (const chunk of chunks) {
-          try {
-            if (!pipeline.final) {
-              await emitChunkEvent(pubsub, bgRunId, chunk);
-              continue;
+              });
+            } catch (error) {
+              return publishProcessorFailure(error);
             }
+          }
+        }
+        for (const chunk of chunks) {
+          if (!pipeline.final) {
+            try {
+              await emitChunkEvent(pubsub, bgRunId, chunk);
+            } catch (error) {
+              logger?.error?.('[DurableAgent] Failed to publish a background task result', {
+                runId,
+                toolCallId,
+                error,
+              });
+            }
+            continue;
+          }
+          try {
             await publishProcessedChunk(pubsub, bgRunId, chunk, pipeline, {
               requestContext: pipelineRequestContext(
                 getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -2135,7 +2213,8 @@ export function createDurableToolCallStep() {
               endSpansAfterProcessing: true,
             });
           } catch (error) {
-            logger?.error?.('[DurableAgent] Failed to publish a background task result', { runId, toolCallId, error });
+            // Nothing after a failed chunk goes out: the call's result is reported as the failure.
+            return publishProcessorFailure(error);
           }
         }
       };
@@ -2298,8 +2377,12 @@ export function createDurableToolCallStep() {
               }
               // onResult waits for this, so the chunks precede the task's terminal event, which is
               // what a waiting background check resumes on.
+              const task = {
+                taskId: chunk.payload.taskId,
+                status: chunk.type === 'background-task-failed' ? ('failed' as const) : ('completed' as const),
+              };
               backgroundCompletionPublished = backgroundCompletionPublished.then(() =>
-                publishBackgroundCompletion(bgRunId, completionChunks),
+                publishBackgroundCompletion(bgRunId, completionChunks, task),
               );
             } catch {
               // PubSub may be closed — ignore
@@ -2307,7 +2390,16 @@ export function createDurableToolCallStep() {
           },
 
           onResult: async (params: any) => {
-            await backgroundCompletionPublished;
+            // The completion's chunks go out before the task's terminal event, which follows this hook.
+            // A processor or store that hangs past the limit no longer holds that event: the hook goes
+            // on, a waiting background check resumes, and the chunks are published whenever the
+            // processors finish, after the event and maybe after the run's next steps.
+            if (!(await awaitBackgroundCompletionPublish(backgroundCompletionPublished))) {
+              logger?.warn?.('[DurableAgent] Publishing a background task result is taking too long; going on', {
+                runId,
+                toolCallId,
+              });
+            }
             if (!messageList) {
               if (info.disposition === 'awaited') {
                 const error = new Error('Cannot reconcile an awaited background task without a message list');

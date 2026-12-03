@@ -159,10 +159,8 @@ export async function resolveOutputPipeline(options: {
 export async function isRunExecuting(mastra: Mastra | undefined, runId: string): Promise<boolean> {
   try {
     const store = await mastra?.getStorage()?.getStore('workflows');
-    const persisted = await store?.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
-    if (!persisted) return false;
-    const snapshot = typeof persisted.snapshot === 'string' ? JSON.parse(persisted.snapshot) : persisted.snapshot;
-    return snapshot?.status === 'running';
+    const status = await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
+    return status === 'running';
   } catch {
     return false;
   }
