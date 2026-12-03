@@ -157,7 +157,7 @@ Creates the registry row, physical Oracle vector table, metadata indexes, and op
     name: 'metric',
     type: "'cosine' | 'euclidean' | 'dotproduct' | 'hamming' | 'jaccard'",
     isOptional: true,
-    defaultValue: 'cosine',
+    defaultValue: "'cosine' ('hamming' when vectorFormat is 'bit')",
     description: 'Distance metric for similarity search. Binary vectors support `hamming` and `jaccard`.',
   },
   {

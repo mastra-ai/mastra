@@ -693,6 +693,125 @@ describe('PlatformGithubIntegration', () => {
     expect(JSON.parse(String((fetchImpl.mock.calls[3]?.[1] as RequestInit).body))).toEqual({ assignees: ['grace'] });
   });
 
+  it.each([true, false])('uses the linked requester separately from credentials (connected=%s)', async connected => {
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      const url = String(input);
+      if (url.endsWith('/pulls')) return json(pullRequest);
+      if (url.includes('/user-connection?')) {
+        expect(url).toContain('userId=slack-requester');
+        return json({ connected, githubUsername: connected ? 'grace' : null });
+      }
+      if (url.endsWith('/token')) return json({ token: 'installation-token' });
+      if (url.endsWith('/issues/34/assignees')) return json({ assignees: [{ login: 'existing' }, { login: 'grace' }] });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const integration = createIntegration(fetchImpl);
+    const created = await integration.versionControl.createPullRequest({
+      connection: { type: 'app-installation', installationId: 7 },
+      sourceId: 'acme/app',
+      title: 'Slack request',
+      baseBranch: 'main',
+      headBranch: 'feat/intake',
+      actingUserId: 'credential-owner',
+      assigneeUserId: 'slack-requester',
+    });
+    expect(created.id).toBe('34');
+    expect(new Headers((fetchImpl.mock.calls[0]?.[1] as RequestInit).headers).get('x-acting-user-id')).toBe(
+      'credential-owner',
+    );
+    if (connected) {
+      expect(created.assignees).toEqual(['existing', 'grace']);
+      expect(JSON.parse(String((fetchImpl.mock.calls[3]?.[1] as RequestInit).body))).toEqual({ assignees: ['grace'] });
+    } else {
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it.each([false, true])('assigns CLI-created PRs to the Slack requester (delegated=%s)', async delegated => {
+    const seed = await createPlatformStorageForTests();
+    const sourceControl = seed.sourceControl.forIntegration('github');
+    const userId = delegated ? 'slack-requester' : 'credential-owner';
+    const project = await seed.projects.create({ orgId: 'org-1', userId, input: { name: 'App' } });
+    const installation = await sourceControl.installations.upsert({
+      orgId: 'org-1',
+      connectedByUserId: userId,
+      externalId: '7',
+    });
+    const repository = await sourceControl.repositories.upsert({
+      orgId: 'org-1',
+      input: {
+        installationId: installation.id,
+        externalId: '101',
+        slug: 'acme/app',
+        defaultBranch: 'main',
+      },
+    });
+    const connection = await sourceControl.connections.create({
+      orgId: 'org-1',
+      factoryProjectId: project.id,
+      installationId: installation.id,
+      createdByUserId: userId,
+    });
+    const link = await sourceControl.projectRepositories.link({
+      orgId: 'org-1',
+      connectionId: connection.id,
+      repositoryId: repository.id,
+    });
+    await sourceControl.sessions.create({
+      sessionId: 'session-1',
+      projectRepositoryId: link.id,
+      factoryProjectId: project.id,
+      orgId: 'org-1',
+      userId,
+      branch: 'feat/intake',
+      baseBranch: 'main',
+    });
+    const assignments: unknown[] = [];
+    const lookups: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/user-connection?')) {
+        lookups.push(url);
+        return json({ connected: true, githubUsername: 'grace' });
+      }
+      if (url.endsWith('/token')) return json({ token: 'installation-token' });
+      if (url.endsWith('/issues/34/assignees')) {
+        assignments.push(JSON.parse(String(init?.body)));
+        return json({ assignees: [{ login: 'existing' }, { login: 'grace' }] });
+      }
+      if (url.endsWith('/pulls/34')) return json(pullRequest);
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const integration = createIntegration(fetchImpl);
+    integration.initialize?.({ storage: seed.integrations.forIntegration('github') });
+    integration.versionControl.initialize({ storage: sourceControl });
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: userId, organizationId: 'org-1' });
+    if (!delegated) requestContext.set('mastra__factorySlackSender', { userId: 'slack-requester', orgId: 'org-1' });
+    requestContext.set('controller', {
+      sessionId: 'session-1',
+      threadId: 'thread-1',
+      resourceId: project.id,
+      session: { id: 'session-1', ownerId: userId, modeId: 'build' },
+      getState: () => ({ factoryProjectId: project.id }),
+    });
+    await integration.postToolObserver({
+      toolContext: {
+        toolName: 'execute_command',
+        input: { command: 'gh pr create --title "Slack request" --body "Done"' },
+        output: { exitCode: 0, stdout: pullRequest.htmlUrl },
+      },
+      requestContext,
+    });
+    expect(lookups).toEqual([
+      'https://platform.example.com/v1/server/github-app/user-connection?userId=slack-requester',
+    ]);
+    expect(assignments).toEqual([{ assignees: ['grace'] }]);
+    expect(await sourceControl.sessionRepositories.listBySession({ sessionId: 'session-1' })).toEqual([
+      expect.objectContaining({ changeRequestId: '34', projectRepositoryId: link.id }),
+    ]);
+  });
+
   it('does not claim an assignment when GitHub silently ignores the requested user', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async input => {
       const url = String(input);

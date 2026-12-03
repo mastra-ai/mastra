@@ -18,22 +18,33 @@ import { IconBell2 } from '@/ds/icons/central/IconBell2';
 import { IconExpand45 } from '@/ds/icons/central/IconExpand45';
 import { cn } from '@/lib/utils';
 
+/** The alert actions' tooltip: the card's heading beside them names what they alert on. */
+const ALERT_TOOLTIP = 'Create alert';
+
 /**
  * Opens the host's alert editor for a view (`href`), or, disabled, says why the view can't become
- * an alert. `label` names the view ("Create alert from Agent runs").
+ * an alert. `label` names the view for screen readers ("Create alert from Agent runs"); the tooltip
+ * says `Create alert` only, unless given one that names what the card doesn't show.
  */
 export function AlertAction({
   action,
   label,
+  tooltip = ALERT_TOOLTIP,
   LinkComponent,
 }: {
   action: DashboardAlertAction;
   label: string;
+  tooltip?: string;
   LinkComponent: DashboardAlert['LinkComponent'];
 }) {
   if ('href' in action) {
     return (
-      <MetricsCard.Action label={label} className={onCardHover} render={<LinkComponent href={action.href} />}>
+      <MetricsCard.Action
+        label={label}
+        tooltip={tooltip}
+        className={onCardHover}
+        render={<LinkComponent href={action.href} />}
+      >
         <IconBell2 />
       </MetricsCard.Action>
     );
@@ -72,11 +83,19 @@ export function AlertMenu({
   }
   const [link] = links;
   if (links.length === 1 && link) {
-    return <AlertAction action={link.action} label={`Create alert from ${link.label}`} LinkComponent={LinkComponent} />;
+    // Nothing on the card says which source this opens, so the tooltip names it too.
+    const named = `Create alert from ${link.label}`;
+    return <AlertAction action={link.action} label={named} tooltip={named} LinkComponent={LinkComponent} />;
   }
   return (
     <DropdownMenu>
-      <DropdownMenu.Trigger variant="ghost" size="icon-sm" tooltip={label} aria-label={label} className={onCardHover}>
+      <DropdownMenu.Trigger
+        variant="ghost"
+        size="icon-sm"
+        tooltip={ALERT_TOOLTIP}
+        aria-label={label}
+        className={onCardHover}
+      >
         <IconBell2 />
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end" className="max-w-80">
@@ -131,7 +150,10 @@ function DisabledAlertAction({ label, reason }: { label: string; reason: string 
   );
 }
 
-/** Opens the host's fuller view of the widget (e.g. its query page), named after the card's `title`. Waits for the card's hover. */
+/**
+ * Opens the host's fuller view of the widget (e.g. its query page), named after the card's `title`
+ * for screen readers; the tooltip says `Expand` only. Waits for the card's hover.
+ */
 export function ExpandAction({
   title,
   href,
@@ -142,7 +164,12 @@ export function ExpandAction({
   LinkComponent: DashboardExpand['LinkComponent'];
 }) {
   return (
-    <MetricsCard.Action label={`Expand ${title}`} className={onCardHover} render={<LinkComponent href={href} />}>
+    <MetricsCard.Action
+      label={`Expand ${title}`}
+      tooltip="Expand"
+      className={onCardHover}
+      render={<LinkComponent href={href} />}
+    >
       <IconExpand45 />
     </MetricsCard.Action>
   );

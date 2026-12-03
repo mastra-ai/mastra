@@ -54,7 +54,7 @@ const { thread, clonedMessages } = await memory.cloneThread({
     name: 'title',
     type: 'string',
     description:
-      'Optional title for the cloned thread. If omitted, the clone uses `Clone of ${sourceThread.title}` when the source thread has a title. Otherwise, the title is empty.',
+      'Optional title for the cloned thread. If omitted, the clone uses `Clone of ${sourceThread.title}` when the source thread has a title. Otherwise, the clone has no title.',
     isOptional: true,
   },
   {

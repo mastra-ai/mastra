@@ -9,7 +9,6 @@ import {
 } from '../../components/__tests__/fixtures/experiment-results';
 import {
   getMissingTextNotice,
-  getOptionalResultColumns,
   getResultErrorMessage,
   getResultOutputPreview,
   getResultOutputText,
@@ -64,23 +63,6 @@ describe('getResultErrorMessage', () => {
   describe('when the result succeeded', () => {
     it('returns undefined', () => {
       expect(getResultErrorMessage(agentMarkdownResult)).toBeUndefined();
-    });
-  });
-});
-
-describe('getOptionalResultColumns', () => {
-  describe('when results include agent text and errors', () => {
-    it('returns output and error columns', () => {
-      expect(getOptionalResultColumns([agentMarkdownResult, agentFailedResult]).map(c => c.name)).toEqual([
-        'output',
-        'error',
-      ]);
-    });
-  });
-
-  describe('when no result has output text or errors', () => {
-    it('returns no columns', () => {
-      expect(getOptionalResultColumns([workflowResult])).toEqual([]);
     });
   });
 });

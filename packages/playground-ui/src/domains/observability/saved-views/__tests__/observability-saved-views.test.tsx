@@ -1,18 +1,19 @@
 // @vitest-environment jsdom
 import type { SavedViewPage, SavedViewState } from '@mastra/core/storage';
+import type { SavedViewRecord } from '@mastra/react/hooks/observability';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { logsView, pages, spansView, tracesView } from '../../__tests__/fixtures/saved-view-pages';
 import { applySavedView, savedViewFromSearchParams } from '../../saved-view-state';
 import { ObservabilitySavedViews } from '../observability-saved-views';
-import { SavedViewsProvider } from '../saved-views-provider';
-import type { SavedViewRecord } from '../saved-views-source';
 import { SAVED_VIEW_TOO_LARGE_MESSAGE } from '../use-hosted-saved-views';
 import { useObservabilitySavedViews } from '../use-observability-saved-views';
 import type { UseObservabilitySavedViewsArgs } from '../use-observability-saved-views';
 import { createInMemorySavedViewsSource } from './fixtures/in-memory-source';
 import type { InMemorySavedViewsSource } from './fixtures/in-memory-source';
+import { SavedViewsHost } from './fixtures/saved-views-host';
+import { useHostSavedViewRecords } from './fixtures/use-host-saved-view-records';
 import { LogsSavedViews } from '@/domains/logs/components/logs-saved-views';
 import { useTraceColumnPreferences } from '@/domains/traces/hooks/use-trace-column-preferences';
 import { applyTracePropertyFilterTokens } from '@/domains/traces/trace-filters';
@@ -21,15 +22,17 @@ import { renderWithProviders } from '@/test/render';
 import { SearchParamsHost } from '@/test/search-params-host';
 
 /** The logs page's bar, as its host mounts it. */
-function LogsBar(urlState: Omit<UseObservabilitySavedViewsArgs, 'page'>) {
-  const views = useObservabilitySavedViews({ page: 'logs', ...urlState });
+function LogsBar(urlState: Omit<UseObservabilitySavedViewsArgs, 'page' | 'store'>) {
+  const store = useHostSavedViewRecords('logs');
+  const views = useObservabilitySavedViews({ page: 'logs', store, ...urlState });
   if (!views) return null;
   return <LogsSavedViews views={views} />;
 }
 
 /** A host: it loads the page's saved views from the store above it, and shows the bar once it has them. */
-function SavedViewsBar(args: UseObservabilitySavedViewsArgs) {
-  const views = useObservabilitySavedViews(args);
+function SavedViewsBar(args: Omit<UseObservabilitySavedViewsArgs, 'store'>) {
+  const store = useHostSavedViewRecords(args.page);
+  const views = useObservabilitySavedViews({ ...args, store });
   if (!views) return null;
   return <ObservabilitySavedViews page={args.page} views={views} />;
 }
@@ -95,9 +98,9 @@ const renderBar = ({
   defaultDatePreset?: string;
 }) =>
   renderWithProviders(
-    <SavedViewsProvider source={source} queryKeyScope={['project', 'p1']} canEdit={canEdit} canCreate={canCreate}>
+    <SavedViewsHost source={source} queryKeyScope={['project', 'p1']} canEdit={canEdit} canCreate={canCreate}>
       <Page page={page} initial={initial} withColumns={withColumns} defaultDatePreset={defaultDatePreset} />
-    </SavedViewsProvider>,
+    </SavedViewsHost>,
   );
 
 const url = () => screen.getByTestId('search-params').textContent ?? '';
@@ -163,9 +166,9 @@ describe('ObservabilitySavedViews', () => {
       { name: 'Slow spans', state: spansView },
     ]);
     renderWithProviders(
-      <SavedViewsProvider source={source} queryKeyScope={['test']}>
+      <SavedViewsHost source={source}>
         <SearchParamsHost initial="">{urlState => <LogsBar {...urlState} />}</SearchParamsHost>
-      </SavedViewsProvider>,
+      </SavedViewsHost>,
     );
 
     expect(await listedViews('Errors')).toEqual(['All logs', 'Errors']);
@@ -267,9 +270,9 @@ describe('ObservabilitySavedViews', () => {
     }
     const source = createInMemorySavedViewsSource([{ name: 'Incident', state: tracesView }]);
     renderWithProviders(
-      <SavedViewsProvider source={source} queryKeyScope={['project', 'p1']}>
+      <SavedViewsHost source={source} queryKeyScope={['project', 'p1']}>
         <LateUrlPage />
-      </SavedViewsProvider>,
+      </SavedViewsHost>,
     );
     const trigger = await screen.findByLabelText(/^View: /);
     const labels: string[] = [];
