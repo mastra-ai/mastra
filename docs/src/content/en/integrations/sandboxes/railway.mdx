@@ -324,7 +324,7 @@ With `reattach: 'required'`, a missing or stopped sandbox rejects `start()` with
     name: 'fork',
     type: '(options?) => Promise<RailwaySandbox>',
     description:
-      'Asks Railway to fork this running sandbox, then returns a new, already started RailwaySandbox with the same credentials and settings. The returned sandbox is not attached to the Railway fork and does not contain the copied filesystem. Accepts optional id, idleTimeoutMinutes, networkIsolation, and env overrides. Throws SandboxNotReadyError if this sandbox has not been started.',
+      'Asks Railway to fork this running sandbox, then returns a new, already started RailwaySandbox that reuses the token, environment ID, idle timeout, network isolation, env, and timeout from this sandbox. Other settings, such as the working directory, checkpoint, template, and instructions, are not carried over. The returned sandbox is not attached to the Railway fork and does not contain the copied filesystem. Accepts optional id, idleTimeoutMinutes, networkIsolation, and env overrides. Throws SandboxNotReadyError if this sandbox has not been started.',
   },
   {
     name: 'clone',
