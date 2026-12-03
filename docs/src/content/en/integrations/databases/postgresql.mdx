@@ -380,6 +380,8 @@ A pool you pass yourself gets the same behavior when you create it with `new Poo
 
 :::warning
 Don't set `query_timeout` on a pipelined pool. When a query times out, `pg` closes the connection, which fails every other query in flight on it.
+
+A timeout or a lost connection can also hit a transaction whose last statements were sent together with `COMMIT`. The server may still commit them, so the outcome of that transaction is unknown, as it is when a connection is lost after `COMMIT` was sent.
 :::
 
 ### Using an existing pool

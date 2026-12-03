@@ -89,7 +89,9 @@ type PipelineOption = {
    * gets the same behavior when it was created with `pipeline: true`. `PgVector` ignores it.
    *
    * Do not combine it with a pool-level `query_timeout`: on a pipelined connection a timeout
-   * destroys the connection, which fails every query in flight on it.
+   * destroys the connection, which fails every query in flight on it. When that connection had sent
+   * a transaction's last statements together with `COMMIT`, the server may still commit them, so
+   * the outcome of that transaction is unknown, as with any connection lost after `COMMIT` was sent.
    *
    * @default false
    * @experimental

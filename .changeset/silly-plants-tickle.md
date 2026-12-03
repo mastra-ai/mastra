@@ -12,6 +12,6 @@ const storage = new PostgresStore({
 });
 ```
 
-A pool you pass yourself gets the same behavior when it is created with `new Pool({ pipeline: true })`. It works through PgBouncer in transaction mode. Don't combine it with a pool-level `query_timeout`: a timeout closes the connection and fails every query in flight on it.
+A pool you pass yourself gets the same behavior when it is created with `new Pool({ pipeline: true })`. It works through PgBouncer in transaction mode. Don't combine it with a pool-level `query_timeout`: a timeout closes the connection and fails every query in flight on it. When a timeout or a lost connection hits a transaction whose last statements were sent together with `COMMIT`, the server may still commit them, so that transaction's outcome is unknown, as when a connection is lost after `COMMIT` was sent.
 
 The exported `TxClient` type gains an optional `flight` method that sends several statements together. A `TxClient` you wrote yourself keeps working without it; its statements just run one after another.

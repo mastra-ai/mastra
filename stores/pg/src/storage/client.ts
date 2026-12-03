@@ -283,8 +283,12 @@ export interface FlightOptions {
    * Sends `COMMIT` with the flight. On a pipelined connection it goes to the server with the
    * statements, before any reply, so the transaction ends without another round trip.
    *
-   * When a statement of the flight fails, the server answers `COMMIT` with `ROLLBACK`, nothing is
-   * written, and the flight throws that statement's error. When the flight succeeded, `tx` sends no
+   * When a statement of the flight fails with an error the server reports (one with a SQLSTATE
+   * `code`), the server answers `COMMIT` with `ROLLBACK`, nothing is written, and the flight throws
+   * that statement's error. A connection error or a `query_timeout` during a pipelined commit flight
+   * leaves the outcome unknown: the statements and `COMMIT` may already be with the server, which may
+   * commit them, and the flight throws the connection error. A lost reply to `COMMIT` is just as
+   * unknown without flights; here the window also covers the flight's statements. When the flight succeeded, `tx` sends no
    * `COMMIT` of its own, and a later throw from the callback leaves the transaction committed. Any
    * statement or flight on the transaction after a commit flight throws. Without pipelining,
    * `COMMIT` follows the statements once they all succeeded, and is not sent otherwise.
