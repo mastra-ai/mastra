@@ -1,5 +1,15 @@
 # mastracode
 
+## 0.51.1-alpha.2
+
+### Patch Changes
+
+- Use current stable defaults for model packs and sign-in, including GPT-6.1 Sol for build and plan and GPT-6 Luna for fast mode. ([#32328](https://github.com/mastra-ai/mastra/pull/32328))
+
+- Updated dependencies [[`6cef271`](https://github.com/mastra-ai/mastra/commit/6cef271a1a68ac1ebfdf8174fdaf5140231d07dc), [`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/code-sdk@1.23.0-alpha.2
+  - @mastra/core@1.88.0-alpha.2
+
 ## 0.51.1-alpha.1
 
 ### Patch Changes
