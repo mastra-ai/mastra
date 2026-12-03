@@ -239,23 +239,16 @@ describe('card session', () => {
 
   it("shows the card's stage bar over the session the card holds", async () => {
     serveCard({ ...card, sessions: { chat: { sessionId: THREAD, threadId: THREAD } } });
-    const host = sessionHost({
-      routeKind: 'user-thread',
-      sessionId: THREAD,
-      threadId: THREAD,
-      data: {
-        ...data,
-        useSessionCard: function useTestSessionCard() {
-          return useSessionCard(FP, THREAD, THREAD);
-        },
-      },
-    });
-    renderHost(
-      host,
-      <CardSessionFrame>
-        <SessionView emptyState={<p>No messages yet</p>} />
-      </CardSessionFrame>,
-    );
+    const host = sessionHost({ routeKind: 'user-thread', sessionId: THREAD, threadId: THREAD });
+    function SessionPage() {
+      const sessionCard = useSessionCard(FP, THREAD, THREAD);
+      return (
+        <CardSessionFrame sessionCard={sessionCard} workspacePath={THREAD}>
+          <SessionView emptyState={<p>No messages yet</p>} />
+        </CardSessionFrame>
+      );
+    }
+    renderHost(host, <SessionPage />);
 
     const stageBar = await screen.findByRole('group', { name: 'Card stage' });
     expect(within(stageBar).getByRole('button', { name: 'Change stage from Backlog' })).toBeTruthy();

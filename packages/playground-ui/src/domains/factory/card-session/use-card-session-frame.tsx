@@ -5,14 +5,14 @@ import type { ReactNode } from 'react';
 
 import { boardPhaseIconKind } from '../card/board-flow';
 import { currentItemStage, phaseLabel } from '../card/board-stages';
+import { NO_SESSION_CARD } from '../card-panel/session-card-context';
 import { SessionCardStageBar } from '../card-panel/session-card-stage-bar';
 import { SessionPanelOverview } from '../card-panel/session-panel-overview';
 import { SessionPanelSubject } from '../card-panel/session-panel-subject';
 import type { SessionPanelSubjectFallback } from '../card-panel/session-panel-subject';
-import { useHostSessionCard } from '../card-panel/use-session-panel';
 import { CardStageSummary } from '../session/card-stage-bar';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
-import { useThreadWorkspacePath } from '../session/thread/workspace-viewer/hooks/useThreadWorkspacePath';
+import type { SessionCardState } from '../session/thread/chat/context/SessionHostContext';
 import type { SessionFrameSlots } from './session-frame';
 import { Button } from '@/ds/components/Button';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
@@ -21,6 +21,14 @@ import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
 export type CardSession = CardContextSession<WorkItemSessionRef>;
 
 export interface CardSessionFrameOptions {
+  /** The card the open thread works on, from `useSessionCard`. Leave it out where sessions have no cards. */
+  sessionCard?: SessionCardState;
+  /** The open session's workspace; the side panel shows only for a session that has one. */
+  workspacePath?: string;
+  /** The project failed to load, so the card's stage can't be moved. */
+  projectFailed?: boolean;
+  /** The signed-in user, whose own moves the stage bar tells apart. */
+  viewerId?: string;
   /** The open session's own title and kind, shown while its thread has no card. */
   session?: SessionPanelSubjectFallback;
   /** A menu switching between the card's sessions; the frame adds a link to the one at work. */
@@ -74,15 +82,16 @@ function stageUnavailable(
 
 /** The header and panel of an open thread: its card's stage bar and the card, else the session's own. */
 export function useCardSessionFrame({
+  sessionCard = NO_SESSION_CARD,
+  workspacePath,
+  projectFailed = false,
+  viewerId,
   session,
   contextMenu,
   sessionMenu,
 }: CardSessionFrameOptions = {}): SessionFrameSlots {
-  const { factoryProjectId, sessionId, threadId, links, LinkComponent, data } = useSessionHost();
-  const { workspacePath } = useThreadWorkspacePath();
-  const projectFailed = data.useProject(factoryProjectId).isLoadingError;
-  const currentUserId = data.useViewer().data?.user?.userId;
-  const { item, sessionItems, board, boards, loading: cardLoading, boardsFailed } = useHostSessionCard();
+  const { factoryProjectId, sessionId, threadId, links, LinkComponent } = useSessionHost();
+  const { item, sessionItems, board, boards, loading: cardLoading, boardsFailed } = sessionCard;
 
   const openContext = item && sessionId && threadId ? openSessionContext(item, board, sessionId, threadId) : undefined;
   const switchable = openContext && openContext.sessions.length > 1 ? openContext : undefined;
@@ -126,7 +135,7 @@ export function useCardSessionFrame({
           sessionItems={sessionItems}
           board={board}
           factoryProjectId={factoryProjectId}
-          currentUserId={currentUserId}
+          currentUserId={viewerId}
           openContext={openContext?.context}
         />
       ) : stage !== undefined && stageNote ? (

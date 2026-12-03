@@ -6,6 +6,7 @@ import { Link, useParams } from 'react-router';
 import { ConfigurationErrorNotice, DraftStart } from '../domains/chat/components/DraftStart';
 import { EmptyThreadState } from '../domains/chat/components/EmptyThreadState';
 import { RouteThreadSync } from '../../hooks/useRouteThreadSync';
+import { useFactoryAuth } from '../../hooks/useFactoryAuth';
 import { useDraftModelGuards } from '../domains/chat/hooks/useDraftModelGuards';
 import { useStartCardSessionFromDraft } from '../domains/factory/hooks/useStartCardSessionFromDraft';
 import { settingsSectionPath } from '../domains/settings/settingsSections';
@@ -24,11 +25,13 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
     item,
     sessionRepository.error || sessionRepository.isPlaceholderData ? undefined : sessionRepository.data,
   );
+  const viewerId = useFactoryAuth().data?.user?.userId;
 
   return (
     <CardDraftView
       draft={draft}
       start={draftStart}
+      viewerId={viewerId}
       emptyThreadState={<EmptyThreadState />}
       pending={!factory}
       unconfigured={card => (unconfigured ? <DraftStart heading={card.title} guards={guards} /> : undefined)}

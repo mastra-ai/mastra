@@ -6,8 +6,6 @@ import { useApiConfig } from '../../../../api/config';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { sessionUnavailableError, userSessionQueryOptions } from '../../../../hooks/useWorkspaces';
 import { HrefLink } from '../../../ui/HrefLink';
-import { linkedSessionRepository } from '../hooks/useSessionRepository';
-import { useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
 import { WorkspaceSectionSkeleton } from '../../workspace-viewer/components/WorkspaceSection';
 import { threadPath } from '../../workspaces/services/factoryPaths';
 import { cardProjectRepositoryId } from '../boardRepository';
@@ -39,16 +37,6 @@ export function RouterCardPanelHost({ factoryId, children }: { factoryId: string
         const repositories = useFactoryQuery(factoryId).data?.repositories ?? [];
         const projectRepositoryId = cardProjectRepositoryId(repositories, item, repository?.projectRepositoryId);
         return useSourceDescription(item, projectRepositoryId, factoryId);
-      },
-      useCardRepository(item) {
-        const factory = useFactoryQuery(factoryId);
-        const lookup = useWorkItemSessionRepositoryQuery(factoryId, item);
-        const resolved = lookup.data?.status === 'resolved' ? lookup.data : undefined;
-        return {
-          repository: linkedSessionRepository(factory.data, resolved).repository,
-          loading: factory.isPending || lookup.isPending,
-          failed: factory.isError || lookup.isError,
-        };
       },
       cardRunState: (item, boards) => <CardRunState item={item} factoryId={factoryId} boards={boards} />,
       workspaceSkeleton: <WorkspaceSectionSkeleton />,

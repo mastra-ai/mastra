@@ -16,7 +16,6 @@ import {
   useUserSessionQuery,
   useWorkspacesQuery,
 } from '../../../../hooks/useWorkspaces';
-import { useSessionCard } from '@mastra/react/hooks/factory';
 import { useSessionRepository } from '../../factory/hooks/useSessionRepository';
 import {
   pullRequestSubscriptionsQuery,
@@ -30,10 +29,7 @@ import { useTakeSessionOwnership } from '../../workspaces/hooks/useTakeSessionOw
 import { relationshipPath } from '../../factory/services/relationshipPath';
 import { cardPath, factoryHomePath, newUserSessionPath, threadPath } from '../../workspaces/services/factoryPaths';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
-import {
-  SessionHostContext,
-  useSessionHost,
-} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import { SessionHostContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 import type {
   SessionHost,
   SessionHostData,
@@ -90,10 +86,6 @@ export function useFactorySessionData(): SessionHostData {
           queryClient.invalidateQueries({ queryKey: queryKeys.workItems(projectId) }),
           invalidateSessionQueries(queryClient, projectId),
         ]);
-      },
-      useSessionCard: function useRoutedSessionCard() {
-        const { factoryProjectId, sessionId, threadId } = useSessionHost();
-        return useSessionCard(factoryProjectId, sessionId, threadId);
       },
       useSessionRepository,
       pullRequestSubscriptions: {

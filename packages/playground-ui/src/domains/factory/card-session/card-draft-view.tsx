@@ -30,6 +30,8 @@ export interface CardDraftViewProps {
   start: CardDraftStart;
   /** Shown in the started thread before its first message lands. */
   emptyThreadState: ReactNode;
+  /** The signed-in user, whose own moves the stage bar tells apart. */
+  viewerId?: string;
   /** The host's own data is still loading. */
   pending?: boolean;
   /** Drawn instead of the draft while the host can't start a session, e.g. no model configured. */
@@ -48,14 +50,14 @@ export interface CardDraftViewProps {
 export function CardDraftView({
   draft: { card, item, board },
   start,
+  viewerId,
   emptyThreadState,
   pending = false,
   unconfigured,
   notices,
   children,
 }: CardDraftViewProps) {
-  const { factoryProjectId, workItemId: routedWorkItemId, LinkComponent, links, data } = useSessionHost();
-  const currentUserId = data.useViewer().data?.user?.userId;
+  const { factoryProjectId, workItemId: routedWorkItemId, LinkComponent, links } = useSessionHost();
   const continueIntoThread = useContinueIntoThread();
   const cardSession = item && cardThreadSession(item, board?.phases, currentItemStage(item, board) ?? '');
   const openedSession =
@@ -133,7 +135,7 @@ export function CardDraftView({
             item={item}
             board={board}
             factoryProjectId={factoryProjectId}
-            currentUserId={currentUserId}
+            currentUserId={viewerId}
             notices={notices}
           />
         }

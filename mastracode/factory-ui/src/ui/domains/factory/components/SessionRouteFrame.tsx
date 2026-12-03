@@ -1,26 +1,43 @@
 import { CardSessionFrame } from '@mastra/playground-ui/domains/factory/card-session';
 import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
-import { useDraftCard } from '@mastra/react/hooks/factory';
+import { useThreadWorkspacePath } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/hooks/useThreadWorkspacePath';
+import { useDraftCard, useSessionCard } from '@mastra/react/hooks/factory';
 import type { ReactNode } from 'react';
 import { useParams } from 'react-router';
 
+import { useFactoryQuery } from '../../../../hooks/useFactories';
+import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 import { renderFactoryWorkspaceViewer } from '../../workspace-viewer/context/WorkspaceFilesProvider';
 import { UserSessionSharing } from '../../workspaces/components/UserSessionSharing';
+import { useCardRepositoryState } from '../hooks/useCardRepositoryState';
 import { useOpenSession } from '../hooks/useOpenSession';
 import { RouterCardPanelHost } from './RouterCardPanelHost';
 import { SessionContextMenu } from './SessionContextMenu';
 import { ThreadSubscriptionsRefresh } from './ThreadSubscriptionsRefresh';
 
-/** One frame for a card draft and its thread, so a Start keeps the header and panel mounted. */
+/**
+ * One frame for a card draft and its thread, so a Start keeps the header and panel mounted.
+ * Reads the card, project, viewer and workspace here and passes the values to the shared frame.
+ */
 export function SessionRouteFrame({ children }: { children: ReactNode }) {
   const { factoryId = '' } = useParams<{ factoryId: string }>();
   const { session, isUserThread, title, loading } = useOpenSession();
-  const { workItemId } = useSessionHost();
+  const { workItemId, sessionId, threadId } = useSessionHost();
   const draft = useDraftCard(factoryId, workItemId);
+  const draftRepository = useCardRepositoryState(factoryId, workItemId ? draft.item : undefined);
+  const sessionCard = useSessionCard(factoryId, sessionId, threadId);
+  const projectFailed = useFactoryQuery(factoryId).isLoadingError;
+  const viewerId = useFactoryAuth().data?.user?.userId;
+  const { workspacePath } = useThreadWorkspacePath();
   return (
     <RouterCardPanelHost factoryId={factoryId}>
       <CardSessionFrame
         draft={workItemId ? draft : undefined}
+        draftRepository={draftRepository}
+        sessionCard={sessionCard}
+        workspacePath={workspacePath}
+        projectFailed={projectFailed}
+        viewerId={viewerId}
         renderViewer={renderFactoryWorkspaceViewer}
         session={{ title, loading, userThread: isUserThread }}
         contextMenu={(sessions, openSessionId) =>

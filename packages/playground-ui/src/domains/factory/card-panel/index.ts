@@ -18,5 +18,6 @@ export * from './stage-stays';
 export * from './session-card-stage-bar';
 export * from './session-panel-overview';
 export * from './session-panel-subject';
+export * from './session-card-context';
 export * from './use-session-panel';
 export * from './card-draft-empty-state';
