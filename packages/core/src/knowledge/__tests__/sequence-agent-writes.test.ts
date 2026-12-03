@@ -147,31 +147,7 @@ describe('knowledge_sequence: agents write their own items', () => {
     expect(stored).toMatchObject({ writtenBy: 'importer:slack', body: 'imported', version: 2 });
   });
 
-  it('refuses a reply when its root is removed between the check and the write', async () => {
-    const log = await sequence('Deploys');
-    const root = (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'root' })).item;
-    const getItem = sequences.getItem.bind(sequences);
-    let removed = false;
-    sequences.getItem = async input => {
-      const found = await getItem(input);
-      if (!removed && found) {
-        removed = true;
-        await sequences.removeItems({
-          sequenceId: log.id,
-          items: [{ externalId: root.externalId, writtenBy: 'agent:sam' }],
-        });
-      }
-      return found;
-    };
-    await expect(
-      sam()('knowledge_sequence', { op: 'append', in: log.ref, parent: root.ref, body: 'reply' }),
-    ).rejects.toThrow(/deleted/);
-    sequences.getItem = getItem;
-    const items = (await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items;
-    expect(items.filter(one => one.externalParentId !== null)).toEqual([]);
-  });
-
-  it('returns an item ref that reads back after the page moves within its scope during the call', async () => {
+  it.each(['append', 'remove'] as const)('returns a current item ref after a same-scope move during %s', async op => {
     const written = await sam()('knowledge_page', {
       op: 'write',
       scope: 'org:acme',
@@ -207,10 +183,19 @@ describe('knowledge_sequence: agents write their own items', () => {
       }
       return found;
     };
-    const { item } = await sam()('knowledge_sequence', { op: 'append', in: list.ref, body: 'two', after: first.ref });
+    const result = await sam()(
+      'knowledge_sequence',
+      op === 'append'
+        ? { op, in: list.ref, body: 'two', after: first.ref }
+        : { op, item: first.ref, version: first.version },
+    );
     sequences.getItem = getItem;
-    expect(item.ref.startsWith(`${list.ref}@`)).toBe(false);
-    expect((await sam()('knowledge_read', { page: item.ref })).item).toMatchObject({ body: 'two' });
+    const returnedRef = op === 'append' ? result.item.ref : result.removed;
+    expect(returnedRef).toBe(
+      `org:acme#ops/runbook@${(op === 'append' ? result.item.ref : first.ref).split('@').at(-1)}`,
+    );
+    if (op === 'append')
+      expect((await sam()('knowledge_read', { page: returnedRef })).item).toMatchObject({ body: 'two' });
   });
 
   it('writes nothing when the page ref for the response cannot be read', async () => {
@@ -314,42 +299,46 @@ describe('knowledge_sequence: agents write their own items', () => {
     expect(inside.item.body).toBe('ok');
   });
 
-  it('puts a reply to a reply under its root, and refuses a reply to a deleted root', async () => {
+  it('preserves metadata from the version being edited after the preflight read goes stale', async () => {
     const log = await sequence('Deploys');
-    const root = (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'root' })).item;
-    const reply = (await pat()('knowledge_sequence', { op: 'append', in: log.ref, body: 'reply', parent: root.ref }))
-      .item;
-    const nested = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'nested', parent: reply.ref });
-    expect(reply.parent).toBe(root.externalId);
-    expect(nested.item.parent).toBe(root.externalId);
-    expect(nested.parentIs).toBe(root.ref);
-
-    await sam()('knowledge_sequence', { op: 'remove', item: root.ref, version: 1 });
-    await expect(
-      pat()('knowledge_sequence', { op: 'append', in: log.ref, body: 'too late', parent: root.ref }),
-    ).rejects.toThrow(/deleted/);
+    const item = (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'first' })).item;
+    const correctedTime = new Date(Date.now() - 60_000);
+    const getItem = sequences.getItem.bind(sequences);
+    let corrected = false;
+    sequences.getItem = async input => {
+      const found = await getItem(input);
+      if (!corrected && found?.externalId === item.externalId) {
+        corrected = true;
+        await sequences.upsertItem({
+          sequenceId: log.id,
+          externalId: found.externalId,
+          occurredAt: correctedTime,
+          body: 'corrected',
+          writtenBy: found.writtenBy,
+          expectedVersion: found.version,
+          resolvedSchema: null,
+        });
+      }
+      return found;
+    };
+    const edited = await sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: 2, body: 'edited' });
+    sequences.getItem = getItem;
+    expect(edited.item.version).toBe(3);
+    const stored = await sequences.getItem({ sequenceId: log.id, id: item.ref.split('@')[1], read: 'all' as never });
+    expect(stored).toMatchObject({ occurredAt: correctedTime, body: 'edited' });
   });
 
-  it('finds the root of a reply to a reply when a backdated sibling sorts before the root', async () => {
-    const log = await sequence('Deploys');
-    const root = (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'root' })).item;
-    await pat()('knowledge_sequence', {
-      op: 'append',
-      in: log.ref,
-      body: 'backdated',
-      parent: root.ref,
-      occurredAt: minutes(-60),
-    });
-    const reply = (await pat()('knowledge_sequence', { op: 'append', in: log.ref, body: 'reply', parent: root.ref }))
-      .item;
-    const followUp = await sam()('knowledge_sequence', {
-      op: 'append',
-      in: log.ref,
-      body: 'follow-up',
-      parent: reply.ref,
-    });
-    expect(followUp.item.parent).toBe(root.externalId);
-    expect(followUp.parentIs).toBe(root.ref);
+  it('offers no reply link: items carry no parent', () => {
+    expect(propertiesOf('knowledge_sequence')).not.toHaveProperty('parent');
+  });
+
+  it('declares timestamp syntax in the model-facing append schema', () => {
+    const time = propertiesOf('knowledge_sequence').occurredAt as { pattern: string };
+    expect(time.pattern).toBeTypeOf('string');
+    const pattern = new RegExp(time.pattern);
+    expect(pattern.test('tomorrow')).toBe(false);
+    expect(pattern.test('2026-12-03T12:00:00Z')).toBe(true);
+    expect(pattern.test('2026-12-03T12:00:00+01:00')).toBe(true);
   });
 
   it('needs contributor to append; an owner removes anyone’s item, logged as the owner', async () => {
@@ -384,9 +373,9 @@ describe('knowledge_sequence: agents write their own items', () => {
       fresh('knowledge_sequence', { op: 'edit', item: `${log.ref}@01ARZ3NDEKTSV4RRFFQ69G5FAV` }),
     ).rejects.toThrow(/needs item and version/);
     await expect(fresh('knowledge_sequence', { op: 'append', body: 'x' })).rejects.toThrow(/needs in/);
-    await expect(
-      fresh('knowledge_sequence', { op: 'append', in: log.ref, body: 'x', occurredAt: 'yesterday' }),
-    ).rejects.toThrow(/occurredAt must be an ISO 8601 date-time/);
+    expect(
+      await fresh('knowledge_sequence', { op: 'append', in: log.ref, body: 'x', occurredAt: 'yesterday' }),
+    ).toMatchObject({ error: true, message: expect.stringContaining('occurredAt') });
     expect(await store.getScopesByAddress(['resource:u-new'])).toEqual([]);
 
     await expect(

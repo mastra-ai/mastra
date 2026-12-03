@@ -56,9 +56,6 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     writtenAt INTEGER NOT NULL,
     editedAt INTEGER,
     deletedAt INTEGER,
-    authorSourceId TEXT,
-    authorName TEXT,
-    externalParentId TEXT,
     type TEXT,
     title TEXT,
     body TEXT,
@@ -67,12 +64,12 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     searchText TEXT NOT NULL,
     version INTEGER NOT NULL,
     writtenBy TEXT NOT NULL,
+    placementIdentity TEXT,
     pageId TEXT,
     UNIQUE (sequenceId, externalId)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS idx_kseq_items_parent ON "${T.items}" (sequenceId, externalParentId, occurredAt, id) WHERE externalParentId IS NOT NULL`,
 ];
 
 /** Loaded when first needed, so this adapter keeps loading on cores without `knowledge-sequences`. */
@@ -91,14 +88,6 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   writtenAt: new Date(Number(row.writtenAt)),
   editedAt: date(row.editedAt),
   deletedAt: date(row.deletedAt),
-  author:
-    row.authorSourceId === null
-      ? null
-      : {
-          sourceId: String(row.authorSourceId),
-          ...(row.authorName === null ? {} : { name: String(row.authorName) }),
-        },
-  externalParentId: row.externalParentId === null ? null : String(row.externalParentId),
   type: row.type === null ? null : String(row.type),
   title: row.title === null ? null : String(row.title),
   body: row.body === null ? null : String(row.body),
@@ -106,6 +95,8 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   properties: row.properties === null ? null : JSON.parse(String(row.properties)),
   version: Number(row.version),
   writtenBy: String(row.writtenBy),
+  placementIdentity:
+    row.placementIdentity === null || row.placementIdentity === undefined ? null : String(row.placementIdentity),
   pageId: row.pageId === null || row.pageId === undefined ? null : String(row.pageId),
 });
 
@@ -126,9 +117,6 @@ const LIBSQL_SEQUENCE_ITEM_COLUMNS = [
   'writtenAt',
   'editedAt',
   'deletedAt',
-  'authorSourceId',
-  'authorName',
-  'externalParentId',
   'type',
   'title',
   'body',
@@ -137,6 +125,7 @@ const LIBSQL_SEQUENCE_ITEM_COLUMNS = [
   'searchText',
   'version',
   'writtenBy',
+  'placementIdentity',
 ] as const;
 
 /** Anchor lookups per grouped read: three parameters each, and well under SQLite's 500-member compound select. */
@@ -250,7 +239,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
    * take the new fields and keep their id and `writtenAt`. Returns the rows as stored.
    */
   async #write(tx: Executor, items: KnowledgeSequenceItemRecord[]): Promise<Map<string, KnowledgeSequenceItemRecord>> {
-    const { chunkKnowledgeSequenceValues, knowledgeSequenceItemSearchText } = await loadCore();
+    const { chunkKnowledgeSequenceValues, knowledgeSequenceItemSearchText, KnowledgeSequenceItemInvalidError } =
+      await loadCore();
     const written = new Map<string, KnowledgeSequenceItemRecord>();
     const columns = LIBSQL_SEQUENCE_ITEM_COLUMNS;
     const row = `(${columns.map(() => '?').join(', ')}, NULL)`;
@@ -268,9 +258,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         item.writtenAt.getTime(),
         item.editedAt ? item.editedAt.getTime() : null,
         item.deletedAt ? item.deletedAt.getTime() : null,
-        item.author?.sourceId ?? null,
-        item.author?.name ?? null,
-        item.externalParentId,
         item.type,
         item.title,
         item.body,
@@ -279,7 +266,13 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         knowledgeSequenceItemSearchText(item),
         item.version,
         item.writtenBy,
+        item.placementIdentity,
       ]);
+      for (const [index, value] of args.entries()) {
+        if (typeof value === 'string' && value.includes('\u0000')) {
+          throw new KnowledgeSequenceItemInvalidError(columns[index % columns.length]!, 'must not contain a NUL byte.');
+        }
+      }
       const { rows } = await tx.execute({
         sql: `INSERT INTO "${T.items}" (${columns.map(column => `"${column}"`).join(', ')}, pageId)
           VALUES ${chunk.map(() => row).join(', ')}
@@ -480,6 +473,15 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
+  /** A LibSQL write transaction holds the database's one write lock, so it already holds off the others. */
+  async lockSequence({ sequenceId }: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null> {
+    const { rows } = await this.#read.execute({
+      sql: `SELECT t.* FROM "${T.sequences}" t JOIN "${PAGES}" p ON p.id = t.pageId WHERE t.pageId = ? AND p.deletedAt IS NULL`,
+      args: [sequenceId],
+    });
+    return rows[0] ? toSequence(rows[0]) : null;
+  }
+
   async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
     if (pageIds.length === 0) return [];
     const { rows } = await this.#read.execute({
@@ -532,22 +534,49 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return [];
-    const { planKnowledgeSequenceItemUpserts } = await loadCore();
+    const {
+      planKnowledgeSequenceItemUpserts,
+      KnowledgeSequenceItemInvalidError,
+      checkKnowledgeSequenceItemInput,
+      knowledgeSequenceItemContent,
+      knowledgeSequenceItemSearchText,
+    } = await loadCore();
     const { sequenceId } = input;
     return this.#transaction(async tx => {
       const sequence = await this.#liveSequence(tx, sequenceId);
+      // libSQL truncates bound TEXT at NUL, including derived search text.
+      const refused = new Map<number, KnowledgeSequenceItemBatchResult>();
+      const accepted: typeof input.items = [];
+      let firstError: Error | undefined;
+      for (const [index, item] of input.items.entries()) {
+        const full = { sequenceId, ...item };
+        try {
+          checkKnowledgeSequenceItemInput(full, sequence);
+        } catch {
+          // Let the planner report invalid input at its own turn before deriving text from it.
+          accepted.push(item);
+          continue;
+        }
+        const field = Object.entries({
+          ...item,
+          searchText: knowledgeSequenceItemSearchText(knowledgeSequenceItemContent(full)),
+        }).find(([, value]) => typeof value === 'string' && value.includes('\u0000'))?.[0];
+        if (field) {
+          const error = new KnowledgeSequenceItemInvalidError(field, 'must not contain a NUL byte.');
+          if (input.refusals !== 'report') {
+            firstError = error;
+            break;
+          }
+          refused.set(index, { status: 'refused', error });
+        } else {
+          accepted.push(item);
+        }
+      }
       const { results, writes } = await planKnowledgeSequenceItemUpserts(
         sequence,
-        input.items,
+        accepted,
         {
           items: externalIds => this.#items(tx, sequenceId, externalIds),
-          children: async externalIds =>
-            (
-              await tx.execute({
-                sql: `SELECT externalId, externalParentId FROM "${T.items}" WHERE sequenceId = ? AND externalParentId IN (SELECT value FROM json_each(?))`,
-                args: [sequenceId, JSON.stringify(externalIds)],
-              })
-            ).rows.map(row => ({ externalId: String(row.externalId), externalParentId: String(row.externalParentId) })),
           holders: async positions =>
             (
               await tx.execute({
@@ -598,12 +627,17 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         },
         { refusals: input.refusals },
       );
-      const stored = await this.#write(
-        tx,
-        writes.map(write => write.item),
+      if (firstError) throw firstError;
+      const stored = storedResults(
+        results,
+        await this.#write(
+          tx,
+          writes.map(write => write.item),
+        ),
       );
-      await this.#logActivity(tx, sequenceId, input.activity, results);
-      return storedResults(results, stored);
+      await this.#logActivity(tx, sequenceId, input.activity, stored);
+      let next = 0;
+      return input.items.map((_, index) => refused.get(index) ?? stored[next++]!);
     });
   }
 
@@ -695,10 +729,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     if (input.until) {
       where.push('e.occurredAt < ?');
       args.push(input.until.getTime());
-    }
-    if (input.externalParentId !== undefined) {
-      where.push('(e.externalId = ? OR e.externalParentId = ?)');
-      args.push(input.externalParentId, input.externalParentId);
     }
     if (typeFilter) {
       const filter = typeSql('e.', typeFilter);

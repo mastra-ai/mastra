@@ -66,12 +66,91 @@ const items = (n: number, label: string) =>
     writtenBy: 'slack',
   }));
 
+describe('LibSQL sequence encoding', () => {
+  it('logs only stored items when a report-mode batch also refuses an item', async () => {
+    const sequenceId = await sequence('mixed-activity');
+    const bad = { ...items(1, 'bad')[0]!, body: 'a\u0000b' };
+    const results = await store.sequences!.upsertItems({
+      sequenceId,
+      refusals: 'report',
+      activity: provenance,
+      items: [bad, ...items(1, 'good')],
+    });
+    expect(results.map(result => result.status)).toEqual(['refused', 'created']);
+    const activity = async () =>
+      (await store.listPageActivity({ read: 'all', pageId: sequenceId })).events.filter(
+        event => event.action === 'sequence-updated',
+      );
+    expect(await activity()).toHaveLength(1);
+    const refused = await store.sequences!.upsertItems({
+      sequenceId,
+      refusals: 'report',
+      activity: provenance,
+      items: [bad],
+    });
+    expect(refused.map(result => result.status)).toEqual(['refused']);
+    expect(await activity()).toHaveLength(1);
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.externalId),
+    ).toEqual(['good-0']);
+  });
+
+  it.each(['property', 'array-property', 'link-title'])(
+    'refuses NUL in derived search text from %s without changing a stored item',
+    async source => {
+      const sequenceId = await sequence(`derived-nul-${source}`);
+      const original = items(1, 'derived')[0]!;
+      await store.sequences!.upsertItems({ sequenceId, items: [original] });
+      const changed = {
+        ...original,
+        ...(source === 'link-title'
+          ? { links: [{ url: 'https://example.com', title: 'before\u0000needle' }] }
+          : { properties: { value: source === 'property' ? 'before\u0000needle' : ['before\u0000needle'] } }),
+      };
+      const result = await store.sequences!.upsertItems({
+        sequenceId,
+        refusals: 'report',
+        items: [changed, ...items(1, 'sibling')],
+      });
+      expect(result.map(item => item.status)).toEqual(['refused', 'created']);
+      const rows = async () => (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items;
+      expect((await rows()).find(row => row.externalId === original.externalId)?.version).toBe(1);
+      await expect(
+        store.sequences!.upsertItems({ sequenceId, items: [...items(1, 'rollback'), changed] }),
+      ).rejects.toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field: 'searchText' });
+      expect((await rows()).map(row => row.externalId)).not.toContain('rollback-0');
+    },
+  );
+
+  it('refuses NUL text without truncating it and keeps valid report-mode siblings', async () => {
+    const sequenceId = await sequence('nul-report');
+    const input = items(3, 'nul');
+    input[1]!.body = 'a\u0000b';
+    const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+    expect(results.map(result => result.status)).toEqual(['created', 'refused', 'created']);
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.body),
+    ).toEqual(['message 2', 'message 0']);
+  });
+
+  it('rolls back valid siblings when NUL text is refused in default throw mode', async () => {
+    const sequenceId = await sequence('nul-throw');
+    const input = items(3, 'nul');
+    input[1]!.body = 'a\u0000b';
+    await expect(store.sequences!.upsertItems({ sequenceId, items: input })).rejects.toMatchObject({
+      name: 'KnowledgeSequenceItemInvalidError',
+      field: 'body',
+    });
+    expect((await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items).toEqual([]);
+  });
+});
+
 /** The sequence read, then one read and one write per chunk. */
 const formula = (n: number) => 1 + 2 * Math.ceil(n / LIBSQL_SEQUENCE_ITEM_CHUNK);
 
 describe('LibSQL bulk sequence item writes', () => {
   it('derives its chunk from the 999-parameter floor and binds a full chunk', async () => {
-    expect(LIBSQL_SEQUENCE_ITEM_CHUNK).toBe(52);
+    expect(LIBSQL_SEQUENCE_ITEM_CHUNK).toBe(58);
     const sequenceId = await sequence('full-chunk');
     const statements = await statementsFor(() =>
       store.sequences!.upsertItems({ sequenceId, items: items(LIBSQL_SEQUENCE_ITEM_CHUNK, 'full') }),
@@ -97,7 +176,7 @@ describe('LibSQL bulk sequence item writes', () => {
       expect(statements).toBe(formula(n));
     }
     expect(formula(200)).toBe(9);
-    expect(formula(500)).toBe(21);
+    expect(formula(500)).toBe(19);
 
     const sequenceId = await sequence('one-at-a-time');
     const single = await statementsFor(async () => {

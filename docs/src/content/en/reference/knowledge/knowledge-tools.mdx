@@ -102,7 +102,7 @@ Sequence items match by keyword, and by meaning when the Knowledge instance has 
 ]}
 />
 
-Returns `{ results }`, each `{ type: 'page', page }`, `{ type: 'note', page, note }` or `{ type: 'item', page, item }`. An item is `{ ref, externalId, occurredAt?, position?, editedAt?, deleted?, author?, parent?, type?, title?, page?, body?, links?, properties? }`: fields it doesn't have are left out, `parent` is the `externalId` of the root item it sits under, and `page` is the ref of the child page it stands for. The result's own `page` is its sequence. A page result's `page` can also include body matches: a `snippet` of about 60 tokens around the words that matched, not counting the `…` it puts where the body was cut; the `line` the snippet is centred on, numbered as `knowledge_read` numbers lines; and `matchingLines`, how many lines contain a matched word. Every line of the snippet carries its line number, as in `knowledge_read` (`9│Any reimbursement over $500 needs a manager.`), and a line cut at either end keeps its number and the `…`. When the nearest markdown heading above the snippet isn't in it, the snippet starts with that heading line and its number (`6│## Expenses`), then the excerpt. The matching is the search's own (quote marks removed, case-insensitive), so these fields are included only when the body contains at least one of the words, and left out when only the name or description matched. When any page result has them, `more` says how to read on from `line` with `knowledge_read` (`from`) or see every match (`match`). Snippets are built only for pages the run can read.
+Returns `{ results }`, each `{ type: 'page', page }`, `{ type: 'note', page, note }` or `{ type: 'item', page, item }`. An item is `{ ref, externalId, occurredAt?, position?, editedAt?, deleted?, type?, title?, page?, body?, links?, properties? }`: fields it doesn't have are left out, and `page` is the ref of the child page it stands for. The result's own `page` is its sequence. A page result's `page` can also include body matches: a `snippet` of about 60 tokens around the words that matched, not counting the `…` it puts where the body was cut; the `line` the snippet is centred on, numbered as `knowledge_read` numbers lines; and `matchingLines`, how many lines contain a matched word. Every line of the snippet carries its line number, as in `knowledge_read` (`9│Any reimbursement over $500 needs a manager.`), and a line cut at either end keeps its number and the `…`. When the nearest markdown heading above the snippet isn't in it, the snippet starts with that heading line and its number (`6│## Expenses`), then the excerpt. The matching is the search's own (quote marks removed, case-insensitive), so these fields are included only when the body contains at least one of the words, and left out when only the name or description matched. When any page result has them, `more` says how to read on from `line` with `knowledge_read` (`from`) or see every match (`match`). Snippets are built only for pages the run can read.
 
 These searches also return `more`:
 
@@ -228,9 +228,9 @@ A sequence page also returns its first 20 items as `sequence: { orderBy, itemSch
   },
   {
     name: 'sequence',
-    type: '{ since?: string; until?: string; order?: "desc" | "asc"; parent?: string; types?: string[]; untyped?: boolean; cursor?: string; limit?: number }',
+    type: '{ since?: string; until?: string; order?: "desc" | "asc"; types?: string[]; untyped?: boolean; cursor?: string; limit?: number }',
     description:
-      "Read a sequence page's items instead of the page. `since` and `until` are ISO 8601 date-times, refused on a sequence ordered by position; `order` is `desc` or `asc`, defaulting to `desc` (newest first) on a dated sequence and `asc` (first first) on one ordered by position; `parent` is a root item's `externalId` and returns the root and the items under it; `types` and `untyped` keep only items of those types or with none; `cursor` is the previous read's `nextCursor`, with the same other arguments; `limit` is 1 to 100, default 20. Can't be combined with `outline`, `section`, `match`, `from`, `notes` or `mentionedIn`.",
+      "Read a sequence page's items instead of the page. `since` and `until` are ISO 8601 date-times, refused on a sequence ordered by position; `order` is `desc` or `asc`, defaulting to `desc` (newest first) on a dated sequence and `asc` (first first) on one ordered by position; `types` and `untyped` keep only items of those types or with none; `cursor` is the previous read's `nextCursor`, with the same other arguments; `limit` is 1 to 100, default 20. Can't be combined with `outline`, `section`, `match`, `from`, `notes` or `mentionedIn`.",
     isOptional: true,
   },
 ]}
@@ -424,7 +424,7 @@ Knowledge record version conflict: 37c1e879-b328-47a9-9d3c-5788ad35ca2d
 
 Writes items on a sequence page: a dated log, such as deploys or a channel's messages, or an ordered list, such as the steps of a runbook. An agent edits and removes only the items it wrote. An owner of the scope can also remove another writer's ordinary item. Items that stand for child pages are changed through the page operations of `knowledge_page`, not removed here. Items an importer wrote can't be edited by agents.
 
-The run must have an agent ID: it names the item's writer (`agent:<agentId>`) and is part of the item's `externalId`, which Knowledge makes itself. The tool takes no `externalId`, `writtenBy` or author, and refuses a call that passes one.
+The run must have an agent ID: it names the item's writer (`agent:<agentId>`) and is part of the item's `externalId`, which Knowledge makes itself. Ownership is per agent ID, not per resource or thread. Runs with the same agent ID can edit and remove that agent's items across resource and thread contexts when those runs have the required scope access. The tool takes no `externalId`, `writtenBy` or author, and refuses a call that passes one.
 
 <PropertiesTable
   content={[
@@ -458,13 +458,6 @@ The run must have an agent ID: it names the item's writer (`agent:<agentId>`) an
   },
   { name: 'type', type: 'string', description: 'Append or edit: the item kind, such as `deploy`.', isOptional: true },
   {
-    name: 'parent',
-    type: 'string',
-    description:
-      'Append: the item ref to reply under. A reply to a reply goes under its root, and the result names it as `parentIs`. A deleted parent is refused.',
-    isOptional: true,
-  },
-  {
     name: 'occurredAt',
     type: 'string',
     description:
@@ -493,7 +486,7 @@ The run must have an agent ID: it names the item's writer (`agent:<agentId>`) an
 ]}
 />
 
-Append needs `in`. Edit and remove need `item` and `version`. An item needs at least one of `title`, `body`, `links` or `properties`. Edit replaces the item's whole content, so pass every field you want to keep. Append and edit return `{ item }`, with the item's `ref` and new `version`. Remove returns `{ removed }`. Each write that creates, changes or removes an item notifies `Knowledge.onChange` listeners with `{ kind: 'item', op, pageId, itemId }`. `pageId` is the sequence page. The item write is refused, and no item changes, when any of these changes while the call runs: the sequence page moves to another scope or is deleted, the sequence names another item schema, the item to edit or remove stops being yours, or the parent of a reply is removed. The refusal covers only the item write: scope pages the run created when it started stay. The returned ref names where the sequence page is when the write commits. Give at most one of `position`, `after` and `before`. A removed item stays in the sequence as deleted, with no content.
+Append needs `in`. Edit and remove need `item` and `version`. An item needs at least one of `title`, `body`, `links` or `properties`. Edit replaces the item's whole content, so pass every field you want to keep. Append and edit return `{ item }`, with the item's `ref` and new `version`. Remove returns `{ removed }`. Each write that creates, changes or removes an item notifies `Knowledge.onChange` listeners with `{ kind: 'item', op, pageId, itemId }`. `pageId` is the sequence page. The item write is refused, and no item changes, if the sequence page moves to another scope or is deleted while the call runs. Append and edit also refuse a changed item schema. Edit and remove refuse an item that stops being yours, except that a scope owner may still remove another writer's item. The refusal covers only the item write: scope pages the run created when it started stay. The returned ref names where the sequence page is when the write commits. Give at most one of `position`, `after` and `before`. A removed item stays in the sequence as deleted, with no content.
 
 | Operation | Role needed |
 | - | - |
