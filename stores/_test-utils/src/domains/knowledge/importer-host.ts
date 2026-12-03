@@ -3263,6 +3263,46 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       },
     });
 
+    it('refuses invalid sequence text in a mixed flush and keeps valid siblings', async () => {
+      const { run, sequencePage } = sequenceSetup();
+      const receipt = await run([
+        channel(),
+        message('before', { body: 'before' }),
+        message('bad', { title: 'x'.repeat(301) }),
+        message('after', { body: 'after' }),
+      ]);
+      expect(receipt).toMatchObject({
+        counts: { items: { created: 2, refused: 1 } },
+        refused: [expect.objectContaining({ reason: 'invalid' })],
+      });
+      const { items } = await sequencePage('feed/general');
+      expect(items.map(item => [item.externalId, item.body]).sort()).toEqual([
+        ['after', 'after'],
+        ['before', 'before'],
+      ]);
+    });
+
+    it('rolls back a mixed sequence batch when default-mode validation refuses an item', async () => {
+      const { knowledge, run, sequencePage } = sequenceSetup();
+      await run([channel()]);
+      const { page } = await sequencePage('feed/general');
+      const storage = await knowledge.getStorage();
+      const valid = (externalId: string) => ({
+        externalId,
+        body: externalId,
+        occurredAt: new Date('2026-11-29T10:00:00Z'),
+        writtenBy: 'feed',
+        resolvedSchema: null,
+      });
+      await expect(
+        storage.sequences!.upsertItems({
+          sequenceId: page!.id,
+          items: [valid('before'), { ...valid('bad'), title: 'x'.repeat(301) }, valid('after')],
+        }),
+      ).rejects.toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field: 'title' });
+      expect((await sequencePage('feed/general')).items).toEqual([]);
+    });
+
     it('advertises sequences over a store that has sequence storage', async () => {
       const { knowledge } = sequenceSetup();
       expect(await knowledge.importers!.host.startRun('b1')).toMatchObject({

@@ -250,7 +250,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
    * take the new fields and keep their id and `writtenAt`. Returns the rows as stored.
    */
   async #write(tx: Executor, items: KnowledgeSequenceItemRecord[]): Promise<Map<string, KnowledgeSequenceItemRecord>> {
-    const { chunkKnowledgeSequenceValues, knowledgeSequenceItemSearchText } = await loadCore();
+    const { chunkKnowledgeSequenceValues, knowledgeSequenceItemSearchText, KnowledgeSequenceItemInvalidError } =
+      await loadCore();
     const written = new Map<string, KnowledgeSequenceItemRecord>();
     const columns = LIBSQL_SEQUENCE_ITEM_COLUMNS;
     const row = `(${columns.map(() => '?').join(', ')}, NULL)`;
@@ -280,6 +281,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         item.version,
         item.writtenBy,
       ]);
+      for (const [index, value] of args.entries()) {
+        if (typeof value === 'string' && value.includes('\u0000')) {
+          throw new KnowledgeSequenceItemInvalidError(columns[index % columns.length]!, 'must not contain a NUL byte.');
+        }
+      }
       const { rows } = await tx.execute({
         sql: `INSERT INTO "${T.items}" (${columns.map(column => `"${column}"`).join(', ')}, pageId)
           VALUES ${chunk.map(() => row).join(', ')}
@@ -532,19 +538,34 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return [];
-    const { planKnowledgeSequenceItemUpserts, KnowledgeSequenceItemInvalidError } = await loadCore();
+    const {
+      planKnowledgeSequenceItemUpserts,
+      KnowledgeSequenceItemInvalidError,
+      checkKnowledgeSequenceItemInput,
+      knowledgeSequenceItemContent,
+      knowledgeSequenceItemSearchText,
+    } = await loadCore();
     const { sequenceId } = input;
     return this.#transaction(async tx => {
       const sequence = await this.#liveSequence(tx, sequenceId);
-      // libSQL truncates bound TEXT at NUL. JSON fields escape it and retain the full value.
+      // libSQL truncates bound TEXT at NUL, including derived search text.
       const refused = new Map<number, KnowledgeSequenceItemBatchResult>();
       const accepted: typeof input.items = [];
       let firstError: Error | undefined;
       for (const [index, item] of input.items.entries()) {
+        const full = { sequenceId, ...item };
+        try {
+          checkKnowledgeSequenceItemInput(full, sequence);
+        } catch {
+          // Let the planner report invalid input at its own turn before deriving text from it.
+          accepted.push(item);
+          continue;
+        }
         const field = Object.entries({
           ...item,
           'author.sourceId': item.author?.sourceId,
           'author.name': item.author?.name,
+          searchText: knowledgeSequenceItemSearchText(knowledgeSequenceItemContent(full)),
         }).find(([, value]) => typeof value === 'string' && value.includes('\u0000'))?.[0];
         if (field) {
           const error = new KnowledgeSequenceItemInvalidError(field, 'must not contain a NUL byte.');
