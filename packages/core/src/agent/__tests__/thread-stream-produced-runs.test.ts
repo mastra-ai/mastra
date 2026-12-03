@@ -730,6 +730,9 @@ describe('the end of a produced run with the starting process alive', () => {
     const ends = c.threadEvents().filter(event => event.type === 'run-completed');
     expect(ends.map(event => event.process)).toEqual(['worker']);
     expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
+    // The error is a part of the stream, which a later reader of the thread replays, not only a field of its end.
+    const errors = streamParts(c).filter(event => event.data.part.type === 'error');
+    expect(errors.map(event => event.process)).toEqual(['worker']);
   }, 60_000);
 });
 
