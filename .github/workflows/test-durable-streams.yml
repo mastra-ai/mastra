@@ -123,7 +123,7 @@ jobs:
         working-directory: pubsub/redis-streams
 
       - name: Verify local evented controller approvals over Redis
-        run: pnpm exec vitest run src/tools/approval-answer-resume.test.ts -t 'postgres.*(resumes a plan once|approve a tool call that is not a plan.*\(web\))' --reporter=verbose
+        run: pnpm exec vitest run src/tools/approval-answer-resume.test.ts -t 'postgres.*(resumes a plan once|approve a tool call that is not a plan.*\(web\)|answered on a second process)' --reporter=verbose
         working-directory: mastracode/factory
         env:
           FACTORY_TEST_POSTGRES_URL: ${{ env.POSTGRES_CONNECTION_STRING }}

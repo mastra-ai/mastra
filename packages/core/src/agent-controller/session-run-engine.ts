@@ -11,6 +11,7 @@ import { AgentThreadLeaseLostError, agentThreadStreamRuntime } from '../agent/th
 import type { AgentThreadSubscription } from '../agent/types';
 import { getErrorFromUnknown, MastraError } from '../error';
 import { isLeaseProvider } from '../events/pubsub';
+import { reachesOtherProcesses } from '../events/reach';
 import { describeNonSuccessFinishReason } from '../loop/shared/non-success-finish-reason';
 import { omEventFromChunk } from '../memory/om-events';
 import type { RequestContext } from '../request-context';
@@ -176,6 +177,10 @@ function formatToolProgressOutput(progress: unknown): string {
 }
 
 const ABORT_STREAM_GRACE_MS = 5_000;
+
+/** How long a session waits for another process to save a run it parked, before offering the parked call. */
+const STORED_APPROVAL_WAIT_MS = 10_000;
+const STORED_APPROVAL_POLL_MS = 100;
 
 /** `agent_end.abortReason` when an observational-memory failure stopped the run. */
 const MEMORY_FAILURE_ABORT_REASON = 'memory-failure';
@@ -912,9 +917,6 @@ export class SessionRunEngine {
           ? approvalTransform.transformed
           : getDisplayTransform(chunk.metadata, 'input-available', getPayload(chunk).args);
 
-        // The policy is that of the run's own thread, which may not be the one the session holds now.
-        const policy = this.#session.resolveToolApproval(toolName, requestContext);
-
         // Resolve the call against the run that raised it, not the session's
         // currently-bound thread/run/resource. The session can switch thread or
         // be re-scoped to another resource while this run is still streaming,
@@ -993,6 +995,23 @@ export class SessionRunEngine {
         )
           break;
 
+        // A replayed call from a run another process holds (this session was
+        // reopened there, as during a deploy) is judged by saved rules alone, as
+        // a stored approval is: this session's auto-approve and grants are the
+        // host's defaults, not what the user chose when the call was parked.
+        // Otherwise it would approve the call itself with a replay context that
+        // carries no user, fail, and leave nothing here for the user to answer.
+        const heldElsewhere =
+          !!pubsub &&
+          reachesOtherProcesses(pubsub) &&
+          !!currentRunId &&
+          !agentThreadStreamRuntime.hasThreadRun(currentRunId, pubsub);
+        // The holder saves the run as suspended shortly after it parks, and only
+        // then can it be resumed from here. Wait for that before offering the
+        // call, so an answer cannot arrive before it can land.
+        if (heldElsewhere && !(await this.#waitForStoredApproval(agent, binding, toolCallId))) break;
+        const policy = this.#session.resolveToolApproval(toolName, requestContext, { savedRulesOnly: heldElsewhere });
+
         if (policy === 'allow') {
           await this.#session.approveToolCall({ toolCallId, requestContext, ...binding });
           break;
@@ -1020,6 +1039,7 @@ export class SessionRunEngine {
             toolCallId,
             threadId: binding.threadId,
             runId: binding.runId,
+            heldElsewhere,
           });
           this.#session.emit({
             type: 'tool_approval_required',
@@ -1610,6 +1630,25 @@ export class SessionRunEngine {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Wait until storage lists `toolCallId` as awaiting approval on its run.
+   * False if the run moves on, this run's stream is abandoned, or it never
+   * shows up: then there is nothing here to answer.
+   */
+  async #waitForStoredApproval(
+    agent: Agent,
+    binding: { threadId?: string; runId?: string; resourceId?: string; abortSignal?: AbortSignal },
+    toolCallId: string,
+  ): Promise<boolean> {
+    const deadline = Date.now() + STORED_APPROVAL_WAIT_MS;
+    while (!binding.abortSignal?.aborted) {
+      if (await this.#isAwaitingApproval(agent, binding, toolCallId)) return true;
+      if (Date.now() >= deadline) return false;
+      await new Promise(resolve => setTimeout(resolve, STORED_APPROVAL_POLL_MS));
+    }
+    return false;
   }
 
   private finishStreamState(state: StreamState): { message: MastraDBMessage; suspended?: boolean } {

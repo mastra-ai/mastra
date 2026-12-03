@@ -2110,6 +2110,8 @@ interface ApprovalGate {
   threadId?: string;
   /** Run that produced the gated call, when the producer knew it. */
   runId?: string;
+  /** Set when another process holds the run, so this session only relays an answer to it. */
+  heldElsewhere?: boolean;
   promise: Promise<ApprovalGateResolution>;
   resolve: (resolution: ApprovalGateResolution) => void;
 }
@@ -2161,11 +2163,13 @@ export class SessionApproval {
     toolCallId,
     threadId,
     runId,
+    heldElsewhere,
   }: {
     toolName: string;
     toolCallId: string;
     threadId?: string;
     runId?: string;
+    heldElsewhere?: boolean;
   }): Promise<ApprovalGateResolution> {
     const existing = [...this.#gates].find(
       gate => gate.toolCallId === toolCallId && gate.threadId === threadId && gate.runId === runId,
@@ -2176,7 +2180,15 @@ export class SessionApproval {
     const promise = new Promise<ApprovalGateResolution>(r => {
       resolve = r;
     });
-    this.#gates.add({ toolCallId, toolName, threadId, runId, promise, resolve });
+    this.#gates.add({
+      toolCallId,
+      toolName,
+      threadId,
+      runId,
+      ...(heldElsewhere && { heldElsewhere }),
+      promise,
+      resolve,
+    });
     return promise;
   }
 
@@ -2192,12 +2204,13 @@ export class SessionApproval {
   }
 
   /** The parked gates' tool and owner, without their resolvers. */
-  list(): Array<{ toolCallId: string; toolName: string; threadId?: string; runId?: string }> {
-    return [...this.#gates].map(({ toolCallId, toolName, threadId, runId }) => ({
+  list(): Array<{ toolCallId: string; toolName: string; threadId?: string; runId?: string; heldElsewhere?: boolean }> {
+    return [...this.#gates].map(({ toolCallId, toolName, threadId, runId, heldElsewhere }) => ({
       toolCallId,
       toolName,
       threadId,
       runId,
+      ...(heldElsewhere && { heldElsewhere }),
     }));
   }
 
@@ -4973,8 +4986,17 @@ export class Session<TState = unknown> {
    * against that thread (default: the current thread) plus the session-wide
    * bucket, so a grant made from one thread's approval prompt is not inherited
    * by every other thread in the session.
+   *
+   * With `savedRulesOnly`, auto-approve and grants are left out. Those live in
+   * session memory, so a session rebuilt after a restart, or opened by another
+   * process than the one holding the run, holds the host's defaults for them,
+   * which the user may have changed before the call was parked.
    */
-  resolveToolApproval(toolName: string, scope?: string | RequestContext): PermissionPolicy {
+  resolveToolApproval(
+    toolName: string,
+    scope?: string | RequestContext,
+    { savedRulesOnly = false }: { savedRulesOnly?: boolean } = {},
+  ): PermissionPolicy {
     const { threadId, state } =
       typeof scope === 'string' || scope === undefined
         ? { threadId: scope, state: this.state.get() as Record<string, unknown> }
@@ -4984,15 +5006,15 @@ export class Session<TState = unknown> {
     const toolPolicy = rules.tools[toolName];
     if (toolPolicy === 'deny') return 'deny';
 
-    if (state.yolo === true) return 'allow';
+    if (!savedRulesOnly && state.yolo === true) return 'allow';
 
     if (toolPolicy) return toolPolicy;
 
-    if (this.hasToolGrant(toolName, threadId)) return 'allow';
+    if (!savedRulesOnly && this.hasToolGrant(toolName, threadId)) return 'allow';
 
     const category = this.#resolveCategory?.(toolName);
     if (category) {
-      if (this.hasCategoryGrant(category, threadId)) return 'allow';
+      if (!savedRulesOnly && this.hasCategoryGrant(category, threadId)) return 'allow';
       const categoryPolicy = rules.categories[category];
       if (categoryPolicy) return categoryPolicy;
     }
@@ -5193,7 +5215,7 @@ export class Session<TState = unknown> {
     for (const gate of this.approval.list()) {
       if (gate.threadId !== undefined && gate.threadId !== threadId) continue;
       handled.add(address(gate.runId, gate.toolCallId));
-      const policy = this.resolveToolApproval(gate.toolName, threadId);
+      const policy = this.resolveToolApproval(gate.toolName, threadId, { savedRulesOnly: gate.heldElsewhere });
       if (policy === 'ask') continue;
       if (this.run.isAbortRequested()) continue;
       this.approval.respond({
