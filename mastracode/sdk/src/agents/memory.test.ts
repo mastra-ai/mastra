@@ -753,12 +753,13 @@ describe('getDynamicMemory', () => {
   });
 
   it('splits the memory cache by recall scope', async () => {
+    // With thread-scoped OM for the project, only the recall scope tells the two configs apart.
     const {
       memories: [shared, isolated],
-    } = await resolveThreadMemory([
-      { threadId: 'shared' },
-      { threadId: 'isolated', metadata: { recallScope: 'thread' } },
-    ]);
+    } = await resolveThreadMemory(
+      [{ threadId: 'shared' }, { threadId: 'isolated', metadata: { recallScope: 'thread' } }],
+      { projectScope: 'thread' },
+    );
     expect(isolated).not.toBe(shared);
     expect(memoryConstructorMock).toHaveBeenCalledTimes(2);
   });

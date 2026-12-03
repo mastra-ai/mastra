@@ -110,10 +110,13 @@ const isRecallScope = (value: unknown): value is RecallScope => value === 'threa
  * clone's source scope is being read. Thread ids are only unique within one storage, so each
  * controller keeps its own map.
  */
-export type ThreadRecallScopes = Map<string, RecallScope | Promise<RecallScope>>;
+export class ThreadRecallScopes extends Map<string, RecallScope | Promise<RecallScope>> {
+  /** Counts thread deletions, so a scope read that started before one isn't cached after it. */
+  deletions = 0;
+}
 
 export function createThreadRecallScopes(): ThreadRecallScopes {
-  return new Map();
+  return new ThreadRecallScopes();
 }
 
 export interface ThreadStateOptions {
@@ -182,9 +185,11 @@ export function withThreadRecallScope<T>(
       ctx.requestContext.get('controller') as Pick<AgentControllerRequestContext, 'threadId'> | undefined
     )?.threadId;
     if (threadId && getThreadRecallScope(recallScopes, threadId) === undefined) {
+      const deletions = recallScopes.deletions;
       const scope = await resolveRecallScope(recallScopes, threadId, readMetadata);
-      // A new thread's own scope, registered while this read ran, wins.
-      if (getThreadRecallScope(recallScopes, threadId) === undefined) recallScopes.set(threadId, scope);
+      // A scope registered by thread creation while this read ran wins, and a thread deleted
+      // meanwhile isn't cached.
+      if (!recallScopes.has(threadId) && recallScopes.deletions === deletions) recallScopes.set(threadId, scope);
     }
     return resolve(ctx);
   };
@@ -195,9 +200,9 @@ export function withThreadRecallScope<T>(
  * subagent keeps its source's scope, any other new thread takes newThreadRecallScope. The scope is
  * registered before thread_created returns, so the thread's first run already uses it.
  *
- * Only isolated scopes are written, since a thread with no stored scope already shares memory. If
- * that write is lost, the thread stays isolated in this process but shares memory when it is
- * resumed later.
+ * Both scopes are written, so a thread keeps its scope even if its source is deleted later. If
+ * that write is lost, the thread keeps its scope in this process, but a later process reads it
+ * like a thread created before the setting existed.
  */
 function applyNewThreadRecallScope(
   session: Session<Record<string, unknown>>,
@@ -213,7 +218,7 @@ function applyNewThreadRecallScope(
   if (!sourceThreadId) {
     const scope = newThreadRecallScope();
     recallScopes.set(thread.id, scope);
-    return writeIsolatedScope(session, thread.id, scope);
+    return writeRecallScope(session, thread.id, scope);
   }
   const readMetadata: ReadThreadMetadata = async threadId =>
     (await session.thread.getById({ threadId }))?.metadata ?? undefined;
@@ -223,7 +228,7 @@ function applyNewThreadRecallScope(
     scope => {
       if (recallScopes.get(thread.id) !== pending) return; // deleted meanwhile
       recallScopes.set(thread.id, scope);
-      return writeIsolatedScope(session, thread.id, scope);
+      return writeRecallScope(session, thread.id, scope);
     },
     error => {
       // The clone's first run reads its scope from storage instead.
@@ -233,17 +238,18 @@ function applyNewThreadRecallScope(
   );
 }
 
-async function writeIsolatedScope(
+function writeRecallScope(
   session: Session<Record<string, unknown>>,
   threadId: string,
   scope: RecallScope,
 ): Promise<void> {
-  if (scope === 'thread') await session.thread.setSettingOn({ threadId, key: RECALL_SCOPE_KEY, value: scope });
+  return session.thread.setSettingOn({ threadId, key: RECALL_SCOPE_KEY, value: scope });
 }
 
 /**
  * Gives the current thread a new thread's recall scope when it was created at or after
- * createdSince. The startup thread is created before the thread_created subscription exists.
+ * createdSince. The startup thread is created before the thread_created subscription exists. A
+ * thread this controller already has a scope for keeps it, such as one resumed in a new session.
  */
 export async function applyRecallScopeToStartupThread(
   session: Session<Record<string, unknown>>,
@@ -251,8 +257,9 @@ export async function applyRecallScopeToStartupThread(
   options: ThreadStateOptions,
 ): Promise<void> {
   const threadId = session.thread.getId();
-  if (!threadId) return;
+  if (!threadId || options.recallScopes.has(threadId)) return;
   const thread = await session.thread.getById({ threadId });
+  if (options.recallScopes.has(threadId)) return;
   if (!thread || new Date(thread.createdAt).getTime() < createdSince.getTime()) return;
   await applyNewThreadRecallScope(session, thread, options);
 }
@@ -278,6 +285,7 @@ export function attachOMThreadStatePersistence(
     if (event.type === 'thread_deleted' && options) {
       // A new thread can reuse the id.
       options.recallScopes.delete(event.threadId);
+      options.recallScopes.deletions++;
     }
     if (event.type === 'thread_changed' || event.type === 'thread_created') {
       const threadId = event.type === 'thread_changed' ? event.threadId : event.thread.id;
