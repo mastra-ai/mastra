@@ -246,6 +246,11 @@
       "permanent": true
     },
     {
+      "source": "/models/providers/cloudflare-ai-gateway",
+      "destination": "/models/gateways/cloudflare-ai-gateway",
+      "permanent": true
+    },
+    {
       "source": "/models/providers/requesty",
       "destination": "/models/gateways/requesty",
       "permanent": true
