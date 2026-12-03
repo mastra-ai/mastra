@@ -94,7 +94,7 @@ function Column({ title, children }: { title: string; children: ReactNode }) {
 }
 
 const meta: Meta = {
-  title: 'Foundations/Fields on surfaces',
+  title: 'Design System/Foundations/Fields on surfaces',
   parameters: { layout: 'fullscreen' },
 };
 

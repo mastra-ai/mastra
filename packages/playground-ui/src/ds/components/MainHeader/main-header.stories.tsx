@@ -8,7 +8,7 @@ import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
 
 const meta: Meta<typeof MainHeader> = {
-  title: 'Layout/MainHeader',
+  title: 'Design System/Layout/MainHeader',
   component: MainHeader,
   parameters: {
     layout: 'centered',
