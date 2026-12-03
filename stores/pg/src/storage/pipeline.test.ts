@@ -1,6 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { Pool } from 'pg';
+import type { PoolClient, QueryResult } from 'pg';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { PostgresStoreConfig } from '../shared/config';
+import { PinnedClientAdapter, PoolAdapter, TransactionDeadlineError, TransactionRolledBackError } from './client';
+import type { DbClient, TxClient } from './client';
 import { connectionString, TEST_CONFIG } from './test-utils';
 import { PostgresStore } from '.';
 
@@ -45,5 +49,340 @@ describe('the pipeline option of PostgresStore', () => {
       pipeline: true,
     } as PostgresStoreConfig;
     expect(await checkedOutPipeline(connector)).toBe(true);
+  });
+});
+
+// Plain BEGIN does not fail on a live session, so a fake pipelined client stands in for the server.
+describe('a BEGIN sent without waiting that fails', () => {
+  it('fails the statements sent behind it with its error, even when they succeeded, and destroys the connection', async () => {
+    const beginError = new Error('BEGIN failed');
+    const sent: string[] = [];
+    let failBegin: (error: unknown) => void = () => undefined;
+    let released: unknown = 'not released';
+    const client = {
+      pipeline: true,
+      query(sql: string): Promise<QueryResult> {
+        sent.push(sql);
+        if (sql === 'BEGIN') return new Promise((_, reject) => (failBegin = reject));
+        const answered = Promise.resolve({ rows: [{ n: 1 }], rowCount: 1, command: 'SELECT' } as QueryResult);
+        // The statement is answered before BEGIN's error arrives.
+        void answered.then(() => failBegin(beginError));
+        return answered;
+      },
+      release(destroy?: boolean) {
+        released = destroy;
+      },
+    } as unknown as PoolClient;
+    const adapter = new PoolAdapter({ connect: async () => client } as unknown as Pool);
+
+    let statementOutcome: unknown;
+    const outcome = await adapter
+      .tx(async t => {
+        statementOutcome = await t.flight(() => [t.one('SELECT 1 AS n')]).catch((error: unknown) => error);
+        return 'committed';
+      })
+      .catch((error: unknown) => error);
+
+    expect(statementOutcome).toBe(beginError);
+    expect(outcome).toBe(beginError);
+    expect(sent).toEqual(['BEGIN', 'SELECT 1 AS n']);
+    expect(released).toBe(true);
+  });
+});
+
+/** A statement as the checked-out client received it, and how many earlier ones were still unanswered. */
+type Sent = { sql: string; unanswered: number };
+
+/**
+ * Records what each checked-out client of `pool` is asked to send. `unanswered` above 0 means the
+ * statement went out before an earlier reply came back, which only a pipelined connection does.
+ */
+function recordSent(pool: Pool): Sent[] {
+  const sent: Sent[] = [];
+  const recorded = new WeakSet<PoolClient>();
+  const connect = pool.connect.bind(pool) as () => Promise<PoolClient>;
+  pool.connect = (async () => {
+    const client = await connect();
+    if (!recorded.has(client)) {
+      recorded.add(client);
+      const query = client.query.bind(client) as (sql: string, values?: unknown[]) => Promise<unknown>;
+      let unanswered = 0;
+      client.query = ((sql: string, values?: unknown[]) => {
+        sent.push({ sql, unanswered });
+        unanswered++;
+        const answered = () => {
+          unanswered--;
+        };
+        const result = query(sql, values);
+        result.then(answered, answered);
+        return result;
+      }) as PoolClient['query'];
+    }
+    return client;
+  }) as Pool['connect'];
+  return sent;
+}
+
+const sqlOf = (sent: Sent[]) => sent.map(statement => statement.sql);
+
+describe.each([
+  { mode: 'pipelined', pipeline: true },
+  { mode: 'plain', pipeline: false },
+])('transactions on a $mode pool', ({ mode, pipeline }) => {
+  const table = `mastra_pipeline_tx_${mode}`;
+  const insert = `INSERT INTO ${table} (id) VALUES ($1)`;
+  // A user-supplied pool: the store detects pipelining on the clients it checks out.
+  const pool = new Pool({ connectionString, pipeline });
+  const sent = recordSent(pool);
+  const store = new PostgresStore({ id: `pipeline-tx-${mode}`, pool });
+  const db: DbClient = store.db;
+  const admin = new Pool({ connectionString });
+
+  const storedIds = async () =>
+    (await admin.query<{ id: number }>(`SELECT id FROM ${table} ORDER BY id`)).rows.map(row => row.id);
+  const failure = (promise: Promise<unknown>) =>
+    promise.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+  const code = (error: unknown) => (error as { code?: string }).code;
+
+  beforeAll(async () => {
+    await admin.query(`DROP TABLE IF EXISTS ${table}`);
+    await admin.query(`CREATE TABLE ${table} (id int PRIMARY KEY)`);
+  });
+
+  beforeEach(async () => {
+    await admin.query(`DELETE FROM ${table}`);
+    sent.length = 0;
+  });
+
+  afterAll(async () => {
+    await admin.query(`DROP TABLE IF EXISTS ${table}`);
+    await Promise.all([pool.end(), admin.end()]);
+  });
+
+  it('commits what the callback wrote', async () => {
+    await db.tx(async t => {
+      await t.none(insert, [1]);
+      await t.flight(() => [t.none(insert, [2]), t.none(insert, [3])]);
+    });
+    expect(await storedIds()).toEqual([1, 2, 3]);
+    expect(sqlOf(sent).at(-1)).toBe('COMMIT');
+  });
+
+  it('sends BEGIN and the statements behind it without waiting only on a pipelined connection', async () => {
+    await db.tx(t => t.flight(() => [t.none(insert, [1]), t.none(insert, [2])]));
+    expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
+  });
+
+  it('waits for the reply to a BEGIN that sets an isolation level other than read committed', async () => {
+    await db.tx(t => t.flight(() => [t.none(insert, [1]), t.none(insert, [2])]), { isolationLevel: 'repeatable read' });
+    expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 0, 1, 0] : [0, 0, 0, 0]);
+    expect(await storedIds()).toEqual([1, 2]);
+  });
+
+  it('rolls back when the callback throws', async () => {
+    const error = await failure(
+      db.tx(async t => {
+        await t.flight(() => [t.none(insert, [1]), t.none(insert, [2])]);
+        throw new Error('callback failed');
+      }),
+    );
+    expect((error as Error).message).toBe('callback failed');
+    expect(await storedIds()).toEqual([]);
+    expect(sqlOf(sent).at(-1)).toBe('ROLLBACK');
+  });
+
+  it('rolls back when a statement fails', async () => {
+    const error = await failure(
+      db.tx(async t => {
+        await t.none(insert, [1]);
+        await t.none(insert, [1]);
+      }),
+    );
+    expect(code(error)).toBe('23505');
+    expect(await storedIds()).toEqual([]);
+  });
+
+  it("throws a failed statement's error, not the aborted-transaction errors of the statements behind it", async () => {
+    const error = await failure(
+      db.tx(t => t.flight(() => [t.none(insert, [1]), t.none('SELECT 1/0'), t.none(insert, [2])])),
+    );
+    expect(code(error)).toBe('22012');
+    expect(await storedIds()).toEqual([]);
+  });
+
+  it('throws the error that is first in position order, even when it is a check after a statement', async () => {
+    const fenceError = new Error('fence check failed');
+    const error = await failure(
+      db.tx(t =>
+        t.flight(() => {
+          const read = t.one('SELECT 1 AS n');
+          const failing = t.none('SELECT 1/0');
+          // The check rejects only after the later statement's error settled.
+          const check = (async () => {
+            await read;
+            await failing.catch(() => undefined);
+            throw fenceError;
+          })();
+          return [check, failing];
+        }),
+      ),
+    );
+    expect(error).toBe(fenceError);
+  });
+
+  it('returns the results in position order, each as its statement gave it', async () => {
+    const results = await db.tx(t =>
+      t.flight(() => [
+        t.one<{ n: number }>('SELECT 1 AS n'),
+        t.oneOrNone('SELECT 1 WHERE false'),
+        t.any<{ n: number }>('SELECT generate_series(1, 3) AS n'),
+      ]),
+    );
+    expect(results).toEqual([{ n: 1 }, null, [{ n: 1 }, { n: 2 }, { n: 3 }]]);
+  });
+
+  it('throws for a statement issued after the flight function returned', async () => {
+    const error = await failure(
+      db.tx(t =>
+        t.flight(() => [
+          (async () => {
+            await t.one('SELECT 1 AS n');
+            await t.none(insert, [1]);
+          })(),
+        ]),
+      ),
+    );
+    expect((error as Error).message).toMatch(/A flight is open/);
+    expect(await storedIds()).toEqual([]);
+  });
+
+  describe('a commit flight', () => {
+    it('commits with the flight and sends no COMMIT after it', async () => {
+      const results = await db.tx(async t => {
+        await t.none(insert, [1]);
+        return t.flight(() => [t.none(insert, [2]), t.one<{ n: number }>('SELECT 2 AS n')], { commit: true });
+      });
+      expect(results).toEqual([null, { n: 2 }]);
+      expect(await storedIds()).toEqual([1, 2]);
+      expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toHaveLength(1);
+      expect(sqlOf(sent).at(-1)).toBe('COMMIT');
+      if (pipeline) expect(sent.at(-1)!.unanswered).toBe(2);
+    });
+
+    it("throws a failed statement's error and writes nothing", async () => {
+      const error = await failure(
+        db.tx(async t => {
+          await t.none(insert, [1]);
+          await t.flight(() => [t.none(insert, [2]), t.none(insert, [1]), t.none(insert, [3])], { commit: true });
+        }),
+      );
+      expect(code(error)).toBe('23505');
+      expect(error).not.toBeInstanceOf(TransactionRolledBackError);
+      expect(await storedIds()).toEqual([]);
+      // The server answered the pipelined COMMIT with ROLLBACK; without pipelining COMMIT was never sent.
+      expect(sqlOf(sent).slice(-1)).toEqual([pipeline ? 'COMMIT' : 'ROLLBACK']);
+      expect(sqlOf(sent)).not.toContain(pipeline ? 'ROLLBACK' : 'COMMIT');
+      // The connection went back to the pool usable.
+      await db.tx(t => t.none(insert, [4]));
+      expect(await storedIds()).toEqual([4]);
+    });
+
+    it('keeps the data and sends no ROLLBACK when the callback throws after it', async () => {
+      const error = await failure(
+        db.tx(async t => {
+          await t.flight(() => [t.none(insert, [1])], { commit: true });
+          throw new Error('after commit');
+        }),
+      );
+      expect((error as Error).message).toBe('after commit');
+      expect(await storedIds()).toEqual([1]);
+      expect(sqlOf(sent)).not.toContain('ROLLBACK');
+    });
+
+    it('ends the transaction: any later statement throws', async () => {
+      const error = await failure(
+        db.tx(async t => {
+          await t.flight(() => [t.none(insert, [1])], { commit: true });
+          await t.none(insert, [2]);
+        }),
+      );
+      expect((error as Error).message).toMatch(/commit flight ended this transaction/);
+      expect(await storedIds()).toEqual([1]);
+    });
+
+    it('refuses a check wrapped around a statement, before COMMIT is sent', async () => {
+      const error = await failure(
+        db.tx(t => t.flight(() => [t.none(insert, [1]), t.one('SELECT 1 AS n').then(() => null)], { commit: true })),
+      );
+      expect((error as Error).message).toMatch(/exactly the promises of the statements/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toEqual([]);
+    });
+
+    it('refuses a value pg would serialize itself, before COMMIT is sent', async () => {
+      const error = await failure(
+        db.tx(t =>
+          t.flight(() => [t.none(insert, [1]), t.none(`SELECT $1::jsonb`, [{ not: 'serialized' }])], {
+            commit: true,
+          }),
+        ),
+      );
+      expect((error as Error).message).toMatch(/Serialize objects before the flight/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toEqual([]);
+    });
+
+    it('reports a failure the caller swallowed before it instead of committing', async () => {
+      const error = await failure(
+        db.tx(async t => {
+          await t.none(insert, [1]);
+          await t.none('SELECT 1/0').catch(() => undefined);
+          await t.flight(() => [t.none(insert, [2])], { commit: true });
+        }),
+      );
+      expect(code(error)).toBe('22012');
+      expect(await storedIds()).toEqual([]);
+    });
+  });
+
+  describe('a transaction with a deadline', () => {
+    it('runs its statements one at a time and commits', async () => {
+      await db.tx(t => t.flight(() => [t.none(insert, [1]), t.none(insert, [2])], { commit: true }), {
+        deadlineAt: Date.now() + 10_000,
+      });
+      expect(await storedIds()).toEqual([1, 2]);
+      expect(sent.every(statement => statement.unanswered === 0)).toBe(true);
+    });
+
+    it('still stops a statement at the deadline', async () => {
+      const error = await failure(
+        db.tx(t => t.flight(() => [t.none(insert, [1]), t.none('SELECT pg_sleep(2)')]), {
+          deadlineAt: Date.now() + 500,
+        }),
+      );
+      expect(error).toBeInstanceOf(TransactionDeadlineError);
+      expect(await storedIds()).toEqual([]);
+    });
+  });
+
+  it('runs flights one statement at a time on a pinned client', async () => {
+    const client = await pool.connect();
+    try {
+      const pinned = new PinnedClientAdapter(pool, client);
+      const run = (fn: (t: TxClient) => Promise<unknown>) => pinned.tx(fn);
+      await run(t => t.flight(() => [t.none(insert, [1]), t.none(insert, [2])], { commit: true }));
+      const error = await failure(
+        run(t => t.flight(() => [t.none(insert, [3]), t.none(insert, [1])], { commit: true })),
+      );
+      expect(code(error)).toBe('23505');
+      expect(await storedIds()).toEqual([1, 2]);
+      expect(sent.every(statement => statement.unanswered === 0)).toBe(true);
+      expect(sqlOf(sent).slice(-3)).toEqual([insert, insert, 'ROLLBACK']);
+    } finally {
+      client.release();
+    }
   });
 });
