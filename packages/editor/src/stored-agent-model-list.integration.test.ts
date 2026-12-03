@@ -1,13 +1,15 @@
 import { LLMock } from '@copilotkit/aimock';
 import { Mastra } from '@mastra/core/mastra';
+import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
-import type { StorageModelListEntry } from '@mastra/core/storage';
+import type { StorageConditionalField, StorageModelConfig, StorageModelListEntry } from '@mastra/core/storage';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { MastraEditor } from './index';
 
 const PRIMARY = 'gpt-6-luna';
 const FALLBACK = 'gpt-6.2-sol';
+const EDITED = 'gpt-5-mini';
 const FALLBACK_REPLY = 'answered by the fallback model';
 
 const entry = (modelId: string, rest: Partial<StorageModelListEntry> = {}): StorageModelListEntry => ({
@@ -50,21 +52,25 @@ describe('stored agent with a model list', () => {
     vi.unstubAllEnvs();
   });
 
-  async function storedAgent(modelList: StorageModelListEntry[]) {
+  async function saveStoredAgent(
+    modelList: StorageModelListEntry[],
+    model: StorageConditionalField<StorageModelConfig> = {
+      provider: modelList[0]!.provider,
+      name: modelList[0]!.modelId,
+    },
+  ) {
     const storage = new InMemoryStore();
     const editor = new MastraEditor();
     new Mastra({ logger: false, storage, editor });
     const agents = await storage.getStore('agents');
     await agents!.create({
-      agent: {
-        id: 'release-notes',
-        name: 'Release notes',
-        instructions: 'Be brief.',
-        model: { provider: modelList[0]!.provider, name: modelList[0]!.modelId },
-        modelList,
-      },
+      agent: { id: 'release-notes', name: 'Release notes', instructions: 'Be brief.', model, modelList },
     });
-    const agent = await editor.agent.getById('release-notes');
+    return editor;
+  }
+
+  async function storedAgent(...args: Parameters<typeof saveStoredAgent>) {
+    const agent = await (await saveStoredAgent(...args)).agent.getById('release-notes');
     if (!agent) throw new Error('stored agent did not load');
     return agent;
   }
@@ -126,5 +132,35 @@ describe('stored agent with a model list', () => {
 
     expect(result.text).toBe(FALLBACK_REPLY);
     expect(bodiesTo(gatewayModel)[0]?.reasoning).toMatchObject({ effort: 'high' });
+  });
+
+  // Studio's stored agent form edits the single model and sends the list back unchanged.
+  it('runs the model an edit saved without the list ahead of that list', async () => {
+    llm.on({ model: EDITED }, { content: FALLBACK_REPLY });
+    const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK)]);
+
+    const agent = await editor.agent.update({ id: 'release-notes', model: { provider: 'openai', name: EDITED } });
+    const result = await agent.generate('Summarize the release.');
+
+    expect(result.text).toBe(FALLBACK_REPLY);
+    expect(modelsTried()).toEqual([EDITED]);
+  });
+
+  it('keeps choosing a conditional model from the request context', async () => {
+    llm.on({ endpoint: 'chat' }, { content: FALLBACK_REPLY });
+    const agent = await storedAgent(
+      [entry(PRIMARY), entry(FALLBACK)],
+      [
+        { value: { provider: 'openai', name: PRIMARY } },
+        {
+          value: { provider: 'openai', name: FALLBACK },
+          rules: { operator: 'AND', conditions: [{ field: 'tier', operator: 'equals', value: 'premium' }] },
+        },
+      ],
+    );
+
+    await agent.generate('Summarize the release.', { requestContext: new RequestContext([['tier', 'premium']]) });
+
+    expect(modelsTried()).toEqual([FALLBACK]);
   });
 });
