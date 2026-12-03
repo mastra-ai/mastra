@@ -20,13 +20,17 @@ const slowView: SavedViewState = {
   filters: [{ fieldId: 'duration', value: '5000' }],
 };
 
-/** A store that keeps views in memory and rejects a name already used on the page. */
+const newestUpdatedFirst = (left: SavedViewRecord, right: SavedViewRecord) =>
+  Date.parse(right.updatedAt) - Date.parse(left.updatedAt);
+
+/** A store that keeps views in memory, lists them newest-updated first and rejects a name already used on the page. */
 function createSource(initial: SavedViewRecord[] = []) {
   let records = [...initial];
   let clock = 0;
   const stamp = () => new Date(Date.UTC(2026, 9, 1, 0, 0, (clock += 1))).toISOString();
   const source: SavedViewsSource = {
-    list: async (page: SavedViewPage) => records.filter(record => record.state.page === page),
+    list: async (page: SavedViewPage) =>
+      records.filter(record => record.state.page === page).toSorted(newestUpdatedFirst),
     create: async ({ name, state }) => {
       if (records.some(record => record.name === name)) throw new SavedViewNameTakenError();
       const record = { id: `view-${records.length + 1}`, name, state, updatedAt: stamp() };
@@ -88,6 +92,32 @@ describe('useSavedViewRecords', () => {
       await act(() => result.current?.create({ name: 'Slow', state: slowView }));
 
       await waitFor(() => expect(result.current?.records.map(record => record.name)).toEqual(['Slow', 'Errors']));
+    });
+  });
+
+  describe('when an older view is updated before the list refreshes', () => {
+    it('moves it to the top, newest-updated first', async () => {
+      const older: SavedViewRecord = {
+        id: 'view-older',
+        name: 'Slow',
+        state: slowView,
+        updatedAt: '2026-09-01T00:00:00.000Z',
+      };
+      const source = createSource([errors, older]);
+      let holdListing = false;
+      const slowToRefresh: SavedViewsSource = {
+        ...source,
+        list: page => (holdListing ? new Promise<SavedViewRecord[]>(() => {}) : source.list(page)),
+      };
+      const { result } = renderHook(() => useSavedViewRecords({ source: slowToRefresh, page: 'traces' }), {
+        wrapper: Wrapper,
+      });
+      await waitFor(() => expect(result.current?.records.map(record => record.name)).toEqual(['Errors', 'Slow']));
+
+      holdListing = true;
+      await act(() => result.current?.update('view-older', { name: 'Slow runs' }));
+
+      await waitFor(() => expect(result.current?.records.map(record => record.name)).toEqual(['Slow runs', 'Errors']));
     });
   });
 

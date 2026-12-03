@@ -6,6 +6,16 @@ import type { SavedViewRecord, SavedViewsSource } from './saved-views-source';
 const NO_SCOPE: readonly unknown[] = [];
 const NO_RECORDS: SavedViewRecord[] = [];
 
+const newestUpdatedFirst = (left: SavedViewRecord, right: SavedViewRecord) =>
+  Date.parse(right.updatedAt) - Date.parse(left.updatedAt);
+
+/**
+ * The list with `record` written in, kept newest-updated first like `SavedViewsSource.list`, so an updated view
+ * moves to the top before the refetch lands (or when it fails).
+ */
+const upsertRecord = (list: SavedViewRecord[], record: SavedViewRecord) =>
+  [record, ...list.filter(item => item.id !== record.id)].toSorted(newestUpdatedFirst);
+
 export type UseSavedViewRecordsArgs = {
   /** Where the views are stored; without one there is nothing to list or write. */
   source?: SavedViewsSource;
@@ -47,11 +57,7 @@ export function useSavedViewRecords({
   if (!source) return undefined;
 
   const storeRecord = (record: SavedViewRecord) =>
-    queryClient.setQueryData<SavedViewRecord[]>(queryKey, (list = []) =>
-      list.some(item => item.id === record.id)
-        ? list.map(item => (item.id === record.id ? record : item))
-        : [record, ...list],
-    );
+    queryClient.setQueryData<SavedViewRecord[]>(queryKey, (list = []) => upsertRecord(list, record));
 
   const write = async <T>(task: () => Promise<T>): Promise<T> => {
     try {
