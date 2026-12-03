@@ -144,7 +144,7 @@ export interface OMSession {
   thread?: {
     getId: () => string | null;
     getById?: (input: { threadId: string }) => Promise<{ metadata?: Record<string, unknown> } | null>;
-    setSettingsOn?: (input: { threadId: string; settings: Record<string, unknown> }) => Promise<void>;
+    setSettingOn?: (input: { threadId: string; key: string; value: unknown }) => Promise<void>;
   };
 }
 
