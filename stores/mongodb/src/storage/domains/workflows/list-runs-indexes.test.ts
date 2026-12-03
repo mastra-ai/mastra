@@ -693,6 +693,34 @@ describe('MongoDB workflow run filter indexes', () => {
       }
     });
 
+    it('refuses a configured name that the database already uses for other keys', async () => {
+      const dbName = uniqueDbName('name-taken');
+      const name = 'shared_index_name';
+      const store = configuredStore(dbName, [
+        { collection: TABLE_WORKFLOW_SNAPSHOT, keys: resourceCompound, options: { name, unique: true } },
+      ]);
+      const client = new MongoClient(URI);
+      try {
+        const collection = client.db(dbName).collection(TABLE_WORKFLOW_SNAPSHOT);
+        await collection.createIndex({ run_id: 1 }, { name });
+
+        const failure: unknown = await store.init().then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+
+        expect(failure).toBeInstanceOf(MastraError);
+        expect((failure as Error).message).toContain(name);
+        // The index that owned the name is left with its own keys; nothing was replaced.
+        const existing = await collection.indexes();
+        expect(existing.find(index => index.name === name)?.key).toEqual({ run_id: 1 });
+      } finally {
+        await store.close();
+        await client.close();
+        await dropDatabase(dbName);
+      }
+    });
+
     it('creates only the configured index when default creation is off', async () => {
       const dbName = uniqueDbName('skip-defaults');
       const store = configuredStore(dbName, resourceUnique, true);
