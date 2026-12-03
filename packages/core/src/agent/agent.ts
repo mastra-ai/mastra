@@ -13669,7 +13669,10 @@ export class Agent<
             ? () => durableRunSignalsStore({ mastra: this.#mastra, runId, input: workflowInput, requestContext })
             : undefined,
           // The recovering process holds no call-time processors, so only the run's own marker decides.
-          produced: this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true),
+          ...(this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true)
+            ? // Local subscribers get the recovered stream's start from the local copy, as for a produced resume.
+              { produced: true, resumes: true }
+            : {}),
         },
       );
       this.executionEngine.assertRecoveryActive();
@@ -16876,6 +16879,9 @@ export class Agent<
             ? () => durableRunSignalsStore({ mastra: this.#mastra, runId, input: persistedInput })
             : undefined,
           produced,
+          // Local subscribers get the resumed stream's start from the local copy; followers elsewhere get the copy
+          // #publishProducedStart writes. A relayed stream keeps the relay's own rule.
+          ...(produced ? { resumes: true } : {}),
         },
       );
       return registered && { ...registered, produced, continued: false };

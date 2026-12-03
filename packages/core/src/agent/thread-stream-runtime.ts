@@ -997,6 +997,11 @@ type AgentThreadRunClaim = {
   resolveSignalsStore?: () => Promise<ThreadSignalsStore | undefined> | undefined;
   /** The run's producers write the new stream to the thread; see {@link AgentThreadRunRecord.produced}. */
   produced?: boolean;
+  /**
+   * The new stream carries on a run that already ran, in a process that may never have held it: local subscribers get
+   * a synthetic `start` for it, as for a later stream of a run this process registered before.
+   */
+  resumes?: boolean;
 };
 
 export type AgentThreadStrictRegistrationOptions = AgentThreadRunClaim & {
@@ -6859,7 +6864,7 @@ export class AgentThreadStreamRuntime {
       pubsub,
       key,
       streamId,
-      streamSeq > 1,
+      streamSeq > 1 || registrationOptions?.resumes === true,
       () => record.generation,
       registrationOptions?.produced === true,
     );
