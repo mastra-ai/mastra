@@ -662,9 +662,8 @@ describe('the goal step on a worker that executed no other step of the run', () 
     expect(goalSignalChunks(chunks)).toHaveLength(1);
   }, 30_000);
 
-  // The signal must not go out unprocessed for an agent whose processors that process cannot list.
-  // goal-core swallows a failed signal write, as plain does, so the goal step goes on; finalize then
-  // needs the same processors and fails the run.
+  // The signal must not go out unprocessed for an agent whose processors that process cannot list. The
+  // failed rebuild fails the goal step, and with it the run.
   it('publishes no unprocessed signal and fails the run when the processors cannot be listed there', async () => {
     const modelCalls: string[] = [];
     const seen: Array<{ host: string; type: string }> = [];
@@ -687,6 +686,67 @@ describe('the goal step on a worker that executed no other step of the run', () 
     const errors = chunks.filter(chunk => chunk.type === 'error');
     expect(errors).toHaveLength(1);
     expect(JSON.stringify(errors[0])).toContain('Failed to rebuild processor pipeline');
+  }, 30_000);
+
+  // goal-core skipped every failed signal write as a transport error, so a rebuild that failed only in
+  // the goal step was lost there and the run finished once finalize rebuilt the processors.
+  it('fails the step when only its own rebuild of the processors fails', async () => {
+    const modelCalls: string[] = [];
+    const { chunks, tail } = await runOnWorker(
+      (host, gate, { storage }) => ({
+        model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+        memory: new MockMemory({ storage }),
+        goal: passingGoal(),
+        outputProcessors: () => {
+          // Only the goal step's writer fails to list them; finalize's rebuild succeeds.
+          if (host === 'B' && new Error().stack?.includes('resolveOutputPipeline')) {
+            throw new Error('processor config store unreachable');
+          }
+          return [rewriting('redact', 'Paris', '[city]', [], host)];
+        },
+      }),
+      { memory: THREAD },
+      { before: setObjective },
+    );
+
+    expect(modelCalls).toEqual(['A']);
+    expect(goalSignals(tail)).toEqual([]);
+    const errors = chunks.filter(chunk => chunk.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(JSON.stringify(errors[0])).toContain('Failed to rebuild processor pipeline');
+    expect(chunks.at(-1)?.type).not.toBe('finish');
+  }, 30_000);
+
+  // As on plain, the signal is already in the transcript, so a failed publish of it is skipped.
+  it('goes on when publishing its feedback signal fails', async () => {
+    const modelCalls: string[] = [];
+    const { chunks, full, tail } = await runOnWorker(
+      (host, gate, { storage, pubsub }) => {
+        if (host === 'A') {
+          const publish = pubsub.publish.bind(pubsub);
+          vi.spyOn(pubsub, 'publish').mockImplementation(async (topic: string, event: any) => {
+            if (event?.data?.type === 'data-signal' && JSON.stringify(event.data).includes('goal-judge')) {
+              throw new Error('broker unavailable');
+            }
+            return publish(topic, event);
+          });
+        }
+        return {
+          model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+          memory: new MockMemory({ storage }),
+          goal: passingGoal(),
+          outputProcessors: [rewriting('redact', 'Paris', '[city]', [], host)],
+        };
+      },
+      { memory: THREAD },
+      { before: setObjective },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A']);
+    expect(goalSignals(tail)).toEqual([]);
+    expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+    expect(chunks.at(-1)?.type).toBe('finish');
   }, 30_000);
 });
 

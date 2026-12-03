@@ -9,7 +9,7 @@ import { emitChunkEvent } from '../../stream-adapter';
 import type { DurableAgenticWorkflowInput } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { pipelineRequestContext, publishProcessedChunk, resolveOutputPipeline } from '../../utils/output-pipeline';
-import { restoreCustomContext, restoreRequestContext } from '../../utils/resolve-runtime';
+import { DurableProcessorRebuildError, restoreCustomContext, restoreRequestContext } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
@@ -135,6 +135,8 @@ export function createDurableGoalStep() {
               });
             }
           : undefined,
+        // A failed rebuild fails the step; a failed publish stays best effort, as on plain.
+        isFatalSignalWriteError: error => error instanceof DurableProcessorRebuildError,
         // Marked processed: plain enqueues the goal's status chunks past the output processors. A process
         // without the call's own outputProcessors leaves every chunk to the reader, unmarked.
         emitChunk: chunk => {
