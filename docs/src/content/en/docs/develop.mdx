@@ -43,11 +43,7 @@ Periodically update the skill to get the latest guidance:
 npx skills update mastra
 ```
 
-Starting with `@mastra/core` 1.87, the npm package also includes the `mastra` skill under `skills/mastra`. Upgrade older projects first. Use this or the installation above, not both, so your agent has one copy of the skill. Skills tooling that reads skills from installed dependencies, such as `npx skills experimental_sync`, picks it up from your project:
-
-```bash npm2yarn
-npx skills experimental_sync
-```
+The `@mastra/core` package includes the `mastra` skill, so tools that sync skills from installed packages, such as [`skills`](https://github.com/vercel-labs/skills#sync-skills-from-npm-packages) and [pnpm](https://pnpm.io/agent-skills), can use it.
 
 :::note
 

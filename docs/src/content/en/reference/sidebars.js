@@ -494,7 +494,6 @@ const sidebars = {
       label: 'Observability',
       collapsed: true,
       items: [
-        { type: 'doc', id: 'observability/dashboards', label: 'Dashboard and saved view schemas' },
         {
           type: 'category',
           label: 'Feedback',
