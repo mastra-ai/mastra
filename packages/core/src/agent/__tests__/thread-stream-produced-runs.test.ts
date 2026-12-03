@@ -1010,3 +1010,50 @@ describe('recovery superseding an execution that stalled', () => {
     expect(follower.texts()).toEqual([ANSWER]);
   }, 60_000);
 });
+
+describe('a thread publish that fails', () => {
+  // Inside the model stream the failure enters the step's retry, which starts its attempt again with a new
+  // step-start. The answer reaches followers once.
+  it('in the model stream retries the step, and followers get the answer once', async () => {
+    const c = await cluster({ toolCalls: 0 });
+    const api = await c.boot('api', { workers: false });
+    const worker = await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    let failed = false;
+    worker.connection.failPublish = (topic, event) => {
+      const part = (event.data as { type?: string; part?: { type?: string } })?.part;
+      if (failed || !topic.startsWith('agent.thread-stream.') || part?.type !== 'text-delta') return false;
+      failed = true;
+      return true;
+    };
+
+    // A model gets no retry unless the call asks for one.
+    await startRun(api.agent, c.threadId, { modelSettings: { maxRetries: 1 } });
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(failed).toBe(true);
+    expect(follower.texts()).toEqual([ANSWER]);
+    expect(follower.types().filter(type => type === 'error')).toEqual([]);
+  }, 60_000);
+
+  // The tool-call step logs and swallows a failed tool-result publish, as it did for the run stream: run-stream
+  // readers and followers miss the same chunk, and the run goes on.
+  it('of a tool result is swallowed, and the run goes on', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    const worker = await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    worker.connection.failPublish = (topic, event) =>
+      topic.startsWith('agent.thread-stream.') &&
+      (event.data as { part?: { type?: string } })?.part?.type === 'tool-result';
+    c.openTools();
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(follower.texts()).toEqual([ANSWER]);
+    expect(follower.parts.filter(part => part.type === 'tool-result')).toEqual([]);
+    expect(reader.parts.filter(part => part.type === 'tool-result')).toEqual([]);
+  }, 60_000);
+});
