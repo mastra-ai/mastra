@@ -1444,7 +1444,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await sequences.getSequence({ pageId: page.id })).toMatchObject({ itemSchema: 'not-declared-anywhere' });
       });
 
-      it('stores properties at 5,000 levels and refuses 5,001 with a typed error before encoding', async () => {
+      it('stores properties at 2,500 levels and refuses 2,501 with a typed error before encoding', async () => {
         const { store, scope, sequences } = await setup();
         const page = await store.createPage({ parentId: scope.id, name: 'Depth', provenance: host });
         await sequences.markSequence({ pageId: page.id });
@@ -1460,22 +1460,22 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
             writtenBy: importer,
           });
         };
-        const created = await write(5000);
+        const created = await write(2500);
         expect(created.status).toBe('created');
-        expect((await write(5000)).status).toBe('unchanged');
+        expect((await write(2500)).status).toBe('unchanged');
         expect(await sequences.getItem({ sequenceId: page.id, id: created.item.id, read: 'all' })).not.toBeNull();
-        const refusal = await write(5001).then(
+        const refusal = await write(2501).then(
           () => null,
           error => ({ name: error.name, field: error.field, message: error.message }),
         );
         expect(refusal).toEqual({
           name: 'KnowledgeSequenceItemInvalidError',
           field: 'properties',
-          message: "A sequence item's properties nest at most 5000 levels.",
+          message: "A sequence item's properties nest at most 2500 levels.",
         });
         expect(
           (await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10 })).items.map(i => i.externalId),
-        ).toEqual(['depth-5000']);
+        ).toEqual(['depth-2500']);
       });
 
       it('takes free-form properties nested within the depth and byte limits, and replays them unchanged', async () => {

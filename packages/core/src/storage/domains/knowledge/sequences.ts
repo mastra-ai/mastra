@@ -38,7 +38,7 @@ export const MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS = 10;
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE = 300;
 /** At most this many bytes of an item's properties, serialized as JSON. */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES = 16 * 1024;
-const MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH = 5000;
+const MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH = 2500;
 /** At most this many types in one `types` read filter. */
 export const MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER = 20;
 
