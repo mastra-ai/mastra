@@ -131,7 +131,17 @@ function boardEvent(value: unknown, label: string): BoardEventFacts {
   if (!isPlainObject(value)) throw new FactoryRuleValidationError(`${label} event must be an object.`);
   assertExactKeys(
     value,
-    ['type', 'reason', 'labels', 'assignees', 'pullRequest', 'pullRequestTrusted', 'actorTrusted', 'closedIssue'],
+    [
+      'type',
+      'reason',
+      'labels',
+      'assignees',
+      'pullRequest',
+      'pullRequestTrusted',
+      'actorTrusted',
+      'pullRequestWorking',
+      'closedIssue',
+    ],
     `${label} event`,
   );
   const type = enumValue(value.type, STATUS_EVENTS, `${label} event type`);
@@ -148,6 +158,9 @@ function boardEvent(value: unknown, label: string): BoardEventFacts {
   if (value.actorTrusted !== undefined && typeof value.actorTrusted !== 'boolean') {
     throw new FactoryRuleValidationError(`${label} event actorTrusted must be a boolean.`);
   }
+  if (value.pullRequestWorking !== undefined && typeof value.pullRequestWorking !== 'boolean') {
+    throw new FactoryRuleValidationError(`${label} event pullRequestWorking must be a boolean.`);
+  }
   if (value.pullRequest !== undefined && (typeof value.pullRequest !== 'string' || value.pullRequest.length === 0)) {
     throw new FactoryRuleValidationError(`${label} event pullRequest must be a non-empty string.`);
   }
@@ -159,6 +172,7 @@ function boardEvent(value: unknown, label: string): BoardEventFacts {
     ...(typeof value.pullRequest === 'string' ? { pullRequest: value.pullRequest } : {}),
     ...(typeof value.pullRequestTrusted === 'boolean' ? { pullRequestTrusted: value.pullRequestTrusted } : {}),
     ...(typeof value.actorTrusted === 'boolean' ? { actorTrusted: value.actorTrusted } : {}),
+    ...(typeof value.pullRequestWorking === 'boolean' ? { pullRequestWorking: value.pullRequestWorking } : {}),
     ...(value.closedIssue !== undefined ? { closedIssue: closedIssueFacts(value.closedIssue, label) } : {}),
   };
 }

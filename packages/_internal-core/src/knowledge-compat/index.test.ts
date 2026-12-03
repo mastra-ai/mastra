@@ -6,6 +6,7 @@ import {
   compareKnowledgeSearchHits,
   createKnowledgePagesCoreLoader,
   inspectKnowledgePagesSchema,
+  knowledgeSearchWords,
   legacyKnowledgeTablesToDrop,
 } from './index';
 
@@ -157,5 +158,31 @@ describe('search hit order', () => {
         .sort(compareKnowledgeSearchHits)
         .map(h => h.id),
     ).toEqual(['a', 'b', '\uE000', '\u{10000}']);
+  });
+});
+
+describe('search words', () => {
+  it('counts word length in characters, not UTF-16 units', () => {
+    const emoji = '\u{1F600}'.repeat(128);
+    expect(knowledgeSearchWords(`a ${emoji}`)).toEqual(['a', emoji]);
+    expect(() => knowledgeSearchWords(`${emoji}\u{1F600}`)).toThrow(/at most 128 characters; one word has 129/);
+  });
+
+  it('counts the word as typed, before lowercasing lengthens it', () => {
+    const dotted = '\u0130'.repeat(128);
+    expect(knowledgeSearchWords(dotted)).toEqual([dotted.toLowerCase()]);
+    expect(() => knowledgeSearchWords(`${dotted}\u0130`)).toThrow(/one word has 129$/);
+  });
+
+  it('keeps splitting, lowercasing and deduplicating as before', () => {
+    expect(knowledgeSearchWords('  Refund  refund POLICY\tpolicy\nrefunds ')).toEqual(['refund', 'policy', 'refunds']);
+    expect(knowledgeSearchWords('   ')).toEqual([]);
+  });
+
+  it('refuses an over-long word anywhere in the query, even after 16 distinct words', () => {
+    const words = Array.from({ length: 16 }, (_, i) => `w${i}`);
+    expect(knowledgeSearchWords([...words, 'x'.repeat(128)].join(' '))).toEqual(words);
+    expect(() => knowledgeSearchWords([...words, 'x'.repeat(129)].join(' '))).toThrow(/one word has 129$/);
+    expect(() => knowledgeSearchWords([...words, 'w0', 'x'.repeat(129)].join(' '))).toThrow(/one word has 129$/);
   });
 });

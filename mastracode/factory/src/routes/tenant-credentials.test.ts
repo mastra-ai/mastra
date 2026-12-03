@@ -17,12 +17,8 @@ const { refreshToken, getApiKeyFromCreds } = vi.hoisted(() => ({
   refreshToken: vi.fn(),
   getApiKeyFromCreds: vi.fn(),
 }));
-vi.mock('@mastra/code-sdk/auth/storage', () => ({
-  PROVIDER_DEFAULT_MODELS: {
-    anthropic: 'anthropic/claude-fable-5',
-    'openai-codex': 'openai/gpt-5.6-sol',
-    xai: 'xai/grok-4.5',
-  },
+vi.mock('@mastra/code-sdk/auth/storage', async importOriginal => ({
+  ...(await importOriginal<typeof import('@mastra/code-sdk/auth/storage')>()),
   getOAuthProvider: (id: string) =>
     id === 'anthropic' || id === 'xai'
       ? {
@@ -33,6 +29,7 @@ vi.mock('@mastra/code-sdk/auth/storage', () => ({
       : undefined,
 }));
 
+import { createPlaintextFactorySecretEncryption } from '../secret-encryption.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import {
@@ -233,6 +230,128 @@ describe('TenantCredentialStore', () => {
   });
 });
 
+describe('TenantCredentialStore with two Claude subscriptions', () => {
+  const FIRST = { type: 'oauth', refresh: 'r-first', access: 'a-first', expires: Date.now() + 3_600_000 } as const;
+  const SECOND = { type: 'oauth', refresh: 'r-second', access: 'a-second', expires: Date.now() + 3_600_000 } as const;
+
+  async function signInTwice(second: typeof SECOND | typeof EXPIRED_OAUTH = SECOND) {
+    await seed.credentials.addAccount(USER_TENANT, 'anthropic', FIRST, { label: 'work@example.com' });
+    await seed.credentials.addAccount(USER_TENANT, 'anthropic', second);
+    const [first, added] = await seed.credentials.listAccounts(ORG, USER);
+    const store = new TenantCredentialStore(ORG, USER, seed.credentials, 'user');
+    await store.ensureFresh();
+    return { store, firstId: first!.id, secondId: added!.id };
+  }
+
+  it('offers both subscriptions to rotation in sign-in order, starting on the first', async () => {
+    const { store, firstId, secondId } = await signInTwice();
+
+    expect(store.listAccounts('anthropic')).toMatchObject([
+      { id: firstId, label: 'work@example.com', active: true, access: 'a-first' },
+      { id: secondId, label: 'Account 2', active: false, access: 'a-second' },
+    ]);
+    expect(store.getActiveAccount('anthropic')?.id).toBe(firstId);
+    expect(store.listAccounts('openai')).toEqual([]);
+  });
+
+  it('reads the stored rows once to refresh both the credentials and the subscriptions', async () => {
+    await seed.credentials.setCredential(USER_TENANT, 'openai', { type: 'api_key', key: 'user-key' });
+    await seed.credentials.addAccount(USER_TENANT, 'anthropic', FIRST);
+    await seed.credentials.addAccount(USER_TENANT, 'anthropic', SECOND);
+    const store = new TenantCredentialStore(ORG, USER, seed.credentials, 'user');
+    const queries = vi.spyOn(seed.storage.ops, 'findMany');
+    onTestFinished(() => queries.mockRestore());
+
+    await store.ensureFresh();
+
+    // The user's rows and the org's rows: SQL cannot match both in one query.
+    expect(queries).toHaveBeenCalledTimes(2);
+    expect(store.getStoredApiKey('openai')).toBe('user-key');
+    expect(store.listAccounts('anthropic').map(account => account.access)).toEqual(['a-first', 'a-second']);
+  });
+
+  it('serves later model calls from the subscription rotation switched to', async () => {
+    const { store, secondId } = await signInTwice();
+    expect(store.activateAccount('anthropic', secondId)?.id).toBe(secondId);
+
+    expect(store.getActiveAccount('anthropic')?.id).toBe(secondId);
+    expect(store.get('anthropic')).toMatchObject({ access: 'a-second' });
+    await expect(store.getApiKey('anthropic')).resolves.toBe('a-second');
+  });
+
+  it('starts over on the first subscription when the active one was removed elsewhere', async () => {
+    const { store, secondId } = await signInTwice();
+    store.activateAccount('anthropic', secondId);
+    await seed.credentials.removeAccount(USER_TENANT, 'anthropic', secondId);
+
+    await expect(store.getApiKey('anthropic')).resolves.toBe('a-first');
+    expect(store.getActiveAccount('anthropic')?.label).toBe('work@example.com');
+  });
+
+  it('refreshes an expired second subscription without spending the first one', async () => {
+    const { store, secondId } = await signInTwice(EXPIRED_OAUTH);
+    refreshToken.mockResolvedValue({ refresh: 'r-new', access: 'a-new', expires: Date.now() + 3_600_000 });
+
+    await expect(store.getApiKey('anthropic', secondId)).resolves.toBe('a-new');
+    expect(refreshToken).toHaveBeenCalledTimes(1);
+    expect(refreshToken).toHaveBeenCalledWith(expect.objectContaining({ refresh: 'r-old' }));
+    expect(store.listAccounts('anthropic').map(account => account.access)).toEqual(['a-first', 'a-new']);
+    expect(await seed.credentials.getCredential(USER_TENANT, 'anthropic')).toMatchObject({ access: 'a-first' });
+  });
+
+  it('replaces a rejected token on the subscription that served it', async () => {
+    const { store, secondId } = await signInTwice();
+    refreshToken.mockResolvedValue({ refresh: 'r-2', access: 'a-2', expires: Date.now() + 3_600_000 });
+    await store.getApiKey('anthropic', secondId);
+
+    await expect(store.forceRefreshActiveAccount('anthropic', secondId)).resolves.toBe('a-2');
+    expect(refreshToken).toHaveBeenCalledWith(expect.objectContaining({ refresh: 'r-second' }));
+    expect(store.listAccounts('anthropic').map(account => account.access)).toEqual(['a-first', 'a-2']);
+  });
+
+  it('serves nothing for a subscription removed mid-request rather than another one', async () => {
+    const { store, secondId } = await signInTwice();
+    await seed.credentials.removeAccount(USER_TENANT, 'anthropic', secondId);
+
+    await expect(store.getApiKey('anthropic', secondId)).resolves.toBeUndefined();
+    expect(store.listAccounts('anthropic').map(account => account.id)).not.toContain(secondId);
+  });
+
+  // A server still on the previous release saves an API key by rewriting `type` and
+  // `data` only: it predates `extra_accounts`, so during a rolling deploy or after a
+  // rollback the second subscription stays in the row.
+  it('drops the cached subscriptions once an implicit read finds an API key saved over them', async () => {
+    const { store } = await signInTwice();
+    await seed.credentials.setCredential(USER_TENANT, 'anthropic', { type: 'api_key', key: 'sk-user' });
+
+    await expect(store.getApiKey('anthropic')).resolves.toBe('sk-user');
+    expect(store.listAccounts('anthropic')).toEqual([]);
+    expect(store.get('anthropic')).toEqual({ type: 'api_key', key: 'sk-user' });
+  });
+
+  it('calls the model with the API key a server on the previous release saved, not a leftover subscription', async () => {
+    const { secondId } = await signInTwice();
+    const apiKey = { type: 'api_key', key: 'sk-user' } as const;
+    await seed.storage.ops.updateMany(
+      'model_provider_credentials',
+      { org_id: ORG, user_id: USER, provider: 'anthropic' },
+      {
+        type: apiKey.type,
+        data: await createPlaintextFactorySecretEncryption().encrypt(apiKey),
+        updated_at: new Date(),
+        refresh_failed_at: null,
+      },
+    );
+    const store = new TenantCredentialStore(ORG, USER, seed.credentials, 'user');
+    await store.ensureFresh();
+
+    expect(store.listAccounts('anthropic')).toEqual([]);
+    expect(store.get('anthropic')).toEqual(apiKey);
+    await expect(store.getApiKey('anthropic')).resolves.toBe('sk-user');
+    await expect(store.getApiKey('anthropic', secondId)).resolves.toBeUndefined();
+  });
+});
+
 describe('registerTenantCredentialResolver', () => {
   it('wires the SDK resolver to tenant stores derived from the request context', async () => {
     await seed.credentials.setCredential(USER_TENANT, 'openai', { type: 'api_key', key: 'user-key' });
@@ -273,7 +392,7 @@ describe('registerTenantCredentialResolver', () => {
 
   it('does not sink a run when scoped snapshot priming fails', async () => {
     const error = new Error('storage unavailable');
-    vi.spyOn(seed.credentials, 'listCredentials').mockRejectedValueOnce(error);
+    vi.spyOn(seed.credentials, 'listCredentialsWithAccounts').mockRejectedValueOnce(error);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     registerTenantCredentialResolver(seed.credentials);
 
@@ -373,9 +492,43 @@ describe('resolveTenantProviderDefaultModel', () => {
     await seed.credentials.setCredential(USER_TENANT, 'openai-codex', FRESH_OAUTH);
 
     await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'anthropic/claude-opus-5')).resolves.toBe(
-      'openai/gpt-5.6-sol',
+      'openai/gpt-6.1-sol',
     );
-    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('openai/gpt-5.6-sol');
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('openai/gpt-6.1-sol');
+  });
+
+  it.each([
+    ['google', 'google/gemini-4-neon'],
+    ['deepseek', 'deepseek/deepseek-v4-pro'],
+  ])('falls back to the build model for a tenant connected only to %s', async (provider, modelId) => {
+    registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, provider, { type: 'api_key', key: 'user-key' });
+
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'openai/gpt-6.1-sol')).resolves.toBe(modelId);
+  });
+
+  it('keeps a usable stored Google model for a Google-only tenant', async () => {
+    registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, 'google', { type: 'api_key', key: 'user-google' });
+
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'google/gemini-3.8-flash')).resolves.toBeUndefined();
+  });
+
+  it('prefers a Google build model over Gateway when both are connected', async () => {
+    registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, 'mastra-gateway', { type: 'api_key', key: 'user-gateway' });
+    await seed.credentials.setCredential(USER_TENANT, 'google', { type: 'api_key', key: 'user-google' });
+
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('google/gemini-4-neon');
+  });
+
+  it('falls back to the Gateway build model for a tenant connected only to the Gateway', async () => {
+    registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, 'mastra-gateway', { type: 'api_key', key: 'user-gateway' });
+
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'openai/gpt-5.4')).resolves.toBe(
+      'mastra/anthropic/claude-opus-5.5',
+    );
   });
 
   it('keeps a current model the tenant can already call', async () => {
@@ -392,18 +545,21 @@ describe('resolveTenantProviderDefaultModel', () => {
 
     await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'anthropic/claude-opus-5')).resolves.toBeUndefined();
     await expect(resolveTenantProviderDefaultModel(FACTORY_SCOPE, 'anthropic/claude-opus-5')).resolves.toBe(
-      'xai/grok-4.5',
+      'xai/grok-4.7',
     );
   });
 
-  it('prefers providers in subscription-default order', async () => {
+  it.each([
+    [true, 'anthropic/claude-fable-5-2'],
+    [false, 'xai/grok-4.7'],
+  ])('keeps subscription-provider precedence with Anthropic connected: %s', async (hasAnthropic, modelId) => {
     registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, 'google', { type: 'api_key', key: 'user-google' });
+    await seed.credentials.setCredential(USER_TENANT, 'deepseek', { type: 'api_key', key: 'user-deepseek' });
     await seed.credentials.setCredential(USER_TENANT, 'xai', { type: 'api_key', key: 'user-xai' });
-    await seed.credentials.setCredential(USER_TENANT, 'anthropic', FRESH_OAUTH);
+    if (hasAnthropic) await seed.credentials.setCredential(USER_TENANT, 'anthropic', FRESH_OAUTH);
 
-    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'google/gemini')).resolves.toBe(
-      'anthropic/claude-fable-5',
-    );
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe(modelId);
   });
 
   it('changes nothing before the tenant resolver is registered', async () => {

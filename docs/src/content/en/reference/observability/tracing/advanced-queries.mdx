@@ -382,7 +382,18 @@ const timeoutErrors = {
 
 `left.path` is one of `input`, `output`, `error`, `inputPreview`, `outputPreview`, `errorPreview`, or `all`. With `all`, one of those fields must contain every token. Tokens found in different fields don't combine. The literal is trimmed and accepts 1 to 256 characters. Tokenization and case folding are defined by the host's store. A literal that produces no tokens matches nothing.
 
-`hasAllTokens` is available inside `spans.some` in trace queries and directly in span query predicates. It composes with `and` and `or`, but not beneath `not` or `spans.none`, and thread queries reject it. Self-hosted servers don't support token search and reject the operator with `422 TRACE_QUERY_INVALID`.
+`hasAllTokens` is available inside `spans.some` in trace queries and aggregates, and directly in span query and span aggregate predicates. It composes with `and` and `or`, but not beneath `not` or `spans.none`, and thread queries reject it. Self-hosted servers don't support token search and reject the operator with `422 TRACE_QUERY_INVALID`.
+
+Check these capabilities before sending `hasAllTokens`. Self-hosted servers report them as `false`:
+
+| Capability | Enables `hasAllTokens` in |
+| - | - |
+| `traceQueryTokenSearch` | `queryTraces()` |
+| `traceAggregateTokenSearch` | `aggregateTraces()` |
+| `spanQueryTokenSearch` | `querySpans()` |
+| `spanAggregateTokenSearch` | `aggregateSpans()` |
+
+Mastra Platform adds its own word rules, limits, and errors. See [Search span content](/docs/mastra-platform/observability/overview#search-span-content).
 
 ### Query limits
 

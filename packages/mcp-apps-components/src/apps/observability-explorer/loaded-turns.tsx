@@ -1,8 +1,8 @@
 import { TraceScoresTab } from '@mastra/playground-ui/domains/scores/components/trace-scores-tab';
 import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { getTraceRootSpan } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
-import { useThreadTraceSpans } from '@mastra/playground-ui/domains/traces/hooks/use-thread-trace-spans';
 import { useFeedbackAvailable } from '@mastra/react/hooks/capabilities';
+import { useThreadTraceSpans } from '@mastra/react/hooks/traces';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { ThreadSpanDetail } from './thread-span-detail';

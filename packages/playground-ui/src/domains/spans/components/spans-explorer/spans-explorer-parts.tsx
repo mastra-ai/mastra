@@ -1,3 +1,4 @@
+import type { SpansHistogram } from '@mastra/react/hooks/traces';
 import type { ReactNode } from 'react';
 import { ColumnsMenu } from '../../../traces/components/columns-menu';
 import type { ColumnsMenuSupport } from '../../../traces/components/columns-menu';
@@ -8,7 +9,6 @@ import { TracesListLoadMore } from '../../../traces/components/traces-list/trace
 import type { TracesListLoadMoreProps } from '../../../traces/components/traces-list/traces-list-load-more';
 import { TracesListLoadingMore } from '../../../traces/components/traces-list/traces-list-loading-more';
 import { TracesListSkeleton } from '../../../traces/components/traces-list/traces-list-skeleton';
-import type { SpansHistogramQuery } from '../../hooks/use-spans-histogram-query';
 import { SpansFilterBar } from '../spans-filter-bar';
 import type { SpansFilterBarProps } from '../spans-filter-bar';
 import { useSpansExplorer } from './spans-explorer-context';
@@ -91,8 +91,8 @@ export function SpansExplorerColumnsMenu({ support }: { support: ColumnsMenuSupp
 }
 
 export type SpansExplorerHistogramProps = {
-  /** Span and error counts over the window (Studio: `useSpansHistogramQuery(…).data`). */
-  data: NonNullable<SpansHistogramQuery['data']>;
+  /** Span and error counts over the window (`useSpansHistogram(…).data` from `@mastra/react/hooks/traces`). */
+  data: NonNullable<SpansHistogram['data']>;
 };
 
 /** Span and error counts over the list's window. Dragging across bars narrows the list to their time span. */

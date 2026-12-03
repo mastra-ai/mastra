@@ -19,7 +19,7 @@
  * `strict` — bad JSON with `errorStrategy: 'strict'`. Driven directly rather than through the helper,
  * because the helper's own `KNOWN_CHUNK_DIFFERENCES` entry for the `error` chunk
  * ("plain forwards the live `Error` under `type: 'error'`; durable and evented forward the serialised
- * error alone", COR-1390) stops reproducing for this scenario: the failure here is a structured-output
+ * error alone") stops reproducing for this scenario: the failure here is a structured-output
  * validation failure, so no engine carries a `type` key on the error payload and every engine forwards
  * the serialised error. `checkEngine` runs the stale check before any scenario declaration
  * (`parity.ts`, `staleKnownDifferences` returning early), so no per-scenario `differences`
@@ -33,7 +33,7 @@
  * Structured results and strict validation errors precede `step-finish` on every engine: the durable
  * LLM step builds them where the text is produced (COR-1547), and a strict failure ends the step with
  * reason `error`, as on plain. Plain's `step-finish` still carries the parsed object at `output.object`
- * where the wrapped engines omit it (COR-1390). The shared `step-finish` entry in `parity.ts`
+ * where the wrapped engines omit it. The shared `step-finish` entry in `parity.ts`
  * (`KNOWN_CHUNK_DIFFERENCES`) already declares that path, so this file declares nothing of its own.
  */
 
