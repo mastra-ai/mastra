@@ -5,6 +5,7 @@ import {
   AddItemsToDatasetDialogSkeleton,
   CSVImportDialog,
   CreateDatasetFromItemsDialog,
+  DatasetPickerIncomplete,
   JSONImportDialog,
   useItemSelection,
 } from '@mastra/playground-ui/domains/datasets';
@@ -41,6 +42,7 @@ function CopyItemsDialog({
       onOpenChange={onOpenChange}
       itemCount={items.length}
       datasets={datasets.data.filter(dataset => dataset.id !== datasetId)}
+      targetNotice={datasets.error && <DatasetPickerIncomplete onRetry={() => void datasets.refetch()} />}
       onAdd={(targetId, onProgress) => copyItems(targetId, items, onProgress)}
     />
   );

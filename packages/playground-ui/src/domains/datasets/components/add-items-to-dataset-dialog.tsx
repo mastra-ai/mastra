@@ -1,6 +1,7 @@
 'use client';
 
 import type { DatasetRecord } from '@mastra/client-js';
+import type { ReactNode } from 'react';
 import type { OnDatasetCopyProgress } from '../utils/dataset-item-copy';
 import { AddItemsTargetDatasetForm } from './add-items-target-dataset-form';
 import { useDatasetCopyAction } from './use-dataset-copy-action';
@@ -15,6 +16,11 @@ export interface AddItemsToDatasetDialogProps {
   itemCount: number;
   /** The datasets the items can be copied to, as the host loaded them (leave the current one out). */
   datasets: DatasetRecord[];
+  /**
+   * Shown under the target field, next to the datasets that loaded: e.g. `<DatasetPickerIncomplete>` when a later
+   * page of datasets failed, so the person can load the others.
+   */
+  targetNotice?: ReactNode;
   /** Copies the items to the picked dataset (e.g. Studio's `useDatasetItemsCopy().copyItems`), reporting its progress. */
   onAdd: (datasetId: string, onProgress: OnDatasetCopyProgress) => Promise<unknown>;
   onSuccess?: (datasetId: string) => void;
@@ -28,6 +34,7 @@ export function AddItemsToDatasetDialog({
   onOpenChange,
   itemCount,
   datasets,
+  targetNotice,
   onAdd,
   onSuccess,
 }: AddItemsToDatasetDialogProps) {
@@ -49,7 +56,7 @@ export function AddItemsToDatasetDialog({
           <DialogTitle>Add Items to Dataset</DialogTitle>
         </DialogHeader>
         {/* Mounted only while open, so every opening starts without a pick. */}
-        <AddItemsTargetDatasetForm itemCount={itemCount} datasets={datasets} copy={copy} />
+        <AddItemsTargetDatasetForm itemCount={itemCount} datasets={datasets} targetNotice={targetNotice} copy={copy} />
       </DialogContent>
     </Dialog>
   );

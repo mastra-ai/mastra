@@ -80,6 +80,10 @@ export type { CreateDatasetFromItemsDialogProps } from './components/create-data
 export { AddItemsToDatasetDialog } from './components/add-items-to-dataset-dialog';
 export { AddItemsToDatasetDialogError } from './components/add-items-to-dataset-dialog-error';
 export { AddItemsToDatasetDialogSkeleton } from './components/add-items-to-dataset-dialog-skeleton';
+export { DatasetPickerIncomplete } from './components/dataset-picker-incomplete';
+export type { DatasetPickerIncompleteProps } from './components/dataset-picker-incomplete';
+export { DatasetPickerLoadError } from './components/dataset-picker-load-error';
+export type { DatasetPickerLoadErrorProps } from './components/dataset-picker-load-error';
 export type { AddItemsToDatasetDialogProps } from './components/add-items-to-dataset-dialog';
 export { DeleteDatasetDialog } from './components/delete-dataset-dialog';
 export type { DeleteDatasetDialogProps } from './components/delete-dataset-dialog';

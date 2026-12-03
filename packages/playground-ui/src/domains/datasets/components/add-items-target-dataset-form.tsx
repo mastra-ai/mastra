@@ -16,8 +16,9 @@ export type CopyAction = ReturnType<typeof useDatasetCopyAction<[string]>>;
 export function AddItemsTargetDatasetForm({
   itemCount,
   datasets,
+  targetNotice,
   copy,
-}: Pick<AddItemsToDatasetDialogProps, 'itemCount' | 'datasets'> & { copy: CopyAction }) {
+}: Pick<AddItemsToDatasetDialogProps, 'itemCount' | 'datasets' | 'targetNotice'> & { copy: CopyAction }) {
   const [selectedDatasetId, setSelectedDatasetId] = useState('');
 
   return (
@@ -48,6 +49,7 @@ export function AddItemsTargetDatasetForm({
               )}
             </SelectContent>
           </Select>
+          {targetNotice}
         </Field>
         <Txt tone="muted">{pluralize(itemCount, 'item')} will be copied to the selected dataset</Txt>
         {copy.progress && <DatasetCopyProgress progress={copy.progress} />}
