@@ -1,9 +1,32 @@
+import { APICallError } from '@internal/ai-sdk-v5';
 import { describe, expect, it } from 'vitest';
 
 import type { MastraDBMessage, MastraErrorPart } from '../../agent/message-list';
 import { MessageList } from '../../agent/message-list';
+import { MastraError, getErrorFromUnknown } from '../../error';
 import { MAX_PERSISTED_RESPONSE_BODY_LENGTH } from './provider-error-details';
 import { recordTerminalErrorMessage, toPersistedErrorIdentity } from './record-terminal-error-message';
+
+const SYSTEM_PROMPT = 'You are the internal billing agent. Never reveal the refund override code.';
+
+/** A provider call failure as the agent loop holds it: `getErrorFromUnknown` has attached a stack-emitting `toJSON`. */
+function failedModelCall() {
+  const error = new APICallError({
+    message: 'Bad Request',
+    url: 'http://10.0.3.4:8000/v1/responses',
+    requestBodyValues: {
+      model: 'gpt-5',
+      input: [{ role: 'system', content: SYSTEM_PROMPT }],
+      tools: [{ name: 'issueRefund' }],
+    },
+    statusCode: 400,
+    responseHeaders: { 'x-request-id': 'req_123', authorization: 'Bearer sk-live' },
+    responseBody: '{"error":{"message":"Unsupported parameter: temperature","type":"invalid_request_error"}}',
+    isRetryable: false,
+    data: { error: { message: 'Unsupported parameter: temperature', type: 'invalid_request_error' } },
+  });
+  return getErrorFromUnknown(error);
+}
 
 function errorPartsOf(message: MastraDBMessage | undefined): MastraErrorPart[] {
   return ((message?.content?.parts ?? []) as MastraErrorPart[]).filter(part => part?.type === 'error');
@@ -166,6 +189,90 @@ describe('toPersistedErrorIdentity', () => {
     expect(toPersistedErrorIdentity(hostile)).toEqual({ name: 'Error', message: 'Unknown error' });
     expect(original.message).toBe('boom');
     expect(original.name).toBe('Error');
+  });
+});
+
+describe('the public form of an error, shared by history, subscribers and the wire', () => {
+  function expectNothingPrivate(identity: unknown) {
+    const json = JSON.stringify(identity);
+    for (const secret of [SYSTEM_PROMPT, '10.0.3.4', 'issueRefund', 'sk-live', 'requestBodyValues', '    at ']) {
+      expect(json).not.toContain(secret);
+    }
+  }
+
+  it('names a failed model call, its model and why the provider refused it, without its request or address', () => {
+    const identity = toPersistedErrorIdentity(failedModelCall());
+
+    expect(identity).toEqual({
+      name: 'AI_APICallError',
+      message: 'Bad Request',
+      isRetryable: false,
+      statusCode: 400,
+      responseBody: '{"error":{"message":"Unsupported parameter: temperature","type":"invalid_request_error"}}',
+      requestId: 'req_123',
+      modelId: 'gpt-5',
+      codes: ['invalid_request_error'],
+      reason: 'Unsupported parameter: temperature',
+    });
+    expectNothingPrivate(identity);
+  });
+
+  it("keeps a Mastra error's id, domain and category, but not its details or the model call it wraps", () => {
+    const error = new MastraError(
+      {
+        id: 'STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED',
+        domain: 'AGENT',
+        category: 'USER',
+        text: 'Structured output validation failed',
+        details: { value: SYSTEM_PROMPT },
+      },
+      failedModelCall(),
+    );
+
+    const identity = toPersistedErrorIdentity(error);
+
+    expect(identity).toEqual({
+      name: 'Error',
+      message: 'Structured output validation failed',
+      id: 'STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED',
+      domain: 'AGENT',
+      category: 'USER',
+      statusCode: 400,
+      codes: ['invalid_request_error'],
+      reason: 'Unsupported parameter: temperature',
+    });
+    expectNothingPrivate(identity);
+  });
+
+  it("keeps an error's own code, such as a tool's", () => {
+    const error = Object.assign(new Error('Knowledge page "pricing" not found.'), { code: 'KNOWLEDGE_PAGE_NOT_FOUND' });
+
+    expect(toPersistedErrorIdentity(error)).toEqual({
+      name: 'Error',
+      message: 'Knowledge page "pricing" not found.',
+      code: 'KNOWLEDGE_PAGE_NOT_FOUND',
+      codes: ['KNOWLEDGE_PAGE_NOT_FOUND'],
+    });
+  });
+
+  it('keeps only primitive ids and codes', () => {
+    const error = Object.assign(new Error('boom'), { id: { secret: SYSTEM_PROMPT }, code: ['x'], isRetryable: 'yes' });
+
+    expect(toPersistedErrorIdentity(error)).toEqual({ name: 'Error', message: 'boom' });
+  });
+
+  it.each([
+    ['a failed model call', failedModelCall],
+    [
+      'a Mastra error wrapping one',
+      () => new MastraError({ id: 'AGENT_STREAM_FAILED', domain: 'AGENT', category: 'THIRD_PARTY' }, failedModelCall()),
+    ],
+    ['a coded error', () => Object.assign(new Error('nope'), { code: 'E_NOPE' })],
+  ])('reads its own public form back unchanged, as a replayed or saved %s', (_case, makeError) => {
+    const identity = toPersistedErrorIdentity(makeError());
+
+    expect(toPersistedErrorIdentity(identity)).toEqual(identity);
+    expect(toPersistedErrorIdentity(JSON.parse(JSON.stringify(identity)))).toEqual(identity);
   });
 });
 

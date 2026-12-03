@@ -1,4 +1,4 @@
-import { getErrorFromUnknown } from '../error';
+import { getErrorFromUnknown, toPersistedErrorIdentity } from '../error';
 import { withAck } from '../events/acking-callback';
 import { EventEmitterPubSub } from '../events/event-emitter';
 import { isLeaseProvider, NoopLeaseProvider } from '../events/pubsub';
@@ -341,13 +341,20 @@ export let defaultAgentThreadPubSub: PubSub = new EventEmitterPubSub();
  * local caller via `output.request`/`output.steps` — and broadcasting them
  * multiplies the largest object in the system ≥5× per step, persists it in
  * durable pubsub backends, and exposes prompt contents to every subscriber.
+ * Errors on `error` and `tool-error` parts are broadcast in their public form
+ * (`toPersistedErrorIdentity`), the one history saves: a provider error
+ * carries the whole model request, its URL and stack, and the retained copy
+ * is what a failed run's `failure` replays to later subscribers.
  * Delegated agent chunks are wrapped in `tool-output.payload.output`, so known
- * agent-stream wrappers are sanitized recursively. Only broadcast copies are
- * rewritten; the caller's MastraModelOutput is untouched.
+ * agent-stream wrappers are sanitized recursively. Their errors are already
+ * public when forwarded (`toPublicForwardedChunk`); there, only a live `Error`
+ * is rewritten, so a tool's own plain value is broadcast as written, whatever
+ * its shape. Only broadcast copies are rewritten; the caller's
+ * MastraModelOutput is untouched.
  */
 const DEFAULT_INITIAL_HISTORY_PER_PAGE = 40;
 
-function sanitizeBroadcastPart(part: unknown): unknown {
+function sanitizeBroadcastPart(part: unknown, nested = false): unknown {
   if (!part || typeof part !== 'object' || !('type' in part)) return part;
   const typed = part as { type?: string; payload?: Record<string, unknown> };
   const payload = typed.payload;
@@ -356,12 +363,19 @@ function sanitizeBroadcastPart(part: unknown): unknown {
   if (typed.type === 'tool-output') {
     const output = payload.output;
     if (output && typeof output === 'object' && 'type' in output && 'from' in output && output.from === 'AGENT') {
-      const sanitizedOutput = sanitizeBroadcastPart(output);
+      const sanitizedOutput = sanitizeBroadcastPart(output, true);
       if (sanitizedOutput !== output) {
         return { ...typed, payload: { ...payload, output: sanitizedOutput } };
       }
     }
     return part;
+  }
+
+  if (typed.type === 'error' || typed.type === 'tool-error') {
+    const { error } = payload;
+    // A string error is already the bare text subscribers show; a nested plain value is a tool's own.
+    if (error === undefined || typeof error === 'string' || (nested && !(error instanceof Error))) return part;
+    return { ...typed, payload: { ...payload, error: toPersistedErrorIdentity(error) } };
   }
 
   return stripModelSnapshots(part);
