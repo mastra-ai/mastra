@@ -13,8 +13,8 @@ When a component renders a known, fixed set of items, write one component per it
 
 ```tsx
 function CapabilitiesPanel({ agentId }: { agentId: string }) {
-  const { data: memory, isLoading: isMemoryLoading } = useMemory(agentId);
-  const { data: agent, isLoading: isAgentLoading } = useAgent(agentId);
+  const { data: memory, isLoading: isMemoryLoading } = useMemory({ agentId });
+  const { data: agent, isLoading: isAgentLoading } = useAgent({ agentId });
 
   const capabilities: Capability[] = [
     { id: 'memory', label: 'Memory', status: getMemoryStatus(isMemoryLoading, memory) /* ... */ },
@@ -31,15 +31,19 @@ The parent hoists every query and threads `isLoading` flags into per-item status
 **Correct (one component per item; each owns its data and loading):**
 
 ```tsx
+// host (e.g. packages/playground) — per-item components own their @mastra/react query
+import { useAgent } from '@mastra/react/hooks/agents';
+import { useMemory } from '@mastra/react/hooks/memory';
+
 function MemoryCapability({ agentId }: { agentId: string }) {
-  const { data: memory, isLoading } = useMemory(agentId);
+  const { data: memory, isLoading } = useMemory({ agentId });
   const enabled = Boolean(memory?.result);
 
   return <CapabilityRow label="Memory" status={isLoading ? 'Checking' : enabled ? 'On' : 'Off'} enabled={enabled} />;
 }
 
 function ToolsCapability({ agentId }: { agentId: string }) {
-  const { data: agent, isLoading } = useAgent(agentId);
+  const { data: agent, isLoading } = useAgent({ agentId });
   const count = Object.keys(agent?.tools ?? {}).length;
 
   return <CapabilityRow label="Tools" status={isLoading ? 'Checking' : String(count)} enabled={count > 0} />;
@@ -54,6 +58,8 @@ function CapabilitiesPanel({ agentId }: { agentId: string }) {
   );
 }
 ```
+
+`CapabilityRow` is the domain part from `playground-ui`: it takes resolved props and never fetches. The per-item fetching components (`MemoryCapability`, `ToolsCapability`) are host components, because domain components never fetch (`structure-domain-components-no-fetch`). Inside `playground-ui`, apply the same rule with props instead of queries: one part per item, each taking its resolved data from the host.
 
 TanStack Query dedupes the requests across instances (`client-request-dedupe`), so per-component ownership costs no extra network, and status derivation lives inside the component that owns the query (`structure-early-return-render-branches`). If an aggregate over the set is needed (a count, a summary), derive it in a sibling component from the same deduped queries via small shared pure functions — don't resurrect the config array for it.
 
