@@ -46,10 +46,10 @@ function BoardRouting({ factoryId, boardId }: { factoryId: string; boardId: stri
     <BoardSettingsFocusPanel factoryId={factoryId} boardId={boardId} focus={focus} onFocus={go} onClose={() => go()} />
   );
 
-  if (screen.status === 'error')
-    return <RoutingPage.Error boardId={boardId} notRouted={notRouted} focusPanel={focusPanel} />;
+  // The side panel waits for the page, so a rule's unsaved edit never remounts as the order loads or recovers.
+  if (screen.status === 'error') return <RoutingPage.Error boardId={boardId} notRouted={notRouted} />;
   if (screen.status === 'pending') {
-    return <RoutingPage.Skeleton boardId={boardId} notRouted={notRouted} focusPanel={focusPanel} />;
+    return <RoutingPage.Skeleton boardId={boardId} notRouted={notRouted} />;
   }
   return (
     <RoutingPage

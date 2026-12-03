@@ -1,5 +1,5 @@
 import type { InstalledBoardInfo, InstalledPhaseInfo, IntakeRouteInfo } from '@mastra/client-js';
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { BoardPhaseSetup, PhaseSetupHoverCard, phaseArrivals } from '..';
 
@@ -36,7 +36,8 @@ export function usePhaseSetups(
       <PhaseSetupHoverCard handle={handle}>
         {payload => {
           const phase = definition.phases.find(candidate => candidate.id === payload);
-          return phase ? phaseSetup(phase) : null;
+          // Keyed by phase: a save the setup started for one phase shows nothing on the next one hovered.
+          return phase ? <Fragment key={phase.id}>{phaseSetup(phase)}</Fragment> : null;
         }}
       </PhaseSetupHoverCard>
     ),

@@ -8,12 +8,14 @@ Added the Factory board settings and routing reads that `@mastra/playground-ui` 
 
 - Query options for each read, used by the hooks and by route loaders: `reroutePreviewQueryOptions`, `intakeOrderQueryOptions`, `notRoutedQueryOptions`, `skippedRulesQueryOptions`, `intakeDryRunQueryOptions`, `intakeTestQueryOptions` and `factorySkillsQueryOptions`
 - Screen hooks that return the `status`, `data` and `actions` a screen takes, so every app composes a screen the same way: `useBoardSettingsScreen` (`BoardCanvas`), `useBoardRoutingScreen` (`RoutingPage` and its Not routed card), `useIntakeRuleFocus` (`RulePanel`), `useIntakeTestFocus` (`TestPanel`) and `useBoardPhaseRunners` (`PhasePanel`'s `runners`)
-- `useUnsavedEdits` tracks an editor's unsaved edits for your router's navigation blocker, and asks before the tab reloads or closes
+- `useUnsavedEdits` tracks an editor's unsaved edits, asks before the tab reloads or closes, and answers your router's navigation blocker with `blocksLeave(fromPage, toPage)`
+- `useBoardSettingsScreen` reports a board the project hasn't installed as `status: 'missing'`
+- The new query options keep their answer fresh for 15 to 60 seconds (`staleTime`), so a page doesn't refetch what its route loader just read, and their reads don't take the query's abort signal, so a loader's read outlives the page that started it
 - `useIntakeRouteWriter` sends a rule's writes and answers with the rules they leave, for `RulePanel`'s `onWrite`
 - `prefetchBoardSettings` and `prefetchBoardRouting` start every read of a board's settings or routing page on your `QueryClient`
 
 ```tsx
-const screen = useBoardSettingsScreen(factoryId, { boardId, phases, test, phaseOpen, onDeleted });
+const screen = useBoardSettingsScreen(factoryId, { boardId, phases, phaseKey, focus, onDeleted });
 if (screen.status === 'success') return <BoardCanvas {...screen.data} {...screen.actions} {...rest} />;
 ```
 

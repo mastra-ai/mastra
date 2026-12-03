@@ -11,7 +11,9 @@ export function factorySkillsQueryOptions(
 ): UseQueryOptions<FactorySkillsResponse, Error, FactorySkillsResponse, QueryKey> {
   return queryOptions<FactorySkillsResponse>({
     queryKey: factoryKeys.skills(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.skills({ signal }) : skipToken,
+    // Without the abort signal: a route loader's read outlives the page that started it.
+    queryFn: factory ? () => factory.skills() : skipToken,
+    staleTime: 60_000,
   });
 }
 
