@@ -181,6 +181,10 @@ function isSplitWhitespace(code: number): boolean {
   return code === 32 || code === 10 || code === 9 || code === 13;
 }
 
+function isTokenxWhitespace(code: number): boolean {
+  return code < 128 ? CHAR_CLASS[code] === WS : isWhitespaceCode(code);
+}
+
 /**
  * Returns a function that counts `estimateTokenCount(text.slice(0, end) + suffix)` without rescanning the
  * whole prefix on every call.
@@ -190,16 +194,50 @@ function isSplitWhitespace(code: number): boolean {
  * letter or digit and a following whitespace character is always a segment boundary: the count of any
  * string that shares the text up to such a position equals the count before it plus the count after it.
  * The text is cut at those boundaries once, and each call only rescans the chunk it ends in.
+ *
+ * Long whitespace runs (padding) are one segment that tokenx counts as 1 token when it holds a newline
+ * followed by more whitespace, else 0. Their start is a boundary, and a prefix that ends inside one is
+ * counted from a few characters that keep that rule's outcome instead of from the whole run.
  */
 function createPrefixTokenCounter(text: string): (end: number, suffix?: string) => number {
   const boundaries: number[] = [0];
   const tokensBefore: number[] = [0];
+  // For a boundary that starts a long whitespace run: where the run ends, and the first index at which a
+  // prefix of the run holds a newline followed by whitespace (Infinity when it never does).
+  const runEnds = new Map<number, { end: number; structuredFrom: number }>();
   let chunkStart = 0;
   let runningTokens = 0;
-  for (let i = PREFIX_CHUNK_MIN_LENGTH; i < text.length; i++) {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (isTokenxWhitespace(code) && (i === 0 || !isTokenxWhitespace(text.charCodeAt(i - 1)))) {
+      let runEnd = i + 1;
+      let structuredFrom = Infinity;
+      while (runEnd < text.length && isTokenxWhitespace(text.charCodeAt(runEnd))) {
+        if (structuredFrom === Infinity && text.charCodeAt(runEnd - 1) === 10) structuredFrom = runEnd + 1;
+        runEnd++;
+      }
+      if (runEnd - i >= PREFIX_CHUNK_MIN_LENGTH) {
+        if (i > chunkStart) {
+          runningTokens += estimateTokenCount(text.slice(chunkStart, i));
+          boundaries.push(i);
+          tokensBefore.push(runningTokens);
+        }
+        runEnds.set(i, { end: runEnd, structuredFrom });
+        runningTokens += structuredFrom <= runEnd ? 1 : 0;
+        chunkStart = runEnd;
+        // The run's end is a boundary only for prefixes that continue past it: a suffix that starts with
+        // whitespace would join the run. The lookup below falls back to the run for those.
+        if (runEnd < text.length) {
+          boundaries.push(runEnd);
+          tokensBefore.push(runningTokens);
+        }
+        i = runEnd - 1;
+        continue;
+      }
+    }
     if (
       i - chunkStart >= PREFIX_CHUNK_MIN_LENGTH &&
-      isSplitWhitespace(text.charCodeAt(i)) &&
+      isSplitWhitespace(code) &&
       isAsciiAlphanumeric(text.charCodeAt(i - 1))
     ) {
       runningTokens += estimateTokenCount(text.slice(chunkStart, i));
@@ -214,10 +252,18 @@ function createPrefixTokenCounter(text: string): (end: number, suffix?: string) 
     let high = boundaries.length - 1;
     while (low < high) {
       const mid = (low + high + 1) >> 1;
-      if (boundaries[mid]! <= end) low = mid;
+      if (boundaries[mid]! < end || (boundaries[mid] === end && !runEnds.has(boundaries[mid - 1]!))) low = mid;
       else high = mid - 1;
     }
-    return tokensBefore[low]! + estimateTokenCount(text.slice(boundaries[low]!, end) + suffix);
+    const start = boundaries[low]!;
+    const run = runEnds.get(start);
+    if (run && end > start && end <= run.end) {
+      // Stand-in for text.slice(start, end): whitespace that is structured exactly when that prefix is, and
+      // that ends in a newline exactly when it does, so a suffix starting with whitespace joins it the same way.
+      const stand = end >= run.structuredFrom ? '\n ' : text.charCodeAt(end - 1) === 10 ? '\n' : ' ';
+      return tokensBefore[low]! + estimateTokenCount(stand + suffix);
+    }
+    return tokensBefore[low]! + estimateTokenCount(text.slice(start, end) + suffix);
   };
 }
 

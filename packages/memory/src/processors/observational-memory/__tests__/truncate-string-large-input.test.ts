@@ -165,4 +165,41 @@ describe('truncateStringByTokens on large input', () => {
     expect(visible).toBe(visible.normalize());
     expect(visible.endsWith('😀')).toBe(true);
   });
+
+  it('tokenizes long leading padding once, not once per search step', () => {
+    // Factory review on #31297: column-aligned output behind a large padding run made every binary-search
+    // probe re-tokenize the whole run, so 2.2 MB of input cost ~30 MB of tokenizer work.
+    const padding = ' '.repeat(2_000_000);
+    const rows = Array.from({ length: 10_000 }, (_, i) => `row ${i}: completed task\n`).join('');
+    const text = padding + rows;
+    const { result, chars } = untokenized(() => truncateStringByTokens(text, 500));
+
+    expect(result.startsWith(`${padding}row 0: completed task\n`)).toBe(true);
+    expect(result).toMatch(/\n\.\.\. \[truncated ~\d+ tokens\]$/);
+    expect(estimateTokenCount(result)).toBeLessThanOrEqual(500);
+    expect(chars).toBeLessThan(text.length);
+  });
+
+  it('counts text around long whitespace runs exactly like the tokenizer', () => {
+    const runs = [
+      ' '.repeat(40_000),
+      '\n'.repeat(3_000),
+      `${' '.repeat(5_000)}\n${' '.repeat(5_000)}`,
+      `${'\t'.repeat(2_000)}\n`,
+      '\u00a0'.repeat(4_000),
+      `\n${' '.repeat(3_000)}`,
+    ];
+    for (const run of runs) {
+      for (const text of [
+        `${run}${prose(20_000)}`,
+        `${prose(2_000)}${run}${prose(20_000)}`,
+        `${prose(1_000)}.${run}x${run}${prose(20_000)}`,
+        `${prose(3_000)}${run}`,
+      ]) {
+        for (const maxTokens of [1, 100, 500]) {
+          expect(truncateStringByTokens(text, maxTokens)).toBe(referenceTruncate(text, maxTokens));
+        }
+      }
+    }
+  });
 });
