@@ -575,6 +575,37 @@ describe('a worker that finishes a run it cannot rebuild the processors of', () 
     expect(JSON.stringify(errors[0])).toContain('Failed to rebuild processor pipeline');
     expect(chunks.at(-1)?.type).not.toBe('finish');
   }, 30_000);
+
+  // Finalization uses only the output processors, so failing to list the input processors there must
+  // not discard an answer the run already computed.
+  it('finishes with its answer when only the input processors cannot be listed there', async () => {
+    const modelCalls: string[] = [];
+    const finishedOn: string[] = [];
+    const { chunks, full } = await runOnWorker((host, gate) => ({
+      model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+      inputProcessors: () => {
+        if (host === 'B') throw new Error('input processor config store unreachable');
+        return [];
+      },
+      outputProcessors: [
+        {
+          id: 'records-the-finish',
+          processOutputResult: async ({ messageList }) => {
+            finishedOn.push(host);
+            return messageList;
+          },
+        } satisfies OutputProcessor,
+      ],
+    }));
+
+    expect(modelCalls).toEqual(['A']);
+    expect(full?.error).toBeUndefined();
+    expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+    expect(textOf(chunks)).toBe('It is Paris.');
+    expect(chunks.at(-1)?.type).toBe('finish');
+    // B ran the agent's output processors to finish the run.
+    expect(finishedOn).toEqual(['B']);
+  }, 30_000);
 });
 
 describe('the goal step on a worker that executed no other step of the run', () => {

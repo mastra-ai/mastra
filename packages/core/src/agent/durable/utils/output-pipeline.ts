@@ -68,7 +68,7 @@ export function outputPipelineFromEntry(
  * @returns The entry, or undefined when this process cannot resolve the run's agent
  * @throws DurableProcessorRebuildError when listing the agent's output processors fails
  */
-async function installOutputProcessors(options: {
+export async function installOutputProcessors(options: {
   mastra: Mastra;
   runId: string;
   input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'>;
