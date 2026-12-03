@@ -11,7 +11,7 @@ import { SpanType } from '@mastra/core/observability';
 import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { MASTRA_USER_KEY, MASTRA_USER_PERMISSIONS_KEY } from '../constants';
+import { MASTRA_AUTH_MODE_KEY, MASTRA_USER_KEY, MASTRA_USER_PERMISSIONS_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
 import {
   experimentResultResponseSchema,
@@ -2888,6 +2888,38 @@ describe('Datasets Handlers', () => {
       expect(result).toMatchObject({ targetType: 'agent-controller', output: { text: 'Fixed it.' }, error: null });
       expect([...new Set(seenModelIds)]).toEqual(['anthropic/claude-sonnet-5-5']);
       expect(experimentResultResponseSchema.safeParse(result).success).toBe(true);
+    });
+
+    it('applies Studio FGA on the controller, as the agent controller routes do', async () => {
+      const seenModelIds: string[] = [];
+      mastra = securedMastraWithController(seenModelIds);
+      let canRunController = false;
+      (mastra as any).getStudio = () => ({
+        fga: {
+          check: async (_user: unknown, { resource }: { resource: { type: string } }) =>
+            resource.type !== 'agent-controller' || canRunController,
+        },
+      });
+      const dataset = await mastra.datasets.create({ name: 'code tasks' });
+      const item = await dataset.addItem({ input: 'Fix the failing test' });
+      const { experimentId } = await dataset.createExperiment({ targetType: 'agent-controller', targetId: 'code' });
+      const runItem = () => {
+        const requestContext = callerContext(['datasets:*', 'agent-controller:execute']);
+        requestContext.set(MASTRA_AUTH_MODE_KEY, 'studio');
+        return invokeRoute(RUN_EXPERIMENT_ITEM_ROUTE, {
+          mastra,
+          requestContext,
+          pathParams: { datasetId: dataset.id, experimentId, itemId: item.id },
+          body: {},
+        });
+      };
+
+      expect((await runItem()).status).toBe(403);
+      expect(seenModelIds).toEqual([]);
+
+      canRunController = true;
+      expect((await runItem()).status).toBe(200);
+      expect(seenModelIds).not.toEqual([]);
     });
   });
 });

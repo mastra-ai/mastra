@@ -4,7 +4,7 @@
  * context works. Called directly, such an agent crashed with `getState is not a function` (#23245).
  */
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { Agent } from '../../../agent';
 import type { MastraDBMessage } from '../../../agent/message-list';
@@ -51,11 +51,14 @@ function codeAgent(model: MockLanguageModelV2, seenModelIds: string[], tools = {
   });
 }
 
-async function setup(agent: Agent) {
+async function setup(
+  agent: Agent,
+  workspace: ConstructorParameters<typeof AgentController>[0]['workspace'] = createMockWorkspace(),
+) {
   const storage = new InMemoryStore();
   const controller = new AgentController({
     id: 'code-controller',
-    workspace: createMockWorkspace(),
+    workspace,
     memory: new MockMemory({ storage }),
     modes: [{ id: 'build', name: 'Build', default: true, defaultModelId: 'openai/gpt-6.2-sol', agent }],
   });
@@ -141,5 +144,33 @@ describe('agent-controller experiment target', () => {
     expect(summary.results[0]!.error?.message).toBe(`Tool "run_shell" needs approval, which an experiment can't give`);
     expect(executed).toEqual([]);
     expect(await controller.getSession(sessionIds[0]!)).toBeUndefined();
+  });
+
+  it('never starts the run when the item times out while its session is starting', async () => {
+    const model = streamModel([
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: 'Ran anyway.' },
+      { type: 'text-end', id: 't' },
+      { type: 'finish', finishReason: 'stop', usage },
+    ]);
+    // A slow workspace stands in for slow session setup, such as a sandbox or a clone.
+    const slowWorkspace = async () => {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      return createMockWorkspace();
+    };
+    const { dataset, controller, sessionIds } = await setup(codeAgent(model, []), slowWorkspace);
+
+    const summary = await dataset.startExperiment({
+      targetType: 'agent-controller',
+      targetId: 'code',
+      itemTimeout: 50,
+    });
+
+    expect(summary.results[0]!.error?.message).toMatch(/timeout/i);
+    await vi.waitFor(async () => {
+      expect(sessionIds).toHaveLength(1);
+      expect(await controller.getSession(sessionIds[0]!)).toBeUndefined();
+    }, 5_000);
+    expect(model.doStreamCalls).toHaveLength(0);
   });
 });

@@ -139,11 +139,13 @@ const summary = await dataset.startExperiment({
 })
 ```
 
-Each item runs in a new session with its own memory resource, and the session is removed when the item finishes. The item's `input` must be a string, which the runner sends as the user message. The session runs on the controller's default model unless you pass `agentModel` as a `provider/modelId` string. Scorers receive the run's stored messages, as they do for an `agent` target. Configure memory on the controller so the run's messages are stored.
+Each item runs in a new session with its own memory resource, and the session is removed when the item finishes. The item's `input` must be a string, which the runner sends as the user message. The session runs on the controller's default model unless you pass `agentModel` as a `provider/modelId` string. Scorers receive the run's stored messages, as they do for an `agent` target. Configure memory on the controller that uses the same storage as Mastra, so the runner can read the run's messages.
 
-Nobody can answer a tool approval or a suspended tool during an experiment. When the agent calls a tool that needs approval or suspends, the runner stops the session and fails the item with an error that names the tool. Each item starts a new session, so permissions granted in other sessions don't apply. To let tools run without [approval](/docs/harness/agent-controller#approve-tools-and-resume-suspensions), create the controller with `initialState: { yolo: true }`.
+Sessions share the controller's workspace. For a coding agent such as Mastra Code, every item edits the same project folder, so run the experiment with `maxConcurrency: 1` or give the controller a workspace per session.
 
-Agent controller targets can't run as durable experiments, because a session runs as the calling user. When server RBAC is configured, starting an experiment on an agent controller or running one of its items over HTTP also requires the `agent-controller:execute` permission. To run one item over HTTP, pass `agentModel` as an object:
+Nobody can answer a tool approval or a suspended tool during an experiment. When the agent calls a tool that needs approval or suspends, the runner stops the session and fails the item with an error that names the tool. Each item starts a new session, so permissions granted in other sessions don't apply. To let tools run without [approval](/docs/harness/agent-controller#approve-tools-and-resume-suspensions), register a separate controller for experiments with `initialState: { yolo: true }`. This setting applies to every session on the controller, so don't set it on a controller that real users talk to.
+
+Agent controller targets can't run as durable experiments, because a session runs as the calling user. When server RBAC is configured, starting an experiment on an agent controller or running one of its items over HTTP also requires the `agent-controller:execute` permission. Studio FGA checks the same permission on the controller. To run one item over HTTP, pass `agentModel` as an object:
 
 ```bash
 curl -X POST http://localhost:4111/api/datasets/dataset-id/experiments/experiment-id/items/item-id/run \

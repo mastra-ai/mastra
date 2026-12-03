@@ -464,11 +464,15 @@ async function executeAgentController(
 
   try {
     if (agentModel) await session.model.switch(agentModel);
+    // The item may have timed out or been cancelled while the session started.
+    signal?.throwIfAborted();
 
     let blockedBy: string | undefined;
     let runError: Error | undefined;
     let endReason: string | undefined;
     const unsubscribe = session.subscribe(event => {
+      // An abort that lands while sendMessage is still preparing the run has no run to stop yet.
+      if (event.type === 'agent_start' && signal?.aborted) session.abort();
       if (event.type === 'error') runError ??= event.error;
       if (event.type === 'agent_end') endReason = event.reason;
       // Nobody can answer an approval or a suspended tool during an experiment, so stop the run.
@@ -516,13 +520,16 @@ async function executeAgentController(
     if (messages.length === 0) {
       return {
         output: null,
-        error: { message: 'The agent controller stored no messages for this run. Configure memory on it.' },
+        error: {
+          message:
+            "The agent controller stored no messages for this run in Mastra's storage. Configure memory on it that uses the same storage as Mastra.",
+        },
         traceId,
       };
     }
     const outputMessages = messages.filter(message => message.role === 'assistant');
     return {
-      output: { text: lastText(outputMessages) },
+      output: { text: assistantText(outputMessages) },
       error: null,
       traceId,
       scorerInput: {
@@ -540,10 +547,10 @@ async function executeAgentController(
   }
 }
 
-/** The last text the assistant wrote. */
-function lastText(messages: MastraDBMessage[]): string | undefined {
+/** All text the assistant wrote in the run, joined like an agent result's `text`. */
+function assistantText(messages: MastraDBMessage[]): string | undefined {
   const textParts = messages.flatMap(message => message.content.parts).filter(part => part.type === 'text');
-  return textParts.at(-1)?.text;
+  return textParts.length ? textParts.map(part => part.text).join('') : undefined;
 }
 
 /** Build the deterministic, non-retryable failure result for a mis-called mock. */

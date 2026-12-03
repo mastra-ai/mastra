@@ -83,21 +83,37 @@ function withTargetType<T extends { output: unknown }>(
  * An agent-controller target runs a controller session, which the agent controller routes
  * gate on `agent-controller:execute`. As with route permissions, no auth or no RBAC provider means allowed.
  */
-function assertCanExecuteAgentController(
+async function assertCanExecuteAgentController(
   mastra: Mastra,
   requestContext: RequestContext | Record<string, unknown> | undefined,
+  controllerId: string,
 ) {
-  if (!mastra.getStudio?.()?.auth && !mastra.getServer()?.auth) return;
   const context: RequestContext =
     requestContext instanceof RequestContext
       ? requestContext
       : new RequestContext(Object.entries(requestContext ?? {}));
-  const rbac =
-    context.get(MASTRA_AUTH_MODE_KEY) === 'studio'
-      ? (mastra.getStudio?.()?.rbac ?? mastra.getServer()?.rbac)
-      : mastra.getServer()?.rbac;
-  if (rbac && !hasPermission(getCallerPermissions(context), 'agent-controller:execute')) {
-    throw new HTTPException(403, { message: 'Missing required permission: agent-controller:execute' });
+  const studio = context.get(MASTRA_AUTH_MODE_KEY) === 'studio';
+  if (mastra.getStudio?.()?.auth || mastra.getServer()?.auth) {
+    const rbac = studio ? (mastra.getStudio?.()?.rbac ?? mastra.getServer()?.rbac) : mastra.getServer()?.rbac;
+    if (rbac && !hasPermission(getCallerPermissions(context), 'agent-controller:execute')) {
+      throw new HTTPException(403, { message: 'Missing required permission: agent-controller:execute' });
+    }
+  }
+  // The session checks the server FGA provider itself; a Studio caller's provider is only checked by routes.
+  const studioFga = studio ? mastra.getStudio?.()?.fga : undefined;
+  const user = context.get('user');
+  if (
+    studioFga &&
+    user &&
+    !(await studioFga.check(user, {
+      resource: { type: 'agent-controller', id: controllerId },
+      permission: 'agent-controller:execute',
+      context: { resourceId: controllerId, requestContext: context },
+    }))
+  ) {
+    throw new HTTPException(403, {
+      message: `FGA authorization denied: cannot agent-controller:execute on agent-controller:${controllerId}`,
+    });
   }
 }
 
@@ -1015,7 +1031,7 @@ export const TRIGGER_EXPERIMENT_ROUTE = createRoute({
       if (!targetType || !targetId) {
         throw new HTTPException(400, { message: 'targetType and targetId are required to start an experiment' });
       }
-      if (targetType === 'agent-controller') assertCanExecuteAgentController(mastra, rawRequestContext);
+      if (targetType === 'agent-controller') await assertCanExecuteAgentController(mastra, rawRequestContext, targetId);
       // Older cores ignore `durable` and would run the experiment in this process instead.
       if (durable && typeof mastra.__ensureExperimentWorkflow !== 'function') {
         throw new HTTPException(400, {
@@ -1089,7 +1105,9 @@ export const RUN_EXPERIMENT_ITEM_ROUTE = createRoute({
       const requestContext = rawRequestContext instanceof RequestContext ? rawRequestContext.all : rawRequestContext;
       const ds = await mastra.datasets.get({ id: datasetId });
       const experiment = await ds.getExperiment({ experimentId });
-      if (experiment?.targetType === 'agent-controller') assertCanExecuteAgentController(mastra, rawRequestContext);
+      if (experiment?.targetType === 'agent-controller' && experiment.targetId) {
+        await assertCanExecuteAgentController(mastra, rawRequestContext, experiment.targetId);
+      }
       const run = await ds.runExperimentItem({
         experimentId,
         itemId,
