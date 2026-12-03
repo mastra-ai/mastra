@@ -50,6 +50,7 @@ export * from './relative-time';
 export * from './run-queue-indicator';
 export * from './board-phase-setup';
 export * from './board-phase-setup-card';
+export * from './board-phase-setup-panel';
 export * from './rule-row';
 export * from './phase-arrivals';
 export * from './ordered-boards';
