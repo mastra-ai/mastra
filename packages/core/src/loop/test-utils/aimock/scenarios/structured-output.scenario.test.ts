@@ -168,33 +168,71 @@ describeForAllEngines(
       expect(assistant.map(message => message.content.metadata?.structuredOutput)).toEqual([accepted]);
     });
 
-    // COR-1547: a processOutputStep that blocks the answer without a retry also runs after the
-    // model stream, so on every engine the blocked answer's object-result is already out before the
-    // step-finish that reports the tripwire. As on plain, the stream reader settles `output.object`
-    // with that object (it only drops it for a retry), and nothing is saved.
-    it('emits the blocked object before the tripwire when processOutputStep rejects an answer', async () => {
-      const llm = getMock();
-      const blocked = { city: 'Lyon' };
-      const blockAnswer: Processor = {
-        id: 'block-answer',
-        processOutputStep: async ({ abort }) => {
-          abort('Answer rejected');
-        },
+    // COR-1547: an answer processOutputStep accepts gets its object-result before the step ends on
+    // every engine; the durable engines publish it once processOutputStep has accepted the answer.
+    it('emits the accepted object before step-finish when processOutputStep accepts the answer', async () => {
+      const accepted = { city: 'Paris' };
+      const acceptAnswer: Processor = {
+        id: 'accept-answer',
+        processOutputStep: async ({ messageList }) => messageList,
       };
-      const memory = new MockMemory();
 
       const { output, chunks } = await runLoopScenario({
         engine,
-        llm,
+        llm: getMock(),
         prompt: 'Which city?',
         structuredOutput: { schema: z.object({ city: z.string() }) },
-        outputProcessors: [blockAnswer],
-        memory,
-        threadId: 'block-thread',
-        resourceId: 'block-user',
+        outputProcessors: [acceptAnswer],
         collectChunks: true,
         fixtures: m => {
-          m.on({ endpoint: 'chat' }, { content: JSON.stringify(blocked) });
+          m.on({ endpoint: 'chat' }, { content: JSON.stringify(accepted) });
+        },
+      });
+
+      const frames = chunks
+        .filter(chunk => ['object-result', 'step-finish', 'finish'].includes(chunk.type))
+        .map(chunk =>
+          chunk.type === 'object-result'
+            ? (chunk as { object?: { city?: string } }).object?.city
+            : `${chunk.type}:${(chunk as { payload: { stepResult: { reason: string } } }).payload.stepResult.reason}`,
+        );
+      expect(frames).toEqual(['Paris', 'step-finish:stop', 'finish:stop']);
+      expect(await output.object).toEqual(accepted);
+    });
+
+    /**
+     * Runs one answer that a processor rejects, and returns what the caller saw: the structured
+     * result and step frames, the object, the finish reason, the saved assistant messages and the
+     * number of model requests.
+     */
+    async function runRejectedAnswer({
+      content = JSON.stringify({ city: 'Lyon' }),
+      structuredOutput = { schema: z.object({ city: z.string() }) },
+      outputProcessors,
+      inputProcessors,
+      maxProcessorRetries,
+    }: {
+      content?: string;
+      structuredOutput?: { schema: z.ZodType; errorStrategy?: 'fallback'; fallbackValue?: unknown };
+      outputProcessors?: Processor[];
+      inputProcessors?: Processor[];
+      maxProcessorRetries?: number;
+    }) {
+      const memory = new MockMemory();
+      const { output, chunks, requests } = await runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'Which city?',
+        structuredOutput: structuredOutput as { schema: z.ZodType },
+        ...(outputProcessors ? { outputProcessors } : {}),
+        ...(inputProcessors ? { inputProcessors } : {}),
+        ...(maxProcessorRetries === undefined ? {} : { maxProcessorRetries }),
+        memory,
+        threadId: 'rejected-thread',
+        resourceId: 'rejected-user',
+        collectChunks: true,
+        fixtures: m => {
+          m.on({ endpoint: 'chat' }, { content });
         },
       });
 
@@ -207,12 +245,113 @@ describeForAllEngines(
               ? `${chunk.type}:${(chunk as { payload: { stepResult: { reason: string } } }).payload.stepResult.reason}`
               : chunk.type,
         );
-      expect(frames).toEqual(['Lyon', 'step-finish:tripwire', 'finish:tripwire']);
-      expect(await output.finishReason).toBe('tripwire');
-      expect(await output.object).toEqual(blocked);
+      const { messages } = await memory.recall({ threadId: 'rejected-thread', resourceId: 'rejected-user' });
+      return {
+        frames,
+        object: await output.object,
+        finishReason: await output.finishReason,
+        saved: messages.filter(message => message.role === 'assistant'),
+        requests: requests.length,
+      };
+    }
 
-      const { messages } = await memory.recall({ threadId: 'block-thread', resourceId: 'block-user' });
-      expect(messages.filter(message => message.role === 'assistant')).toEqual([]);
+    /** An output processor whose processOutputStep rejects every answer. */
+    const rejectEveryAnswer = (options?: { retry: true }): Processor => ({
+      id: 'reject-every-answer',
+      processOutputStep: async ({ abort }) => {
+        abort('Answer rejected', options);
+      },
+    });
+
+    // An answer rejected for good, after the model stream ended. On plain the rejected answer's
+    // object-result is already out by then: plain emits structured output as the model finishes.
+    // The durable engines hold the result until the answer is settled, so a rejected answer
+    // publishes none. Known difference, kept until COR-1709 decides what plain should do. The
+    // durable engines' frames are plain's without the rejected answer's object-result.
+    const isDurable = isDurableEngineVariant(engine);
+    /** The expected frames: plain's, minus the rejected answers' results on the durable engines. */
+    const rejectedFrames = (plain: Array<string | undefined>, rejected: string) =>
+      isDurable ? plain.filter(frame => frame !== rejected) : plain;
+
+    it('publishes a blocked answer as a final object only on plain (COR-1709)', async () => {
+      const result = await runRejectedAnswer({ outputProcessors: [rejectEveryAnswer()] });
+
+      expect(result.frames).toEqual(rejectedFrames(['Lyon', 'step-finish:tripwire', 'finish:tripwire'], 'Lyon'));
+      expect(result.finishReason).toBe('tripwire');
+      // Plain settles `output.object` with the blocked answer (it only drops it for a retry).
+      expect(result.object).toEqual(isDurable ? undefined : { city: 'Lyon' });
+      expect(result.saved).toEqual([]);
+    });
+
+    // A retry request that cannot be honored ends the run like a rejection without retry. Plain
+    // still emits the rejected answer's object-result but drops it from `output.object`, because
+    // the tripwire carries the retry flag. The durable engines publish none.
+    it('treats a retry request with no retries allowed as a rejection (COR-1709)', async () => {
+      const result = await runRejectedAnswer({ outputProcessors: [rejectEveryAnswer({ retry: true })] });
+
+      expect(result.requests).toBe(1);
+      expect(result.frames).toEqual(rejectedFrames(['Lyon', 'step-finish:tripwire', 'finish:tripwire'], 'Lyon'));
+      expect(result.finishReason).toBe('tripwire');
+      expect(result.object).toBeUndefined();
+      expect(result.saved).toEqual([]);
+    });
+
+    // With one retry allowed, the first rejection retries: its result is published on every engine
+    // and dropped by the retry's step-finish, as plain does. The second rejection has no retries
+    // left, so it ends the run, and the durable engines publish no result for it.
+    it('treats a retry request after the last allowed retry as a rejection (COR-1709)', async () => {
+      const result = await runRejectedAnswer({
+        outputProcessors: [rejectEveryAnswer({ retry: true })],
+        maxProcessorRetries: 1,
+      });
+
+      expect(result.requests).toBe(2);
+      expect(result.frames).toEqual(
+        isDurable
+          ? ['Lyon', 'step-finish:retry', 'step-finish:tripwire', 'finish:tripwire']
+          : ['Lyon', 'step-finish:retry', 'Lyon', 'step-finish:tripwire', 'finish:tripwire'],
+      );
+      expect(result.finishReason).toBe('tripwire');
+      expect(result.object).toBeUndefined();
+      expect(result.saved).toEqual([]);
+    });
+
+    // A fallback takes the place of an answer that does not validate. When processOutputStep then
+    // rejects the answer, the durable engines publish no fallback either.
+    it('publishes no fallback for a blocked answer on the durable engines (COR-1709)', async () => {
+      const result = await runRejectedAnswer({
+        content: 'not json',
+        structuredOutput: {
+          schema: z.object({ city: z.string() }),
+          errorStrategy: 'fallback',
+          fallbackValue: { city: 'unknown' },
+        },
+        outputProcessors: [rejectEveryAnswer()],
+      });
+
+      expect(result.frames).toEqual(rejectedFrames(['unknown', 'step-finish:tripwire', 'finish:tripwire'], 'unknown'));
+      expect(result.finishReason).toBe('tripwire');
+      expect(result.object).toEqual(isDurable ? undefined : { city: 'unknown' });
+      expect(result.saved).toEqual([]);
+    });
+
+    // processLLMResponse runs after the model stream too, and its tripwire ends the run before
+    // processOutputStep. The durable engines publish no result for that answer either.
+    it('publishes no object for an answer processLLMResponse blocks on the durable engines (COR-1709)', async () => {
+      const result = await runRejectedAnswer({
+        inputProcessors: [
+          {
+            id: 'reject-response',
+            processLLMResponse: async ({ abort }) => {
+              abort('Response rejected');
+            },
+          },
+        ],
+      });
+
+      expect(result.frames).toEqual(rejectedFrames(['Lyon', 'tripwire'], 'Lyon'));
+      expect(result.object).toBeUndefined();
+      expect(result.saved).toEqual([]);
     });
 
     // COR-1547: each model attempt builds its own object. An attempt whose stream fails after part of

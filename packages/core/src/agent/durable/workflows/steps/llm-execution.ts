@@ -2186,6 +2186,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     logger: logger as any,
                   })
                 : undefined;
+            // Publishes the attempt's final structured result once processOutputStep has settled; set
+            // when the model stream ends with a result that is not a strict validation failure.
+            let heldObjectResult: (() => Promise<void>) | undefined;
             /**
              * Publishes the partial object a text delta completes. Call it before publishing the delta:
              * the plain engine's transformer enqueues the object ahead of the text that completed it.
@@ -3005,12 +3008,20 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     attemptUsage: usage,
                   });
                 }
-                for (const chunk of finalization?.chunks ?? []) {
-                  // Marked processed: the plain step forwards object chunks past the output processors.
-                  // The raw value lets a reader with the live schema validate it again (see objectResultRaw).
-                  await emitChunkEvent(pubsub, runId, { ...chunk, runId } as ChunkType, true, {
-                    objectResultRaw: finalization?.raw ?? {},
-                  });
+                // Held until processOutputStep has settled: an answer it rejects for good must not reach
+                // the run topic as a final result, because a later tripwire cannot retract it from
+                // readers that forward it at once (COR-1709 tracks plain, which still emits it).
+                const finalChunks = finalization?.chunks ?? [];
+                if (finalChunks.length > 0) {
+                  heldObjectResult = async () => {
+                    for (const chunk of finalChunks) {
+                      // Marked processed: the plain step forwards object chunks past the output processors.
+                      // The raw value lets a reader with the live schema validate it again (see objectResultRaw).
+                      await emitChunkEvent(pubsub, runId, { ...chunk, runId } as ChunkType, true, {
+                        objectResultRaw: finalization?.raw ?? {},
+                      });
+                    }
+                  };
                 }
               }
               // Clean up any unclosed observability spans after successful stream completion.
@@ -3432,6 +3443,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               typedInput.options?.maxProcessorRetries !== undefined &&
               processorRetryCount < typedInput.options.maxProcessorRetries;
             const shouldRetry = retryRequested && canRetry;
+
+            // The answer is settled: publish its structured result when processOutputStep accepted it,
+            // or asked for a retry (plain readers get the rejected attempt's result followed by the
+            // retry's step-finish, so the frames stay the same). A terminal rejection publishes none.
+            // Either way it precedes the deferred step-finish, which the loop predicate publishes later.
+            if (heldObjectResult && (!processOutputStepTripwire || shouldRetry)) {
+              await heldObjectResult();
+            }
 
             // Remove the rejected response so the retry doesn't send it back to the model, and
             // so a rejection that ends the run isn't persisted or returned (issue #26048).
