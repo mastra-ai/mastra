@@ -933,6 +933,7 @@ describe('each chunk a worker produces is processed once', () => {
     const toolStarted = new Promise<void>(resolve => (toolEntered = resolve));
     let releaseTool!: () => void;
     const toolReleased = new Promise<void>(resolve => (releaseTool = resolve));
+    let signalSent: Promise<void> | undefined;
     const run = runOnWorker(
       (host, gate, { storage }) => ({
         model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
@@ -955,17 +956,22 @@ describe('each chunk a worker produces is processed once', () => {
       { memory: THREAD },
       {
         before: async agent => {
-          void toolStarted.then(async () => {
-            await agent.sendSignal(
-              { type: 'user-message', contents: 'Also check Lyon' },
-              { threadId: THREAD.thread, resourceId: THREAD.resource },
-            );
-            releaseTool();
+          // Tracked, so a failed send fails the test instead of leaving the tool held.
+          signalSent = toolStarted.then(async () => {
+            try {
+              await agent.sendSignal(
+                { type: 'user-message', contents: 'Also check Lyon' },
+                { threadId: THREAD.thread, resourceId: THREAD.resource },
+              );
+            } finally {
+              releaseTool();
+            }
           });
         },
       },
     );
     const { full, tail } = await run;
+    await signalSent;
 
     expect(full?.error).toBeUndefined();
     expect(modelCalls).toEqual(['A', 'B']);
