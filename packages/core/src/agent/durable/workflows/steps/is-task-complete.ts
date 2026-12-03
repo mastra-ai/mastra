@@ -133,9 +133,10 @@ export function createDurableIsTaskCompleteStep(defaultMaxSteps: number = Durabl
           getLiveRunRequestContext(registryEntry, state.runId, params.requestContext) ?? params.requestContext,
         ),
         generateId: () => mastra?.generateId?.(),
+        // Marked processed: plain enqueues the completion check's chunks past the output processors.
         emitChunk: chunk => {
           if (!pubsub) return;
-          return emitChunkEvent(pubsub, state.runId, chunk as any);
+          return emitChunkEvent(pubsub, state.runId, chunk as any, true);
         },
         logger: mastra?.getLogger?.(),
       });

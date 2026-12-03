@@ -73,9 +73,10 @@ export function createDurableBackgroundTaskCheckStep() {
         skipWait: initData.options?.skipBgTaskWait,
         retryCount,
         resolveWaitMs: rc => (rc === 0 && waitTimeoutMs ? undefined : (waitTimeoutMs ?? 1000)),
+        // Marked processed: plain enqueues the background check's chunks past the output processors.
         emitChunk: chunk => {
           if (!pubsub) return;
-          return emitChunkEvent(pubsub, runId, chunk as any);
+          return emitChunkEvent(pubsub, runId, chunk as any, true);
         },
       });
 
