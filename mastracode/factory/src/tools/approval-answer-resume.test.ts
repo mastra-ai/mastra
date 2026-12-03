@@ -400,8 +400,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       const answering = options?.answeredOnSecondProcess
         ? await boot(pubsub instanceof RedisStreamsPubSub ? openPubsub() : pubsub, { asksFirst: false })
         : code;
+      let reopened: typeof session | undefined;
       if (answering !== code) {
-        const reopened = await answering.controller.createSession({
+        reopened = await answering.controller.createSession({
           id: phase.sessionId,
           resourceId: phase.sessionId,
           threadId: phase.sessionId,
@@ -409,7 +410,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           requestContext: ownerContext(),
         });
         // A person answers from the card the reopened session shows.
-        await vi.waitFor(() => expect(waitingOnIn(reopened)).toBe(parked.toolName), { timeout: 30_000 });
+        await vi.waitFor(() => expect(waitingOnIn(reopened!)).toBe(parked.toolName), { timeout: 30_000 });
       }
 
       const audit: Array<{ actorId: string }> = [];
@@ -468,6 +469,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       return {
         answer,
         answerOnWeb,
+        reopened,
         web,
         errors,
         audit,
@@ -693,11 +695,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           expect(fixture.errors).toEqual([]);
         });
 
-        // Known gap: a plan resumes through a tool suspension rather than an approval, and a
-        // suspension can only be answered on the process that holds its run. Skipped rather
-        // than marked failing because it sometimes lands, depending on which process the
-        // resumed stream reaches first.
-        it.skip('resumes a plan on its answer', async () => {
+        it('resumes a plan on its answer', async () => {
           const fixture = await parkedPhaseSession({ answeredOnSecondProcess: true });
           const requestsBefore = mock.getRequests().length;
 
@@ -707,6 +705,20 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             timeout: 30_000,
           });
           expect(fixture.errors).toEqual([]);
+          // The plan carries on once, in Build, and the thread remembers Build for whoever opens it next.
+          const threadId = fixture.phase.sessionId;
+          await vi.waitFor(
+            async () =>
+              expect(
+                (await fixture.reopened!.thread.listMessages({ threadId })).filter(
+                  message => message.role === 'assistant' && JSON.stringify(message.content).includes('Carrying on.'),
+                ),
+              ).toHaveLength(1),
+            { timeout: 30_000 },
+          );
+          expect(mock.getRequests().length - requestsBefore).toBe(1);
+          expect(fixture.reopened!.mode.get()).toBe('build');
+          expect(await fixture.reopened!.thread.getSettingOn({ threadId, key: 'currentModeId' })).toBe('build');
         });
       },
     );

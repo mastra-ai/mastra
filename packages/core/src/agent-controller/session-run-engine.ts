@@ -179,8 +179,8 @@ function formatToolProgressOutput(progress: unknown): string {
 const ABORT_STREAM_GRACE_MS = 5_000;
 
 /** How long a session waits for another process to save a run it parked, before offering the parked call. */
-const STORED_APPROVAL_WAIT_MS = 10_000;
-const STORED_APPROVAL_POLL_MS = 100;
+const STORED_CALL_WAIT_MS = 10_000;
+const STORED_CALL_POLL_MS = 100;
 
 /** `agent_end.abortReason` when an observational-memory failure stopped the run. */
 const MEMORY_FAILURE_ABORT_REASON = 'memory-failure';
@@ -1009,7 +1009,7 @@ export class SessionRunEngine {
         // The holder saves the run as suspended shortly after it parks, and only
         // then can it be resumed from here. Wait for that before offering the
         // call, so an answer cannot arrive before it can land.
-        if (heldElsewhere && !(await this.#waitForStoredApproval(agent, binding, toolCallId))) break;
+        if (heldElsewhere && !(await this.#waitForStoredCall([agent], binding, toolCallId, { approval: true }))) break;
         const policy = this.#session.resolveToolApproval(toolName, requestContext, { savedRulesOnly: heldElsewhere });
 
         if (policy === 'allow') {
@@ -1147,6 +1147,30 @@ export class SessionRunEngine {
         const suspResourceId = state.resourceId;
         let emitSuspension = true;
         if (suspRunId) {
+          // As for a replayed approval: when another process holds this run,
+          // offer the suspension only once that process has saved the run as
+          // suspended, so an answer cannot arrive before a resume can reach it.
+          const suspPubsub = typeof agent.getPubSub === 'function' ? agent.getPubSub() : undefined;
+          if (
+            suspPubsub &&
+            reachesOtherProcesses(suspPubsub) &&
+            !agentThreadStreamRuntime.hasThreadRun(suspRunId, suspPubsub) &&
+            // A subscription restored for another mode can replay this suspension, so
+            // look for the run under every agent, as resuming it does.
+            !(await this.#waitForStoredCall(
+              new Set([agent, ...(this.#machinery.getAgents?.() ?? [])]),
+              {
+                runId: suspRunId,
+                threadId: suspThreadId,
+                resourceId: suspResourceId,
+                abortSignal: this.#session.run.getAbortSignal(),
+              },
+              suspToolCallId,
+              { approval: false },
+            ))
+          ) {
+            break;
+          }
           const runScope = this.#machinery.getRunScope(suspRunId);
           // A subscription restored for the current mode can replay this
           // suspension after a plan→build transition. Keep the agent that first
@@ -1619,34 +1643,51 @@ export class SessionRunEngine {
     binding: { threadId?: string; runId?: string; resourceId?: string },
     toolCallId: string,
   ): Promise<boolean> {
-    if (!binding.runId || typeof agent.listSuspendedRuns !== 'function') return false;
-    try {
-      const result = await agent.listSuspendedRuns({ threadId: binding.threadId, resourceId: binding.resourceId });
-      return (
-        result?.runs
-          .find(run => run.runId === binding.runId)
-          ?.toolCalls.find(toolCall => toolCall.toolCallId === toolCallId)?.requiresApproval === true
-      );
-    } catch {
-      return false;
-    }
+    return this.#isStoredCall([agent], binding, toolCallId, { approval: true });
   }
 
   /**
-   * Wait until storage lists `toolCallId` as awaiting approval on its run.
-   * False if the run moves on, this run's stream is abandoned, or it never
-   * shows up: then there is nothing here to answer.
+   * Whether storage lists `toolCallId` as parked on the run that holds it:
+   * awaiting approval, or (with `approval: false`) suspended in any way.
    */
-  async #waitForStoredApproval(
-    agent: Agent,
+  async #isStoredCall(
+    agents: Iterable<Agent>,
+    binding: { threadId?: string; runId?: string; resourceId?: string },
+    toolCallId: string,
+    { approval }: { approval: boolean },
+  ): Promise<boolean> {
+    if (!binding.runId) return false;
+    for (const agent of agents) {
+      if (typeof agent.listSuspendedRuns !== 'function') continue;
+      try {
+        const result = await agent.listSuspendedRuns({ threadId: binding.threadId, resourceId: binding.resourceId });
+        const call = result?.runs
+          .find(run => run.runId === binding.runId)
+          ?.toolCalls.find(toolCall => toolCall.toolCallId === toolCallId);
+        if (approval ? call?.requiresApproval === true : call) return true;
+      } catch {
+        // Try the next agent; none listing the call means it is not stored.
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Wait until storage lists `toolCallId` as parked on its run (see
+   * `#isStoredCall`). False if the run moves on, this run's stream is
+   * abandoned, or it never shows up: then there is nothing here to answer.
+   */
+  async #waitForStoredCall(
+    agents: Iterable<Agent>,
     binding: { threadId?: string; runId?: string; resourceId?: string; abortSignal?: AbortSignal },
     toolCallId: string,
+    options: { approval: boolean },
   ): Promise<boolean> {
-    const deadline = Date.now() + STORED_APPROVAL_WAIT_MS;
+    const deadline = Date.now() + STORED_CALL_WAIT_MS;
     while (!binding.abortSignal?.aborted) {
-      if (await this.#isAwaitingApproval(agent, binding, toolCallId)) return true;
+      if (await this.#isStoredCall(agents, binding, toolCallId, options)) return true;
       if (Date.now() >= deadline) return false;
-      await new Promise(resolve => setTimeout(resolve, STORED_APPROVAL_POLL_MS));
+      await new Promise(resolve => setTimeout(resolve, STORED_CALL_POLL_MS));
     }
     return false;
   }
