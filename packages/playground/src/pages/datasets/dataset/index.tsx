@@ -1,5 +1,6 @@
 import type { DatasetRecord } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   DatasetHeaderActions,
   DatasetItemPanelProvider,
@@ -139,7 +140,12 @@ function DatasetRoute({ datasetId }: { datasetId: string }) {
   if (error && !dataset) {
     return (
       <DatasetPageLayout title="Dataset" breadcrumbs={breadcrumbs}>
-        <DatasetPageError error={error} datasetId={datasetId} datasetsHref="/datasets" />
+        <DatasetPageError
+          error={error}
+          datasetId={datasetId}
+          datasetsHref="/datasets"
+          sessionExpired={<SessionExpired />}
+        />
       </DatasetPageLayout>
     );
   }

@@ -21,7 +21,10 @@ export function SelectableHeader({ selection }: { selection: ExperimentsListSele
   );
 }
 
+/** Picks outside the listed experiments, e.g. after a filter, don't count. */
 function selectAllState(listedIds: string[], selectedIds: string[]): boolean | 'indeterminate' {
-  if (selectedIds.length === 0 || listedIds.length === 0) return false;
-  return listedIds.every(id => selectedIds.includes(id)) ? true : 'indeterminate';
+  const selected = new Set(selectedIds);
+  const listedSelected = listedIds.filter(id => selected.has(id)).length;
+  if (listedSelected === 0) return false;
+  return listedSelected === listedIds.length ? true : 'indeterminate';
 }

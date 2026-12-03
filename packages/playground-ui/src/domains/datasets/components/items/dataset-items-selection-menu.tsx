@@ -4,7 +4,7 @@ import type { DatasetItem } from '@mastra/client-js';
 import { useState } from 'react';
 import { exportItemsToCSV } from '../../utils/csv-export';
 import { exportItemsToJSON } from '../../utils/json-export';
-import { checkedItems, useDatasetItemsContext } from './dataset-items-context';
+import { useDatasetItemsContext } from './dataset-items-context';
 import { DeleteItemsDialog } from './delete-items-dialog';
 import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
@@ -16,9 +16,15 @@ import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { toast } from '@/utils/toast';
 
 export interface DatasetItemsSelectionMenuProps {
-  /** Opens the host's "create dataset from items" dialog for the checked items. Hidden without it. */
+  /**
+   * Opens the host's "create dataset from items" dialog for the checked items, including those a search hides.
+   * Hidden without it.
+   */
   onCreateDataset?: (items: DatasetItem[]) => void;
-  /** Opens the host's "copy items to dataset" dialog for the checked items. Hidden without it. */
+  /**
+   * Opens the host's "copy items to dataset" dialog for the checked items, including those a search hides.
+   * Hidden without it.
+   */
   onCopyToDataset?: (items: DatasetItem[]) => void;
   /**
    * Deletes the checked items once confirmed, including those the search hides; the menu tracks it and clears the
@@ -33,8 +39,7 @@ export function DatasetItemsSelectionMenu({
   onCopyToDataset,
   onDeleteItems,
 }: DatasetItemsSelectionMenuProps) {
-  const context = useDatasetItemsContext();
-  const { selection, datasetName } = context;
+  const { selection, datasetName, checkedItems } = useDatasetItemsContext();
   // The ids to delete, taken when the confirmation opens: every checked item, even those the search hides.
   const [idsToDelete, setIdsToDelete] = useState<string[]>();
 
@@ -42,9 +47,9 @@ export function DatasetItemsSelectionMenu({
 
   const exportAs = (format: 'CSV' | 'JSON') => {
     try {
-      if (format === 'CSV') exportItemsToCSV(checkedItems(context), fileName('csv'));
-      else exportItemsToJSON(checkedItems(context), fileName('json'));
-      toast.success(`Exported ${selection.selectedCount} items to ${format}`);
+      if (format === 'CSV') exportItemsToCSV(checkedItems, fileName('csv'));
+      else exportItemsToJSON(checkedItems, fileName('json'));
+      toast.success(`Exported ${checkedItems.length} items to ${format}`);
       selection.clearSelection();
     } catch (error) {
       toast.error(`Failed to export items to ${format}`);
@@ -74,13 +79,13 @@ export function DatasetItemsSelectionMenu({
               <IconArrowInbox /> Export JSON
             </DropdownMenu.Item>
             {onCreateDataset && (
-              <DropdownMenu.Item onSelect={() => onCreateDataset(checkedItems(context))}>
+              <DropdownMenu.Item onSelect={() => onCreateDataset(checkedItems)}>
                 <IconFolderAddRight />
                 <span>Create dataset from items</span>
               </DropdownMenu.Item>
             )}
             {onCopyToDataset && (
-              <DropdownMenu.Item onSelect={() => onCopyToDataset(checkedItems(context))}>
+              <DropdownMenu.Item onSelect={() => onCopyToDataset(checkedItems)}>
                 <IconMoveFolder />
                 <span>Copy items to dataset</span>
               </DropdownMenu.Item>

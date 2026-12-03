@@ -1,5 +1,6 @@
 import type { DatasetExperiment, DatasetRecord } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   ExperimentsList,
   ExperimentsPageError,
@@ -14,7 +15,7 @@ import type { ExperimentsFilters, ExperimentsSortKey } from '@mastra/playground-
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
-import { useDatasetMutations, useDatasets } from '@mastra/react/hooks/datasets';
+import { useDatasetMutations, useAllDatasets } from '@mastra/react/hooks/datasets';
 import { useInfiniteExperiments } from '@mastra/react/hooks/experiments';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
@@ -159,10 +160,10 @@ function ExperimentsPageContent({ onRunExperiment }: { onRunExperiment: () => vo
     target: { targetType: filters.targetType, targetId: filters.targetId },
     orderBy: toOrderBy(sort),
   });
-  const datasets = useDatasets();
+  const datasets = useAllDatasets();
   const { supportsMetrics } = useObservabilityStorageCapabilities();
   const loadedExperiments = experiments.data ?? [];
-  const loadedDatasets = datasets.data?.datasets ?? [];
+  const loadedDatasets = datasets.data ?? [];
   const datasetNames = useExperimentDatasetNames(loadedDatasets, loadedExperiments);
   const selection = useExperimentsComparisonSelection(loadedExperiments);
 
@@ -192,14 +193,18 @@ function ExperimentsPageContent({ onRunExperiment }: { onRunExperiment: () => vo
   if (experiments.error && !experiments.data) {
     return (
       <ExperimentsPageLayout breadcrumbs={breadcrumbs}>
-        <ExperimentsPageError error={experiments.error} />
+        <ExperimentsPageError error={experiments.error} sessionExpired={<SessionExpired variant="fill" />} />
       </ExperimentsPageLayout>
     );
   }
   if (datasets.error && !datasets.data) {
     return (
       <ExperimentsPageLayout breadcrumbs={breadcrumbs}>
-        <ExperimentsPageError error={datasets.error} resource="datasets" />
+        <ExperimentsPageError
+          error={datasets.error}
+          resource="datasets"
+          sessionExpired={<SessionExpired variant="fill" />}
+        />
       </ExperimentsPageLayout>
     );
   }

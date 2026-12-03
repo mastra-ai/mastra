@@ -1,3 +1,4 @@
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   DatasetCompareVersionToolbar,
   DatasetCompareVersionToolbarError,
@@ -71,7 +72,15 @@ function VersionsList({ datasetId, versionA, versionB }: { datasetId: string; ve
   // Only a failed first page: once loaded, the items stay through a failed refetch.
   if (itemsA.isLoadingError || itemsB.isLoadingError) {
     const error = itemsA.error ?? itemsB.error;
-    return <LoadError error={error} resource="datasets" title="Failed to load items" variant="fill" />;
+    return (
+      <LoadError
+        error={error}
+        resource="datasets"
+        title="Failed to load items"
+        variant="fill"
+        sessionExpired={<SessionExpired variant="fill" />}
+      />
+    );
   }
   return (
     <DatasetCompareVersionsList versionA={versionA} versionB={versionB} itemsA={itemsA.data} itemsB={itemsB.data} />

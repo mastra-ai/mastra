@@ -109,6 +109,27 @@ describe('StudioDatasetSaveProvider', () => {
     });
   });
 
+  describe('when the user cancels a message save, then saves the whole conversation', () => {
+    it('asks for a dataset again', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, () => HttpResponse.json(buildListDatasetsResponse([support]))),
+        http.get(`${TEST_BASE_URL}/api/memory/threads/thread-1/messages`, () =>
+          HttpResponse.json({ messages: [message({ id: 'msg-1', role: 'user' })] }),
+        ),
+      );
+      renderTestChat();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save to dataset' }));
+      await pickDataset('Support');
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: 'Save full conversation to dataset' }));
+      const dialog = await screen.findByRole('dialog');
+
+      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save item' }).disabled).toBe(true);
+    });
+  });
+
   describe('when the datasets are still loading', () => {
     it('shows the dataset field loading, with nothing to save into', async () => {
       server.use(http.get(`${TEST_BASE_URL}/api/datasets`, () => new Promise<never>(() => {})));

@@ -7,7 +7,7 @@ import type {
 } from '@mastra/playground-ui/domains/datasets';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { toast } from '@mastra/playground-ui/utils/toast';
-import { useDataset, useDatasetMutations, useDatasets } from '@mastra/react/hooks/datasets';
+import { useDataset, useDatasetMutations, useAllDatasets } from '@mastra/react/hooks/datasets';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useTargetAgentTools } from '../../hooks/use-target-agent-tools';
@@ -47,7 +47,7 @@ export function StudioAddDatasetItemDialog({
     datasetId: targetDatasetId,
     queryOptions: { enabled: Boolean(targetDatasetId) },
   });
-  const datasets = useDatasets({ queryOptions: { enabled: !datasetId } });
+  const datasets = useAllDatasets({ enabled: !datasetId });
   const toolNames = useTargetAgentTools(
     targetDataset ? { targetType: targetDataset.targetType, targetIds: targetDataset.targetIds } : undefined,
   );
@@ -56,7 +56,7 @@ export function StudioAddDatasetItemDialog({
 
   // The picked dataset is also loaded by id: a dataset just created is a target before the list shows it, and
   // even when the list fails to load. The route answers `null` for a missing dataset.
-  const listedDataset = datasets.data?.datasets.find(dataset => dataset.id === pickedDatasetId);
+  const listedDataset = datasets.data?.find(dataset => dataset.id === pickedDatasetId);
   const loadedDataset = targetDataset ?? undefined;
   const pickedDataset = datasetId === undefined ? (listedDataset ?? loadedDataset) : undefined;
   const hasTarget = datasetId !== undefined || pickedDataset !== undefined;
@@ -84,7 +84,7 @@ export function StudioAddDatasetItemDialog({
       );
     }
     if (!datasets.data) return null;
-    return pickerOf(datasets.data.datasets);
+    return pickerOf(datasets.data);
   })();
 
   return (

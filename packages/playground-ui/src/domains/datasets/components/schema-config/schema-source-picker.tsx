@@ -4,13 +4,14 @@ import type { ReactNode } from 'react';
 import type { SchemaConfigSectionProps, SourceType } from './schema-config-section';
 import { ScorerSource } from './scorer-source';
 import { SourceRow } from './source-row';
-import type { ImportSchemas } from './source-schemas';
+import type { ImportSchemas, StartImport } from './source-schemas';
 import { WorkflowSource } from './workflow-source';
 
 export interface SchemaSourcePickerProps extends Pick<SchemaConfigSectionProps, 'workflows' | 'onLoadWorkflowSchema'> {
   source: SourceType;
   importFrom: ReactNode;
   onImport: ImportSchemas;
+  onStartImport: StartImport;
   disabled: boolean;
 }
 
@@ -21,6 +22,7 @@ export function SchemaSourcePicker({
   workflows,
   onLoadWorkflowSchema,
   onImport,
+  onStartImport,
   disabled,
 }: SchemaSourcePickerProps) {
   if (source === 'workflow') {
@@ -29,7 +31,7 @@ export function SchemaSourcePicker({
         importFrom={importFrom}
         workflows={workflows}
         onLoadWorkflowSchema={onLoadWorkflowSchema}
-        onImport={onImport}
+        onStartImport={onStartImport}
         disabled={disabled}
       />
     );

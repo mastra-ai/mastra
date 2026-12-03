@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { useAllDatasetVersions } from '@mastra/react/hooks/datasets';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,44 +12,14 @@ import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
-vi.mock('@/ds/components/Combobox', () => ({
-  Combobox: ({
-    options,
-    value,
-    onValueChange,
-    placeholder,
-    disabled,
-  }: {
-    options: Array<{ label: string; value: string }>;
-    value?: string;
-    onValueChange?: (value: string) => void;
-    placeholder?: string;
-    disabled?: boolean;
-  }) => (
-    <select
-      aria-label="Version"
-      value={value}
-      disabled={disabled}
-      onChange={event => onValueChange?.(event.target.value)}
-    >
-      <option value="">{placeholder}</option>
-      {options.map(option => (
-        <option key={option.value} value={option.value}>
-          {option.label}
-        </option>
-      ))}
-    </select>
-  ),
-}));
-
 type Props = Omit<ComponentProps<typeof DatasetVersions>, 'versions'>;
 
 /** The picker as a host renders it: the host loads the versions, then hands them over. */
 function StudioDatasetVersions(props: Props) {
   const { data, isPending } = useAllDatasetVersions({ datasetId: 'dataset-1' });
-  if (isPending) return <DatasetVersionsSkeleton />;
+  if (isPending) return <DatasetVersionsSkeleton aria-label="Version" />;
   if (!data) return null;
-  return <DatasetVersions {...props} versions={data} />;
+  return <DatasetVersions {...props} versions={data} aria-label="Version" />;
 }
 
 const renderVersions = (props: Partial<Props> = {}) => {
@@ -57,16 +28,32 @@ const renderVersions = (props: Partial<Props> = {}) => {
   return { onValueChange };
 };
 
+const picker = () => screen.getByRole<HTMLButtonElement>('combobox', { name: 'Version' });
+
+/** Opens the picker once the host has the versions, and lists them. */
+const openPicker = async () => {
+  const user = userEvent.setup();
+  await waitFor(() => expect(picker().disabled).toBe(false));
+  await user.click(picker());
+  return user;
+};
+
 describe('DatasetVersions', () => {
   describe('when the host has the versions', () => {
-    it('sends no request of its own', () => {
+    it('sends no request of its own', async () => {
       const requests = recordRequests();
-
       renderWithProviders(
-        <DatasetVersions versions={[{ version: 3, isCurrent: true }]} onValueChange={vi.fn()} currentVersion={3} />,
+        <DatasetVersions
+          versions={[{ version: 3, isCurrent: true }]}
+          onValueChange={vi.fn()}
+          currentVersion={3}
+          aria-label="Version"
+        />,
       );
 
-      expect(screen.getByRole('option', { name: 'Latest (v3)' })).toBeTruthy();
+      await openPicker();
+
+      expect(await screen.findByRole('option', { name: 'Latest (v3)' })).toBeTruthy();
       expect(requests).toEqual([]);
     });
   });
@@ -78,8 +65,10 @@ describe('DatasetVersions', () => {
       );
       const { onValueChange } = renderVersions();
 
-      expect(await screen.findByRole('option', { name: 'Latest (v12)' })).toBeTruthy();
-      fireEvent.change(screen.getByRole('combobox', { name: 'Version' }), { target: { value: '11' } });
+      const user = await openPicker();
+      // Each option names its version, then when it was created.
+      expect(await screen.findByRole('option', { name: /^Latest \(v12\)/ })).toBeTruthy();
+      await user.click(screen.getByRole('option', { name: /^v11/ }));
 
       expect(onValueChange).toHaveBeenCalledWith(11);
     });
@@ -90,28 +79,31 @@ describe('DatasetVersions', () => {
       );
       const { onValueChange } = renderVersions({ value: 11 });
 
-      await screen.findByRole('option', { name: 'Latest (v12)' });
-      fireEvent.change(screen.getByRole('combobox', { name: 'Version' }), { target: { value: '12' } });
+      const user = await openPicker();
+      await user.click(await screen.findByRole('option', { name: /^Latest \(v12\)/ }));
 
       await waitFor(() => expect(onValueChange).toHaveBeenCalledWith(undefined));
     });
   });
 
   describe('when the dataset has no version record yet', () => {
-    it('offers its current version as Latest', () => {
-      renderWithProviders(<DatasetVersions versions={[]} onValueChange={vi.fn()} currentVersion={0} />);
+    it('offers its current version as Latest', async () => {
+      renderWithProviders(
+        <DatasetVersions versions={[]} onValueChange={vi.fn()} currentVersion={0} aria-label="Version" />,
+      );
 
-      expect(screen.getByRole('option', { name: 'Latest (v0)' })).toBeTruthy();
+      await openPicker();
+
+      expect(await screen.findByRole('option', { name: 'Latest (v0)' })).toBeTruthy();
     });
   });
 
   describe('when the host is still loading the versions', () => {
     it('shows a disabled picker that says so', () => {
-      renderWithProviders(<DatasetVersionsSkeleton />);
+      renderWithProviders(<DatasetVersionsSkeleton aria-label="Version" />);
 
-      const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Version' });
-      expect(picker.disabled).toBe(true);
-      expect(screen.getByRole('option', { name: 'Loading versions...' })).toBeTruthy();
+      expect(picker().disabled).toBe(true);
+      expect(picker().textContent).toContain('Loading versions...');
     });
   });
 });

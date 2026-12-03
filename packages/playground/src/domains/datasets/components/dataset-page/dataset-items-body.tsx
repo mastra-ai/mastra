@@ -1,4 +1,5 @@
 import type { DatasetRecord } from '@mastra/client-js';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   DatasetItems,
   DatasetItemsLayout,
@@ -77,7 +78,7 @@ export function DatasetItemsBody({ dataset, selection, addActions, menu, toolbar
     return (
       <DatasetItemsLayout
         toolbar={<DatasetItems.Toolbar end={toolbarActions} />}
-        list={<DatasetItems.Error error={items.error} />}
+        list={<DatasetItems.Error error={items.error} sessionExpired={<SessionExpired variant="fill" />} />}
       />
     );
   }

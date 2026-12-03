@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { DatasetsPageError } from '../datasets-page-error';
 import { DatasetsPageLayout } from '../datasets-page-layout';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';
 
@@ -35,13 +36,23 @@ describe('DatasetsPageLayout', () => {
 
 describe('DatasetsPageError', () => {
   describe('when the session expired', () => {
-    it('asks to log in again without sending a request', () => {
+    it("shows the host's way to log in again, without sending a request", () => {
       const requests = recordRequests();
 
-      renderWithProviders(<DatasetsPageError error={httpError(401)} />);
+      renderWithProviders(
+        <DatasetsPageError error={httpError(401)} sessionExpired={<SessionExpired variant="fill" />} />,
+      );
 
       expect(screen.getByText('Session Expired')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Log in' })).toBeTruthy();
       expect(requests).toEqual([]);
+    });
+
+    it('says why the datasets failed when the host offers no way to log in', () => {
+      renderWithProviders(<DatasetsPageError error={httpError(401, 'Token expired')} />);
+
+      expect(screen.getByText('Failed to load datasets')).toBeTruthy();
+      expect(screen.getByText('Token expired')).toBeTruthy();
     });
   });
 

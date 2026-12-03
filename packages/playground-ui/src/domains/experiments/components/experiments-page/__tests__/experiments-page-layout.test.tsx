@@ -4,6 +4,7 @@ import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { ExperimentsPageError, ExperimentsPageLayout } from '..';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';
 
@@ -37,7 +38,9 @@ describe('ExperimentsPageError', () => {
     it('asks to log in again without sending a request', () => {
       const requests = recordRequests();
 
-      renderWithProviders(<ExperimentsPageError error={httpError(401)} />);
+      renderWithProviders(
+        <ExperimentsPageError error={httpError(401)} sessionExpired={<SessionExpired variant="fill" />} />,
+      );
 
       expect(screen.getByText('Session Expired')).toBeTruthy();
       expect(requests).toEqual([]);

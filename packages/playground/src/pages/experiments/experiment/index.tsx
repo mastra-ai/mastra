@@ -1,5 +1,6 @@
 import type { DatasetExperiment } from '@mastra/client-js';
 import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { useTraceQueryAvailable } from '@mastra/playground-ui/domains/capabilities';
 import {
   DeleteExperimentDialog,
@@ -133,7 +134,12 @@ function ExperimentPageErrorView({ error, experimentId }: { error: unknown; expe
   return (
     <ExperimentPageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
       <h1 className="sr-only">Experiment</h1>
-      <ExperimentPageError error={error} experimentId={experimentId} experimentsHref="/experiments" />
+      <ExperimentPageError
+        error={error}
+        experimentId={experimentId}
+        experimentsHref="/experiments"
+        sessionExpired={<SessionExpired />}
+      />
     </ExperimentPageLayout>
   );
 }

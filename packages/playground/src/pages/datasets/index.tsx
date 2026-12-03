@@ -1,4 +1,5 @@
 import { CreateButton } from '@mastra/playground-ui/components/Button';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   CreateDatasetDialog,
   DatasetsList,
@@ -12,7 +13,7 @@ import {
 } from '@mastra/playground-ui/domains/datasets';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
-import { useDatasetMutations, useExperiments, useInfiniteDatasets } from '@mastra/react/hooks/datasets';
+import { useAllExperiments, useDatasetMutations, useInfiniteDatasets } from '@mastra/react/hooks/datasets';
 import type { DatasetsOrderBy } from '@mastra/react/hooks/datasets';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -38,7 +39,7 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
     filter: { targetType: filters.targetType, targetId: filters.targetId },
     orderBy: toOrderBy(sort),
   });
-  const experiments = useExperiments();
+  const experiments = useAllExperiments();
   const targetFields = useTargetFilterFields(filters.targetType);
 
   const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
@@ -68,7 +69,7 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
   if (datasets.error && !datasets.data) {
     return (
       <DatasetsPageLayout breadcrumbs={breadcrumbs}>
-        <DatasetsPageError error={datasets.error} />
+        <DatasetsPageError error={datasets.error} sessionExpired={<SessionExpired variant="fill" />} />
       </DatasetsPageLayout>
     );
   }
@@ -76,7 +77,7 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
     // Keep the filters: without the experiment filter, the datasets show without experiment data.
     return (
       <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
-        <DatasetsPageError error={experiments.error} />
+        <DatasetsPageError error={experiments.error} sessionExpired={<SessionExpired variant="fill" />} />
       </DatasetsPageLayout>
     );
   }
@@ -91,9 +92,7 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
   }
 
   const matching = filterDatasets(datasets.data, filters);
-  const shown = experiments.data
-    ? filterByExperiments(matching, filters.experimentFilter, experiments.data.experiments)
-    : matching;
+  const shown = experiments.data ? filterByExperiments(matching, filters.experimentFilter, experiments.data) : matching;
 
   return (
     <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>

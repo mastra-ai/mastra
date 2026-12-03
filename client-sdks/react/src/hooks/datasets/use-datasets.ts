@@ -30,6 +30,36 @@ export const useDatasets = <TData = ListDatasetsResponse>({
 
 const DATASETS_PER_PAGE = 20;
 
+// Large pages, so a picker reaches every dataset in few requests.
+const ALL_DATASETS_PER_PAGE = 100;
+
+/**
+ * Every dataset, flattened, e.g. for a dataset picker that must reach them all. Pages load one after another
+ * and `data` holds the datasets loaded so far, from the first page on. A page that fails stops the paging
+ * until `refetch` loads the datasets again.
+ */
+export const useAllDatasets = ({ enabled = true }: { enabled?: boolean } = {}): UseInfiniteQueryResult<
+  DatasetRecord[],
+  Error
+> => {
+  const client = useMastraClient();
+  const query = useInfiniteQuery({
+    queryKey: ['datasets', 'all'],
+    enabled,
+    queryFn: ({ pageParam }) => client.listDatasets({ page: pageParam, perPage: ALL_DATASETS_PER_PAGE }),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, _, lastPageParam) => (lastPage.pagination.hasMore ? lastPageParam + 1 : undefined),
+    select: (data: InfiniteData<ListDatasetsResponse, number>) => data.pages.flatMap(page => page.datasets),
+  });
+  const { hasNextPage, isFetchingNextPage, fetchNextPage, error } = query;
+
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && !error) void fetchNextPage();
+  }, [error, fetchNextPage, hasNextPage, isFetchingNextPage]);
+
+  return query;
+};
+
 export interface DatasetTargetFilter {
   targetType?: ExperimentTargetType | '';
   targetId?: string;

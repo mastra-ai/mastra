@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import type { ReactNode } from 'react';
-import type { DatasetSaveItem } from '../context/dataset-save-context-value';
+import type { DatasetSaveContextValue, DatasetSaveItem } from '../context/dataset-save-context-value';
 import type { DatasetSaveDraft } from './dataset-save-dialog';
 import { DatasetPickerSaving } from '@/domains/datasets/components/dataset-picker-saving';
 import { CodeEditor } from '@/ds/components/CodeEditor';
@@ -8,24 +7,29 @@ import { DialogAction, DialogBody, DialogCancel, DialogFooter } from '@/ds/compo
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { toast } from '@/utils/toast';
 
-export interface DatasetSaveFormProps {
+export interface DatasetSaveFormProps extends Pick<DatasetSaveContextValue, 'renderPicker' | 'isListedDataset'> {
   /** The JSON the fields start from; the form mounts afresh each time the dialog opens. */
   draft: DatasetSaveDraft;
-  picker: ReactNode;
   saving: boolean;
-  /** Undefined until the host has a dataset to save into. */
-  onSave?: (item: DatasetSaveItem) => void;
+  onSave: (datasetId: string, item: DatasetSaveItem) => void;
 }
 
-/** The dialog's fields: the host's dataset picker, then the input and ground truth JSON. */
-export function DatasetSaveForm({ draft, picker, saving, onSave }: DatasetSaveFormProps) {
+/**
+ * The dialog's fields: the host's dataset picker, then the input and ground truth JSON. The form keeps the
+ * dialog's pick, so each dialog starts without one.
+ */
+export function DatasetSaveForm({ draft, renderPicker, isListedDataset, saving, onSave }: DatasetSaveFormProps) {
+  const [pickedDatasetId, setPickedDatasetId] = useState('');
   const [input, setInput] = useState(draft.input);
   const [groundTruth, setGroundTruth] = useState(draft.groundTruth);
+  const destination = isListedDataset(pickedDatasetId) ? pickedDatasetId : undefined;
 
   return (
     <>
       <DialogBody>
-        <DatasetPickerSaving saving={saving}>{picker}</DatasetPickerSaving>
+        <DatasetPickerSaving saving={saving}>
+          {renderPicker({ datasetId: pickedDatasetId, onDatasetIdChange: setPickedDatasetId })}
+        </DatasetPickerSaving>
 
         <Field>
           <FieldLabel>Input (JSON)</FieldLabel>
@@ -47,9 +51,9 @@ export function DatasetSaveForm({ draft, picker, saving, onSave }: DatasetSaveFo
         <DialogAction
           onConfirm={() => {
             const item = parseDraft({ input, groundTruth });
-            if (item) onSave?.(item);
+            if (destination && item) onSave(destination, item);
           }}
-          disabled={!onSave}
+          disabled={!destination}
         >
           Save item
         </DialogAction>

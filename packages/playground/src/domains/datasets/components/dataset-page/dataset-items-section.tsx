@@ -8,7 +8,7 @@ import {
   JSONImportDialog,
   useItemSelection,
 } from '@mastra/playground-ui/domains/datasets';
-import { useDatasetMutations, useDatasets } from '@mastra/react/hooks/datasets';
+import { useDatasetMutations, useAllDatasets } from '@mastra/react/hooks/datasets';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useDatasetItemsCopy } from '../../hooks/use-dataset-items-copy';
@@ -24,7 +24,7 @@ function CopyItemsDialog({
   items: DatasetItem[];
   onClose: () => void;
 }) {
-  const datasets = useDatasets();
+  const datasets = useAllDatasets();
   const { copyItems } = useDatasetItemsCopy();
   const onOpenChange = (open: boolean) => {
     if (!open) onClose();
@@ -40,7 +40,7 @@ function CopyItemsDialog({
       open
       onOpenChange={onOpenChange}
       itemCount={items.length}
-      datasets={datasets.data.datasets.filter(dataset => dataset.id !== datasetId)}
+      datasets={datasets.data.filter(dataset => dataset.id !== datasetId)}
       onAdd={(targetId, onProgress) => copyItems(targetId, items, onProgress)}
     />
   );

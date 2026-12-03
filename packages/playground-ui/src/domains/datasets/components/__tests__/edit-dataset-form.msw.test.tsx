@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -8,18 +9,20 @@ import { EditDatasetForm } from '../edit-dataset-form';
 import { buildDataset } from './fixtures/datasets';
 import { itemScorers } from './fixtures/item-scorers';
 import { useScorers } from '@/domains/scores/hooks';
-import { getMultiSelectValues, setMultiSelectValues } from '@/test/mock-combobox-helpers';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
-
-vi.mock('@/ds/components/Combobox', () => import('@/test/mock-combobox'));
 
 vi.mock('@/utils/toast', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
-const SCORERS_PLACEHOLDER = 'Select scorers';
+const scorersField = () => screen.getByRole<HTMLInputElement>('combobox', { name: 'Default scorers' });
+// While the list is open, Base UI hides everything outside it from assistive tech, the chips included.
+const pickedScorers = () =>
+  screen
+    .queryAllByRole('button', { name: /^Remove /, hidden: true })
+    .map(button => button.getAttribute('aria-label')?.replace(/^Remove /, ''));
 
 function setupHandlers() {
   const updateBodies: Array<Record<string, unknown>> = [];
@@ -64,7 +67,7 @@ function StudioEditDatasetForm({ scorerIds, onDone }: { scorerIds: string[]; onD
 async function renderForm(scorerIds: string[]) {
   const onSuccess = vi.fn();
   renderWithProviders(<StudioEditDatasetForm scorerIds={scorerIds} onDone={onSuccess} />);
-  await waitFor(() => expect(screen.getByRole('option', { name: 'Quality scorer' })).toBeDefined());
+  await waitFor(() => expect(scorersField().disabled).toBe(false));
   return { onSuccess };
 }
 
@@ -92,14 +95,17 @@ describe('EditDatasetForm', () => {
       setupHandlers();
       await renderForm(['quality']);
 
-      expect(getMultiSelectValues(SCORERS_PLACEHOLDER)).toEqual(['quality']);
+      expect(pickedScorers()).toEqual(['Quality scorer']);
     });
 
     it('sends the extended list when the user adds a scorer', async () => {
       const { updateBodies } = setupHandlers();
       const { onSuccess } = await renderForm(['quality']);
 
-      setMultiSelectValues(SCORERS_PLACEHOLDER, ['quality', 'stored-judge']);
+      const user = userEvent.setup();
+      await user.click(scorersField());
+      await user.click(await screen.findByRole('option', { name: /^Stored judge/ }));
+      await user.keyboard('{Escape}');
       save();
 
       await waitFor(() => expect(onSuccess).toHaveBeenCalled());
@@ -110,7 +116,7 @@ describe('EditDatasetForm', () => {
       const { updateBodies } = setupHandlers();
       const { onSuccess } = await renderForm(['quality']);
 
-      setMultiSelectValues(SCORERS_PLACEHOLDER, []);
+      await userEvent.click(screen.getByRole('button', { name: 'Remove Quality scorer' }));
       save();
 
       await waitFor(() => expect(onSuccess).toHaveBeenCalled());

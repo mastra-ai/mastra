@@ -2,7 +2,7 @@ import type { GetWorkflowResponse } from '@mastra/client-js';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { SourceRow } from './source-row';
-import type { ImportSchemas, SourceSchemas } from './source-schemas';
+import type { SourceSchemas, StartImport } from './source-schemas';
 import { Notice } from '@/ds/components/Notice';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
 import { Txt } from '@/ds/components/Txt';
@@ -13,7 +13,8 @@ export interface WorkflowSourceProps {
   workflows: Record<string, Pick<GetWorkflowResponse, 'name'>>;
   /** Loads a workflow's schemas once picked; the source shows its progress and failure. */
   onLoadWorkflowSchema: (workflowId: string) => Promise<SourceSchemas>;
-  onImport: ImportSchemas;
+  /** Starts the import when the load starts, so the edits made while it loads are kept. */
+  onStartImport: StartImport;
   disabled: boolean;
 }
 
@@ -22,7 +23,7 @@ export function WorkflowSource({
   importFrom,
   workflows,
   onLoadWorkflowSchema,
-  onImport,
+  onStartImport,
   disabled,
 }: WorkflowSourceProps) {
   const [workflowId, setWorkflowId] = useState<string>();
@@ -36,11 +37,12 @@ export function WorkflowSource({
     const controller = new AbortController();
     latestLoad.current = controller;
     setLoad('loading');
+    const importSchemas = onStartImport();
     try {
       const schemas = await onLoadWorkflowSchema(id);
       if (controller.signal.aborted) return;
       setLoad(undefined);
-      onImport(`workflow:${id}`, schemas);
+      importSchemas(`workflow:${id}`, schemas);
     } catch {
       if (!controller.signal.aborted) setLoad('failed');
     }

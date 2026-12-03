@@ -9,6 +9,11 @@ export type DatasetItemsContextValue = {
   selection: ItemSelectionState;
   /** Names the exported files. */
   datasetName: string;
+  /**
+   * The checked items: the listed ones in list order, then those a search hides, as they were listed when the
+   * user checked items. The selection menu's actions act on all of them.
+   */
+  checkedItems: DatasetItem[];
 };
 
 export const DatasetItemsContext = createContext<DatasetItemsContextValue | undefined>(undefined);
@@ -19,6 +24,14 @@ export function useDatasetItemsContext(): DatasetItemsContextValue {
   return context;
 }
 
-/** The checked items, in list order. */
-export const checkedItems = ({ items, selection }: Pick<DatasetItemsContextValue, 'items' | 'selection'>) =>
-  items.filter(item => selection.selectedIds.has(item.id));
+/** The checked items: the listed ones in list order, then the hidden ones from `seenItems`. */
+export function checkedItemsOf(
+  items: DatasetItem[],
+  selectedIds: ReadonlySet<string>,
+  seenItems: ReadonlyMap<string, DatasetItem>,
+): DatasetItem[] {
+  const listedIds = new Set(items.map(item => item.id));
+  const listed = items.filter(item => selectedIds.has(item.id));
+  const hidden = [...selectedIds].filter(id => !listedIds.has(id)).flatMap(id => seenItems.get(id) ?? []);
+  return [...listed, ...hidden];
+}

@@ -5,7 +5,7 @@ import { SchemaField } from '../schema-settings/schema-field';
 import { SchemaConfigSectionTrigger } from './schema-config-section-trigger';
 import { SchemaSourcePicker } from './schema-source-picker';
 import { AGENT_SCHEMAS, scorerSchemas } from './source-schemas';
-import type { ImportSchemas, SourceSchemas } from './source-schemas';
+import type { SourceSchemas, StartImport } from './source-schemas';
 import { Collapsible, CollapsibleContent } from '@/ds/components/Collapsible';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Notice } from '@/ds/components/Notice';
@@ -46,15 +46,22 @@ const toSchemaValue = (schema: SourceSchemas['inputSchema']): SchemaValue => {
   return { ...schema };
 };
 
+const isSameSchema = (a: SchemaValue, b: SchemaValue) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
 /**
  * The schemas once a source's schemas are imported into them. The first import fills only the enabled empty
- * schemas; an import from another source overwrites the enabled ones. Disabled schemas stay off.
+ * schemas; an import from another source overwrites the enabled ones. Disabled schemas stay off, and so does
+ * a schema edited since the import started (`base` holds the schemas as they were then).
  */
-function withImportedSchemas(current: DatasetSchemas, imported: SourceSchemas, overwrite: boolean): DatasetSchemas {
-  const fills = (schema: SchemaValue, next: SourceSchemas['inputSchema']) =>
-    Boolean(next) && schema !== null && (overwrite || isEmptyObjectSchema(schema));
-  const fillInput = fills(current.inputSchema, imported.inputSchema);
-  const fillOutput = fills(current.outputSchema, imported.outputSchema);
+function withImportedSchemas(
+  current: DatasetSchemas,
+  imported: SourceSchemas,
+  { overwrite, base }: { overwrite: boolean; base: DatasetSchemas },
+): DatasetSchemas {
+  const fills = (schema: SchemaValue, baseSchema: SchemaValue, next: SourceSchemas['inputSchema']) =>
+    Boolean(next) && schema !== null && isSameSchema(schema, baseSchema) && (overwrite || isEmptyObjectSchema(schema));
+  const fillInput = fills(current.inputSchema, base.inputSchema, imported.inputSchema);
+  const fillOutput = fills(current.outputSchema, base.outputSchema, imported.outputSchema);
   if (!fillInput && !fillOutput) return current;
   return {
     ...current,
@@ -81,11 +88,16 @@ export function SchemaConfigSection({
   // The source imported last: picking another one overwrites the enabled schemas, the first one only fills empty ones.
   const [importedSourceKey, setImportedSourceKey] = useState<string>();
 
-  const importSchemas: ImportSchemas = (sourceKey, schemas) => {
+  // `base` holds the schemas when the import started: the fields edited since then keep the edits.
+  const importSchemas = (sourceKey: string, schemas: SourceSchemas, base: DatasetSchemas = value) => {
     const overwrite = importedSourceKey !== undefined && importedSourceKey !== sourceKey;
     setImportedSourceKey(sourceKey);
     setSourceSchemas(schemas);
-    onChange(current => withImportedSchemas(current, schemas, overwrite));
+    onChange(current => withImportedSchemas(current, schemas, { overwrite, base }));
+  };
+  const startImport: StartImport = () => {
+    const base = value;
+    return (sourceKey, schemas) => importSchemas(sourceKey, schemas, base);
   };
 
   const pickSource = (next: SourceType) => {
@@ -141,6 +153,7 @@ export function SchemaConfigSection({
           workflows={workflows}
           onLoadWorkflowSchema={onLoadWorkflowSchema}
           onImport={importSchemas}
+          onStartImport={startImport}
           disabled={disabled}
         />
 

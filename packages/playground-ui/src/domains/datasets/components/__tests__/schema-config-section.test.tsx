@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { GetWorkflowResponse } from '@mastra/client-js';
+import { useMastraClient } from '@mastra/react';
 import { useWorkflows } from '@mastra/react/hooks/workflows';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -48,16 +49,14 @@ function Section({
 
 /** The section as a host renders it: the host lists the workflows and loads a workflow's schema on demand. */
 function StudioSchemaSection({ onChange }: { onChange: (schemas: DatasetSchemas) => void }) {
+  const client = useMastraClient();
   const { data: workflows, isPending } = useWorkflows();
   if (isPending) return <SchemaConfigSectionSkeleton />;
   if (!workflows) return null;
   return (
     <Section
       workflows={workflows}
-      onLoadWorkflowSchema={async workflowId => {
-        const response = await fetch(`${TEST_BASE_URL}/api/workflows/${workflowId}/schema`);
-        return response.json();
-      }}
+      onLoadWorkflowSchema={workflowId => client.getWorkflow(workflowId).getSchema()}
       onChange={onChange}
     />
   );
@@ -75,6 +74,13 @@ const pick = async (select: string, name: string) => {
 const pickSource = (source: string) => pick('Import from', source);
 
 const weather: Record<string, GetWorkflowResponse> = { weather: workflow('Weather') };
+
+/** The weather workflow as the server describes it, its schemas serialized with superjson. */
+const weatherDetails: GetWorkflowResponse = {
+  ...workflow('Weather'),
+  inputSchema: JSON.stringify({ json: workflowSchema.inputSchema }),
+  outputSchema: JSON.stringify({ json: workflowSchema.outputSchema }),
+};
 const weatherAndBilling: Record<string, GetWorkflowResponse> = { ...weather, billing: workflow('Billing') };
 
 const billingSchema = {
@@ -126,7 +132,7 @@ describe('SchemaConfigSection', () => {
     it('asks the host for it and fills the enabled schemas', async () => {
       server.use(
         http.get(`${TEST_BASE_URL}/api/workflows`, () => HttpResponse.json(weather)),
-        http.get(`${TEST_BASE_URL}/api/workflows/weather/schema`, () => HttpResponse.json(workflowSchema)),
+        http.get(`${TEST_BASE_URL}/api/workflows/weather`, () => HttpResponse.json(weatherDetails)),
       );
       const onChange = vi.fn<(schemas: DatasetSchemas) => void>();
       renderWithProviders(<StudioSchemaSection onChange={onChange} />);
@@ -210,6 +216,28 @@ describe('SchemaConfigSection', () => {
       expect(onChange.mock.lastCall?.[0]).toEqual({
         ...workflowSchema,
         requestContextSchema: { type: 'object', properties: {} },
+      });
+    });
+
+    it('keeps an edit to a schema the earlier import filled, and imports the untouched one', async () => {
+      const loads = deferredSchemaLoads();
+      const onChange = vi.fn<(schemas: DatasetSchemas) => void>();
+      renderWithProviders(
+        <Section workflows={weather} onLoadWorkflowSchema={loads.onLoadWorkflowSchema} onChange={onChange} />,
+      );
+
+      await pickSource('Agent');
+      await pickSource('Workflow');
+      await pick('Workflow', 'Weather');
+      // Turning the input schema off and on again resets it to an empty one.
+      fireEvent.click(screen.getByRole('switch', { name: 'Input Schema' }));
+      fireEvent.click(screen.getByRole('switch', { name: 'Input Schema' }));
+      await loads.resolve('weather', workflowSchema);
+
+      expect(onChange.mock.lastCall?.[0]).toEqual({
+        inputSchema: { type: 'object', properties: {} },
+        outputSchema: workflowSchema.outputSchema,
+        requestContextSchema: null,
       });
     });
   });

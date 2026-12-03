@@ -206,6 +206,20 @@ describe('Datasets page states', () => {
       expect(screen.queryByRole('group', { name: 'Datasets filters' })).toBeNull();
     });
   });
+
+  describe('when the session expired', () => {
+    it('offers to log in again', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, () => HttpResponse.json({ error: 'Unauthorized' }, { status: 401 })),
+        http.get(`${TEST_BASE_URL}/api/experiments`, () => HttpResponse.json(buildListExperimentsResponse([]))),
+      );
+
+      renderPage();
+
+      expect(await screen.findByText('Session Expired')).not.toBeNull();
+      expect(screen.getByRole('button', { name: 'Log in' })).not.toBeNull();
+    });
+  });
 });
 
 describe('Datasets page query loading', () => {

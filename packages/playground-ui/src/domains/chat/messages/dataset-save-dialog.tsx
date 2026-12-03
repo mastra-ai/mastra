@@ -29,7 +29,6 @@ export function DatasetSaveDialog({ open, onOpenChange, draft }: DatasetSaveDial
     },
     { onError: error => toast.error(`Failed to save item: ${errorMessage(error)}`) },
   );
-  const datasetId = save?.datasetId;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} pending={saving.isRunning}>
@@ -38,12 +37,15 @@ export function DatasetSaveDialog({ open, onOpenChange, draft }: DatasetSaveDial
           <DialogTitle>Save to Dataset</DialogTitle>
           <DialogDescription>Save as a dataset item for evaluation.</DialogDescription>
         </DialogHeader>
-        <DatasetSaveForm
-          draft={draft}
-          picker={save?.picker}
-          saving={saving.isRunning}
-          onSave={datasetId ? item => void saving.run(datasetId, item) : undefined}
-        />
+        {save && (
+          <DatasetSaveForm
+            draft={draft}
+            renderPicker={save.renderPicker}
+            isListedDataset={save.isListedDataset}
+            saving={saving.isRunning}
+            onSave={(datasetId, item) => void saving.run(datasetId, item)}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

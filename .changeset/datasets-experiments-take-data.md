@@ -7,7 +7,7 @@ The datasets and experiments components no longer fetch data, and none of them t
 **Datasets**
 
 - `DatasetsList` is a compound: `DatasetsList` (takes `datasets`, `sort`, `onSortChange`), `Header`, `Rows` (takes a `summary` slot: `ExperimentsSummary`, `ExperimentsSummarySkeleton` or `ExperimentsSummaryError`), and the footer you pick (`NoMatch`, `NextPage`, `LoadingMore`). Narrow the rows with `filterDatasets` and `filterByExperiments`. `DatasetsPageLayout` places the page's slots and `DatasetsPageError` explains a failed load. `DatasetsToolbar` takes `filters`, `onFiltersChange`, `tagOptions` and `targetFields`. `CreateDatasetDialog` takes `onCreate`.
-- The dataset page is `DatasetPageLayout` (`title`, `breadcrumbs`, `headerActions`, `itemPanel`), `DatasetPageError`, `DatasetHeaderActions` and the `DatasetBreadcrumbs` compound. `DatasetItemsView` and `DatasetItemsList` are replaced by the `DatasetItems` compound inside `DatasetItemsLayout` (`List`, `SelectionMenu`, `Toolbar`, `Search`, `OldVersionNotice`, `NewItemMenu`, `Empty`, `ListSkeleton`, `Error`, `NoMatch`, `NextPage`, `LoadingMore`, `LoadMoreError`). When the next page fails, keep the loaded rows and render `DatasetItems.LoadMoreError` (with `onRetry`) under them instead of `Error`. The selection menu deletes every checked item, including those the search hides.
+- The dataset page is `DatasetPageLayout` (`title`, `breadcrumbs`, `headerActions`, `itemPanel`), `DatasetPageError`, `DatasetHeaderActions` and the `DatasetBreadcrumbs` compound. `DatasetItemsView` and `DatasetItemsList` are replaced by the `DatasetItems` compound inside `DatasetItemsLayout` (`List`, `SelectionMenu`, `Toolbar`, `Search`, `OldVersionNotice`, `NewItemMenu`, `Empty`, `ListSkeleton`, `Error`, `NoMatch`, `NextPage`, `LoadingMore`, `LoadMoreError`). When the next page fails, keep the loaded rows and render `DatasetItems.LoadMoreError` (with `onRetry`) under them instead of `Error`. The selection menu's actions (export, create a dataset, copy, delete) act on every checked item, including those the search hides.
 - `DatasetItemPanel` is a compound (`Item`, `Loading`, `Error`, `NotFound`): render `Error` (with `onRetry`) when the request failed and `NotFound` only when the item is missing. `EditModeContent` is replaced by `DatasetItemEditForm` (`item`, `onSave`, `onDone`). `EditDatasetForm` takes `dataset`, `onSave` and its `Scorers` / `Schemas` parts, each with a skeleton and an error part (`ScorersError`, `SchemasError`, with `onRetry`). `SchemaConfigSection` calls `onChange` with an updater (`schemas => next`), so a workflow schema that loads after the user edited the schemas merges into those edits; it only imports the workflow picked last, and nothing once the user picks another source. The versions and item versions pages have their own layouts.
 - `DatasetCombobox`, `DatasetVersions`, `DatasetCompareVersionToolbar`, `DatasetCompareVersionsList`, `ScorerSelector`, `DatasetTagsEditor` and `AddItemsToDatasetDialog` take their records, with a `…Skeleton` for the host to render meanwhile and an `…Error` when the load failed (`DatasetCompareVersionToolbarError`, `ScorerSelectorError` and `AddItemsToDatasetDialogError` take `onRetry`). Load every version page for them with `useAllDatasetVersions` from `@mastra/react/hooks/datasets`.
 - The dialogs take promise actions: `CreateDatasetDialog`, `DeleteDatasetDialog`, `DatasetSchemaDialog`, CSV and JSON import, `AddDatasetItemDialog` (takes the `target` and a `picker` slot) and `SaveAsDatasetItemDialog` (takes a `picker` slot and the `datasetId` to save into, and waits for one before saving). Both offer `DatasetPicker`, `DatasetPickerSkeleton` and `DatasetPickerError` (with `onRetry`, and "Create dataset" when you offer it) for their picker slot. The save-as `DatasetPicker` is controlled (`value`, `onValueChange`, `onCreateDataset`); pass the create dialog as the dialog's `children` instead of `renderCreateDatasetDialog`. Pass the picked dataset as `datasetId` only while your list has it, so a dataset that left the list never receives the item.
@@ -77,6 +77,14 @@ const shown = filterExperiments(newestFirst(experiments.data), filters, datasetN
   />
   {shown.length === 0 && !experiments.hasNextPage && <ExperimentsList.NoMatch />}
 </ExperimentsList>;
+```
+
+**Expired sessions**
+
+`DatasetsPageError`, `DatasetPageError`, `DatasetItems.Error`, `ExperimentsPageError`, `ExperimentPageError` and `LoadError` take a `sessionExpired` slot, shown when the request failed with a 401. Pass your way to log in again, e.g. `<SessionExpired />`. Without it, they show the server's reason.
+
+```tsx
+<DatasetsPageError error={datasets.error} sessionExpired={<SessionExpired variant="fill" />} />
 ```
 
 **Module paths**

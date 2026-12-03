@@ -2,7 +2,6 @@
 import type { DatasetRecord } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DatasetSaveAction } from '../dataset-save-action';
@@ -23,7 +22,7 @@ afterEach(() => {
 
 const support = buildDataset({ id: 'dataset-support', name: 'Support' });
 
-/** A host as Studio composes it: it holds the pick and passes the datasets it loaded to the picker. */
+/** A host as Studio composes it: it passes the datasets it loaded to each dialog's picker. */
 function SaveHost({
   datasets = [support],
   onSaveItem,
@@ -33,17 +32,16 @@ function SaveHost({
   datasets?: DatasetRecord[];
   children: ReactNode;
 }) {
-  const [pickedDatasetId, setPickedDatasetId] = useState('');
   return (
     <DatasetSaveProvider
-      picker={
+      renderPicker={pick => (
         <SaveAsDatasetItemDialog.DatasetPicker
           datasets={datasets}
-          value={pickedDatasetId}
-          onValueChange={setPickedDatasetId}
+          value={pick.datasetId}
+          onValueChange={pick.onDatasetIdChange}
         />
-      }
-      datasetId={datasets.find(dataset => dataset.id === pickedDatasetId)?.id}
+      )}
+      isListedDataset={datasetId => datasets.some(dataset => dataset.id === datasetId)}
       onSaveItem={onSaveItem ?? vi.fn(async () => {})}
       onLoadConversation={onLoadConversation}
     >
@@ -120,6 +118,42 @@ describe('DatasetSaveAction', () => {
       await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to save item: Storage offline'));
       expect(screen.getByRole('dialog')).toBeTruthy();
     });
+  });
+});
+
+describe('when the user cancels a message save', () => {
+  it('leaves the conversation save without a dataset to save into', async () => {
+    renderWithProviders(
+      <SaveHost onLoadConversation={async () => [message({})]}>
+        <DatasetSaveAction messageText="Where is my order?" />
+        <SaveFullConversationAction />
+      </SaveHost>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save to dataset' }));
+    await pickDataset('Support');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Save full conversation to dataset' }));
+    await screen.findByRole('dialog');
+
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it('opens the message save again without a dataset to save into', async () => {
+    renderWithProviders(
+      <SaveHost>
+        <DatasetSaveAction messageText="Where is my order?" />
+      </SaveHost>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save to dataset' }));
+    await pickDataset('Support');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Save to dataset' }));
+
+    expect(saveButton().disabled).toBe(true);
   });
 });
 

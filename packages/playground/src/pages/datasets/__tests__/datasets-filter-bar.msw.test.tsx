@@ -106,6 +106,32 @@ describe('Datasets page filter bar', () => {
     });
   });
 
+  describe('when the experiments span several pages', () => {
+    it('counts the experiments of the later pages too', async () => {
+      setupHandlers();
+      // Alpha's experiment comes on the first page, Beta's on the second.
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/experiments`, ({ request }) =>
+          new URL(request.url).searchParams.get('page') === '0'
+            ? HttpResponse.json({
+                ...buildListExperimentsResponse([experiments[0]]),
+                pagination: { total: 2, page: 0, perPage: 100, hasMore: true },
+              })
+            : HttpResponse.json(
+                buildListExperimentsResponse([{ ...experiments[0], id: 'exp-beta', datasetId: 'dataset-2' }]),
+              ),
+        ),
+      );
+      renderPage();
+      await screen.findByText('Beta');
+
+      await pickFilter('Experiments', 'Without experiments');
+
+      await waitFor(() => expect(screen.queryByText('Beta')).toBeNull());
+      expect(screen.queryByText('Alpha')).toBeNull();
+    });
+  });
+
   describe('when an Experiments chip is added', () => {
     it('only lists datasets without experiments when asked', async () => {
       setupHandlers();

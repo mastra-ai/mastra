@@ -1,4 +1,5 @@
 import type { DatasetRecord } from '@mastra/client-js';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { DatasetPageError, EditDatasetForm, EditDatasetPageLayout } from '@mastra/playground-ui/domains/datasets';
 import { useDataset, useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { useNavigate, useParams } from 'react-router';
@@ -43,7 +44,12 @@ function EditDatasetRoute({ datasetId }: { datasetId: string }) {
   if (error && !dataset) {
     return (
       <EditDatasetPageLayout breadcrumbs={breadcrumbs} name={datasetId}>
-        <DatasetPageError error={error} datasetId={datasetId} datasetsHref="/datasets" />
+        <DatasetPageError
+          error={error}
+          datasetId={datasetId}
+          datasetsHref="/datasets"
+          sessionExpired={<SessionExpired />}
+        />
       </EditDatasetPageLayout>
     );
   }

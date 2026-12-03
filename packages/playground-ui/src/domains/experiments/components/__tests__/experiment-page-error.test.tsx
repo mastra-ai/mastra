@@ -4,6 +4,7 @@ import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ExperimentNotFound } from '../experiment-not-found';
 import { ExperimentPageError } from '../experiment-page-error';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { TestLinkProvider } from '@/test/link-provider';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';
@@ -14,7 +15,12 @@ const httpError = (status: number, message = `HTTP ${status}`) =>
 const renderError = (error: unknown) =>
   renderWithProviders(
     <TestLinkProvider>
-      <ExperimentPageError error={error} experimentId="exp-1" experimentsHref="/experiments" />
+      <ExperimentPageError
+        error={error}
+        experimentId="exp-1"
+        experimentsHref="/experiments"
+        sessionExpired={<SessionExpired />}
+      />
     </TestLinkProvider>,
   );
 

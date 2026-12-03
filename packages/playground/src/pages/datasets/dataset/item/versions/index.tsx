@@ -1,3 +1,4 @@
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   DatasetItemDetails,
   DatasetItemVersionsPageLayout,
@@ -225,7 +226,13 @@ function ItemVersionsRoute({ datasetId, itemId }: { datasetId: string; itemId: s
       <DatasetItemVersionsPageLayout
         breadcrumbs={breadcrumbs}
         left={
-          <LoadError error={versions.error} resource="datasets" title="Failed to load item versions" variant="fill" />
+          <LoadError
+            error={versions.error}
+            resource="datasets"
+            title="Failed to load item versions"
+            variant="fill"
+            sessionExpired={<SessionExpired variant="fill" />}
+          />
         }
         right={null}
       />

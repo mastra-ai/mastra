@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { LoadError } from '../load-error';
 import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
@@ -11,10 +12,12 @@ export interface DatasetPageErrorProps {
   datasetId: string;
   /** Where "Back to datasets" goes when the dataset does not exist. */
   datasetsHref: string;
+  /** Shown when the session expired, with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 }
 
 /** The dataset page body when the dataset failed to load, or does not exist. */
-export function DatasetPageError({ error, datasetId, datasetsHref }: DatasetPageErrorProps) {
+export function DatasetPageError({ error, datasetId, datasetsHref, sessionExpired }: DatasetPageErrorProps) {
   const { Link } = useLinkComponent();
 
   return (
@@ -30,7 +33,7 @@ export function DatasetPageError({ error, datasetId, datasetsHref }: DatasetPage
           }
         />
       ) : (
-        <LoadError error={error} resource="datasets" title="Failed to load dataset" />
+        <LoadError error={error} resource="datasets" title="Failed to load dataset" sessionExpired={sessionExpired} />
       )}
     </div>
   );

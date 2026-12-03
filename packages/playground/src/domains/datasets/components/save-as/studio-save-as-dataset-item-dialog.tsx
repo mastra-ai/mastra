@@ -5,7 +5,7 @@ import type {
 } from '@mastra/playground-ui/domains/datasets';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { toast } from '@mastra/playground-ui/utils/toast';
-import { useDatasetMutations, useDatasets } from '@mastra/react/hooks/datasets';
+import { useDatasetMutations, useAllDatasets } from '@mastra/react/hooks/datasets';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -28,12 +28,12 @@ export function StudioSaveAsDatasetItemDialog({
 }: StudioSaveAsDatasetItemDialogProps) {
   const [pickedDatasetId, setPickedDatasetId] = useState('');
   const [isCreateDatasetOpen, setIsCreateDatasetOpen] = useState(false);
-  const datasets = useDatasets();
+  const datasets = useAllDatasets();
   const { addItem } = useDatasetMutations();
   const { navigate, paths } = useLinkComponent();
   // Only a listed dataset is a destination: a pick that left the list (deleted elsewhere, or just created and
   // not yet listed) waits for the list, and the user can pick again meanwhile.
-  const pickedDataset = datasets.data?.datasets.find(dataset => dataset.id === pickedDatasetId);
+  const pickedDataset = datasets.data?.find(dataset => dataset.id === pickedDatasetId);
   const onCreateDataset = renderCreateDatasetDialog ? () => setIsCreateDatasetOpen(true) : undefined;
 
   const picker = (() => {
@@ -49,7 +49,7 @@ export function StudioSaveAsDatasetItemDialog({
     if (!datasets.data) return null;
     return (
       <SaveAsDatasetItemDialog.DatasetPicker
-        datasets={datasets.data.datasets}
+        datasets={datasets.data}
         value={pickedDatasetId}
         onValueChange={setPickedDatasetId}
         onCreateDataset={onCreateDataset}

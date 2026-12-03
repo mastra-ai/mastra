@@ -7,6 +7,7 @@ type ExperimentRef = Pick<DatasetExperiment, 'id' | 'datasetId'>;
 /** Why Compare is disabled for these picks, or `undefined` when they can be compared. */
 export function compareDisabledReason(selected: ExperimentRef[]): string | undefined {
   if (selected.length < 2) return 'Select at least two experiments to compare';
+  if (selected.some(experiment => !experiment.datasetId)) return 'Only experiments with a dataset can be compared';
   if (new Set(selected.map(experiment => experiment.datasetId)).size !== 1) {
     return 'Only experiments from the same dataset can be compared';
   }
@@ -42,11 +43,12 @@ export function useExperimentsComparisonSelection(experiments: DatasetExperiment
       return [...listed, experimentId];
     });
 
-  // Any pick clears; otherwise pick the listed experiments sharing the first one's dataset, up to the cap.
+  // Any listed pick clears; otherwise pick the listed experiments sharing the first one's dataset, up to the cap.
+  // Picks that left the list don't count, so select-all still selects after the list changes.
   const toggleAll = (listedIds: string[]) => {
     const datasetId = byId.get(listedIds[0])?.datasetId;
     setPickedIds(current =>
-      current.length > 0
+      current.some(id => byId.has(id))
         ? []
         : listedIds.filter(id => byId.get(id)?.datasetId === datasetId).slice(0, MAX_COMPARED_EXPERIMENTS),
     );

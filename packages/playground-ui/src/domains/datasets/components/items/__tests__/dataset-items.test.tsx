@@ -235,6 +235,66 @@ describe('DatasetItems', () => {
     });
   });
 
+  describe('when a search hides some of the checked items, then an action runs', () => {
+    /** Checks both items, then searches so only the first one is listed. */
+    const checkBothThenSearch = (props: HostProps) => {
+      const { rerender } = renderItems(props);
+      check('item-a');
+      check('item-b');
+      const [alpha] = twoItems;
+      rerender(
+        <TestLinkProvider>
+          <ItemsHost {...props} items={alpha ? [alpha] : []} search="alpha" />
+        </TestLinkProvider>,
+      );
+      openSelectionMenu(2);
+    };
+
+    it('exports every checked item and counts them all', async () => {
+      const exported: Blob[] = [];
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        value: (blob: Blob) => {
+          exported.push(blob);
+          return 'blob:items';
+        },
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: () => {} });
+      checkBothThenSearch({});
+
+      fireEvent.click(screen.getByText('Export JSON'));
+
+      const [file] = exported;
+      const rows: unknown = JSON.parse((await file?.text()) ?? '[]');
+      expect(rows).toHaveLength(2);
+      expect(toast.success).toHaveBeenCalledWith('Exported 2 items to JSON');
+    });
+
+    it('hands every checked item to the create dataset action', () => {
+      const onCreateDataset = vi.fn<(items: DatasetItem[]) => void>();
+      checkBothThenSearch({ onCreateDataset });
+
+      fireEvent.click(screen.getByText('Create dataset from items'));
+
+      expect(onCreateDataset).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'item-a' }),
+        expect.objectContaining({ id: 'item-b' }),
+      ]);
+    });
+
+    it('hands every checked item to the copy action', () => {
+      const onCopyToDataset = vi.fn<(items: DatasetItem[]) => void>();
+      checkBothThenSearch({ onCopyToDataset });
+
+      fireEvent.click(screen.getByText('Copy items to dataset'));
+
+      expect(onCopyToDataset).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'item-a' }),
+        expect.objectContaining({ id: 'item-b' }),
+      ]);
+    });
+  });
+
   describe('when the deletion fails', () => {
     it('keeps the confirmation open and says why', async () => {
       renderItems({ onDeleteItems: () => Promise.reject(new Error('Storage offline')) });

@@ -47,7 +47,7 @@ const Providers = ({ children, datasetEnabled }: { children: ReactNode; datasetE
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
           {datasetEnabled ? (
-            <DatasetSaveProvider picker={null} onSaveItem={async () => {}}>
+            <DatasetSaveProvider renderPicker={() => null} isListedDataset={() => false} onSaveItem={async () => {}}>
               {inner}
             </DatasetSaveProvider>
           ) : (

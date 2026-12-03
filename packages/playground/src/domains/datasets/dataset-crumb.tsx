@@ -8,7 +8,7 @@ import {
   DatasetVersionsSkeleton,
   useDatasetItemsUrlState,
 } from '@mastra/playground-ui/domains/datasets';
-import { useAllDatasetVersions, useDataset, useDatasets } from '@mastra/react/hooks/datasets';
+import { useAllDatasetVersions, useDataset, useAllDatasets } from '@mastra/react/hooks/datasets';
 import { useParams, useSearchParams } from 'react-router';
 
 function LoadedDatasetCrumb({ datasetId }: { datasetId: string }) {
@@ -30,14 +30,14 @@ export function DatasetCrumb() {
 /** Switches to another dataset. It lists the datasets and picks the switcher's state. */
 export function DatasetSwitcher() {
   const { datasetId } = useParams<{ datasetId: string }>();
-  const { data, isPending, error } = useDatasets();
+  const { data, isPending, error } = useAllDatasets();
   const trigger = { ...crumbSwitcherTriggerProps, 'aria-label': 'Switch dataset' };
 
   if (!datasetId) return null;
   if (isPending) return <DatasetComboboxSkeleton {...trigger} />;
   if (error && !data) return <DatasetComboboxError {...trigger} />;
   if (!data) return null;
-  return <DatasetCombobox {...trigger} datasets={data.datasets} value={datasetId} />;
+  return <DatasetCombobox {...trigger} datasets={data} value={datasetId} />;
 }
 
 function LoadedDatasetVersionCrumb({ datasetId }: { datasetId: string }) {

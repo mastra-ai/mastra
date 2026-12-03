@@ -15,6 +15,9 @@ export interface SourceSchemas {
 /** Imports a source's schemas; `sourceKey` tells two sources apart. */
 export type ImportSchemas = (sourceKey: string, schemas: SourceSchemas) => void;
 
+/** Starts an import whose schemas arrive later: the import it returns keeps the edits made in the meantime. */
+export type StartImport = () => ImportSchemas;
+
 export const AGENT_SCHEMAS: SourceSchemas = { inputSchema: AGENT_INPUT_SCHEMA, outputSchema: AGENT_OUTPUT_SCHEMA };
 
 export type ScorerTarget = 'agent' | 'custom';
