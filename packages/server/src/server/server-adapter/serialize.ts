@@ -68,6 +68,8 @@ function withPublicErrors(chunk: unknown, nested = false, above?: WeakSet<object
   // A chunk already walked above this one is a cycle in a tool's own value; `safeStringify` marks it.
   if (!chunk || typeof chunk !== 'object' || above?.has(chunk)) return chunk;
   const { type, payload } = chunk as { type?: unknown; payload?: unknown };
+  // An AI SDK v4 error part, as an agent on a v1 model streams it, keeps its error on the chunk itself.
+  if (type === 'error' && payload === undefined) return withPublicError(chunk, nested);
   // A tool's own streamed value is not a chunk and is sent as written.
   if (typeof type !== 'string' || !payload || typeof payload !== 'object') return chunk;
   const fields = payload as Record<string, unknown>;

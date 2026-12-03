@@ -2,6 +2,7 @@
  * What thread subscribers receive, and what a retaining pubsub stores, when a run fails: the error in its one
  * public form, never the model request a provider error carries.
  */
+import { MockLanguageModelV1 } from '@internal/ai-sdk-v4/test';
 import { APICallError } from '@internal/ai-sdk-v5';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -91,7 +92,7 @@ const quotaReport = () =>
     { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
   ]);
 
-function setup(subAgent: 'regular' | 'durable' = 'regular') {
+function setup(subAgent: 'regular' | 'durable' | 'legacy' = 'regular') {
   const pubsub = new LeasePubSub();
   pubsub.retain = true;
   const researcher = new Agent({
@@ -99,11 +100,18 @@ function setup(subAgent: 'regular' | 'durable' = 'regular') {
     name: 'Researcher',
     description: 'Looks things up',
     instructions: RESEARCHER_PROMPT,
-    model: new MockLanguageModelV2({
-      doStream: async () => {
-        throw gatewayRefusal(RESEARCHER_PROMPT);
-      },
-    }),
+    model:
+      subAgent === 'legacy'
+        ? new MockLanguageModelV1({
+            doStream: async () => {
+              throw gatewayRefusal(RESEARCHER_PROMPT);
+            },
+          })
+        : new MockLanguageModelV2({
+            doStream: async () => {
+              throw gatewayRefusal(RESEARCHER_PROMPT);
+            },
+          }),
   });
   const supervisor = new Agent({
     id: 'supervisor',
@@ -258,6 +266,18 @@ describe('a failed run as thread subscribers see it', () => {
       expect(nested?.payload.output.payload.error).toEqual(PUBLIC_FAILURE);
     },
   );
+
+  // A sub-agent on a v1 model streams AI SDK v4 parts, which keep the error on the chunk itself.
+  it("hands a legacy sub-agent's failed model call to the supervisor's own stream in its public form", async () => {
+    const { agent } = setup('legacy');
+    const chunks: Array<{ type: string; payload?: any }> = [];
+    const run = await agent.stream('delegate please', { memory, maxRetries: 0 });
+    for await (const chunk of run.fullStream) chunks.push(chunk as (typeof chunks)[number]);
+
+    const nested = chunks.find(chunk => chunk.type === 'tool-output' && chunk.payload.output?.type === 'error');
+    expect(nested?.payload.output.error).toEqual(PUBLIC_FAILURE);
+    expectNothingPrivate(chunks);
+  });
 
   it("broadcasts a tool's own value shaped like a sub-agent's error chunk as written", async () => {
     const { agent } = setup();
