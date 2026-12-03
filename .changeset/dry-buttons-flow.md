@@ -2,7 +2,7 @@
 '@mastra/core': patch
 ---
 
-Durable and evented agents now run output processors where each chunk is produced, so the chunks on a run's stream are final when they are published.
+Durable and evented agents now run output processors where a chunk is produced, so most chunks on a run's stream are final when they are published. The exceptions are listed below: `step-finish`, the chunks of a run whose call passed its own `outputProcessors`, and background task results that arrive after their run ended. These still go out unprocessed for the reader.
 
 **What changes for output processors**
 
