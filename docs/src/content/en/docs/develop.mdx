@@ -43,6 +43,12 @@ Periodically update the skill to get the latest guidance:
 npx skills update mastra
 ```
 
+The `@mastra/core` npm package also includes the `mastra` skill under `skills/mastra`. Skills tooling that reads skills from installed dependencies, such as `npx skills experimental_sync`, picks it up from your project:
+
+```bash npm2yarn
+npx skills experimental_sync
+```
+
 :::note
 
 When you create a project with [create mastra](/docs), the command automatically installs the Mastra skills so your coding agent can discover and use them.
