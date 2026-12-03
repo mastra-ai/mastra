@@ -1,18 +1,14 @@
-import { ProviderRowsSkeleton } from '../providers/ProviderRows';
-import { MODEL_DEFAULTS_ANCHORS, ModelRoutingView } from '@mastra/playground-ui/domains/factory';
-import type { ModelRoutingViewProps } from '@mastra/playground-ui/domains/factory';
+import { MODEL_DEFAULTS_ANCHORS, ModelRoutingView, ProviderList } from '@mastra/playground-ui/domains/factory';
 import { useLocation } from 'react-router';
-import { useState } from 'react';
 
 import {
   useFactoryProjectQuery,
   usePendingFactoryModelScope,
   useSetFactoryModelScopeMutation,
 } from '../../../../../../hooks/useFactoryDefaultModel';
-import type { FactoryModelScope } from '../../../../workspaces/services/github';
 import { FactoryModelPacks } from '../packs/FactoryModelPacks';
 import { PersonalModelPacks } from '../packs/PersonalModelPacks';
-import { ProviderList } from '../providers/ProviderList';
+import { ProviderList as FactoryProviderList } from '../providers/ProviderList';
 import { savedModelScope } from './model-routes';
 import { ModelRoutingChangeDialog } from './ModelRoutingChangeDialog';
 
@@ -21,31 +17,10 @@ export function ModelRoutingSection({ factoryId }: { factoryId: string }) {
   return <FactoryModelRouting key={factoryId} factoryId={factoryId} />;
 }
 
+/** The Factory's model routing: the shared view over the Factory's saved routing, its packs and its providers. */
 function FactoryModelRouting({ factoryId }: { factoryId: string }) {
-  return <ModelRoutingView {...useFactoryModelRouting(factoryId)} />;
-}
-
-/** The Factory's model routing as the shared Models section reads it. Key the caller by Factory so a pending request is dropped on a switch. */
-export function useFactoryModelRouting(factoryId: string): ModelRoutingViewProps {
   const projectQuery = useFactoryProjectQuery(factoryId);
-  const setModelScope = useSetFactoryModelScopeMutation(factoryId);
-  const [requestedScope, setRequestedScope] = useState<FactoryModelScope>();
-  const pendingScope = usePendingFactoryModelScope(factoryId);
-  const saving = pendingScope !== undefined;
-  const savedScope = projectQuery.data && savedModelScope(projectQuery.data);
-  const modelScope = pendingScope ?? savedScope;
-  const error = setModelScope.error ?? projectQuery.error;
-
-  const pickScope = (scope: FactoryModelScope) => {
-    if (scope === modelScope || saving) return;
-    setRequestedScope(scope);
-  };
-
-  const confirmScope = (scope: FactoryModelScope) => {
-    setRequestedScope(undefined);
-    setModelScope.mutate(scope);
-  };
-
+  const { mutateAsync: setModelScope } = useSetFactoryModelScopeMutation(factoryId);
   const hash = useLocation().hash.slice(1);
   const openedDefaults = (['personal', 'factory'] as const).find(d => MODEL_DEFAULTS_ANCHORS[d] === hash);
 

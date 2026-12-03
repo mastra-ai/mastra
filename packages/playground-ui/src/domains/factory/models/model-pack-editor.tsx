@@ -35,7 +35,7 @@ export function ModelPackEditor({ packSet, models, saving, error, onSave, onCanc
   return (
     <form
       aria-label="New pack"
-      onSubmit={submit}
+      onSubmit={event => void submit(event)}
       className="border-border1 flex min-w-0 flex-col gap-3 rounded-lg border p-3"
     >
       <SettingsRow label="Name" errorMsg={submitted ? nameError : undefined} controlPlacement="below">

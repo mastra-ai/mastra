@@ -46,6 +46,7 @@ import {
   prefetchRuleDecisions,
   prefetchRetiredReviewBoard,
   prefetchSessionFrame,
+  prefetchSettingsSection,
   reloadOnAnotherThread,
   retiredReviewBoardSearch,
 } from './routeLoaders';
