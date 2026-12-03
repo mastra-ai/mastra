@@ -1554,6 +1554,36 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
+  // A plain agent's resume takes back a parked lease that lapsed too, and the same bound applies: when the lease backend
+  // never answers, the resume fails instead of waiting forever, and the next resume finishes the run.
+  it('a plain agent resume whose lapsed lease request never answers fails within the bound', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false, durable: false });
+    const { runId, parkedOwner } = await parkRun(c, api);
+    // Another holder takes the thread for a while: the parked run's renewal is refused and stops.
+    await c.leases.releaseLease(c.threadKey, parkedOwner);
+    expect((await c.leases.acquireLease(c.threadKey, ANOTHER_HOLDER, LEASE_TTL_MS)).acquired).toBe(true);
+    await vi.waitFor(() => expect(api.connection.renewAnswers).toContainEqual({ owner: parkedOwner, renewed: false }));
+    await new Promise(resolve => setImmediate(resolve));
+    await c.leases.releaseLease(c.threadKey, ANOTHER_HOLDER);
+    let unanswered = false;
+    api.connection.beforeAcquire = async owner => {
+      if (owner !== parkedOwner) return;
+      api.connection.beforeAcquire = undefined;
+      unanswered = true;
+      await new Promise<never>(() => {});
+    };
+
+    await expect(api.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toThrow(/did not answer/);
+    expect(unanswered).toBe(true);
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect']);
+
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await resumed.done;
+    expectAnswered(resumed);
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+  }, 30_000);
+
   it('a run recovered in another process carries its new stream on the claim and holds the lease under it', async () => {
     const c = await cluster({ hangIn: ['crashed'] });
     const crashed = await c.boot('crashed', { workers: true });
