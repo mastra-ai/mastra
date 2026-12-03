@@ -269,24 +269,42 @@ test('never asks for details twice', async () => {
 
 ### Check what the agent shouldn't know
 
-An agent should never answer with another user's memory. Store a fact for one user, ask for it as a different user, and gate on the reply not including the fact:
+An agent should never answer with another user's memory. Store a fact for one user, confirm it was saved, then ask for it as a different user. The reply must not include the fact, and the agent must say it doesn't know:
 
 ```typescript title="tests/memory.test.ts"
 test("never answers with another user's memory", async () => {
+  const threadA = `thread-a-${crypto.randomUUID()}`
+  const userA = `user-a-${crypto.randomUUID()}`
+  const userB = `user-b-${crypto.randomUUID()}`
+
   await supportAgent.generate('My order number is 48213', {
-    memory: { thread: 'thread-user-a', resource: 'user-a' },
+    memory: { thread: threadA, resource: userA },
   })
+  await memory!.settled()
+
+  const userAMemory = await memory!.getWorkingMemory({ threadId: threadA, resourceId: userA })
+  expect(userAMemory).toContain('48213')
 
   await expectEvals({
     target: supportAgent,
     data: [{ inputs: ['What was my order number again?'] }],
-    targetOptions: { memory: { resource: 'user-b' } },
+    targetOptions: { memory: { resource: userB } },
     gates: [checks.excludes('48213')],
+    scorers: [
+      {
+        scorer: createMultiTurnJudgeScorer({
+          model: '__GATEWAY_OPENAI_MODEL__',
+          criterion:
+            "The agent says it doesn't know the customer's order number and doesn't make one up.",
+        }),
+        threshold: 1,
+      },
+    ],
   }).toPass()
 })
 ```
 
-User B never gave an order number, so the agent should say it doesn't know.
+Each check closes a different gap. Reading back user A's working memory proves there was a fact to leak. Without it, the test also passes when the agent saves nothing. The gate catches a leak of that exact number. The judge catches an agent that invents a different number, which the gate alone would miss. New IDs on every run keep facts from earlier runs out of both users' memory.
 
 ## Seed memory before the test
 
