@@ -34,13 +34,16 @@ async function writesFor(storage: MastraStorage, steps: number) {
   const store = (await storage.getStore('workflows'))!;
   const methods = [
     'appendWorkflowRunEntries',
+    'appendWorkflowRunEntriesContinuing',
     'updateWorkflowRunHeader',
     'writeWorkflowRunCheckpoint',
     'mergeWorkflowRunStepResult',
   ] as const;
   const spies = methods.map(method => vi.spyOn(store, method));
-  // `vi.spyOn` hands back the spy already installed, typed for this method alone.
+  // `vi.spyOn` hands back the spy already installed, typed for this method alone. Stores with step
+  // guards override `appendWorkflowRunEntriesContinuing`, so each of its calls is one write.
   const appends = vi.spyOn(store, 'appendWorkflowRunEntries');
+  const continuing = vi.spyOn(store, 'appendWorkflowRunEntriesContinuing');
   const mastra = new Mastra({ logger: false, storage, workflows: { wf: workflow }, pubsub: new EventEmitterPubSub() });
   await mastra.startWorkers();
   try {
@@ -48,7 +51,7 @@ async function writesFor(storage: MastraStorage, steps: number) {
     const result = await run.start({ inputData: { n: 0 } });
     expect(result.status).toBe('success');
     expect(result.result).toEqual({ n: steps });
-    const claims = appends.mock.calls.filter(([args]) => args.headerPatch);
+    const claims = [...appends.mock.calls, ...continuing.mock.calls].filter(([args]) => args.headerPatch);
     return {
       ...Object.fromEntries(methods.map((method, i) => [method, spies[i]!.mock.calls.length])),
       claimsInAppend: claims.length,
@@ -89,20 +92,29 @@ async function endRunBeforeClaim(storage: MastraStorage, endedStatus: 'success' 
 
   const store = (await storage.getStore('workflows'))!;
   const append = store.appendWorkflowRunEntries.bind(store);
+  const appendContinuing = store.appendWorkflowRunEntriesContinuing.bind(store);
   let ended: WorkflowRunHeader | undefined;
-  const claimWrites: Parameters<typeof append>[0][] = [];
+  const claimWrites: (Parameters<typeof append>[0] | Parameters<typeof appendContinuing>[0])[] = [];
   // Another process ends the run after this delivery's dispatch read it as running (so the
   // dispatcher's "Dropping a step event: the run already ended" check has passed) and before the
   // step's running write. `second` has never started and the delivery is its first, so a store's
   // start guard accepts it: only the claim, refused under the write's lock, can stop the step.
-  const appends = vi.spyOn(store, 'appendWorkflowRunEntries').mockImplementation(async args => {
+  // With step guards that write also marks `first`, through `appendWorkflowRunEntriesContinuing`.
+  const endRun = async (args: (typeof claimWrites)[number]) => {
     if (args.steps.second?.status === 'running' && !ended) {
       claimWrites.push(args);
       const run = { workflowName: args.workflowName, runId: args.runId };
       await store.updateWorkflowRunHeader({ ...run, opts: { status: endedStatus } });
       ended = (await store.loadWorkflowRunHeader(run))!.header;
     }
+  };
+  const appends = vi.spyOn(store, 'appendWorkflowRunEntries').mockImplementation(async args => {
+    await endRun(args);
     return append(args);
+  });
+  const continuingAppends = vi.spyOn(store, 'appendWorkflowRunEntriesContinuing').mockImplementation(async args => {
+    await endRun(args);
+    return appendContinuing(args);
   });
   const mastra = new Mastra({ logger: false, storage, workflows: { wf: workflow }, pubsub: new EventEmitterPubSub() });
   const warn = vi.spyOn(mastra.getLogger(), 'warn');
@@ -131,6 +143,7 @@ async function endRunBeforeClaim(storage: MastraStorage, endedStatus: 'success' 
   } finally {
     await mastra.stopWorkers();
     appends.mockRestore();
+    continuingAppends.mockRestore();
     warn.mockRestore();
   }
 }
@@ -151,7 +164,10 @@ export function describeStepClaimCases({
       // Per step: the running write (with the claim) and the result write. The claim used to be
       // an `updateWorkflowRunHeader` of its own.
       expect(extra('updateWorkflowRunHeader')).toBe(0);
-      expect(extra('appendWorkflowRunEntries')).toBe(2);
+      // With step guards, a step's running write also marks its predecessor, through
+      // `appendWorkflowRunEntriesContinuing`.
+      expect(extra('appendWorkflowRunEntries') + extra('appendWorkflowRunEntriesContinuing')).toBe(2);
+      expect(extra('appendWorkflowRunEntriesContinuing')).toBe(stepGuards ? 1 : 0);
       expect(extra('claimsInAppend')).toBe(1);
       expect(extra('guardedClaims')).toBe(stepGuards ? 1 : 0);
     });
