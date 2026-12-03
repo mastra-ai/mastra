@@ -706,12 +706,20 @@ describe('a produced run recovered in another process', () => {
     await waitFor(() => expect(c.executions).toHaveLength(1));
     crashed.kill();
     const recoverer = await c.boot('recoverer', { workers: true });
+    const local = await follow(recoverer.agent, c.threadId);
     c.openTools();
     // The crashed process's claim on the run must lapse before another process can take the run.
     const recovered = await vi.waitFor(() => recoverer.agent.recover(runId), { timeout: 20_000, interval: 50 });
     drain(recovered as { fullStream: AsyncIterable<any> });
 
-    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    await expectEnds(c, [['recoverer', 'success']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    // The rest of the run after the recovered stream's start: the tool call's result, then the answer.
+    const rest = wholeRun(1).slice(3);
+    expect(follower.types()).toEqual(['start', 'step-start', 'tool-call', 'start', ...rest]);
+    // A follower in the recovering process reads the recovered stream locally, with its start.
+    await waitFor(() => expect(local.statuses()).toEqual(['success']));
+    expect(local.types()).toEqual(['start', ...rest]);
     const registration = c
       .threadEvents()
       .find(event => event.type === 'run-registered' && event.process === 'recoverer')!;
@@ -1257,6 +1265,22 @@ describe('what followers of a produced run receive', () => {
       .filter(part => part.payload?.toolCallId === 'call-step-1')
       .map(part => part.type);
     expect(ofApprovedCall).toEqual(['tool-call', 'tool-call-approval', 'tool-call-resumed', 'tool-result']);
+    // The follower is in the resuming process, which reads the resumed stream locally: it opens with its start too.
+    expect(follower.types()).toEqual([
+      'start',
+      ...TOOL_STEP,
+      'step-start',
+      'tool-call',
+      'tool-call-approval',
+      'thread-run-status',
+      'start',
+      'tool-call-resumed',
+      'tool-result',
+      'step-finish',
+      ...ANSWER_STEP,
+      'finish',
+      'thread-run-status',
+    ]);
     expect(follower.texts()).toEqual([ANSWER]);
   }, 60_000);
 });
