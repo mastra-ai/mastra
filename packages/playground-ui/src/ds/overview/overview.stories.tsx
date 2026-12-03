@@ -116,6 +116,8 @@ import { Skeleton } from '../components/Skeleton';
 import { Slider } from '../components/Slider';
 import { Sparkline } from '../components/Sparkline';
 import { Spinner } from '../components/Spinner';
+import { Status, deployStates } from '../components/StatusIndicators';
+import type { StatusPresentation } from '../components/StatusIndicators';
 import { Steps } from '../components/Steps';
 import { Switch } from '../components/Switch';
 import { Cell, Row, Table, Tbody, Th, Thead, TxtCell } from '../components/Table';
@@ -331,35 +333,43 @@ function ApiKeyCard() {
   );
 }
 
+const runStates = {
+  done: { label: 'Done', tone: 'success', description: 'The run finished.' },
+  running: { label: 'Running', tone: 'progress', description: 'The run is in progress.' },
+  failed: { label: 'Failed', tone: 'error', description: 'The run failed.' },
+  paused: { label: 'Paused', tone: 'neutral', glyph: 'ring', description: 'The run is waiting on approval.' },
+} satisfies Record<string, StatusPresentation>;
+
 const recentRuns: { name: string; detail: string; when: string; status: ReactNode }[] = [
   {
     name: 'support-agent',
     detail: 'Answered ticket #4821',
     when: 'Just now',
-    status: <Badge variant="success">Done</Badge>,
+    status: <Status presentation={runStates.done} className="text-caption" />,
   },
   {
     name: 'research-agent',
     detail: 'Summarized 12 sources',
     when: '2 min ago',
-    status: (
-      <Badge variant="info" indicator="pulse">
-        Running
-      </Badge>
-    ),
+    status: <Status presentation={runStates.running} className="text-caption" />,
   },
   {
     name: 'billing-workflow',
     detail: 'Invoice sync',
     when: '14 min ago',
-    status: <Badge variant="destructive">Failed</Badge>,
+    status: <Status presentation={runStates.failed} className="text-caption" />,
   },
-  { name: 'triage-agent', detail: 'Labeled 6 issues', when: '1 h ago', status: <Badge variant="success">Done</Badge> },
+  {
+    name: 'triage-agent',
+    detail: 'Labeled 6 issues',
+    when: '1 h ago',
+    status: <Status presentation={runStates.done} className="text-caption" />,
+  },
   {
     name: 'nightly-evals',
     detail: 'Waiting on approval',
     when: '3 h ago',
-    status: <Badge variant="warning">Paused</Badge>,
+    status: <Status presentation={runStates.paused} className="text-caption" />,
   },
 ];
 
@@ -478,7 +488,16 @@ function DeploymentTabsCard() {
               <KeyRow icon={<IconServer />} label="Server" value="mastra-prod-eu" />
               <KeyRow icon={<IconCodeBrackets />} label="Commit" value="3e18ee6" mono />
               <KeyRow icon={<IconClock />} label="Deployed" value="Today, 16:50" />
-              <KeyRow icon={<IconShieldCheck />} label="Health" value={<Badge variant="success">Healthy</Badge>} />
+              <KeyRow
+                icon={<IconShieldCheck />}
+                label="Health"
+                value={
+                  <Status
+                    presentation={{ ...deployStates.ready, description: 'Serving traffic.' }}
+                    className="text-caption"
+                  />
+                }
+              />
             </div>
           </TabContent>
           <TabContent value="env">
@@ -591,20 +610,12 @@ function StatusCard() {
     <Card>
       <CardHeader>
         <CardTitle>Status</CardTitle>
-        <CardDescription>Badge tones for run and deploy states.</CardDescription>
+        <CardDescription>Status dots for deploy and run states.</CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-wrap gap-2">
-        <Badge variant="success" indicator="dot">
-          Healthy
-        </Badge>
-        <Badge variant="info" indicator="pulse">
-          Deploying
-        </Badge>
-        <Badge variant="warning">Degraded</Badge>
-        <Badge variant="destructive">Failed</Badge>
-        <Badge variant="neutral">Draft</Badge>
-        <Badge variant="purple">Eval</Badge>
-        <Badge variant="orange">Beta</Badge>
+      <CardContent className="flex flex-wrap gap-x-5 gap-y-3 text-caption text-foreground">
+        {Object.values(deployStates).map(state => (
+          <Status key={state.label} presentation={{ ...state, description: state.label }} />
+        ))}
       </CardContent>
     </Card>
   );
@@ -770,9 +781,9 @@ function InstallCard() {
 }
 
 const traces = [
-  { id: 'run_8d1', agent: 'support-agent', tokens: 18_420, status: 'success' as const },
-  { id: 'run_8d0', agent: 'research-agent', tokens: 241_300, status: 'info' as const },
-  { id: 'run_8cf', agent: 'billing-workflow', tokens: 3_150, status: 'destructive' as const },
+  { id: 'run_8d1', agent: 'support-agent', tokens: 18_420, status: runStates.done },
+  { id: 'run_8d0', agent: 'research-agent', tokens: 241_300, status: runStates.running },
+  { id: 'run_8cf', agent: 'billing-workflow', tokens: 3_150, status: runStates.failed },
 ];
 
 function TracesCard() {
@@ -798,9 +809,7 @@ function TracesCard() {
                   <CompactNumber value={trace.tokens} />
                 </Cell>
                 <Cell>
-                  <Badge variant={trace.status} indicator="dot">
-                    {trace.status === 'success' ? 'Done' : trace.status === 'info' ? 'Running' : 'Failed'}
-                  </Badge>
+                  <Status presentation={trace.status} className="text-caption" />
                 </Cell>
               </Row>
             ))}
