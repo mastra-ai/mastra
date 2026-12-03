@@ -20,10 +20,10 @@ function renderSwitcher({ fail = false } = {}) {
   );
   const saved: UpdateModelParams[] = [];
   let resets = 0;
-  renderWithProviders(
+  const switcher = (agent: { provider: string; model: string }) => (
     <AgentMetadataModelSwitcher
-      defaultProvider="openai"
-      defaultModel="gpt-5-mini"
+      defaultProvider={agent.provider}
+      defaultModel={agent.model}
       updateModel={async params => {
         saved.push(params);
         if (fail) throw new Error('Save failed');
@@ -33,9 +33,12 @@ function renderSwitcher({ fail = false } = {}) {
         resets += 1;
         return { message: 'Model reset' };
       }}
-    />,
+    />
   );
-  return { saved, resets: () => resets };
+  const { rerender } = renderWithProviders(switcher({ provider: 'openai', model: 'gpt-5-mini' }));
+  // The agent fetched again, with whatever model it now has.
+  const refetched = (agent: { provider: string; model: string }) => rerender(switcher(agent));
+  return { saved, resets: () => resets, refetched };
 }
 
 async function pick(modelId: string) {
@@ -74,5 +77,17 @@ describe('AgentMetadataModelSwitcher', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'Reset to the original model' }));
 
     await waitFor(() => expect(resets()).toBe(1));
+  });
+
+  it("shows the agent's model once it comes back with another one", async () => {
+    const { saved, refetched } = renderSwitcher();
+    await waitFor(async () => expect((await modelTrigger()).title).toBe('openai/gpt-5-mini'));
+
+    await pick('anthropic/claude-haiku-5.5');
+    await waitFor(() => expect(saved).toHaveLength(1));
+    // Changed again elsewhere before this pick's refetch landed.
+    refetched({ provider: 'mastra', model: 'openai/gpt-6-luna' });
+
+    await waitFor(async () => expect((await modelTrigger()).title).toBe('mastra/openai/gpt-6-luna'));
   });
 });

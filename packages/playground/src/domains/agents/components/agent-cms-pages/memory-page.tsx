@@ -638,15 +638,14 @@ function MemoryModelField({
     <Field className="col-span-2 gap-1.5">
       <FieldLabel>{label}</FieldLabel>
       <FieldDescription className="mt-0 text-subtle-foreground">{description}</FieldDescription>
-      <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
-        <ModelField
-          value={{ provider, model }}
-          onValueChange={next => {
-            form.setValue(providerPath, next.provider, { shouldDirty: true });
-            form.setValue(modelPath, next.model, { shouldDirty: true });
-          }}
-        />
-      </div>
+      <ModelField
+        readOnly={readOnly}
+        value={{ provider, model }}
+        onValueChange={next => {
+          form.setValue(providerPath, next.provider, { shouldDirty: true });
+          form.setValue(modelPath, next.model, { shouldDirty: true });
+        }}
+      />
     </Field>
   );
 }

@@ -13,6 +13,8 @@ export interface ModelFieldProps extends Pick<ModelPickerProps, 'reset' | 'side'
   /** Replaces the trigger's own name, "Model: <picked model>". */
   'aria-label'?: string;
   triggerClassName?: string;
+  /** Shows the model but can't change it, from the pointer or the keyboard. */
+  readOnly?: boolean;
 }
 
 /**
@@ -28,10 +30,19 @@ export function ModelField({
   side = 'bottom',
   align = 'start',
   reset,
+  readOnly = false,
 }: ModelFieldProps) {
   const { providers, isLoading, resolveProviderId } = useModelPickerProviders();
   const picked = (saved?: ModelFieldValue) =>
     saved?.provider && saved.model ? { provider: resolveProviderId(saved.provider), model: saved.model } : undefined;
+  // A pick on a saved model's provider keeps that model's own spelling (`custom`, not the registry's `acme/custom`),
+  // so picking the agent's model back reads as the agent's model.
+  const saved = (next: { provider: string; model: string }): ModelFieldValue => {
+    const known = [value, defaultModel].find(
+      entry => entry?.provider && resolveProviderId(entry.provider) === next.provider,
+    );
+    return { provider: known?.provider ?? cleanProviderId(next.provider), model: next.model };
+  };
 
   return (
     <ModelPicker
@@ -43,9 +54,12 @@ export function ModelField({
       providers={providers}
       value={picked(value)}
       defaultModel={picked(defaultModel)}
-      onValueChange={next => onValueChange({ provider: cleanProviderId(next.provider), model: next.model })}
+      onValueChange={next => {
+        if (!readOnly) onValueChange(saved(next));
+      }}
       reset={reset}
       busy={isLoading}
+      unavailableReason={readOnly ? 'Read-only' : undefined}
       openOnSelectedProvider
     />
   );

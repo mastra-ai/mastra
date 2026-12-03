@@ -25,8 +25,12 @@ export const AgentMetadataModelSwitcher = ({
   updateModel,
   resetModel,
 }: AgentMetadataModelSwitcherProps) => {
-  // A pick shows straight away, before the agent is fetched again with it.
-  const [picked, setPicked] = useState<ModelFieldValue>();
+  // A pick shows straight away, before the agent is fetched again with it. It's tied to the model it replaced: once
+  // the agent comes back with another model (the pick saved, or changed elsewhere), that model shows.
+  const saved = `${defaultProvider}/${defaultModel}`;
+  const [pending, setPending] = useState<{ value: ModelFieldValue; replaced: string }>();
+  const picked = pending?.replaced === saved ? pending.value : undefined;
+  const setPicked = (value?: ModelFieldValue) => setPending(value && { value, replaced: saved });
   const policy = useBuilderModelPolicy();
   const { models: allowedModels } = useAgentBuilderAllowedModels();
   const { resolveProviderId } = useModelPickerProviders();

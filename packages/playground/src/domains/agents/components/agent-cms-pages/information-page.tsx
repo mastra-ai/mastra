@@ -42,15 +42,14 @@ export function InformationPage() {
             <SubSectionHeader title="Model Configuration" />
             <Field invalid={Boolean(errors.model?.provider?.message || errors.model?.name?.message)}>
               <FieldLabel required>Model</FieldLabel>
-              <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
-                <ModelField
-                  value={{ provider: provider ?? '', model: model ?? '' }}
-                  onValueChange={next => {
-                    form.setValue('model.provider', next.provider, { shouldDirty: true, shouldValidate: true });
-                    form.setValue('model.name', next.model, { shouldDirty: true, shouldValidate: true });
-                  }}
-                />
-              </div>
+              <ModelField
+                readOnly={readOnly}
+                value={{ provider: provider ?? '', model: model ?? '' }}
+                onValueChange={next => {
+                  form.setValue('model.provider', next.provider, { shouldDirty: true, shouldValidate: true });
+                  form.setValue('model.name', next.model, { shouldDirty: true, shouldValidate: true });
+                }}
+              />
               <FieldError>{errors.model?.provider?.message ?? errors.model?.name?.message}</FieldError>
             </Field>
           </SubSectionRoot>
