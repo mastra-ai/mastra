@@ -1472,9 +1472,10 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           const stored = await sequences.getItem({ sequenceId: page.id, id: created.item.id, read: 'all' });
           expect(JSON.stringify(stored!.properties)).toBe(JSON.stringify(nested(depth)));
         }
-        // Arrays nest a level per byte: too deep for JSON.stringify, so refused with a typed error.
+        // Arrays nest a level per two bytes: 9,000 levels are over the byte limit whether or not the
+        // runtime's JSON.stringify can reach that depth, so the refusal is typed on every runtime.
         let deepArray: unknown = [];
-        for (let i = 1; i < 8000; i++) deepArray = [deepArray];
+        for (let i = 1; i < 9000; i++) deepArray = [deepArray];
         await expect(write('too-deep', { list: deepArray })).rejects.toMatchObject({
           name: 'KnowledgeSequenceItemInvalidError',
           field: 'properties',
