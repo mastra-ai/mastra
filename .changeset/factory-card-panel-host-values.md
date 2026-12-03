@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-The Factory card panel now takes values, callbacks and slots instead of query hooks. No card panel component reads from the server or takes a loading or failure flag: the host reads the data, passes the values in, and picks each part's `Skeleton` or error part. A card's moves and decisions come in as `controls`, read with `useCardControls` from `@mastra/react/hooks/factory`.
+The Factory card panel now takes values, callbacks and slots instead of query hooks. No card panel component reads from the server or takes a loading or failure flag: the host reads the data, passes the values in, and picks each part's `Skeleton` or error part. A card's moves and decisions come in as `controls`, read with `useCardControls` from `@mastra/react/hooks/factory`. A card's session page reads everything at once with `useCardSessionPanel` from `@mastra/react/hooks/factory`, and `CardSessionFrame` picks the parts from it.
 
 **`CardPanelHost`**
 
@@ -37,18 +37,25 @@ Before: `{ item, sessionItems, board, boards, loading, failed, boardsLoading, bo
 
 After: `{ item, sessionItems, board, boards }`
 
-**`CardSessionFrame` options (`CardSessionFrameOptions`)**
+**`CardSessionFrame`**
 
-- `projectFailed: boolean` is replaced by `stageNote?: string`, the note shown next to the stage instead of the stage bar, for example "Couldn't load the board" or "Couldn't load the factory". "Board not installed" still comes first.
-- `viewerId` is replaced by `controls?: CardControls`. Without `controls`, the header shows no stage bar.
-- `session: { title, loading, userThread }` is replaced by `sessionTitle?: string` for the header, and by the panel's slots.
-- The new `pullRequests?: { repository, subscriptions }` gives the stage bar the open session's repository and the pull requests its thread follows.
-- The new `panelSubject?: (lead) => ReactNode` and `panelOverview?: (workspace) => ReactNode` draw the side panel. It shows only when the frame gets both and a `workspacePath`.
+It takes the card session's values as `panel`, from `useCardSessionPanel` in `@mastra/react/hooks/factory`, and picks the header and side panel parts itself: the stage bar or a note next to the stage, the panel heading or its skeleton, the panel body or its skeleton, and each section's error. The host passes only host values and slots:
+
+- `panel`: the values from `useCardSessionPanel`.
+- `workspacePath?`: the open session's workspace. The side panel shows only for a thread that has one.
+- `stageNote?`: why the stage can't be moved besides the board, for example "Couldn't load the factory". "Board not installed", then "Couldn't load the board", come first.
+- `liveSessions?`: the sessions out of `relatedSessionIds(item, sessionItems)` the viewer can still open. Hosts that can't tell omit the value, and related cards link to their boards.
+- `description?: (item, { repository, failed }) => ReactNode`: the card's body, for example read from its source. Without it the panel shows the card's own description.
+- `draftOverview?: (item, { boards, boardsError }) => ReactNode`: a draft panel body with more of the card, for example its repository. Without it the panel shows `CardDraftOverview`.
+- `contextMenu?`, `sessionMenu?` and `renderViewer?`, as before.
+
+Removed: `draft`, `draftOverview` as a node, `sessionCard`, `projectFailed`, `viewerId`, `session`, and the `CardSessionFrameOptions` type. `useCardSessionFrame` and `useCardDraftFrame` are no longer exported.
 
 Before:
 
 ```tsx
 <CardSessionFrame
+  draft={workItemId ? { item: draft.item, board: draft.board } : undefined}
   sessionCard={sessionCard}
   workspacePath={workspacePath}
   projectFailed={project.isLoadingError}
@@ -60,21 +67,12 @@ Before:
 After:
 
 ```tsx
-const controls = useCardControls(sessionCard.item ? factoryProjectId : undefined, viewerId);
+const panel = useCardSessionPanel(factoryProjectId, { workItemId, sessionId, threadId, viewerId });
 
-<CardSessionFrame
-  sessionCard={sessionCard}
-  workspacePath={workspacePath}
-  stageNote={sessionCard.boardsFailed ? "Couldn't load the board" : project.isLoadingError ? "Couldn't load the factory" : undefined}
-  controls={controls}
-  pullRequests={{ repository: repository?.slug, subscriptions }}
-  sessionTitle={sessionCard.loading ? undefined : title}
-  panelSubject={lead =>
-    sessionCard.loading ? <SessionPanelSubject.Skeleton lead={lead} /> : <SessionPanelSubject lead={lead} fallback={{ title, userThread }} />
-  }
-  panelOverview={workspace => <HostSessionPanelOverview workspace={workspace} />}
-/>
+<CardSessionFrame panel={panel} workspacePath={workspacePath} />;
 ```
+
+A host that reads the session's own record or its repository passes them to `useCardSessionPanel` as `session` and `subscriptions`. Hosts without these routes omit the value.
 
 **`CardDraftView`**
 
@@ -92,7 +90,7 @@ Before: `<CardPanelStageBar item={item} sessionItems={items} board={board} facto
 
 After: `<CardPanelStageBar item={item} sessionItems={items} board={board} controls={controls} repository={slug} subscriptions={subscriptions} />`
 
-**`SessionCardStageBar`** is removed. Pass `controls` and `pullRequests` to `CardSessionFrame`, or render `CardPanelStageBar`.
+**`SessionCardStageBar`** is removed. Pass `panel` to `CardSessionFrame`, or render `CardPanelStageBar`.
 
 **`SessionSubscriptions`, `SessionRepositoryState`, `ThreadSubscriptionsState` and `useSessionSubscriptions`** are removed from `@mastra/playground-ui`. Read them with `useSessionSubscriptions` from `@mastra/react/hooks/factory` (types `SessionSubscriptionsRead`, `SessionRepositoryRead`, `ThreadSubscriptions`) and pass the values on.
 
@@ -199,4 +197,4 @@ Before: `<CardDraftOverview item={item} boards={catalog.data ?? catalog.error} r
 
 After: `<CardDraftOverview item={item} boards={catalog.data} repository={repository} description={<CardPanelDescription item={item} source={body} />} boardsError={catalog.error ? <CardPanelBoardsError /> : undefined} />`
 
-**New:** `CardControls`, `CardControlsData` and `CardControlsActions`, the parts `CardPanelPullRequestsError`, `CardPanelBoardsError`, `SessionPanelCardError`, `CardDescriptionError` and `PanelSubjectSkeleton`, the types `CardPanelOverviewProps`, `SessionPanelOverviewProps`, `CardPanelPullRequests` and `CardPanelPullRequestsErrorSlot`, and `relatedSessionIds`.
+**New:** `CardControls`, `CardControlsData` and `CardControlsActions`, the parts `CardPanelPullRequestsError`, `CardPanelBoardsError`, `SessionPanelCardError`, `CardDescriptionError` and `PanelSubjectSkeleton`, the types `CardSessionFrameProps`, `CardDescriptionRepository`, `CardDraftBoards`, `CardPanelOverviewProps`, `SessionPanelOverviewProps`, `CardPanelPullRequests` and `CardPanelPullRequestsErrorSlot`, and `relatedSessionIds`.
