@@ -2,6 +2,7 @@ import { CostCell, TokensCell, UsageCellSkeleton } from './experiment-results-li
 import { ExperimentResultsListHeader } from './experiment-results-list-header';
 import {
   ExperimentResultsListEmpty,
+  ExperimentResultsListError,
   ExperimentResultsListLoadingMore,
   ExperimentResultsListNextPage,
   ExperimentResultsListSkeleton,
@@ -15,9 +16,10 @@ import { ExperimentResultsListRows } from './experiment-results-list-rows';
  * list what they need.
  *
  * @example
- * const columns = [itemIdColumn(), inputColumn(), ...outputAndErrorColumns(results), durationColumn(), ...scorerColumns(scores)];
- * if (results.isLoading) return <ExperimentResultsList.Skeleton columns={columns} selectable />;
+ * if (results.isLoading) return <ExperimentResultsList.Skeleton columns={[itemIdColumn(), inputColumn()]} selectable />;
+ * if (!results.data) return <ExperimentResultsList.Error onRetry={() => void results.refetch()} />;
  *
+ * const columns = [itemIdColumn(), inputColumn(), ...outputAndErrorColumns(results.data), ...scorerColumns(scores)];
  * <ExperimentResultsList results={results.data} columns={columns} selection={selection}>
  *   <ExperimentResultsList.Header />
  *   {results.data.length === 0 ? <ExperimentResultsList.Empty /> : (
@@ -30,6 +32,7 @@ export const ExperimentResultsList = Object.assign(ExperimentResultsListRoot, {
   Header: ExperimentResultsListHeader,
   Rows: ExperimentResultsListRows,
   Empty: ExperimentResultsListEmpty,
+  Error: ExperimentResultsListError,
   Skeleton: ExperimentResultsListSkeleton,
   NextPage: ExperimentResultsListNextPage,
   LoadingMore: ExperimentResultsListLoadingMore,
@@ -58,6 +61,7 @@ export type { ExperimentResultsListContextValue } from './experiment-results-lis
 export type { ExperimentResultsListProps } from './experiment-results-list-root';
 export type { ExperimentResultsListRowsProps } from './experiment-results-list-rows';
 export type {
+  ExperimentResultsListErrorProps,
   ExperimentResultsListNextPageProps,
   ExperimentResultsListSkeletonProps,
 } from './experiment-results-list-parts';

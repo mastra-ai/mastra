@@ -1,12 +1,12 @@
 import type { DatasetItem, DatasetRecord, MastraClient } from '@mastra/client-js';
 import { formatDate } from '@mastra/playground-ui/utils/date-format';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
 
 import { DatasetPage } from '../index';
-import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
+import { buildDataset, buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import {
   DATASET_ID,
   dataset,
@@ -82,6 +82,37 @@ const versionHistory = [
 ];
 
 describe('DatasetPage', () => {
+  describe('when the datasets to copy the checked items into fail to load', () => {
+    it('says so in the copy dialog and loads them again from "Try again"', async () => {
+      mockDataset(dataset, items);
+      let fail = true;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, () =>
+          fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(buildListDatasetsResponse([dataset, buildDataset({ id: 'other', name: 'Other' })])),
+        ),
+      );
+      renderPage();
+
+      fireEvent.click(await screen.findByLabelText('Select item item-a'));
+      fireEvent.click(screen.getByRole('button', { name: '1 selected' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy items to dataset' }));
+
+      // The dialog shows its skeleton, then its error part in its place.
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText('Could not load the datasets.')).toBeTruthy();
+      expect(screen.getByRole('dialog', { name: 'Add Items to Dataset' }).contains(alert)).toBe(true);
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      const copyDialog = screen.getByRole('dialog', { name: 'Add Items to Dataset' });
+      expect(within(copyDialog).getByRole('button', { name: 'Add items' })).toBeTruthy();
+    });
+  });
+
   describe('when the dataset has items', () => {
     it('renders the dataset actions in the page header', async () => {
       mockDataset(dataset, items);

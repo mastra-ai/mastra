@@ -1,4 +1,5 @@
 import { DatasetItemPanel } from '@mastra/playground-ui/domains/datasets';
+import { is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useDatasetItem, useDatasetMutations } from '@mastra/react/hooks/datasets';
 
 interface ComparisonDatasetItemPanelProps {
@@ -10,10 +11,11 @@ interface ComparisonDatasetItemPanelProps {
 
 /** The open item's body: it loads the item and picks the panel's state. */
 function ComparisonItemBody({ datasetId, itemId }: { datasetId: string; itemId: string }) {
-  const { data: item, isLoading } = useDatasetItem({ datasetId, itemId });
+  const { data: item, isLoading, error, refetch } = useDatasetItem({ datasetId, itemId });
   const { updateItem, deleteItem } = useDatasetMutations();
 
   if (isLoading) return <DatasetItemPanel.Loading />;
+  if (error && !is404NotFoundError(error)) return <DatasetItemPanel.Error onRetry={() => void refetch()} />;
   if (!item) return <DatasetItemPanel.NotFound>Dataset item "{itemId}" not found.</DatasetItemPanel.NotFound>;
   // Comparison rows aren't a navigable item list, so previous/next stay disabled.
   return (

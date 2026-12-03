@@ -2,6 +2,7 @@
 import type { GetWorkflowResponse } from '@mastra/client-js';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import { LoadRetryNotice } from '../load-retry-notice';
 import { SchemaField } from '../schema-settings/schema-field';
 import { ScorerSource, SourceRow, WorkflowSource } from './schema-sources';
 import { AGENT_SCHEMAS, scorerSchemas } from './source-schemas';
@@ -206,5 +207,22 @@ export function SchemaConfigSectionSkeleton() {
     <Collapsible open={false}>
       <SectionTrigger disabled />
     </Collapsible>
+  );
+}
+
+export interface SchemaConfigSectionErrorProps {
+  /** Loads the workflows again (e.g. the workflows query's `refetch`). */
+  onRetry: () => void;
+}
+
+/** The schema section when the host could not load the workflows it can import from: collapsed, why, and a retry. */
+export function SchemaConfigSectionError({ onRetry }: SchemaConfigSectionErrorProps) {
+  return (
+    <div className="space-y-2">
+      <Collapsible open={false}>
+        <SectionTrigger disabled />
+      </Collapsible>
+      <LoadRetryNotice message="Could not load the workflows to import schemas from." onRetry={onRetry} />
+    </div>
   );
 }

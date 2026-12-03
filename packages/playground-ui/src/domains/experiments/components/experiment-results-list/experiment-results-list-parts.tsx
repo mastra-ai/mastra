@@ -1,4 +1,5 @@
 import type { ExperimentResultsListColumn } from './experiment-results-list-types';
+import { TracesListLoadMoreError } from '@/domains/traces/components/traces-list/traces-list-load-more-error';
 import { TracesListLoadingMore } from '@/domains/traces/components/traces-list/traces-list-loading-more';
 import { DataList, DataListSkeleton } from '@/ds/components/DataList';
 
@@ -23,6 +24,19 @@ export function ExperimentResultsListSkeleton({
       <DataListSkeleton columns={tracks} />
     </div>
   );
+}
+
+export interface ExperimentResultsListErrorProps {
+  /** Loads the results again (e.g. the results query's `refetch`). */
+  onRetry: () => void;
+}
+
+/**
+ * In the list's place when the host could not load its first page, so a failed load never reads as a run without
+ * results. When a later page fails, keep the loaded rows instead.
+ */
+export function ExperimentResultsListError({ onRetry }: ExperimentResultsListErrorProps) {
+  return <TracesListLoadMoreError label="Could not load the results." onRetry={onRetry} />;
 }
 
 /** Under the header when the host has no result to list. */

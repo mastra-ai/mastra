@@ -66,8 +66,9 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
     );
   }
   if (filtersOnExperiments && experiments.error) {
+    // Keep the filters: without the experiment filter, the datasets show without experiment data.
     return (
-      <DatasetsPageLayout breadcrumbs={breadcrumbs}>
+      <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
         <DatasetsPageError error={experiments.error} />
       </DatasetsPageLayout>
     );

@@ -1,6 +1,6 @@
+import { LoadRetryNotice } from './load-retry-notice';
 import { Button } from '@/ds/components/Button';
 import { Field, FieldLabel } from '@/ds/components/Field';
-import { Txt } from '@/ds/components/Txt';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 
 export interface DatasetPickerLoadErrorProps {
@@ -15,19 +15,13 @@ export function DatasetPickerLoadError({ onRetry, onCreateDataset }: DatasetPick
   return (
     <Field>
       <FieldLabel required>Dataset</FieldLabel>
-      <div role="alert" className="flex flex-wrap items-center gap-2">
-        <Txt as="span" variant="body-sm" tone="muted">
-          Could not load the datasets.
-        </Txt>
-        <Button size="sm" variant="ghost" onClick={onRetry}>
-          Try again
-        </Button>
+      <LoadRetryNotice message="Could not load the datasets." onRetry={onRetry}>
         {onCreateDataset && (
-          <Button size="sm" variant="ghost" icon={<IconPlusMedium />} onClick={onCreateDataset}>
+          <Button type="button" size="sm" variant="ghost" icon={<IconPlusMedium />} onClick={onCreateDataset}>
             Create dataset
           </Button>
         )}
-      </div>
+      </LoadRetryNotice>
     </Field>
   );
 }

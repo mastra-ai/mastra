@@ -3,8 +3,8 @@ import type { DatasetRecord, UpdateDatasetParams } from '@mastra/client-js';
 import { createContext, useContext, useReducer } from 'react';
 import type { Dispatch, ReactNode } from 'react';
 import { DEFAULT_SCORERS_HELPER_TEXT, DEFAULT_SCORERS_LABEL } from './default-scorers-copy';
-import { ScorerSelector, ScorerSelectorSkeleton } from './experiment-trigger/scorer-selector';
-import type { ScorerSelectorProps } from './experiment-trigger/scorer-selector';
+import { ScorerSelector, ScorerSelectorError, ScorerSelectorSkeleton } from './experiment-trigger/scorer-selector';
+import type { ScorerSelectorErrorProps, ScorerSelectorProps } from './experiment-trigger/scorer-selector';
 import { SchemaConfigSection } from './schema-config/schema-config-section';
 import type { DatasetSchemas, SchemaConfigSectionProps } from './schema-config/schema-config-section';
 import { Button } from '@/ds/components/Button';
@@ -210,6 +210,13 @@ export function EditDatasetFormScorers({ scorers }: Pick<ScorerSelectorProps, 's
 /** The default scorers field while the host loads the scorers. */
 export function EditDatasetFormScorersSkeleton() {
   return <ScorerSelectorSkeleton label={DEFAULT_SCORERS_LABEL} helperText={DEFAULT_SCORERS_HELPER_TEXT} />;
+}
+
+/** The default scorers field when the host could not load the scorers. */
+export function EditDatasetFormScorersError({ onRetry }: Pick<ScorerSelectorErrorProps, 'onRetry'>) {
+  return (
+    <ScorerSelectorError label={DEFAULT_SCORERS_LABEL} helperText={DEFAULT_SCORERS_HELPER_TEXT} onRetry={onRetry} />
+  );
 }
 
 /** The dataset's schemas, importable from the workflows the host loaded. */

@@ -1,4 +1,5 @@
 import type { DatasetVersion } from '@mastra/react/hooks/datasets';
+import { LoadRetryNotice } from '../load-retry-notice';
 import { Column } from '@/ds/components/Columns';
 import { Metadata } from '@/ds/components/Metadata';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
@@ -99,6 +100,20 @@ export function DatasetCompareVersionToolbarSkeleton() {
         </SelectTrigger>
       </Select>
       <div />
+    </Column.Toolbar>
+  );
+}
+
+export interface DatasetCompareVersionToolbarErrorProps {
+  /** Loads the versions again (e.g. `useAllDatasetVersions().refetch`). */
+  onRetry: () => void;
+}
+
+/** The version pickers when the host could not load any version: why, and a way to try again. */
+export function DatasetCompareVersionToolbarError({ onRetry }: DatasetCompareVersionToolbarErrorProps) {
+  return (
+    <Column.Toolbar className="flex w-full items-center justify-center">
+      <LoadRetryNotice message="Could not load the versions." onRetry={onRetry} />
     </Column.Toolbar>
   );
 }

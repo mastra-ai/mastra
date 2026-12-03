@@ -1,5 +1,6 @@
 import {
   DatasetCompareVersionToolbar,
+  DatasetCompareVersionToolbarError,
   DatasetCompareVersionToolbarSkeleton,
   DatasetCompareVersionsList,
   DatasetCompareVersionsListSkeleton,
@@ -38,8 +39,10 @@ function VersionsHeader({ datasetId, versionCount }: { datasetId: string; versio
 /** The version pickers: they load the dataset's versions. */
 function VersionsToolbar({ datasetId, versionA, versionB }: { datasetId: string; versionA: number; versionB: number }) {
   const [, setSearchParams] = useSearchParams();
-  const { data: versions, isLoading } = useAllDatasetVersions({ datasetId });
-  if (isLoading || !versions) return <DatasetCompareVersionToolbarSkeleton />;
+  const { data: versions, error, refetch } = useAllDatasetVersions({ datasetId });
+  // A later page that fails keeps the versions loaded before it.
+  if (!versions && error) return <DatasetCompareVersionToolbarError onRetry={() => void refetch()} />;
+  if (!versions) return <DatasetCompareVersionToolbarSkeleton />;
   return (
     <DatasetCompareVersionToolbar
       versions={versions}

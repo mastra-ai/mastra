@@ -2,8 +2,10 @@
 
 import type { DatasetRecord } from '@mastra/client-js';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 import type { OnDatasetCopyProgress } from '../utils/dataset-item-copy';
 import { DatasetCopyProgress } from './dataset-copy-progress';
+import { LoadRetryNotice } from './load-retry-notice';
 import { useDatasetCopyAction } from './use-dataset-copy-action';
 import {
   Dialog,
@@ -120,11 +122,12 @@ export function AddItemsToDatasetDialog({
   );
 }
 
-/** The copy dialog while the host loads the datasets the items can go to. */
-export function AddItemsToDatasetDialogSkeleton({
+/** The copy dialog before the host has the datasets: the target field it is given, and no way to add yet. */
+function PendingTargetDialog({
   open,
   onOpenChange,
-}: Pick<AddItemsToDatasetDialogProps, 'open' | 'onOpenChange'>) {
+  targetField,
+}: Pick<AddItemsToDatasetDialogProps, 'open' | 'onOpenChange'> & { targetField: ReactNode }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -134,11 +137,7 @@ export function AddItemsToDatasetDialogSkeleton({
         <DialogBody>
           <Field>
             <FieldLabel required>Target Dataset</FieldLabel>
-            <Select disabled>
-              <SelectTrigger>
-                <SelectValue placeholder="Loading datasets..." />
-              </SelectTrigger>
-            </Select>
+            {targetField}
           </Field>
         </DialogBody>
         <DialogFooter>
@@ -149,5 +148,34 @@ export function AddItemsToDatasetDialogSkeleton({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The copy dialog while the host loads the datasets the items can go to. */
+export function AddItemsToDatasetDialogSkeleton(props: Pick<AddItemsToDatasetDialogProps, 'open' | 'onOpenChange'>) {
+  return (
+    <PendingTargetDialog
+      {...props}
+      targetField={
+        <Select disabled>
+          <SelectTrigger>
+            <SelectValue placeholder="Loading datasets..." />
+          </SelectTrigger>
+        </Select>
+      }
+    />
+  );
+}
+
+/** The copy dialog when the host failed to load the datasets the items can go to: it offers to try again. */
+export function AddItemsToDatasetDialogError({
+  onRetry,
+  ...props
+}: Pick<AddItemsToDatasetDialogProps, 'open' | 'onOpenChange'> & { onRetry: () => void }) {
+  return (
+    <PendingTargetDialog
+      {...props}
+      targetField={<LoadRetryNotice message="Could not load the datasets." onRetry={onRetry} />}
+    />
   );
 }

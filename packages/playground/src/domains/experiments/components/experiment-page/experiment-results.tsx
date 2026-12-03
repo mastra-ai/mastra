@@ -54,7 +54,6 @@ export function ExperimentResults({ experiment, results, selection }: Experiment
   });
   const usageColumns = useUsageColumns(experiment, supportsMetrics);
   const { currentItemId, openItem, close } = useExperimentItemPanel();
-  const loaded = results.data ?? [];
 
   if (results.isLoading) {
     return (
@@ -64,6 +63,10 @@ export function ExperimentResults({ experiment, results, selection }: Experiment
       />
     );
   }
+  // Only a failed first page: a later page that fails keeps the rows already loaded.
+  if (!results.data) return <ExperimentResultsList.Error onRetry={() => void results.refetch()} />;
+
+  const loaded = results.data;
 
   const columns = [
     itemIdColumn(),

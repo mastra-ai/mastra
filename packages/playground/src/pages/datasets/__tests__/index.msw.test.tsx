@@ -315,6 +315,31 @@ describe('Datasets page query loading', () => {
     });
   });
 
+  describe('when an experiment filter is on and the experiments fail to load', () => {
+    it('keeps the filters, so the user can turn it off and see the datasets', async () => {
+      useDatasets([buildDataset({ name: 'Alpha' })]);
+      server.use(http.get(`${TEST_BASE_URL}/api/experiments`, () => HttpResponse.json({}, { status: 500 })));
+      renderPage();
+      await screen.findByLabelText('Experiment summary unavailable for Alpha');
+
+      const input = screen.getByRole('combobox', { name: 'Add filter' });
+      input.focus();
+      fireEvent.change(input, { target: { value: 'Experiments' } });
+      await screen.findByRole('option', { name: 'Experiments' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.change(input, { target: { value: 'With experiments' } });
+      await screen.findByRole('option', { name: 'With experiments' });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      await waitFor(() => expect(screen.queryByText('Alpha')).toBeNull());
+      expect(screen.getByRole('combobox', { name: 'Add filter' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Experiments filter' }));
+
+      expect(await screen.findByText('Alpha')).toBeTruthy();
+    });
+  });
+
   describe('when experiment summaries fail to load', () => {
     it('keeps successfully loaded datasets available with an unavailable summary', async () => {
       useDatasets([buildDataset({ name: 'Alpha' })]);

@@ -5,6 +5,7 @@ import { createContext, useContext, useState } from 'react';
 import type { ReactNode } from 'react';
 import { DatasetItemEditForm } from '../dataset-detail/dataset-item-form';
 import type { DatasetItemChanges } from '../dataset-detail/dataset-item-form';
+import { LoadRetryNotice } from '../load-retry-notice';
 import { DatasetItemDetails } from './dataset-item-details';
 import { AlertDialog } from '@/ds/components/AlertDialog';
 import { Button } from '@/ds/components/Button';
@@ -91,6 +92,18 @@ export function DatasetItemPanelNotFound({ children }: { children: ReactNode }) 
     <>
       <PanelHeader />
       <DataPanel.NoData>{children}</DataPanel.NoData>
+    </>
+  );
+}
+
+/** The panel when the host could not load the item (a failed request, not a missing item): why, and a retry. */
+export function DatasetItemPanelError({ onRetry }: { onRetry: () => void }) {
+  return (
+    <>
+      <PanelHeader />
+      <DataPanel.NoData>
+        <LoadRetryNotice message="Could not load the item." onRetry={onRetry} />
+      </DataPanel.NoData>
     </>
   );
 }

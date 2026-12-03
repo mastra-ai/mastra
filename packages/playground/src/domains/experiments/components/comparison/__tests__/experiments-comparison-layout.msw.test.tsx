@@ -365,6 +365,33 @@ describe('experiments comparison table', () => {
     });
   });
 
+  describe('when the clicked item fails to load', () => {
+    it('says so in the side panel, not that it is missing, and loads it again from "Try again"', async () => {
+      let fail = true;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets/${DATASET_ID}/items/item-a`, () =>
+          fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(datasetItemsById['item-a']),
+        ),
+      );
+      renderComparison();
+
+      fireEvent.click(await findItemRow('item-a'));
+
+      const panel = await screen.findByRole('dialog', { name: 'Dataset item item-a' });
+      const alert = await within(panel).findByRole('alert');
+      expect(within(alert).getByText('Could not load the item.')).toBeTruthy();
+      expect(within(panel).queryByText('Dataset item "item-a" not found.')).toBeNull();
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      const input = await within(panel).findByRole('region', { name: 'Input' });
+      expect(within(input).getByText(/What is the capital of France/)).toBeTruthy();
+    });
+  });
+
   describe('when the item is missing from the contender experiment', () => {
     it('shows an explicit empty state on the contender side only', async () => {
       renderComparison();

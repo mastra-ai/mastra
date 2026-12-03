@@ -83,7 +83,11 @@ export type {
 } from './components/dataset-detail/dataset-breadcrumbs';
 export { CreateDatasetFromItemsDialog } from './components/create-dataset-from-items-dialog';
 export type { CreateDatasetFromItemsDialogProps } from './components/create-dataset-from-items-dialog';
-export { AddItemsToDatasetDialog, AddItemsToDatasetDialogSkeleton } from './components/add-items-to-dataset-dialog';
+export {
+  AddItemsToDatasetDialog,
+  AddItemsToDatasetDialogError,
+  AddItemsToDatasetDialogSkeleton,
+} from './components/add-items-to-dataset-dialog';
 export type { AddItemsToDatasetDialogProps } from './components/add-items-to-dataset-dialog';
 export { DeleteDatasetDialog } from './components/delete-dataset-dialog';
 export type { DeleteDatasetDialogProps } from './components/delete-dataset-dialog';
@@ -94,5 +98,9 @@ export type { DuplicateDatasetDialogProps } from './components/duplicate-dataset
 export { DatasetSchemaDialog } from './components/schema-settings';
 export { EditDatasetForm } from './components/edit-dataset-form';
 export type { EditDatasetChanges, EditDatasetFormProps } from './components/edit-dataset-form';
-export { ScorerSelector, ScorerSelectorSkeleton } from './components/experiment-trigger/scorer-selector';
-export type { ScorerSelectorProps } from './components/experiment-trigger/scorer-selector';
+export {
+  ScorerSelector,
+  ScorerSelectorError,
+  ScorerSelectorSkeleton,
+} from './components/experiment-trigger/scorer-selector';
+export type { ScorerSelectorErrorProps, ScorerSelectorProps } from './components/experiment-trigger/scorer-selector';

@@ -1,6 +1,7 @@
 import type { DatasetItem, DatasetRecord } from '@mastra/client-js';
 import {
   AddItemsToDatasetDialog,
+  AddItemsToDatasetDialogError,
   AddItemsToDatasetDialogSkeleton,
   CSVImportDialog,
   CreateDatasetFromItemsDialog,
@@ -29,7 +30,10 @@ function CopyItemsDialog({
     if (!open) onClose();
   };
 
-  if (datasets.isLoading || !datasets.data) return <AddItemsToDatasetDialogSkeleton open onOpenChange={onOpenChange} />;
+  if (datasets.isLoading) return <AddItemsToDatasetDialogSkeleton open onOpenChange={onOpenChange} />;
+  if (!datasets.data) {
+    return <AddItemsToDatasetDialogError open onOpenChange={onOpenChange} onRetry={() => void datasets.refetch()} />;
+  }
   return (
     <AddItemsToDatasetDialog
       open
