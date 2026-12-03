@@ -2328,7 +2328,15 @@ export class WorkflowEventProcessor extends EventProcessor {
           ([, result]) => result?.status === 'success' && result.metadata?.startedBy === previousEventId,
         );
       const workflowsStore = await this.mastra.getStorage()?.getStore('workflows');
-      if (previous && this.#guardsSteps(workflowsStore)) {
+      if (previous && this.#guardsSteps(workflowsStore) && currentStorageVersion() === 2) {
+        // The store marks its own stored result, which may be held here as a stub.
+        await this.#runStorage(workflowId, runId).writeStepResult({
+          stepId: previous[0],
+          continued: { stepId: previous[0], eventId: previousEventId },
+          requestContext: {},
+          completionGuard: { eventId: previousEventId, pruneOnly: true },
+        });
+      } else if (previous && this.#guardsSteps(workflowsStore)) {
         await this.#runStorage(workflowId, runId).writeStepResult({
           stepId: previous[0],
           result: this.pruneStepResultForPersist({
@@ -3240,6 +3248,10 @@ export class WorkflowEventProcessor extends EventProcessor {
                 metadata: { ...(runningRecord.metadata as Record<string, unknown> | undefined), nestedRunId },
               }
             : runningRecord;
+        // On storage v2 the store marks the predecessor from its own stored result, so a stub of it
+        // here isn't loaded first.
+        const continuedStep = currentStorageVersion() === 2 ? previousStep : undefined;
+        const retiredStep = continuedStep ? undefined : previousStep;
         try {
           const written = await runStorage.writeStepResult({
             stepId: leafId,
@@ -3248,19 +3260,20 @@ export class WorkflowEventProcessor extends EventProcessor {
             headerPatch: runningClaim,
             ...(guardStart
               ? {
+                  ...(continuedStep && { continued: { stepId: continuedStep[0], eventId: previousEventId } }),
                   startGuard: {
                     eventId: args.eventId!,
                     expectedStartedBy: stepResults[leafId]?.metadata?.startedBy,
-                    ...(previousStep && {
+                    ...(retiredStep && {
                       previousStep: {
-                        stepId: previousStep[0],
+                        stepId: retiredStep[0],
                         eventId: previousEventId,
                         result: this.pruneStepResultForPersist({
                           ...args,
                           state: currentState,
                           stepResults: { ...snapshot?.context, [leafId]: runningResult },
-                          stepId: previousStep[0],
-                          storedResult: previousStep[1],
+                          stepId: retiredStep[0],
+                          storedResult: retiredStep[1],
                         }),
                       },
                     }),
