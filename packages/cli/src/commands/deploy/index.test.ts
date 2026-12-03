@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MASTRA_PROJECTS_URL } from '../auth/client.js';
 import * as credentials from '../auth/credentials.js';
 import type { ProjectDatabase } from '../db/platform-api.js';
+import { getProjectConfigToSave } from '../studio/project-config.js';
 
 const {
   confirmMock,
@@ -118,6 +119,26 @@ describe('project resolution', () => {
         'org-1',
       ),
     ).toBe(false);
+  });
+
+  it('does not rewrite a stale local name when --project resolves to the platform name', () => {
+    const config = {
+      projectId: 'project-1',
+      projectName: 'stale-name',
+      projectSlug: 'platform-name',
+      organizationId: 'org-1',
+    };
+    // What the deploy would save: the local name stays.
+    const toSave = getProjectConfigToSave('project-1', 'platform-name', 'platform-name', 'org-1', config);
+
+    expect(toSave.projectName).toBe('stale-name');
+    expect(
+      configLinksResolvedProject(
+        config,
+        { projectId: 'project-1', projectName: toSave.projectName, projectSlug: 'platform-name' },
+        'org-1',
+      ),
+    ).toBe(true);
   });
 
   it('keeps the project ID fallback when metadata lookup fails', async () => {

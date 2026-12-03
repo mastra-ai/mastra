@@ -30,7 +30,7 @@ import { envSuggestionsAction } from './commands/env/deploy-suggestions.js';
 import { registerEnvCommands } from './commands/env/index.js';
 import { buildExperimentWorker } from './commands/experiment/build';
 import { COMPONENTS, LLMProvider } from './commands/init/utils';
-import { projectRenameAction } from './commands/project/rename.js';
+import { defineProjectRenameCommand, projectRenameAction } from './commands/project/rename.js';
 import { serverDeployAction } from './commands/server/deploy';
 import { serverSuggestionsAction } from './commands/server/deploy-suggestions';
 import { envListAction, envSetAction, envUnsetAction, envImportAction, envPullAction } from './commands/server/env';
@@ -338,12 +338,7 @@ studioProjects.command('create').description('Create a new project').action(wrap
 
 const projectCommand = program.command('project').description('Manage your Mastra platform project');
 
-projectCommand
-  .command('rename <new-name>')
-  .description("Rename the linked project on the platform (its slug and URLs don't change)")
-  .option('--project <name|slug|id>', 'Project to rename (defaults to MASTRA_PROJECT_ID or .mastra-project.json)')
-  .option('-c, --config <file>', 'Project config file path (default: .mastra-project.json)')
-  .action(wrapAction(projectRenameAction));
+defineProjectRenameCommand(projectCommand).action(wrapAction(projectRenameAction));
 
 program
   .command('migrate')

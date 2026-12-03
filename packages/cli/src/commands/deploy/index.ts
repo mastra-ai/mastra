@@ -855,7 +855,7 @@ type ProjectResolution =
   | { existing: true; projectId: string; projectName: string; projectSlug: string }
   | { existing: false; projectName: string };
 
-/** Does the config already link this project? Compare the resolved name, not the platform name, so a stale local name doesn't rewrite the config. */
+/** Does the config already link this project, exactly as a deploy would save it? */
 export function configLinksResolvedProject(
   projectConfig: { projectId?: string; projectName?: string; projectSlug?: string; organizationId?: string } | null,
   resolved: { projectId: string; projectName: string; projectSlug: string },
@@ -1590,18 +1590,20 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
   // it once and reuses the answer for both the project and the environment.
   let requestedRegion = opts.region;
 
-  // Name the project resolved under; the link check below uses it.
-  let resolvedProjectName: string | undefined;
-
   if (resolution.existing) {
     projectId = resolution.projectId;
     projectName = resolution.projectName;
-    resolvedProjectName = resolution.projectName;
     projectSlug = resolution.projectSlug;
     // Warn on a stale local name; show the platform name.
     projectName =
-      (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig, configFile: opts.config })) ??
-      projectName;
+      (await warnOnProjectNameMismatch({
+        token,
+        orgId,
+        projectId,
+        projectConfig,
+        targetDir,
+        configFile: opts.config,
+      })) ?? projectName;
   } else {
     projectName = resolution.projectName;
 
@@ -1669,9 +1671,10 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
 
   // Show confirmation for existing project
   if (resolution.existing) {
+    const configToSave = getProjectConfigToSave(projectId, projectName, projectSlug, orgId, projectConfig);
     const isAlreadyLinked = configLinksResolvedProject(
       projectConfig,
-      { projectId, projectName: resolvedProjectName ?? projectName, projectSlug },
+      { projectId, projectName: configToSave.projectName, projectSlug },
       orgId,
     );
 
@@ -1699,11 +1702,7 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
     }
 
     if (!isAlreadyLinked) {
-      await saveProjectConfig(
-        targetDir,
-        getProjectConfigToSave(projectId, projectName, projectSlug, orgId, projectConfig),
-        opts.config,
-      );
+      await saveProjectConfig(targetDir, configToSave, opts.config);
       p.log.success(`Saved ${opts.config || '.mastra-project.json'}`);
     }
   }

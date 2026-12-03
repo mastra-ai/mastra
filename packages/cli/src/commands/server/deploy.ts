@@ -440,7 +440,7 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
   const { projectId, projectSlug } = resolved;
   // Warn on a stale local name; show the platform name.
   const projectName =
-    (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig, configFile: opts.config })) ??
+    (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig, targetDir, configFile: opts.config })) ??
     resolved.projectName;
 
   // Step 5: Confirmation

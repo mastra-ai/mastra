@@ -80,12 +80,13 @@ export interface EnvironmentDeploy {
   githubCommitSha: string | null;
 }
 
-export async function fetchProjects(token: string, orgId: string): Promise<Project[]> {
+export async function fetchProjects(token: string, orgId: string, signal?: AbortSignal): Promise<Project[]> {
   const resp = await fetch(`${getApiUrl()}/v1/projects`, {
     headers: {
       Authorization: `Bearer ${token}`,
       'x-organization-id': orgId,
     },
+    signal,
   });
 
   if (!resp.ok) {

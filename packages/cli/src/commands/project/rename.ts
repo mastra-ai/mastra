@@ -1,4 +1,5 @@
 import * as p from '@clack/prompts';
+import type { Command } from 'commander';
 import { getToken } from '../auth/credentials.js';
 import { resolveCurrentOrg } from '../auth/orgs.js';
 import { renameProject } from '../env/platform-api.js';
@@ -8,6 +9,15 @@ import { loadProjectConfig, saveProjectConfig } from '../studio/project-config.j
 export interface ProjectRenameOptions {
   project?: string;
   config?: string;
+}
+
+/** Defines `mastra project rename` under `project`; the caller attaches the action. */
+export function defineProjectRenameCommand(project: Command) {
+  return project
+    .command('rename <new-name>')
+    .description("Rename the linked project on the platform (its slug and URLs don't change)")
+    .option('--project <name|slug|id>', 'Project to rename (defaults to MASTRA_PROJECT_ID or .mastra-project.json)')
+    .option('-c, --config <file>', 'Project config file path (default: .mastra-project.json)');
 }
 
 /** `mastra project rename <new-name>`: slug and URLs stay the same. */

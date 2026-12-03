@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Command } from 'commander';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Auth is out of scope here; the platform routes run against a real HTTP server.
@@ -12,8 +13,9 @@ vi.mock('../auth/orgs.js', () => ({
   resolveCurrentOrg: vi.fn().mockResolvedValue({ orgId: 'org-1', orgName: 'Org' }),
 }));
 
-const { projectRenameAction } = await import('./rename.js');
-const { projectNameMismatchWarning } = await import('./name-mismatch.js');
+const { defineProjectRenameCommand, projectRenameAction } = await import('./rename.js');
+const { warnOnProjectNameMismatch } = await import('./name-mismatch.js');
+const p = await import('@clack/prompts');
 
 interface FakeProject {
   id: string;
@@ -92,6 +94,58 @@ async function linkProject(config: Record<string, unknown>, file = '.mastra-proj
 
 async function readConfig(file = '.mastra-project.json') {
   return JSON.parse(await readFile(join(dir, file), 'utf-8')) as Record<string, unknown>;
+}
+
+/** Split a command line the way a POSIX shell does for the quoting the hint uses. */
+function shellWords(line: string): string[] {
+  const words: string[] = [];
+  let word = '';
+  let started = false;
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quoted) {
+      if (ch === "'") quoted = false;
+      else word += ch;
+    } else if (ch === "'") {
+      quoted = started = true;
+    } else if (ch === '\\') {
+      word += line[++i] ?? '';
+      started = true;
+    } else if (/\s/.test(ch)) {
+      if (started) words.push(word);
+      word = '';
+      started = false;
+    } else {
+      word += ch;
+      started = true;
+    }
+  }
+  if (started) words.push(word);
+  return words;
+}
+
+/** Deploy warning for a stale local name, then run its suggested command through the real CLI definition. */
+async function runSuggestedRename(input: { targetDir: string; configFile?: string; localName: string }) {
+  const warn = vi.spyOn(p.log, 'warn').mockImplementation(() => {});
+  await warnOnProjectNameMismatch({
+    token: 'tok',
+    orgId: 'org-1',
+    projectId: 'proj-3',
+    projectConfig: { projectId: 'proj-3', projectName: input.localName },
+    targetDir: input.targetDir,
+    configFile: input.configFile,
+    fetchProjectList: async () => [{ id: 'proj-3', name: 'elsewhere', slug: 'elsewhere', organizationId: 'org-2' }],
+  });
+  const hint = String(warn.mock.calls[0]?.[0]);
+  warn.mockRestore();
+  const command = hint.slice(hint.indexOf('mastra project rename'));
+  expect(command.startsWith('mastra project rename')).toBe(true);
+
+  const program = new Command().exitOverride();
+  defineProjectRenameCommand(program.command('project')).action(projectRenameAction);
+  await program.parseAsync(shellWords(command).slice(1), { from: 'user' });
+  return command;
 }
 
 describe('mastra project rename', () => {
@@ -174,22 +228,48 @@ describe('mastra project rename', () => {
     expect(patches).toEqual([{ id: 'proj-3', body: { name: 'renamed' }, org: 'org-2' }]);
   });
 
-  it("runs the deploy warning's suggested command for a project linked in another org", async () => {
+  describe("the deploy warning's suggested command, run as printed", () => {
     // Current org is org-1; the config links proj-3 in org-2.
-    await linkProject(
-      { projectId: 'proj-3', projectName: 'local-name', projectSlug: 'elsewhere', organizationId: 'org-2' },
-      'staging.json',
-    );
-    const hint = projectNameMismatchWarning('local-name', 'elsewhere', {
-      projectId: 'proj-3',
-      configFile: 'staging.json',
+    it('renames a project linked in another org through its --config', async () => {
+      await linkProject(
+        { projectId: 'proj-3', projectName: 'local-name', projectSlug: 'elsewhere', organizationId: 'org-2' },
+        'staging.json',
+      );
+
+      await runSuggestedRename({ targetDir: dir, configFile: 'staging.json', localName: 'local-name' });
+
+      expect(patches).toEqual([{ id: 'proj-3', body: { name: 'local-name' }, org: 'org-2' }]);
+      expect((await readConfig('staging.json')).projectName).toBe('local-name');
     });
-    expect(hint).toContain('mastra project rename local-name --project proj-3 --config staging.json');
 
-    await projectRenameAction('local-name', { project: 'proj-3', config: 'staging.json' });
+    it('passes a dash-prefixed name as the name, not an option', async () => {
+      await linkProject({ projectId: 'proj-3', projectName: '-beta', organizationId: 'org-2' });
 
-    expect(patches).toEqual([{ id: 'proj-3', body: { name: 'local-name' }, org: 'org-2' }]);
-    expect((await readConfig('staging.json')).projectName).toBe('local-name');
+      await runSuggestedRename({ targetDir: dir, localName: '-beta' });
+
+      expect(patches).toEqual([{ id: 'proj-3', body: { name: '-beta' }, org: 'org-2' }]);
+      expect((await readConfig()).projectName).toBe('-beta');
+    });
+
+    it("uses the deployed directory's default config when the deploy ran from elsewhere", async () => {
+      // `mastra deploy apps/weather` from the repo root: the root has a config for another project.
+      await mkdir(join(dir, 'apps', 'weather'), { recursive: true });
+      await linkProject({ projectId: 'proj-1', projectName: 'old-name', organizationId: 'org-1' });
+      await linkProject(
+        { projectId: 'proj-3', projectName: 'local-name', organizationId: 'org-2' },
+        'apps/weather/.mastra-project.json',
+      );
+
+      const command = await runSuggestedRename({
+        targetDir: join(process.cwd(), 'apps', 'weather'),
+        localName: 'local-name',
+      });
+
+      expect(command).toContain('--config=apps/weather/.mastra-project.json');
+      expect(patches).toEqual([{ id: 'proj-3', body: { name: 'local-name' }, org: 'org-2' }]);
+      expect((await readConfig('apps/weather/.mastra-project.json')).projectName).toBe('local-name');
+      expect((await readConfig()).projectName).toBe('old-name');
+    });
   });
 
   it('uses the current org for a --project the config does not link', async () => {
