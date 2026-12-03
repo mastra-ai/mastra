@@ -488,10 +488,9 @@ async function executeAgentController(
   }
 
   await controller.init();
-  // Anyone who can write dataset items sets an item's stored request context. So the session is
-  // authorized on the caller's context alone, and the item's keys reach only the run. The run
-  // checks FGA again with them, which can only deny more. Framework keys and the keys a session's
-  // authorization reads come only from the caller.
+  // Anyone who can write dataset items sets an item's stored request context. So the session and
+  // its message are authorized on the caller's context alone, and the item's keys reach only the
+  // run. Framework keys and the keys a session's authorization reads come only from the caller.
   const callerEntries = sessionContextEntries(options.requestContext ?? {});
   const itemEntries = sessionContextEntries(options.itemRequestContext ?? {}).filter(
     ([key]) => !SESSION_AUTHORIZATION_KEYS.has(key) && !isReservedRequestContextKey(key),
@@ -537,6 +536,7 @@ async function executeAgentController(
       await session.sendMessage({
         content: item.input,
         requestContext,
+        authorizationRequestContext: callerContext,
         tracingOptions: {
           ...(traceId ? { traceId } : {}),
           metadata: { ...(experimentId ? { experimentId } : {}), ...(agentModel ? { agentModel } : {}) },

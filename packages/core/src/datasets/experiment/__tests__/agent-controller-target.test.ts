@@ -236,19 +236,19 @@ describe('agent-controller experiment target', () => {
     expect(model.doStreamCalls).toHaveLength(0);
   });
 
-  it("authorizes the session on the caller's context and gives the item's context only to the run", async () => {
+  it("authorizes the controller on the caller's context and gives the item's context only to the run", async () => {
     const model = streamModel([
       { type: 'text-start', id: 't' },
       { type: 'text-delta', id: 't', delta: 'Done.' },
       { type: 'text-end', id: 't' },
       { type: 'finish', finishReason: 'stop', usage },
     ]);
-    const runTickets: unknown[] = [];
+    const runProjects: unknown[] = [];
     const agent = new Agent({
       id: 'code-agent',
       name: 'code-agent',
       instructions: ({ requestContext }) => {
-        runTickets.push(requestContext.get('ticket'));
+        runProjects.push(requestContext.get('projectId'));
         return 'You write code.';
       },
       model,
@@ -256,31 +256,45 @@ describe('agent-controller experiment target', () => {
     // Like a custom FGA resource mapping that reads the project from the request context.
     const fga = {
       check: async () => false,
-      require: async (_user: unknown, { context }: { context?: { requestContext?: RequestContext } }) => {
+      require: async (
+        _user: unknown,
+        { resource, context }: { resource: { type: string }; context?: { requestContext?: RequestContext } },
+      ) => {
         const project = context?.requestContext?.get('projectId');
-        if (project !== 'open') throw new Error(`FGA denied for project ${project}`);
+        if (resource.type === 'agent-controller' && project !== 'open') {
+          throw new Error(`FGA denied for project ${project}`);
+        }
       },
       filterAccessible: async () => [],
     };
     const { dataset } = await setup(agent, undefined, fga);
-    await dataset.addItem({ input: 'Deploy', requestContext: { projectId: 'open', ticket: 'T-1' } });
-    const runAs = (projectId: string) =>
-      dataset.startExperiment({
-        targetType: 'agent-controller',
-        targetId: 'code',
-        requestContext: { user: { id: 'caller' }, projectId },
-      });
+    await dataset.addItem({ input: 'Deploy', requestContext: { projectId: 'open' } });
+    const lockedItem = await dataset.addItem({ input: 'Clean up', requestContext: { projectId: 'locked' } });
+    const caller = (projectId: string) => ({ user: { id: 'caller' }, projectId });
 
-    const locked = await runAs('locked');
-    expect(locked.results.map(result => result.error?.message)).toEqual([
-      'FGA denied for project locked',
-      'FGA denied for project locked',
-    ]);
+    const locked = await dataset.startExperiment({
+      targetType: 'agent-controller',
+      targetId: 'code',
+      requestContext: caller('locked'),
+    });
+    expect(locked.results.map(result => result.error?.message)).toEqual(Array(3).fill('FGA denied for project locked'));
     expect(model.doStreamCalls).toHaveLength(0);
 
-    const open = await runAs('open');
-    expect(open.results.map(result => result.error)).toEqual([null, null]);
-    expect(runTickets).toContain('T-1');
+    const open = await dataset.startExperiment({
+      targetType: 'agent-controller',
+      targetId: 'code',
+      requestContext: caller('open'),
+    });
+    expect(open.results.map(result => result.error)).toEqual([null, null, null]);
+    const { experimentId } = await dataset.createExperiment({ targetType: 'agent-controller', targetId: 'code' });
+    const single = await dataset.runExperimentItem({
+      experimentId,
+      itemId: lockedItem.id,
+      requestContext: caller('open'),
+    });
+    expect(single.result.error).toBeNull();
+    // The item's conflicting value still reaches the agent in both entry points.
+    expect(runProjects.filter(project => project === 'locked')).toHaveLength(2);
   });
 
   it('never starts the run when the item times out while its session is starting', async () => {
