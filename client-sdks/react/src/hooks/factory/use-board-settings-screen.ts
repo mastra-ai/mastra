@@ -1,7 +1,6 @@
 import type {
   BoardCatalogResponse,
   BoardPhasesRequest,
-  FactoryRequestError,
   InstalledBoardInfo,
   IntakeDryRunBody,
   IntakeDryRunResponse,
@@ -17,6 +16,7 @@ import type {
   ReplaceBoardBody,
   StoredBoardResponse,
 } from '@mastra/client-js';
+import { FactoryRequestError } from '@mastra/client-js';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import {
@@ -131,7 +131,11 @@ export interface BoardSettingsActions {
   onReload: () => void;
 }
 
-export type BoardSettingsScreen = ScreenState<BoardSettingsData> & {
+export type BoardSettingsScreen = (
+  | ScreenState<BoardSettingsData>
+  /** The project has no such board installed: `BoardCanvas.Unavailable`. */
+  | { status: 'missing' }
+) & {
   actions: BoardSettingsActions;
   /** Whether a reload of the board is on its way, for the error's retry. */
   retrying: boolean;
@@ -186,7 +190,11 @@ export function useBoardSettingsScreen(
   };
   const common = { actions, retrying: board.isFetching };
   // A failed background refetch keeps the board on screen, and with it any unsaved edits.
-  if (board.isError && !board.data) return { ...common, status: 'error', error: board.error };
+  if (board.isError && !board.data) {
+    return board.error instanceof FactoryRequestError && board.error.code === 'board_not_found'
+      ? { ...common, status: 'missing' }
+      : { ...common, status: 'error', error: board.error };
+  }
   if (!board.data || catalog.isPending || routes.isPending) return { ...common, status: 'pending' };
   return {
     ...common,
@@ -352,6 +360,12 @@ export interface UnsavedEdits {
   onDirtyChange: (dirty: boolean) => void;
   /** Lets the next navigation through, as after a delete that leaves nothing to save. */
   release: () => void;
+  /**
+   * Whether a navigation should wait for the user: only with unsaved edits, and only when it leaves the editor's page.
+   * `from` and `to` are the page each location shows (the host's own key, such as the board a settings path names),
+   * undefined off it; moving within the page, between its phases, rules and tests, stays.
+   */
+  blocksLeave: (from: string | undefined, to: string | undefined) => boolean;
 }
 
 /**
@@ -377,6 +391,8 @@ export function useUnsavedEdits(): UnsavedEdits {
       release: () => {
         dirty.current = false;
       },
+      blocksLeave: (from: string | undefined, to: string | undefined) =>
+        dirty.current && (to === undefined || to !== from),
     }),
     [onDirtyChange],
   );

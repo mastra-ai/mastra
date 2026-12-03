@@ -3,6 +3,7 @@ import type { UnsavedEdits } from '@mastra/react/hooks/factory';
 import { useMemo } from 'react';
 import {
   BoardSettingsHostContext,
+  boardLeaveRequest,
   isIntakeProvider,
   MODEL_DEFAULTS_ANCHORS,
 } from '@mastra/playground-ui/domains/factory';
@@ -32,26 +33,23 @@ export interface BoardSettingsLeaveGuard extends Pick<UnsavedEdits, 'onDirtyChan
   leaveRequest: BoardLeaveRequest | undefined;
 }
 
+/** The board settings page a path shows, as `factory/board`; undefined off it, routing included. */
+function settingsPage(pathname: string): string | undefined {
+  const page = parseBoardConfigPath(pathname);
+  // Routing has no save bar, so leaving for it counts as leaving the board's settings.
+  return page && !page.intake ? `${page.factoryId}/${page.boardId}` : undefined;
+}
+
 /**
  * Holds navigation away from a board's settings while its canvas reports unsaved edits. Moving between the board's
- * phases, rules and tests stays; leaving for routing counts as leaving.
+ * phases, rules and tests stays.
  */
-export function useBoardSettingsLeaveGuard(boardId: string): BoardSettingsLeaveGuard {
+export function useBoardSettingsLeaveGuard(): BoardSettingsLeaveGuard {
   const edits = useUnsavedEdits();
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    if (!edits.isDirty()) return false;
-    const factoryId = parseBoardConfigPath(currentLocation.pathname)?.factoryId;
-    const next = parseBoardConfigPath(nextLocation.pathname);
-    if (!next) return true;
-    // Routing has no save bar, so leaving for it counts as leaving the board's settings.
-    return next.factoryId !== factoryId || next.boardId !== boardId || next.intake === true;
-  });
-  return {
-    onDirtyChange: edits.onDirtyChange,
-    release: edits.release,
-    leaveRequest:
-      blocker.state === 'blocked' ? { onStay: () => blocker.reset(), onLeave: () => blocker.proceed() } : undefined,
-  };
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    edits.blocksLeave(settingsPage(currentLocation.pathname), settingsPage(nextLocation.pathname)),
+  );
+  return { onDirtyChange: edits.onDirtyChange, release: edits.release, leaveRequest: boardLeaveRequest(blocker) };
 }
 
 const NO_REPOSITORIES: readonly { provider?: IntakeProvider }[] = [];
