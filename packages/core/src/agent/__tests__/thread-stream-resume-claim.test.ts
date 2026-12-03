@@ -316,6 +316,8 @@ async function cluster({ approval = false, hangIn = [] as string[], retainThread
           { resourceId: RESOURCE, threadId, runId },
           processAgent.getPubSub(),
         ),
+      /** Whether this process holds the run parked: its reader reached the suspension. */
+      holdsParked: (runId: string) => agentThreadStreamRuntime.isRunParked(runId, processAgent.getPubSub()),
     };
   }
 
@@ -417,25 +419,24 @@ async function startRun(agent: any, threadId: string) {
  * Start a run of the agent with the tools open and wait until it is parked on the `step` approval and the starting
  * process renews the parked lease. Returns the run and the owner its parked thread lease is held under.
  */
-async function parkRun(c: Awaited<ReturnType<typeof cluster>>, process: { agent: any; connection: ProcessConnection }) {
+async function parkRun(
+  c: Awaited<ReturnType<typeof cluster>>,
+  process: { agent: any; connection: ProcessConnection; holdsParked: (runId: string) => boolean },
+) {
   c.openTools();
   const { runId, reader } = await startRun(process.agent, c.threadId);
   await vi.waitFor(() => expect(reader.parts.map(part => part.type)).toContain('tool-call-approval'), {
     timeout: 10_000,
   });
-  // The starting process restarts its renewal of the parked lease just before it publishes the run's suspension, which
+  // The starting process restarts its renewal of the parked lease once its reader reaches the run's suspension, which
   // can come after the approval prompt. A case that interferes with the parked renewal must start once that renewal
-  // answered: one answered before the suspension can come from the run's renewal while it was still executing.
+  // answered: one answered before the suspension can come from the run's renewal while it was still executing. The
+  // run is produced, so the step that parked it publishes `run-suspended`, from whichever process ran it.
   await vi.waitFor(
-    () =>
-      expect(
-        c.published.some(
-          event =>
-            event.process === process.connection.name && event.type === 'run-suspended' && event.data.runId === runId,
-        ),
-      ).toBe(true),
+    () => expect(c.published.some(event => event.type === 'run-suspended' && event.data.runId === runId)).toBe(true),
     { timeout: 5_000 },
   );
+  await vi.waitFor(() => expect(process.holdsParked(runId)).toBe(true), { timeout: 5_000 });
   const parkedOwner = (await c.leaseOwner())!;
   const answeredBefore = process.connection.renewAnswers.length;
   await vi.waitFor(
@@ -647,7 +648,11 @@ describe('thread identity on durable execution claims', () => {
 
     const registration = c.registrations().find(registered => registered.process === 'resumer')!;
     const execution = c.executions[1]!;
-    expect(execution.claim!.threadStream).toEqual({ streamId: registration.streamId });
+    expect(execution.claim!.threadStream).toMatchObject({
+      mode: 'produced',
+      threadId: c.threadId,
+      streamId: registration.streamId,
+    });
     expect(ownerGeneration(await c.leaseOwner())).toBe(execution.claim!.generation);
 
     c.openTools();
@@ -730,20 +735,20 @@ describe('thread identity on durable execution claims', () => {
       // the parked stream. Either way the resumed claim names the stream the run went on in.
       const registrations = c.registrations();
       expect([['api'], ['api', 'api']]).toContainEqual(registrations.map(registered => registered.process));
-      expect(c.executions[1]!.claim!.threadStream).toEqual({ streamId: registrations.at(-1)!.streamId });
-      if (registrations.length === 1) {
-        expect(follower.texts()).toEqual([ANSWER]);
-      } else {
-        // Known limitation of COR-1707: the parked stream lost its continuation but its reader still relays the run, so
-        // the resumed segment reaches followers twice, on that stream and on the new one. The second copy can arrive
-        // after the run's status.
-        await vi.waitFor(() => expect(follower.texts()).toEqual([ANSWER, ANSWER]), { timeout: 2_000 });
-      }
+      expect(c.executions[1]!.claim!.threadStream).toMatchObject({
+        mode: 'produced',
+        threadId: c.threadId,
+        streamId: registrations.at(-1)!.streamId,
+      });
+      // COR-1707 left a parked stream that lost its continuation relaying the resumed segment beside the new stream, so
+      // followers got it twice. The run is produced: neither stream's relay writes to the thread, the workers write
+      // the segment once, and followers get it once whichever stream the run went on in.
+      expect(follower.texts()).toEqual([ANSWER]);
       await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
       // Nothing else reached the follower once the run let go of the thread.
       expect(follower.statuses()).toEqual(['suspended', 'success']);
       expect(follower.errors()).toEqual([]);
-      expect(follower.texts()).toEqual(registrations.length === 1 ? [ANSWER] : [ANSWER, ANSWER]);
+      expect(follower.texts()).toEqual([ANSWER]);
     },
     30_000,
   );
@@ -1388,7 +1393,11 @@ describe('thread identity on durable execution claims', () => {
 
     const registration = c.registrations().find(registered => registered.process === 'recoverer')!;
     const execution = c.executions[1]!;
-    expect(execution.claim!.threadStream).toEqual({ streamId: registration.streamId });
+    expect(execution.claim!.threadStream).toMatchObject({
+      mode: 'produced',
+      threadId: c.threadId,
+      streamId: registration.streamId,
+    });
     expect(registration.streamId).not.toBe(c.executions[0]!.claim!.threadStream!.streamId);
     expect(execution.claim!.generation).toBeGreaterThan(c.executions[0]!.claim!.generation!);
     expect(ownerGeneration(await c.leaseOwner())).toBe(execution.claim!.generation);
