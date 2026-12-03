@@ -889,7 +889,7 @@ export function createDurableToolCallStep() {
             type: 'tool-error',
             runId,
             from: ChunkFrom.AGENT,
-            payload: { toolCallId, toolName, args, error },
+            payload: { toolCallId, toolName, args, error, providerMetadata: typedInput.providerMetadata },
           });
         }
         return {
@@ -910,7 +910,7 @@ export function createDurableToolCallStep() {
             type: 'tool-error',
             runId,
             from: ChunkFrom.AGENT,
-            payload: { toolCallId, toolName, args, error },
+            payload: { toolCallId, toolName, args, error, providerMetadata: typedInput.providerMetadata },
           });
         }
         return { ...typedInput, error };
@@ -2941,7 +2941,13 @@ export function createDurableToolCallStep() {
                 type: 'tool-error' as const,
                 runId,
                 from: ChunkFrom.AGENT,
-                payload: { toolCallId, toolName, args, error: toolError },
+                payload: {
+                  toolCallId,
+                  toolName,
+                  args,
+                  error: toolError,
+                  providerMetadata: typedInput.providerMetadata,
+                },
               },
               {
                 policy: toolPayloadTransform,
