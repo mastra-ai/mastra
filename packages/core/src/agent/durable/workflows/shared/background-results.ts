@@ -32,15 +32,16 @@ export const BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS = 30_000;
  * Records a background completion's chunks being processed and published in this process. The task's
  * own hooks do not wait for them, since a processor may itself wait for the task's completion; the run
  * waits for them instead, through {@link awaitCompletionPublishes}.
- * @param publish - Settles once the chunks went out or were given up; it must not reject
+ * @param publish - Settles once the chunks went out or were given up
  */
 export function trackCompletionPublish(entry: RunRegistryEntry, publish: Promise<void>): void {
   const scope = (entry.runScope ??= createRunScope());
   let pending = scope.get(COMPLETION_PUBLISHES);
   if (!pending) scope.set(COMPLETION_PUBLISHES, (pending = new Set()));
-  pending.add(publish);
-  const settled = () => pending.delete(publish);
-  void publish.then(settled, settled);
+  // A rejected publish only ends the wait for it; it must not fail the step that waits.
+  const settled: Promise<void> = publish.catch(() => {});
+  pending.add(settled);
+  void settled.then(() => pending.delete(settled));
 }
 
 /**
@@ -60,6 +61,8 @@ export async function awaitCompletionPublishes(
       Promise.all(pending).then(() => true),
       new Promise<false>(resolve => {
         timer = setTimeout(() => resolve(false), timeoutMs);
+        // The wait alone must not keep the process alive.
+        timer.unref?.();
       }),
     ]);
   } finally {

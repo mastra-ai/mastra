@@ -1173,6 +1173,59 @@ describe('the result of a background task that finishes during the run', () => {
     expect(atCaller).toBeLessThan(chunks.findIndex(chunk => chunk.type === 'finish'));
   }, 30_000);
 
+  // A completion whose processing starts in finalize, after the last background check, is held only by
+  // the wait before FINISH.
+  it('reaches the run stream before FINISH when its processing starts as the run finishes', async () => {
+    let openGate!: () => void;
+    const gate = new Promise<void>(resolve => (openGate = resolve));
+    let processing!: () => void;
+    const processorStarted = new Promise<void>(resolve => (processing = resolve));
+    let finishSeen!: () => void;
+    const finished = new Promise<void>(resolve => (finishSeen = resolve));
+    // Holds the result until FINISH is out or it gave up a fixed number of event-loop turns. While the
+    // run waits for the publish FINISH cannot come, so the turns run out.
+    const hold = async () => {
+      processing();
+      let done = false;
+      void finished.then(() => (done = true));
+      for (let turn = 0; turn < 100_000 && !done; turn++) await new Promise(resolve => setImmediate(resolve));
+    };
+    const { events, full } = await runInProcess(
+      ({ pubsub, runId }) => {
+        void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+          if (event.type === AgentStreamEventTypes.FINISH) finishSeen();
+        });
+        return {
+          model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+          tools: { lookup: backgroundLookup(pubsub, runId, { until: gate }) },
+          backgroundTasks: { tools: { lookup: true } },
+          outputProcessors: [
+            rewritingBackgroundResults('redact', 'Rome', [], 'A', hold),
+            {
+              // Runs in finalize, after the last background check: the task finishes only now.
+              id: 'finishes-the-task',
+              processOutputResult: async ({ messageList }) => {
+                openGate();
+                await processorStarted;
+                return messageList;
+              },
+            } satisfies OutputProcessor,
+          ],
+        };
+      },
+      // No background check waits for the task.
+      { _skipBgTaskWait: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(1));
+    const [published] = chunkEvents(events, isBackgroundCompletion);
+    expect(published!.outputProcessed).toBe(true);
+    expect(events.indexOf(published!)).toBeLessThan(
+      events.findIndex(event => event.type === AgentStreamEventTypes.FINISH),
+    );
+  }, 30_000);
+
   it('is processed once in the process whose tool step dispatched it', async () => {
     const seen: string[] = [];
     const modelCalls: string[] = [];
@@ -1489,6 +1542,42 @@ describe('the result of a background task that finishes during the run', () => {
     expect(toolCalls).toHaveLength(2);
     expect(toolCalls.map(event => event.outputProcessed)).toEqual([true, true]);
     expect(seen).toEqual(['tool-call', 'tool-call']);
+  }, 30_000);
+
+  // The re-sent tool call is not the call's outcome, so a failure on the result after it still reports one.
+  it('is reported as a fixed tool error after the re-sent tool call when a processor fails on the result', async () => {
+    const { events, agent, runId } = await runInProcess(
+      ({ pubsub, runId: id }) => ({
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, id) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [
+          {
+            id: 'fails',
+            processOutputStream: async ({ part }) => {
+              if (isBackgroundCompletion(part)) throw new Error('redaction service unreachable');
+              return part;
+            },
+          } satisfies OutputProcessor,
+        ],
+      }),
+      { requireToolApproval: true },
+      { read: false },
+    );
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.SUSPENDED)).toBe(true));
+    const resumed: any = await vi.waitFor(() => (agent as any).approveToolCall({ runId, toolCallId: 'call-1' }));
+    for await (const _chunk of (resumed.output ?? resumed).fullStream) {
+      // drain
+    }
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.FINISH)).toBe(true));
+
+    const toolCalls = chunkEvents(events, chunk => chunk.type === 'tool-call' && chunk.payload.toolCallId === 'call-1');
+    expect(toolCalls).toHaveLength(2);
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data.type).toBe('tool-error');
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(published[0]!.data.payload.error.message).toBe(BACKGROUND_RESULT_PROCESSOR_FAILURE);
   }, 30_000);
 
   it('publishes a tripwire when a processor blocks it', async () => {

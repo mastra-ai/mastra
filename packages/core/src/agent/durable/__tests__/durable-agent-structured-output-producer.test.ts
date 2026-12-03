@@ -127,6 +127,7 @@ async function runTurn(
     outputProcessors,
     inputProcessors,
     callOutputProcessors,
+    abortSignal,
     cache,
   }: {
     model: LanguageModelV2;
@@ -135,6 +136,8 @@ async function runTurn(
     inputProcessors?: Processor[];
     /** Output processors passed with the call, which replace the agent's own. */
     callOutputProcessors?: OutputProcessor[];
+    /** Cancels the run when aborted. */
+    abortSignal?: AbortSignal;
     cache?: InMemoryServerCache;
   },
 ) {
@@ -155,6 +158,7 @@ async function runTurn(
     runId,
     structuredOutput,
     ...(callOutputProcessors ? { outputProcessors: callOutputProcessors } : {}),
+    ...(abortSignal ? { abortSignal } : {}),
   });
   const chunks: ChunkType<any>[] = [];
   for await (const chunk of result.output.fullStream) chunks.push(chunk);
@@ -247,6 +251,90 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     const stepFinish = tail.ofType('step-finish').at(-1)!.data.payload;
     expect(stepFinish.stepResult.reason).toBe('tripwire');
     expect(stepFinish.output.steps.at(-1).tripwire.reason).toBe('Answer rejected');
+  });
+
+  // The producer and the caller's reader both validate the answer with the live schema. A schema
+  // step that mutates its input must run once on the reader's side, on the value as parsed.
+  it('applies a mutating preprocess once in the reader across a serializing pubsub', async () => {
+    const exclaim = z.preprocess(
+      value => {
+        const record = value as { city: string };
+        record.city += '!';
+        return record;
+      },
+      z.object({ city: z.string() }),
+    );
+    const { tail, full } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ city: 'Paris' })),
+      structuredOutput: { schema: exclaim },
+    });
+
+    expect(full.object).toEqual({ city: 'Paris!' });
+    expect(tail.ofType('object-result')[0]!.objectResultRaw).toEqual({ value: { city: 'Paris' } });
+  });
+
+  // The final result waits for processOutputStep. A caller that cancels while a processor judges
+  // the answer must not see that result published after the cancellation.
+  it('publishes no final object when the run is cancelled during processOutputStep', async () => {
+    const controller = new AbortController();
+    const { tail, chunks } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ city: 'Paris' })),
+      structuredOutput: { schema: z.object({ city: z.string() }) },
+      abortSignal: controller.signal,
+      outputProcessors: [
+        {
+          id: 'cancel-while-judging',
+          processOutputStep: async ({ messageList }) => {
+            controller.abort();
+            return messageList;
+          },
+        },
+      ],
+    });
+
+    expect(tail.ofType('object-result')).toEqual([]);
+    expect(chunks.filter(chunk => chunk.type === 'object-result')).toEqual([]);
+    expect(chunks.map(chunk => chunk.type)).toContain('abort');
+  });
+
+  // A processToolResult tripwire on a provider-executed result stops the step before an answer
+  // exists. Readers of the run topic get that rejection, not a validation error for the narration.
+  it('gives a reader without the schema the tool-result tripwire, not a validation error', async () => {
+    const { tail } = await runTurn(engine, {
+      model: new MockLanguageModelV2({
+        doStream: async () =>
+          modelStream([
+            ...answerParts('Checking inventory...', 1),
+            {
+              type: 'tool-call',
+              toolCallId: 'ws-1',
+              toolName: 'web_search',
+              input: '{"q":"stock"}',
+              providerExecuted: true,
+            },
+            {
+              type: 'tool-result',
+              toolCallId: 'ws-1',
+              toolName: 'web_search',
+              result: { hits: 1 },
+              providerExecuted: true,
+            } as LanguageModelV2StreamPart,
+          ]),
+      }) as LanguageModelV2,
+      structuredOutput: { schema: z.object({ count: z.number() }) },
+      outputProcessors: [
+        {
+          id: 'reject-tool-result',
+          processToolResult: async ({ abort }) => {
+            abort('Tool result rejected');
+          },
+        },
+      ],
+    });
+
+    expect(tail.ofType('tripwire').map(event => event.data.payload.reason)).toEqual(['Tool result rejected']);
+    expect(tail.ofType('error')).toEqual([]);
+    expect(tail.ofType('object-result')).toEqual([]);
   });
 
   // Data a processor writes while it judges the answer goes out as it is written; the accepted
@@ -512,8 +600,12 @@ async function runOnTwoInstances({
   // A stops consuming workflow events before its model step dispatches the next steps.
   const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
   const stopped = a.stopWorkers({ drainTimeout: 10_000 });
-  await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
-  release();
+  try {
+    await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
+  } finally {
+    // Released even when the hand-off check fails, so the held model call does not stall teardown.
+    release();
+  }
   await stopped;
   await read;
   const full = await output.getFullOutput();

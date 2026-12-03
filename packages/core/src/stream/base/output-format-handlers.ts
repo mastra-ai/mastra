@@ -936,7 +936,9 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
 
     const parsed = await this.#handler.parseFinal(this.#accumulatedText);
     if (!parsed.success) return this.#settle(parsed);
-    const raw = { value: parsed.value };
+    // A copy taken before validation: a schema step that mutates its input (a preprocess) would
+    // otherwise change the raw value a reader validates again, and apply twice there.
+    const raw = { value: structuredClone(parsed.value) };
     return {
       ...this.#settle(await this.#handler.validateParsed(parsed.value, parsed.diagnosticValue)),
       raw,
@@ -956,7 +958,9 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
     raw: { value?: unknown },
   ): Promise<ChunkType<OUTPUT>[]> {
     if ('value' in raw) {
-      const { chunks } = this.#settle(await this.#handler.validateParsed(raw.value));
+      // Validates a copy: on a pubsub that passes events by reference, every reader in the process
+      // shares this raw value, and a mutating schema step must not change it for the next one.
+      const { chunks } = this.#settle(await this.#handler.validateParsed(structuredClone(raw.value)));
       return chunks.map(resolved => carryLogPosition(chunk, resolved));
     }
     // The producer's text never parsed (a truncated answer), so it published its fallback. Use this

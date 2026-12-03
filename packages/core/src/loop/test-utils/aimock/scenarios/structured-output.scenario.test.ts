@@ -211,8 +211,11 @@ describeForAllEngines(
       outputProcessors,
       inputProcessors,
       maxProcessorRetries,
+      model,
     }: {
       content?: string;
+      /** A model to use instead of the AIMock one, for stream parts AIMock cannot produce. */
+      model?: LanguageModelV2;
       structuredOutput?: { schema: z.ZodType; errorStrategy?: 'fallback'; fallbackValue?: unknown };
       outputProcessors?: Processor[];
       inputProcessors?: Processor[];
@@ -224,6 +227,7 @@ describeForAllEngines(
         llm: getMock(),
         prompt: 'Which city?',
         structuredOutput: structuredOutput as { schema: z.ZodType },
+        ...(model ? { model: () => model } : {}),
         ...(outputProcessors ? { outputProcessors } : {}),
         ...(inputProcessors ? { inputProcessors } : {}),
         ...(maxProcessorRetries === undefined ? {} : { maxProcessorRetries }),
@@ -243,7 +247,9 @@ describeForAllEngines(
             ? (chunk as { object?: { city?: string } }).object?.city
             : chunk.type === 'step-finish' || chunk.type === 'finish'
               ? `${chunk.type}:${(chunk as { payload: { stepResult: { reason: string } } }).payload.stepResult.reason}`
-              : chunk.type,
+              : chunk.type === 'tripwire'
+                ? `tripwire:${(chunk as { payload: { reason: string } }).payload.reason}`
+                : chunk.type,
         );
       const { messages } = await memory.recall({ threadId: 'rejected-thread', resourceId: 'rejected-user' });
       return {
@@ -349,7 +355,56 @@ describeForAllEngines(
         ],
       });
 
-      expect(result.frames).toEqual(rejectedFrames(['Lyon', 'tripwire'], 'Lyon'));
+      expect(result.frames).toEqual(rejectedFrames(['Lyon', 'tripwire:Response rejected'], 'Lyon'));
+      expect(result.object).toBeUndefined();
+      expect(result.saved).toEqual([]);
+    });
+
+    // A processToolResult tripwire on a provider-executed tool result stops the step's stream. The
+    // text before it is narration, not the answer, so it must not be judged against the schema: the
+    // caller gets the processor's rejection, as on plain, and no validation error in its place.
+    it('reports a tool-result tripwire instead of validating the narration before it', async () => {
+      const model = new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+            { type: 'stream-start', warnings: [] },
+            { type: 'response-metadata', id: 'r-1', modelId: 'mock', timestamp: new Date(0) },
+            { type: 'text-start', id: 't' },
+            { type: 'text-delta', id: 't', delta: 'Checking inventory...' },
+            { type: 'text-end', id: 't' },
+            {
+              type: 'tool-call',
+              toolCallId: 'ws-1',
+              toolName: 'web_search',
+              input: '{"q":"stock"}',
+              providerExecuted: true,
+            },
+            {
+              type: 'tool-result',
+              toolCallId: 'ws-1',
+              toolName: 'web_search',
+              result: { hits: 1 },
+              providerExecuted: true,
+            } as LanguageModelV2StreamPart,
+            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+          ]),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        }),
+      }) as LanguageModelV2;
+
+      const result = await runRejectedAnswer({
+        model,
+        outputProcessors: [
+          {
+            id: 'reject-tool-result',
+            processToolResult: async ({ abort }) => {
+              abort('Tool result rejected');
+            },
+          },
+        ],
+      });
+
+      expect(result.frames).toEqual(['tripwire:Tool result rejected']);
       expect(result.object).toBeUndefined();
       expect(result.saved).toEqual([]);
     });

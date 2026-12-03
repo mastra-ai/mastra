@@ -1861,6 +1861,51 @@ describe('StructuredOutputAccumulator', () => {
       expect(getChunkProducedAt(resolved)).toBe(1_000);
     });
 
+    it('leaves a shared raw value unchanged for the next reader when its schema mutates its input', async () => {
+      const exclaim = z.preprocess(
+        value => {
+          const record = value as { city: string };
+          record.city += '!';
+          return record;
+        },
+        z.object({ city: z.string() }),
+      );
+      // On a pubsub that passes events by reference, readers in one process share the raw value.
+      const raw = { value: { city: 'Paris' } };
+      const first = new StructuredOutputAccumulator<any>({ structuredOutput: { schema: exclaim } });
+      const second = new StructuredOutputAccumulator<any>({ structuredOutput: { schema: exclaim } });
+
+      const [fromFirst] = await first.revalidate(objectResult({ city: 'Paris' }), raw);
+      const [fromSecond] = await second.revalidate(objectResult({ city: 'Paris' }), raw);
+
+      expect((fromFirst as { object?: unknown }).object).toEqual({ city: 'Paris!' });
+      expect((fromSecond as { object?: unknown }).object).toEqual({ city: 'Paris!' });
+      expect(raw).toEqual({ value: { city: 'Paris' } });
+    });
+
+    it('returns the raw value as parsed when its schema mutates its input', async () => {
+      const accumulator = new StructuredOutputAccumulator<any>({
+        structuredOutput: {
+          schema: z.preprocess(
+            value => {
+              const record = value as { city: string };
+              record.city += '!';
+              return record;
+            },
+            z.object({ city: z.string() }),
+          ),
+        },
+      });
+      const delta = textDelta('{"city":"Paris"}');
+      accumulator.observe(delta);
+      await accumulator.appendText(delta);
+
+      const result = await accumulator.finalize('stop');
+
+      expect(result?.raw).toEqual({ value: { city: 'Paris' } });
+      expect(result?.chunks).toEqual([objectResult({ city: 'Paris!' })]);
+    });
+
     it('applies its own strict strategy when its schema rejects the raw value', async () => {
       const accumulator = new StructuredOutputAccumulator<any>({
         structuredOutput: { schema: z.object({ n: z.number().min(10) }) },
