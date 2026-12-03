@@ -4,9 +4,11 @@ import { join } from 'node:path';
 
 import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import type { MastraBrowser } from '../../browser';
+import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { SpanType } from '../../observability';
@@ -16,6 +18,7 @@ import { InMemoryStore } from '../../storage';
 import { createTool } from '../../tools';
 import { LocalFilesystem, Workspace } from '../../workspace';
 import { Agent } from '../agent';
+import { createDurableAgent } from './create-durable-agent';
 import { prepareForDurableExecution } from './preparation';
 
 function createTextModel() {
@@ -112,6 +115,170 @@ describe('durable preparation', () => {
     expect(calls).toEqual({ workspace: 1, memory: 1, inputProcessors: 1 });
   });
 
+  it('gives the input and the LLM-request lanes the same instances of the configured processors', async () => {
+    // A processor that keeps state per instance must see processInput and processLLMRequest on one object.
+    const instancesThatRanInput: Processor[] = [];
+    class RecordingProcessor implements Processor {
+      readonly id = 'recording';
+      async processInput({ messages }: { messages: any }) {
+        instancesThatRanInput.push(this);
+        return messages;
+      }
+    }
+    const agent = new Agent({
+      id: 'recording-agent',
+      name: 'Recording Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      inputProcessors: () => [new RecordingProcessor()],
+    });
+
+    const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello' });
+
+    expect(instancesThatRanInput).toHaveLength(1);
+    const llmRequestLane = registryEntry.llmRequestInputProcessors!.filter(processor => processor.id === 'recording');
+    expect(llmRequestLane).toHaveLength(1);
+    expect(llmRequestLane[0]).toBe(instancesThatRanInput[0]);
+  });
+
+  it('runs a resolver again after it rejected', async () => {
+    const workspace = new Workspace({ id: 'flaky-workspace', filesystem: new LocalFilesystem({ basePath }) });
+    let attempts = 0;
+    const agent = new Agent({
+      id: 'flaky-agent',
+      name: 'Flaky Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      workspace: () => {
+        attempts++;
+        if (attempts === 1) throw new Error('workspace unavailable');
+        return workspace;
+      },
+    });
+    const requestContext = new RequestContext();
+
+    // The first site to resolve the workspace fails the preparation, as it did before scopes.
+    await expect(prepareForDurableExecution({ agent, messages: 'Hello', requestContext })).rejects.toThrow(
+      'workspace unavailable',
+    );
+    const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
+    expect(registryEntry.workspace).toBe(workspace);
+
+    // Inside one scope, the next site after a rejection runs the factory again.
+    attempts = 0;
+    const closeScope = agent.__openPreparationScope(requestContext);
+    try {
+      await expect(agent.getWorkspace({ requestContext })).rejects.toThrow('workspace unavailable');
+      await expect(agent.getWorkspace({ requestContext })).resolves.toBe(workspace);
+      await expect(agent.getWorkspace({ requestContext })).resolves.toBe(workspace);
+    } finally {
+      closeScope();
+    }
+    expect(attempts).toBe(2);
+  });
+
+  it('resolves again for each preparation on a request context reused and changed between them', async () => {
+    const tenants = ['a', 'b'] as const;
+    const workspaces = Object.fromEntries(
+      tenants.map(tenant => [
+        tenant,
+        new Workspace({ id: `workspace-${tenant}`, filesystem: new LocalFilesystem({ basePath }) }),
+      ]),
+    );
+    const memories = Object.fromEntries(tenants.map(tenant => [tenant, new MockMemory()]));
+    const tenantOf = (requestContext: RequestContext) => requestContext.get('tenant') as (typeof tenants)[number];
+    const agent = new Agent({
+      id: 'tenant-agent',
+      name: 'Tenant Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      workspace: ({ requestContext }) => workspaces[tenantOf(requestContext)],
+      memory: ({ requestContext }) => memories[tenantOf(requestContext)]!,
+      inputProcessors: ({ requestContext }) => [
+        { id: `tenant-${tenantOf(requestContext)}`, processInput: async ({ messages }) => messages },
+      ],
+    });
+    const requestContext = new RequestContext();
+
+    requestContext.set('tenant', 'a');
+    const first = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
+    requestContext.set('tenant', 'b');
+    const second = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
+
+    const tenantProcessorIds = (entry: typeof first.registryEntry) =>
+      entry.llmRequestInputProcessors!.map(processor => processor.id).filter(id => id.startsWith('tenant-'));
+    expect(first.registryEntry.workspace).toBe(workspaces.a);
+    expect(first.registryEntry.memory).toBe(memories.a);
+    expect(tenantProcessorIds(first.registryEntry)).toEqual(['tenant-a']);
+    expect(second.registryEntry.workspace).toBe(workspaces.b);
+    expect(second.registryEntry.memory).toBe(memories.b);
+    expect(tenantProcessorIds(second.registryEntry)).toEqual(['tenant-b']);
+  });
+
+  it("keeps a durable run's browser tools and processors on its own workspace while another request resolves another one", async () => {
+    const createBrowser = (tenant: string) =>
+      ({
+        id: `browser-${tenant}`,
+        providerType: 'cli',
+        provider: 'mock',
+        headless: true,
+        getTools: () => ({
+          [`browser_${tenant}_navigate`]: createTool({
+            id: `browser_${tenant}_navigate`,
+            description: 'Navigate',
+            inputSchema: z.object({}),
+            execute: async () => ({ ok: true }),
+          }),
+        }),
+        getInputProcessors: () => [
+          { id: `browser-context-${tenant}`, processInput: async ({ messages }: { messages: any }) => messages },
+        ],
+      }) as unknown as MastraBrowser;
+    const workspaces: Record<string, Workspace> = {
+      a: new Workspace({
+        id: 'workspace-a',
+        filesystem: new LocalFilesystem({ basePath }),
+        browser: createBrowser('a'),
+      }),
+      b: new Workspace({
+        id: 'workspace-b',
+        filesystem: new LocalFilesystem({ basePath }),
+        browser: createBrowser('b'),
+      }),
+    };
+    const otherRequest = new RequestContext();
+    otherRequest.set('tenant', 'b');
+    let resolveOtherRequest = async () => {};
+
+    const baseAgent = new Agent({
+      id: 'browser-agent',
+      name: 'Browser Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      workspace: ({ requestContext }) => workspaces[requestContext.get('tenant') as string],
+      // Runs inside preparation, after its first workspace resolution: another request on the
+      // same agent resolves its own workspace and moves the agent's browser to it.
+      inputProcessors: async () => {
+        await resolveOtherRequest();
+        return [];
+      },
+    });
+    resolveOtherRequest = async () => {
+      await baseAgent.getWorkspace({ requestContext: otherRequest });
+    };
+    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub: new EventEmitterPubSub() });
+    const requestContext = new RequestContext();
+    requestContext.set('tenant', 'a');
+
+    const { registryEntry } = await durableAgent.prepare('Hello', { requestContext });
+
+    expect(Object.keys(registryEntry.tools)).toContain('browser_a_navigate');
+    expect(Object.keys(registryEntry.tools)).not.toContain('browser_b_navigate');
+    const processorIds = registryEntry.llmRequestInputProcessors!.map(processor => processor.id);
+    expect(processorIds).toContain('browser-context-a');
+    expect(processorIds).not.toContain('browser-context-b');
+  });
+
   it('records tool assembly under the run span', async () => {
     type RecordedSpan = {
       type: string;
@@ -178,6 +345,19 @@ describe('durable preparation', () => {
     });
 
     // The plain path keeps its own resolution; preparation scopes do not reach it.
-    expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 });
+    await vi.waitFor(() => expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 }));
+  });
+
+  it('keeps the resolver calls of a plain stream() call', async () => {
+    const { agent, calls } = createDynamicAgent();
+
+    const output = await agent.stream('Hello', {
+      requestContext: probeContext(),
+      memory: { thread: 'thread-1', resource: 'resource-1' },
+    });
+    await output.consumeStream();
+
+    // The last memory resolution (saving the turn) can land after the stream is consumed.
+    await vi.waitFor(() => expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 }));
   });
 });
