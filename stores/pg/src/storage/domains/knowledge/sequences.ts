@@ -593,6 +593,10 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       // Replans share the locked database snapshot; only the planner's candidate rows change.
       const lookedUp = new Set<string>();
       const storedItems = new Map<string, KnowledgeSequenceItemRecord>();
+      const lookedUpPositions = new Set<string>();
+      const positionHolders = new Map<string, string>();
+      let lastPosition: string | null | undefined;
+      const neighbors = new Map<string, Array<{ position: string; externalId: string }>>();
       const reads: Parameters<typeof planKnowledgeSequenceItemUpserts>[2] = {
         pending: async externalIds =>
           (
@@ -620,21 +624,39 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
               [sequenceId, externalIds.filter(bindable)],
             )
           ).map(row => ({ externalId: row.externalId, externalParentId: row.externalParentId })),
-        holders: async positions =>
-          (
-            await tx.any(
+        holders: async positions => {
+          const keys = [...new Set(positions.filter(bindable))];
+          const missing = keys.filter(key => !lookedUpPositions.has(key));
+          if (missing.length) {
+            for (const row of await tx.any(
               `SELECT "position", "externalId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" = ANY($2::text[])`,
-              [sequenceId, positions.filter(bindable)],
-            )
-          ).map(row => ({ position: row.position, externalId: row.externalId })),
-        last: async () =>
-          (
-            await tx.oneOrNone(
-              `SELECT MAX("position") AS "position" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" IS NOT NULL`,
-              [sequenceId],
-            )
-          )?.position ?? null,
+              [sequenceId, missing],
+            ))
+              positionHolders.set(row.position, row.externalId);
+            for (const key of missing) lookedUpPositions.add(key);
+          }
+          return keys.flatMap(position => {
+            const externalId = positionHolders.get(position);
+            return externalId === undefined ? [] : [{ position, externalId }];
+          });
+        },
+        last: async () => {
+          if (lastPosition === undefined) {
+            lastPosition =
+              (
+                await tx.oneOrNone(
+                  `SELECT MAX("position") AS "position" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" IS NOT NULL`,
+                  [sequenceId],
+                )
+              )?.position ?? null;
+          }
+          return lastPosition ?? null;
+        },
         nearest: async requests => {
+          // Exclusions are part of the lookup: a replan can move different stored rows away.
+          const keys = requests.map(request => JSON.stringify([request.position, request.side, request.exclude ?? []]));
+          const missing = requests.filter((_, i) => !neighbors.has(keys[i]!));
+          if (missing.length === 0) return keys.map(key => neighbors.get(key)!);
           const rows = await tx.any(
             `SELECT r.i, x."position", x."externalId"
                FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS r("position", side, exclude, i)
@@ -650,21 +672,23 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
               ORDER BY r.i`,
             [
               sequenceId,
-              requests.map(request => request.position),
-              requests.map(request => request.side),
-              requests.map(request => JSON.stringify(request.exclude ?? [])),
+              missing.map(request => request.position),
+              missing.map(request => request.side),
+              missing.map(request => JSON.stringify(request.exclude ?? [])),
             ],
           );
-          const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
+          const nearest: Array<Array<{ position: string; externalId: string }>> = missing.map(() => []);
           for (const row of rows)
             nearest[Number(row.i) - 1]!.push({ position: row.position, externalId: row.externalId });
           // The outer ORDER BY keeps requests apart but not the rows within one: put each nearest first.
-          nearest.forEach((rows, i) =>
+          nearest.forEach((rows, i) => {
             rows.sort((a, b) =>
-              requests[i]!.side === 'after' ? cmp(a.position, b.position) : cmp(b.position, a.position),
-            ),
-          );
-          return nearest;
+              missing[i]!.side === 'after' ? cmp(a.position, b.position) : cmp(b.position, a.position),
+            );
+            const request = missing[i]!;
+            neighbors.set(JSON.stringify([request.position, request.side, request.exclude ?? []]), rows);
+          });
+          return keys.map(key => neighbors.get(key)!);
         },
       };
       const plan = (items: typeof input.items) =>
@@ -738,15 +762,35 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     items: KnowledgeSequenceItemRemoveInput[];
   }): Promise<KnowledgeSequenceItemRemoveResult[]> {
     if (input.items.length === 0) return [];
-    const { planKnowledgeSequenceItemRemoves } = await loadCore();
+    const { planKnowledgeSequenceItemRemoves, KnowledgeSequenceItemInvalidError } = await loadCore();
     const { sequenceId } = input;
     return this.#client.tx(async tx => {
       await this.#lockLive(tx, sequenceId);
-      const before = await this.#items(
-        tx,
-        sequenceId,
-        input.items.map(item => item.externalId),
-      );
+      const before = await this.#items(tx, sequenceId, input.items.map(item => item.externalId).filter(bindable));
+      const liveIds = new Set(before.filter(item => !item.deletedAt).map(item => item.externalId));
+      for (const [index, item] of input.items.entries()) {
+        const invalidId = !bindable(item.externalId);
+        const removesLiveItem = liveIds.delete(item.externalId);
+        if (!invalidId && (!removesLiveItem || bindable(item.writtenBy))) continue;
+        // Plan only through this suspect mutation, so a later refusal cannot hide it.
+        const prefix = planKnowledgeSequenceItemRemoves(
+          sequenceId,
+          input.items.slice(0, index + (invalidId ? 0 : 1)),
+          before,
+        );
+        if (prefix.writes.some(row => !bindable(row.writtenBy))) {
+          throw new KnowledgeSequenceItemInvalidError(
+            'writtenBy',
+            'A sequence item writer cannot contain a NUL character on PostgreSQL.',
+          );
+        }
+        if (invalidId) {
+          throw new KnowledgeSequenceItemInvalidError(
+            'externalId',
+            'A sequence item ID cannot contain a NUL character on PostgreSQL.',
+          );
+        }
+      }
       const { results, writes } = planKnowledgeSequenceItemRemoves(sequenceId, input.items, before);
       return storedResults(results, await this.#write(tx, writes));
     });

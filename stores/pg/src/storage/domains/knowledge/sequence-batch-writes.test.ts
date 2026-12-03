@@ -115,6 +115,56 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect((await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items).toEqual([]);
   });
 
+  it.each(['append', 'position'] as const)(
+    'bounds placement reads across dense %s refusal replans',
+    async placement => {
+      const page = await store.createPage({
+        parentId: scopeId,
+        key: `dense-position-${placement}`,
+        name: placement,
+        provenance,
+      });
+      const sequenceId = page.id;
+      await store.sequences!.markSequence({ pageId: sequenceId, orderBy: 'position' });
+      const input = items(41, 'position').map((item, index) => ({
+        ...item,
+        body: index < 40 ? 'bad\u0000body' : 'valid',
+        ...(placement === 'position' ? { position: `${index.toString(36).padStart(3, '0')}1` } : {}),
+      }));
+      const count = await statementsFor(async () => {
+        const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+        expect(results.map(result => result.status)).toEqual([...Array(40).fill('refused'), 'created']);
+      });
+      console.log(`${placement} placement refusal statements: ${count}`);
+      expect(count).toBeLessThanOrEqual(5);
+      expect(
+        (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.externalId),
+      ).toEqual(['position-40']);
+    },
+  );
+
+  it.each(['after', 'before'] as const)('bounds neighbor reads across dense %s refusal replans', async side => {
+    const page = await store.createPage({ parentId: scopeId, key: `dense-relative-${side}`, name: side, provenance });
+    const sequenceId = page.id;
+    await store.sequences!.markSequence({ pageId: sequenceId, orderBy: 'position' });
+    await store.sequences!.upsertItems({ sequenceId, items: items(2, 'anchor') });
+    const input = items(41, 'relative').map((item, index) => ({
+      ...item,
+      body: index < 40 ? 'bad\u0000body' : 'valid',
+      [side]: 'anchor-0',
+    }));
+    const count = await statementsFor(async () => {
+      const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+      expect(results.map(result => result.status)).toEqual([...Array(40).fill('refused'), 'created']);
+    });
+    console.log(`${side} placement refusal statements: ${count}`);
+    expect(count).toBeLessThanOrEqual(5);
+    const rows = (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items;
+    expect(rows.map(item => item.externalId)).toEqual(
+      side === 'after' ? ['anchor-0', 'relative-40', 'anchor-1'] : ['relative-40', 'anchor-0', 'anchor-1'],
+    );
+  });
+
   it('reads each item once while replanning a dense batch of encoding refusals', async () => {
     const sequenceId = await sequence('dense-encoding-refusals');
     const input = items(40, 'dense').map(item => ({ ...item, body: 'bad\u0000body' }));
@@ -150,6 +200,41 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect(stored.map(item => item.externalId).sort()).toEqual(['report-0', 'report-4']);
     expect(stored.find(item => item.externalId === 'report-0')?.properties).toEqual({ emoji: '😀' });
   });
+  it.each(['missing', 'deleted', 'repeated'] as const)(
+    'bounds input reads for %s no-op removals with unstorable writers',
+    async state => {
+      const sequenceId = await sequence(`noop-${state}`);
+      const rows = items(40, state).map(row => (state === 'repeated' ? { ...row, externalId: 'same-item' } : row));
+      if (state !== 'missing') {
+        await store.sequences!.upsertItems({ sequenceId, items: state === 'repeated' ? rows.slice(0, 1) : rows });
+        if (state === 'deleted') await store.sequences!.removeItems({ sequenceId, items: rows });
+      }
+      let reads = 0;
+      const input = rows.map((row, index) => ({
+        get externalId() {
+          reads++;
+          return row.externalId;
+        },
+        writtenBy: state === 'repeated' && index === 0 ? 'slack' : 'bad\u0000writer',
+      }));
+      const statements = await statementsFor(async () => {
+        const results = await store.sequences!.removeItems({ sequenceId, items: input });
+        expect(results.map(result => result.status)).toEqual(
+          state === 'repeated'
+            ? ['removed', ...Array(39).fill('unchanged')]
+            : Array(40).fill(state === 'missing' ? 'missing' : 'unchanged'),
+        );
+      });
+      console.log(`${state} no-op removal input reads: ${reads}; SQL statements: ${statements}`);
+      expect(reads).toBeLessThanOrEqual(40 * 6);
+      const persisted = (
+        await store.sequences!.listItems({ sequenceId, read: 'all', includeDeleted: true, limit: 100 })
+      ).items;
+      expect(persisted).toHaveLength(state === 'missing' ? 0 : state === 'repeated' ? 1 : 40);
+      expect(persisted.every(item => item.writtenBy === 'slack' && item.deletedAt !== null)).toBe(true);
+    },
+  );
+
   it('caps its chunk at 100 rows, far under the 65,535-parameter limit', () => {
     expect(PG_SEQUENCE_ITEM_CHUNK).toBe(100);
   });
@@ -263,6 +348,62 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect(alone.code).not.toBe('25P02');
     const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
     expect(read.items).toEqual([]);
+  });
+
+  it.each(['page:reserved', 'bad\u0000id'])(
+    'reports an earlier unstorable removal before %s without committing siblings',
+    async laterId => {
+      const sequenceId = await sequence(`remove-written-by-${laterId.startsWith('page:') ? 'reserved' : 'nul'}`);
+      await store.sequences!.upsertItems({ sequenceId, items: items(2, 'kept') });
+      const result = await store
+        .sequences!.removeItems({
+          sequenceId,
+          items: [
+            { externalId: 'kept-0', writtenBy: 'slack' },
+            { externalId: 'kept-1', writtenBy: 'bad\u0000writer' },
+            { externalId: laterId, writtenBy: 'slack' },
+          ],
+        })
+        .catch(error => error);
+      expect(result).toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field: 'writtenBy' });
+      const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+      expect(read.items).toHaveLength(2);
+      expect(read.items.every(item => item.deletedAt === null && item.writtenBy === 'slack')).toBe(true);
+      await expect(
+        store.sequences!.removeItems({ sequenceId, items: [{ externalId: 'kept-1', writtenBy: 'slack' }] }),
+      ).resolves.toMatchObject([{ status: 'removed' }]);
+    },
+  );
+
+  it('reports the first removal refusal before a later NUL ID and leaves retries usable', async () => {
+    const sequenceId = await sequence('remove-nul');
+    await store.sequences!.upsertItems({ sequenceId, items: items(1, 'kept') });
+    const result = await store
+      .sequences!.removeItems({
+        sequenceId,
+        items: [
+          { externalId: 'kept-0', writtenBy: 'slack' },
+          { externalId: 'page:reserved', writtenBy: 'slack' },
+          { externalId: 'bad\u0000id', writtenBy: 'slack' },
+        ],
+      })
+      .catch(error => error);
+    expect(result.name).toBe('KnowledgeSequencePageItemError');
+    const bad = await store
+      .sequences!.removeItems({
+        sequenceId,
+        items: [{ externalId: 'bad\u0000id', writtenBy: 'slack' }],
+      })
+      .catch(error => error);
+    expect(bad.name).toBe('KnowledgeSequenceItemInvalidError');
+    expect(bad.code).not.toBe('25P02');
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.externalId),
+    ).toEqual(['kept-0']);
+    expect(
+      (await store.sequences!.removeItems({ sequenceId, items: [{ externalId: 'kept-0', writtenBy: 'slack' }] }))[0]!
+        .status,
+    ).toBe('removed');
   });
 
   it('removes 200 items in the formula', async () => {
