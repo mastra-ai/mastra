@@ -8068,14 +8068,6 @@ export class Mastra<
   }
 
   /** Build native durable agents' engines and register their workflows, so event ownership checks can find them. */
-  /**
-   * @internal Registers the durable loop workflow of every agent added so far. Workers that
-   * process this instance's events with their own processor call it before each event.
-   */
-  __initializeDurableAgents(): void {
-    this.#initializeDurableAgents();
-  }
-
   #initializeDurableAgents(): void {
     for (const agent of Object.values(this.#agents ?? {})) {
       if (hasDurableExecution(agent) && !isDurableAgentLike(agent)) agent.__initializeDurableExecution();
