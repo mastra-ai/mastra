@@ -631,9 +631,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return this.#client.tx(async tx => {
       await this.#lockLive(tx, sequenceId);
       const before = await this.#items(tx, sequenceId, input.items.map(item => item.externalId).filter(bindable));
+      const liveIds = new Set(before.filter(item => !item.deletedAt).map(item => item.externalId));
       for (const [index, item] of input.items.entries()) {
         const invalidId = !bindable(item.externalId);
-        if (!invalidId && bindable(item.writtenBy)) continue;
+        const removesLiveItem = liveIds.delete(item.externalId);
+        if (!invalidId && (!removesLiveItem || bindable(item.writtenBy))) continue;
         // Plan only through this suspect mutation, so a later refusal cannot hide it.
         const prefix = planKnowledgeSequenceItemRemoves(
           sequenceId,

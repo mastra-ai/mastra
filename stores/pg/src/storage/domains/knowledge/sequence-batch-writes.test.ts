@@ -78,6 +78,41 @@ const items = (n: number, label: string) =>
 const formula = (n: number) => 1 + 2 * Math.ceil(n / PG_SEQUENCE_ITEM_CHUNK);
 
 describe('PostgreSQL bulk sequence item writes', () => {
+  it.each(['missing', 'deleted', 'repeated'] as const)(
+    'bounds input reads for %s no-op removals with unstorable writers',
+    async state => {
+      const sequenceId = await sequence(`noop-${state}`);
+      const rows = items(40, state).map(row => (state === 'repeated' ? { ...row, externalId: 'same-item' } : row));
+      if (state !== 'missing') {
+        await store.sequences!.upsertItems({ sequenceId, items: state === 'repeated' ? rows.slice(0, 1) : rows });
+        if (state === 'deleted') await store.sequences!.removeItems({ sequenceId, items: rows });
+      }
+      let reads = 0;
+      const input = rows.map((row, index) => ({
+        get externalId() {
+          reads++;
+          return row.externalId;
+        },
+        writtenBy: state === 'repeated' && index === 0 ? 'slack' : 'bad\u0000writer',
+      }));
+      const statements = await statementsFor(async () => {
+        const results = await store.sequences!.removeItems({ sequenceId, items: input });
+        expect(results.map(result => result.status)).toEqual(
+          state === 'repeated'
+            ? ['removed', ...Array(39).fill('unchanged')]
+            : Array(40).fill(state === 'missing' ? 'missing' : 'unchanged'),
+        );
+      });
+      console.log(`${state} no-op removal input reads: ${reads}; SQL statements: ${statements}`);
+      expect(reads).toBeLessThanOrEqual(40 * 6);
+      const persisted = (
+        await store.sequences!.listItems({ sequenceId, read: 'all', includeDeleted: true, limit: 100 })
+      ).items;
+      expect(persisted).toHaveLength(state === 'missing' ? 0 : state === 'repeated' ? 1 : 40);
+      expect(persisted.every(item => item.writtenBy === 'slack' && item.deletedAt !== null)).toBe(true);
+    },
+  );
+
   it('caps its chunk at 100 rows, far under the 65,535-parameter limit', () => {
     expect(PG_SEQUENCE_ITEM_CHUNK).toBe(100);
   });
