@@ -192,13 +192,13 @@ export class StoreMemoryLance extends MemoryStorage {
         // Merge metadata
         const mergedMetadata = { ...current.metadata, ...metadata };
 
-        // Write only the columns given, so an omitted title is never rewritten.
+        // Write only the columns given, so an omitted title or metadata is never rewritten.
         const table = await this.client.openTable(TABLE_THREADS);
         await table.update({
           where: `id = '${this.escapeSql(id)}'`,
           values: {
             ...(title !== undefined ? { title } : {}),
-            metadata: JSON.stringify(mergedMetadata),
+            ...(metadata !== undefined ? { metadata: JSON.stringify(mergedMetadata) } : {}),
             updatedAt: new Date().getTime(),
           },
         });

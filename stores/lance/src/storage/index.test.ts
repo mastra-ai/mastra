@@ -201,6 +201,43 @@ describe('StoreMemoryLance write integrity', () => {
     expect(persisted).toMatchObject({ title: 'Renamed', metadata: { lane: 'a' } });
     expect(memory.supportsPartialThreadUpdate).toBe(true);
   });
+
+  it('keeps metadata someone sets while a title-only update is running', async () => {
+    const now = new Date();
+    await memory.saveThread({
+      thread: {
+        id: 'retagged-thread',
+        resourceId: 'resource-1',
+        title: 'Original',
+        metadata: {},
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+
+    // Change the metadata right after updateThread reads the thread, before it writes.
+    const originalGetThreadById = memory.getThreadById.bind(memory);
+    let retagged = false;
+    const getSpy = vi.spyOn(memory, 'getThreadById').mockImplementation(async args => {
+      const thread = await originalGetThreadById(args);
+      if (!retagged) {
+        retagged = true;
+        const table = await testClient.openTable(TABLE_THREADS);
+        await table.update({ where: `id = 'retagged-thread'`, values: { metadata: JSON.stringify({ lane: 'b' }) } });
+      }
+      return thread;
+    });
+
+    try {
+      await memory.updateThread({ id: 'retagged-thread', title: 'Renamed' });
+    } finally {
+      getSpy.mockRestore();
+    }
+
+    expect(retagged).toBe(true);
+    const persisted = await memory.getThreadById({ threadId: 'retagged-thread' });
+    expect(persisted).toMatchObject({ title: 'Renamed', metadata: { lane: 'b' } });
+  });
 });
 
 // LanceStorage uses async factory methods (create/fromClient), so we test configuration manually
