@@ -141,17 +141,6 @@ import { IconPlusMedium } from '../icons/central/IconPlusMedium';
 import { IconRobot } from '../icons/central/IconRobot';
 import { IconServer } from '../icons/central/IconServer';
 import { IconShieldCheck } from '../icons/central/IconShieldCheck';
-import {
-  SettingsContainer,
-  SettingsEmptyRow,
-  SettingsFieldsetRow,
-  SettingsGroup,
-  SettingsItem,
-  SettingsItemIcon,
-  SettingsListHeader,
-  SettingsRow,
-  SettingsTitle,
-} from '../new/settings';
 
 /**
  * One wide page of realistic cards built only from design system parts, to see how
@@ -1240,68 +1229,6 @@ const requestData = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day, 
   errors: [32, 18, 41, 22, 15, 9, 27][index],
 }));
 
-function WorkspaceSettings() {
-  return (
-    <SettingsGroup>
-      <SettingsTitle>Workspace</SettingsTitle>
-      <SettingsContainer>
-        <SettingsRow label="Workspace name" description="Shown across Mastra and in invitations.">
-          <Input aria-label="Workspace name" defaultValue="Acme" />
-        </SettingsRow>
-        <SettingsRow label="Run alerts" description="Notify when a run finishes.">
-          <Switch aria-label="Run alerts" defaultChecked />
-        </SettingsRow>
-        <SettingsFieldsetRow label="Notify me" description="Where completion alerts go.">
-          <FieldItem>
-            <Checkbox id="settings-notify-email" defaultChecked />
-            <FieldLabel htmlFor="settings-notify-email">Email</FieldLabel>
-          </FieldItem>
-          <FieldItem>
-            <Checkbox id="settings-notify-slack" />
-            <FieldLabel htmlFor="settings-notify-slack">Slack</FieldLabel>
-          </FieldItem>
-        </SettingsFieldsetRow>
-      </SettingsContainer>
-    </SettingsGroup>
-  );
-}
-
-function ConnectionsSettings() {
-  return (
-    <SettingsGroup>
-      <SettingsTitle>Connections</SettingsTitle>
-      <SettingsContainer>
-        <SettingsListHeader action={<Button size="sm">Add account</Button>}>2 accounts</SettingsListHeader>
-        <SettingsItem
-          media={
-            <SettingsItemIcon>
-              <IconServer />
-            </SettingsItemIcon>
-          }
-          title="mastra-ai"
-          description="GitHub · Connected 3 weeks ago"
-        >
-          <Button size="sm">Disconnect</Button>
-        </SettingsItem>
-        <SettingsItem
-          media={
-            <Avatar size="md">
-              <Avatar.Fallback>AL</Avatar.Fallback>
-            </Avatar>
-          }
-          title="Ana Lopez"
-          description="ana@mastra.ai"
-        >
-          <Badge size="sm">Member</Badge>
-        </SettingsItem>
-      </SettingsContainer>
-      <SettingsContainer>
-        <SettingsEmptyRow action={<Button size="sm">Create join link</Button>}>No join links</SettingsEmptyRow>
-      </SettingsContainer>
-    </SettingsGroup>
-  );
-}
-
 function RunsKpiCard() {
   return (
     <MetricsKpiCard>
@@ -1467,12 +1394,6 @@ export const Overview: Story = {
             </div>
             <div className="mb-6 break-inside-avoid">
               <PlanCard />
-            </div>
-            <div className="mb-6 break-inside-avoid">
-              <WorkspaceSettings />
-            </div>
-            <div className="mb-6 break-inside-avoid">
-              <ConnectionsSettings />
             </div>
           </div>
         </div>
