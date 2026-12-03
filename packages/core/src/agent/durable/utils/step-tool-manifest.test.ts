@@ -30,3 +30,11 @@ describe('toolset tool owners', () => {
     expect(serializeToolsetToolOwners({ empty: {} })).toBeUndefined();
   });
 });
+
+describe('buildStepToolManifest', () => {
+  it('is an empty manifest when the step offered no tools', () => {
+    const empty = { processorOrigins: undefined, toolsetToolOwners: undefined, clientToolNames: undefined };
+    expect(buildStepToolManifest({ ...empty, tools: undefined })).toEqual({});
+    expect(buildStepToolManifest({ ...empty, tools: {} })).toEqual({});
+  });
+});

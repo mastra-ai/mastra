@@ -30,3 +30,12 @@ export function buildStepToolManifest(args: {
   }
   return manifest;
 }
+
+/** Names an origin for an error message, e.g. `processor "adds-note"`. */
+export function describeStepToolOrigin(origin: string): string {
+  if (origin.startsWith('processor:')) return `processor "${origin.slice('processor:'.length)}"`;
+  if (origin.startsWith('toolset:')) return `toolset "${origin.slice('toolset:'.length)}"`;
+  if (origin === 'prepareStep') return 'prepareStep';
+  if (origin === 'client') return 'the caller as a client tool';
+  return 'the agent';
+}
