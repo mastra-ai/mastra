@@ -428,6 +428,25 @@ describe('thread recall scope', () => {
     expect(threads.find(t => t.id === 'late-clone')?.metadata?.recallScope).toBe('thread');
   });
 
+  it("doesn't cache a scope read that started before a clone's source lookup failed", async () => {
+    const { session } = createScopeSession([]);
+    attachOMThreadStatePersistence(session as never, { recallScopes, newThreadRecallScope: () => 'resource' });
+    session.thread.getById.mockRejectedValueOnce(new Error('storage down'));
+    let finishRead: () => void = () => {};
+    const heldRead = new Promise<void>(resolve => (finishRead = resolve));
+    const run = runOn('failed-clone', {}, async () => {
+      await heldRead;
+      return undefined; // read before the clone existed
+    });
+
+    session.create({ id: 'failed-clone', createdAt: new Date(), metadata: { clone: { sourceThreadId: 'gone' } } });
+    await flush();
+    finishRead();
+    await run;
+
+    expect(recallScopes.has('failed-clone')).toBe(false);
+  });
+
   it("doesn't cache the scope of a thread deleted while a run read it", async () => {
     const { session } = createScopeSession([]);
     attachOMThreadStatePersistence(session as never, { recallScopes, newThreadRecallScope: () => 'resource' });

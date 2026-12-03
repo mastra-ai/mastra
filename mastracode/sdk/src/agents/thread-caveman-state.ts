@@ -111,8 +111,17 @@ const isRecallScope = (value: unknown): value is RecallScope => value === 'threa
  * controller keeps its own map.
  */
 export class ThreadRecallScopes extends Map<string, RecallScope | Promise<RecallScope>> {
-  /** Deletions per thread id, so a scope read that started before one isn't cached after it. */
-  readonly deletions = new Map<string, number>();
+  /**
+   * Counts, per thread id, the times a thread's known scope was dropped (the thread was deleted, or
+   * a clone's source lookup failed), so a scope read that started before isn't cached after.
+   */
+  readonly invalidations = new Map<string, number>();
+
+  /** Drops a thread's scope and invalidates scope reads already in flight for it. */
+  invalidate(threadId: string): void {
+    this.delete(threadId);
+    this.invalidations.set(threadId, (this.invalidations.get(threadId) ?? 0) + 1);
+  }
 }
 
 export function createThreadRecallScopes(): ThreadRecallScopes {
@@ -185,11 +194,11 @@ export function withThreadRecallScope<T>(
       ctx.requestContext.get('controller') as Pick<AgentControllerRequestContext, 'threadId'> | undefined
     )?.threadId;
     if (threadId && getThreadRecallScope(recallScopes, threadId) === undefined) {
-      const deletions = recallScopes.deletions.get(threadId);
+      const invalidations = recallScopes.invalidations.get(threadId);
       const scope = await resolveRecallScope(recallScopes, threadId, readMetadata);
       // A scope registered by thread creation while this read ran wins, and a thread deleted
       // meanwhile isn't cached.
-      if (!recallScopes.has(threadId) && recallScopes.deletions.get(threadId) === deletions) {
+      if (!recallScopes.has(threadId) && recallScopes.invalidations.get(threadId) === invalidations) {
         recallScopes.set(threadId, scope);
       }
       // A clone created while this read ran: wait for its source's scope.
@@ -237,7 +246,7 @@ function applyNewThreadRecallScope(
     },
     error => {
       // The clone's first run reads its scope from storage instead.
-      if (recallScopes.get(thread.id) === pending) recallScopes.delete(thread.id);
+      if (recallScopes.get(thread.id) === pending) recallScopes.invalidate(thread.id);
       throw error;
     },
   );
@@ -299,9 +308,7 @@ export function attachOMThreadStatePersistence(
     }
     if (event.type === 'thread_deleted' && options) {
       // A new thread can reuse the id.
-      const { recallScopes } = options;
-      recallScopes.delete(event.threadId);
-      recallScopes.deletions.set(event.threadId, (recallScopes.deletions.get(event.threadId) ?? 0) + 1);
+      options.recallScopes.invalidate(event.threadId);
     }
     if (event.type === 'thread_changed' || event.type === 'thread_created') {
       const threadId = event.type === 'thread_changed' ? event.threadId : event.thread.id;
