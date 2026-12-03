@@ -194,7 +194,8 @@ export function emitKnowledgeChanges(
       }
       const describe = typeof property === 'string' && Object.hasOwn(WRITES, property) ? WRITES[property] : undefined;
       if (!describe) return value.bind(target);
-      const moved = typeof property === 'string' && Object.hasOwn(MOVED_PAGE, property) ? MOVED_PAGE[property] : undefined;
+      const moved =
+        typeof property === 'string' && Object.hasOwn(MOVED_PAGE, property) ? MOVED_PAGE[property] : undefined;
       return async (input: unknown, ...rest: unknown[]) => {
         let fromScopeId: string | undefined;
         if (moved && listening()) {

@@ -2505,7 +2505,9 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const sameSchema = async (tx: KnowledgeSequencesStorage, sequence: KnowledgeSequenceRecord) => {
         const current = await tx.getSequence({ pageId: sequence.pageId });
         if (!current || current.itemSchema !== sequence.itemSchema) {
-          throw new Error("knowledge_sequence: this sequence's item schema changed while writing to it; read it again.");
+          throw new Error(
+            "knowledge_sequence: this sequence's item schema changed while writing to it; read it again.",
+          );
         }
       };
       // The stored item, read under the lock, or null when it is gone.
