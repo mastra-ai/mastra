@@ -295,6 +295,8 @@ function isStaleRequest(expiresAt: number | undefined): boolean {
 /** Thread lease TTL and renew interval; shared with the durable execution lease. */
 const AGENT_THREAD_LEASE_TTL_MS = AGENT_LEASE_TTL_MS;
 const AGENT_THREAD_LEASE_RENEW_INTERVAL_MS = AGENT_LEASE_RENEW_INTERVAL_MS;
+/** How long a resume waits for the lease backend to move a parked run's lease before it gives up. */
+const PARKED_LEASE_MOVE_WAIT_MS = 2 * AGENT_THREAD_LEASE_TTL_MS;
 const DURABLE_THREAD_CLAIM_WAIT_MS = 5_000;
 const DURABLE_THREAD_CLAIM_POLL_MS = 100;
 /**
@@ -627,6 +629,11 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
    * Kept on the record, not on the run id: a later execution reusing the id owns its own lease again.
    */
   lateRetakeHandoff?: boolean;
+  /**
+   * The parked record of the run this registration replaced, kept for a registration that passed
+   * `discardIfUnregistered`. If the registration fails, the run stays parked, so this record takes its place again.
+   */
+  replacedParkedRecord?: AgentThreadRunRecord<any>;
   /** The owner this record took the thread lease under. Ending releases only this owner. */
   leaseOwner?: string;
   /** Registration did not get the thread lease, so ending must not release whichever owner holds it. */
@@ -4385,6 +4392,16 @@ export class AgentThreadStreamRuntime {
 
     let needsStart = resumed;
     const emitPart = async (rawPart: unknown): Promise<void> => {
+      // A stream whose registration failed is unknown to followers, and the run it would have resumed is still parked:
+      // none of its parts go out, nor to sessions in this process that attached while the registration was pending.
+      // Only the end of the broadcast is kept, so the stream's end can still be announced.
+      if (runtime.#getState(pubsub).unregisteredStreamIds.has(streamId)) {
+        if ((rawPart as { type?: string } | null | undefined)?.type === 'error') {
+          failed = true;
+          resolveBroadcastFinished();
+        }
+        return;
+      }
       startSaveListener();
       if (needsStart) {
         needsStart = false;
@@ -4427,17 +4444,15 @@ export class AgentThreadStreamRuntime {
       if ((part as { type?: string } | null | undefined)?.type === 'start') startPart = part;
       const partType = (part as { type?: string } | null | undefined)?.type;
       if (partType === 'error') failurePart = part;
-      // A stream whose registration failed is unknown to followers; its parts would show them a run they never saw.
       // A produced stream's parts reach followers from the processes that produced them, ahead of this copy: the
       // pump still reads every part, because local subscribers read this buffer and the run's local end waits for
       // the pump, but it publishes none of them.
-      const silent = produced || runtime.#getState(pubsub).unregisteredStreamIds.has(streamId);
       const deliveredSignalId = userMessageSignalId(part);
-      if (deliveredSignalId && !silent) {
+      if (deliveredSignalId && !produced) {
         await runtime.#publishAndWait(pubsub, key, { type: 'user-message-delivered', signalId: deliveredSignalId });
       }
       // Shutdown already announced this run's end; a later part would make observers track the stream again.
-      if (!silent && runtime.#getState(pubsub).shutdownStreams.get(streamId) !== 'ended') {
+      if (!produced && runtime.#getState(pubsub).shutdownStreams.get(streamId) !== 'ended') {
         await runtime.#publishAndWait(pubsub, key, {
           type: 'stream-part',
           runId: output.runId,
@@ -6549,7 +6564,13 @@ export class AgentThreadStreamRuntime {
       // back, instead of the first renewal finding it gone and aborting the resumed run.
       askedAt = Date.now();
       // Same run, newer generation: the lease is transferred from the parked owner without the key going empty.
-      lease = await this.#acquireThreadLease(resolvedPubSub, key, runId, owner);
+      const answered = await this.#acquireParkedLeaseInTime(resolvedPubSub, key, runId, owner, heldOwner);
+      if (!answered) {
+        throw new Error(
+          `The thread lease backend did not answer within ${PARKED_LEASE_MOVE_WAIT_MS} ms while resuming run ${runId}`,
+        );
+      }
+      lease = answered;
     } catch (error) {
       lease = await this.#settleFailedParkedLeaseMove(
         resolvedPubSub,
@@ -6633,21 +6654,62 @@ export class AgentThreadStreamRuntime {
       throw new AgentThreadLeaseConflictError(runId, current);
     }
     const askedAt = Date.now();
-    const lease = await this.#acquireThreadLease(pubsub, key, runId, owner).catch(() => ({ acquired: false }));
-    if (lease.acquired && Date.now() < askedAt + AGENT_THREAD_LEASE_TTL_MS) return askedAt;
+    const lease = await this.#acquireParkedLeaseInTime(pubsub, key, runId, owner, heldOwner).catch(() => undefined);
+    if (lease?.acquired && Date.now() < askedAt + AGENT_THREAD_LEASE_TTL_MS) return askedAt;
     const after = await this.#readLeaseOwnerInTime(provider, key).catch(() => null);
-    if (after === owner || after === null) {
-      // The lease may still be live under this resume's owner, which nothing renews once the resume is refused. That
-      // owner names this claim's generation, so it is this resume's own lease: hand it straight back to the parked
-      // owner, or failing that release it, so the parked run renews the thread again. Both calls act only on a lease
-      // under this owner, so an unanswered read is handled the same way without touching another run's lease.
-      const handedBack =
-        heldOwner !== undefined &&
-        (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
-      if (!handedBack) await provider.releaseLease(key, owner).catch(() => {});
-    }
+    // The lease may still be live under this resume's owner, which nothing renews once the resume is refused. An
+    // unanswered read is handled the same way: the hand-back acts only on a lease under this owner.
+    if (after === owner || after === null) await this.#handParkedLeaseBack(pubsub, key, owner, heldOwner);
     if (after === owner || after === null || after === heldOwner || after === undefined) restoreParkedRenewal();
     throw new AgentThreadLeaseConflictError(runId, typeof after === 'string' ? after : 'another owner');
+  }
+
+  /**
+   * Ask for the parked run's lease under the resume's `owner`, waiting at most two lease TTLs. The parked renewal is
+   * stopped while this runs, so a backend that never answers would leave the resume pending while the parked lease
+   * expires. A reply later than one TTL is not trusted anyway (see `#confirmLateParkedLeaseMove`); the second TTL
+   * leaves a late reply that does arrive to that rule. Resolves `undefined` when the call did not answer in time;
+   * rejects when it failed in time.
+   * A call that answers after giving up may still have committed the lease: if no resume of the run went on with that
+   * owner, it is handed back to the parked owner, so nothing is left holding the thread without renewing it.
+   */
+  async #acquireParkedLeaseInTime(
+    pubsub: PubSub,
+    key: string,
+    runId: string,
+    owner: string,
+    heldOwner: string | undefined,
+  ): Promise<{ acquired: boolean; owner?: string } | undefined> {
+    const attempt = this.#acquireThreadLease(pubsub, key, runId, owner);
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    const gaveUp = new Promise<undefined>(resolve => {
+      giveUp = setTimeout(() => resolve(undefined), PARKED_LEASE_MOVE_WAIT_MS);
+    });
+    const lease = await Promise.race([attempt, gaveUp]).finally(() => clearTimeout(giveUp));
+    if (lease === undefined) {
+      void attempt.then(
+        late => {
+          if (late.acquired && this.#getState(pubsub).leaseOwners.get(runId) !== owner) {
+            void this.#handParkedLeaseBack(pubsub, key, owner, heldOwner);
+          }
+        },
+        () => {},
+      );
+    }
+    return lease;
+  }
+
+  /**
+   * Give a lease held under a refused resume's `owner` back to the parked run: transferred straight to the parked
+   * `heldOwner`, or released when that is not possible. The owner names the resume's own claim generation, and both
+   * calls act only on a lease under it, so another run's lease is never touched.
+   */
+  async #handParkedLeaseBack(pubsub: PubSub, key: string, owner: string, heldOwner: string | undefined): Promise<void> {
+    const provider = this.#getLeaseProvider(pubsub);
+    const handedBack =
+      heldOwner !== undefined &&
+      (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
+    if (!handedBack) await provider.releaseLease(key, owner).catch(() => {});
   }
 
   /**
@@ -6686,6 +6748,46 @@ export class AgentThreadStreamRuntime {
     return true;
   }
 
+  /**
+   * End a stream whose registration failed after it replaced the run's parked record in this process. The run is still
+   * parked (the resume dispatched nothing), so only the failed stream goes: the parked record takes its place again
+   * with the run's suspension, which the registration left alone, and the lease renewal goes on under the owner the
+   * resume moved the lease to. Followers get `run-discarded` for the failed stream, which leaves the parked one alone.
+   * A newer registration of the run that replaced this one meanwhile keeps its place.
+   */
+  #restoreParkedRecord(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    record: AgentThreadRunRecord<any>,
+    parked: AgentThreadRunRecord<any>,
+    forgetUnregistered: () => void,
+  ) {
+    state.watchedThreadStreamIds.delete(record.streamId);
+    if (state.threadRunsByStreamId.get(record.streamId) === record) state.threadRunsByStreamId.delete(record.streamId);
+    if (state.threadRunsById.get(record.runId) === record) {
+      state.threadRunsById.set(record.runId, parked);
+      parked.leaseOwner = state.leaseOwners.get(record.runId) ?? parked.leaseOwner;
+      if (state.activeThreadStreamIds.get(key) === record.streamId)
+        state.activeThreadStreamIds.set(key, parked.streamId);
+    }
+    void Promise.resolve(record.broadcastFinished).then(() => {
+      forgetUnregistered();
+      void this.#publishAndWait(pubsub, key, {
+        type: 'run-discarded',
+        runId: record.runId,
+        streamId: record.streamId,
+      }).catch(() => {});
+    });
+  }
+
+  /** Clear the suspension a resume answers: the tool call it names, or the whole run's. */
+  #clearResumedSuspension(state: AgentThreadRuntimeState, runId: string, streamOptions: AgentExecutionOptions<any>) {
+    const resumedToolCallId = (streamOptions as AgentExecutionOptions<any> & { toolCallId?: string }).toolCallId;
+    if (resumedToolCallId) this.#clearSuspendedToolCall(state, runId, resumedToolCallId);
+    else this.#clearSuspendedRun(state, runId);
+  }
+
   #attachInvocationOutput<OUTPUT>(
     state: AgentThreadRuntimeState,
     agent: Agent<any, any, any, any>,
@@ -6708,10 +6810,10 @@ export class AgentThreadStreamRuntime {
       () => record.generation,
       registrationOptions?.produced === true,
     );
-    if (!registrationOptions?.strict) {
-      const resumedToolCallId = (streamOptions as AgentExecutionOptions<OUTPUT> & { toolCallId?: string }).toolCallId;
-      if (resumedToolCallId) this.#clearSuspendedToolCall(state, output.runId, resumedToolCallId);
-      else this.#clearSuspendedRun(state, output.runId);
+    // A registration that may be discarded leaves the run's suspension until it succeeds: if it fails, the run is
+    // still parked on it.
+    if (!registrationOptions?.strict && !registrationOptions?.discardIfUnregistered) {
+      this.#clearResumedSuspension(state, output.runId, streamOptions);
     }
     const record: AgentThreadRunRecord<OUTPUT> = {
       agent,
@@ -6829,6 +6931,10 @@ export class AgentThreadStreamRuntime {
       this.#isParkedRun(state, activeRunId)
         ? activeRunId
         : undefined;
+    const replaced = state.threadRunsById.get(output.runId);
+    if (registrationOptions?.discardIfUnregistered && replaced?.lifecycle === 'suspended') {
+      record.replacedParkedRecord = replaced;
+    }
     state.threadRunsById.set(output.runId, record);
     state.threadRunsByStreamId.set(streamId, record);
     state.threadKeysByRunId.set(output.runId, key);
@@ -6882,13 +6988,17 @@ export class AgentThreadStreamRuntime {
         generation: registrationOptions?.generation,
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
         ...(record.produced ? { mode: 'produced' as const } : {}),
-      }).catch(error => {
-        // Marked before the broadcast starts (it starts once this settles), so none of the stream's parts go out.
-        if (registrationOptions?.discardIfUnregistered) state.unregisteredStreamIds.add(streamId);
-        throw error;
       });
+      // Registered: the resume answers the run's suspension now (see #attachInvocationOutput).
+      if (registrationOptions?.discardIfUnregistered) this.#clearResumedSuspension(state, output.runId, runOptions);
+      record.replacedParkedRecord = undefined;
       return { streamId };
-    })();
+    })().catch(error => {
+      // Any failure of the registration counts, the thread subscription's as much as the publish's. Marked before the
+      // broadcast starts (it starts once this settles), so none of the stream's parts go out.
+      if (registrationOptions?.discardIfUnregistered) state.unregisteredStreamIds.add(streamId);
+      throw error;
+    });
     // Always drive the run's stream to completion, even when no caller consumes
     // the returned output (e.g. a fire-and-forget schedule wake). The broadcast
     // tee buffers every part, so a later/external subscriber still replays the
@@ -7204,6 +7314,10 @@ export class AgentThreadStreamRuntime {
       if (isDisabled?.()) {
         state.watchedThreadStreamIds.delete(record.streamId);
         forgetUnregistered();
+        return;
+      }
+      if (record.replacedParkedRecord && state.unregisteredStreamIds.has(record.streamId)) {
+        this.#restoreParkedRecord(state, pubsub, key, record, record.replacedParkedRecord, forgetUnregistered);
         return;
       }
       this.#cleanupPreparedRun(state, record.runId);

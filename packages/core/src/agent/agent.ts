@@ -16861,12 +16861,17 @@ export class Agent<
           }
         })
         .catch(async error => {
-          if (registrationFailure?.error === error) {
+          // Dispatch runs only once the registration succeeded, so a failure recorded by the registration itself means
+          // nothing was dispatched. The marker decides, not the rejection value: a value such as NaN equals nothing.
+          if (registrationFailure) {
             // Nothing was dispatched and the run is still parked. Release the claim without writing run state and fail
             // only this caller's stream: a run-level error would tell the run's followers that it failed, although its
             // next resume can still finish it.
             await executionFence.settle(async () => {});
-            const failure = error instanceof Error ? error : new Error(String(error));
+            const failure =
+              registrationFailure.error instanceof Error
+                ? registrationFailure.error
+                : new Error(String(registrationFailure.error));
             for (const span of ownResumeSpans) span?.error({ error: failure, endSpan: true });
             await failResumeStream(failure);
             return;
