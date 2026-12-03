@@ -273,6 +273,7 @@ export function registerApiCommand(program: CommanderCommand): void {
       },
       {
         description: 'Find traces with a span whose content contains every word (Mastra Platform only)',
+        note: 'Word search (hasAllTokens) works only on Mastra Platform; self-hosted servers reject it.',
         command: `mastra api trace query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"spans":{"some":{"op":"hasAllTokens","left":{"path":"all"},"right":{"literal":"refund order"}}}}}'`,
       },
     ],
@@ -315,6 +316,7 @@ export function registerApiCommand(program: CommanderCommand): void {
       },
       {
         description: 'Find spans whose error contains every word (Mastra Platform only)',
+        note: 'Word search (hasAllTokens) works only on Mastra Platform; self-hosted servers reject it.',
         command: `mastra api span query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"hasAllTokens","left":{"path":"error"},"right":{"literal":"connection refused"}}}'`,
       },
     ],
@@ -1234,7 +1236,12 @@ function addAction(
   const examples = buildCommandExamples(descriptor);
 
   if (examples.length > 0) {
-    command.addHelpText('after', `\nExamples:\n${examples.map(example => `  ${example.command}`).join('\n')}`);
+    command.addHelpText(
+      'after',
+      `\nExamples:\n${examples
+        .map(example => (example.note ? `  # ${example.note}\n  ${example.command}` : `  ${example.command}`))
+        .join('\n')}`,
+    );
   }
 
   if (descriptor.acceptsInput) {
