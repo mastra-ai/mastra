@@ -207,6 +207,8 @@ Word search has these limits:
 
 A span is searched when it starts within the time range. A span that runs longer than 30 days can be missed.
 
+`mastra api` stops waiting after 30 seconds by default. For a search over more than 7 days, pass a longer timeout in milliseconds, such as `--timeout 90000`.
+
 Word search returns these errors:
 
 | Status | Response | What to do |
