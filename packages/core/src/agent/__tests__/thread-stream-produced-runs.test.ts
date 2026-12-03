@@ -574,6 +574,15 @@ describe('a produced run whose starting process is gone', () => {
       'call-inspect-0',
       'call-step-1',
     ]);
+    // A retaining transport's trim of saved parts keeps pinned ones: a stream's start and its prompts stay for late
+    // readers, as the relay pins them.
+    for (const part of streamParts(c)) {
+      const type = part.data.part.type;
+      expect({ type, pinned: part.data.pinned === true }).toEqual({
+        type,
+        pinned: type === 'start' || type === 'tool-call-approval',
+      });
+    }
     // One start per stream: the starting process's for the first, the resuming one's for the second.
     const registrations = c.threadEvents().filter(event => event.type === 'run-registered');
     expect(registrations.map(event => event.process)).toEqual(['api', 'worker']);
