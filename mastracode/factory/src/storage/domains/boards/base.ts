@@ -24,8 +24,10 @@ import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage
 import type { FactoryStorageOps } from '@mastra/core/storage';
 import {
   fitsRuleGroupLimits,
+  PULL_REQUEST_CLOSE_MIGRATION,
   PULL_REQUEST_TRUST_MIGRATION,
   withPullRequestTrustConditions,
+  withWorkingPullRequestOnClose,
 } from '../../../boards/route-trust-migration.js';
 import {
   DEFAULT_INTAKE_ROUTES,
@@ -469,8 +471,10 @@ function seededDefaults(lock: IntakeRouteLockRow): string[] {
   return lock.seeded_defaults ?? ORIGINAL_DEFAULT_KEYS;
 }
 
-function routeTrustMigrated(lock: IntakeRouteLockRow): boolean {
-  return lock.route_migrations?.includes(PULL_REQUEST_TRUST_MIGRATION) ?? false;
+const ROUTE_MIGRATIONS = [PULL_REQUEST_TRUST_MIGRATION, PULL_REQUEST_CLOSE_MIGRATION] as const;
+
+function pendingRouteMigrations(lock: IntakeRouteLockRow): Array<(typeof ROUTE_MIGRATIONS)[number]> {
+  return ROUTE_MIGRATIONS.filter(migration => !(lock.route_migrations ?? []).includes(migration));
 }
 
 function missingDefaults(lock: IntakeRouteLockRow): (typeof DEFAULT_INTAKE_ROUTES)[number][] {
@@ -1331,7 +1335,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
    */
   async #ensureIntakeRoutes(scope: StoredBoardScope): Promise<void> {
     const lock = await this.ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
-    if (lock && missingDefaults(lock).length === 0 && routeTrustMigrated(lock)) return;
+    if (lock && missingDefaults(lock).length === 0 && pendingRouteMigrations(lock).length === 0) return;
     await this.#transact(async ops => {
       if (await ops.findOne(INTAKE_ROUTE_LOCKS, scopeWhere(scope))) await lockIntakeRoutes(ops, scope);
       // A racing first read inserted the lock row first: this one fails on the unique index and
@@ -1340,9 +1344,10 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         await ops.insertOne(INTAKE_ROUTE_LOCKS, { ...scopeWhere(scope), locked_at: new Date(), seeded_defaults: [] });
       // Read under the lock: a racing seeder that committed first already added what it listed.
       const current = (await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope)))!;
-      if (!routeTrustMigrated(current)) {
-        // The trust gates rules used to keep out of sight become conditions on the rules, before
-        // any default below is added (those already say what they need).
+      const pending = pendingRouteMigrations(current);
+      if (pending.length > 0) {
+        // The gates rules used to keep out of sight become conditions on the rules, before any
+        // default below is added (those already say what they need).
         const resting = new Map(
           (await readBoards(ops, scope)).map(board => [
             board.key,
@@ -1350,12 +1355,19 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
           ]),
         );
         for (const row of await readIntakeRoutes(ops, scope)) {
-          const when = withPullRequestTrustConditions({
-            on: routeEvents(row),
-            when: currentRuleGroup(row.when_condition),
-            gated: row.outsider_pull_requests_gated !== false,
-            restingPhases: resting.get(row.board_key) ?? [],
-          });
+          const on = routeEvents(row);
+          let when: RuleGroup | undefined;
+          if (pending.includes(PULL_REQUEST_TRUST_MIGRATION)) {
+            when = withPullRequestTrustConditions({
+              on,
+              when: currentRuleGroup(row.when_condition),
+              gated: row.outsider_pull_requests_gated !== false,
+              restingPhases: resting.get(row.board_key) ?? [],
+            });
+          }
+          if (pending.includes(PULL_REQUEST_CLOSE_MIGRATION)) {
+            when = withWorkingPullRequestOnClose({ on, when: when ?? currentRuleGroup(row.when_condition) }) ?? when;
+          }
           // A rule the gates never narrowed keeps its revision, so an admin's open edit still saves.
           if (when === undefined) continue;
           if (fitsRuleGroupLimits(when)) {
@@ -1382,7 +1394,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
             board_key: row.board_key,
             route_id: row.id,
             reason:
-              "Switched off: rules now say themselves whose pull request events they act on, and this rule's conditions are too deep or too long to add that to. Add `actor.trusted` is yes for pushes, reopens and review requests, then switch it back on.",
+              "Switched off: rules now say themselves whose pull request events they act on, and this rule's conditions are too deep or too long to add that to. Add `actor.trusted` is yes for pushes, reopens and review requests, and `pullRequest.working` is yes for closes on an issue's card, then switch it back on.",
             source_key: null,
             title: row.name,
             url: null,
@@ -1393,7 +1405,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
           });
         }
         await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {
-          route_migrations: [...(current.route_migrations ?? []), PULL_REQUEST_TRUST_MIGRATION],
+          route_migrations: [...(current.route_migrations ?? []), ...pending],
         });
       }
       const missing = missingDefaults(current);
