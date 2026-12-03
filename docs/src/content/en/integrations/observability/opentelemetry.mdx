@@ -499,7 +499,7 @@ new OtelExporter({
   provider: {
     custom: {
       endpoint: 'https://your-collector.example.com/v1/traces',
-      protocol: 'http/protobuf', // 'http/json' | 'http/protobuf' | 'grpc'
+      protocol: 'http/protobuf', // 'http/json' | 'http/protobuf' | 'grpc' | 'zipkin'
       headers: {
         'x-api-key': process.env.API_KEY,
       },
