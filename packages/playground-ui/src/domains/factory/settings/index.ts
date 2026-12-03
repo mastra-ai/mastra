@@ -1,5 +1,6 @@
 export * from './board-actions';
 export * from './board-canvas';
+export * from './board-leave-request';
 export * from './board-draft-provider';
 export * from './board-header';
 export * from './board-settings-host';
