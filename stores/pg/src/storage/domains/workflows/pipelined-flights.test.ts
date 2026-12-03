@@ -221,6 +221,26 @@ describe.each([
       expect(roundTrips(sent).at(-1)).toEqual(['ROLLBACK']);
     });
 
+    // The flight throws the rejection first in position order, so the fence check must come first:
+    // behind a statement the server fails, its conflict would be lost and onConflict would not fire.
+    it("reports a stale writer's conflict, not the error of a statement that fails on the server", async () => {
+      const { stale } = await takenOver(`run-${randomUUID()}`);
+      sent.length = 0;
+
+      const { error, conflicts } = await inFenceScope(stale, () =>
+        store.db.tx(t =>
+          runFencedFlight(t, owners, stale, 'flightTest', () => [
+            t.none(`INSERT INTO ${scratch} VALUES (2)`),
+            t.none('SELECT 1/0'),
+          ]),
+        ),
+      );
+
+      expect(isRunFenceConflictError(error)).toBe(true);
+      expect(conflicts).toEqual([stale]);
+      expect((await store.db.any(`SELECT id FROM ${scratch}`)).length).toBe(0);
+    });
+
     it("returns only the results of the flight's own members for the current writer", async () => {
       const { current } = await takenOver(`run-${randomUUID()}`);
       sent.length = 0;
