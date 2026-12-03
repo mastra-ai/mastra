@@ -928,6 +928,79 @@ describe('followers of a produced run with the starting process alive', () => {
     for (const part of streamParts(c)) expect(String(part.data.sourceId)).toMatch(/^exec:/);
   }, 60_000);
 
+  // The run parks on an approval while the starting process is alive. A resume in that process continues the stream
+  // the run parked in; a resume in another opens a new one with its own start.
+  it.each([
+    { where: 'the starting process', resumer: 'api', streams: 1 },
+    { where: 'another process', resumer: 'session', streams: 2 },
+  ])(
+    'an approval answered in $where',
+    async ({ resumer, streams }) => {
+      const c = await cluster({ toolCalls: 1, approval: true });
+      const processes = {
+        api: await c.boot('api', { workers: false }),
+        worker: await c.boot('worker', { workers: true }),
+        session: await c.boot('session', { workers: false }),
+      };
+      const follower = await follow(processes.worker.agent, c.threadId);
+      c.openTools();
+
+      const { runId } = await startRun(processes.api.agent, c.threadId);
+      await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+      const answered = processes[resumer as 'api' | 'session'].agent;
+      await drain(await answered.approveToolCall({ runId, toolCallId: 'call-step-1' })).done;
+      await expectEnds(c, [['worker', 'success']]);
+      await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']));
+      const registrations = c.threadEvents().filter(event => event.type === 'run-registered');
+      expect(registrations).toHaveLength(streams);
+      for (const registration of registrations) expect(registration.data.mode).toBe('produced');
+      expect(
+        c
+          .threadEvents()
+          .filter(event => event.type === 'run-suspended')
+          .map(event => event.process),
+      ).toEqual(['worker']);
+      expect(follower.types()).toEqual([
+        'start',
+        ...TOOL_STEP,
+        'step-start',
+        'tool-call',
+        'tool-call-approval',
+        'thread-run-status',
+        ...(streams === 2 ? ['start'] : []),
+        'tool-call-resumed',
+        'tool-result',
+        'step-finish',
+        ...ANSWER_STEP,
+        'finish',
+        'thread-run-status',
+      ]);
+    },
+    60_000,
+  );
+
+  // A stop from the starting process reaches the worker that runs the run; that worker ends the stream.
+  it('a cancel from the starting process gives followers the abort and one aborted end', async () => {
+    const c = await cluster({ toolCalls: 2 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    expect(api.agent.abortRunStream(runId)).toBe(true);
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toEqual(['aborted']));
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed' || event.type === 'run-aborted');
+    expect(ends.map(event => [event.type, event.data.status])).toEqual([['run-completed', 'canceled']]);
+    const types = follower.types();
+    expect(types.filter(type => type === 'abort')).toHaveLength(1);
+    expect(types.slice(types.indexOf('abort') + 1)).toEqual(['thread-run-status']);
+    expect(follower.texts()).toEqual([]);
+  }, 60_000);
+
   // The process that ended the run publishes its end while the starting process may still read the run. Until the
   // local record ends, the thread stays active there, and a message queued behind the run waits for that end.
   it('a follow-up queued in the starting process starts once, after the local end, when the end arrives first', async () => {
