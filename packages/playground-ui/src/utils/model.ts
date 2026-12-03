@@ -28,6 +28,13 @@ const PROVIDER_NAMES = new Map([
   ['huggingface', 'Hugging Face'],
   ['nvidia', 'Nvidia'],
   ['lmstudio', 'LMStudio'],
+  // Vendors as OpenRouter and the Mastra Gateway spell them in model ids, like `x-ai/grok-4`.
+  ['x-ai', 'xAI'],
+  ['meta-llama', 'Meta'],
+  ['mistralai', 'Mistral'],
+  ['z-ai', 'Z.AI'],
+  ['qwen', 'Qwen'],
+  ['minimax', 'MiniMax'],
 ]);
 
 const WORD_NAMES = new Map([

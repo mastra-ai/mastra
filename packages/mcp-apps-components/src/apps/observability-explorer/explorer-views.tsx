@@ -1,6 +1,6 @@
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
-import { useObservabilityViews } from '@mastra/playground-ui/domains/observability/hooks/use-observability-views';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { useObservabilityViews } from '@mastra/react/hooks/observability';
 import type { App } from '@modelcontextprotocol/ext-apps';
 import { FEATURES } from './explorer-features';
 import { ExplorerTabs } from './explorer-tabs';

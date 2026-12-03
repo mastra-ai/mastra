@@ -1,7 +1,7 @@
 import type { DropResult, DroppableProvided, DroppableStateSnapshot } from '@hello-pangea/dnd';
 import { DragDropContext, Draggable, Droppable } from '@hello-pangea/dnd';
 import { createPortal } from 'react-dom';
-import type { ColumnMapping, FieldType } from '../../hooks/use-column-mapping';
+import type { ColumnMapping, FieldType } from '../../utils/csv-validation';
 import { Txt } from '@/ds/components/Txt';
 import { IconDotGrid2x3 } from '@/ds/icons/central/IconDotGrid2x3';
 import { Icon } from '@/ds/icons/Icon';

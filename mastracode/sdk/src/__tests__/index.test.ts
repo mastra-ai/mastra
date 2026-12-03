@@ -350,6 +350,7 @@ vi.mock('../agents/model.js', () => ({
   requestModelRoute: vi.fn(() => ({ entries: [], host: false, modelId: undefined, thinkingLevel: undefined })),
   resolveModel: resolveModelMock,
   setHostModelRoute: vi.fn(),
+  startHostModelRouteOnRecentFallback: vi.fn(),
 }));
 
 vi.mock('../agents/tools.js', () => ({

@@ -5,6 +5,7 @@ import { getInputPreview } from '../utils/span-utils';
 import { getRequestedToolCalls } from './format-trace-thread-messages';
 import { asCoreSpan } from './span-payload/span-payload-registry';
 import { isHiddenTool } from '@/domains/chat/tools/tool-card-kind';
+import { getStopReasonFacts, getStoppedOutcome } from '@/ds/components/DataList/TracesDataList/trace-outcome';
 import { pluralize } from '@/lib/string';
 
 export type SpanOutcomeTone = 'neutral' | 'success' | 'change' | 'warning' | 'error';
@@ -60,18 +61,30 @@ function scalarPreview(value: unknown, limit: number): string | undefined {
 export function getSpanOutcome(span: SpanRecord): SpanOutcome | undefined {
   const outcome = describeOutcome(span);
   const error = describeSpanError(asCoreSpan(span));
-  if (!error) return outcome;
+  if (error) {
+    return {
+      ...outcome,
+      // The error itself sits under the headline, with its details.
+      headline: `${subjectOf(span)} failed`,
+      detail: undefined,
+      tone: 'error',
+      evidence: 'error',
+    };
+  }
+  // A run its runtime stopped (cut at a step limit…) ends without an error, and what it produced can still
+  // read as a normal answer: its recorded outcome and stop reason say why it stopped. An account of the
+  // stop read from the span itself (a tripwire's reason) says more, so it stays.
+  const stopped = getStoppedOutcome(span.outcome);
+  if (!stopped || outcome?.tone === 'error' || outcome?.tone === 'warning') return outcome;
   return {
     ...outcome,
-    // The error itself sits under the headline, with its details.
-    headline: `${failedSubject(span)} failed`,
-    detail: undefined,
-    tone: 'error',
-    evidence: 'error',
+    headline: `${subjectOf(span)} ${stopped}${span.stopReason ? ` (${span.stopReason})` : ''}`,
+    detail: getStopReasonFacts(span.stopReasonContext).join(', ') || undefined,
+    tone: 'warning',
   };
 }
 
-function failedSubject(span: SpanRecord): string {
+function subjectOf(span: SpanRecord): string {
   const model = isRecord(span.attributes) ? asText(span.attributes.model) : undefined;
   return (MODEL_TYPES.has(span.spanType ?? '') ? model : undefined) ?? actorOf(span, asText(span.name) ?? 'The span');
 }
