@@ -701,7 +701,8 @@ export class TransactionClient implements TxClient {
         'A flight is open on this transaction: until it settles, only the statements its function issues synchronously can run.',
       );
     }
-    if (flight?.commit && !isSerialized(values)) {
+    // pg refuses values that are not an array on the client side, without telling the server.
+    if (flight?.commit && ((values !== undefined && !Array.isArray(values)) || !isSerialized(values))) {
       throw new Error(
         'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
       );

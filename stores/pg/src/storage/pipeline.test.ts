@@ -645,6 +645,15 @@ describe.each([
       expect(sqlOf(sent).at(-1)).toBe('ROLLBACK');
     });
 
+    it('refuses values that are not an array, before COMMIT is sent', async () => {
+      const error = await failure(
+        db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none(insert, '2' as never)], { commit: true })),
+      );
+      expect((error as Error).message).toMatch(/Serialize objects before the flight/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toEqual([]);
+    });
+
     it('reports a failure the caller swallowed before it instead of committing', async () => {
       const error = await failure(
         db.tx(async t => {
