@@ -51,20 +51,22 @@ const text = (value: string): LanguageModelV2StreamPart[] => [
 ];
 
 /**
- * The model both instances share. The first call asks for `toolName` and waits for `handover`, so
- * the test can stop A's workers before A dispatches the next steps; every later call answers.
+ * The model both instances share. The first call asks for `toolName`, waiting for `handover` when
+ * given, so the test can stop A's workers before A dispatches the next steps; every later call answers.
  */
 function scriptedModel(
   calls: string[],
   host: string,
-  { toolName, answer, handover }: { toolName: string; answer: string; handover: Handover },
+  { toolName, answer, handover }: { toolName: string; answer: string; handover?: Handover },
 ) {
   return new MockLanguageModelV2({
     doStream: async () => {
       calls.push(host);
       if (calls.length === 1) {
-        handover.entered();
-        await handover.released;
+        if (handover) {
+          handover.entered();
+          await handover.released;
+        }
         return modelStream([{ type: 'tool-call', toolCallId: 'call-1', toolName, input: '{}' }], 'tool-calls');
       }
       return modelStream(text(answer));
@@ -88,7 +90,11 @@ async function tailRunStream(pubsub: EventEmitterPubSub, runId: string) {
   const events: AgentStreamEvent<any>[] = [];
   await pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
     const streamEvent = event as unknown as AgentStreamEvent<any>;
-    if (streamEvent.type === AgentStreamEventTypes.CHUNK || streamEvent.type === AgentStreamEventTypes.STEP_START) {
+    if (
+      streamEvent.type === AgentStreamEventTypes.CHUNK ||
+      streamEvent.type === AgentStreamEventTypes.STEP_START ||
+      streamEvent.type === AgentStreamEventTypes.ERROR
+    ) {
       events.push(streamEvent);
     }
   });
@@ -127,6 +133,7 @@ afterEach(async () => {
 async function runOnWorker(
   build: (host: string, gate: Handover) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
   streamOptions: Record<string, unknown> = {},
+  { untilRunFails = false }: { untilRunFails?: boolean } = {},
 ) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
@@ -162,6 +169,14 @@ async function runOnWorker(
   await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
   gate.release();
   await stopped;
+  if (untilRunFails) {
+    // The caller's stream does not end when a step fails on B (see the rebuild test), so wait for the
+    // failure on the run stream instead.
+    await vi.waitFor(() => expect(tail.some(event => event.type === AgentStreamEventTypes.ERROR)).toBe(true), {
+      timeout: 10_000,
+    });
+    return { chunks, full: undefined, tail };
+  }
   await read;
   const full = await output.getFullOutput().catch(error => ({ error, text: undefined }));
   return { chunks, full, tail };
@@ -174,6 +189,19 @@ const lookup = createTool({
   execute: async () => ({ city: 'Paris' }),
 });
 
+/** The same tool, holding its call open at `gate`, so A runs the tool step before it hands over. */
+const gatedLookup = (gate: Handover) =>
+  createTool({
+    id: 'lookup',
+    description: 'Look up the city.',
+    inputSchema: z.object({}),
+    execute: async () => {
+      gate.entered();
+      await gate.released;
+      return { city: 'Paris' };
+    },
+  });
+
 const textOf = (chunks: ChunkType<any>[]) =>
   chunks
     .filter(chunk => chunk.type === 'text-delta')
@@ -183,6 +211,59 @@ const textOf = (chunks: ChunkType<any>[]) =>
 const toolResultOf = (chunks: ChunkType<any>[]) =>
   (chunks.find(chunk => chunk.type === 'tool-result') as Extract<ChunkType<any>, { type: 'tool-result' }> | undefined)
     ?.payload.result;
+
+describe('a worker that cannot rebuild what the run needs', () => {
+  // Review Q1, path 2: B's rebuild failed after the agent resolved, the error was swallowed, and with a
+  // model list B ran the answer step on a real model with no output processors, unprocessed.
+  it.each([
+    { hasProcessor: true, label: 'fails the run instead of publishing unprocessed output' },
+    { hasProcessor: false, label: 'runs the step as before when the agent has no output processors' },
+  ])(
+    '$label',
+    async ({ hasProcessor }) => {
+      const modelCalls: string[] = [];
+      const seen: Array<{ host: string; type: string }> = [];
+      // A runs the first model step and the tool step; B runs the answer step cold.
+      const { chunks, full, tail } = await runOnWorker(
+        (host, gate) => ({
+          // A fixed id, as configured fallback lists have, so B finds its own instance of the model.
+          model: [
+            { id: 'primary', model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.' }) },
+          ],
+          tools: { lookup: gatedLookup(gate) },
+          // B's workspace store fails every lookup but those the tool build makes. The rebuild looks the
+          // workspace up again after it resolved the agent's models, so it fails at that point, where the
+          // step would otherwise go on with a live model and no processors.
+          workspace: () => {
+            if (host === 'B' && !new Error().stack?.includes('convertTools')) {
+              throw new Error('workspace store unreachable');
+            }
+            return undefined;
+          },
+          ...(hasProcessor ? { outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)] } : {}),
+        }),
+        {},
+        { untilRunFails: hasProcessor },
+      );
+
+      if (hasProcessor) {
+        // Waited for on the run stream: a step that fails on B does not end the caller's stream. This
+        // happens with an unchanged rebuild failure too, so it is not caused by the throw under test.
+        const failure = tail.find(event => event.type === AgentStreamEventTypes.ERROR);
+        expect(failure?.data.error.message).toContain('Failed to rebuild processor pipeline');
+        // B never called the model, so no unprocessed answer exists anywhere.
+        expect(modelCalls).toEqual(['A']);
+        expect(tail.filter(event => event.data?.type === 'text-delta')).toEqual([]);
+        expect(textOf(chunks)).toBe('');
+      } else {
+        expect(full?.error).toBeUndefined();
+        expect(modelCalls).toEqual(['A', 'B']);
+        expect(textOf(chunks)).toBe('It is Paris.');
+      }
+    },
+    30_000,
+  );
+});
 
 describe("a call's own outputProcessors on a run whose steps execute in another process", () => {
   // COR-1705: B cannot hold the caller's processors, so it runs none and the caller's reader runs them.
