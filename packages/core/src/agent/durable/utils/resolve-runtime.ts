@@ -361,6 +361,33 @@ function resolveBackgroundTasks(
 }
 
 /**
+ * Called when a cold rebuild failed after the agent resolved. With a model list the step would still
+ * resolve a real model and run, but with no output processors, publishing model output a redaction
+ * processor exists to hide. So for an agent that has output processors the failure fails the step and
+ * the run. An agent without them keeps running without the dependency that failed, as before.
+ *
+ * @throws DurableProcessorRebuildError when the agent has output processors, or when listing them fails
+ */
+async function assertNoOutputProcessorsLost(
+  agent: Agent<any, any, any, any>,
+  agentId: string,
+  input: Pick<DurableAgenticWorkflowInput, 'requestContextEntries'>,
+  requestContext: RequestContext | undefined,
+  cause: unknown,
+): Promise<void> {
+  let outputProcessors: unknown[] | undefined;
+  try {
+    outputProcessors = await agent.listOutputProcessors(
+      restoreRequestContext(input.requestContextEntries, requestContext),
+    );
+  } catch {
+    // The same lookup the rebuild needs failed again, so the processors are unknown: fail closed.
+    throw new DurableProcessorRebuildError(agentId, cause);
+  }
+  if (outputProcessors?.length) throw new DurableProcessorRebuildError(agentId, cause);
+}
+
+/**
  * Resolve all runtime dependencies needed for durable step execution.
  *
  * This function reconstructs the non-serializable state needed to execute
@@ -518,6 +545,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
     } catch (error) {
       if (error instanceof DurableProcessorRebuildError || error instanceof DurableAgentNotFoundError) throw error;
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
+      if (rebuiltAgent) await assertNoOutputProcessorsLost(rebuiltAgent, agentId, input, options.requestContext, error);
       logger?.debug?.(`[DurableAgent:${agentId}] Failed to get agent from Mastra: ${error}`);
       model = resolveModel(input.modelConfig, mastra);
     }

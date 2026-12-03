@@ -40,7 +40,7 @@ import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
 import { toLiveStructuredOutputSchema } from '../structured-output-null-transform';
 import type { AgentFinishEventData, DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
-import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
+import { DurableProcessorRebuildError, resolveRuntimeDependencies } from '../utils/resolve-runtime';
 import { foldBackgroundResults } from './shared/background-results';
 import { hydrateMessageListState } from './shared/message-list-state';
 
@@ -185,6 +185,9 @@ export async function runDurableFinishSideEffects({
       rebuiltMemory = resolved.memory;
       registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
     } catch (error) {
+      // Running on without the processors would skip processOutputResult and send its chunks
+      // unprocessed, so a failed processor rebuild fails the run instead.
+      if (error instanceof DurableProcessorRebuildError) throw error;
       effectiveLogger.error('[DurableAgent] Failed to rebuild finish-time dependencies', {
         agentId: initData.agentId,
         runId,
