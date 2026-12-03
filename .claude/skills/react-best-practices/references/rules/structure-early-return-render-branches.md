@@ -78,13 +78,15 @@ function ThingPanel({ itemId, isDetailOpen }: ThingPanelProps) {
 A component that owns a query MUST branch on its four states with early returns, in this order, each with its own UI:
 
 1. `isPending` → skeleton, with the same footprint as the resolved UI
-2. `error` with no usable data (`error && !data`) → error state
+2. `error` with no usable data → error state
 3. no data — the query completed without a result (`null`/`undefined`, or an empty collection the view has nothing to show for) → empty state
 4. resolved data → the real UI, whose children receive non-optional data
 
+The missing-data check depends on the result shape, so decide it case by case. `!agent` works for the object results in the examples below; a query that can resolve to `false`, `0`, or `''` needs an explicit `=== undefined` check, and a collection may need its own empty check.
+
 Use `isPending`, not `isLoading`, for the first branch. `isPending` stays true until the query has data or an error: while it loads, and also before it runs (disabled, or paused offline). In TanStack Query v5, `isLoading` is `isPending && isFetching`, so it is `false` for a query that hasn't run, which then falls through to the empty state and shows "not found" before any request. The empty state is only for a query that completed without a result. Don't mount a query owner before its inputs exist either: narrow at the caller (`client-request-dedupe`) so a disabled query doesn't sit on a skeleton.
 
-Never merge the empty case into the loading guard. When a query completes without data (an unknown id, a hook that resolves to `null`), `isLoading || !data` keeps the skeleton up forever instead of telling the user there is nothing. Don't drop the error branch either: an error must render its own state, not fall through to the empty state. But guard it with `!data`: when a background refetch fails, TanStack Query sets `error` and keeps the cached `data`, and a bare `if (error)` would replace usable content with an error screen. With cached data, keep rendering the resolved UI and surface the refetch error inline if it matters.
+Never merge the empty case into the loading guard. When a query completes without data (an unknown id, a hook that resolves to `null`), `isLoading || !data` keeps the skeleton up forever instead of telling the user there is nothing. Don't drop the error branch either: an error must render its own state, not fall through to the empty state. But use it only when there is no usable data: when a background refetch fails, TanStack Query sets `error` and keeps the cached `data`, and a bare `if (error)` would replace usable content with an error screen. With cached data, keep rendering the resolved UI and surface the refetch error inline if it matters.
 
 ```tsx
 // Incorrect: an unknown agent shows a skeleton forever, and errors are never shown
