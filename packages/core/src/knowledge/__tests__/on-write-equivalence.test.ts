@@ -183,7 +183,7 @@ describe('a deferred scope is no more destructive than creating at start', () =>
     return !!page && !page.deletedAt && page.body === 'decoy';
   };
 
-  it('a read run reads a page named like an on-write address that start would not defer, as before', async () => {
+  it('a read run reads a page named like a scope address that start would not defer, as before', async () => {
     const { eager, lazy } = await both({ access: owner, pages: [{ key: 'readme', name: 'Readme' }] }, {}, async w => {
       await decoy(w);
       return outcome(w.call('knowledge_read', held, { page: 'proj:p1' }).then(r => ({ body: r.page?.body })));
@@ -388,7 +388,7 @@ describe('a deferred scope refusals leave no scope behind', () => {
     expect(lazy).toEqual({ refused: true, source: true, rows: 0 });
   });
 
-  // Not deferred: no `create`, and not held. Main's merge-into creates it at editor, then refuses on owner.
+  // Not deferred: not held, and no `self` owner rule. Main's merge-into creates it at editor, then refuses on owner.
   for (const withDecoy of [false, true]) {
     it(`merging into a declared, unheld scope${withDecoy ? ' with a page of its name' : ''} is refused as on main`, async () => {
       const w = await world({
