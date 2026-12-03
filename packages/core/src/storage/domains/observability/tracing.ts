@@ -736,6 +736,9 @@ export function toLightSpanRecord(span: SpanRecord): LightSpanRecord {
     inputPreview: lightPreview(span.inputPreview, span.input),
     outputPreview: lightPreview(span.outputPreview, span.output),
     errorPreview: lightPreview(span.errorPreview, span.error),
+    outcome: span.outcome,
+    stopReason: span.stopReason,
+    stopReasonContext: span.stopReasonContext,
     createdAt: span.createdAt,
     updatedAt: span.updatedAt,
   };
@@ -785,6 +788,13 @@ export const lightSpanRecordSchema = z
     inputPreview: inputPreviewField.nullable().optional(),
     outputPreview: outputPreviewField.nullable().optional(),
     errorPreview: errorPreviewField.nullable().optional(),
+
+    // How the span ended, so a trace view can tell a blocked, limited or aborted run from a
+    // success: those runs end without an error. Same fields as the full record; nullish for
+    // stores that don't record them and rows that predate them.
+    outcome: spanRecordSchema.shape.outcome,
+    stopReason: spanRecordSchema.shape.stopReason,
+    stopReasonContext: spanRecordSchema.shape.stopReasonContext,
 
     // Database timestamps
     ...dbTimestamps,

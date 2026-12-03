@@ -1,5 +1,57 @@
 # @mastra/react
 
+## 1.18.0-alpha.1
+
+### Minor Changes
+
+- Added `useAllDatasetVersions`, `useAllDatasets` and `useAllExperiments` to `@mastra/react/hooks/datasets`. Each loads every page of its list, for pickers, filters and summaries that need them all: a dataset's versions, every dataset, every experiment. The list is complete once `hasNextPage` is false. Each stops at a page that fails and keeps the records already loaded, so the caller can keep them usable, show an error and call `refetch` to try again. `useAllDatasets({ enabled: false })` only reads the cache and never loads another page. ([#32307](https://github.com/mastra-ai/mastra/pull/32307))
+
+  ```tsx
+  import { useAllDatasets } from '@mastra/react/hooks/datasets';
+
+  const datasets = useAllDatasets();
+
+  if (datasets.isPending) return <DatasetPickerSkeleton />;
+  if (datasets.error && !datasets.data) return <DatasetPickerError onRetry={() => void datasets.refetch()} />;
+  return (
+    <>
+      <DatasetPicker datasets={datasets.data ?? []} value={datasetId} onValueChange={setDatasetId} />
+      {datasets.error && <DatasetPickerIncomplete onRetry={() => void datasets.refetch()} />}
+    </>
+  );
+  ```
+
+- Added the observability data hooks that `@mastra/playground-ui` used to define. Your app now loads traces, spans and saved views with `@mastra/react` and passes the results to the `@mastra/playground-ui` components, which no longer fetch. ([#32381](https://github.com/mastra-ai/mastra/pull/32381))
+
+  **New in `@mastra/react/hooks/traces`**
+
+  - Lists and charts: `useTracesListSource`, `useSpansListSource`, `useTracesHistogram` and `useSpansHistogram`
+  - Filters and columns: `useTraceFilterSuggestions`, `useSpanFilterSuggestions`, `useTracesCapabilities` and `useTraceColumnsSupport`
+  - Trace details: `useOpenTraceUsage`, `useThreadTraceSpans` and `useTraceAsItemData`
+
+  **New `@mastra/react/hooks/observability` entry**
+
+  - `useSavedViewRecords` lists and writes one page's saved views through your `SavedViewsSource`
+  - `useObservabilityViews`, `useListHeadPoll` and `useListAnchor` keep a live list up to date
+  - The list polling helpers (`mergeHeadRows`, `observabilityListQueryOptions` and the `OBSERVABILITY_LIST_*` constants) and the saved view types (`SavedViewsSource`, `SavedViewRecord`, `SavedViewNameTakenError`)
+
+  ```tsx
+  import { useSavedViewRecords } from '@mastra/react/hooks/observability';
+  import { useTracesListSource } from '@mastra/react/hooks/traces';
+  import { useTracesListRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-request';
+
+  const list = useTracesListSource(useTracesListRequest({ filters, sort, columns, capabilities }));
+  const store = useSavedViewRecords({ source, page: 'traces', queryKeyScope: ['project', projectId] });
+  ```
+
+### Patch Changes
+
+- The Factory board can now load its data before the board list answers. Call `prefetchBoardContent(queryClient, factory, { board, searchParams })` from `@mastra/playground-ui/domains/factory` as soon as the board id is known from the URL: it starts the board's cards, decisions, run queue, session activity, intake routes and filter options under the keys `BoardContent` reads, and loads the board's activity as soon as the filter options answer. `@mastra/react` exports `recentAuditEventsQueryOptions`, the read behind `useRecentAuditEvents`. ([#32348](https://github.com/mastra-ai/mastra/pull/32348))
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/client-js@1.64.0-alpha.1
+
 ## 1.18.0-alpha.0
 
 ### Minor Changes
