@@ -1,0 +1,541 @@
+/**
+ * Followers of an evented run keep receiving it after the process that started it is gone (COR-1690).
+ *
+ * The run is produced: every process that executes a step writes that step's output to the thread stream itself,
+ * and the process that ends the run ends the stream. The process that started it relays nothing, so nothing a
+ * follower receives depends on it staying alive. A run whose producers cannot write what its caller sees stays relayed.
+ *
+ * Each process is its own module registry (its own thread runtime and run registry). They share storage, one server
+ * cache and a broker with one lease table, and the broker delivers every event as a JSON copy, as a broker that reaches
+ * other processes does. The follower runs in a process that neither started nor executed the run.
+ */
+import { EventEmitter } from 'node:events';
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { z } from 'zod/v4';
+
+vi.hoisted(() => {
+  // A dead starting process's lease lapses within a test's patience; renewals run every third of it.
+  process.env.MASTRA_AGENT_THREAD_LEASE_TTL_MS = '300';
+});
+
+import { InMemoryServerCache } from '../../cache';
+import { EventEmitterPubSub } from '../../events/event-emitter';
+import type { Event } from '../../events/types';
+import { killableProcess } from '../../mastra/test-utils/killable-process';
+import { LeasingBrokerConnection } from '../../mastra/test-utils/shared-broker';
+import { InMemoryStore } from '../../storage/mock';
+import { agentThreadStreamTopic } from '../thread-stream-topic';
+
+const RESOURCE = 'produced-user';
+const ANSWER = 'the final answer';
+const PROMPT = 'Inspect, then answer.';
+
+type Published = { process: string; topic: string; type: string; data: any };
+
+/** One process's broker connection. It delivers JSON copies and records what it publishes. */
+class ProcessConnection extends LeasingBrokerConnection {
+  constructor(
+    readonly name: string,
+    emitter: EventEmitter,
+    leases: EventEmitterPubSub,
+    readonly published: Published[],
+  ) {
+    super(emitter, false, leases);
+  }
+
+  /** Publish a JSON copy, so no other process shares an object with this one, and record it. */
+  override async publish(topic: string, event: Omit<Event, 'id' | 'createdAt'>, options?: { localOnly?: boolean }) {
+    const copy = JSON.parse(JSON.stringify(event)) as Omit<Event, 'id' | 'createdAt'>;
+    const type = (copy.data as { type?: string } | undefined)?.type ?? copy.type;
+    if (!options?.localOnly) this.published.push({ process: this.name, topic, type, data: copy.data });
+    return super.publish(topic, copy, options);
+  }
+}
+
+type ModelScript = {
+  /** How many `inspect` calls the model makes, one per step, before it answers. */
+  toolCalls?: number;
+  /** After the `inspect` calls, the model calls `step`, which needs approval. */
+  approval?: boolean;
+  /** The answer call fails instead of answering. */
+  failAnswer?: boolean;
+};
+
+/**
+ * Processes running one agent. Its model calls `inspect` the scripted number of times, one step each, then answers;
+ * it picks its next move from the tool results in the prompt, so whichever process runs a step makes the same one.
+ * Every tool call waits until the tools are open (`openTools`), so a test can act while the run is mid-flight.
+ */
+async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
+  const { toolCalls = 1, approval = false, failAnswer = false } = script;
+  const emitter = new EventEmitter();
+  emitter.setMaxListeners(0);
+  const leases = new EventEmitterPubSub();
+  const storage = new InMemoryStore();
+  // One server cache for every process, as a deployment shares one: per-process caches number the run log on their
+  // own, and a reader then drops a frame another process numbered lower (COR-1630).
+  const cache = new InMemoryServerCache();
+  const published: Published[] = [];
+  let toolGate = Promise.withResolvers<void>();
+  const executions: Array<{ tool: string; process: string }> = [];
+  const model = new MockLanguageModelV2({
+    doStream: async ({ prompt }) => {
+      const results = prompt.flatMap(message =>
+        message.role === 'tool' ? message.content.filter(part => part.type === 'tool-result') : [],
+      ).length;
+      const toolName = results < toolCalls ? 'inspect' : approval && results === toolCalls ? 'step' : undefined;
+      if (!toolName && failAnswer) throw new Error('the model is unavailable');
+      return {
+        stream: convertArrayToReadableStream([
+          { type: 'stream-start', warnings: [] },
+          ...(toolName
+            ? [{ type: 'tool-call' as const, toolCallId: `call-${toolName}-${results}`, toolName, input: '{}' }]
+            : [
+                { type: 'text-start' as const, id: 'text' },
+                { type: 'text-delta' as const, id: 'text', delta: ANSWER },
+                { type: 'text-end' as const, id: 'text' },
+              ]),
+          {
+            type: 'finish',
+            finishReason: toolName ? 'tool-calls' : 'stop',
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          },
+        ]),
+      };
+    },
+  });
+  const instances: Array<{ mastra: { shutdown: () => Promise<void> }; revive: () => void }> = [];
+
+  /**
+   * Boot a process: a fresh module registry sharing only storage, the cache and the broker. Its agent runs on the
+   * evented engine, or with `engine: 'default'` on the default durable engine, or as a plain agent with `'plain'`.
+   * `tripwireOn` gives the agent an output processor that blocks text containing it.
+   */
+  async function boot(
+    name: string,
+    {
+      workers,
+      engine = 'evented',
+      tripwireOn,
+    }: { workers: boolean; engine?: 'evented' | 'default' | 'plain'; tripwireOn?: string },
+  ) {
+    vi.resetModules();
+    const { Mastra } = await import('../../mastra');
+    const { Agent } = await import('../agent');
+    const { createTool } = await import('../../tools');
+    const { MockMemory } = await import('../../memory/mock');
+    const connection = new ProcessConnection(name, emitter, leases, published);
+    const process = killableProcess({ storage: fencing ? storage : withoutRunFencing(storage), pubsub: connection });
+    const tool = (id: string, requireApproval: boolean) =>
+      createTool({
+        id,
+        description: `Do ${id}`,
+        inputSchema: z.object({}),
+        requireApproval,
+        execute: async () => {
+          executions.push({ tool: id, process: name });
+          await toolGate.promise;
+          return { done: true };
+        },
+      });
+    const agent = new Agent({
+      id: 'agent',
+      name: 'agent',
+      instructions: 'Answer.',
+      model,
+      memory: new MockMemory({ storage: process.storage as InMemoryStore }),
+      tools: { inspect: tool('inspect', false), step: tool('step', true) },
+      ...(tripwireOn
+        ? {
+            outputProcessors: [
+              {
+                id: 'blocker',
+                processOutputStream: async ({ part, abort }: any) => {
+                  if (part.type === 'text-delta' && part.payload.text.includes(tripwireOn)) abort('blocked');
+                  return part;
+                },
+              },
+            ],
+          }
+        : {}),
+    });
+    const mastra = new Mastra({
+      agents: { agent },
+      ...(engine === 'plain' ? {} : { durable: { executionEngine: engine } }),
+      storage: process.storage,
+      pubsub: process.pubsub,
+      cache,
+      ...(workers ? {} : { workers: false }),
+      logger: false,
+    });
+    instances.push({ mastra, revive: process.revive });
+    if (workers) await mastra.startWorkers();
+    return { name, connection, kill: process.kill, agent: mastra.getAgent('agent') as any };
+  }
+
+  onTestFinished(async () => {
+    toolGate.resolve();
+    for (const { mastra, revive } of instances) {
+      revive();
+      await mastra.shutdown().catch(() => {});
+    }
+  });
+
+  const threadId = `thread-${crypto.randomUUID()}`;
+  const threadTopic = agentThreadStreamTopic(RESOURCE, threadId);
+  return {
+    boot,
+    threadId,
+    openTools: () => toolGate.resolve(),
+    executions,
+    /** The thread events any process published, in the order the broker received them. */
+    threadEvents: () => published.filter(event => event.topic === threadTopic),
+  };
+}
+
+/** The store with a workflows domain that does not fence run writes, as several adapters do. */
+function withoutRunFencing(storage: InMemoryStore): InMemoryStore {
+  return new Proxy(storage, {
+    get(target, prop) {
+      if (prop === 'getStore') {
+        return async (name: string) => {
+          const domain = await target.getStore(name as never);
+          if (name !== 'workflows' || !domain) return domain;
+          return new Proxy(domain as object, {
+            get(object, key) {
+              if (key === 'supportsRunFencing') return () => false;
+              const value = Reflect.get(object, key, object);
+              return typeof value === 'function' ? value.bind(object) : value;
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/** Read a stream to its end in the background, keeping its parts. */
+function drain(output: { fullStream: AsyncIterable<any> }) {
+  const parts: any[] = [];
+  const done = (async () => {
+    try {
+      for await (const part of output.fullStream) parts.push(part);
+    } catch (error) {
+      parts.push({ type: 'thrown', error });
+    }
+  })();
+  return { parts, done };
+}
+
+/** Follow the thread from `agent`'s process with run statuses, keeping every part a session would show. */
+async function follow(agent: any, threadId: string) {
+  const subscription = await agent.subscribeToThread({ resourceId: RESOURCE, threadId, withRunStatus: true });
+  const parts: any[] = [];
+  void (async () => {
+    for await (const part of subscription.stream) parts.push(part);
+  })();
+  onTestFinished(() => subscription.unsubscribe());
+  const ofType = (type: string) => parts.filter(part => part.type === type);
+  return {
+    parts,
+    statuses: () => ofType('thread-run-status').map(part => part.payload.status),
+    texts: () => ofType('text-delta').map(part => part.payload?.text),
+    toolCalls: () => ofType('tool-call').map(part => part.payload?.toolCallId),
+    types: () => parts.map(part => part.type),
+  };
+}
+
+/** Start a run of the agent on the thread and read it in the background. */
+async function startRun(agent: any, threadId: string, options: Record<string, unknown> = {}) {
+  const output = await agent.stream(PROMPT, { memory: { thread: threadId, resource: RESOURCE }, ...options });
+  return { runId: output.runId as string, reader: drain(output) };
+}
+
+/** Wait for a fact a follower or the run reaches, as long as a slow machine may need. */
+const waitFor = (assertion: () => void | Promise<void>) => vi.waitFor(assertion, { timeout: 20_000, interval: 20 });
+
+/** Every `stream-part` a process published to the thread, with the source it named. */
+const streamParts = (c: Awaited<ReturnType<typeof cluster>>) =>
+  c.threadEvents().filter(event => event.type === 'stream-part');
+
+describe('a produced run whose starting process is gone', () => {
+  // The incident: a deploy took down the process that started the run while it executed on a worker. Followers
+  // reported `Thread run … lost its lease before publishing a terminal event` and got nothing more.
+  it('a follower that joined mid-run gets the rest once and the run succeeds', async () => {
+    const c = await cluster({ toolCalls: 2 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toEqual([{ tool: 'inspect', process: 'worker' }]));
+    api.kill();
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    expect(follower.texts()).toEqual([ANSWER]);
+    // The call in flight when the follower joined, and the one after it, each once.
+    expect(follower.toolCalls()).toEqual(['call-inspect-1']);
+    expect(follower.parts.filter(part => part.type === 'tool-result').map(part => part.payload.toolCallId)).toEqual([
+      'call-inspect-0',
+      'call-inspect-1',
+    ]);
+    expect(follower.statuses()).toEqual(['success']);
+    expect(follower.parts.filter(part => part.type === 'error')).toEqual([]);
+    // Nothing the follower got came from the dead process after it died: the worker wrote every part.
+    const registered = c.threadEvents().find(event => event.type === 'run-registered')!;
+    expect(registered).toMatchObject({ process: 'api', data: { mode: 'produced' } });
+  }, 60_000);
+
+  it('a follower gets the whole run when the starting process dies before any output', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    api.kill();
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    expect(follower.types().filter(type => type === 'start')).toHaveLength(1);
+    expect(follower.toolCalls()).toEqual(['call-inspect-0']);
+    expect(follower.texts()).toEqual([ANSWER]);
+    expect(follower.statuses()).toEqual(['success']);
+  }, 60_000);
+
+  // The 2026-12-02 beta case: the starting process exited near the start, and the run went on to make 30 more tool
+  // calls elsewhere. Followers saw none of them.
+  it('a follower sees every later tool call of a long run live, and its end', async () => {
+    const c = await cluster({ toolCalls: 30 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    await startRun(api.agent, c.threadId, { maxSteps: 40 });
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    api.kill();
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    expect(follower.toolCalls()).toEqual(Array.from({ length: 30 }, (_, index) => `call-inspect-${index}`));
+    expect(follower.texts()).toEqual([ANSWER]);
+    expect(follower.statuses()).toEqual(['success']);
+  }, 90_000);
+
+  it('a follower gets the approval prompt and the suspension, then the rest once another process answers', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const api = await c.boot('api', { workers: false });
+    const worker = await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    api.kill();
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toContain('suspended'));
+    expect(
+      follower.parts.filter(part => part.type === 'tool-call-approval').map(part => part.payload.toolCallId),
+    ).toEqual(['call-step-1']);
+    // The worker's step parked the run; the dead process published nothing.
+    expect(
+      c
+        .threadEvents()
+        .filter(event => event.type === 'run-suspended')
+        .map(event => event.process),
+    ).not.toContain('api');
+
+    const resumed = drain(await worker.agent.approveToolCall({ runId, toolCallId: 'call-step-1' }));
+    await resumed.done;
+    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    expect(follower.texts()).toEqual([ANSWER]);
+    expect(follower.parts.filter(part => part.type === 'tool-result').map(part => part.payload.toolCallId)).toEqual([
+      'call-inspect-0',
+      'call-step-1',
+    ]);
+  }, 60_000);
+
+  it('a follower gets the error and the failed end of a run whose model fails', async () => {
+    const c = await cluster({ toolCalls: 1, failAnswer: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    await startRun(api.agent, c.threadId, { modelSettings: { maxRetries: 0 } });
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    api.kill();
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toContain('failed'));
+    expect(follower.parts.filter(part => part.type === 'error').length).toBeGreaterThan(0);
+    expect(follower.texts()).toEqual([]);
+    expect(follower.statuses()).toEqual(['failed']);
+  }, 60_000);
+
+  // A reader stops at the first `tripwire` chunk. A follower that joins after the tripwire part has nothing to stop
+  // at, so the producers write nothing of the stream after it: no step-finish, no finish.
+  it('a follower gets the tripwire and nothing of the run after it', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false, tripwireOn: ANSWER });
+    await c.boot('worker', { workers: true, tripwireOn: ANSWER });
+    const session = await c.boot('session', { workers: false, tripwireOn: ANSWER });
+    const follower = await follow(session.agent, c.threadId);
+
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    api.kill();
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toContain('failed'));
+    const written = streamParts(c).map(event => event.data.part.type);
+    const tripwire = written.indexOf('tripwire');
+    expect(tripwire).toBeGreaterThan(-1);
+    expect(written.slice(tripwire + 1)).toEqual([]);
+    expect(follower.types()).toContain('tripwire');
+    expect(follower.texts()).toEqual([]);
+  }, 60_000);
+});
+
+describe('a produced run on a store without run fencing', () => {
+  // Without run fencing no settle runs; the worker that handled the run's end ends the stream instead.
+  it('a follower gets the output and one end', async () => {
+    const c = await cluster({ toolCalls: 1 }, { fencing: false });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    expect(follower.texts()).toEqual([ANSWER]);
+    expect(follower.toolCalls()).toEqual(['call-inspect-0']);
+    expect(follower.statuses()).toEqual(['success']);
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed');
+    expect(ends.map(event => event.process)).toEqual(['worker']);
+  }, 60_000);
+});
+
+describe('runs that stay relayed', () => {
+  /** The thread events show a relayed run: no mode on its registration, and its parts from the starting runtime. */
+  function expectRelayed(c: Awaited<ReturnType<typeof cluster>>) {
+    const registrations = c.threadEvents().filter(event => event.type === 'run-registered');
+    expect(registrations.length).toBeGreaterThan(0);
+    for (const registration of registrations) expect(registration.data.mode).toBeUndefined();
+    const parts = streamParts(c);
+    expect(parts.length).toBeGreaterThan(0);
+    for (const part of parts) expect(part.process).toBe('api');
+    for (const part of parts) expect(String(part.data.sourceId)).not.toMatch(/^exec:/);
+  }
+
+  it.each(['plain', 'default'] as const)(
+    'a %s run is relayed by the process that started it',
+    async engine => {
+      const c = await cluster({ toolCalls: 1 });
+      const api = await c.boot('api', { workers: true, engine });
+      const session = await c.boot('session', { workers: false, engine });
+      const follower = await follow(session.agent, c.threadId);
+      c.openTools();
+
+      const { reader } = await startRun(api.agent, c.threadId);
+      await reader.done;
+      await waitFor(() => expect(follower.statuses()).toContain('success'));
+      expect(follower.texts()).toEqual([ANSWER]);
+      expectRelayed(c);
+    },
+    60_000,
+  );
+
+  // The caller's processors are closures only the starting process holds. Its reader applies them to every chunk, so
+  // only its relay can give followers what the caller sees.
+  it('an evented run whose call passed its own output processors is relayed, and followers see them applied', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const shout = {
+      id: 'shout',
+      processOutputStream: async ({ part }: any) =>
+        part.type === 'text-delta'
+          ? { ...part, payload: { ...part.payload, text: part.payload.text.toUpperCase() } }
+          : part,
+    };
+    const { reader } = await startRun(api.agent, c.threadId, { outputProcessors: [shout] });
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    expect(follower.texts()).toEqual([ANSWER.toUpperCase()]);
+    expectRelayed(c);
+  }, 60_000);
+});
+
+describe('an evented run on a pubsub that stays in one process', () => {
+  it('is relayed', async () => {
+    vi.resetModules();
+    const { Mastra } = await import('../../mastra');
+    const { Agent } = await import('../agent');
+    const { MockMemory } = await import('../../memory/mock');
+    const { EventEmitterPubSub: LocalPubSub } = await import('../../events/event-emitter');
+    const storage = new InMemoryStore();
+    const pubsub = new LocalPubSub();
+    const published: Array<{ topic: string; data: any }> = [];
+    const publish = pubsub.publish.bind(pubsub);
+    pubsub.publish = async (topic, event, options) => {
+      published.push({ topic, data: event.data });
+      return publish(topic, event, options);
+    };
+    const agent = new Agent({
+      id: 'agent',
+      name: 'agent',
+      instructions: 'Answer.',
+      model: new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: convertArrayToReadableStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 'text' },
+            { type: 'text-delta', id: 'text', delta: ANSWER },
+            { type: 'text-end', id: 'text' },
+            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+          ]),
+        }),
+      }),
+      memory: new MockMemory({ storage }),
+    });
+    const mastra = new Mastra({
+      agents: { agent },
+      durable: { executionEngine: 'evented' },
+      storage,
+      pubsub,
+      logger: false,
+    });
+    onTestFinished(() => mastra.shutdown());
+    await mastra.startWorkers();
+    const threadId = `thread-${crypto.randomUUID()}`;
+    const evented = mastra.getAgent('agent') as any;
+    const follower = await follow(evented, threadId);
+
+    const { reader } = await startRun(evented, threadId);
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    expect(follower.texts()).toEqual([ANSWER]);
+    const threadTopic = agentThreadStreamTopic(RESOURCE, threadId);
+    const registration = published.find(event => event.topic === threadTopic && event.data?.type === 'run-registered');
+    expect(registration?.data.mode).toBeUndefined();
+    const parts = published.filter(event => event.topic === threadTopic && event.data?.type === 'stream-part');
+    expect(parts.length).toBeGreaterThan(0);
+    for (const part of parts) expect(String(part.data.sourceId)).not.toMatch(/^exec:/);
+  }, 30_000);
+});
