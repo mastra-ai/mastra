@@ -84,7 +84,7 @@ export function SourcesColumn({
                   </Txt>
                 </span>
               ))}
-              {pending && <SkeletonText line="text-caption" className="h-3 w-24 motion-reduce:before:animate-none" />}
+              {pending && <SkeletonText line="text-caption" className="h-3 w-24" />}
               {!pending && !error && lane.sources.length === 0 && (
                 <Txt as="span" variant="caption" tone="muted">
                   No source connected

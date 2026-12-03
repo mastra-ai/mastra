@@ -1,5 +1,6 @@
 import type { StoredSkillResponse } from '@mastra/client-js';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowInbox } from '@mastra/playground-ui/icons/central/IconArrowInbox';
@@ -144,14 +145,17 @@ export function SkillBuilderList({ skills, search, onSkillClick, showFavorites =
 
 export function SkillBuilderListSkeleton({ rows = 4 }: { rows?: number }) {
   return (
-    <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background">
+    <div
+      role="status"
+      aria-label="Loading skills"
+      className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background"
+    >
       {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} className="flex items-center gap-4 px-4 py-3">
-          <div className="min-w-0 flex-1 space-y-2">
-            <div className="h-3.5 w-48 animate-pulse rounded bg-card" />
-            <div className="h-3 w-72 max-w-full animate-pulse rounded bg-card" />
+        <div key={i} aria-hidden className="flex items-center gap-4 px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <SkeletonText line="text-body" className="w-48 max-w-full" />
+            <SkeletonText line="text-caption mt-0.5" className="h-3 w-72 max-w-full" />
           </div>
-          <div className="h-3 w-16 animate-pulse rounded bg-card" />
         </div>
       ))}
     </div>

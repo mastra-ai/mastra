@@ -1,4 +1,5 @@
 import React from 'react';
+import { SkeletonText } from '@/ds/components/Skeleton/skeleton-text';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/lib/utils';
 
@@ -40,12 +41,10 @@ export function MainHeaderRoot({
         as="h1"
         variant="heading"
         tone="ink"
-        className={cn('flex items-center gap-2', '[&>svg]:size-6 [&>svg]:text-muted-foreground', {
-          'w-60 max-w-[50%] animate-pulse rounded-md bg-muted': titleIsLoading,
-        })}
+        className="flex items-center gap-2 [&>svg]:size-6 [&>svg]:text-muted-foreground"
       >
         {titleIsLoading ? (
-          <>&nbsp;</>
+          <SkeletonText line="" className="h-4 w-60 max-w-full" />
         ) : (
           <>
             {icon && icon} {title}
@@ -56,11 +55,9 @@ export function MainHeaderRoot({
         <Txt
           variant="caption"
           tone="muted"
-          className={cn('m-0', {
-            'w-[40rem] max-w-[80%] animate-pulse rounded-md bg-muted': descriptionIsLoading,
-          })}
+          className="m-0"
         >
-          {descriptionIsLoading ? <>&nbsp;</> : description}
+          {descriptionIsLoading ? <SkeletonText line="" className="h-3 w-120 max-w-full" /> : description}
         </Txt>
       )}
     </header>

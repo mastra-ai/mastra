@@ -58,7 +58,7 @@ export function ModelRoutingView({
             onValueChange={next => onPickScope?.(next)}
           />
         ) : (
-          loading && <Skeleton className="h-control-md w-72 rounded-full motion-reduce:before:animate-none" />
+          loading && <Skeleton className="h-control-md w-72 rounded-full" />
         )
       }
     >

@@ -52,8 +52,8 @@ export function FileFinderResults({ workspacePath, finder, changes }: FileFinder
     return (
       <SkeletonRows label="Indexing files" rows={8} className="gap-0 p-1.5">
         <div aria-hidden className={resultRowClass}>
-          <Skeleton className="size-icon-sm shrink-0 rounded-sm motion-reduce:before:animate-none" />
-          <Skeleton className="h-3 w-1/2 motion-reduce:before:animate-none" />
+          <Skeleton className="size-icon-sm shrink-0 rounded-sm" />
+          <Skeleton className="h-3 w-1/2" />
         </div>
       </SkeletonRows>
     );

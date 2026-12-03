@@ -1,3 +1,4 @@
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { GithubIcon } from '@mastra/playground-ui/icons/GithubIcon';
@@ -38,9 +39,12 @@ export function TemplatesList({ templates, linkComponent, className, isLoading }
 
   if (isLoading) {
     return (
-      <div className={cn('grid gap-y-4', className)}>
-        {Array.from({ length: 5 }).map((_, index) => (
-          <div key={index} className="h-16 animate-pulse rounded-lg bg-card" />
+      <div role="status" aria-label="Loading templates" className={cn('grid gap-y-4', className)}>
+        {['w-48', 'w-40', 'w-56', 'w-44', 'w-52'].map(width => (
+          <div key={width} aria-hidden className={cn(raisedSurfaceStyle, 'grid gap-0.5 rounded-lg px-4 py-3')}>
+            <SkeletonText className={width} />
+            <SkeletonText className="w-3/4 max-w-120" />
+          </div>
         ))}
       </div>
     );

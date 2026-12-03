@@ -17,22 +17,20 @@ import { KnowledgeDetailSection, PeekCount } from './KnowledgePageDetail';
 import { DataKeysAndValues } from '@/ds/components/DataKeysAndValues';
 import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { cn } from '@/lib/utils';
-
-const bar = 'motion-reduce:before:animate-none';
 const NOTES = [0, 1];
 const DETAILS = ['w-12', 'w-14', 'w-12', 'w-10'];
 
 function NoteSkeleton({ compact }: { compact?: boolean }) {
   return (
     <div className={KNOWLEDGE_NOTE[compact ? 'compact' : 'full']}>
-      {compact ? null : <Skeleton className={cn('size-6 shrink-0 rounded-full', bar)} />}
+      {compact ? null : <Skeleton className="size-6 shrink-0 rounded-full" />}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex items-center gap-2">
-          <SkeletonText line="text-label" className={cn('w-24', bar)} />
-          <SkeletonText line="text-caption" className={cn('w-10', bar)} />
+          <SkeletonText line="text-label" className="w-24" />
+          <SkeletonText line="text-caption" className="w-10" />
         </div>
-        <SkeletonText line="text-body" className={cn('w-full', bar)} />
-        <SkeletonText line="text-body" className={cn('w-2/3', bar)} />
+        <SkeletonText line="text-body" className="w-full" />
+        <SkeletonText line="text-body" className="w-2/3" />
       </div>
     </div>
   );
@@ -54,14 +52,14 @@ function PageBodySkeleton() {
   return (
     <div className="flex max-w-3xl flex-col">
       {BODY_LINES.map(width => (
-        <SkeletonText key={width} line="text-body leading-6" className={cn(width, bar)} />
+        <SkeletonText key={width} line="text-body leading-6" className={width} />
       ))}
     </div>
   );
 }
 
 function PeekSkeleton() {
-  const count = <Skeleton className={cn('inline-block h-3.5 w-4 align-middle', bar)} />;
+  const count = <Skeleton className="inline-block h-3.5 w-4 align-middle" />;
   return (
     <div className={KNOWLEDGE_PEEK_BODY}>
       <dl className={KNOWLEDGE_PEEK_COUNTS}>
@@ -88,10 +86,10 @@ function FullSkeleton() {
             {DETAILS.map((width, index) => (
               <Fragment key={index}>
                 <DataKeysAndValues.Key>
-                  <SkeletonText className={cn(width, bar)} />
+                  <SkeletonText className={width} />
                 </DataKeysAndValues.Key>
                 <DataKeysAndValues.Value>
-                  <SkeletonText className={cn('w-20', bar)} />
+                  <SkeletonText className="w-20" />
                 </DataKeysAndValues.Value>
               </Fragment>
             ))}
@@ -107,18 +105,18 @@ export function KnowledgePageSkeleton({ compact }: { compact?: boolean }) {
     <div role="status" aria-label="Loading page" className={KNOWLEDGE_PAGE_ARTICLE}>
       <div className={KNOWLEDGE_PAGE_HEADER[compact ? 'compact' : 'full']}>
         <div className="flex h-7 items-center">
-          <Skeleton className={cn('h-3.5 w-40', bar)} />
+          <Skeleton className="h-3.5 w-40" />
         </div>
         <div className="flex flex-col gap-2">
           {compact ? null : (
             <div className="flex min-w-0 items-center gap-2">
-              <SkeletonText line="text-title" className={cn('h-4 w-48', bar)} />
-              <Skeleton className={cn('h-5 w-6', bar)} />
+              <SkeletonText line="text-title" className="h-4 w-48" />
+              <Skeleton className="h-5 w-6" />
             </div>
           )}
           <div className={KNOWLEDGE_PAGE_BADGES}>
-            <Skeleton className={cn('h-5 w-10', bar)} />
-            {compact ? <SkeletonText line="text-caption" className={cn('w-40', bar)} /> : null}
+            <Skeleton className="h-5 w-10" />
+            {compact ? <SkeletonText line="text-caption" className="w-40" /> : null}
           </div>
         </div>
       </div>

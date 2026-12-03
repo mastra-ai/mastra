@@ -4,6 +4,7 @@ import type { DataListFit, DataListVariant } from './data-list-root';
 import { DataListTop } from './data-list-top';
 import { DataListTopCell } from './data-list-top-cell';
 import { dataListRowOuterStyles, splitColumns } from './shared';
+import { Skeleton } from '@/ds/components/Skeleton/skeleton';
 import { cn } from '@/lib/utils';
 
 const widths = ['75%', '50%', '65%', '90%', '60%', '80%'] as const;
@@ -17,12 +18,7 @@ export type DataListSkeletonProps = {
 };
 
 function SkeletonBar({ width, className }: { width: string; className?: string }) {
-  return (
-    <div
-      className={cn('h-4 animate-pulse rounded-lg bg-(--data-list-background) text-transparent select-none', className)}
-      style={{ width }}
-    />
-  );
+  return <Skeleton aria-hidden className={cn('h-3.5', className)} style={{ width }} />;
 }
 
 export type DataListSkeletonRowsProps = {

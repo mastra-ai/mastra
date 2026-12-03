@@ -83,7 +83,7 @@ export function BoardPhaseSetupCard({
       arrivals={
         <>
           {rulesLoading ? (
-            <SkeletonText line="text-caption" className="h-3 w-24 motion-reduce:before:animate-none" />
+            <SkeletonText line="text-caption" className="h-3 w-24" />
           ) : arriving === undefined ? (
             <Muted>Rules didn’t load</Muted>
           ) : arriving.length === 0 ? (

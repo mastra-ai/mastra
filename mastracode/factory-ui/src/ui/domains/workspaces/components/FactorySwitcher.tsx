@@ -42,7 +42,7 @@ export function FactorySwitcher() {
           <Skeleton
             role="status"
             aria-label="Loading factory"
-            className="h-3.5 w-24 motion-reduce:before:animate-none"
+            className="h-3.5 w-24"
           />
         ) : (
           <Txt tone="ink" as="span" variant="caption" className="min-w-0 truncate">

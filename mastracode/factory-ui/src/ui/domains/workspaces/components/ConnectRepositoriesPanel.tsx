@@ -70,12 +70,12 @@ export function ConnectRepositoriesPanel({ factory }: { factory: FactoryProject 
                 media={
                   <>
                     <span className="size-control-sm shrink-0" />
-                    <Skeleton className="size-avatar-md shrink-0 rounded-lg motion-reduce:before:animate-none" />
+                    <Skeleton className="size-avatar-md shrink-0 rounded-lg" />
                   </>
                 }
-                title={<SkeletonText line="text-label" className="w-32 motion-reduce:before:animate-none" />}
+                title={<SkeletonText line="text-label" className="w-32" />}
               >
-                <Skeleton className="h-control-sm w-20 rounded-full motion-reduce:before:animate-none" />
+                <Skeleton className="h-control-sm w-20 rounded-full" />
               </SettingsItem>
             }
           />

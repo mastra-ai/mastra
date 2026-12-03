@@ -27,9 +27,9 @@ export function SidebarSettingsLink() {
         aria-label="Checking sign-in"
         render={
           <div aria-hidden className="pointer-events-none">
-            <Skeleton className="size-icon-md shrink-0 rounded-full motion-reduce:before:animate-none" />
+            <Skeleton className="size-icon-md shrink-0 rounded-full" />
             <Sidebar.NavLabel>
-              <Skeleton className="h-3 w-24 max-w-full motion-reduce:before:animate-none" />
+              <Skeleton className="h-3 w-24 max-w-full" />
             </Sidebar.NavLabel>
           </div>
         }

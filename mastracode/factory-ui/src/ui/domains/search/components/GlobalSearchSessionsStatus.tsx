@@ -6,10 +6,10 @@ import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/Ic
 function LoadingSessionsRow() {
   return (
     <div role="status" aria-label="Loading sessions" className="flex items-start gap-3 px-2.25 py-1.75">
-      <Skeleton className="mt-0.5 size-4 shrink-0 motion-reduce:before:animate-none" />
+      <Skeleton className="mt-0.5 size-4 shrink-0" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <SkeletonText line="text-label" className="h-3 w-40 max-w-full motion-reduce:before:animate-none" />
-        <SkeletonText line="text-meta" className="h-2.5 w-64 max-w-full motion-reduce:before:animate-none" />
+        <SkeletonText line="text-label" className="h-3 w-40 max-w-full" />
+        <SkeletonText line="text-meta" className="h-2.5 w-64 max-w-full" />
       </div>
       <Txt as="span" variant="meta" className="sr-only">
         Loading sessions

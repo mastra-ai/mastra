@@ -335,7 +335,7 @@ export function WorkspaceChangesCard({
           <Txt as="span" variant="caption" tone="muted" className="shrink-0">
             Reading changes
           </Txt>
-          <Skeleton aria-hidden className="h-3 w-16 motion-reduce:before:animate-none" />
+          <Skeleton aria-hidden className="h-3 w-16" />
           {chevron}
         </span>
       ) : null}
@@ -353,8 +353,8 @@ export function WorkspaceChangesCardSkeleton() {
   return (
     <div aria-hidden className={cardSurfaceClass}>
       <span className="flex h-7 items-center gap-1.5">
-        <Skeleton className="size-icon-sm shrink-0 rounded-full motion-reduce:before:animate-none" />
-        <Skeleton className="h-3 w-1/4 motion-reduce:before:animate-none" />
+        <Skeleton className="size-icon-sm shrink-0 rounded-full" />
+        <Skeleton className="h-3 w-1/4" />
         {chevron}
       </span>
     </div>

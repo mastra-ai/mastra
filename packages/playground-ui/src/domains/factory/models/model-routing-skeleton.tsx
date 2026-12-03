@@ -16,7 +16,7 @@ export function ModelRoutingSkeleton({ providers }: { providers?: ReactNode }) {
           <section>
             <header className={DEFAULTS_HEADER_CLASS}>
               <DefaultsIdentity defaults={defaults} />
-              <Skeleton className="ml-auto h-6 w-28 rounded-md motion-reduce:before:animate-none" />
+              <Skeleton className="ml-auto h-6 w-28 rounded-md" />
             </header>
             <div className={DEFAULTS_CONTENT_CLASS}>
               <ModelPackListSkeleton label="Loading model packs" />

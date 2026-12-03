@@ -64,7 +64,7 @@ export function PhaseModel({
   if (modelPacks.status === 'loading') {
     return (
       <PanelRow label={LABEL}>
-        <Skeleton className="h-5 w-24 motion-reduce:before:animate-none" />
+        <Skeleton className="h-5 w-24" />
       </PanelRow>
     );
   }

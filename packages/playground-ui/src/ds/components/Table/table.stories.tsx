@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { Badge } from '../Badge';
 import { Cell, TxtCell, DateTimeCell, EntryCell } from './Cells';
 import { Table, Thead, Th, Tbody, Row } from './Table';
+import { TableSkeletonRows } from './table-skeleton-rows';
 import { ActionRow } from '@/ds/components/ActionRow';
 import { Button } from '@/ds/components/Button/Button';
 import { Combobox } from '@/ds/components/Combobox/combobox';
@@ -21,7 +22,6 @@ import { PropertyFilterApplied } from '@/ds/components/PropertyFilter/property-f
 import { PropertyFilterCreator } from '@/ds/components/PropertyFilter/property-filter-creator';
 import type { PropertyFilterField, PropertyFilterToken } from '@/ds/components/PropertyFilter/types';
 import { SearchInput, listSearchProps } from '@/ds/components/SearchInput';
-import { SkeletonText } from '@/ds/components/Skeleton/skeleton-text';
 import { Switch } from '@/ds/components/Switch/switch';
 import { Txt } from '@/ds/components/Txt/Txt';
 import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
@@ -729,14 +729,12 @@ export const InsetEmpty: Story = {
   ),
 };
 
-const LOADING_ROW_IDS = ['loading-1', 'loading-2', 'loading-3'];
-
 export const InsetLoading: Story = {
   parameters: {
     layout: 'padded',
     docs: {
       description: {
-        story: 'The real header renders right away. SkeletonText fills each cell, and aria-busy is set while loading.',
+        story: 'The real header renders right away. `TableSkeletonRows` fills the body, and aria-busy is set while loading.',
       },
     },
   },
@@ -746,15 +744,7 @@ export const InsetLoading: Story = {
       <Table variant="inset" aria-labelledby="credit-history-loading" aria-busy>
         <CreditHeader />
         <Table.Body>
-          {LOADING_ROW_IDS.map(id => (
-            <Table.Row key={id}>
-              {Array.from({ length: CREDIT_COLUMN_COUNT }, (_, column) => (
-                <Table.Cell key={column}>
-                  <SkeletonText className="w-16" />
-                </Table.Cell>
-              ))}
-            </Table.Row>
-          ))}
+          <TableSkeletonRows columns={CREDIT_COLUMN_COUNT} />
         </Table.Body>
       </Table>
     </div>

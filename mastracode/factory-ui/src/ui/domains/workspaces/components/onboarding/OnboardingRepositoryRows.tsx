@@ -44,10 +44,10 @@ export function OnboardingRepositoryRows({
     return (
       <SkeletonRows label={`Loading ${host} repositories`} rows={3} className="gap-0.5">
         <div aria-hidden className={REPOSITORY_ROW}>
-          <Skeleton className="size-4 shrink-0 rounded-full motion-reduce:before:animate-none" />
+          <Skeleton className="size-4 shrink-0 rounded-full" />
           <span className="min-w-0 flex-1">
-            <SkeletonText line="text-caption" className="w-40 motion-reduce:before:animate-none" />
-            <SkeletonText line="text-meta" className="mt-0.5 w-20 motion-reduce:before:animate-none" />
+            <SkeletonText line="text-caption" className="w-40" />
+            <SkeletonText line="text-meta" className="mt-0.5 w-20" />
           </span>
         </div>
       </SkeletonRows>

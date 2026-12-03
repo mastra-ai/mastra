@@ -23,11 +23,11 @@ export function ProviderRowsSkeleton({ description }: { description?: string }) 
       <ProviderRows aria-hidden>
         {[0, 1].map(index => (
           <li key={index} className={CONNECTED_ROW_CLASS}>
-            <Skeleton className="size-icon-md shrink-0 rounded-sm motion-reduce:before:animate-none" />
+            <Skeleton className="size-icon-md shrink-0 rounded-sm" />
             <span className="flex min-w-0 flex-1">
-              <SkeletonText line="text-caption" className="w-32 motion-reduce:before:animate-none" />
+              <SkeletonText line="text-caption" className="w-32" />
             </span>
-            <SkeletonText line="text-meta" className="w-16 motion-reduce:before:animate-none" />
+            <SkeletonText line="text-meta" className="w-16" />
             <span className="size-control-sm shrink-0" />
           </li>
         ))}

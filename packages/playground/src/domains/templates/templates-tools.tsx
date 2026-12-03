@@ -1,6 +1,7 @@
 import { ClearFiltersButton } from '@mastra/playground-ui/components/ClearFiltersButton';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { cn } from '@mastra/playground-ui/utils/cn';
 
 type TemplatesToolsProps = {
@@ -33,13 +34,13 @@ export function TemplatesTools({
   if (isLoading) {
     return (
       <div
-        className={cn(
-          'flex h-[6.5rem] items-center gap-5',
-          '[&>div]:h-8 [&>div]:w-48 [&>div]:animate-pulse [&>div]:bg-card',
-          className,
-        )}
+        role="status"
+        aria-label="Loading filters"
+        className={cn('mx-auto flex flex-wrap gap-1.5 py-5', className)}
       >
-        <div /> <div /> <div />
+        {['w-60', 'w-28', 'w-28'].map((width, i) => (
+          <Skeleton key={i} aria-hidden className={cn('h-control-sm rounded-full', width)} />
+        ))}
       </div>
     );
   }

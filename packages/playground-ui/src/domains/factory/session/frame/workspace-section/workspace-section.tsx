@@ -121,12 +121,12 @@ function BranchRowsSkeleton() {
     <>
       <div className={cn(rowClass, 'h-7')}>
         <IconBranch aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
-        <Skeleton className="h-3.5 w-1/2 motion-reduce:before:animate-none" />
+        <Skeleton className="h-3.5 w-1/2" />
       </div>
       <div className={cn(rowClass, 'h-6')}>
         <Elbow status="none" />
         <IconArrowRight aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
-        <Skeleton className="h-3 w-1/5 motion-reduce:before:animate-none" />
+        <Skeleton className="h-3 w-1/5" />
       </div>
     </>
   );
@@ -155,8 +155,8 @@ export function WorkspaceSectionSkeleton() {
     <section aria-hidden className={sectionClass}>
       <div className="flex min-w-0 flex-col">
         <div className={cn(rowClass, 'h-6')}>
-          <Skeleton className="size-icon-xs shrink-0 rounded-full motion-reduce:before:animate-none" />
-          <Skeleton className="h-3 w-1/3 motion-reduce:before:animate-none" />
+          <Skeleton className="size-icon-xs shrink-0 rounded-full" />
+          <Skeleton className="h-3 w-1/3" />
         </div>
         <BranchRowsSkeleton />
       </div>

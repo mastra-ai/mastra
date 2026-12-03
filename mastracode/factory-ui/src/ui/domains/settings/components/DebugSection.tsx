@@ -40,7 +40,7 @@ export function DebugSection() {
             showToast={false}
           />
         ) : (
-          query.isPending && <Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />
+          query.isPending && <Skeleton className="size-control-sm rounded-full" />
         )
       }
     >
@@ -51,9 +51,9 @@ export function DebugSection() {
             placeholder={
               <SettingsItem
                 aria-hidden
-                title={<SkeletonText line="text-label" className="w-40 motion-reduce:before:animate-none" />}
+                title={<SkeletonText line="text-label" className="w-40" />}
               >
-                <SkeletonText line="text-caption" className="w-12 motion-reduce:before:animate-none" />
+                <SkeletonText line="text-caption" className="w-12" />
               </SettingsItem>
             }
           />

@@ -12,6 +12,7 @@ function Skeleton({ className, style, ...props }: React.HTMLAttributes<HTMLDivEl
         'before:absolute before:inset-0',
         'before:-translate-x-full',
         'before:animate-[shimmer_2s_infinite] before:[animation-delay:var(--shimmer-delay)]',
+        'motion-reduce:before:animate-none',
         'before:bg-linear-to-r before:from-transparent before:via-fill-subtle before:to-transparent',
         className,
       )}

@@ -6,8 +6,6 @@ import { Skeleton } from '@/ds/components/Skeleton/skeleton';
 import { SkeletonText } from '@/ds/components/Skeleton/skeleton-text';
 import { cn } from '@/lib/utils';
 
-const bar = 'motion-reduce:before:animate-none';
-
 export type SettingsSkeletonProps = {
   /** Announced while loading, e.g. "Loading members". */
   label: string;
@@ -55,9 +53,9 @@ function ItemPlaceholder() {
   return (
     <SettingsItem
       aria-hidden
-      media={<Skeleton className={cn('size-avatar-md shrink-0 rounded-lg', bar)} />}
-      title={<SkeletonText line="text-label" className={cn('w-32', bar)} />}
-      description={<SkeletonText line="text-caption" className={cn('w-48 max-w-full', bar)} />}
+      media={<Skeleton className="size-avatar-md shrink-0 rounded-lg" />}
+      title={<SkeletonText line="text-label" className="w-32" />}
+      description={<SkeletonText line="text-caption" className="w-48 max-w-full" />}
     />
   );
 }
@@ -66,10 +64,10 @@ function RowPlaceholder() {
   return (
     <SettingsRow
       aria-hidden
-      label={<SkeletonText line="text-label" className={cn('w-28', bar)} />}
-      description={<SkeletonText line="text-caption" className={cn('w-48 max-w-full', bar)} />}
+      label={<SkeletonText line="text-label" className="w-28" />}
+      description={<SkeletonText line="text-caption" className="w-48 max-w-full" />}
     >
-      <Skeleton className={cn('h-control-sm w-28 max-w-full rounded-full', bar)} />
+      <Skeleton className="h-control-sm w-28 max-w-full rounded-full" />
     </SettingsRow>
   );
 }

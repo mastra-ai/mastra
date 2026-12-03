@@ -129,12 +129,12 @@ export function TranscriptLoading() {
         <div key={turn} aria-hidden className="flex flex-col">
           {['w-1/2', 'w-1/3'].map(width => (
             <div key={width} className="flex h-6 items-center gap-2">
-              <Skeleton className="size-4 shrink-0 rounded-sm motion-reduce:before:animate-none" />
-              <Skeleton className={cn('h-3', width, 'motion-reduce:before:animate-none')} />
+              <Skeleton className="size-4 shrink-0 rounded-sm" />
+              <Skeleton className={cn('h-3', width)} />
             </div>
           ))}
-          <SkeletonText line="text-body" className="w-full motion-reduce:before:animate-none" />
-          <SkeletonText line="text-body" className="w-2/3 motion-reduce:before:animate-none" />
+          <SkeletonText line="text-body" className="w-full" />
+          <SkeletonText line="text-body" className="w-2/3" />
         </div>
       ))}
     </div>

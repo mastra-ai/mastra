@@ -24,7 +24,7 @@ export function FactoryDefaultModelForm({ scope, lane }: FactoryDefaultModelForm
         <div aria-hidden>
           <Field>
             <FieldLabel>{label}</FieldLabel>
-            <Skeleton className="h-control-md w-full rounded-full motion-reduce:before:animate-none" />
+            <Skeleton className="h-control-md w-full rounded-full" />
           </Field>
         </div>
       </div>

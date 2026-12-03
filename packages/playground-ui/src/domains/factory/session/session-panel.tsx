@@ -42,7 +42,7 @@ export function PanelSubject({
       ) : null}
       {loading ? (
         <span role="status" aria-label="Loading title" className="flex h-control-sm min-w-0 flex-1 items-center">
-          <SkeletonText className="w-48 max-w-full motion-reduce:before:animate-none" />
+          <SkeletonText className="w-48 max-w-full" />
         </span>
       ) : title ? (
         <Txt as="h2" variant="body-sm" tone="ink" className="min-w-0 flex-1 truncate" title={title}>

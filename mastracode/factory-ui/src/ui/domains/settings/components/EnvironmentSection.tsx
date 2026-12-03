@@ -43,12 +43,12 @@ export function EnvironmentSkeleton({ label }: { label: string }) {
           placeholder={
             <SettingsRow
               aria-hidden
-              label={<SkeletonText line="text-label" className="w-28 motion-reduce:before:animate-none" />}
+              label={<SkeletonText line="text-label" className="w-28" />}
               description={
-                <SkeletonText line="text-caption" className="w-48 max-w-full motion-reduce:before:animate-none" />
+                <SkeletonText line="text-caption" className="w-48 max-w-full" />
               }
             >
-              <Skeleton className="h-control-sm w-55 max-w-full rounded-full motion-reduce:before:animate-none" />
+              <Skeleton className="h-control-sm w-55 max-w-full rounded-full" />
             </SettingsRow>
           }
         />

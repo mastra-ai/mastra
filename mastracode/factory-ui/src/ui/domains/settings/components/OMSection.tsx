@@ -100,7 +100,7 @@ function TokenThresholdInput({ value, onCommit }: { value: number; onCommit: (va
 }
 
 function OMSkeleton() {
-  const field = <Skeleton className="h-control-sm w-full rounded-full motion-reduce:before:animate-none" />;
+  const field = <Skeleton className="h-control-sm w-full rounded-full" />;
   return (
     <div role="status" aria-label="Loading observational-memory settings" className="@container flex flex-col gap-3">
       <ol aria-hidden className="flex flex-col">
@@ -120,7 +120,7 @@ function OMSkeleton() {
       </ol>
       <div aria-hidden>
         <OMRow rail="none" label="Attachments" controlNamesItself>
-          <Skeleton className="h-control-sm w-36 rounded-full motion-reduce:before:animate-none" />
+          <Skeleton className="h-control-sm w-36 rounded-full" />
         </OMRow>
       </div>
     </div>
