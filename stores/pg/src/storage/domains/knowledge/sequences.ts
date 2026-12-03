@@ -5,6 +5,7 @@ import type {
   KnowledgeSequenceItemRecord,
   KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
+  KnowledgeSequenceItemBatchResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
@@ -164,9 +165,11 @@ function mayBeUnstorable(value: unknown): boolean {
  * or JSON, a lone surrogate in JSON) could be replaced before SQL sees it. Casting the fields of each
  * such mutation raises the error a write of it alone would, and the batch rolls back.
  */
-async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemUpsertResult[]): Promise<void> {
-  for (const { status, item } of results) {
-    if ((status !== 'created' && status !== 'updated') || !mayBeUnstorable(item)) continue;
+async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemBatchResult[]): Promise<void> {
+  for (const result of results) {
+    if (result.status !== 'created' && result.status !== 'updated') continue;
+    const { item } = result;
+    if (!mayBeUnstorable(item)) continue;
     const text = [
       item.externalId,
       item.externalParentId,
