@@ -810,6 +810,22 @@ describe('DashboardRenderer', () => {
       expect(within(card).getByRole('tab', { name: 'View 1', hidden: true })).toBeDefined();
     });
 
+    it("names the alert after the open tab's full label, not the words the tabs keep", async () => {
+      const { alert } = hosting();
+      const [runs, failures] = agentRunsWidget.views;
+      const widget = {
+        ...agentRunsWidget,
+        views: [
+          { ...runs, label: 'Agent runs' },
+          { ...failures, label: 'Agent failures' },
+        ],
+      };
+      const { container } = renderDashboard(definition(widget), { alert });
+      const card = cell(container, widget.id);
+      expect(await within(card).findByRole('link', { name: 'Create alert from Agent runs' })).toBeDefined();
+      expect(within(card).getByRole('tab', { name: 'Runs', hidden: true })).toBeDefined();
+    });
+
     it("keeps its tooltip to the action, the card's heading naming what it alerts on", async () => {
       const { alert } = hosting();
       const { container } = renderDashboard(definition(agentRunsWidget), { alert });

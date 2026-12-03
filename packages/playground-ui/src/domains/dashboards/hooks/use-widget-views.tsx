@@ -31,8 +31,10 @@ export function viewTitle(
 }
 
 /**
- * What a card with `heading` calls the open view: its tab (`View n` when unlabelled) once tabs show,
- * else the card's title, since a lone view's label, or that of a card expanding elsewhere, isn't shown.
+ * What a card with `heading` calls the open view: once tabs show, its tab's full label (`View n` when
+ * unlabelled), not the short one the tab shows without the words every tab shares ("Agent latency",
+ * not "Agent"), which only reads right beside the others; else the card's title, since a lone view's
+ * label, or that of a card expanding elsewhere, isn't shown.
  */
 export const viewName = (heading: ViewHeading, views: readonly DashboardWidgetView[], index: number) =>
   heading.toolbar ? viewLabel(views[index]?.label, index) : heading.title.trim();
