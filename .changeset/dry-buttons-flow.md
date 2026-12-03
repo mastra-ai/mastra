@@ -9,6 +9,7 @@ Durable and evented agents now run output processors where each chunk is produce
 - Tool errors, what a tool writes, approval prompts, data that `processInputStep`, `processLLMRequest`, `processToolResult` and `processOutputStep` write, and the goal's feedback signal now run through output processors in the process that produces them, with that process's processor state. Before, the process that started the run ran them when it read the stream.
 - Signal parts (user messages and feedback signals sent to a running agent) no longer reach output processors, as on regular agents. The same goes for tripwires, the suspension prompt, `tool-call-resumed`, `background-task-started`, the thread title, and the status chunks of goals, completion checks and background checks.
 - A processor can rewrite the error that ends a failed step, but can no longer drop it or turn it into a tripwire.
+- `step-finish` is unchanged: the process that started the run still runs output processors over it when it reads the stream.
 - When a worker cannot rebuild the output processors of an agent that has them, the step and the run now fail with `DurableProcessorRebuildError`. Before, a worker with a model list could run the step without output processors.
 
 **Fixed**
