@@ -319,4 +319,64 @@ describe.each([
       expect(sizes(roundTrips(sent))).toEqual(expected([4, 1]));
     });
   });
+
+  describe('a step result merge', () => {
+    it('merges in two round trips: fence, lock and step read, then the append with COMMIT', async () => {
+      // A foreach step's output merges element by element with the stored one, which the first flight read.
+      const runId = await storedRun({ first: succeeded('e1', ['a', null]) });
+      const { current } = await takenOver(runId);
+
+      let merged: Awaited<ReturnType<WorkflowsStorage['mergeWorkflowRunStepResult']>> = null;
+      const trips = await tripsOf(async () => {
+        merged = await workflows.mergeWorkflowRunStepResult({
+          workflowName,
+          runId,
+          stepId: 'first',
+          result: succeeded('e1', [null, 'b']),
+          fence: current,
+        });
+      });
+
+      expect(trips).toEqual(expected([4, 2]));
+      expect(merged).toMatchObject({ result: { status: 'success', output: ['a', 'b'] } });
+      const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
+      expect(steps?.first).toEqual(merged!.result);
+    });
+
+    it('returns null for a run that is not stored, and sends no append', async () => {
+      const runId = `run-${randomUUID()}`;
+      let merged: unknown = 'not returned';
+      const trips = await tripsOf(async () => {
+        merged = await workflows.mergeWorkflowRunStepResult({
+          workflowName,
+          runId,
+          stepId: 'first',
+          result: succeeded('e1'),
+        });
+      });
+      expect(merged).toBeNull();
+      expect(trips).toEqual(expected([3, 1]));
+    });
+
+    it("rejects a stale writer's merge with one conflict and writes nothing", async () => {
+      const runId = await storedRun({ first: succeeded('e1', 'kept') });
+      const { stale } = await takenOver(runId);
+
+      sent.length = 0;
+      const { error, conflicts } = await inFenceScope(stale, () =>
+        workflows.mergeWorkflowRunStepResult({
+          workflowName,
+          runId,
+          stepId: 'first',
+          result: succeeded('e1', 'stale'),
+        }),
+      );
+
+      expect(isRunFenceConflictError(error)).toBe(true);
+      expect(conflicts).toEqual([stale]);
+      expect(sizes(roundTrips(sent))).toEqual(expected([4, 1]));
+      const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
+      expect(steps?.first).toMatchObject({ output: 'kept' });
+    });
+  });
 });

@@ -1788,32 +1788,43 @@ export class WorkflowsPG extends WorkflowsStorage {
     let written: { row: AppendedRow; result: StepResult<any, any, any, any> } | null;
     try {
       written = await this.#db.client.tx(async t => {
-        if (fence) await assertRunFence(t, this.#runOwnersTable(), fence, 'mergeWorkflowRunStepResult');
         // Locks the run before reading the step, so a concurrent merge into it has committed first.
-        const run = await t.oneOrNone(
-          `SELECT 1 FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
-          [workflowName, runId],
+        // In one flight the read still runs after the lock was granted.
+        const [run, rows] = await runFencedFlight(
+          t,
+          this.#runOwnersTable(),
+          fence,
+          'mergeWorkflowRunStepResult',
+          () =>
+            [
+              t.oneOrNone(`SELECT 1 FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`, [
+                workflowName,
+                runId,
+              ]),
+              // The step's latest entry and the step patches after it.
+              t.any<EntryRow>(
+                `SELECT seq, kind, step_id, payload IS NULL AS absent, payload FROM ${this.#entriesTable()}
+                 WHERE workflow_name = $1 AND run_id = $2 AND step_id = $3 AND kind IN ('step', 'step-patch')
+                   AND seq >= (SELECT seq FROM ${this.#entriesTable()}
+                     WHERE workflow_name = $1 AND run_id = $2 AND kind = 'step' AND step_id = $3
+                     ORDER BY seq DESC LIMIT 1)
+                 ORDER BY seq`,
+                [workflowName, runId, stepId],
+              ),
+            ] as const,
         );
         if (!run) return null;
-        // The step's latest entry and the step patches after it.
-        const rows = await t.any<EntryRow>(
-          `SELECT seq, kind, step_id, payload IS NULL AS absent, payload FROM ${this.#entriesTable()}
-           WHERE workflow_name = $1 AND run_id = $2 AND step_id = $3 AND kind IN ('step', 'step-patch')
-             AND seq >= (SELECT seq FROM ${this.#entriesTable()}
-               WHERE workflow_name = $1 AND run_id = $2 AND kind = 'step' AND step_id = $3
-               ORDER BY seq DESC LIMIT 1)
-           ORDER BY seq`,
-          [workflowName, runId, stepId],
-        );
         const latest = latestStepResults(toEntries(rows)).get(stepId) as StepResult<any, any, any, any> | undefined;
         const merged = mergeStepResult(latest, result);
-        const row = await this.#appendWithoutHeader(t, {
+        const append = this.#appendStatement({
           workflowName,
           runId,
           entries: journalEntries({ [stepId]: merged }, { statePatch }, false),
           write: stateColumnsWrite({ statePatch }, false),
           requestContext,
         });
+        // Its only failure is a server error: under the lock it updates the run's one row.
+        const [row] = await runFlight(t, () => [this.#sendAppend(t, append)] as const, { commit: true });
         return row && { row, result: merged };
       });
     } catch (error) {
