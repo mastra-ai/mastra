@@ -18,6 +18,7 @@ vi.mock('@clack/prompts', () => ({
   text: vi.fn(),
   password: vi.fn(),
   select: vi.fn(),
+  multiselect: vi.fn(),
   isCancel: vi.fn((value: unknown) => value === CANCEL),
   cancel: vi.fn(),
   outro: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock('picocolors', () => ({
     green: (value: string) => value,
     cyan: (value: string) => value,
     yellow: (value: string) => value,
+    dim: (value: string) => value,
   },
 }));
 
@@ -149,6 +151,7 @@ beforeEach(async () => {
   const prompts = await import('@clack/prompts');
   vi.mocked(prompts.text).mockResolvedValue('my-project');
   vi.mocked(prompts.select).mockResolvedValue('skip');
+  vi.mocked(prompts.multiselect).mockResolvedValue([]);
   vi.mocked(prompts.password).mockResolvedValue('secret');
 
   const credentials = await import('../auth/credentials.js');
@@ -241,6 +244,7 @@ describe('create preflight and mode orchestration', () => {
       provider: 'openai',
       apiKey: undefined,
       versionTag: 'latest',
+      knowledgeEnabled: false,
     });
   });
 
@@ -251,15 +255,13 @@ describe('create preflight and mode orchestration', () => {
     const resolveVersionTag = vi.fn().mockResolvedValue('latest');
 
     vi.mocked(prompts.text).mockResolvedValue('prompted-project');
-    vi.mocked(prompts.select)
-      .mockResolvedValueOnce('anthropic')
-      .mockResolvedValueOnce('skip')
-      .mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('anthropic').mockResolvedValueOnce('skip');
 
     await create({ resolveVersionTag });
 
     expect(prompts.text).toHaveBeenCalledOnce();
-    expect(prompts.select).toHaveBeenCalledTimes(3);
+    expect(prompts.select).toHaveBeenCalledTimes(2);
+    expect(prompts.multiselect).toHaveBeenCalledOnce();
     expect(prompts.text).toHaveBeenCalledBefore(vi.mocked(prompts.select));
     expect(resolveVersionTag).toHaveBeenCalledAfter(vi.mocked(prompts.select));
     expect(prompts.password).not.toHaveBeenCalled();
@@ -275,7 +277,7 @@ describe('create preflight and mode orchestration', () => {
     const prompts = await import('@clack/prompts');
     const { cloneTemplate } = await import('../../utils/clone-template');
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('google').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('google');
 
     await create({
       projectName: 'my-project',
@@ -283,7 +285,8 @@ describe('create preflight and mode orchestration', () => {
       resolveVersionTag: vi.fn().mockResolvedValue('latest'),
     });
 
-    expect(prompts.select).toHaveBeenCalledTimes(2);
+    expect(prompts.select).toHaveBeenCalledOnce();
+    expect(prompts.multiselect).toHaveBeenCalledOnce();
     expect(prompts.password).not.toHaveBeenCalled();
     expect(cloneTemplate).toHaveBeenCalledOnce();
     const { adaptDefaultTemplate } = await import('./provider-adapter');
@@ -477,7 +480,7 @@ describe('managed Gateway', () => {
     const adapter = await mockGatewayAdapter();
     const trackEvent = vi.fn();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
     vi.mocked(gatewayApi.getGatewayCredits).mockResolvedValueOnce({ remaining: 25, unlimited: false });
     vi.mocked(gatewayCredits.offerGatewayCredits).mockResolvedValueOnce(false);
 
@@ -487,7 +490,7 @@ describe('managed Gateway', () => {
       analytics: { trackEvent } as never,
     });
 
-    expect(prompts.select).toHaveBeenCalledTimes(2);
+    expect(prompts.select).toHaveBeenCalledOnce();
     expect(prompts.password).not.toHaveBeenCalled();
     expect(credentials.getToken).toHaveBeenCalledOnce();
     expect(cloneTemplate).toHaveBeenCalledWith(expect.objectContaining({ silent: true }));
@@ -530,7 +533,7 @@ describe('managed Gateway', () => {
     await mockGatewayAdapter();
     const trackEvent = vi.fn();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
 
     await create({
       projectName: 'my-project',
@@ -559,7 +562,8 @@ describe('managed Gateway', () => {
     const observability = await import('../init/observability-provision');
     const adapter = await mockGatewayAdapter();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('yes');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
+    vi.mocked(prompts.multiselect).mockResolvedValueOnce(['observability']);
 
     await create({ projectName: 'my-project', resolveVersionTag: vi.fn().mockResolvedValue('latest') });
 
@@ -580,7 +584,7 @@ describe('managed Gateway', () => {
     const adapter = await mockGatewayAdapter();
     const trackEvent = vi.fn();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
     vi.mocked(gatewayApi.createGatewayApiKey).mockRejectedValueOnce(new Error('Gateway unavailable'));
 
     await create({
@@ -606,7 +610,7 @@ describe('managed Gateway', () => {
     const gatewayApi = await import('../gateway/api.js');
     await mockGatewayAdapter();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
     vi.mocked(gatewayApi.getGatewayCredits).mockResolvedValueOnce({ remaining: 0, unlimited: true });
 
     await create({ projectName: 'my-project', resolveVersionTag: vi.fn().mockResolvedValue('latest') });
@@ -621,7 +625,7 @@ describe('managed Gateway', () => {
     const gatewayCredits = await import('../gateway/credits.js');
     const adapter = await mockGatewayAdapter();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
     vi.mocked(gatewayCredits.offerGatewayCredits).mockRejectedValueOnce(new Error('No TTY'));
 
     await create({ projectName: 'my-project', resolveVersionTag: vi.fn().mockResolvedValue('latest') });
@@ -641,7 +645,7 @@ describe('managed Gateway', () => {
     const { publishStagedProject } = await import('./utils');
     const adapter = await mockGatewayAdapter();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
     vi.mocked(publishStagedProject).mockRejectedValueOnce(new Error('disk full'));
 
     await expect(
@@ -658,7 +662,7 @@ describe('managed Gateway', () => {
     const gatewayApi = await import('../gateway/api.js');
     const adapter = await mockGatewayAdapter();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
     vi.mocked(adapter.writeManagedApiKey).mockResolvedValueOnce(false);
 
     await create({ projectName: 'my-project', resolveVersionTag: vi.fn().mockResolvedValue('latest') });
@@ -673,7 +677,7 @@ describe('managed Gateway', () => {
     const gatewayApi = await import('../gateway/api.js');
     await mockGatewayAdapter();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
 
     await create({ projectName: 'my-project', resolveVersionTag: vi.fn().mockResolvedValue('latest') });
 
@@ -687,7 +691,7 @@ describe('managed Gateway', () => {
     const gatewayCredits = await import('../gateway/credits.js');
     const adapter = await mockGatewayAdapter();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
     vi.mocked(gatewayApi.getGatewayCredits).mockRejectedValueOnce(new Error('Billing unavailable'));
 
     await create({ projectName: 'my-project', resolveVersionTag: vi.fn().mockResolvedValue('latest') });
@@ -707,7 +711,7 @@ describe('managed Gateway', () => {
     const spinnerStop = vi.fn();
     await mockGatewayAdapter();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
     vi.mocked(prompts.spinner).mockReturnValue({ start: spinnerStart, stop: spinnerStop } as never);
 
     await create({ projectName: 'my-project', resolveVersionTag: vi.fn().mockResolvedValue('latest') });
@@ -723,7 +727,7 @@ describe('managed Gateway', () => {
     const gatewayApi = await import('../gateway/api.js');
     const adapter = await mockGatewayAdapter();
 
-    vi.mocked(prompts.select).mockResolvedValueOnce('mastra').mockResolvedValueOnce('no');
+    vi.mocked(prompts.select).mockResolvedValueOnce('mastra');
     vi.mocked(credentials.getToken).mockRejectedValueOnce(new credentials.LoginCancelledError());
 
     await create({ projectName: 'my-project', resolveVersionTag: vi.fn().mockResolvedValue('latest') });
@@ -770,10 +774,8 @@ describe('managed observability', () => {
     let finishOrgSelection: ((org: { orgId: string; orgName: string }) => void) | undefined;
 
     vi.mocked(prompts.text).mockResolvedValue('prompted-project');
-    vi.mocked(prompts.select)
-      .mockResolvedValueOnce('anthropic')
-      .mockResolvedValueOnce('skip')
-      .mockResolvedValueOnce('yes');
+    vi.mocked(prompts.select).mockResolvedValueOnce('anthropic').mockResolvedValueOnce('skip');
+    vi.mocked(prompts.multiselect).mockResolvedValueOnce(['observability']);
     vi.mocked(orgs.resolveCurrentOrg).mockReturnValueOnce(
       new Promise(resolve => {
         finishOrgSelection = resolve;
@@ -850,10 +852,8 @@ describe('managed observability', () => {
     const trackEvent = vi.fn();
     let finishInstall: (() => void) | undefined;
 
-    vi.mocked(prompts.select)
-      .mockResolvedValueOnce('openai')
-      .mockResolvedValueOnce('skip')
-      .mockResolvedValueOnce('yes');
+    vi.mocked(prompts.select).mockResolvedValueOnce('openai').mockResolvedValueOnce('skip');
+    vi.mocked(prompts.multiselect).mockResolvedValueOnce(['observability']);
     vi.mocked(installDependencies).mockImplementationOnce(
       () =>
         new Promise<void>(resolve => {
@@ -882,6 +882,71 @@ describe('managed observability', () => {
     expect(spinnerStop).toHaveBeenCalledWith('Default template cloned and dependencies installed.');
   });
 
+  it('adds Knowledge from --knowledge without prompting when name and provider are given', async () => {
+    const { create } = await import('./create');
+    const prompts = await import('@clack/prompts');
+    const adapter = await import('./provider-adapter');
+    const trackEvent = vi.fn();
+
+    await create({
+      projectName: 'my-project',
+      llmProvider: 'openai',
+      knowledge: true,
+      resolveVersionTag: vi.fn().mockResolvedValue('latest'),
+      analytics: { trackEvent } as never,
+    });
+
+    expect(prompts.multiselect).not.toHaveBeenCalled();
+    expect(adapter.adaptDefaultTemplate).toHaveBeenCalledWith(expect.objectContaining({ knowledgeEnabled: true }));
+    expect(trackEvent).toHaveBeenCalledWith('cli_knowledge_selected', {
+      command: 'create',
+      enabled: true,
+      selection_method: 'cli_args',
+    });
+  });
+
+  it('scaffolds local Knowledge without signing in to Mastra platform', async () => {
+    const { create } = await import('./create');
+    const prompts = await import('@clack/prompts');
+    const credentials = await import('../auth/credentials.js');
+    const adapter = await import('./provider-adapter');
+    const trackEvent = vi.fn();
+
+    vi.mocked(prompts.select).mockResolvedValueOnce('openai').mockResolvedValueOnce('skip');
+    vi.mocked(prompts.multiselect).mockResolvedValueOnce(['knowledge']);
+
+    await create({
+      projectName: 'my-project',
+      resolveVersionTag: vi.fn().mockResolvedValue('latest'),
+      analytics: { trackEvent } as never,
+    });
+
+    expect(adapter.adaptDefaultTemplate).toHaveBeenCalledWith(expect.objectContaining({ knowledgeEnabled: true }));
+    expect(credentials.getToken).not.toHaveBeenCalled();
+    expect(prompts.multiselect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'Add optional features (leave unchecked to skip)',
+        options: [
+          {
+            value: 'observability',
+            label:
+              'Cloud Observability · trace and debug agents (sends traces and prompts to Mastra, account required)',
+          },
+          {
+            value: 'knowledge',
+            label: 'Knowledge (alpha) · let agents build and maintain a knowledge base (stored locally)',
+          },
+        ],
+        initialValues: ['observability'],
+      }),
+    );
+    expect(trackEvent).toHaveBeenCalledWith('cli_knowledge_selected', {
+      command: 'create',
+      enabled: true,
+      selection_method: 'interactive',
+    });
+  });
+
   it('keeps the published project and writes placeholders when provisioning fails', async () => {
     const { create } = await import('./create');
     const prompts = await import('@clack/prompts');
@@ -890,10 +955,8 @@ describe('managed observability', () => {
     const { publishStagedProject } = await import('./utils');
     const trackEvent = vi.fn();
 
-    vi.mocked(prompts.select)
-      .mockResolvedValueOnce('openai')
-      .mockResolvedValueOnce('skip')
-      .mockResolvedValueOnce('yes');
+    vi.mocked(prompts.select).mockResolvedValueOnce('openai').mockResolvedValueOnce('skip');
+    vi.mocked(prompts.multiselect).mockResolvedValueOnce(['observability']);
     vi.mocked(observability.provisionObservabilityProject).mockRejectedValueOnce(new Error('platform unavailable'));
 
     await expect(
@@ -953,7 +1016,30 @@ describe('managed observability', () => {
     expect(credentials.getToken).not.toHaveBeenCalled();
   });
 
-  it('continues creation when the observability prompt is cancelled', async () => {
+  it('keeps Knowledge from --knowledge when the optional features prompt is cancelled', async () => {
+    const { create } = await import('./create');
+    const prompts = await import('@clack/prompts');
+    const adapter = await import('./provider-adapter');
+    const credentials = await import('../auth/credentials.js');
+
+    vi.mocked(prompts.select).mockResolvedValueOnce('openai').mockResolvedValueOnce('skip');
+    vi.mocked(prompts.multiselect).mockResolvedValueOnce(CANCEL as never);
+
+    await create({
+      projectName: 'my-project',
+      knowledge: true,
+      resolveVersionTag: vi.fn().mockResolvedValue('latest'),
+    });
+
+    expect(prompts.multiselect).toHaveBeenCalledWith(
+      expect.objectContaining({ initialValues: ['observability', 'knowledge'] }),
+    );
+    expect(adapter.adaptDefaultTemplate).toHaveBeenCalledWith(expect.objectContaining({ knowledgeEnabled: true }));
+    expect(credentials.getToken).not.toHaveBeenCalled();
+    expect(prompts.log.info).not.toHaveBeenCalledWith('Skipping optional features.');
+  });
+
+  it('continues creation when the optional features prompt is cancelled', async () => {
     const { create } = await import('./create');
     const prompts = await import('@clack/prompts');
     const credentials = await import('../auth/credentials.js');
@@ -963,10 +1049,8 @@ describe('managed observability', () => {
     const { publishStagedProject } = await import('./utils');
     const trackEvent = vi.fn();
 
-    vi.mocked(prompts.select)
-      .mockResolvedValueOnce('openai')
-      .mockResolvedValueOnce('skip')
-      .mockResolvedValueOnce(CANCEL as never);
+    vi.mocked(prompts.select).mockResolvedValueOnce('openai').mockResolvedValueOnce('skip');
+    vi.mocked(prompts.multiselect).mockResolvedValueOnce(CANCEL as never);
 
     await expect(
       create({
@@ -976,7 +1060,7 @@ describe('managed observability', () => {
       }),
     ).resolves.toBeUndefined();
 
-    expect(prompts.log.info).toHaveBeenCalledWith('Skipping Mastra platform setup.');
+    expect(prompts.log.info).toHaveBeenCalledWith('Skipping optional features.');
     expect(credentials.getToken).not.toHaveBeenCalled();
     expect(observability.provisionObservabilityProject).not.toHaveBeenCalled();
     expect(publishStagedProject).toHaveBeenCalledOnce();
@@ -999,10 +1083,8 @@ describe('managed observability', () => {
     const { publishStagedProject } = await import('./utils');
     const trackEvent = vi.fn();
 
-    vi.mocked(prompts.select)
-      .mockResolvedValueOnce('openai')
-      .mockResolvedValueOnce('skip')
-      .mockResolvedValueOnce('yes');
+    vi.mocked(prompts.select).mockResolvedValueOnce('openai').mockResolvedValueOnce('skip');
+    vi.mocked(prompts.multiselect).mockResolvedValueOnce(['observability']);
     vi.mocked(credentials.getToken).mockRejectedValueOnce(new credentials.LoginCancelledError());
 
     await expect(
@@ -1040,10 +1122,8 @@ describe('managed observability', () => {
     const trackEvent = vi.fn();
     let finishInstall: (() => void) | undefined;
 
-    vi.mocked(prompts.select)
-      .mockResolvedValueOnce('openai')
-      .mockResolvedValueOnce('skip')
-      .mockResolvedValueOnce('yes');
+    vi.mocked(prompts.select).mockResolvedValueOnce('openai').mockResolvedValueOnce('skip');
+    vi.mocked(prompts.multiselect).mockResolvedValueOnce(['observability']);
     vi.mocked(orgs.resolveCurrentOrg).mockImplementationOnce(
       (_token, options) =>
         new Promise((_resolve, reject) => {
