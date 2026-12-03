@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { FactoryRequestError } from '@mastra/client-js';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { isCancelledError, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
@@ -62,7 +62,7 @@ describe('Factory board definition hooks', () => {
   });
 
   describe('when a read sent before the save answers after it', () => {
-    it('keeps the saved revision', async () => {
+    it('keeps the saved revision and cancels the read', async () => {
       let answerRead!: () => void;
       const readHeld = new Promise<void>(resolve => {
         answerRead = resolve;
@@ -76,7 +76,7 @@ describe('Factory board definition hooks', () => {
       );
       const { queryClient, wrapper } = setup();
       const { result } = renderHook(() => useSaveBoardMutation(FP, 'work'), { wrapper });
-      // The save cancels this read; only what it leaves in the cache matters.
+      // Its outcome is taken at once: a rejection left for later would be unhandled.
       const read = queryClient
         .fetchQuery({
           queryKey: factoryKeys.board(FP, 'work'),
@@ -85,10 +85,10 @@ describe('Factory board definition hooks', () => {
             return response.json();
           },
         })
-        .catch(() => {});
+        .catch((error: unknown) => error);
       await act(() => result.current.mutateAsync({ name: 'Work', phases: [], expectedRevision: 1 }));
       answerRead();
-      await read;
+      expect(isCancelledError(await read)).toBe(true);
       expect(queryClient.getQueryData(factoryKeys.board(FP, 'work'))).toMatchObject({ board: { revision: 2 } });
     });
   });
