@@ -903,6 +903,29 @@ describe.each([
       expect(sqlOf(sent).at(-1)).toBe('ROLLBACK');
     });
 
+    it('sends no COMMIT when fn catches a refusal of its own and returns only its valid statement', async () => {
+      const error = await failure(
+        db.tx(t =>
+          t.flight!(
+            () => {
+              const first = t.none(insert, [1]);
+              try {
+                void t.none(`SELECT $1::jsonb`, [{ not: 'serialized' }]);
+              } catch {
+                // fn swallows the refusal; the transaction must still not commit.
+              }
+              return [first];
+            },
+            { commit: true },
+          ),
+        ),
+      );
+      expect((error as Error).message).toMatch(/Serialize objects before the flight/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent)).not.toContain('COMMIT');
+      expect(sqlOf(sent).at(-1)).toBe('ROLLBACK');
+    });
+
     it('leaves no unhandled rejection when it refuses a member that rejects later', async () => {
       const unhandled: unknown[] = [];
       const listener = (reason: unknown) => unhandled.push(reason);

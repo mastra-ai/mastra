@@ -248,9 +248,9 @@ export interface TxClient {
    * the statements behind a failed one never replace it.
    *
    * A statement issued after `fn` returned, while the flight is still open, throws, and so do a
-   * nested flight and a savepoint inside a flight. Once the flight issued a statement, such a
-   * refusal, or a throw from `fn`, also makes the transaction roll back, even when the caller
-   * catches it. Without pipelining, and in a transaction with a `deadlineAt`, the statements run
+   * nested flight and a savepoint inside a flight. Such a refusal while the flight is open, or a
+   * throw from `fn` after it issued a statement, also makes the transaction roll back, even when the
+   * caller (or `fn` itself) catches it. Without pipelining, and in a transaction with a `deadlineAt`, the statements run
    * one after another; members behind a failing one still run and are rolled back with the
    * transaction. The transaction's `COMMIT` or `ROLLBACK` waits for the flight, so a member that
    * never settles holds the transaction open.
@@ -857,7 +857,11 @@ export class TransactionClient implements TxClient {
       if (flight.commit) {
         assertCommitMembers(members, flight.statements);
         // With pipelining, COMMIT goes with the statements; the server answers it with ROLLBACK when one failed.
-        if (flight.direct) committing = this.#sendCommit();
+        if (flight.direct) {
+          // A refusal fn caught itself is kept, and must stop COMMIT so tx rolls back.
+          if (this.#error) throw this.#error.value;
+          committing = this.#sendCommit();
+        }
       }
     } catch (error) {
       // The statements fn issued stay in the transaction. Keep the error, so a caller that catches it
@@ -885,6 +889,8 @@ export class TransactionClient implements TxClient {
     const failed = outcomes.find(outcome => outcome.status === 'rejected');
     // Without pipelining, COMMIT waits for the statements and is not sent when one failed.
     if (flight.commit && !flight.direct && !failed) {
+      // A refusal kept while the flight was open, or a statement failure a member swallowed, stops COMMIT.
+      if (this.#error) throw this.#error.value;
       this.assertWithinDeadline();
       committing = this.#sendCommit();
     }
