@@ -67,7 +67,99 @@ describe('knowledge_sequence: agents write their own items', () => {
     expect(stored!.externalId).toMatch(/^agent:sam\/[0-9A-Z]{26}$/);
 
     const read = await sam()('knowledge_read', { page: appended.item.ref });
-    expect(read.item ?? read.sequence?.items?.[0]).toMatchObject({ title: 'Shipped v2' });
+    expect(read.item).toMatchObject({ ref: appended.item.ref, title: 'Shipped v2', version: 1 });
+  });
+
+  it('edits and removes an item with only the version a read returned', async () => {
+    const log = await sequence('Deploys');
+    await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'first' });
+    const [listed] = (await sam()('knowledge_read', { page: log.ref })).sequence.items;
+    expect(listed.version).toBe(1);
+    const edited = await sam()('knowledge_sequence', {
+      op: 'edit',
+      item: listed.ref,
+      version: listed.version,
+      body: 'second',
+    });
+    const direct = (await sam()('knowledge_read', { page: listed.ref })).item;
+    expect(direct).toMatchObject({ body: 'second', version: edited.item.version });
+    expect(await sam()('knowledge_sequence', { op: 'remove', item: direct.ref, version: direct.version })).toEqual({
+      removed: direct.ref,
+    });
+  });
+
+  it('refuses a write when the sequence page moves to another scope after the role check', async () => {
+    const mine = await sequence('Private log', 'timeline', 'resource:u-acme');
+    const [org] = await store.getScopesByAddress(['org:acme']);
+    const getSequence = sequences.getSequence.bind(sequences);
+    let moved = false;
+    // The tool reads the sequence after resolving the page and before checking its role on the
+    // page's scope: moving the page here makes that check use the scope it just left.
+    sequences.getSequence = async input => {
+      const found = await getSequence(input);
+      if (!moved && found) {
+        moved = true;
+        const page = (await store.getPage({ id: mine.id, read: 'all' as never }))!;
+        await store.movePage({
+          id: page.id,
+          expectedVersion: page.version,
+          parentId: org!.id,
+          provenance: { author: 'x' },
+        });
+      }
+      return found;
+    };
+    await expect(sam()('knowledge_sequence', { op: 'append', in: mine.id, body: 'x' })).rejects.toThrow(
+      /moved or was removed/,
+    );
+    sequences.getSequence = getSequence;
+    expect((await sequences.listItems({ sequenceId: mine.id, read: 'all' as never, limit: 10 })).items).toEqual([]);
+  });
+
+  it('writes nothing when the page ref for the response cannot be read', async () => {
+    const log = await sequence('Deploys');
+    const getPages = store.getPages.bind(store);
+    store.getPages = async () => {
+      throw new Error('read failed');
+    };
+    await expect(sam()('knowledge_sequence', { op: 'append', in: log.id, body: 'x' })).rejects.toThrow(/read failed/);
+    store.getPages = getPages;
+    expect((await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items).toEqual([]);
+  });
+
+  it('tells onChange listeners about item writes that changed something, and nothing else', async () => {
+    const log = await sequence('Deploys');
+    const seen: Result[] = [];
+    knowledge.onChange(event => seen.push(event));
+    const { item } = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'a' });
+    await expect(sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: 9, body: 'b' })).rejects.toThrow();
+    await sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: 1, body: 'b' });
+    await sam()('knowledge_sequence', { op: 'remove', item: item.ref, version: 2 });
+    const id = item.ref.slice(item.ref.lastIndexOf('@') + 1);
+    expect(
+      seen.filter(event => event.kind === 'item').map(({ op, pageId, itemId }) => ({ op, pageId, itemId })),
+    ).toEqual([
+      { op: 'create', pageId: log.id, itemId: id },
+      { op: 'update', pageId: log.id, itemId: id },
+      { op: 'remove', pageId: log.id, itemId: id },
+    ]);
+  });
+
+  it('stores an edit at the version it read, even after an edit stamped later by a skewed clock', async () => {
+    const log = await sequence('Deploys');
+    const { item } = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'a' });
+    await sequences.upsertItem({
+      sequenceId: log.id,
+      externalId: item.externalId,
+      occurredAt: new Date(item.occurredAt),
+      editedAt: new Date(Date.now() + 60 * 60_000),
+      body: 'from a fast clock',
+      writtenBy: 'agent:sam',
+      expectedVersion: 1,
+      resolvedSchema: null,
+    });
+    const edited = await sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: 2, body: 'mine now' });
+    expect(edited.item).toMatchObject({ body: 'mine now', version: 3 });
   });
 
   it('edits and removes only its own items, with the version it read', async () => {
@@ -186,6 +278,32 @@ describe('knowledge_sequence: agents write their own items', () => {
     await expect(pat()('knowledge_sequence', { op: 'remove', item: other.ref, version: 1 })).rejects.toThrow(
       /not found/i,
     );
+  });
+
+  it('refuses a malformed call before it starts a run or moves anything', async () => {
+    const log = await sequence('Runbook', 'position');
+    const fresh = as('sam', ['org:acme', 'resource:u-new']);
+    await expect(
+      fresh('knowledge_sequence', { op: 'edit', item: `${log.ref}@01ARZ3NDEKTSV4RRFFQ69G5FAV` }),
+    ).rejects.toThrow(/needs item and version/);
+    await expect(fresh('knowledge_sequence', { op: 'append', body: 'x' })).rejects.toThrow(/needs in/);
+    expect(await store.getScopesByAddress(['resource:u-new'])).toEqual([]);
+
+    await expect(
+      sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'x', position: 'm', after: 'not a ref' }),
+    ).rejects.toThrow(/at most one of position, after and before/);
+
+    const [org] = await store.getScopesByAddress(['org:acme']);
+    const mine = await sam()('knowledge_page', { op: 'write', scope: 'resource:u-acme', name: 'Notes', body: 'x' });
+    await expect(
+      sam()('knowledge_page', {
+        op: 'move',
+        page: mine.page.id,
+        parent: 'org:acme',
+        sequence: { orderBy: 'timeline' },
+      }),
+    ).rejects.toThrow(/only when creating/);
+    expect((await store.getPage({ id: mine.page.id, read: 'all' as never }))!.scopeId).not.toBe(org!.id);
   });
 
   it('refuses a run without an agent id', async () => {

@@ -165,6 +165,7 @@ export interface UpsertKnowledgeSequenceItemInput {
   /**
    * Write only if the stored item is at this version; otherwise the call fails with
    * {@link KnowledgeSequenceItemVersionError} and writes nothing. A missing item has no version, so it fails too.
+   * A matched version is authoritative: the edit is not ignored as stale by its `editedAt`.
    */
   expectedVersion?: number;
   /**
@@ -1194,7 +1195,13 @@ export async function planKnowledgeSequenceItemUpserts(
       results.push({ status: 'ignored', reason: 'deleted', item: copyKnowledgeSequenceItem(stored) });
       continue;
     }
-    if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
+    // A matched expectedVersion is authoritative: the writer read this version, so a skewed clock can't make it stale.
+    if (
+      stored &&
+      !stored.deletedAt &&
+      input.expectedVersion === undefined &&
+      isStaleKnowledgeSequenceEdit(stored, input)
+    ) {
       results.push({ status: 'ignored', reason: 'stale', item: copyKnowledgeSequenceItem(stored) });
       continue;
     }

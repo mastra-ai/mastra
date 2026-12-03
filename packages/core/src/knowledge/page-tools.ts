@@ -9,6 +9,7 @@ import type {
   KnowledgePinKind,
   KnowledgeStorage,
   KnowledgeSequenceItemRecord,
+  KnowledgeSequencesStorage,
   KnowledgeSequenceRecord,
 } from '../storage/domains/knowledge';
 import {
@@ -184,6 +185,7 @@ function itemSummary(item: KnowledgeSequenceItemRecord, pageRef: string, childRe
   return {
     ref: `${pageRef}@${item.id}`,
     externalId: item.externalId,
+    version: item.version,
     ...(item.occurredAt ? { occurredAt: item.occurredAt.toISOString() } : {}),
     ...(item.position !== null ? { position: item.position } : {}),
     ...(item.editedAt ? { editedAt: item.editedAt.toISOString() } : {}),
@@ -1654,6 +1656,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           `op "${args.op}" on an existing page needs expectedVersion: read the page first and pass the version you read.`,
         );
       }
+      if (args.sequence && (args.op !== 'write' || args.page)) {
+        throw new Error('knowledge_page: sequence is taken only when creating a page.');
+      }
       const run = await start(host, context, true);
       const { storage, provenance } = run;
       const done = async (page: KnowledgePage) => ({
@@ -1662,7 +1667,6 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'write') {
         if (args.page) {
-          if (args.sequence) throw new Error('knowledge_page: sequence is taken only when creating a page.');
           if (args.scope || args.parent || args.key) {
             throw new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');
           }
@@ -2374,9 +2378,16 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const agentId = (context as KnowledgeRunContext | undefined)?.agent?.agentId;
       if (!agentId)
         throw new Error("knowledge_sequence needs the run's agent id: items belong to the agent that wrote them.");
+      // Checked before the run starts, so a malformed call materializes no scope.
+      if (args.op === 'append' && !args.in) throw new Error('Appending an item needs in: the sequence page.');
+      if (args.op !== 'append' && (!args.item || args.version === undefined))
+        throw new Error(`op "${args.op}" needs item and version.`);
+      if ([args.position, args.after, args.before].filter(field => field !== undefined).length > 1)
+        throw new Error('knowledge_sequence: give at most one of position, after and before.');
       const run = await start(host, context, true);
       const sequences = run.storage.sequences;
-      if (!sequences) throw new KnowledgeUnsupportedCapabilityError('sequences');
+      if (!sequences || !run.storage.getCapabilities().supportsTransactions)
+        throw new KnowledgeUnsupportedCapabilityError('sequences');
       const writer = `agent:${agentId}`;
       const activity = { ...run.provenance, author: writer };
 
@@ -2401,10 +2412,19 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       };
       const anchor = async (ref: string | undefined, page: KnowledgePage) =>
         ref === undefined ? undefined : (await itemAt(ref, page)).item.externalId;
-      const summary = async (page: KnowledgePage, item: KnowledgeSequenceItemRecord) => ({
-        ...itemSummary(item, (await pageRefs(run, [page])).refs.get(page.id) ?? page.id),
-        version: item.version,
-      });
+      // Resolved before the write, so a committed write always comes back with its ref.
+      const pageRef = async (page: KnowledgePage) => (await pageRefs(run, [page])).refs.get(page.id) ?? page.id;
+      // Writes only while the page still sits in the scope the run was authorized on: a move between
+      // the check and the write refuses it instead of writing under the old scope's role.
+      const bound = <T>(page: KnowledgePage, write: (sequences: KnowledgeSequencesStorage) => Promise<T>) =>
+        run.storage.transaction(async tx => {
+          await tx.lockPages([page.id]);
+          const now = await tx.getPage({ id: page.id, read: run.read });
+          if (!now || now.deletedAt || now.scopeId !== page.scopeId) {
+            throw new Error(`Knowledge page "${page.id}" moved or was removed while writing to it; read it again.`);
+          }
+          return write(tx.sequences!);
+        });
       const content = () => ({
         title: args.title ?? null,
         body: args.body ?? null,
@@ -2414,8 +2434,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       });
 
       if (args.op === 'append') {
-        if (!args.in) throw new Error('Appending an item needs in: the sequence page.');
-        const { page, sequence } = await sequencePage(args.in);
+        const { page, sequence } = await sequencePage(args.in!);
         await run.require(await run.scopeOf(page), 'contributor', 'Appending an item');
         const resolvedSchema = await itemWriteSchema(host, sequence);
         let occurredAt = sequenceTime('knowledge_sequence', 'occurredAt', args.occurredAt);
@@ -2440,70 +2459,85 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
           }
           if (parent.deletedAt) throw new Error(`Item "${args.parent}" is deleted; reply to a live item.`);
         }
-        const [result] = await sequences.upsertItems({
-          sequenceId: page.id,
-          items: [
-            {
-              externalId: `agent:${encodeKnowledgeScopeId(agentId)}/${createKnowledgeUlid()}`,
-              occurredAt: occurredAt ?? null,
-              externalParentId: parent?.externalId ?? null,
-              ...content(),
-              ...(args.position !== undefined ? { position: args.position } : {}),
-              ...(args.after !== undefined ? { after: await anchor(args.after, page) } : {}),
-              ...(args.before !== undefined ? { before: await anchor(args.before, page) } : {}),
-              writtenBy: writer,
-              resolvedSchema,
-            },
-          ],
-          activity,
-        });
-        const out = await summary(page, result!.item);
+        const ref = await pageRef(page);
+        const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
+        const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
+        const [result] = await bound(page, tx =>
+          tx.upsertItems({
+            sequenceId: page.id,
+            items: [
+              {
+                externalId: `agent:${encodeKnowledgeScopeId(agentId)}/${createKnowledgeUlid()}`,
+                occurredAt: occurredAt ?? null,
+                externalParentId: parent?.externalId ?? null,
+                ...content(),
+                ...(args.position !== undefined ? { position: args.position } : {}),
+                ...(after !== undefined ? { after } : {}),
+                ...(before !== undefined ? { before } : {}),
+                writtenBy: writer,
+                resolvedSchema,
+              },
+            ],
+            activity,
+          }),
+        );
+        const out = itemSummary(result!.item, ref);
         // Says where a reply to a reply landed.
         return rooted
           ? { item: out, parentIs: `${out.ref.slice(0, out.ref.lastIndexOf('@'))}@${parent!.id}` }
           : { item: out };
       }
 
-      if (!args.item || args.version === undefined) throw new Error(`op "${args.op}" needs item and version.`);
-      const { page, sequence, item } = await itemAt(args.item);
+      const itemRef = args.item!;
+      const { page, sequence, item } = await itemAt(itemRef);
       const home = await run.scopeOf(page);
       const own = item.writtenBy === writer && item.externalId.startsWith(`agent:${encodeKnowledgeScopeId(agentId)}/`);
       if (args.op === 'edit' || !own) {
         // Not yours (and, to remove, not an owner here): reads as if it weren't there.
         const moderating = args.op === 'remove' && knowledgeRoleAtLeast(await run.roleOn(home), 'owner');
-        if (!own && !moderating) throw new KnowledgeNotFoundError(args.item);
+        if (!own && !moderating) throw new KnowledgeNotFoundError(itemRef);
       }
       await run.require(home, 'contributor', args.op === 'edit' ? 'Editing an item' : 'Removing an item');
-      if (item.deletedAt) throw new KnowledgeNotFoundError(args.item);
+      if (item.deletedAt) throw new KnowledgeNotFoundError(itemRef);
 
       if (args.op === 'remove') {
-        await sequences.removeItems({
-          sequenceId: page.id,
-          items: [{ externalId: item.externalId, writtenBy: writer, expectedVersion: args.version }],
-          activity,
-        });
-        return { removed: args.item };
+        await bound(page, tx =>
+          tx.removeItems({
+            sequenceId: page.id,
+            items: [{ externalId: item.externalId, writtenBy: writer, expectedVersion: args.version }],
+            activity,
+          }),
+        );
+        return { removed: itemRef };
       }
-      const [result] = await sequences.upsertItems({
-        sequenceId: page.id,
-        items: [
-          {
-            externalId: item.externalId,
-            occurredAt: item.occurredAt,
-            editedAt: new Date(),
-            externalParentId: item.externalParentId,
-            ...content(),
-            ...(args.position !== undefined ? { position: args.position } : {}),
-            ...(args.after !== undefined ? { after: await anchor(args.after, page) } : {}),
-            ...(args.before !== undefined ? { before: await anchor(args.before, page) } : {}),
-            writtenBy: writer,
-            expectedVersion: args.version,
-            resolvedSchema: await itemWriteSchema(host, sequence),
-          },
-        ],
-        activity,
-      });
-      return { item: await summary(page, result!.item) };
+      const ref = await pageRef(page);
+      const resolvedSchema = await itemWriteSchema(host, sequence);
+      const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
+      const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
+      const [result] = await bound(page, tx =>
+        tx.upsertItems({
+          sequenceId: page.id,
+          items: [
+            {
+              externalId: item.externalId,
+              occurredAt: item.occurredAt,
+              editedAt: new Date(),
+              externalParentId: item.externalParentId,
+              ...content(),
+              ...(args.position !== undefined ? { position: args.position } : {}),
+              ...(after !== undefined ? { after } : {}),
+              ...(before !== undefined ? { before } : {}),
+              writtenBy: writer,
+              expectedVersion: args.version,
+              resolvedSchema,
+            },
+          ],
+          activity,
+        }),
+      );
+      // A version-checked edit is never ignored as stale (see the planner); one that raced a removal is.
+      if (result!.status === 'ignored') throw new KnowledgeNotFoundError(itemRef);
+      return { item: itemSummary(result!.item, ref) };
     },
   });
 }
