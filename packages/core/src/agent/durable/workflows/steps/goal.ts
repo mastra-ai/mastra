@@ -7,12 +7,9 @@ import { createStep } from '../../../../workflows/workflow';
 import { getLiveRunRequestContext, getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
 import { emitChunkEvent } from '../../stream-adapter';
 import type { DurableAgenticWorkflowInput } from '../../types';
+import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { pipelineRequestContext, publishProcessedChunk, resolveOutputPipeline } from '../../utils/output-pipeline';
-import {
-  leavesOutputProcessorsToCaller,
-  restoreCustomContext,
-  restoreRequestContext,
-} from '../../utils/resolve-runtime';
+import { restoreCustomContext, restoreRequestContext } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';

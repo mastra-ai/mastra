@@ -66,7 +66,7 @@ import type {
   DurableToolCallOutput,
   RunRegistryEntry,
 } from '../types';
-import { leavesOutputProcessorsToCaller } from '../utils/resolve-runtime';
+import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
 import { createRunMessageList } from '../utils/run-message-list';
 import { runDurableFinishSideEffects } from './finalize-run';
 import {

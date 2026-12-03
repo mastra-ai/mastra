@@ -40,11 +40,8 @@ import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
 import { toLiveStructuredOutputSchema } from '../structured-output-null-transform';
 import type { AgentFinishEventData, DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
-import {
-  DurableProcessorRebuildError,
-  leavesOutputProcessorsToCaller,
-  resolveRuntimeDependencies,
-} from '../utils/resolve-runtime';
+import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
+import { DurableProcessorRebuildError, resolveRuntimeDependencies } from '../utils/resolve-runtime';
 import { foldBackgroundResults } from './shared/background-results';
 import { hydrateMessageListState } from './shared/message-list-state';
 

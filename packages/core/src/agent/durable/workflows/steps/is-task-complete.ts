@@ -8,11 +8,8 @@ import { DurableAgentDefaults, DurableStepIds } from '../../constants';
 import { getLiveRunRequestContext, getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
 import { emitChunkEvent } from '../../stream-adapter';
 import type { SerializableDurableOptions } from '../../types';
-import {
-  leavesOutputProcessorsToCaller,
-  restoreCustomContext,
-  restoreRequestContext,
-} from '../../utils/resolve-runtime';
+import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { restoreCustomContext, restoreRequestContext } from '../../utils/resolve-runtime';
 import { restoreCompletionPolicy } from '../../utils/restore-completion';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';

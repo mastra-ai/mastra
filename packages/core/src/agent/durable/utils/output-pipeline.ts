@@ -9,7 +9,8 @@ import type { ChunkType } from '../../../stream/types';
 import { emitChunkEvent } from '../../streams/events';
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
 import type { DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
-import { leavesOutputProcessorsToCaller, rebuildRunToolsFromMastra } from './resolve-runtime';
+import { leavesOutputProcessorsToCaller } from './call-output-processors';
+import { rebuildRunToolsFromMastra } from './resolve-runtime';
 
 /**
  * The output processors a process runs for a run's chunks, and whether what it publishes is final.

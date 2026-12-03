@@ -103,11 +103,8 @@ import {
 } from '../../stream-adapter';
 import { toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
 import type { DurableAgenticWorkflowInput, DurableLLMStepOutput, DurableToolCallInput } from '../../types';
-import {
-  leavesOutputProcessorsToCaller,
-  resolveRuntimeDependencies,
-  resolveModelFromListEntry,
-} from '../../utils/resolve-runtime';
+import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { resolveRuntimeDependencies, resolveModelFromListEntry } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { carriedSpanClocks } from '../shared/iteration-state';

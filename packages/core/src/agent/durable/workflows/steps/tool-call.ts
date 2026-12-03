@@ -117,8 +117,8 @@ import type {
   AgentSuspendedEventData,
   RunRegistryEntry,
 } from '../../types';
+import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import {
-  leavesOutputProcessorsToCaller,
   rebuildRunToolsFromMastra,
   resolveTool,
   restoreRequestContext,

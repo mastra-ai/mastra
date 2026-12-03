@@ -7,7 +7,7 @@ import { DurableStepIds } from '../../constants';
 import { getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
 import { emitChunkEvent } from '../../stream-adapter';
 import type { SerializableDurableOptions } from '../../types';
-import { leavesOutputProcessorsToCaller } from '../../utils/resolve-runtime';
+import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { createRunMessageList } from '../../utils/run-message-list';
 import {
   foldBackgroundResults,
