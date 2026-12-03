@@ -1,200 +1,138 @@
 import { CreateButton } from '@mastra/playground-ui/components/Button';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { Txt } from '@mastra/playground-ui/components/Txt';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import type { DatasetsFilters } from '@mastra/playground-ui/domains/datasets';
 import {
   CreateDatasetDialog,
   DatasetsList,
-  DatasetsListSkeleton,
+  DatasetsPageError,
+  DatasetsPageLayout,
+  DatasetsToolbar,
+  filterByExperiments,
+  filterDatasets,
   getDatasetTagOptions,
   NoDatasetsInfo,
-  DatasetsToolbar,
 } from '@mastra/playground-ui/domains/datasets';
+import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
-import { useInfiniteDatasets, useExperiments } from '@mastra/react/hooks/datasets';
-import { useMemo, useState } from 'react';
+import { useAllExperiments, useDatasetMutations, useInfiniteDatasets } from '@mastra/react/hooks/datasets';
+import type { DatasetsOrderBy } from '@mastra/react/hooks/datasets';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { DatasetExperimentsCell } from '@/domains/datasets/components/datasets-list/dataset-experiments-cell';
+import { useDatasetsFilters } from '@/domains/datasets/hooks/use-datasets-filters';
 import { navCrumb } from '@/domains/navigation/crumbs';
-import {
-  TARGET_ID_PARAM,
-  TARGET_TYPE_PARAM,
-  useTargetFilterParams,
-} from '@/domains/shared/hooks/use-target-filter-params';
+import { useTargetFilterFields } from '@/domains/shared/hooks/use-target-filter-fields';
 
 const crumbs = [navCrumb('/datasets')];
 
 const DATASETS_SORT_KEYS = ['name', 'updatedAt'] as const;
 
-export default function Datasets() {
+const toOrderBy = (sort: ListSort<(typeof DATASETS_SORT_KEYS)[number]> | undefined): DatasetsOrderBy | undefined =>
+  sort && { field: sort.key, direction: sort.direction === 'asc' ? 'ASC' : 'DESC' };
+
+/** The datasets page: it loads the datasets and the experiments, and picks what the layout shows for each state. */
+function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { sort, onSortChange } = useUrlSort({
-    searchParams,
-    setSearchParams,
-    allowedKeys: DATASETS_SORT_KEYS,
+  const { sort, onSortChange } = useUrlSort({ searchParams, setSearchParams, allowedKeys: DATASETS_SORT_KEYS });
+  const { filters, onFiltersChange } = useDatasetsFilters();
+  const datasets = useInfiniteDatasets({
+    filter: { targetType: filters.targetType, targetId: filters.targetId },
+    orderBy: toOrderBy(sort),
   });
-  const orderBy = useMemo(
-    () =>
-      sort
-        ? { field: sort.key, direction: sort.direction === 'asc' ? ('ASC' as const) : ('DESC' as const) }
-        : undefined,
-    [sort],
-  );
-  const [search, setSearch] = useState('');
-  const [experimentFilter, setExperimentFilter] = useState('all');
-  const [tagFilter, setTagFilter] = useState('all');
-  const { targetType, targetId } = useTargetFilterParams();
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const experiments = useAllExperiments();
+  const targetFields = useTargetFilterFields(filters.targetType);
 
-  const handleFiltersChange = (next: DatasetsFilters) => {
-    setSearch(next.search);
-    setExperimentFilter(next.experimentFilter);
-    setTagFilter(next.tagFilter);
-    // Type and id change together in one URL update; an id only makes sense within its type.
-    setSearchParams(
-      prev => {
-        const params = new URLSearchParams(prev);
-        const nextTargetId = next.targetType === targetType ? next.targetId : '';
-        if (next.targetType) params.set(TARGET_TYPE_PARAM, next.targetType);
-        else params.delete(TARGET_TYPE_PARAM);
-        if (nextTargetId) params.set(TARGET_ID_PARAM, nextTargetId);
-        else params.delete(TARGET_ID_PARAM);
-        return params;
-      },
-      { replace: true },
-    );
-  };
-
-  const {
-    data: datasets = [],
-    isLoading: isLoadingDatasets,
-    error: errorDatasets,
-    isFetchingNextPage,
-    hasNextPage,
-    setEndOfListElement,
-  } = useInfiniteDatasets({ filter: { targetType, targetId }, orderBy: orderBy });
-  const { data: experimentsData, isLoading: isLoadingExperiments, error: errorExperiments } = useExperiments();
-
-  const experiments = useMemo(() => experimentsData?.experiments ?? [], [experimentsData?.experiments]);
-  const datasetTagOptions = useMemo(() => getDatasetTagOptions(datasets), [datasets]);
-
-  const needsExperimentsForFilter = experimentFilter !== 'all';
-  const isLoading = isLoadingDatasets || (needsExperimentsForFilter && isLoadingExperiments);
-  const error = errorDatasets || (needsExperimentsForFilter ? errorExperiments : undefined);
-
-  const openCreateDialog = () => setIsCreateOpen(true);
-  const createDialog = <CreateDatasetDialog open={isCreateOpen} onOpenChange={setIsCreateOpen} />;
-
-  const headerCreateAction = (
-    <CreateButton onClick={openCreateDialog} tooltip="Create a dataset" variant="ghost" size="sm">
+  const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
+  const createButton = (
+    <CreateButton onClick={onCreateClick} tooltip="Create a dataset" variant="ghost" size="sm">
       New dataset
     </CreateButton>
   );
+  const toolbar = (
+    <DatasetsToolbar
+      filters={filters}
+      onFiltersChange={onFiltersChange}
+      tagOptions={getDatasetTagOptions(datasets.data ?? [])}
+      targetFields={targetFields}
+    />
+  );
+  // The experiments only gate the page when a filter counts them; otherwise each row waits for its own summary.
+  // The filter waits for every page of experiments: on a part of them, a dataset whose experiments are on a
+  // later page would show as "Without experiments".
+  const filtersOnExperiments = filters.experimentFilter !== 'all';
+  const experimentsComplete = experiments.data !== undefined && !experiments.hasNextPage;
+  const pagingExperiments = filtersOnExperiments && !experimentsComplete && !experiments.error;
 
-  if (error && is401UnauthorizedError(error)) {
+  if (datasets.isPending || pagingExperiments) {
     return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Datasets</h1>
-        <SessionExpired variant="fill" />
-      </PageLayout>
+      <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
+        <DatasetsList.Skeleton />
+      </DatasetsPageLayout>
     );
   }
-
-  if (error && is403ForbiddenError(error)) {
+  if (datasets.error && !datasets.data) {
     return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Datasets</h1>
-        <PermissionDenied variant="fill" resource="datasets" />
-      </PageLayout>
+      <DatasetsPageLayout breadcrumbs={breadcrumbs}>
+        <DatasetsPageError
+          error={datasets.error}
+          sessionExpired={<SessionExpired variant="fill" />}
+          onRetry={() => void datasets.refetch()}
+        />
+      </DatasetsPageLayout>
     );
   }
-
-  if (error) {
+  if (filtersOnExperiments && experiments.error && !experimentsComplete) {
+    // Keep the filters: without the experiment filter, the datasets show without experiment data.
     return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Datasets</h1>
-        <EmptyState tone="error" variant="fill" titleSlot="Failed to load datasets" descriptionSlot={error.message} />
-      </PageLayout>
+      <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
+        <DatasetsPageError
+          error={experiments.error}
+          sessionExpired={<SessionExpired variant="fill" />}
+          onRetry={() => void experiments.refetch()}
+        />
+      </DatasetsPageLayout>
     );
   }
-
+  if (!datasets.data) return null;
   // With a target filter active, keep the toolbar so the user can remove it.
-  if (datasets.length === 0 && !isLoading && !targetType) {
+  if (datasets.data.length === 0 && !filters.targetType) {
     return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Datasets</h1>
-        <NoDatasetsInfo onCreateClick={openCreateDialog} />
-        {createDialog}
-      </PageLayout>
+      <DatasetsPageLayout breadcrumbs={breadcrumbs}>
+        <NoDatasetsInfo onCreateClick={onCreateClick} />
+      </DatasetsPageLayout>
     );
   }
+
+  const matching = filterDatasets(datasets.data, filters);
+  const shown = experiments.data ? filterByExperiments(matching, filters.experimentFilter, experiments.data) : matching;
 
   return (
-    <PageLayout
-      variant="page"
-      breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
-      headerActions={headerCreateAction}
-      actionRow={
-        <DatasetsToolbar
-          search={search}
-          experimentFilter={experimentFilter}
-          tagFilter={tagFilter}
-          tagOptions={datasetTagOptions}
-          targetType={targetType}
-          targetId={targetId}
-          onFiltersChange={handleFiltersChange}
-        />
-      }
-    >
-      <h1 className="sr-only">Datasets</h1>
-      {isLoading ? (
-        <DatasetsListSkeleton />
-      ) : (
-        <DatasetsList
-          datasets={datasets}
-          experiments={experiments}
-          renderTrailingCell={dataset => {
-            if (isLoadingExperiments) {
-              return (
-                <Txt
-                  as="span"
-                  variant="caption"
-                  tone="muted"
-                  aria-label={`Loading experiment summary for ${dataset.name}`}
-                >
-                  …
-                </Txt>
-              );
-            }
-            if (errorExperiments) {
-              return (
-                <Txt
-                  as="span"
-                  variant="caption"
-                  tone="muted"
-                  aria-label={`Experiment summary unavailable for ${dataset.name}`}
-                >
-                  Unavailable
-                </Txt>
-              );
-            }
-            return null;
-          }}
-          search={search}
-          experimentFilter={experimentFilter}
-          tagFilter={tagFilter}
-          isFetchingNextPage={isFetchingNextPage}
-          hasNextPage={hasNextPage}
-          setEndOfListElement={setEndOfListElement}
-          sort={sort}
-          onSortChange={onSortChange}
-        />
-      )}
-      {createDialog}
-    </PageLayout>
+    <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
+      <DatasetsList datasets={shown} sort={sort} onSortChange={onSortChange}>
+        <DatasetsList.Header />
+        <DatasetsList.Rows summary={dataset => <DatasetExperimentsCell dataset={dataset} />} />
+        {shown.length === 0 && !datasets.hasNextPage && <DatasetsList.NoMatch />}
+        {datasets.isFetchingNextPage && <DatasetsList.LoadingMore />}
+        {datasets.hasNextPage && !datasets.isFetchingNextPage && (
+          <DatasetsList.NextPage setEndOfListElement={datasets.setEndOfListElement} />
+        )}
+      </DatasetsList>
+    </DatasetsPageLayout>
+  );
+}
+
+export default function Datasets() {
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const { createDataset } = useDatasetMutations();
+
+  return (
+    <>
+      <DatasetsPageContent onCreateClick={() => setIsCreateOpen(true)} />
+      <CreateDatasetDialog
+        open={isCreateOpen}
+        onOpenChange={setIsCreateOpen}
+        onCreate={name => createDataset.mutateAsync({ name })}
+      />
+    </>
   );
 }

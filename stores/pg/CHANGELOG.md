@@ -1,5 +1,32 @@
 # @mastra/pg
 
+## 1.40.0-alpha.0
+
+### Minor Changes
+
+- Added `disableInit` to `PgFactoryStorage`. With it set, `ensureCollections` registers collection schemas without creating or altering tables, so a process can open a database whose tables are already current without running hundreds of DDL statements or taking table locks. ([#32317](https://github.com/mastra-ai/mastra/pull/32317))
+
+  ```ts
+  const storage = new PgFactoryStorage({ connectionString, disableInit: true });
+  ```
+
+  Use it when tables are migrated elsewhere, for example at deploy time or behind a schema version you check yourself.
+
+### Patch Changes
+
+- Trace structures and lightweight trace lists now return each span's outcome and stop reason, so a run that a guardrail blocked or that stopped on a limit no longer reads as a success. ([#32397](https://github.com/mastra-ai/mastra/pull/32397))
+
+- Fixed Knowledge imports slowing down, and timing out on hosted Knowledge, when the import target already holds many pages. Creating or renaming a page used to re-check every page that links to another page with the same name, even pages that link to it by path, which the new name can't change. A site import into a target holding an earlier crawl of the same site re-checked hundreds of pages on every save. Now only pages that link by that name are re-checked, and the LibSQL, PostgreSQL, MySQL and MongoDB stores find them from their link index without reading any page body. A store without that index, such as an older remote server, reads those bodies to tell them apart only when they fit within one save's link refresh limit; past it, it re-checks them as before instead of reading every body. ([#32331](https://github.com/mastra-ai/mastra/pull/32331))
+
+- Knowledge search now refuses a query that has any word longer than 128 characters, wherever the word is in the query. The search throws `KnowledgeInvalidSearchError`, and the message names the limit. Length counts code points as typed, so a decomposed character such as `e` plus a combining accent counts as two. Before, a very long word was searched as given, and each store scanned page text for it, which took up to 0.75 s for a 32,000-character word. A search still uses its first 16 distinct words as its keyword terms, so those terms total at most 2,048 characters as typed, or 4,096 code points after lowercasing, because some characters, such as `İ`, become two. The whole query is not capped: page-name ranking still compares each page's name with the entire normalized query, words after the 16th included. ([#32195](https://github.com/mastra-ai/mastra/pull/32195))
+
+  The `knowledge_search` tool returns that message to the agent, and the Knowledge search route answers HTTP 400 with it instead of 500. Catch the error by `name`, since each store adapter bundles its own copy of the class.
+
+- Knowledge search on PostgreSQL now finds page names written with a non-ASCII capital letter, and words written with the Kelvin sign. Searching for "área" or "возврат" used to miss a page named "Área" or "Возврат", because page names use the "C" collation, which lowercases only ASCII letters. Each search word now matches any capital that lowercases to its letters, so PostgreSQL finds the same pages and notes as the in-memory store. Search also got faster: about 100 ms per word on 40 MB of page text, down from about 250 ms. Search words also use iterative pattern building, so long query words no longer exhaust the JavaScript call stack. Queries with more than three dotted-İ pairs retain all literal and mixed-case matches. One difference remains: a Greek "Σ" matches both "σ" and "ς" anywhere in a word, so a few extra Greek results can appear. ([#32081](https://github.com/mastra-ai/mastra/pull/32081))
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/core@1.88.0-alpha.1
+
 ## 1.39.0
 
 ### Minor Changes

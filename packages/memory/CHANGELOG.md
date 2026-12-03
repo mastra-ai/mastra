@@ -1,5 +1,16 @@
 # @mastra/memory
 
+## 1.42.1-alpha.1
+
+### Patch Changes
+
+- Prevented multi-megabyte tool results from stalling Observational Memory. Oversized results are scanned once, and only a prefix bounded by non-whitespace content is tokenized. Smaller results still use exact token counts. For oversized results, the dropped-token count is approximate. Whitespace padding never hides the text after it and is tokenized once, not once per search step. Large results that fit the budget are returned unchanged. ([#31297](https://github.com/mastra-ai/mastra/pull/31297))
+
+- Fixed `observeAttachments: 'auto'` sending images and files to a text-only observer when the observer model is a fallback list. Attachments now reach the observer only when every model in the list accepts them. ([#32186](https://github.com/mastra-ai/mastra/pull/32186))
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/core@1.88.0-alpha.1
+
 ## 1.42.1-alpha.0
 
 ### Patch Changes

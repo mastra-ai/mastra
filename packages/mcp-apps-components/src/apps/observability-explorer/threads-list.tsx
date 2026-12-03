@@ -5,8 +5,8 @@ import { useThreadsFilterBarFields } from '@mastra/playground-ui/domains/threads
 import { useThreadsListRequest } from '@mastra/playground-ui/domains/threads/hooks/use-threads-list-request';
 import { useThreadsListSource } from '@mastra/playground-ui/domains/threads/hooks/use-threads-list-source';
 import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
-import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
+import { useTraceColumnsSupport } from '@mastra/react/hooks/traces';
 
 export type ThreadsListProps = {
   capabilities: GetObservabilityCapabilitiesResponse;
@@ -21,7 +21,7 @@ export function ThreadsList({ capabilities, selectedThreadId, onSelectedThreadCh
   const { query } = useThreadsListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useThreadsListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
   const fields = useThreadsFilterBarFields();
-  const columnsMenu = useColumnsMenuSupport({ scope: 'threads' });
+  const columnsMenu = useTraceColumnsSupport({ scope: 'threads' });
   // A refresh in flight waits: a next-page request would cancel it. The sentinel mounts again once it lands.
   const canLoadMore = list.hasNextPage && !list.isFetchNextPageError && !list.isFetching;
   // The rows loaded before a failed page stay above its retry.

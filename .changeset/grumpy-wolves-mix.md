@@ -2,7 +2,7 @@
 '@mastra/editor': minor
 ---
 
-Stored agents now run on their saved model list. Before, an agent saved with a `modelList` only ever called its first model, so a failing model never fell back to the next one. The agent now tries the list in order, skips entries that are turned off, and sends each model the thinking level saved on its entry.
+Each model in a stored agent's `modelList` now thinks at the level saved on its entry. The editor turns the entry's `thinkingLevel` into that model's provider options when it builds the agent, so one model can think at `high` while its fallback does not think at all.
 
 ```ts
 await client.createStoredAgent({

@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import type { TraceQueryKeysetTraceResponse } from '@mastra/client-js';
 import { MastraReactProvider } from '@mastra/react';
+import { useTracesListSource } from '@mastra/react/hooks/traces';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { tracePreviewsPage, tracesWithoutPreviewsPage } from '../../hooks/__tests__/fixtures/trace-query';
-import { useTracesListSource } from '../../hooks/use-traces-list-source';
+import { toTracesListViewTraces } from '../traces-list-view-adapter';
 import { ComposedTracesList } from './composed-traces-list';
 import { server } from '@/test/msw-server';
 
@@ -50,8 +51,8 @@ afterEach(() => {
 });
 
 function TracesList() {
-  const { rows } = useTracesListSource({ query, autoRefetch: false });
-  return <ComposedTracesList traces={rows} onTraceClick={() => {}} />;
+  const { data } = useTracesListSource({ query, autoRefetch: false });
+  return <ComposedTracesList traces={toTracesListViewTraces(data ?? [])} onTraceClick={() => {}} />;
 }
 
 function renderTracesList(page: TraceQueryKeysetTraceResponse) {

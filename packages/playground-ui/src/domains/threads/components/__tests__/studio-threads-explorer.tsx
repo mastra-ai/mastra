@@ -1,5 +1,6 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { useTraceColumnsSupport } from '@mastra/react/hooks/traces';
 import { useThreadsFilterBarFields } from '../../hooks/use-threads-filter-bar-fields';
 import { useThreadsListRequest } from '../../hooks/use-threads-list-request';
 import { useThreadsListSource } from '../../hooks/use-threads-list-source';
@@ -9,8 +10,8 @@ import { useObservabilityListFilters } from '@/domains/observability/hooks/use-o
 import type { ObservabilityListUrlState } from '@/domains/observability/hooks/use-observability-list-filters';
 import { ObservabilitySavedViews, useObservabilitySavedViews } from '@/domains/observability/saved-views';
 import type { SavedViewColumnsControl } from '@/domains/observability/saved-views';
+import { useHostSavedViewRecords } from '@/domains/observability/saved-views/__tests__/fixtures/use-host-saved-view-records';
 import { ColumnsMenuSkeleton } from '@/domains/traces/components/columns-menu';
-import { useColumnsMenuSupport } from '@/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@/domains/traces/hooks/use-trace-column-preferences';
 import { ActionRow } from '@/ds/components/ActionRow';
 
@@ -46,7 +47,7 @@ function LoadedThreadsExplorer({
   const { query } = useThreadsListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useThreadsListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
   const fields = useThreadsFilterBarFields();
-  const columnsMenu = useColumnsMenuSupport({ scope: 'threads' });
+  const columnsMenu = useTraceColumnsSupport({ scope: 'threads' });
 
   const canLoadMore = list.hasNextPage && !list.isFetchNextPageError && !list.isFetching;
   // The rows loaded before a failed page stay above its retry.
@@ -104,7 +105,7 @@ function LoadedThreadsExplorer({
   );
 }
 
-/** The threads page's saved views, from the host's `SavedViewsProvider`; nothing without one. */
+/** The threads page's saved views, from the host's store; nothing without one. */
 function ThreadsSavedViews({
   urlState,
   columns,
@@ -112,7 +113,8 @@ function ThreadsSavedViews({
   urlState: ObservabilityListUrlState;
   columns: SavedViewColumnsControl;
 }) {
-  const views = useObservabilitySavedViews({ page: 'threads', ...urlState, columns });
+  const store = useHostSavedViewRecords('threads');
+  const views = useObservabilitySavedViews({ page: 'threads', store, ...urlState, columns });
   if (!views) return null;
   return <ObservabilitySavedViews page="threads" views={views} />;
 }

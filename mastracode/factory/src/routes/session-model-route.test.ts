@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/model-fallback';
+import { Agent } from '@mastra/core/agent';
+import { AgentController } from '@mastra/core/agent-controller';
+import { InMemoryStore } from '@mastra/core/storage';
+import { describe, expect, it, vi } from 'vitest';
 
 import { defineBoard } from '../boards/define-board.js';
 import { boardRegistryOf } from '../boards/registry.js';
@@ -12,7 +16,10 @@ import {
 import type { SessionModelApp } from './__tests__/session-model-test-fixture.js';
 import type { ModelCatalog } from './config.js';
 
-function liveSession({ threadId = 'chat-thread', failSwitch = false } = {}) {
+function liveSession({
+  threadId = 'chat-thread',
+  failSwitch = false,
+}: { threadId?: string; failSwitch?: boolean } = {}) {
   const settings = new Map<string, unknown>();
   const switches: unknown[] = [];
   const session = {
@@ -27,14 +34,42 @@ function liveSession({ threadId = 'chat-thread', failSwitch = false } = {}) {
       getId: () => threadId,
       getById: async (input: { threadId: string }) =>
         input.threadId === threadId ? { metadata: Object.fromEntries(settings) } : null,
-      setSettingOn: async ({ key, value }: { threadId: string; key: string; value: unknown }) => {
-        settings.set(key, value);
+      setSettingsOn: async ({ settings: values }: { threadId: string; settings: Record<string, unknown> }) => {
+        for (const [key, value] of Object.entries(values)) {
+          if (value === undefined) settings.delete(key);
+          else settings.set(key, value);
+        }
       },
     },
   };
   const getSession: NonNullable<ModelCatalog['getSession']> = async sessionId =>
     sessionId === SESSION_ID ? session : undefined;
   return { settings, switches, getSession };
+}
+
+/** A real controller session on an in-memory store, so a refused write goes through the controller's own write path. */
+async function controllerSession() {
+  const threadId = 'chat-thread';
+  const storage = new InMemoryStore();
+  const controller = new AgentController({
+    id: 'code',
+    storage,
+    modes: [
+      {
+        id: 'build',
+        name: 'Build',
+        default: true,
+        agent: new Agent({ id: 'agent', name: 'agent', instructions: 'test', model: 'openai/gpt-5-mini' }),
+      },
+    ],
+  });
+  const session = await controller.createSession({ id: SESSION_ID, resourceId: 'resource', threadId });
+  const memory = await storage.getStore('memory');
+  if (!memory) throw new Error('The in-memory store has no memory domain');
+  const getSession: NonNullable<ModelCatalog['getSession']> = async sessionId =>
+    sessionId === SESSION_ID ? session : undefined;
+  const metadata = async () => (await session.thread.getById({ threadId }))?.metadata ?? {};
+  return { session, memory, getSession, metadata };
 }
 
 const reviewPack = {
@@ -123,14 +158,52 @@ describe('PUT /web/config/session-model', () => {
     expect(await catalogSelection(app)).toEqual({ kind: 'model' });
   });
 
-  it('restores the previous selection when the model switch fails', async () => {
+  it('forgets the fallback the thread was running on, so the pick starts on its first model', async () => {
+    const live = liveSession();
+    live.settings.set(MODEL_FALLBACK_STATE_KEY, { toModelId: 'openai/gpt-5.6-sol' });
+    const { app } = await setupSessionModelRoutes('user', 'org', live.getSession);
+
+    const chosen = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
+
+    expect(chosen.status).toBe(200);
+    expect(live.settings.get(MODEL_FALLBACK_STATE_KEY)).toBeUndefined();
+  });
+
+  it('restores the previous selection and its fallback when the model switch fails', async () => {
     const live = liveSession({ failSwitch: true });
     live.settings.set('factoryModelSelection', { kind: 'model' });
+    live.settings.set(MODEL_FALLBACK_STATE_KEY, { toModelId: 'openai/gpt-5.6-sol' });
     const { app } = await setupSessionModelRoutes('user', 'org', live.getSession);
 
     const failed = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
     expect(failed.status).toBe(500);
     expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'model' });
+    expect(live.settings.get(MODEL_FALLBACK_STATE_KEY)).toEqual({ toModelId: 'openai/gpt-5.6-sol' });
+  });
+
+  it('fails the pick and keeps the previous pick and fallback when storage refuses the write', async () => {
+    const live = await controllerSession();
+    await live.session.thread.setSettingsOn({
+      threadId: 'chat-thread',
+      settings: {
+        factoryModelSelection: { kind: 'model' },
+        [MODEL_FALLBACK_STATE_KEY]: { toModelId: 'openai/gpt-5.6-sol' },
+      },
+    });
+    const modelBefore = live.session.model.get();
+    const { app } = await setupSessionModelRoutes('user', 'org', live.getSession);
+    // Only the first write fails: storage recovers before the model switch saves.
+    const refuse = vi.spyOn(live.memory, 'saveThread').mockRejectedValueOnce(new Error('Storage is unavailable'));
+
+    const failed = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
+    refuse.mockRestore();
+
+    expect(failed.status).toBe(500);
+    expect(await live.metadata()).toMatchObject({
+      factoryModelSelection: { kind: 'model' },
+      [MODEL_FALLBACK_STATE_KEY]: { toModelId: 'openai/gpt-5.6-sol' },
+    });
+    expect(live.session.model.get()).toBe(modelBefore);
   });
 
   it('refuses a session that is not running or runs another thread', async () => {

@@ -100,6 +100,77 @@ assert.equal(subpathOnlyValue, 'c');`,
     );
 
     it(
+      'should resolve a workspace package whose entry sits behind a nested manifest and a package.json directory',
+      async () => {
+        const isolatedFixturePath = await mkdtemp(join(tmpdir(), `mastra-monorepo-manifest-dir-${pkgManager}-`));
+        const controller = new AbortController();
+        let proc: ReturnType<typeof execaNode> | undefined;
+        try {
+          await setupMonorepo(isolatedFixturePath, pkgManager);
+
+          // The leaf is a dependency of transitive-c only, so it resolves only from transitive-c's package root.
+          const leafDir = join(isolatedFixturePath, 'packages', 'manifest-dir-leaf');
+          await mkdir(leafDir, { recursive: true });
+          await writeFile(
+            join(leafDir, 'package.json'),
+            JSON.stringify({ name: '@inner/manifest-dir-leaf', version: '1.0.0', type: 'module', main: 'index.js' }),
+          );
+          await writeFile(join(leafDir, 'index.js'), "export const leafValue = 'c';\n");
+
+          // dist/esm/package.json only sets "type", so finding transitive-c's root means searching up past dist/,
+          // where package.json is a directory and must be skipped.
+          const transitivePackageDir = join(isolatedFixturePath, 'packages', 'transitive-c');
+          const esmDir = join(transitivePackageDir, 'dist', 'esm');
+          await mkdir(esmDir, { recursive: true });
+          await mkdir(join(transitivePackageDir, 'dist', 'package.json'));
+          await writeFile(join(esmDir, 'package.json'), JSON.stringify({ type: 'module' }));
+          await writeFile(
+            join(esmDir, 'index.js'),
+            "import { leafValue } from '@inner/manifest-dir-leaf';\n\nexport const valueC = leafValue;\n",
+          );
+          const transitivePackageJsonPath = join(transitivePackageDir, 'package.json');
+          const transitivePackageJson = JSON.parse(await readFile(transitivePackageJsonPath, 'utf-8'));
+          transitivePackageJson.main = 'dist/esm/index.js';
+          transitivePackageJson.dependencies['@inner/manifest-dir-leaf'] = 'workspace:*';
+          await writeFile(transitivePackageJsonPath, JSON.stringify(transitivePackageJson));
+          await execa(pkgManager, ['install', '--no-frozen-lockfile', '--config.minimum-release-age=0'], {
+            cwd: isolatedFixturePath,
+            env: process.env,
+          });
+
+          const appDir = join(isolatedFixturePath, 'apps', 'custom');
+          const buildResult = await execa(pkgManager, ['build'], { cwd: appDir, reject: false, env: process.env });
+          expect(buildResult.exitCode, `${buildResult.stdout}\n${buildResult.stderr}`).toBe(0);
+
+          const port = await getPort();
+          let serverOutput = '';
+          proc = execaNode('index.mjs', {
+            cwd: join(appDir, '.mastra', 'output'),
+            cancelSignal: controller.signal,
+            env: { MASTRA_PORT: port.toString() },
+          });
+          activeProcesses.push({ controller, proc });
+          proc.stdout?.on('data', data => (serverOutput += data.toString()));
+          proc.stderr?.on('data', data => (serverOutput += data.toString()));
+          await waitForServer(port).catch(error => {
+            throw new Error(`${error.message}\n${serverOutput}`);
+          });
+
+          const res = await fetch(`http://localhost:${port}/transitive-workspace`);
+          expect(res.status, serverOutput).toBe(200);
+          await expect(res.json()).resolves.toMatchObject({ value: 'a -> b -> c' });
+        } finally {
+          if (proc) {
+            controller.abort();
+            await proc.catch(() => {});
+          }
+          await rm(isolatedFixturePath, { recursive: true, force: true });
+        }
+      },
+      timeout,
+    );
+
+    it(
       'should pack workspace packages when the project path contains shell metacharacters',
       async () => {
         const parentDir = await mkdtemp(join(tmpdir(), `mastra-monorepo-shell-path-${pkgManager}-`));

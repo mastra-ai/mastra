@@ -72,6 +72,7 @@ import {
   getGoalJudgeModel,
   resolveModel,
   setHostModelRoute,
+  startHostModelRouteOnRecentFallback,
 } from './agents/model.js';
 import { buildMode } from './agents/modes/build.js';
 import { fastMode } from './agents/modes/explore.js';
@@ -1437,6 +1438,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       | undefined;
     const hasSessionLevel = isThinkingLevelSetting(controller?.state?.thinkingLevel);
     setHostModelRoute(ctx.requestContext, await config?.resolveModelRoute?.(ctx));
+    await startHostModelRouteOnRecentFallback(ctx.requestContext);
     return getDynamicModel(ctx, config?.settingsPath, {
       modeless,
       defaultThinkingLevel: hasSessionLevel ? undefined : await config?.resolveDefaultThinkingLevel?.(ctx),
