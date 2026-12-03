@@ -234,8 +234,6 @@ interface SharedArgs {
   model?: string;
   requestContext?: RequestContext;
   threadId?: string;
-  /** The resource that owns `threadId`, when it differs from the chat's, e.g. a thread a draft just created elsewhere. */
-  resourceId?: string;
   modelSettings?: ModelSettings;
   signal?: AbortSignal;
   tracingOptions?: TracingOptions;
@@ -370,8 +368,6 @@ const dbFromServerUiMessages = (
     };
   });
 
-type RunTarget = { chat: string; threadId?: string; resourceId: string };
-
 export const useChat = ({
   agentId,
   resourceId,
@@ -445,28 +441,6 @@ export const useChat = ({
     undefined,
   );
   const historyKey = `${agentId}:${resourceId ?? ''}:${threadId ?? ''}`;
-  // A send can name another thread than the chat's own (a draft's first message), and its run lives there, so Stop
-  // and tool approvals answer it there. Both targets are keyed by the chat the send came from. The latest send's
-  // thread stays pending until its run becomes the active one: a send that fails first leaves the active run, and
-  // the thread it runs on, as they were.
-  const _sentThread = useRef<RunTarget | undefined>(undefined);
-  const _activeRunThread = useRef<RunTarget | undefined>(undefined);
-  const startRunOn = (target: RunTarget) => {
-    _activeRunThread.current = target;
-    if (_sentThread.current === target) _sentThread.current = undefined;
-  };
-  // A run the thread subscription reports runs on the thread it is subscribed to, which a pending send opened.
-  const startRunOnSentThread = () => {
-    if (_sentThread.current) startRunOn(_sentThread.current);
-  };
-  const dropSentThread = (target: RunTarget) => {
-    if (_sentThread.current === target) _sentThread.current = undefined;
-  };
-  const runThread = () => {
-    const active = _activeRunThread.current?.chat === historyKey ? _activeRunThread.current : undefined;
-    const target = active ?? { threadId, resourceId: resourceId || agentId };
-    return target.threadId ? { threadId: target.threadId, resourceId: target.resourceId } : undefined;
-  };
   const historyConfigKey = !withInitialHistory
     ? ''
     : withInitialHistory === true
@@ -547,7 +521,8 @@ export const useChat = ({
   }, [propsRequestContext]);
 
   type SignalContentPart =
-    { type: 'text'; text: string } | { type: 'file'; data: string; mediaType: string; filename?: string };
+    | { type: 'text'; text: string }
+    | { type: 'file'; data: string; mediaType: string; filename?: string };
   type UserMessageSignalContents = string | SignalContentPart[];
 
   const normalizeSignalFileData = (data: string | URL | ArrayBuffer | Uint8Array) => {
@@ -694,7 +669,6 @@ export const useChat = ({
           liveRunFinished.current = false;
           liveRunId.current = chunk.runId;
           _currentRunId.current = chunk.runId;
-          startRunOnSentThread();
         }
       }
 
@@ -714,7 +688,6 @@ export const useChat = ({
           }
           if (liveRunId.current === runId) {
             _currentRunId.current = runId;
-            startRunOnSentThread();
           }
         }
         setIsRunning(false);
@@ -857,7 +830,6 @@ export const useChat = ({
                       liveRunId.current = activeRunId;
                       liveRunFinished.current = false;
                       _currentRunId.current = activeRunId;
-                      startRunOnSentThread();
                       setIsRunning(pendingToolApprovalIdsRef.current.size === 0);
                     }
                     if (withInitialHistory) {
@@ -1003,7 +975,6 @@ export const useChat = ({
     model,
     requestContext,
     threadId,
-    resourceId: threadResourceId = resourceId,
     modelSettings,
     signal,
     onFinish,
@@ -1031,8 +1002,6 @@ export const useChat = ({
       model,
       requestContext: resolvedRequestContext,
     };
-    // This request starts its run, under the run ID set below.
-    startRunOn({ chat: historyKey, threadId, resourceId: threadResourceId || agentId });
     setIsRunning(true);
 
     const clientWithAbort = new MastraClient({
@@ -1061,7 +1030,7 @@ export const useChat = ({
       instructions,
       system,
       requestContext: resolvedRequestContext,
-      ...(threadId ? { memory: { thread: threadId, resource: threadResourceId || agentId } } : {}),
+      ...(threadId ? { memory: { thread: threadId, resource: resourceId || agentId } } : {}),
       providerOptions,
       tracingOptions,
       requireToolApproval,
@@ -1105,7 +1074,6 @@ export const useChat = ({
     model,
     requestContext,
     threadId,
-    resourceId: threadResourceId = resourceId,
     onChunk,
     modelSettings,
     signal,
@@ -1156,8 +1124,6 @@ export const useChat = ({
       model,
       requestContext: resolvedRequestContext,
     };
-    const sentTarget: RunTarget = { chat: historyKey, threadId, resourceId: threadResourceId || agentId };
-    _sentThread.current = sentTarget;
     setIsRunning(true);
 
     _streamAbortRef.current?.abort();
@@ -1184,7 +1150,6 @@ export const useChat = ({
       if (!_streamAbortRef.current || _streamAbortRef.current === internalAbort) setIsRunning(false);
     };
     const settleStopped = () => {
-      dropSentThread(sentTarget);
       releaseRunning();
       // The server never confirmed this turn, so its optimistic bubble must not stay pending.
       if (signalId) {
@@ -1204,7 +1169,6 @@ export const useChat = ({
     const runLegacyRoute = async () => {
       const runId = uuid();
       _currentRunId.current = runId;
-      startRunOn(sentTarget);
       const response = await agent.stream(coreUserMessages, {
         model,
         runId,
@@ -1222,7 +1186,7 @@ export const useChat = ({
         instructions,
         system,
         requestContext: resolvedRequestContext,
-        ...(threadId ? { memory: { thread: threadId, resource: threadResourceId || agentId } } : {}),
+        ...(threadId ? { memory: { thread: threadId, resource: resourceId || agentId } } : {}),
         providerOptions,
         requireToolApproval,
         tracingOptions,
@@ -1250,7 +1214,7 @@ export const useChat = ({
 
     _onChunk.current = onChunk;
 
-    await ensureThreadSubscription({ threadId, resourceId: threadResourceId || agentId });
+    await ensureThreadSubscription({ threadId, resourceId: resourceId || agentId });
 
     if (_threadSignalsUnsupportedRef.current) {
       await streamWithLegacyRoute();
@@ -1298,7 +1262,7 @@ export const useChat = ({
                 metadata: { ...metadata, ...(clientMessageId ? { [CLIENT_MESSAGE_ID_KEY]: clientMessageId } : {}) },
               }
             : messageContents,
-        resourceId: threadResourceId || agentId,
+        resourceId: resourceId || agentId,
         threadId,
         ifIdle: {
           streamOptions: {
@@ -1319,7 +1283,6 @@ export const useChat = ({
         liveRunId.current = result.runId;
         liveRunFinished.current = false;
         _currentRunId.current = result.runId;
-        startRunOn(sentTarget);
         setIsRunning(true);
         const earlyStatus = earlyRunStatuses.get(result.runId);
         if (earlyStatus) {
@@ -1358,7 +1321,7 @@ export const useChat = ({
               ...(attributes ? { attributes } : {}),
               ...(metadata ? { metadata } : {}),
             },
-            resourceId: threadResourceId || agentId,
+            resourceId: resourceId || agentId,
             threadId,
             ifIdle: { streamOptions },
           });
@@ -1376,11 +1339,9 @@ export const useChat = ({
             await streamWithLegacyRoute();
             return;
           }
-          dropSentThread(sentTarget);
           throw signalError;
         }
       }
-      dropSentThread(sentTarget);
       throw error;
     } finally {
       if (pendingRunStatuses.current === earlyRunStatuses) pendingRunStatuses.current = undefined;
@@ -1396,7 +1357,6 @@ export const useChat = ({
     model,
     requestContext,
     threadId,
-    resourceId: threadResourceId = resourceId,
     onNetworkChunk,
     modelSettings,
     signal,
@@ -1410,8 +1370,6 @@ export const useChat = ({
       model,
       requestContext: resolvedRequestContext,
     };
-    // This request starts its run, under the run ID set below.
-    startRunOn({ chat: historyKey, threadId, resourceId: threadResourceId || agentId });
     setIsRunning(true);
 
     const clientWithAbort = new MastraClient({
@@ -1438,7 +1396,7 @@ export const useChat = ({
       },
       runId,
       requestContext: resolvedRequestContext,
-      ...(threadId ? { memory: { thread: threadId, resource: threadResourceId || agentId } } : {}),
+      ...(threadId ? { memory: { thread: threadId, resource: resourceId || agentId } } : {}),
       tracingOptions,
     });
 
@@ -1463,7 +1421,6 @@ export const useChat = ({
 
   const handleCancelRun = () => {
     const runId = _currentRunId.current;
-    const thread = runThread();
     const agent = baseClient?.getAgent(agentId);
     const threadSubscription = _threadSubscriptionRef.current;
     const streamAbort = _streamAbortRef.current;
@@ -1478,8 +1435,8 @@ export const useChat = ({
         while (true) {
           cancellationAbort.signal.throwIfAborted();
           const options = { signal: cancellationAbort.signal };
-          const result = thread
-            ? await agent.abortThread({ ...thread, expectedRunId: runId }, options)
+          const result = threadId
+            ? await agent.abortThread({ threadId, resourceId: resourceId || agentId, expectedRunId: runId }, options)
             : await agent.abortRun(runId, options);
           // A run that already finished cannot be stopped, so the server reports it as terminal. Retrying
           // would never change the answer, and the run is over, so treat it like an acknowledged abort.
@@ -1519,7 +1476,6 @@ export const useChat = ({
     const onChunk = _onChunk.current;
     const currentRunId = _currentRunId.current;
     const continuation = _activeContinuation.current;
-    const thread = runThread();
 
     if (!currentRunId)
       return console.info('[approveToolCall] approveToolCall can only be called after a stream has started');
@@ -1528,10 +1484,11 @@ export const useChat = ({
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'approved' } }));
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    if (_threadSubscriptionKeyRef.current && thread) {
+    if (_threadSubscriptionKeyRef.current && threadId) {
       try {
         await agent.sendToolApproval({
-          ...thread,
+          resourceId: resourceId || agentId,
+          threadId,
           toolCallId,
           approved: true,
           ...(continuation.model !== undefined ? { streamOptions: { model: continuation.model } } : {}),
@@ -1590,7 +1547,6 @@ export const useChat = ({
     const onChunk = _onChunk.current;
     const currentRunId = _currentRunId.current;
     const continuation = _activeContinuation.current;
-    const thread = runThread();
 
     if (!currentRunId)
       return console.info('[declineToolCall] declineToolCall can only be called after a stream has started');
@@ -1598,10 +1554,11 @@ export const useChat = ({
     setIsRunning(true);
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'declined' } }));
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    if (_threadSubscriptionKeyRef.current && thread) {
+    if (_threadSubscriptionKeyRef.current && threadId) {
       try {
         await agent.sendToolApproval({
-          ...thread,
+          resourceId: resourceId || agentId,
+          threadId,
           toolCallId,
           approved: false,
           ...(continuation.model !== undefined ? { streamOptions: { model: continuation.model } } : {}),

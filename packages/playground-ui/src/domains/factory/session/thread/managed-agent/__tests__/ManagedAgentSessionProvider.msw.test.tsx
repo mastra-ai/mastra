@@ -771,6 +771,95 @@ describe('ManagedAgentSessionProvider', () => {
       expect(sent).not.toContain('"providerOptions":{"anthropic"');
       expect(patches).toEqual([]);
     });
+    it("stops the first message's run on the thread the host created", async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      serveStoredThread(hostThread);
+      const aborts: unknown[] = [];
+      server.use(
+        http.post(`${AGENT_URL}/threads/abort`, async ({ request }) => {
+          aborts.push(await request.json());
+          return HttpResponse.json({ aborted: true });
+        }),
+      );
+      function Stop() {
+        const actions = useChatSessionActions();
+        return (
+          <button type="button" onClick={() => void actions.abort()}>
+            Stop run
+          </button>
+        );
+      }
+      renderSession(
+        <>
+          <SessionView emptyState={<p>No messages yet</p>} />
+          <Stop />
+        </>,
+        { sessionHost: draftHost, threadSource: { createThread: createHostThread() } },
+      );
+
+      await user.type(await draftComposer(), 'Start the notes{Enter}');
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(1));
+      await user.click(screen.getByRole('button', { name: 'Stop run' }));
+
+      await waitFor(() => expect(aborts).toHaveLength(1));
+      expect(aborts[0]).toMatchObject({
+        threadId: hostThread.id,
+        resourceId: hostThread.resourceId,
+        expectedRunId: 'run-1',
+      });
+    });
+
+    it("opens a thread of its own for a new draft after the last draft's first message failed", async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      serveStoredThread(hostThread);
+      const nextThread: StoredThread = { ...hostThread, id: 'factory-thread-2' };
+      serveStoredThread(nextThread);
+      server.use(
+        http.post(`${AGENT_URL}/send-message`, () => HttpResponse.json({ error: 'unavailable' }, { status: 503 }), {
+          once: true,
+        }),
+      );
+      const createThread = vi
+        .fn<() => Promise<{ id: string; resourceId: string }>>()
+        .mockResolvedValueOnce({ id: hostThread.id, resourceId: hostThread.resourceId })
+        .mockResolvedValueOnce({ id: nextThread.id, resourceId: nextThread.resourceId });
+      const draft = { sessionHost: draftHost, threadSource: { createThread } };
+      const { rerender } = renderSession(undefined, draft);
+
+      await user.type(await draftComposer(), 'Start the notes{Enter}');
+      await waitFor(() => expect(createThread).toHaveBeenCalledOnce());
+      // The person leaves the failed draft for another thread, then starts a new draft.
+      rerender(sessionTree(undefined, { sessionHost: host }));
+      rerender(sessionTree(undefined, draft));
+      await user.type(await draftComposer(), 'Start the plan{Enter}');
+
+      await waitFor(() => expect(sentMessages(thread)).toHaveLength(1));
+      expect(createThread).toHaveBeenCalledTimes(2);
+      expect(sentMessages(thread)[0]?.body).toMatchObject({ threadId: nextThread.id });
+    });
+  });
+
+  it('keeps a model and a thinking level picked one after the other while the first is still saving', async () => {
+    const user = userEvent.setup();
+    const thread = serveThread([]);
+    let release!: () => void;
+    const { patches } = serveStoredThread(notesThread, { saved: new Promise<void>(resolve => (release = resolve)) });
+    renderSession();
+    await thread.ready();
+
+    const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+    await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+    await user.type(composer, '/model anthropic/claude-sonnet-4-5{Enter}');
+    await user.type(composer, '/think high{Enter}');
+    await waitFor(() => expect(patches.length).toBeGreaterThan(0));
+    release();
+
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1]?.metadata).toMatchObject({
+      sessionModel: { modelId: 'anthropic/claude-sonnet-4-5', thinkingLevel: 'high' },
+    });
   });
 
   it('stops loading and shows the failure when the thread history cannot be read', async () => {
