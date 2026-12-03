@@ -11,6 +11,7 @@ import { MockMemory } from '../../memory/mock';
 import { InMemoryStore } from '../../storage';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
+import { createDurableAgent } from '../durable/create-durable-agent';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from './mock-model';
 import { LeasePubSub, nextTicks } from './thread-stream-test-utils';
@@ -90,7 +91,7 @@ const quotaReport = () =>
     { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
   ]);
 
-function setup() {
+function setup(subAgent: 'regular' | 'durable' = 'regular') {
   const pubsub = new LeasePubSub();
   pubsub.retain = true;
   const researcher = new Agent({
@@ -123,7 +124,7 @@ function setup() {
       },
     }),
     memory: new MockMemory(),
-    agents: { researcher },
+    agents: { researcher: subAgent === 'durable' ? createDurableAgent({ agent: researcher }) : researcher },
     tools: {
       reportQuota: createTool({
         id: 'report-quota',
@@ -243,16 +244,20 @@ describe('a failed run as thread subscribers see it', () => {
     expectNothingPrivate(stored);
   });
 
-  it("hands the sub-agent's failed model call to the supervisor's own stream in its public form", async () => {
-    // That stream is the copy a durable run sends to other processes as JSON, before any sanitizer sees it.
-    const { agent } = setup();
-    const chunks: Array<{ type: string; payload?: any }> = [];
-    const run = await agent.stream('delegate please', { memory, maxRetries: 0 });
-    for await (const chunk of run.fullStream) chunks.push(chunk as (typeof chunks)[number]);
+  // A durable sub-agent's failure reaches the supervisor as plain data with its stack, not as an `Error`.
+  it.each(['regular', 'durable'] as const)(
+    "hands a %s sub-agent's failed model call to the supervisor's own stream in its public form",
+    async subAgent => {
+      // That stream is the copy a durable run sends to other processes as JSON, before any sanitizer sees it.
+      const { agent } = setup(subAgent);
+      const chunks: Array<{ type: string; payload?: any }> = [];
+      const run = await agent.stream('delegate please', { memory, maxRetries: 0 });
+      for await (const chunk of run.fullStream) chunks.push(chunk as (typeof chunks)[number]);
 
-    const nested = chunks.find(chunk => chunk.type === 'tool-output' && chunk.payload.output?.type === 'error');
-    expect(nested?.payload.output.payload.error).toEqual(PUBLIC_FAILURE);
-  });
+      const nested = chunks.find(chunk => chunk.type === 'tool-output' && chunk.payload.output?.type === 'error');
+      expect(nested?.payload.output.payload.error).toEqual(PUBLIC_FAILURE);
+    },
+  );
 
   it("broadcasts a tool's own value shaped like a sub-agent's error chunk as written", async () => {
     const { agent } = setup();

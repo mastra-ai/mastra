@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { HoverCard, HoverCardTrigger, HoverCardContent } from './hover-card';
 
 const meta: Meta<typeof HoverCard> = {
-  title: 'Elements/HoverCard',
+  title: 'Design System/Elements/HoverCard',
   component: HoverCard,
   parameters: {
     layout: 'centered',

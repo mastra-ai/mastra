@@ -5,7 +5,7 @@ import { EmptyState } from './EmptyState';
 import { IconInboxEmpty } from '@/ds/icons/central/IconInboxEmpty';
 
 const meta: Meta<typeof EmptyState> = {
-  title: 'Feedback/EmptyState',
+  title: 'Design System/Feedback/EmptyState',
   component: EmptyState,
   parameters: {
     layout: 'centered',

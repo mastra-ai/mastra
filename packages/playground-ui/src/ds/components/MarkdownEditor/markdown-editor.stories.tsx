@@ -31,7 +31,7 @@ function ControlledMarkdownEditor(props: MarkdownEditorProps) {
 }
 
 const meta: Meta<typeof MarkdownEditor> = {
-  title: 'Composite/MarkdownEditor',
+  title: 'Design System/Composite/MarkdownEditor',
   component: MarkdownEditor,
   render: args => <ControlledMarkdownEditor {...args} />,
   decorators: [

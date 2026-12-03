@@ -7,7 +7,7 @@ import { Input } from './input';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const meta: Meta<typeof Input> = {
-  title: 'Elements/Input',
+  title: 'Design System/Elements/Input',
   component: Input,
   parameters: {
     layout: 'centered',
