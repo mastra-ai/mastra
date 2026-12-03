@@ -25,6 +25,7 @@ import { describeForAllEngines, runLoopScenario, useLoopScenarioAimock } from '.
 const RESOURCE_ID = 'state-batch-user';
 const FIVE_LANES = ['knowledge', 'environment', 'sessions', 'phase', 'work-item'];
 
+const REMOTE_CREATED_AT = new Date('2026-06-01T00:00:00Z');
 const STORE_DOWN = 'thread store unavailable';
 const SESSIONS_DOWN = 'sessions backend unavailable';
 
@@ -127,6 +128,12 @@ class RemoteThreadsMemory extends MockMemory {
   override async saveThread({ thread }: { thread: StorageThreadType }) {
     this.remoteThreads.set(thread.id, thread);
     return thread;
+  }
+
+  // Like PlatformMemory: the default read and whole-thread save, not MockMemory's storage update.
+  override updateThreadMetadata(args: Parameters<MockMemory['updateThreadMetadata']>[0]) {
+    // MastraMemory's default, which MockMemory overrides.
+    return Object.getPrototypeOf(MockMemory.prototype).updateThreadMetadata.call(this, args);
   }
 
   override async updateThread({
@@ -438,42 +445,58 @@ describeForAllEngines('AIMock loop scenario: state signal tracking is written on
     expect(Object.keys(stateSignalsOf(memory.remoteThreads.get(threadId))).sort()).toEqual([...FIVE_LANES].sort());
   });
 
-  it('with Mastra storage injected, an unrelated local row under the same thread id is left alone', async () => {
-    const { storage, threadStore } = createStorage();
-    const threadId = `state-batch-collision-${engine}`;
-    // A row this app kept from before it moved the thread to the platform memory: same id and resource.
-    await threadStore.saveThread({
-      thread: {
-        id: threadId,
-        title: 'Local thread',
-        resourceId: RESOURCE_ID,
-        metadata: { local: 'row' },
-        createdAt: new Date('2026-01-01T00:00:00Z'),
-        updatedAt: new Date('2026-01-01T00:00:00Z'),
-      },
-    });
-    const memory = new RemoteThreadsMemory({ injectedStorage: storage });
-    await createThread(memory, threadId);
+  // The second case is the Factory review's probe: a copy that kept the remote thread's creation time.
+  it.each([
+    ['an older creation time', new Date('2026-01-01T00:00:00Z')],
+    ['the same creation time', REMOTE_CREATED_AT],
+  ])(
+    'with Mastra storage injected, a local row under the same thread id with %s is left alone',
+    async (label, localCreatedAt) => {
+      const { storage, threadStore } = createStorage();
+      const threadId = `state-batch-collision-${label.split(' ')[1]}-${engine}`;
+      // A row this app kept from before it moved the thread to the platform memory: same id and resource.
+      await threadStore.saveThread({
+        thread: {
+          id: threadId,
+          title: 'Local thread',
+          resourceId: RESOURCE_ID,
+          metadata: { local: 'row' },
+          createdAt: localCreatedAt,
+          updatedAt: localCreatedAt,
+        },
+      });
+      const memory = new RemoteThreadsMemory({ injectedStorage: storage });
+      await memory.saveThread({
+        thread: {
+          id: threadId,
+          title: 'State thread',
+          resourceId: RESOURCE_ID,
+          metadata: {},
+          createdAt: REMOTE_CREATED_AT,
+          updatedAt: REMOTE_CREATED_AT,
+        },
+      });
 
-    const processors = FIVE_LANES.map((id, index) =>
-      index === 1
-        ? stateProcessor(id, ({ stepNumber }) => {
-            // The platform thread changes after this step read it.
-            const remote = memory.remoteThreads.get(threadId)!;
-            if (stepNumber === 0) {
-              memory.remoteThreads.set(threadId, { ...remote, metadata: { ...remote.metadata, external: 'kept' } });
-            }
-            return { cacheKey: `${id}:v1`, contents: `${id} state v1` };
-          })
-        : stateProcessor(id),
-    );
-    await run({ threadId, memory, threadStore, processors });
+      const processors = FIVE_LANES.map((id, index) =>
+        index === 1
+          ? stateProcessor(id, ({ stepNumber }) => {
+              // The platform thread changes after this step read it.
+              const remote = memory.remoteThreads.get(threadId)!;
+              if (stepNumber === 0) {
+                memory.remoteThreads.set(threadId, { ...remote, metadata: { ...remote.metadata, external: 'kept' } });
+              }
+              return { cacheKey: `${id}:v1`, contents: `${id} state v1` };
+            })
+          : stateProcessor(id),
+      );
+      await run({ threadId, memory, threadStore, processors });
 
-    const remote = memory.remoteThreads.get(threadId);
-    expect(Object.keys(stateSignalsOf(remote)).sort()).toEqual([...FIVE_LANES].sort());
-    expect(remote?.metadata?.external).toBe('kept');
-    expect((await threadStore.getThreadById({ threadId }))?.metadata).toEqual({ local: 'row' });
-  });
+      const remote = memory.remoteThreads.get(threadId);
+      expect(Object.keys(stateSignalsOf(remote)).sort()).toEqual([...FIVE_LANES].sort());
+      expect(remote?.metadata?.external).toBe('kept');
+      expect((await threadStore.getThreadById({ threadId }))?.metadata).toEqual({ local: 'row' });
+    },
+  );
 
   it('when the tracking write fails after a processor threw, the run fails with the processor error', async () => {
     const { storage, threadStore } = createStorage();

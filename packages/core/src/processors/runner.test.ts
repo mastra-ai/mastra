@@ -53,6 +53,12 @@ class ThreadApiMemory extends MockMemory {
   protected override async getMemoryStore() {
     return (await this.#threads.getStore('memory'))!;
   }
+
+  // Like PlatformMemory: the default read and whole-thread save, not MockMemory's storage update.
+  override updateThreadMetadata(args: Parameters<MockMemory['updateThreadMetadata']>[0]) {
+    // MastraMemory's default, which MockMemory overrides.
+    return Object.getPrototypeOf(MockMemory.prototype).updateThreadMetadata.call(this, args);
+  }
 }
 
 describe('ProcessorRunner', () => {
@@ -4092,6 +4098,68 @@ describe('ProcessorRunner', () => {
             'thread store unavailable',
           );
         });
+
+        it('recreates a thread deleted after the step from the step copy', async () => {
+          const { memory, lanes, keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
+          await memory.deleteThread('thread-1');
+
+          await keptSend({ cacheKey: 'progress:C', contents: 'progress C' });
+
+          const stored = await stateSignals();
+          expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:C' });
+          expect(Object.keys(stored).sort()).toEqual([...lanes, 'progress'].sort());
+        });
+      },
+    );
+
+    it.each(['in its storage', 'behind its own API'] as const)(
+      'a thread deleted during the step is created again with its tracking (threads %s)',
+      async threadHome => {
+        const storage = new InMemoryStore();
+        const memory = threadHome === 'in its storage' ? new MockMemory({ storage }) : new ThreadApiMemory();
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+        const lanes = ['knowledge', 'environment', 'sessions', 'phase', 'work-item'];
+        const r = new ProcessorRunner({
+          inputProcessors: lanes.map((id, index) => ({
+            id,
+            computeStateSignal: async () => {
+              // Another client deletes the thread after the step read it.
+              if (index === 1) await memory.deleteThread('thread-1');
+              return { cacheKey: `${id}:v1`, contents: `${id} state` };
+            },
+          })),
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+
+        await r.runProcessInputStep({
+          messageList: new MessageList({ threadId: 'thread-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+
+        const thread = await memory.getThreadById({ threadId: 'thread-1' });
+        expect(thread?.resourceId).toBe('resource-1');
+        expect(Object.keys((thread?.metadata?.mastra as any)?.stateSignals ?? {}).sort()).toEqual([...lanes].sort());
       },
     );
   });
