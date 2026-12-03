@@ -437,6 +437,11 @@ describe('MemoryConvex observational memory', () => {
     expect(record).not.toHaveProperty('lookupKey');
   });
 
+  it('preserves a zero reflected line count from the stored document', async () => {
+    const { memory } = createMemoryDomain(() => ({ ...storedOMDoc(), reflectedObservationLineCount: 0 }));
+    expect((await memory.getObservationalMemory(null, 'resource-1'))?.reflectedObservationLineCount).toBe(0);
+  });
+
   it('getObservationalMemory uses the thread lookup key when a threadId is provided', async () => {
     const { calls, memory } = createMemoryDomain(() => null);
 

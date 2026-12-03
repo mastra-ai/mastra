@@ -1696,6 +1696,24 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
         expect(next.activeObservations).toBe(`- summary A of lines 1-10\n\n${lines.slice(10).join('\n')}`);
       });
 
+      it('preserves a zero reflected line count when reading the buffered reflection', async () => {
+        const input = createSampleOMInput();
+        const record = await memoryStorage.initializeObservationalMemory(input);
+        expect(
+          await memoryStorage.updateBufferedReflection({
+            id: record.id,
+            reflection: '- reflection with no covered lines',
+            tokenCount: 10,
+            inputTokenCount: 0,
+            reflectedObservationLineCount: 0,
+          }),
+        ).toBe(true);
+        expect(await memoryStorage.getObservationalMemory(input.threadId, input.resourceId)).toMatchObject({
+          bufferedReflection: '- reflection with no covered lines',
+          reflectedObservationLineCount: 0,
+        });
+      });
+
       it('replaces the buffered reflection only with one that covers more lines', async () => {
         const input = createSampleOMInput();
         const record = await memoryStorage.initializeObservationalMemory(input);

@@ -3048,9 +3048,8 @@ export class MemoryMySQL extends MemoryStorage {
       bufferedReflectionInputTokens: row.bufferedReflectionInputTokens
         ? Number(row.bufferedReflectionInputTokens)
         : undefined,
-      reflectedObservationLineCount: row.reflectedObservationLineCount
-        ? Number(row.reflectedObservationLineCount)
-        : undefined,
+      reflectedObservationLineCount:
+        row.reflectedObservationLineCount != null ? Number(row.reflectedObservationLineCount) : undefined,
       totalTokensObserved: Number(row.totalTokensObserved || 0),
       observationTokenCount: Number(row.observationTokenCount || 0),
       pendingMessageTokens: Number(row.pendingMessageTokens || 0),

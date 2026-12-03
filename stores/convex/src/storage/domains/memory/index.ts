@@ -193,9 +193,8 @@ function parseStoredOMRecord(doc: StoredOMRecord): ObservationalMemoryRecord {
     bufferedReflectionInputTokens: doc.bufferedReflectionInputTokens
       ? Number(doc.bufferedReflectionInputTokens)
       : undefined,
-    reflectedObservationLineCount: doc.reflectedObservationLineCount
-      ? Number(doc.reflectedObservationLineCount)
-      : undefined,
+    reflectedObservationLineCount:
+      doc.reflectedObservationLineCount != null ? Number(doc.reflectedObservationLineCount) : undefined,
     totalTokensObserved: Number(doc.totalTokensObserved || 0),
     observationTokenCount: Number(doc.observationTokenCount || 0),
     pendingMessageTokens: Number(doc.pendingMessageTokens || 0),
