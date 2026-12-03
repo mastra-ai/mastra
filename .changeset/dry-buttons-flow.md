@@ -6,7 +6,7 @@ Durable and evented agents now run output processors where each chunk is produce
 
 **What changes for output processors**
 
-- Tool errors, what a tool writes, approval prompts, data that `processInputStep`, `processLLMRequest`, `processToolResult` and `processOutputStep` write, and the goal's feedback signal now run through output processors in the process that produces them, with that process's processor state. Before, the process that started the run ran them when it read the stream.
+- The error of a tool call that never ran (an unknown tool or arguments that could not be parsed), what a tool writes, approval prompts, data that `processInputStep`, `processLLMRequest`, `processToolResult` and `processOutputStep` write, and the goal's feedback signal now run through output processors in the process that produces them, with that process's processor state. Before, the process that started the run ran them when it read the stream. Errors of tools that ran were already processed where they ran.
 - Signal parts (user messages and feedback signals sent to a running agent) no longer reach output processors, as on regular agents. The same goes for tripwires, the suspension prompt, `tool-call-resumed`, `background-task-started`, the thread title, and the status chunks of goals, completion checks and background checks.
 - A processor can rewrite the error that ends a failed step, but can no longer drop it or turn it into a tripwire.
 - `step-finish` is unchanged: the process that started the run still runs output processors over it when it reads the stream.
@@ -14,4 +14,4 @@ Durable and evented agents now run output processors where each chunk is produce
 
 **Fixed**
 
-- A call that passed its own `outputProcessors` had a worker in another process run the agent's processors instead, so the caller's processors never saw that output. A worker that does not hold the call's `outputProcessors` now runs no output processors for the run, including `processOutputResult` when it finishes the run, and the caller's processors apply to every chunk.
+- For an agent with output processors of its own, a call that passed its own `outputProcessors` had a worker in another process run the agent's processors instead, so the caller's processors never saw that output. A worker that does not hold the call's `outputProcessors`, or those a resume passed, now runs no output processors for the run, including `processOutputResult` when it finishes the run, and the caller's processors apply to every chunk.
