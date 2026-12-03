@@ -6516,8 +6516,10 @@ export class AgentThreadStreamRuntime {
    * lease, renewal or deadline. A resume can start executing before it re-registers, and non-strict
    * registration runs on even when another owner holds the lease, so the resume must take the lease
    * here, before it calls the model or tools. The lease is taken under the owner the run held it with,
-   * since its renewals use that owner. It is a no-op when this process has no parked record of the run
-   * for the thread, or the parked run still holds (and renews) its lease.
+   * since its renewals use that owner. It is a no-op when this process has no record of the run that is
+   * the thread's active run, or the parked run still holds (and renews) its lease. The record is parked,
+   * except for a produced run resumed with a generation: its record may still be running or parking,
+   * because the resume claimed the stored suspension before this process's reader reached it.
    *
    * A durable resume passes its claim's `generation`. The lease then moves to that generation's owner, whether the
    * parked run still renews it or it lapsed, the way a resume registered in another process takes it. The lease is
@@ -6540,6 +6542,12 @@ export class AgentThreadStreamRuntime {
       generation !== undefined &&
       (parkedLifecycle === 'running' || parkedLifecycle === 'suspending');
     if (parkedLifecycle !== 'suspended' && !movesUnparked) return;
+    // A record that was still running when the move began may park while the move is in flight: its reader reaches the
+    // suspension the stored snapshot already holds. That is the same run, and the moved lease is still its own.
+    const stillMovable = () =>
+      record.lifecycle === parkedLifecycle ||
+      (movesUnparked &&
+        (record.lifecycle === 'running' || record.lifecycle === 'suspending' || record.lifecycle === 'suspended'));
     const key = this.#threadKey(record.resourceId, record.threadId);
     if (state.activeThreadRunIds.get(key) !== runId) return;
     const resolvedPubSub = this.#getPubSub(pubsub);
@@ -6565,7 +6573,7 @@ export class AgentThreadStreamRuntime {
         !renewing ||
         !heldOwner ||
         state.threadRunsById.get(runId) !== record ||
-        record.lifecycle !== parkedLifecycle ||
+        !stillMovable() ||
         state.leaseRenewalTimers.has(runId)
       ) {
         return;
@@ -6638,7 +6646,7 @@ export class AgentThreadStreamRuntime {
     // only this lease; a newer registration of the run owns and renews its own.
     if (
       state.threadRunsById.get(runId) !== record ||
-      (record.lifecycle !== 'suspended' && record.lifecycle !== parkedLifecycle) ||
+      (record.lifecycle !== 'suspended' && !stillMovable()) ||
       state.activeThreadRunIds.get(key) !== runId
     ) {
       if (!state.threadRunsById.has(runId)) {
