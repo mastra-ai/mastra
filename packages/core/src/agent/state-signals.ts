@@ -382,6 +382,7 @@ export class StateSignalStepBatch {
   readonly #changed = new Map<string, StateSignalTracking>();
   #closed = false;
   #lastWrite: Promise<void> = Promise.resolve();
+  #publishing: Promise<void> = Promise.resolve();
 
   constructor({
     memory,
@@ -463,6 +464,20 @@ export class StateSignalStepBatch {
       if (open && open !== this) return open.publish(args);
       return this.#publishLate(args);
     }
+    // One publish at a time: each one reads the tracking, streams its signal and advances the
+    // tracking before the next starts, so overlapping sends for a state id never share a version.
+    const run = this.#publishing.then(() => this.#publishInStep(args));
+    this.#publishing = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+
+  /** {@link publish} inside the step, run one at a time. */
+  async #publishInStep(
+    args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>,
+  ): Promise<ApplyStateSignalResult | null> {
     const thread = await this.getThread();
     if (!thread) return null;
     const result = await publishStateSignal({ ...args, thread, threadId: this.#threadId });

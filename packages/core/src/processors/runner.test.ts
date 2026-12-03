@@ -4095,6 +4095,67 @@ describe('ProcessorRunner', () => {
 
     // A sender kept from step 0 fires while step 1 is open and has not written its tracking yet.
     // Both are about the same state id, so the later publication must be the one stored.
+    it('a state signal whose stream write fails reports its error and does not block the next one', async () => {
+      const memory = new MockMemory({ storage: new InMemoryStore() });
+      const createdAt = new Date();
+      await memory.saveThread({
+        thread: {
+          id: 'thread-1',
+          resourceId: 'resource-1',
+          title: 'Thread',
+          metadata: {},
+          createdAt,
+          updatedAt: createdAt,
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+      let failure: unknown;
+      const r = new ProcessorRunner({
+        inputProcessors: [
+          ...['knowledge', 'environment', 'sessions'].map(id => ({
+            id,
+            computeStateSignal: () => ({ cacheKey: `${id}:v1`, contents: `${id} state` }),
+          })),
+          {
+            id: 'progress',
+            computeStateSignal: async ({ sendStateSignal }) => {
+              failure = await sendStateSignal!({ cacheKey: 'progress:broken', contents: 'broken' }).catch(
+                error => error,
+              );
+              await sendStateSignal!({ cacheKey: 'progress:ok', contents: 'ok' });
+              return undefined;
+            },
+          },
+        ],
+        outputProcessors: [],
+        logger: mockLogger,
+        agentName: 'test-agent',
+      });
+
+      await r.runProcessInputStep({
+        messageList: new MessageList({ threadId: 'thread-1' }),
+        stepNumber: 0,
+        steps: [],
+        model: {} as any,
+        tools: {},
+        retryCount: 0,
+        requestContext,
+        memory,
+        threadId: 'thread-1',
+        resourceId: 'resource-1',
+        writer: {
+          custom: async chunk => {
+            if (JSON.stringify(chunk).includes('broken')) throw new Error('stream closed');
+          },
+        },
+      });
+
+      expect(String(failure)).toContain('stream closed');
+      const stored = ((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)?.stateSignals;
+      expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:ok' });
+    });
+
     // Two memories that use the same thread id each keep their own open step.
     it('a kept sender joins the open step of its own memory while another memory has a step on the same thread id', async () => {
       const createdAt = new Date();
@@ -4283,6 +4344,110 @@ describe('ProcessorRunner', () => {
 
           expect(lateSent.metadata.state).toMatchObject({ cacheKey: 'progress:C', version: 2 });
           expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:B', version: 3 });
+        });
+
+        // Two publications for one state id overlap: the kept sender fires while the step's own
+        // signal is still being written to the stream.
+        it('versions a send that arrives while the step is still streaming its own signal after it', async () => {
+          const deferred = () => {
+            let resolve!: () => void;
+            const promise = new Promise<void>(r => (resolve = r));
+            return { promise, resolve };
+          };
+          const streamingB = deferred();
+          const releaseB = deferred();
+          const memory =
+            threadHome === 'in its storage' ? new MockMemory({ storage: new InMemoryStore() }) : new ThreadApiMemory();
+          const createdAt = new Date();
+          await memory.saveThread({
+            thread: {
+              id: 'thread-1',
+              resourceId: 'resource-1',
+              title: 'Thread',
+              metadata: {},
+              createdAt,
+              updatedAt: createdAt,
+            },
+          });
+          const requestContext = new RequestContext();
+          requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+          let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<any>) | undefined;
+          const r = new ProcessorRunner({
+            inputProcessors: [
+              ...['knowledge', 'environment', 'sessions'].map(id => ({
+                id,
+                computeStateSignal: () => ({ cacheKey: `${id}:v1`, contents: `${id} state` }),
+              })),
+              {
+                id: 'progress',
+                computeStateSignal: ({ stepNumber, sendStateSignal }) => {
+                  if (stepNumber === 0) keptSend = sendStateSignal;
+                  const value = stepNumber === 0 ? 'A' : 'B';
+                  return { cacheKey: `progress:${value}`, contents: `progress ${value}` };
+                },
+              },
+            ],
+            outputProcessors: [],
+            logger: mockLogger,
+            agentName: 'test-agent',
+          });
+          const messageList = new MessageList({ threadId: 'thread-1' });
+          const runStep = (stepNumber: number) =>
+            r.runProcessInputStep({
+              messageList,
+              stepNumber,
+              steps: [],
+              model: {} as any,
+              tools: {},
+              retryCount: 0,
+              requestContext,
+              memory,
+              threadId: 'thread-1',
+              resourceId: 'resource-1',
+              writer: {
+                custom: async chunk => {
+                  if (JSON.stringify(chunk).includes('progress B')) {
+                    streamingB.resolve();
+                    await releaseB.promise;
+                  }
+                },
+              },
+            });
+          await runStep(0);
+
+          const step = runStep(1);
+          let late: Promise<any> | undefined;
+          try {
+            await Promise.race([
+              streamingB.promise,
+              step.then(() => {
+                throw new Error('the step finished without streaming progress B');
+              }),
+            ]);
+            late = keptSend!({ cacheKey: 'progress:C', contents: 'progress C' });
+            await new Promise(resolve => setImmediate(resolve));
+          } finally {
+            releaseB.resolve();
+          }
+          const [, lateSent] = await Promise.all([step, late]);
+
+          const versions = messageList.get.all
+            .db()
+            .map(message => (message.content.metadata?.signal as any)?.metadata?.state)
+            .filter(state => state?.id === 'progress')
+            .map(state => [state.cacheKey, state.version]);
+          expect(versions).toEqual([
+            ['progress:A', 1],
+            ['progress:B', 2],
+            ['progress:C', 3],
+          ]);
+          const stored = ((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)
+            ?.stateSignals;
+          expect(stored.progress).toMatchObject({
+            currentCacheKey: 'progress:C',
+            version: 3,
+            lastSnapshotSignalId: lateSent.id,
+          });
         });
       },
     );
