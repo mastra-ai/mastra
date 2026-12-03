@@ -3,24 +3,29 @@ import { is404NotFoundError } from '@mastra/react/hooks/query';
 import { useScorers, useTraceSpanScores, useTriggerScorer } from '@mastra/react/hooks/scores';
 import {
   useCreateFeedback,
+  useFetchTraceSpans,
+  useOpenTraceUsage,
   useSpanDetail,
   useThreadHasOtherTraces,
+  useTraceAsItemData,
   useTraceFeedback,
+  useTraceFilterSuggestions,
+  useTraceMetadataFilterFields,
   useTraceOrBranchSpans,
   useTraceSpans,
+  useTraceUsage,
+  useTracesCapabilities,
+  useTracesHistogram,
+  useTracesListSource,
 } from '@mastra/react/hooks/traces';
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
-import { useDownloadTraceJson } from '../../../hooks/use-download-trace-json';
-import { useOpenTraceUsage } from '../../../hooks/use-open-trace-usage';
 import { useStudioTraceNavigation } from '../../../hooks/use-studio-trace-navigation';
 import { useTraceColumnPreferences } from '../../../hooks/use-trace-column-preferences';
-import { useTracesCapabilities } from '../../../hooks/use-traces-capabilities';
-import { useTracesDiscoveryQuery } from '../../../hooks/use-traces-discovery-query';
-import { useTracesFilterSuggestionsQuery } from '../../../hooks/use-traces-filter-suggestions-query';
-import { useTracesHistogramQuery } from '../../../hooks/use-traces-histogram-query';
-import { useTracesListQuery } from '../../../hooks/use-traces-list-query';
-import { useTracesUsageQuery } from '../../../hooks/use-traces-usage-query';
+import { useTracesDiscoveryRequest } from '../../../hooks/use-traces-discovery-request';
+import { useTracesFilterSuggestionsRequest } from '../../../hooks/use-traces-filter-suggestions-request';
+import { useTracesHistogramRequest } from '../../../hooks/use-traces-histogram-request';
+import { useTracesListRequest } from '../../../hooks/use-traces-list-request';
 import type { TraceUsageSummary } from '../../../trace-list-columns';
 import { FeedbackThread } from '../../feedback-thread';
 import { SpanDataPanel, SpanDataPanelError, SpanDataPanelNotFound, SpanDataPanelSkeleton } from '../../span-data-panel';
@@ -50,16 +55,18 @@ import type {
   TracesSelection,
 } from '../index';
 import { TraceDatasetItemDialog } from '@/domains/observability/components/trace-dataset-item-dialog';
-import { useTraceAsItemData } from '@/domains/observability/hooks/use-trace-as-item-data';
 import { useObservabilitySavedViews } from '@/domains/observability/saved-views';
 import type { UseObservabilitySavedViewsArgs } from '@/domains/observability/saved-views';
+import { useHostSavedViewRecords } from '@/domains/observability/saved-views/__tests__/fixtures/use-host-saved-view-records';
 import { ScoreAsItemDialog } from '@/domains/scores/components/score-as-item-dialog';
 import { TraceScoresList } from '@/domains/scores/components/trace-scores-list';
+import { downloadJson } from '@/lib/file';
 import { useLinkComponent } from '@/lib/framework';
 
 /*
- * The traces explorer composed as Studio's traces page composes it: the Studio data hooks (`use-*-query`,
- * through the Mastra client) feed the explorer's parts, which never fetch themselves. Each component that
+ * The traces explorer composed as Studio's traces page composes it: the data hooks of
+ * `@mastra/react/hooks/traces` (through the Mastra client), asked what the explorer's request hooks derive,
+ * feed the explorer's parts, which never fetch themselves. Each component that
  * calls a data hook picks, right there, the part's skeleton while it loads, its error part when it failed,
  * or the part with the records: `StudioTracesExplorer` for the capabilities, the list and the filter fields,
  * each Studio part below for the records it draws. Specs that check Studio end to end render it against MSW.
@@ -133,23 +140,29 @@ export function StudioTracesExplorer({
 }: StudioTracesExplorerProps) {
   const capabilities = useTracesCapabilities();
   const columns = useTraceColumnPreferences();
-  const list = useTracesListQuery({
-    filters,
-    sort,
-    columns: columns.preferences,
-    capabilities: capabilities.data,
-    features,
-    rootSource,
-  });
-  const discovery = useTracesDiscoveryQuery({ filters, capabilities: capabilities.data, features });
+  const list = useTracesListSource(
+    useTracesListRequest({
+      filters,
+      sort,
+      columns: columns.preferences,
+      capabilities: capabilities.data,
+      features,
+      rootSource,
+    }),
+  );
+  const discovery = useTraceMetadataFilterFields(
+    useTracesDiscoveryRequest({ filters, capabilities: capabilities.data, features }),
+  );
   const { usageEnabled } = resolveTraceUsageColumns(
     columns.preferences,
     metricsSupport,
     resolveTracesSupport(capabilities.data, features),
   );
-  const usage = useTracesUsageQuery({
-    traceIds: (list.rows ?? []).map(row => row.traceId),
-    enabled: usageEnabled && !!list.rows,
+  const { data: usage } = useTraceUsage({
+    traceIds: (list.data ?? []).map(trace => trace.traceId),
+    enabled: usageEnabled && !!list.data,
+    // Refreshes with the list's polling.
+    autoRefetch: list.autoRefetch,
   });
 
   if (capabilities.isLoading) return <TracesPageSkeleton columnPreferences={columns.preferences} />;
@@ -210,8 +223,8 @@ export function StudioTracesExplorer({
         columns={columns.preferences}
         onColumnsChange={columns.setPreferences}
         capabilities={capabilities.data}
-        rows={list.rows}
-        discovery={discovery.data}
+        traces={list.data}
+        discovery={discovery}
         scope={scope}
         metricsSupport={metricsSupport}
         features={features}
@@ -235,7 +248,8 @@ export function StudioTracesExplorer({
 /** `TracesExplorer.SavedViews` with the views of the store above, over the explorer's columns. */
 export function StudioSavedViews(urlState: Pick<UseObservabilitySavedViewsArgs, 'searchParams' | 'setSearchParams'>) {
   const columns = useTracesColumns();
-  const views = useObservabilitySavedViews({ page: 'traces', ...urlState, columns });
+  const store = useHostSavedViewRecords('traces');
+  const views = useObservabilitySavedViews({ page: 'traces', store, ...urlState, columns });
   if (!views) return null;
   return <TracesExplorer.SavedViews views={views} />;
 }
@@ -243,19 +257,16 @@ export function StudioSavedViews(urlState: Pick<UseObservabilitySavedViewsArgs, 
 /** `TracesExplorer.FilterBar` with Studio's suggestions. */
 export function StudioFilterBar() {
   const { filters, capabilities, features } = useStudioInputs();
-  const suggestions = useTracesFilterSuggestionsQuery({ filters, capabilities, features });
+  const suggestions = useTraceFilterSuggestions(useTracesFilterSuggestionsRequest({ filters, capabilities, features }));
   return <TracesExplorer.FilterBar suggestions={suggestions} />;
 }
 
 /** `TracesExplorer.Histogram` with Studio's counts, or its skeleton or error. */
 export function StudioHistogram() {
   const { filters, capabilities, features, rootSource } = useStudioInputs();
-  const { data, isLoading, isUpdating, error } = useTracesHistogramQuery({
-    filters,
-    capabilities,
-    features,
-    rootSource,
-  });
+  const { data, isLoading, isUpdating, error } = useTracesHistogram(
+    useTracesHistogramRequest({ filters, capabilities, features, rootSource }),
+  );
   if (isLoading) return <TracesExplorer.HistogramSkeleton />;
   if (error) return <TracesExplorer.HistogramError />;
   // The store can't count these filters: no chart.
@@ -488,8 +499,10 @@ function StudioScorerPicker() {
   return <TracePanel.ScorerPicker scorers={scorers.data} onTriggerScorer={triggerScorer.mutateAsync} />;
 }
 
+/** Studio's download (its `useDownloadTraceJson`), less the toasts. */
 function StudioDownloadButton() {
-  const { download } = useDownloadTraceJson();
+  const fetchTraceSpans = useFetchTraceSpans();
+  const download = async (traceId: string) => downloadJson(`trace-${traceId}.json`, await fetchTraceSpans(traceId));
   return <TracePanel.DownloadButton onDownload={download} />;
 }
 
