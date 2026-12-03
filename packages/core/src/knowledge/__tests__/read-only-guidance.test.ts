@@ -247,9 +247,9 @@ describe('Knowledge guidance for an agent without write tools', () => {
 
   it('keeps write-enabled guidance byte-identical, with and without the write flag', () => {
     const knowledge = new Knowledge({ scopes: {}, tools: true, pinnedContext: true });
-    expect(sha(knowledge.getInstructions())).toBe('cffefc1f9dd73d29880784c518749dcfdab210340b919064aa0a7ffa14f9358f');
+    expect(sha(knowledge.getInstructions())).toBe('8a3b0141728e7ef62d246f9893d8aa2f5607d16353d77734b4ce1f8e924dde72');
     expect(sha(knowledge.getInstructions({ pinnedContext: false }))).toBe(
-      'dae05c934b36e74bd9e469dbb2561f6d1955439b72840535da0e907658fbe55a',
+      'ce07e7d19cc83cd42a469dbb717c6e7927f4bb22fe51439890842e0270edee51',
     );
     const preamble = '916ebf0f1ebead5a7eda8a76cafae9f44afacf47cad0af8dadf012befb950326';
     expect(sha(pinnedGuidance(new PinnedStateProcessor(deps)))).toBe(preamble);
@@ -264,16 +264,18 @@ describe('Knowledge guidance for an agent without write tools', () => {
     );
     expect(
       sha(JSON.stringify(standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }))),
-    ).toBe('7dfe4457ad901bed20bf11d4b5ead784b44ce59411f61c2e82cb343b121db683');
+    ).toBe('1469698c429dd696b2bec9289713796fb3112b89c2c8afdf832276d165d263a9');
     expect(sha(tools.knowledge_pin!.description!)).toBe(
       '42c38c1b671ed6aab2f2f3ba7671235a3c9c64865f7ef7f7fec4591d8c6ba881',
     );
   });
 
-  it('tells writers to nest with parent and key, and to link by ref instead of page name', () => {
+  it('tells writers to nest with a path in name, and to link by ref instead of page name', () => {
     const knowledge = new Knowledge({ scopes: {}, tools: true, pinnedContext: true });
     const instructions = knowledge.getInstructions();
-    expect(instructions).toContain('`name` is only the title, never a path');
+    expect(instructions).toContain(
+      'To nest a new page, put a path in `name` (`runbooks/deploy`): its parents are reused or created.',
+    );
     expect(instructions).toContain('Link a page with the `ref` a Knowledge result or pinned page shows for it');
     expect(instructions).toContain('never invent a scope address or write a bare [[a/b]] path');
     const tools = knowledge.createTools();
@@ -282,7 +284,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
     const schema = JSON.stringify(
       standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }),
     );
-    expect(schema).toContain("The page's title, not a section path. To nest, pass `parent` and a one-segment `key`");
+    expect(schema).toContain('On create, a path like \\"a/b/c\\" nests the page');
     expect(schema).not.toContain("no '/'");
     expect(schema).toContain('the parent page in that scope; pass its `ref` from a Knowledge result or pinned page.');
   });

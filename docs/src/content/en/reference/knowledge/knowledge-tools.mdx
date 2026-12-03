@@ -338,14 +338,14 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     name: 'key',
     type: 'string',
     description:
-      'Create: one path segment, unique among the page\'s siblings, with no "/", "#" or "%". `parent` supplies the rest of the path.',
+      'Create: one path segment, unique among the page\'s siblings, with no "/", "#" or "%". `parent` supplies the rest of the path. With a path in `name`, it keys the new page only.',
     isOptional: true,
   },
   {
     name: 'name',
     type: 'string',
     description:
-      'The page\'s title, not a section path. To nest, pass `parent` and a one-segment `key` on create; relocate with op "move".',
+      "The page's title. On create, a path like `a/b/c` nests the page: it is titled `c` and goes under `a/b` (below `parent`, or the scope), whose pages are reused or created empty.",
     isOptional: true,
   },
   {
@@ -392,7 +392,7 @@ Lines 1–150 run past what one knowledge_read from line 1 shows, so this can't 
 
 A `body` that still has the line numbers from a read is refused: `This body still has the line numbers a knowledge_read put in front of each line ("12│"). Write the text without them.`
 
-A `write` returns `{ page, warning?, unresolvedLinks?, uncheckedLinks?, hint? }`. When a create puts a page at the scope root with a key-shaped `name`, the page is still created with that literal title, and `warning` says how to nest it: pass `parent` (a section's ref) and a one-segment `key` next time, and to fix this page, move it under the right parent with `op: "move"`, which needs `editor` on the scope (see the table below). The warning needs no lookup. It applies only to key-shaped names, lowercase ASCII segments joined by `/` like `runbooks/deploy`: a title like `CI/CD` or `Q3/Q4 plan` gets no warning. `unresolvedLinks` lists the `[[links]]` in the saved body (after a `range` edit, the whole body, so a link inside a code fence is skipped) that don't resolve to one page the run can read. A name matching several readable pages counts as resolved when exactly one of them is in the page's own scope, the scope stored links look in first (pages the run can't read aren't counted, so this can differ from the stored link). Each entry is `{ ref, candidates? }`: `candidates` holds the refs of the readable pages an ambiguous name matches. A missing page and one the run can't read look the same. Up to 20 distinct links are checked; `uncheckedLinks` counts the rest, and is set whenever any are left unchecked, even if every checked link resolved. `hint` says to link with the ref a Knowledge result or pinned page shows. This feedback is looked up after the write commits, so if a lookup fails the write still succeeds and the feedback is left out.
+A `write` returns `{ page, unresolvedLinks?, uncheckedLinks?, hint? }`. On create, a `name` with `/` is a path: `runbooks/deploy` creates a page titled `deploy` under `runbooks`, below `parent` or at the scope root. Each earlier segment is trimmed and keyed as the importer keys a path folder (`/`, `#`, `%`, `:` and `~` escaped). A page already at that key path is reused, and a missing one is created with an empty body. The new page takes `key` when given, else its title's key. The create is refused before anything is written when a segment is empty or blank (`a//b`, `/a`, `a/`), a segment's key is longer than 512 characters, the page would sit more than 10 levels below its scope, `parent` or one of its parents has no key, or a page already has that key path. Concurrent creates that need the same missing parent share one. A title can't contain `/` on create: rename the page afterwards to give it one. `unresolvedLinks` lists the `[[links]]` in the saved body (after a `range` edit, the whole body, so a link inside a code fence is skipped) that don't resolve to one page the run can read. A name matching several readable pages counts as resolved when exactly one of them is in the page's own scope, the scope stored links look in first (pages the run can't read aren't counted, so this can differ from the stored link). Each entry is `{ ref, candidates? }`: `candidates` holds the refs of the readable pages an ambiguous name matches. A missing page and one the run can't read look the same. Up to 20 distinct links are checked; `uncheckedLinks` counts the rest, and is set whenever any are left unchecked, even if every checked link resolved. `hint` says to link with the ref a Knowledge result or pinned page shows. This feedback is looked up after the write commits, so if a lookup fails the write still succeeds and the feedback is left out.
 
 | Operation | Role needed |
 | - | - |
