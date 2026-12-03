@@ -42,9 +42,10 @@ export function StudioDatasetSaveProvider({
   children,
 }: StudioDatasetSaveProviderProps) {
   const client = useMastraClient();
-  const datasets = useAllDatasets();
+  // Read while rendering, so the provider renders again when the list arrives.
+  const { data: datasets } = useAllDatasets();
   const { addItem } = useDatasetMutations();
-  const listedDataset = (datasetId: string) => datasets.data?.find(dataset => dataset.id === datasetId);
+  const listedDataset = (datasetId: string) => datasets?.find(dataset => dataset.id === datasetId);
 
   return (
     <DatasetSaveProvider

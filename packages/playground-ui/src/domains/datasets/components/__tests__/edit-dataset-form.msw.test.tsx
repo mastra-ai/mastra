@@ -109,7 +109,7 @@ describe('EditDatasetForm', () => {
       save();
 
       await waitFor(() => expect(onSuccess).toHaveBeenCalled());
-      expect(updateBodies[0].scorerIds).toEqual(['quality', 'stored-judge']);
+      expect(updateBodies[0]?.scorerIds).toEqual(['quality', 'stored-judge']);
     });
 
     it('sends scorerIds: null when the user clears every scorer', async () => {
@@ -120,7 +120,7 @@ describe('EditDatasetForm', () => {
       save();
 
       await waitFor(() => expect(onSuccess).toHaveBeenCalled());
-      expect(updateBodies[0].scorerIds).toBeNull();
+      expect(updateBodies[0]?.scorerIds).toBeNull();
     });
   });
 });
