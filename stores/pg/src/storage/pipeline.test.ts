@@ -422,6 +422,21 @@ describe.each([
       expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toEqual([]);
     });
 
+    it('never commits a transaction that kept an earlier failure, even when the caller catches both', async () => {
+      const error = await failure(
+        db.tx(async t => {
+          await t.none(insert, [1]);
+          // A row-count failure: the server's transaction is still healthy, so only the kept error stops a commit.
+          await t.one('SELECT 1 WHERE false').catch(() => undefined);
+          await t.flight!(() => [t.none(insert, [2])], { commit: true }).catch(() => undefined);
+        }),
+      );
+      expect((error as Error).message).toMatch(/No data returned/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent)).not.toContain('COMMIT');
+      expect(sqlOf(sent).at(-1)).toBe('ROLLBACK');
+    });
+
     it('reports a failure the caller swallowed before it instead of committing', async () => {
       const error = await failure(
         db.tx(async t => {

@@ -767,8 +767,9 @@ export class TransactionClient implements TxClient {
     // On a pipelined connection the flight's statements skip the tail, so the ones queued before
     // the flight must have been sent first.
     await this.#tail;
-    // COMMIT would answer a failure kept from before the flight with ROLLBACK; report the failure.
-    if (flight.commit) this.#throwKeptError();
+    // A failure kept from before the flight refuses the commit, and stays kept: a caller that catches
+    // this too still gets the rollback from tx's drain(), as without flights.
+    if (flight.commit && this.#error) throw this.#error.value;
     let members: T;
     let committing: Promise<CommitReply> | undefined;
     flight.accepting = true;
