@@ -47,12 +47,12 @@ export * from './board-empty-state-actions';
 export * from './configure-board-button';
 export * from './relative-time';
 export * from './run-queue-indicator';
-export * from './auto-start-switch';
 export * from './board-phase-setup';
 export * from './board-phase-setup-card';
-export * from './board-phase-setup-hover-card';
+export * from './board-phase-setup-panel';
 export * from './rule-row';
-export * from './use-phase-arrivals';
+export * from './phase-arrivals';
 export * from './ordered-boards';
+export * from './phase-arrival-rules';
 /** @deprecated Import `SkeletonRows` from `@mastra/playground-ui/components/Skeleton`. */
 export { SkeletonRows } from '@/ds/components/Skeleton/skeleton-rows';

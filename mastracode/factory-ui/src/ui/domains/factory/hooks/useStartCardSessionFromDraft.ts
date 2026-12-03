@@ -6,7 +6,8 @@ import { INITIAL_THREAD_MESSAGE_LIMIT, queryKeys } from '../../../../api/keys';
 import type { WorkItemSessionRepository } from '../../../../api/types';
 import { addCachedSession, invalidateSessionQueries } from '../../../../hooks/useWorkspaces';
 import type { DraftSessionStart } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/DraftSessionStartContext';
-import { useContinueIntoThread } from '../../chat/context/transcriptKey';
+import { useContinueIntoThread } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/transcriptKey';
+import type { CardDraftStart } from '@mastra/playground-ui/domains/factory/card-session';
 import { useChatModels } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModels';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 import { useChatTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatTranscript';
@@ -30,7 +31,7 @@ export function useStartCardSessionFromDraft(
   factory: FactoryProject | undefined,
   item: WorkItem | undefined,
   sessionRepository: WorkItemSessionRepository | undefined,
-): DraftSessionStart & { ownsSession: (sessionId: string) => boolean } {
+): CardDraftStart {
   const { baseUrl } = useChatSessionContext();
   const { activeModelId, selection } = useChatModels();
   const { localUser, failLocalUser } = useChatTranscript();

@@ -1,5 +1,49 @@
 # mastra
 
+## 1.42.0-alpha.2
+
+### Patch Changes
+
+- Added word search examples to `mastra api trace query --help` and `mastra api span query --help`. On Mastra Platform, use the `hasAllTokens` predicate to find spans by the words in their input, output, or error. The help marks these examples as Mastra Platform only, because self-hosted servers reject word search: ([#32417](https://github.com/mastra-ai/mastra/pull/32417))
+
+  ```bash
+  mastra api span query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"hasAllTokens","left":{"path":"error"},"right":{"literal":"connection refused"}}}'
+  ```
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+  - @mastra/deployer@1.88.0-alpha.2
+
+## 1.42.0-alpha.1
+
+### Minor Changes
+
+- Added `mastra project rename` to rename your Mastra platform project. Deploys no longer rename a project, so changing `projectName` in `.mastra-project.json` has no effect on the platform. `mastra deploy`, `mastra server deploy` and `mastra studio deploy` now warn when that local name differs from the platform name, and point you to the new command. ([#32152](https://github.com/mastra-ai/mastra/pull/32152))
+
+  `--project` on `mastra project rename` and the `mastra env` commands now matches a project by ID, then slug, then name, and asks for the ID or slug when more than one project has that name, instead of picking one.
+
+  ```bash
+  # Rename the project linked in .mastra-project.json. Its slug and URLs stay the same.
+  mastra project rename my-new-name
+
+  # Or name the project to rename
+  mastra project rename my-new-name --project my-app
+  ```
+
+- Every model picker in Studio is now the one the chat uses: one field for provider and model, the Mastra Gateway listed first as recommended, and a notice when the picked model can't run yet, with a guide to set it up. That covers new experiments, LLM judge scorers, the Review queue's Analyze dialog, an agent's model and its observational memory models in the agent editor, and the model list on an agent's page. ([#32131](https://github.com/mastra-ai/mastra/pull/32131))
+
+  New LLM judge scorers and the Analyze dialog start on a Mastra Gateway model, so they run without provider keys: `mastra/openai/gpt-5-mini`, or `mastra/openai/gpt-6-luna` when the Gateway doesn't list it. An admin's default model still wins, and a model you pick is never replaced.
+
+### Patch Changes
+
+- Fixed lighter spots in Factory's onboarding and starter drawings where two lines cross or meet. ([#31412](https://github.com/mastra-ai/mastra/pull/31412))
+
+- The Breakdown table is back at the top of the Metrics page, above the token usage, agent runs, latency and resources charts, so you see which agents, models or threads drove usage before the trends. ([#32318](https://github.com/mastra-ai/mastra/pull/32318))
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`e3334db`](https://github.com/mastra-ai/mastra/commit/e3334dbc60bb9c255289722f8a945956be91e1f8), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01), [`e3334db`](https://github.com/mastra-ai/mastra/commit/e3334dbc60bb9c255289722f8a945956be91e1f8)]:
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/deployer@1.88.0-alpha.1
+
 ## 1.41.1-alpha.0
 
 ### Patch Changes

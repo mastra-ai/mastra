@@ -1,6 +1,6 @@
 import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { useParams, useSearchParams } from 'react-router';
+import { useParams } from 'react-router';
 import type { InstalledBoardInfo } from '../../api/types';
 import { ConnectRepositoryEmptyState } from '../domains/factory/components/ConnectRepositoryEmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
@@ -8,14 +8,10 @@ import { useSidebarHeaderSlots } from '../domains/chat/components/useSidebarHead
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 import type { BoardKind } from '@mastra/playground-ui/domains/factory';
 import type { FactoryProject } from '../domains/workspaces/services/github';
-import {
-  BoardContent,
-  BoardLoadingSkeleton,
-  BoardNavigationProvider,
-  boardLayoutFromParams,
-} from '@mastra/playground-ui/domains/factory';
-import { useBoardHost } from './board/useBoardHost';
+import { BoardNavigationProvider } from '@mastra/playground-ui/domains/factory';
+import { HostedBoard } from './board/HostedBoard';
 import { useRouterBoardNavigation } from './board/useRouterBoardNavigation';
+import { BoardLoadingSkeleton } from '../domains/factory/components/BoardLoadingSkeleton';
 import { LoadErrorState } from '../ui/LoadErrorState';
 
 /**
@@ -48,9 +44,8 @@ function BoardLayout({ kind }: { kind: string }) {
 
 function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) {
   const catalog = useBoardCatalog(factory.id);
-  const [params] = useSearchParams();
   if (catalog.isPending) {
-    return <BoardLoadingSkeleton layout={boardLayoutFromParams(params)} />;
+    return <BoardLoadingSkeleton />;
   }
   if (catalog.isError) {
     return (
@@ -83,16 +78,9 @@ function InstalledBoard({ factory, definition }: { factory: FactoryProject; defi
 function LinkedBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
   const kind = definition.id;
   const navigation = useRouterBoardNavigation(factory.id, kind);
-  const host = useBoardHost(factory, definition);
   return (
     <BoardNavigationProvider value={navigation}>
-      <BoardContent
-        key={`${factory.id}:${kind}`}
-        factoryProjectId={factory.id}
-        kind={kind}
-        definition={definition}
-        host={host}
-      />
+      <HostedBoard key={`${factory.id}:${kind}`} factory={factory} definition={definition} />
     </BoardNavigationProvider>
   );
 }

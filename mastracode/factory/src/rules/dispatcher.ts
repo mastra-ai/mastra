@@ -226,7 +226,14 @@ function runErrorCode(error: unknown, message: string): FactoryDispatchFailureCo
   const status = httpStatus(error) ?? httpStatus(causeOf(error));
   if (status === 401 || status === 403) return 'run_credentials_unavailable';
   const providerCall = isProviderCallError(error) || isProviderCallError(causeOf(error));
-  return providerCall && classifyProviderError(error) === 'auth' ? 'run_credentials_unavailable' : 'run_failed';
+  if (!providerCall) return 'run_failed';
+  // Inner model-layer retry, fallback and routing have already run by the time the error reaches the
+  // dispatcher, so an exhausted rate limit or quota here is final: replaying the same run re-sends the
+  // same request and burns an attempt. Park it for a person instead of rescheduling the whole run.
+  const providerKind = classifyProviderError(error);
+  if (providerKind === 'auth') return 'run_credentials_unavailable';
+  if (providerKind === 'rate_limited' || providerKind === 'quota') return 'run_provider_limited';
+  return 'run_failed';
 }
 
 function runErrorFailure(label: string, error: unknown): RunEndedInError {

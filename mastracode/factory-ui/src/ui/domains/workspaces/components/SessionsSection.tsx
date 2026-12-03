@@ -90,7 +90,7 @@ export function SessionsSection() {
   const catalog = useBoardCatalog(factoryId);
   const viewer = useFactoryAuth().data?.user;
   const deletion = useSessionDeletion(factoryId);
-  const { baseUrl, sessionId: chatSessionId, sessionEnabled } = useChatSessionContext();
+  const { sessionId: chatSessionId, sessionEnabled } = useChatSessionContext();
 
   const owners = sessionOwners(response?.owners ?? [], viewer);
   const groupContext = {
@@ -118,7 +118,6 @@ export function SessionsSection() {
       })
     : [];
   const subscriptionsBySessionId = useSessionPullRequestSubscriptions({
-    baseUrl,
     targets: sessionPullRequestTargets(groups.flatMap(group => group.rows)),
     enabled: sessionEnabled && Boolean(routeSessionId) && Boolean(chatSessionId),
   });

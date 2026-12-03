@@ -1,5 +1,290 @@
 # @mastra/playground-ui
 
+## 73.0.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+  - @mastra/client-js@1.64.0-alpha.2
+  - @mastra/react@1.18.0-alpha.2
+
+## 73.0.0-alpha.1
+
+### Minor Changes
+
+- Added `useChatModelFallback` so every host of the Factory chat shows the model a run actually fell back to and clears it after a saved reselect. Call it in the provider that builds the chat models value, inside `ChatRuntimeContext`, and pass both results into `ChatModelsContext`: ([#32360](https://github.com/mastra-ai/mastra/pull/32360))
+
+  ```tsx
+  import { ChatModelsContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+  import { useChatModelFallback } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelFallback';
+
+  const { fallbackModelId, select } = useChatModelFallback({
+    selectedPack,
+    activeModelId,
+    pending: pendingSelection !== undefined,
+    select: saveSessionModel,
+  });
+
+  return (
+    <ChatModelsContext.Provider value={{ ...models, activeModelId, selectedPack, fallbackModelId, select }}>
+      {children}
+    </ChatModelsContext.Provider>
+  );
+  ```
+
+  The picker then shows the fallback model, with a swap icon, only while that fallback belongs to the selected pack and no change is pending. `select` saves through your callback and then discards the fallback when the chat runtime provides `clearModelFallback`.
+
+- Removed the "Skips outside authors' pull requests (older rule)" note and its "Let outside authors match" button from Factory board rules. That protection is now an ordinary, editable condition on each rule. The warning on a rule that acts on pull request events now offers "Add: Only people with write access". ([#32142](https://github.com/mastra-ai/mastra/pull/32142))
+
+  If you render these Factory rule components yourself, drop the props that went with the old note:
+
+  - `RuleEditorViewProps.onUngate` and the `canEdit` prop of `RuleNotes`
+  - `FlowRuleLine.skipsOutsiders`
+  - the `'outsiders'` value of `RuleNoteInfo.kind`
+
+- The chat's "Save to dataset" and "Save full conversation to dataset" actions no longer fetch. `DatasetSaveProvider` takes what your app loads and does instead of `enabled`, `threadId` and `agentId`: render it only where saving is offered. ([#32307](https://github.com/mastra-ai/mastra/pull/32307))
+
+  - `renderPicker(pick)`: the dataset field of one save dialog, for its pick (`datasetId`, `onDatasetIdChange`): `SaveAsDatasetItemDialog.DatasetPicker` over the datasets you loaded, or `DatasetPickerSkeleton` / `DatasetPickerError` (with `onRetry`) meanwhile. Each dialog keeps its own pick and starts without one, so canceling one save leaves no destination picked in another.
+  - `isListedDataset(datasetId)`: whether your list still has the dataset. Saving waits for a listed pick.
+  - `onSaveItem(datasetId, { input, groundTruth })`: adds the item. The dialog shows the progress, closes once it resolves and toasts a rejection.
+  - `onLoadConversation()`: returns the thread's messages for "Save full conversation to dataset". Leave it out to hide that button.
+
+  ```tsx
+  const datasets = useAllDatasets();
+
+  function DatasetField({ datasetId, onDatasetIdChange }: DatasetSavePick) {
+    const datasets = useAllDatasets();
+    if (datasets.isPending) return <SaveAsDatasetItemDialog.DatasetPickerSkeleton />;
+    if (!datasets.data) return <SaveAsDatasetItemDialog.DatasetPickerError onRetry={() => void datasets.refetch()} />;
+    return (
+      <SaveAsDatasetItemDialog.DatasetPicker
+        datasets={datasets.data}
+        value={datasetId}
+        onValueChange={onDatasetIdChange}
+      />
+    );
+  }
+
+  <DatasetSaveProvider
+    renderPicker={pick => <DatasetField {...pick} />}
+    isListedDataset={datasetId => Boolean(datasets.data?.some(dataset => dataset.id === datasetId))}
+    onSaveItem={async (datasetId, item) => {
+      await addItem.mutateAsync({ datasetId, ...item, requestContext });
+    }}
+    onLoadConversation={async () => (await client.listThreadMessages(threadId, { agentId })).messages}
+  >
+    <Thread />
+  </DatasetSaveProvider>;
+  ```
+
+- The datasets and experiments components no longer fetch data, and none of them takes an `isLoading` or `error` prop. Your app loads the records and passes them in. The component that calls the data hook picks what shows: the part's `…Skeleton` while it loads, its `…Error` when it failed, then the part with the records. Actions (create, save, delete, import, tag, request review) are callbacks that return a promise: the component shows its own pending and failure state. ([#32307](https://github.com/mastra-ai/mastra/pull/32307))
+
+  **Datasets**
+
+  - `DatasetsList` is a compound: `DatasetsList` (takes `datasets`, `sort`, `onSortChange`), `Header`, `Rows` (takes a `summary` slot: `ExperimentsSummary`, `ExperimentsSummarySkeleton` or `ExperimentsSummaryError`), and the footer you pick (`NoMatch`, `NextPage`, `LoadingMore`). Narrow the rows with `filterDatasets` and `filterByExperiments`. `DatasetsPageLayout` places the page's slots and `DatasetsPageError` explains a failed load (with "Try again" when you pass `onRetry`). Wait for every experiment before filtering or counting by experiments, so a dataset whose experiments are on a later page never shows as without experiments. `DatasetsToolbar` takes `filters`, `onFiltersChange`, `tagOptions` and `targetFields`. `CreateDatasetDialog` takes `onCreate`.
+  - The dataset page is `DatasetPageLayout` (`title`, `breadcrumbs`, `headerActions`, `itemPanel`), `DatasetPageError`, `DatasetHeaderActions` and the `DatasetBreadcrumbs` compound. `DatasetItemsView` and `DatasetItemsList` are replaced by the `DatasetItems` compound inside `DatasetItemsLayout` (`List`, `SelectionMenu`, `Toolbar`, `Search`, `OldVersionNotice`, `NewItemMenu`, `Empty`, `ListSkeleton`, `Error`, `NoMatch`, `NextPage`, `LoadingMore`, `LoadMoreError`). When the next page fails, keep the loaded rows and render `DatasetItems.LoadMoreError` (with `onRetry`) under them instead of `Error`. The selection menu's actions (export, create a dataset, copy, delete) act on every checked item, including those the search hides.
+  - `DatasetItemPanel` is a compound (`Item`, `Loading`, `Error`, `NotFound`): render `Error` (with `onRetry`) when the request failed and `NotFound` only when the item is missing. `EditModeContent` is replaced by `DatasetItemEditForm` (`item`, `onSave`, `onDone`). `EditDatasetForm` takes `dataset`, `onSave` and its `Scorers` / `Schemas` parts, each with a skeleton and an error part (`ScorersError`, `SchemasError`, with `onRetry`). `SchemaConfigSection` calls `onChange` with an updater (`schemas => next`), so a workflow schema that loads after the user edited the schemas merges into those edits; it only imports the workflow picked last, and nothing once the user picks another source. The versions and item versions pages have their own layouts.
+  - `DatasetCombobox`, `DatasetVersions`, `DatasetCompareVersionToolbar`, `DatasetCompareVersionsList`, `ScorerSelector`, `DatasetTagsEditor` and `AddItemsToDatasetDialog` take their records, with a `…Skeleton` for the host to render meanwhile and an `…Error` when the load failed (`DatasetCompareVersionToolbarError`, `ScorerSelectorError` and `AddItemsToDatasetDialogError` take `onRetry`). Load every version page for them with `useAllDatasetVersions` from `@mastra/react/hooks/datasets`.
+  - The dialogs take promise actions: `CreateDatasetDialog`, `DeleteDatasetDialog`, `DatasetSchemaDialog`, CSV and JSON import, `AddDatasetItemDialog` (takes the `target` and a `picker` slot) and `SaveAsDatasetItemDialog` (takes a `picker` slot and the `datasetId` to save into, and waits for one before saving). Both offer `DatasetPicker`, `DatasetPickerSkeleton` and `DatasetPickerError` (with `onRetry`, and "Create dataset" when you offer it) for their picker slot, and `DatasetPickerIncomplete` (with `onRetry`) to render under the picker when only some of the datasets loaded. `DatasetPickerIncomplete` and `DatasetPickerLoadError` are also exported on their own, for your own dataset fields. The save-as `DatasetPicker` is controlled (`value`, `onValueChange`, `onCreateDataset`); pass the create dialog as the dialog's `children` instead of `renderCreateDatasetDialog`. Pass the picked dataset as `datasetId` only while your list has it, so a dataset that left the list never receives the item.
+  - The copy dialogs take one action that reports its progress: `DuplicateDatasetDialog` takes `onDuplicate` (instead of `onListItems`, `onCreateDataset` and `onAddItem`), `CreateDatasetFromItemsDialog` takes `onCreate` and `itemCount`, and `AddItemsToDatasetDialog` takes `onAdd`, `itemCount` and a `targetNotice` slot (e.g. `DatasetPickerIncomplete`) for when only some of the datasets loaded. Build each action from your dataset mutations and `copyOfItem`, which keeps the item's expected trajectory, tool mocks and request context in every copy.
+  - `DatasetItemFields` (`Input`, `GroundTruth`, `Trajectory`, `ToolMocks`, `RequestContext`, `Metadata`) are the JSON fields the add, save-as and edit forms share, with the `parse…Field` helpers and `parseFieldErrors` for the API's schema errors. All three forms now show those errors under the field they are about; `SaveAsDatasetItemDialog` used to only toast them. They clear as soon as the item changes, including when `AddDatasetItemDialog` switches the request context or the expected trajectory on or off, or edits its steps.
+  - The JSON import dialog starts over each time it opens, including when the host closes it.
+
+  ```tsx
+  // Before
+  <DatasetsList datasets={datasets} isLoading={isLoading} search={search} experiments={experiments} />;
+
+  // After
+  if (datasets.isPending) return <DatasetsList.Skeleton />;
+  if (datasets.error && !datasets.data) return <DatasetsPageError error={datasets.error} />;
+
+  <DatasetsList datasets={filterDatasets(datasets.data, filters)} sort={sort} onSortChange={onSortChange}>
+    <DatasetsList.Header />
+    <DatasetsList.Rows summary={dataset => <ExperimentsCell dataset={dataset} />} />
+    {datasets.isFetchingNextPage && <DatasetsList.LoadingMore />}
+  </DatasetsList>;
+  ```
+
+  **Data hooks**
+
+  The datasets domain no longer exports data hooks. Call them from `@mastra/react` and pass what they load to the components.
+
+  - `useDatasets`, `useInfiniteDatasets`, `useDataset`, `useDatasetItems`, `useDatasetItem`, `useDatasetMutations` and the `DatasetsOrderBy`, `DatasetItemsOrderBy` and `DatasetTargetFilter` types are no longer re-exported from `@mastra/playground-ui/domains/datasets`. Import them from `@mastra/react/hooks/datasets`.
+  - `useTargetFilterFields(targetType)` is replaced by `targetFilterFields(targetType, { agents, workflows, scorers, processors })`, which builds the same `Target type` and `Target` filter fields from the entities you loaded. Only load the type that is picked.
+  - `targetAgentIds(dataset)` and `agentToolNames(agentIds, agents)` give the tool names to offer as mocks when adding an item to a dataset that targets agents.
+
+  ```tsx
+  // Before
+  import { useDatasets, useTargetFilterFields } from '@mastra/playground-ui/domains/datasets';
+  const targetFields = useTargetFilterFields(filters.targetType);
+
+  // After
+  import { useDatasets } from '@mastra/react/hooks/datasets';
+  import { useAgents } from '@mastra/react/hooks/agents';
+  import { targetFilterFields } from '@mastra/playground-ui/domains/datasets';
+
+  const { data: agents } = useAgents({ queryOptions: { enabled: filters.targetType === 'agent' } });
+  const targetFields = targetFilterFields(filters.targetType, { agents });
+  ```
+
+  **Experiments**
+
+  - `ExperimentsList` is a compound: `ExperimentsList` (takes `experiments`, `showUsage`, `sort`, `onSortChange`, `selection`), `Header`, `Rows`, and the footer you pick (`NoMatch`, `NextPage`, `LoadingMore`). Narrow and order the experiments with `filterExperiments` and `newestFirst`. `Rows` takes `datasetNames`, `targetRegistries`, `onDeleteExperiment`, and `usage` and `review` cell slots: `Usage`, `UsageSkeleton`, `UsageError`, `Review`, `ReviewSkeleton`, `ReviewError`. The `isLoading`, `search`, `statusFilter`, `datasetFilter`, `datasets`, `metricsByExperiment`, `reviewByExperiment` and paging props are gone. `ExperimentsPageLayout` and `ExperimentsPageError` frame the page.
+  - `ExperimentsComparison` is a compound: the root takes `experimentIds`, `experimentsById`, `rows` (from `buildComparisonRows`), `itemPanel` and `tracePanel`; then `Titles`, `Summary` (or `SummarySkeleton`) and `Rows`, whose `side` slot renders `SideCell` (or `SideCellSkeleton`). Render `Skeleton`, `Error` or `Empty` in its place while the comparison loads, fails or is empty. `ComparisonSideCell` takes no `isLoading`. `ComparisonItemPanel` is removed: render a `DatasetItemPanel` in `itemPanel`.
+  - `ExperimentKpis` is a compound: place `Cost`, `RunDuration`, `Tokens` and `AvgScore` cards, or their `…Skeleton`, as each record arrives.
+  - `ExperimentPageLayout` takes `breadcrumbs`, `headerActions` and `children`. `ExperimentBreadcrumbs` takes a loaded `experiment`; render `ExperimentBreadcrumbsSkeleton` otherwise. `ExperimentPageError` and `ExperimentNotFound` explain a failed or missing experiment.
+  - `ExperimentResultsList` is a compound over the columns you compose: build them with `itemIdColumn`, `statusColumn`, `inputColumn`, `outputAndErrorColumns`, `tagsColumn`, `scoresColumn`, `durationColumn`, `costColumn`, `tokensColumn` and `scorerColumns` (each column is `{ key, width, header, cell }`), then render `Header`, `Rows` (`onResultClick`, `featuredResultId`) or `Empty`, and your paging footer (`NextPage`, `LoadingMore`). Render `Error` (with `onRetry`) in the list's place when the first page fails, so a failed load never reads as a run without results. The cost and tokens columns draw `CostCell`/`TokensCell`, or `UsageCellSkeleton` while the usage loads. The `columns: {name,label,size}[]` config, `scoresByItemId`/`scorerIds` and `ExperimentResultsSection` are gone. `ExperimentResultsBulkActions` takes `onRequestReview` and `onAddTag` as promises instead of `isRequestingReview` / `isTagging`, and toasts a rejection.
+  - `ExperimentResultPanel` is a compound each host composes: `Header` with `RequestReview`, `MarkReviewed` and `Actions` (`ExperimentLink`, `TraceButton`, `Nav`), then `Content` (or `FeedbackTabs` around it) with `Metrics` (`Usage` or `UsageSkeleton`, `Details`, `Tags`, `Scores`) and `Payloads`. `ExperimentResultDetail` keeps the score and trace stack and hands its controls (`featuredScoreId`, `onScoreClick`, `showTrace`) to the panel you render as its children. `ExperimentItemPanel` is removed: compose the panel from `useExperimentItemPanel()`. `ExperimentItemPanelProvider` takes no `isLoadingResults` or `hasNextPage`: render the panel's `fallback` instead. A scorer that scored a result twice now shows one row per score: `ItemMetricScore` takes the score's `id`, and `itemMetrics` keys the row by it.
+
+  ```tsx
+  // Before
+  <ExperimentsList experiments={experiments} isLoading={isLoading} search={search} metricsByExperiment={metrics} />;
+
+  // After
+  if (experiments.isPending) return <ExperimentsList.Skeleton showUsage={supportsMetrics} />;
+
+  const shown = filterExperiments(newestFirst(experiments.data), filters, datasetNames);
+  <ExperimentsList experiments={shown} showUsage={supportsMetrics} selection={selection}>
+    <ExperimentsList.Header />
+    <ExperimentsList.Rows
+      datasetNames={datasetNames}
+      usage={experiment => <UsageCells experiment={experiment} />} // `Usage`, `UsageSkeleton` or `UsageError`
+    />
+    {shown.length === 0 && !experiments.hasNextPage && <ExperimentsList.NoMatch />}
+  </ExperimentsList>;
+  ```
+
+  **Expired sessions**
+
+  `DatasetsPageError`, `DatasetPageError`, `DatasetItems.Error`, `ExperimentsPageError`, `ExperimentPageError` and `LoadError` take a `sessionExpired` slot, shown when the request failed with a 401. Pass your way to log in again, e.g. `<SessionExpired />`. Without it, they show the server's reason.
+
+  ```tsx
+  <DatasetsPageError error={datasets.error} sessionExpired={<SessionExpired variant="fill" />} />
+  ```
+
+  **Module paths**
+
+  Each datasets and experiments component now has a module of its own. Imports from `@mastra/playground-ui` are unchanged. If you import a file directly (`@mastra/playground-ui/domains/…`), import from the package instead: `ScorerLabel` left `comparison/comparison-metric-list`, `ComparisonSideTitle` and `ComparisonSideSummary` left `comparison/comparison-side-header`, and the `DatasetItemsSortKey`, `DatasetItemsColumn` and `ExperimentReviewSummary` types left `items/dataset-items-list` and `experiment-row-cells`.
+
+- Added an `icon` slot to `ComboboxChip` and a `maxLines` limit to `ComboboxChips`. ([#32402](https://github.com/mastra-ai/mastra/pull/32402))
+
+  - `icon` shows a logo or avatar before the chip label. Chips without one look the same as before.
+  - `maxLines` (3 by default) folds the chips past that many lines into a "+N more" chip that opens the list. Pass `Infinity` to show every chip. In a very narrow field it shortens to "+N", and the chips field is at least 100px wide, so a narrower column overflows instead of squeezing it.
+
+  ```tsx
+  <ComboboxChips maxLines={2}>
+    <ComboboxChip icon={<ProviderLogo providerId="openai" />}>gpt-5.5</ComboboxChip>
+  </ComboboxChips>
+  ```
+
+- The traces, spans and observability domains no longer define or re-export data hooks. Load their data with the hooks from `@mastra/react/hooks/traces` and `@mastra/react/hooks/observability`, and pass the results to the components. ([#32381](https://github.com/mastra-ai/mastra/pull/32381))
+
+  **Why:** a domain component or hook in `@mastra/playground-ui` should only render what it is given. Keeping every request in `@mastra/react` lets Studio, Platform and the MCP apps load the same records their own way.
+
+  **Request hooks replace the query hooks**
+
+  Each `use…Query` hook is replaced by a `use…Request` hook. It returns the arguments of the `@mastra/react` hook that loads the record.
+
+  | Removed                           | Use instead                                                       |
+  | --------------------------------- | ----------------------------------------------------------------- |
+  | `useTracesListQuery`              | `useTracesListSource(useTracesListRequest(…))`                    |
+  | `useTracesHistogramQuery`         | `useTracesHistogram(useTracesHistogramRequest(…))`                |
+  | `useTracesDiscoveryQuery`         | `useTraceMetadataFilterFields(useTracesDiscoveryRequest(…))`      |
+  | `useTracesFilterSuggestionsQuery` | `useTraceFilterSuggestions(useTracesFilterSuggestionsRequest(…))` |
+  | `useSpansHistogramQuery`          | `useSpansHistogram(useSpansHistogramRequest(…))`                  |
+  | `useTracesUsageQuery`             | `useTraceUsage` from `@mastra/react/hooks/traces`                 |
+  | `useColumnsMenuSupport`           | `useTraceColumnsSupport` from `@mastra/react/hooks/traces`        |
+
+  `useTracesListSource`, `useSpansListSource`, `useTracesCapabilities`, `useOpenTraceUsage`, `useThreadTraceSpans`, `useTraceAsItemData` and `useObservabilityViews` moved to `@mastra/react`. So did the list polling helpers: `mergeHeadRows`, `useListHeadPoll`, `useListAnchor`, `observabilityListQueryOptions` and the `OBSERVABILITY_LIST_*` constants. The re-exports of `useTraces`, `useTraceQuery`, `useTraceSpans`, `useSpanDetail`, `useBranch` and the other `@mastra/react/hooks/traces` hooks are removed. `useDownloadTraceJson` and `useLiveToolCalls` are no longer exported.
+
+  ```tsx
+  // Before
+  import { useTracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
+
+  const list = useTracesListQuery({ filters, sort, columns, capabilities });
+
+  // After
+  import { useTracesListSource } from '@mastra/react/hooks/traces';
+  import { useTracesListRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-request';
+
+  const list = useTracesListSource(useTracesListRequest({ filters, sort, columns, capabilities }));
+  ```
+
+  **`TracesExplorer` takes `traces`**
+
+  `TracesExplorer` takes the loaded traces as `traces` (the `data` of `useTracesListSource`) instead of `rows`.
+
+  ```tsx
+  // Before
+  <TracesExplorer rows={rows} {...props} />
+
+  // After
+  <TracesExplorer traces={list.data} {...props} />
+  ```
+
+  **Spans filter fields**
+
+  `useSpansFilterBarFields` takes the filter values as `suggestions`, loaded by `useSpanFilterSuggestions` from `@mastra/react/hooks/traces`.
+
+  **Saved views**
+
+  `SavedViewsProvider` no longer takes `source` or `queryKeyScope`. Load the page's views with `useSavedViewRecords` and pass them to `useObservabilitySavedViews` as `store`. `SavedViewsSource`, `SavedViewRecord` and `SavedViewNameTakenError` are now exported from `@mastra/react/hooks/observability`.
+
+  ```tsx
+  // Before
+  <SavedViewsProvider source={source} queryKeyScope={['project', projectId]} canEdit={canEdit}>
+    {page}
+  </SavedViewsProvider>;
+
+  const views = useObservabilitySavedViews({ page: 'traces', searchParams, setSearchParams, columns });
+
+  // After
+  import { useSavedViewRecords } from '@mastra/react/hooks/observability';
+
+  <SavedViewsProvider canEdit={canEdit}>{page}</SavedViewsProvider>;
+
+  const store = useSavedViewRecords({ source, page: 'traces', queryKeyScope: ['project', projectId] });
+  const views = useObservabilitySavedViews({ page: 'traces', store, searchParams, setSearchParams, columns });
+  ```
+
+### Patch Changes
+
+- The Factory board can now load its data before the board list answers. Call `prefetchBoardContent(queryClient, factory, { board, searchParams })` from `@mastra/playground-ui/domains/factory` as soon as the board id is known from the URL: it starts the board's cards, decisions, run queue, session activity, intake routes and filter options under the keys `BoardContent` reads, and loads the board's activity as soon as the filter options answer. `@mastra/react` exports `recentAuditEventsQueryOptions`, the read behind `useRecentAuditEvents`. ([#32348](https://github.com/mastra-ai/mastra/pull/32348))
+
+- Fixed lighter spots in Factory's onboarding and starter drawings where two lines cross or meet. ([#31412](https://github.com/mastra-ai/mastra/pull/31412))
+
+- Fixed lighter spots in the empty state, billing and project size illustrations where two lines cross or meet. Every line now keeps one even color. ([#31412](https://github.com/mastra-ai/mastra/pull/31412))
+
+  Fixed the server error illustration drawing its second drive tray over the third one, which sits in front of it.
+
+  Added the `line-art` utility for SVG line drawings on `fill-background` plates. It paints lines with a stroke opacity of 0.35, 0.5, 0.7 or 0.75 in an opaque color, so crossings stay even:
+
+  ```tsx
+  <svg className="line-art">
+    <path className="fill-background" stroke="currentColor" strokeOpacity="0.7" d="…" />
+  </svg>
+  ```
+
+- The model picker names Gateway vendors as people know them: `x-ai/grok-4` sits under xAI, and `meta-llama`, `mistralai`, `z-ai`, `qwen` and `minimax` models under Meta, Mistral, Z.AI, Qwen and MiniMax, instead of "X Ai" or "Meta Llama". ([#32131](https://github.com/mastra-ai/mastra/pull/32131))
+
+- Agent chat no longer draws empty bubbles for task list updates. Stored task-list signals and replies that only call task tools now render nothing, since the task panel already shows them. ([#32355](https://github.com/mastra-ai/mastra/pull/32355))
+
+- The Breakdown table is back at the top of the Metrics page, above the token usage, agent runs, latency and resources charts, so you see which agents, models or threads drove usage before the trends. ([#32318](https://github.com/mastra-ai/mastra/pull/32318))
+
+- Fixed the trace panel showing **Success** for a run that a guardrail blocked or that stopped on a limit, and hiding why. The status badge now shows the run's recorded outcome (Blocked, Limit, Abort…), `TracePanel.RootError` names the stop reason above the spans with a link to the run, and a span's Details tab now starts with why it failed or stopped instead of leaving it in Output. ([#32397](https://github.com/mastra-ai/mastra/pull/32397))
+
+- Removed dependencies that these packages declared but never imported, so installing them pulls in fewer packages. ([#32383](https://github.com/mastra-ai/mastra/pull/32383))
+
+- Fixed dashboard card tooltips. The Create alert button now names the card's title when its only view isn't shown as a tab (single-view cards, or cards that expand elsewhere), instead of a view name the card never displays. The Create alert and Expand tooltips now say just the action, so long card titles no longer stretch them across the page; screen readers still hear the full name. `MetricsCard.Action` takes an optional `tooltip` for this. ([#32380](https://github.com/mastra-ai/mastra/pull/32380))
+
+- Updated dependencies [[`363e6d4`](https://github.com/mastra-ai/mastra/commit/363e6d45ad0165ce927f83e1acbcb6b614da8113), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`7f5453c`](https://github.com/mastra-ai/mastra/commit/7f5453cedc692acb16333ba5e665d7c058d702e1), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`3b54982`](https://github.com/mastra-ai/mastra/commit/3b54982f9321e88de874fd3e68909b2c8a82f08d), [`32b283c`](https://github.com/mastra-ai/mastra/commit/32b283c1dc73bd8381381ffeecde82a2d2a28b17), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`621be3f`](https://github.com/mastra-ai/mastra/commit/621be3f6872cfd73d3aae8d1a256be19af85612a), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01), [`913934e`](https://github.com/mastra-ai/mastra/commit/913934e34b489cfdda647b794d4ecc808e496304)]:
+  - @mastra/react@1.18.0-alpha.1
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/memory@1.42.1-alpha.1
+  - @mastra/ai-sdk@1.12.3-alpha.0
+  - @mastra/client-js@1.64.0-alpha.1
+
 ## 73.0.0-alpha.0
 
 ### Minor Changes

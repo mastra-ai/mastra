@@ -2,6 +2,7 @@ import type { InstalledBoardInfo, PullRequestStatus, WorkItem } from '@mastra/cl
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
 import type { BoardNavigation } from '..';
+import type { SessionSubscriptions } from './use-session-panel';
 
 /** The repository a card's session works in. */
 export interface CardPanelRepository {
@@ -39,6 +40,10 @@ export interface CardPanelHost {
   ): CardSourceDescriptionQuery | undefined;
   /** What the card's board run says it is doing; absent where the app can't read it. */
   cardRunState?(item: WorkItem, boards: readonly InstalledBoardInfo[] | undefined): ReactNode;
+  /** Shown in place of the workspace section while the panel loads. */
+  workspaceSkeleton?: ReactNode;
+  /** The open session's repository and the pull requests its thread follows. Absent where threads follow none. */
+  sessionSubscriptions?: SessionSubscriptions;
 }
 
 export const CardPanelHostContext = createContext<CardPanelHost | undefined>(undefined);

@@ -9,7 +9,7 @@ import { IconRobot } from '@/ds/icons/central/IconRobot';
 import { IconStopwatch } from '@/ds/icons/central/IconStopwatch';
 
 const meta: Meta<typeof DataPanel> = {
-  title: 'Composite/DataPanel',
+  title: 'Design System/Composite/DataPanel',
   component: DataPanel,
   decorators: [
     Story => (

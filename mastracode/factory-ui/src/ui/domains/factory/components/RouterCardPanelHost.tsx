@@ -6,16 +6,19 @@ import { useApiConfig } from '../../../../api/config';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { sessionUnavailableError, userSessionQueryOptions } from '../../../../hooks/useWorkspaces';
 import { HrefLink } from '../../../ui/HrefLink';
+import { WorkspaceSectionSkeleton } from '../../workspace-viewer/components/WorkspaceSection';
 import { threadPath } from '../../workspaces/services/factoryPaths';
 import { cardProjectRepositoryId } from '../boardRepository';
 import { CardPanelHostContext } from '@mastra/playground-ui/domains/factory';
 import type { CardPanelHost } from '@mastra/playground-ui/domains/factory';
+import { useSessionSubscriptions } from '../hooks/useSessionSubscriptions';
 import { relationshipPath } from '../services/relationshipPath';
 import { useSourceDescription } from './BoardCardDetails';
 import { CardRunState } from './CardRunState';
 
-/** Factory's card panel host: router links, provider descriptions and session liveness. */
+/** Factory's card panel host: router links, provider descriptions, session liveness and pull request links. */
 export function RouterCardPanelHost({ factoryId, children }: { factoryId: string; children: ReactNode }) {
+  const sessionSubscriptions = useSessionSubscriptions();
   const host = useMemo<CardPanelHost>(
     () => ({
       LinkComponent: HrefLink,
@@ -38,8 +41,10 @@ export function RouterCardPanelHost({ factoryId, children }: { factoryId: string
         return useSourceDescription(item, projectRepositoryId, factoryId);
       },
       cardRunState: (item, boards) => <CardRunState item={item} factoryId={factoryId} boards={boards} />,
+      workspaceSkeleton: <WorkspaceSectionSkeleton />,
+      sessionSubscriptions,
     }),
-    [factoryId],
+    [factoryId, sessionSubscriptions],
   );
   return <CardPanelHostContext.Provider value={host}>{children}</CardPanelHostContext.Provider>;
 }
