@@ -74,6 +74,19 @@ function roundTrips(sent: Sent[]): string[][] {
 
 const sizes = (trips: string[][]) => trips.map(trip => trip.length);
 
+/** What a statement is, by its SQL: control, fence check, lock, plain read, or the kind of write. */
+function kindOf(sql: string): string {
+  if (/^(BEGIN|COMMIT|ROLLBACK)\b/.test(sql)) return sql.split(/\s/)[0]!;
+  if (/^SELECT[\s\S]*\bFOR SHARE\b/.test(sql)) return 'fence';
+  if (/^SELECT[\s\S]*\bFOR (UPDATE|KEY SHARE)\b/.test(sql)) return 'lock';
+  if (/^SELECT\b/.test(sql)) return 'read';
+  if (/^INSERT[\s\S]*\bON CONFLICT\b/.test(sql)) return 'upsert';
+  if (/^WITH\b/.test(sql)) return 'append';
+  return sql.split(/\s/)[0]!.toLowerCase();
+}
+
+const kinds = (trips: string[][]) => trips.map(trip => trip.map(kindOf));
+
 const workflowName = 'wf-flights';
 
 const header = (runId: string, status = 'running') =>
@@ -155,6 +168,8 @@ describe.each([
    */
   const expected = (perTrip: number[], plain = perTrip.reduce((sum, n) => sum + n, 0)) =>
     pipeline ? perTrip : Array<number>(plain).fill(1);
+  /** The statement kinds of each round trip on a pipelined pool; one statement per round trip, in the same order, on a plain one. */
+  const expectedKinds = (perTrip: string[][]) => (pipeline ? perTrip : perTrip.flat().map(kind => [kind]));
   /** Runs `write` and returns the round trips of its transaction. */
   const tripsOf = async (write: () => Promise<unknown>) => {
     sent.length = 0;
@@ -272,7 +287,12 @@ describe.each([
       );
 
       expect(trips).toEqual(expected([4, 2]));
-      expect(roundTrips(sent).at(-1)!.at(-1)).toBe('COMMIT');
+      expect(kinds(roundTrips(sent))).toEqual(
+        expectedKinds([
+          ['BEGIN', 'fence', 'lock', 'read'],
+          ['append', 'COMMIT'],
+        ]),
+      );
       const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
       expect(steps?.first).toMatchObject({ status: 'running', metadata: { startedBy: 'e1' } });
     });
@@ -441,6 +461,9 @@ describe.each([
       const { current } = await takenOver(runId);
 
       expect(await tripsOf(() => checkpoint(runId, { fence: current }))).toEqual(expected([1, 2, 3]));
+      expect(kinds(roundTrips(sent))).toEqual(
+        expectedKinds([['BEGIN'], ['fence', 'upsert'], ['delete', 'insert', 'COMMIT']]),
+      );
       const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
       expect(steps?.first).toMatchObject({ output: 'new' });
       expect(await workflows.loadWorkflowRunState({ workflowName, runId })).toEqual({ n: 2 });
@@ -477,6 +500,9 @@ describe.each([
         const trips = await tripsOf(() => checkpoint(runId, { state: undefined, stateBase: base.stateBase }));
 
         expect(trips).toEqual(expected([1, 2, 2, 3]));
+        expect(kinds(roundTrips(sent))).toEqual(
+          expectedKinds([['BEGIN'], ['lock', 'upsert'], ['update', 'read'], ['delete', 'insert', 'COMMIT']]),
+        );
         expect(await stateShared(base.runId)).toBe(true);
         expect(await workflows.loadWorkflowRunState({ workflowName, runId })).toEqual({ n: 1 });
       });
@@ -543,6 +569,20 @@ describe.each([
       expect(trips).toEqual(expected([3, 2]));
       expect(updated!).toMatchObject({ header: { status: 'success' } });
       expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('success');
+    });
+
+    it('sends no UPDATE for a run that is not stored', async () => {
+      let updated: unknown = 'not returned';
+      const trips = await tripsOf(async () => {
+        updated = await workflows.updateWorkflowRunHeader({
+          workflowName,
+          runId: `run-${randomUUID()}`,
+          opts: { status: 'failed' },
+        });
+      });
+
+      expect(updated).toBeUndefined();
+      expect(kinds(roundTrips(sent))).toEqual(expectedKinds([['BEGIN', 'lock'], ['COMMIT']]));
     });
 
     it('sends no UPDATE when expectedStatus does not match', async () => {
@@ -643,6 +683,21 @@ describe.each([
 
       expect(trips).toEqual(expected([3, 1, 1]));
       expect(updated!).toMatchObject({ status: 'success', context: { first: { status: 'success' } } });
+    });
+
+    it('sends no UPDATE for a run that is not stored', async () => {
+      let updated: unknown = 'not returned';
+      const trips = await tripsOf(async () => {
+        updated = await workflows.updateWorkflowState({
+          workflowName,
+          runId: `run-${randomUUID()}`,
+          opts: { status: 'failed' },
+          storageVersion: 2,
+        });
+      });
+
+      expect(updated).toBeUndefined();
+      expect(kinds(roundTrips(sent))).toEqual(expectedKinds([['BEGIN', 'lock'], ['COMMIT']]));
     });
 
     it("rejects a stale writer's update with one conflict", async () => {
