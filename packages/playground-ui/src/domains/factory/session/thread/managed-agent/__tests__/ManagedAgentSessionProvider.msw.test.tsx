@@ -978,11 +978,11 @@ describe('ManagedAgentSessionProvider', () => {
   describe('the browser time zone', () => {
     const stubBrowserTimeZone = (timeZone: string) => {
       const real = Intl.DateTimeFormat.prototype.resolvedOptions;
-      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (
-        this: Intl.DateTimeFormat,
-      ) {
-        return { ...real.call(this), timeZone };
-      });
+      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(
+        function (this: Intl.DateTimeFormat) {
+          return { ...real.call(this), timeZone };
+        },
+      );
     };
 
     afterEach(() => {
