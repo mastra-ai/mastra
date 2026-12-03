@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { WorkflowsStorage } from '@mastra/core/storage';
 import type {
   MastraStorage,
+  WorkflowRunContinuingAppend,
   WorkflowStepCompletionGuard,
   WorkflowStepStartGuard,
-  WorkflowsStorage,
 } from '@mastra/core/storage';
 import type { StepResult, WorkflowRunState } from '@mastra/core/workflows';
 import { assert, beforeEach, describe, expect, it } from 'vitest';
@@ -359,6 +360,152 @@ export function createWorkflowStepGuardTests({
       const before = await load();
       await expect(finish('first', 1)).rejects.toMatchObject({ code: 'WORKFLOW_STEP_CONFLICT', reason: 'stale' });
       expect(await load()).toEqual(before);
+    });
+
+    // The engine names the step to mark instead of sending its result, which it may hold only as a
+    // stub. Each case runs on the store's own method and on the base class default, which loads the
+    // stored result and passes it to `appendWorkflowRunEntries`, so the two must store the same run.
+    describe.each(['store', 'default'] as const)('marking a step continued by name (%s implementation)', via => {
+      beforeEach(ctx => {
+        if (storageVersion !== 2) ctx.skip();
+      });
+
+      const continuing = (worker: WorkflowsStorage | undefined, args: WorkflowRunContinuingAppend) =>
+        via === 'store'
+          ? worker!.appendWorkflowRunEntriesContinuing(args)
+          : WorkflowsStorage.prototype.appendWorkflowRunEntriesContinuing.call(worker!, args);
+
+      /** A finished `step`, then `later` with newer state and request context. */
+      async function setupFinished() {
+        const context = await setup();
+        await context.write(context.a, 'first');
+        await context.finish('first', 1);
+        await writeStep(context.a, context.runId, {
+          stepId: 'later',
+          result: { status: 'success', payload: {}, output: 2, startedAt: 1, endedAt: 2 },
+          requestContext: { n: 2 },
+          state: { n: 2 },
+        });
+        // `next` starts after `step`'s occurrence `first`, and marks it.
+        const claim = (eventId: string) =>
+          continuing(context.b, {
+            workflowName,
+            runId: context.runId,
+            steps: { next: { status: 'running', startedAt: 3, payload: 1, metadata: { startedBy: eventId } } },
+            requestContext: { n: 3 },
+            continued: { stepId: 'step', eventId: 'first' },
+            startGuard: { eventId },
+          });
+        const prune = () =>
+          continuing(context.b, {
+            workflowName,
+            runId: context.runId,
+            steps: {},
+            requestContext: { n: 999 },
+            statePatch: [{ op: 'set', path: ['n'], value: 999 }],
+            continued: { stepId: 'step', eventId: 'first' },
+            completionGuard: { eventId: 'first', pruneOnly: true },
+          });
+        return { ...context, claim, prune };
+      }
+
+      const marked = (result: StepResult<any, any, any, any> | undefined) => ({
+        ...result,
+        metadata: { ...result?.metadata, __continuationStarted: true },
+      });
+
+      it('marks the predecessor with its full stored result when its successor starts', async () => {
+        const { claim, load } = await setupFinished();
+        const stored = (await load())!.context.step;
+        expect(stored).toMatchObject({ status: 'success', output: 1 });
+        await claim('next-first');
+        const after = await load();
+        expect(after!.context.step).toEqual(marked(stored));
+        expect(after!.context.next).toMatchObject({ status: 'running', payload: 1 });
+        expect(after!.requestContext).toEqual({ n: 3 });
+      });
+
+      it('rejects a stale predecessor, a late completion and a competing successor after the mark', async () => {
+        const { a, write, finish, claim, load } = await setupFinished();
+        await claim('next-first');
+        const before = await load();
+        await expect(write(a, 'first')).rejects.toMatchObject({ reason: 'stale' });
+        await expect(finish('first', 999)).rejects.toMatchObject({ reason: 'stale' });
+        await expect(claim('next-competing')).rejects.toMatchObject({ reason: 'stale' });
+        expect(await load()).toEqual(before);
+      });
+
+      it('does not mark a newer occurrence of the predecessor on an old successor redelivery', async () => {
+        const { a, write, finish, claim, load } = await setupFinished();
+        await claim('next-first');
+        await write(a, 'second', 'first');
+        await finish('second', 2);
+        const newer = (await load())!.context.step;
+        // `next` is still running under `next-first`, so the redelivery passes its own guard.
+        await claim('next-first');
+        expect((await load())!.context.step).toEqual(newer);
+        expect(newer).toMatchObject({ output: 2, metadata: { startedBy: 'second' } });
+        expect(newer?.metadata?.__continuationStarted).toBeUndefined();
+      });
+
+      it('keeps a step patch applied to the predecessor', async () => {
+        const { a, runId, claim, load } = await setupFinished();
+        await a!.appendWorkflowRunEntries({
+          workflowName,
+          runId,
+          steps: {},
+          stepPatches: { step: [{ op: 'set', path: ['output'], value: 5 }] },
+        });
+        const patched = (await load())!.context.step;
+        expect(patched).toMatchObject({ output: 5 });
+        await claim('next-first');
+        expect((await load())!.context.step).toEqual(marked(patched));
+      });
+
+      it('prunes a step by name, keeping its stored result, state and request context', async () => {
+        const { a, write, finish, prune, load } = await setupFinished();
+        const stored = (await load())!.context.step;
+        await prune();
+        const pruned = await load();
+        expect(pruned!.context.step).toEqual(marked(stored));
+        expect(stateOf(pruned)).toEqual({ n: 2 });
+        expect(pruned!.requestContext).toEqual({ n: 2 });
+        await prune();
+        expect(await load()).toEqual(pruned);
+        await expect(finish('first', 999)).rejects.toMatchObject({ reason: 'stale' });
+        await write(a, 'second', 'first');
+        const newer = await load();
+        await expect(prune()).rejects.toMatchObject({ reason: 'stale' });
+        expect(await load()).toEqual(newer);
+      });
+
+      it('rejects a prune by name of a step that is not stored', async () => {
+        const { b, runId, load } = await setupFinished();
+        const before = await load();
+        await expect(
+          continuing(b, {
+            workflowName,
+            runId,
+            steps: {},
+            continued: { stepId: 'absent', eventId: 'first' },
+            completionGuard: { eventId: 'first', pruneOnly: true },
+          }),
+        ).rejects.toMatchObject({ code: 'WORKFLOW_STEP_CONFLICT', reason: 'stale' });
+        expect(await load()).toEqual(before);
+      });
+
+      it('still loads the marked predecessor as a summary', async () => {
+        const { a, runId, claim } = await setupFinished();
+        await claim('next-first');
+        const run = await a!.loadWorkflowRun({ workflowName, runId, successfulSteps: 'summary' });
+        expect(run!.summarizedStepIds).toContain('step');
+        expect(run!.steps.step).toEqual({
+          status: 'success',
+          startedAt: 1,
+          endedAt: 2,
+          metadata: { startedBy: 'first', __continuationStarted: true },
+        });
+      });
     });
   });
 }
