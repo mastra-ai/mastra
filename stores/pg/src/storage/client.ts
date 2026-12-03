@@ -90,6 +90,24 @@ export interface TxOptions {
    * level.
    */
   isolationLevel?: 'read committed' | 'repeatable read' | 'serializable';
+  /**
+   * The caller's promise that every statement this transaction sends before `BEGIN`'s reply is
+   * checked only reads or takes locks, and writes nothing. In practice that is the transaction's
+   * first statements: the first flight, or the first statement outside a flight.
+   *
+   * Only then, on a pipelined connection, without `deadlineAt` and with the isolation level unset or
+   * `'read committed'`, does `BEGIN` go out together with those statements instead of first. If
+   * `BEGIN` fails, the statements behind it run outside any transaction, so they must have no lasting
+   * effect; reads and locks have none. No result reaches the callback before `BEGIN`'s reply was
+   * checked, `tx` throws `BEGIN`'s error and destroys the connection. A commit flight started while
+   * `BEGIN` is unconfirmed throws. Everything else the promise covers is the caller's to keep: the
+   * client cannot tell a read from a write. Without this option `tx` waits for `BEGIN`'s reply
+   * before it sends anything else, as it always did.
+   *
+   * @internal For this package's own transactions.
+   * @experimental
+   */
+  readOnlyUntilBegin?: boolean;
 }
 
 const ISOLATION_LEVELS = {
@@ -104,12 +122,14 @@ function beginStatement(options?: TxOptions): string {
 
 /**
  * Whether `tx` may send the statements behind `BEGIN` before its reply came back. Statements behind
- * a failed `BEGIN` run and commit one by one, so only a `BEGIN` that cannot fail on a live session
- * qualifies: `BEGIN ISOLATION LEVEL SERIALIZABLE` fails on a hot standby. A deadline keeps every
- * round trip of its transaction sequential.
+ * a failed `BEGIN` run and commit one by one, so the transaction must promise they write nothing
+ * ({@link TxOptions.readOnlyUntilBegin}), and `BEGIN` must be one that does not fail on a live session
+ * for its own reasons: `BEGIN ISOLATION LEVEL SERIALIZABLE` fails on a hot standby. A deadline keeps
+ * every round trip of its transaction sequential.
  */
 function beginsEarly(client: PoolClient, options?: TxOptions): boolean {
   return (
+    options?.readOnlyUntilBegin === true &&
     isPipelined(client) &&
     options?.deadlineAt === undefined &&
     (options?.isolationLevel === undefined || options.isolationLevel === 'read committed')
@@ -804,6 +824,13 @@ export class TransactionClient implements TxClient {
     // A failure kept from before the flight refuses the commit, and stays kept: a caller that catches
     // this too still gets the rollback from tx's drain(), as without flights.
     if (flight.commit && this.#error) throw this.#error.value;
+    // A transaction that sends statements behind an unconfirmed BEGIN promised they write nothing;
+    // a commit flight would carry COMMIT, and maybe writes, behind it.
+    if (flight.commit && this.#begin) {
+      throw this.#refuse(
+        new Error('A commit flight cannot run before BEGIN is confirmed: await an earlier statement or flight first.'),
+      );
+    }
     let members: T | undefined;
     let committing: Promise<CommitReply> | undefined;
     flight.accepting = true;
