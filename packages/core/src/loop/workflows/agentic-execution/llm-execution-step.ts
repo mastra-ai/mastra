@@ -1735,7 +1735,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         activeFallbackModelIndex,
         throwIfInterrupted,
       )(async (modelConfig, isLastModel) => {
-        activeFallbackModelIndex = models.findIndex(candidate => candidate.id === modelConfig.id);
+        // The entry itself, not its id: two entries can share an id.
+        activeFallbackModelIndex = models.indexOf(modelConfig);
         materializeFailedAttempt = undefined;
         settleRequest();
         settleRequest = startRunStep(options?.stepOwner ?? options?.abortSignal);

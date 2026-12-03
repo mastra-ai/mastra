@@ -2207,27 +2207,43 @@ describe('createLLMExecutionStep gateway provider tools', () => {
     expect(fallbackStream).toHaveBeenCalledTimes(2);
 
     // Two models can share an id (one model listed twice with different settings):
-    // the run resumes on the one at the position it was serving from.
+    // the run records, and resumes on, the entry that served.
     primaryStream.mockClear();
     fallbackStream.mockClear();
-    fallbackStream.mockResolvedValueOnce({
-      stream: convertArrayToReadableStream([
-        { type: 'text-delta', textDelta: 'Completed on the second entry' },
-        { type: 'finish', finishReason: 'stop', usage: testUsage },
-      ]),
-      request: {},
-      response: { headers: undefined },
-      warnings: [],
-    });
+    fallbackStream
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          {
+            type: 'tool-call',
+            toolCallId: 'call-4',
+            toolName: 'echo',
+            input: '{"text":"continue on the second entry"}',
+          },
+          { type: 'finish', finishReason: 'tool-calls', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      })
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          { type: 'text-delta', textDelta: 'Completed on the second entry' },
+          { type: 'finish', finishReason: 'stop', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      });
+    const sharedIdModels = () => [modelConfig('shared-id', primaryStream), modelConfig('shared-id', fallbackStream)];
+    const sharedIdRun = await stepWithModels(sharedIdModels()).execute(createExecuteParams(createIterationInput()));
+    expect(sharedIdRun.fallbackModelIndex).toBe(1);
     const sharedIdInput = createIterationInput();
-    sharedIdInput.fallbackModelIndex = 1;
-    sharedIdInput.fallbackModelId = 'shared-id';
-    await stepWithModels([modelConfig('shared-id', primaryStream), modelConfig('shared-id', fallbackStream)]).execute(
-      createExecuteParams(sharedIdInput),
-    );
+    sharedIdInput.fallbackModelIndex = sharedIdRun.fallbackModelIndex;
+    sharedIdInput.fallbackModelId = sharedIdRun.fallbackModelId;
+    await stepWithModels(sharedIdModels()).execute(createExecuteParams(sharedIdInput));
 
-    expect(primaryStream).not.toHaveBeenCalled();
-    expect(fallbackStream).toHaveBeenCalledTimes(1);
+    expect(primaryStream).toHaveBeenCalledTimes(1);
+    expect(fallbackStream).toHaveBeenCalledTimes(2);
   });
 
   it('does not signal a processor retry when aborted during the retry delay', async () => {
