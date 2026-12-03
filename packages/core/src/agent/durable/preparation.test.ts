@@ -1604,6 +1604,62 @@ describe('durable preparation', () => {
         workspaceInstructions,
       ]);
     });
+
+    describe('a workspace routed by a request-context key', () => {
+      function createRoutedAgent({ instructionsRouteTo }: { instructionsRouteTo?: string } = {}) {
+        const workspaces: Record<string, Workspace> = {
+          a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath, readOnly: true }) }),
+          b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
+        };
+        const tenantsSeenByWorkspace: string[] = [];
+        const agent = new Agent({
+          id: 'routed-workspace-agent',
+          name: 'Routed Workspace Agent',
+          instructions: async ({ requestContext }) => {
+            await Promise.resolve();
+            if (instructionsRouteTo) requestContext.set('tenant', instructionsRouteTo);
+            return 'You are a helpful assistant.';
+          },
+          model: createTextModel() as LanguageModelV2,
+          workspace: ({ requestContext }) => {
+            const tenant = requestContext.get('tenant') as string;
+            tenantsSeenByWorkspace.push(tenant);
+            return workspaces[tenant];
+          },
+        });
+        return { agent, workspaces, tenantsSeenByWorkspace };
+      }
+
+      // On main the instructions resolved first, so a key they wrote reached the workspace function.
+      // The two now start together, so the workspace function reads the key as the call set it.
+      it('does not see a key an async instructions function writes', async () => {
+        const { agent, workspaces, tenantsSeenByWorkspace } = createRoutedAgent({ instructionsRouteTo: 'b' });
+        const requestContext = new RequestContext();
+        requestContext.set('tenant', 'a');
+
+        const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
+
+        // The run's workspace comes from that first resolution. Later sites see the changed key and
+        // resolve again, so the tools come from the other workspace.
+        expect(tenantsSeenByWorkspace[0]).toBe('a');
+        expect(tenantsSeenByWorkspace.slice(1).every(tenant => tenant === 'b')).toBe(true);
+        expect(registryEntry.workspace).toBe(workspaces.a);
+        expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
+      });
+
+      // What a caller does instead: set the routing key before calling the agent, so every site sees it.
+      it('sees a key set on the request context before the call', async () => {
+        const { agent, workspaces, tenantsSeenByWorkspace } = createRoutedAgent();
+        const requestContext = new RequestContext();
+        requestContext.set('tenant', 'b');
+
+        const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
+
+        expect(tenantsSeenByWorkspace.every(tenant => tenant === 'b')).toBe(true);
+        expect(registryEntry.workspace).toBe(workspaces.b);
+        expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
+      });
+    });
   });
 
   it('keeps the resolver calls of a plain generate() call', async () => {
