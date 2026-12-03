@@ -423,15 +423,20 @@ function toEntries(rows: EntryRow[]): WorkflowRunEntry[] {
  * `loadWorkflowRunSteps` contract allows (see `WorkflowsStorage.loadWorkflowRunSteps`).
  *
  * A `continued` entry takes the payload of the step's latest stored `step` entry with
- * `metadata.__continuationStarted` set, so that result never leaves the database. The select sees
- * the statement's snapshot, so it reads that entry although `d` deletes it.
+ * `metadata.__continuationStarted` set, so that result never leaves the database. Like
+ * `markedContinued`, a `metadata` that isn't an object (absent or null on a row an older worker
+ * wrote) counts as `{}`. The select sees the statement's snapshot, so it reads that entry although
+ * `d` deletes it.
  */
 function appendEntriesSql(entriesTable: string, countParam: string, entriesParam: string): string {
   return `e AS (
       INSERT INTO ${entriesTable} (workflow_name, run_id, seq, kind, step_id, payload, first_seq)
       SELECT $1, $2, h."lastSeq" - ${countParam}::int + e.ord, e.elem ->> 'kind', e.elem ->> 'step_id',
         CASE WHEN (e.elem ->> 'continued')::boolean THEN (
-          SELECT jsonb_set(o.payload, '{metadata,__continuationStarted}', 'true') FROM ${entriesTable} o
+          SELECT jsonb_set(o.payload, '{metadata}',
+            CASE WHEN jsonb_typeof(o.payload -> 'metadata') = 'object' THEN o.payload -> 'metadata' ELSE '{}'::jsonb END
+              || '{"__continuationStarted": true}'::jsonb
+          ) FROM ${entriesTable} o
           WHERE o.workflow_name = $1 AND o.run_id = $2 AND o.kind = 'step' AND o.step_id = e.elem ->> 'step_id'
           ORDER BY o.seq DESC LIMIT 1
         ) ELSE e.elem -> 'payload' END,

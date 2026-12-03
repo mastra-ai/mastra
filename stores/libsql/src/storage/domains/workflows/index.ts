@@ -218,13 +218,18 @@ function upsertHeader(
  * deletes (`deleteReplacedSteps`). `-> '$.payload'` keeps a JSON null apart from an undefined
  * payload (dropped by `JSON.stringify`), which becomes SQL NULL. A `continued` entry takes the
  * payload of the step's latest stored `step` entry with `metadata.__continuationStarted` set, so
- * that result never leaves the database. The select reads the table before the insert writes it.
+ * that result never leaves the database. Like `continuedResult`, a `metadata` that isn't an object
+ * (absent or null on a row an older worker wrote) counts as `{}`. The select reads the table before
+ * the insert writes it.
  * Args: entry count, entries JSON, workflow name, run id.
  */
 const INSERT_ENTRIES = `INSERT INTO ${TABLE_WORKFLOW_RUN_ENTRIES} (workflow_name, run_id, seq, kind, step_id, payload, first_seq)
   SELECT h.workflow_name, h.run_id, h.lastSeq - ? + j.key + 1, j.value ->> '$.kind', j.value ->> '$.step_id',
     CASE WHEN j.value ->> '$.continued' THEN (
-      SELECT jsonb_set(o.payload, '$.metadata.__continuationStarted', json('true')) FROM ${TABLE_WORKFLOW_RUN_ENTRIES} o
+      SELECT jsonb_set(o.payload, '$.metadata', json_patch(
+        CASE WHEN json_type(o.payload, '$.metadata') = 'object' THEN o.payload -> '$.metadata' ELSE '{}' END,
+        '{"__continuationStarted":true}'
+      )) FROM ${TABLE_WORKFLOW_RUN_ENTRIES} o
       WHERE o.workflow_name = h.workflow_name AND o.run_id = h.run_id AND o.kind = 'step' AND o.step_id = j.value ->> '$.step_id'
       ORDER BY o.seq DESC LIMIT 1
     ) ELSE jsonb(j.value -> '$.payload') END,

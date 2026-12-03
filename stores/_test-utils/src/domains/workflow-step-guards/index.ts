@@ -520,6 +520,32 @@ export function createWorkflowStepGuardTests({
         expect(await load()).toEqual(newer);
       });
 
+      // An older worker writes no occurrence, so the guard accepts the prune of its row unchecked
+      // (`workflow-step-guard.ts`: a stored step without `startedBy`), and the flag goes on a
+      // `metadata` that the stored row lacks.
+      it.each(['absent', 'null'] as const)(
+        'marks a step stored with %s metadata when pruning it by name',
+        async kind => {
+          const { a, runId, prune, load } = await setupFinished();
+          await writeStep(a, runId, {
+            stepId: 'step',
+            requestContext: {},
+            result: {
+              status: 'success',
+              payload: {},
+              output: 1,
+              startedAt: 1,
+              endedAt: 2,
+              ...(kind === 'null' && { metadata: null as any }),
+            },
+          });
+          const stored = (await load())!.context.step;
+          expect(stored?.metadata ?? undefined).toBeUndefined();
+          await prune();
+          expect((await load())!.context.step).toEqual(marked(stored));
+        },
+      );
+
       it('rejects a prune by name of a step that is not stored', async () => {
         const { b, runId, load } = await setupFinished();
         const before = await load();
