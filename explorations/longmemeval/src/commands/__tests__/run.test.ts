@@ -8,16 +8,37 @@ import { tmpdir } from 'os';
 import type { AgentConfig } from '@mastra/core/agent';
 import { createMockEmbedding } from '../../test-utils/mock-embeddings';
 
-const { agentPrompts } = vi.hoisted(() => ({ agentPrompts: [] as string[] }));
+const { agentPrompts, observerPrompts, OBSERVATION } = vi.hoisted(() => ({
+  agentPrompts: [] as string[],
+  observerPrompts: [] as string[],
+  OBSERVATION: 'User told me their favourite colour is blue',
+}));
 
 // Use fixture embeddings instead of the disk-cached OpenAI embedder
 vi.mock('../../embeddings/cached-openai-provider', () => ({
   cachedOpenAI: { embedding: vi.fn(() => createMockEmbedding()) },
 }));
 
+// Gemini is the Observer/Reflector during prepare. Record one observation for every thread the
+// Observer is shown, echoing back the (obscured) thread ids it was given.
 vi.mock('@ai-sdk/google', async () => {
-  const { createTextModel } = await import('../../test-utils/command-fixtures');
-  return { google: () => createTextModel('Noted.') };
+  const { MockLanguageModelV2 } = await import('../../test-utils/mock-model');
+  const model = new MockLanguageModelV2({
+    doGenerate: async ({ prompt }) => {
+      const promptText = JSON.stringify(prompt);
+      observerPrompts.push(promptText);
+      const threadIds = [...new Set([...promptText.matchAll(/<thread id=\\"([^"\\]+)\\">/g)].map(m => m[1]))];
+      const threads = threadIds.map(id => `<thread id="${id}">\n* 🔴 (09:00) ${OBSERVATION}\n</thread>`);
+      return {
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        finishReason: 'stop',
+        usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
+        content: [{ type: 'text', text: `<observations>\n${threads.join('\n')}\n</observations>` }],
+        warnings: [],
+      };
+    },
+  });
+  return { google: () => model };
 });
 
 // The benchmark agents use routed model ids (`openai/gpt-4o`); answer locally and record what the
@@ -140,6 +161,28 @@ describe('RunCommand', () => {
       });
 
       expect(metrics.total_questions).toBe(1);
+    });
+
+    it('answers from the observations prepare recorded for observational-memory configs', async () => {
+      const prepare = new PrepareCommand();
+      (prepare as any).baseDir = preparedDataDir;
+      await prepare.run({ dataset: 'longmemeval_s', memoryConfig: 'observational-memory-shortcut' });
+      agentPrompts.length = 0;
+
+      const metrics = await command.run({
+        dataset: 'longmemeval_s',
+        memoryConfig: 'observational-memory-shortcut',
+        preparedDataDir,
+        outputDir,
+      });
+
+      expect(metrics.total_questions).toBe(2);
+      const favouriteColourPrompt = agentPrompts.find(p => p.includes('What is my favorite color?'));
+      expect(favouriteColourPrompt).toContain(OBSERVATION);
+      expect(observerPrompts.join('')).toContain('My favorite color is blue');
+      // Session ids such as `answer_…` would give the answer away, so the answering agent only sees hashes.
+      expect(favouriteColourPrompt).toMatch(/<thread id=\\"[^"\\]+\\">/);
+      expect(favouriteColourPrompt).not.toContain('session-1');
     });
 
     it('fails clearly when the config has not been prepared', async () => {

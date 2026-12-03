@@ -2,8 +2,6 @@ import { MastraCompositeStore } from '@mastra/core/storage';
 import { Agent } from '@mastra/core/agent';
 import { readdir } from 'fs/promises';
 import { Memory } from '@mastra/memory';
-import { ObservationalMemory } from '@mastra/memory/processors';
-import { MessageHistory } from '@mastra/core/processors';
 import { MockLanguageModelV2 } from '../test-utils/mock-model';
 import { cachedOpenAI } from '../embeddings/cached-openai-provider';
 import { embeddingCacheStats } from '../embeddings';
@@ -40,7 +38,7 @@ function parseDuration(duration: string): number {
 }
 
 import { DatasetLoader } from '../data/loader';
-import { BenchmarkVectorStore, PersistableInMemoryMemory } from '../storage';
+import { BenchmarkOMMemory, BenchmarkVectorStore, PersistableInMemoryMemory } from '../storage';
 import type { LongMemEvalQuestion, MemoryConfigOptions, MemoryConfigType } from '../data/types';
 import type { ModelMessage } from 'ai';
 
@@ -55,6 +53,9 @@ import { reconcileQuestion } from './reconcile';
 // Note: @ai-sdk/google defines a `threshold` option but doesn't actually use it - must use safetySettings array
 
 const geminiFlash = makeRetryModel(google('gemini-2.5-flash'));
+
+/** Shortcut configs reflect once observations exceed this many tokens. */
+const SHORTCUT_REFLECTION_TOKENS = 20_000;
 
 /**
  * Check if content contains patterns that trigger Gemini's PROHIBITED_CONTENT filter.
@@ -846,8 +847,7 @@ export class PrepareCommand {
     });
 
     // Create observational memory processor if using OM config
-    let observationalMemory: ObservationalMemory | undefined;
-    let messageHistory: MessageHistory | undefined;
+    let omMemory: BenchmarkOMMemory | undefined;
     let omStorage: PersistableInMemoryMemory | undefined;
 
     // Debug state for OM events (will be initialized after questionDir is known)
@@ -874,24 +874,25 @@ export class PrepareCommand {
 
       // For OM: use REAL model for Observer/Reflector subagents (they need real LLMs to extract observations)
       // For shortcut mode: use Infinity thresholds to skip observation during processing
-      // (finalize() will be called at the end to do a single observation pass)
+      // (a forced observe + reflect pass runs at the end instead)
       // GLM shortcut uses Cerebras model (200k context), others use Gemini
       const omModel = configDef.omModel ?? model;
 
-      observationalMemory = new ObservationalMemory({
+      omMemory = new BenchmarkOMMemory(omStorage, {
         obscureThreadIds: true, // can't show answer_x in context when we put the thread id in xml tags
-        storage: omStorage,
         observation: {
           model: omModel, // Real model for Observation
-          // Shortcut: use Infinity to skip observation during processing (finalize() does it at the end)
+          // Shortcut: use Infinity to skip observation during processing (the end-of-question pass does it)
           messageTokens: usesShortcutOM ? Infinity : 30000,
-          // Allow config to override maxTokensPerBatch (default is 5000 in OM)
-          ...(configDef.observerMaxTokensPerBatch && { maxTokensPerBatch: configDef.observerMaxTokensPerBatch }),
-          // Allow config to enable sequential batch processing (default is parallel)
+          // Allow config to override maxTokensPerBatch; omMaxInputTokens keeps each observer call
+          // inside a small-context model's window (e.g. GLM on Cerebras)
+          ...((configDef.observerMaxTokensPerBatch || configDef.omMaxInputTokens) && {
+            maxTokensPerBatch: configDef.observerMaxTokensPerBatch || configDef.omMaxInputTokens!,
+          }),
         },
         reflection: {
           model: omModel, // Real model for Reflection
-          // Shortcut: use Infinity to skip reflection during processing (finalize() does it at the end)
+          // Shortcut: use Infinity to skip reflection during processing (the end-of-question pass does it)
           observationTokens: usesShortcutOM ? Infinity : 80000,
         },
         scope: 'resource',
@@ -926,12 +927,6 @@ export class PrepareCommand {
           }
         },
       });
-
-      // MessageHistory for persisting messages
-      messageHistory = new MessageHistory({
-        storage: omStorage,
-        lastMessages: 10, // Keep last 10 for context
-      });
     }
 
     // For OM: use mock model for main agent (it doesn't generate real responses during ingestion)
@@ -955,10 +950,8 @@ export class PrepareCommand {
         ? `You are a helpful assistant. Process and store conversation history.`
         : "You are a helpful assistant. Process and store conversation history. Only store working memory information if it's in the template. Other information is not relevant",
       model: usesObservationalMemory ? mockAgentModel : model,
-      memory: usesObservationalMemory ? undefined : memory,
-      // For OM, use processors instead of memory
-      inputProcessors: usesObservationalMemory ? [observationalMemory!] : undefined,
-      outputProcessors: usesObservationalMemory ? [messageHistory!, observationalMemory!] : undefined,
+      // OM memory loads and saves messages itself through its observational-memory processor
+      memory: omMemory ?? memory,
     });
 
     // Process all haystack sessions
@@ -1267,10 +1260,9 @@ export class PrepareCommand {
       }
     }
 
-    // Call finalize() ONLY for shortcut configs
-    // Shortcut configs use Infinity thresholds during processing, so finalize() does all the observation work
+    // Shortcut configs use Infinity thresholds during processing, so this single pass does all the observation work
     // Regular configs observe incrementally - any remaining unobserved messages appear in <other-conversation> at runtime
-    if (usesShortcutOM && observationalMemory) {
+    if (usesShortcutOM && omMemory) {
       if (slotIndex !== undefined && activeQuestions) {
         activeQuestions.set(slotIndex, {
           questionId: question.question_id,
@@ -1278,16 +1270,15 @@ export class PrepareCommand {
         });
       }
 
-      // finalize() forces observation on all unobserved messages and triggers reflection
+      // Force observation of every unobserved message, then reflect once observations outgrow the budget
       // Use the last session's ID as the thread context
       const lastSessionId =
         sessionsWithDates[sessionsWithDates.length - 1]?.sessionId || `session_${question.question_id}`;
-      await observationalMemory.finalize(lastSessionId, resourceId, {
-        reflect: true,
-        observationTokens: 20000,
-        // For configs with token limits: use maxInputTokens to trigger mid-loop reflection
-        maxInputTokens: configDef.omMaxInputTokens ?? undefined,
-      });
+      const { engine } = omMemory;
+      const { record } = await engine.observe({ threadId: lastSessionId, resourceId, force: true });
+      if (record.observationTokenCount > SHORTCUT_REFLECTION_TOKENS) {
+        await engine.reflect(lastSessionId, resourceId);
+      }
     }
 
     // Update status to saving

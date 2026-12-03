@@ -2,7 +2,7 @@ import { MastraCompositeStore } from '@mastra/core/storage';
 import { Agent } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/request-context';
 import { Memory } from '@mastra/memory';
-import { ObservationalMemory, OBSERVATIONAL_MEMORY_DEFAULTS } from '@mastra/memory/processors';
+import { OBSERVATIONAL_MEMORY_DEFAULTS } from '@mastra/memory/processors';
 import { cachedOpenAI } from '../embeddings/cached-openai-provider';
 import chalk from 'chalk';
 import ora, { Ora } from 'ora';
@@ -42,7 +42,7 @@ interface FailuresFile {
   totalQuestions: number;
 }
 
-import { BenchmarkVectorStore, PersistableInMemoryMemory } from '../storage';
+import { BenchmarkOMMemory, BenchmarkVectorStore, PersistableInMemoryMemory } from '../storage';
 import { LongMemEvalMetric } from '../evaluation/longmemeval-metric';
 import type { EvaluationResult, BenchmarkMetrics, QuestionType, MemoryConfigType, DatasetType } from '../data/types';
 import {
@@ -890,13 +890,12 @@ Active evaluations:`;
           options: memoryOptions.options,
         });
 
-    // Create observational memory processor if using OM config
-    let observationalMemory: ObservationalMemory | undefined;
-    let omStorage: PersistableInMemoryMemory | undefined;
+    // Create observational memory if using OM config
+    let omMemory: BenchmarkOMMemory | undefined;
 
     if (usesObservationalMemory) {
       // Use PersistableInMemoryMemory for ObservationalMemory
-      omStorage = new PersistableInMemoryMemory({ readOnly: true });
+      const omStorage = new PersistableInMemoryMemory({ readOnly: true });
 
       // Hydrate OM storage from prepared data
       const omPath = join(questionDir, 'om.json');
@@ -905,9 +904,8 @@ Active evaluations:`;
         updateStatus(`Loaded OM data for ${meta.questionId}...`);
       }
 
-      observationalMemory = new ObservationalMemory({
+      omMemory = new BenchmarkOMMemory(omStorage, {
         obscureThreadIds: true, // can't show answer_x in context when we put the thread id in xml tags
-        storage: omStorage,
         observation: {
           // model: retry4o.model,
           messageTokens: OBSERVATIONAL_MEMORY_DEFAULTS.observation.messageTokens,
@@ -973,13 +971,11 @@ cache: ${Math.random()}`,
       //       recall: observationalMemory?.getRecallTool(),
       //     }
       //   : undefined,
-      memory,
-      // For OM, use processors instead of memory
-      // OM handles message loading itself via cursor-based loadUnobservedMessages
-      // MessageHistory must come first in output to save messages before OM observes them
+      // OM memory loads unobserved messages and injects observations through its own processor,
+      // which runs before the input processors below
+      memory: omMemory ?? memory,
       inputProcessors: usesObservationalMemory
         ? [
-            observationalMemory!,
             // Add RAG filter after OM if enabled - it will filter OM's injected observations
             ...(observationRagFilter ? [observationRagFilter] : []),
             // Inject date into user message in official LongMemEval format
@@ -1065,11 +1061,7 @@ ${JSON.stringify(responses, null, 2)}`,
     }
 
     // Create request context with currentDate for OM relative time annotations
-    // Also set MastraMemory context so ObservationalMemory processor can find threadId/resourceId
-    const requestContext = new RequestContext([
-      ['currentDate', questionDate ?? new Date()],
-      ['MastraMemory', { thread: { id: evalThreadId }, resourceId: meta.resourceId }],
-    ]);
+    const requestContext = new RequestContext([['currentDate', questionDate ?? new Date()]]);
 
     updateStatus(`${meta.threadIds.length} sessions, ${options.memoryConfig}`);
 
