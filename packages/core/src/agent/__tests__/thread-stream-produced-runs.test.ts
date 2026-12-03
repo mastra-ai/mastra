@@ -185,7 +185,11 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     const { createTool } = await import('../../tools');
     const { MockMemory } = await import('../../memory/mock');
     const connection = new ProcessConnection(name, emitter, leases, published);
-    const process = killableProcess({ storage: fencing ? storage : withoutRunFencing(storage), pubsub: connection });
+    const process = killableProcess({
+      storage: fencing ? storage : withoutRunFencing(storage),
+      pubsub: connection,
+      cache,
+    });
     const tool = (id: string, requireApproval: boolean) =>
       createTool({
         id,
@@ -233,7 +237,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       ...(engine === 'plain' ? {} : { durable: { executionEngine: engine } }),
       storage: process.storage,
       pubsub: process.pubsub,
-      cache,
+      cache: process.cache,
       ...(workers ? {} : { workers: false }),
       logger: false,
     });
