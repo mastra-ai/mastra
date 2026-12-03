@@ -1,15 +1,15 @@
 ---
-title: 'Testing agents with memory'
-description: 'Test Mastra agents with memory by isolating threads and resources, seeding known state, and asserting on both responses and stored memory.'
+title: 'Testing stateful agents'
+description: 'Test stateful Mastra agents by isolating threads and resources, seeding known memory, and asserting on both responses and stored context.'
 packages:
   - '@mastra/core'
   - '@mastra/memory'
   - '@mastra/evals'
 ---
 
-# Testing agents with memory
+# Testing stateful agents
 
-To test an agent without memory, you check inputs and outputs. You send a message, score the reply, and move on to the next case. Every case starts with an empty context. [Memory](/docs/memory/overview) changes that. An agent with memory carries context from one turn to the next and from one conversation to the next, so context stored during one test case can leak into another and make it pass for the wrong reason.
+To test an agent without memory, you check inputs and outputs. You send a message, score the reply, and move on to the next case. Every case starts with an empty context. [Memory](/docs/memory/overview) changes that by making the agent stateful. A stateful agent carries context from one turn to the next and from one conversation to the next, so context stored during one test case can leak into another and make it pass for the wrong reason.
 
 Mastra stores conversations as threads, and links each thread to a resource, usually a user. A thread holds one conversation. When test cases reuse a thread or a resource, leftover context from an earlier run becomes part of the next one.
 

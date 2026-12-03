@@ -792,8 +792,8 @@ const sidebars = {
             },
             {
               type: 'doc',
-              id: 'guides/testing-agents-with-memory',
-              label: 'Testing agents with memory',
+              id: 'guides/testing-stateful-agents',
+              label: 'Testing stateful agents',
             },
           ],
         },
