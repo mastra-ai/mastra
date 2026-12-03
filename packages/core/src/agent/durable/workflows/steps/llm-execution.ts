@@ -2939,8 +2939,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 const finalization = await objectAccumulator.finalize(finishReason as MastraFinishReason);
                 // A validation (or truncation) failure under errorStrategy 'strict' fails the step, as on
                 // the plain engine (D1). finalize() returns the error itself, so the step needs no
-                // isStructuredOutputError lookup to tell it from a provider error. Like plain, it goes to processAPIError and nowhere else: model retries and fallback
-                // models would only send the same request again.
+                // isStructuredOutputError lookup to tell it from a provider error. Like plain, it goes to
+                // processAPIError and nowhere else: model retries and fallback models would only send the
+                // same request again.
                 if (finalization?.error) {
                   const structuredOutputError = finalization.error;
                   const errorEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
@@ -3012,10 +3013,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
                 const kept = await getToolResultRunner().discardHeldParts(registryEntry.processorStates);
                 if (pubsub) {
-                  for (const part of kept) {
-                    const marks = await publishObjectFor(part);
-                    await emitChunkEvent(pubsub, runId, part, true, marks);
-                  }
+                  // Kept parts are control parts only (discardHeldParts drops held content), so none
+                  // of them feeds the object.
+                  for (const part of kept) await emitChunkEvent(pubsub, runId, part, true);
                 }
               }
               throwIfInterrupted();

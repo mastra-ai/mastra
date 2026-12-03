@@ -18,6 +18,7 @@ import {
   isStructuredOutputError,
   markProducedObjectResult,
 } from './output-format-handlers';
+import { getChunkProducedAt, stampChunkProducedAt } from './produced-at';
 
 function finishChunk(reason: 'stop' | 'length' | 'content-filter' | 'error'): ChunkType<unknown> {
   return {
@@ -1843,6 +1844,21 @@ describe('StructuredOutputAccumulator', () => {
       const chunks = await accumulator.revalidate(produced, { value: { when } });
 
       expect(chunks).toEqual([objectResult({ when: new Date(when) })]);
+    });
+
+    it('keeps the run-log position and production time of the chunk it replaces', async () => {
+      const accumulator = new StructuredOutputAccumulator<any>({
+        structuredOutput: { schema: z.object({ n: z.number() }) },
+      });
+      const produced = { ...objectResult({ n: 1 }), index: 42 };
+      stampChunkProducedAt(produced, 1_000);
+      accumulator.observe(produced);
+
+      const [resolved] = await accumulator.revalidate(produced, { value: { n: 1 } });
+
+      expect(resolved).toEqual({ ...objectResult({ n: 1 }), index: 42 });
+      expect(resolved).not.toBe(produced);
+      expect(getChunkProducedAt(resolved)).toBe(1_000);
     });
 
     it('applies its own strict strategy when its schema rejects the raw value', async () => {

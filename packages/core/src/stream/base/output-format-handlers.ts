@@ -9,6 +9,7 @@ import { toStandardSchema, standardSchemaToJSONSchema } from '../../schema';
 import type { ValidationResult } from '../aisdk/v5/compat';
 import { ChunkFrom } from '../types';
 import type { ChunkType, MastraFinishReason } from '../types';
+import { getChunkProducedAt, stampChunkProducedAt } from './produced-at';
 import { getTransformedSchema } from './schema';
 import type { ZodLikePartialSchema } from './schema';
 
@@ -788,6 +789,20 @@ export function createObjectStreamTransformer<OUTPUT = undefined>({
   });
 }
 
+/**
+ * Gives a chunk the reader built in place of a logged one the logged chunk's run-log position and
+ * production time. The replacement stands for the same log entry, so an observer that resumes at
+ * its `index + 1` must not receive that entry again.
+ */
+function carryLogPosition<OUTPUT>(source: ChunkType<OUTPUT>, replacement: ChunkType<OUTPUT>): ChunkType<OUTPUT> {
+  const carried = (
+    source.index === undefined ? replacement : { ...replacement, index: source.index }
+  ) as ChunkType<OUTPUT>;
+  const producedAt = getChunkProducedAt(source);
+  if (producedAt !== undefined) stampChunkProducedAt(carried, producedAt);
+  return carried;
+}
+
 /** What finalizing one model step's structured output produced. */
 export interface StructuredOutputFinalization<OUTPUT = undefined> {
   /**
@@ -941,12 +956,13 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
     raw: { value?: unknown },
   ): Promise<ChunkType<OUTPUT>[]> {
     if ('value' in raw) {
-      return this.#settle(await this.#handler.validateParsed(raw.value)).chunks;
+      const { chunks } = this.#settle(await this.#handler.validateParsed(raw.value));
+      return chunks.map(resolved => carryLogPosition(chunk, resolved));
     }
     // The producer's text never parsed (a truncated answer), so it published its fallback. Use this
     // reader's fallbackValue: the persisted one is dropped when it is not JSON-safe.
     if (chunk.metadata?.fallback && this.#structuredOutput?.errorStrategy === 'fallback') {
-      return [{ ...chunk, object: this.#structuredOutput.fallbackValue as OUTPUT }];
+      return [carryLogPosition(chunk, { ...chunk, object: this.#structuredOutput.fallbackValue as OUTPUT })];
     }
     return [chunk];
   }

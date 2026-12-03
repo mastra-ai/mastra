@@ -126,12 +126,15 @@ async function runTurn(
     structuredOutput,
     outputProcessors,
     inputProcessors,
+    callOutputProcessors,
     cache,
   }: {
     model: LanguageModelV2;
     structuredOutput: PublicStructuredOutputOptions<any>;
     outputProcessors?: OutputProcessor[];
     inputProcessors?: Processor[];
+    /** Output processors passed with the call, which replace the agent's own. */
+    callOutputProcessors?: OutputProcessor[];
     cache?: InMemoryServerCache;
   },
 ) {
@@ -148,7 +151,11 @@ async function runTurn(
 
   const runId = `so-producer-run-${engine}-${Math.random().toString(36).slice(2)}`;
   const tail = await tailRunStream(pubsub, runId);
-  const result = await wrapper.stream('go', { runId, structuredOutput });
+  const result = await wrapper.stream('go', {
+    runId,
+    structuredOutput,
+    ...(callOutputProcessors ? { outputProcessors: callOutputProcessors } : {}),
+  });
   const chunks: ChunkType<any>[] = [];
   for await (const chunk of result.output.fullStream) chunks.push(chunk);
   const full = await result.output
@@ -156,7 +163,7 @@ async function runTurn(
     .catch(error => ({ object: undefined, error, finishReason: 'error' }));
   // The caller's cleanup drops the run's replay log, so it waits until the test read what it needs.
   cleanup.push(async () => result.cleanup());
-  return { tail, full, chunks, runId, pubsub };
+  return { tail, full, chunks, runId, pubsub, wrapper };
 }
 
 describe.each(['durable', 'evented'] as const)('structured output on the %s run stream', engine => {
@@ -226,6 +233,22 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
 
     expect(full.object).toEqual({ city: 'Lyon' });
     expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([{ city: 'Lyon' }]);
+  });
+
+  // The process that prepared the run holds the call's own output processors and runs them on the
+  // step, so it still builds the object itself, from the processed text. Only a worker without them
+  // leaves the build to the reader.
+  it('builds the object where the call-time output processors run', async () => {
+    const { tail, full, chunks } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ city: 'Paris' }), 1),
+      structuredOutput: { schema: z.object({ city: z.string() }) },
+      callOutputProcessors: [rewriteText('Paris', 'Lyon')],
+    });
+
+    expect(full.object).toEqual({ city: 'Lyon' });
+    expect(chunks.filter(chunk => chunk.type === 'object-result')).toHaveLength(1);
+    expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([{ city: 'Lyon' }]);
+    expect(tail.ofType('text-delta').every(event => event.structuredOutputBuilt === true)).toBe(true);
   });
 
   // The starting process holds the caller's live schema, so it validates with the transform. The
@@ -300,6 +323,30 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
 
     expect(observedOutput.error).toBeUndefined();
     expect(observedOutput.object).toEqual(answer);
+  });
+
+  // The caller's reader holds the live schema, so it replaces the logged object-result with the one
+  // it validated. The replacement keeps the logged entry's index, so a client that reconnects right
+  // after it resumes past it instead of receiving the result again.
+  it('lets a reader with the schema resume right after the object-result it validated again', async () => {
+    const answer = { city: 'Paris', temperature: 20 };
+    const { runId, chunks, wrapper } = await runTurn(engine, {
+      model: answerModel(JSON.stringify(answer)),
+      structuredOutput: { schema: z.object({ city: z.string(), temperature: z.number() }) },
+      cache: new InMemoryServerCache(),
+    });
+
+    const result = chunks.find(chunk => chunk.type === 'object-result');
+    expect(result?.index).toEqual(expect.any(Number));
+
+    const resumed = await wrapper.observe(runId, { offset: result!.index! + 1 });
+    const resumedChunks: ChunkType<any>[] = [];
+    for await (const chunk of resumed.output.fullStream) resumedChunks.push(chunk);
+    resumed.detach();
+
+    expect(resumedChunks.map(chunk => chunk.type)).not.toContain('object-result');
+    expect(resumedChunks.map(chunk => chunk.type)).toContain('finish');
+    expect(resumedChunks.every(chunk => chunk.index === undefined || chunk.index > result!.index!)).toBe(true);
   });
 });
 

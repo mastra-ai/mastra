@@ -175,6 +175,15 @@ describeForAllEngines(
         const results = chunks.filter(chunk => chunk.type === 'object-result');
         expect(results.map(chunk => (chunk as { object?: unknown }).object)).toEqual([answer]);
         expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+
+        // Partial objects stream live, so the failed attempt's partials have already reached the
+        // reader when the stream fails. Every partial after the retry's step-start, which tells the
+        // reader to drop the failed attempt, comes from the retried answer.
+        const retryStart = chunks.map(chunk => chunk.type).lastIndexOf('step-start');
+        const partialsBefore = chunks.slice(0, retryStart).filter(chunk => chunk.type === 'object');
+        const partialsAfter = chunks.slice(retryStart).filter(chunk => chunk.type === 'object');
+        expect(partialsBefore.map(chunk => (chunk as { object?: { city?: string } }).object?.city)).toEqual(['Lyon']);
+        expect(partialsAfter.map(chunk => (chunk as { object?: unknown }).object)).toEqual([answer]);
       },
     );
   },
