@@ -10,8 +10,8 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { runLoopScenario, useLoopScenarioAimock } from '../../../loop/test-utils/aimock/aimock-scenario';
-import { MockMemory } from '../../../memory/mock';
 import type { RunLoopScenarioOptions } from '../../../loop/test-utils/aimock/types';
+import { MockMemory } from '../../../memory/mock';
 import { createTool } from '../../../tools';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
 
