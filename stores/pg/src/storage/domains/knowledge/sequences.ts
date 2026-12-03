@@ -738,15 +738,35 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     items: KnowledgeSequenceItemRemoveInput[];
   }): Promise<KnowledgeSequenceItemRemoveResult[]> {
     if (input.items.length === 0) return [];
-    const { planKnowledgeSequenceItemRemoves } = await loadCore();
+    const { planKnowledgeSequenceItemRemoves, KnowledgeSequenceItemInvalidError } = await loadCore();
     const { sequenceId } = input;
     return this.#client.tx(async tx => {
       await this.#lockLive(tx, sequenceId);
-      const before = await this.#items(
-        tx,
-        sequenceId,
-        input.items.map(item => item.externalId),
-      );
+      const before = await this.#items(tx, sequenceId, input.items.map(item => item.externalId).filter(bindable));
+      const liveIds = new Set(before.filter(item => !item.deletedAt).map(item => item.externalId));
+      for (const [index, item] of input.items.entries()) {
+        const invalidId = !bindable(item.externalId);
+        const removesLiveItem = liveIds.delete(item.externalId);
+        if (!invalidId && (!removesLiveItem || bindable(item.writtenBy))) continue;
+        // Plan only through this suspect mutation, so a later refusal cannot hide it.
+        const prefix = planKnowledgeSequenceItemRemoves(
+          sequenceId,
+          input.items.slice(0, index + (invalidId ? 0 : 1)),
+          before,
+        );
+        if (prefix.writes.some(row => !bindable(row.writtenBy))) {
+          throw new KnowledgeSequenceItemInvalidError(
+            'writtenBy',
+            'A sequence item writer cannot contain a NUL character on PostgreSQL.',
+          );
+        }
+        if (invalidId) {
+          throw new KnowledgeSequenceItemInvalidError(
+            'externalId',
+            'A sequence item ID cannot contain a NUL character on PostgreSQL.',
+          );
+        }
+      }
       const { results, writes } = planKnowledgeSequenceItemRemoves(sequenceId, input.items, before);
       return storedResults(results, await this.#write(tx, writes));
     });
