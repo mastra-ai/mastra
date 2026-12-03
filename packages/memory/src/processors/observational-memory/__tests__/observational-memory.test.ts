@@ -3757,6 +3757,69 @@ describe('Observer Agent Helpers', () => {
       }
     });
 
+    it('auto mode ignores a disabled text-only model in a fallback list', async () => {
+      let capturedPrompt: any;
+
+      const fallbackListFn = () => [
+        { id: 'vision', model: 'openai/gpt-4o' },
+        { id: 'text-only', model: 'deepseek/deepseek-v4-flash', enabled: false },
+      ];
+
+      const observer = new ObserverRunner({
+        observationConfig: {
+          model: fallbackListFn,
+          messageTokens: 1000,
+          bufferTokens: false,
+          previousObserverTokens: 1000,
+          observeAttachments: 'auto',
+        } as any,
+        observedMessageIds: new Set(),
+        resolveModel: async () => ({ model: fallbackListFn as any }),
+        tokenCounter: {
+          countMessages: () => 1,
+        } as any,
+      });
+
+      vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+        stream: async (prompt: any) => {
+          capturedPrompt = prompt;
+          return {
+            getFullOutput: async () => ({
+              text: '<observations>\n- test\n</observations>',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            }),
+          };
+        },
+      });
+
+      const llmModule = await import('@mastra/core/llm');
+      const spy = vi
+        .spyOn(llmModule, 'modelSupportsAttachments')
+        .mockImplementation(routerId => routerId === 'openai/gpt-4o');
+
+      try {
+        const message = createTestMessage('ignored', 'user');
+        message.content = {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Please check this image.' },
+            { type: 'image', image: 'https://example.com/photo.png', mimeType: 'image/png' } as any,
+          ],
+        };
+
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_THREAD_ID_KEY, 'test-thread');
+
+        await observer.call(undefined, [message], undefined, { requestContext });
+
+        expect(spy).not.toHaveBeenCalledWith('deepseek/deepseek-v4-flash');
+        const content = capturedPrompt[0].content as any[];
+        expect(content.some((part: any) => part.type === 'image')).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('auto mode leaves no unhandled rejection when an async fallback resolver fails', async () => {
       const unhandled = vi.fn();
       process.on('unhandledRejection', unhandled);

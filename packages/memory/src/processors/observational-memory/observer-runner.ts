@@ -260,7 +260,12 @@ export class ObserverRunner {
     model: ConcreteObservationModel,
     requestContext?: RequestContext,
   ): Array<string | undefined> {
-    if (Array.isArray(model)) return model.flatMap(entry => this.candidateRouterIds(entry.model, requestContext));
+    if (Array.isArray(model)) {
+      // A disabled entry never runs, so it has no say.
+      return model
+        .filter(entry => entry.enabled !== false)
+        .flatMap(entry => this.candidateRouterIds(entry.model, requestContext));
+    }
     if (typeof model !== 'function') return [this.extractModelRouterId(model)];
     if (!requestContext) return [undefined];
     try {
