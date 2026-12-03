@@ -576,7 +576,8 @@ const result = await agent.sendStateSignal(
           {
             name: 'cacheKey',
             type: 'string',
-            description: 'Producer-owned key for the state. `sendStateSignal()` stores every update, including one with the same key; processors use the key to skip duplicates.',
+            description:
+              'Producer-owned key for the state. `sendStateSignal()` stores every update, including one with the same key; processors use the key to skip duplicates.',
           },
           {
             name: 'contents',
