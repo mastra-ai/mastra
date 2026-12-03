@@ -148,8 +148,13 @@ describe.each([
     };
   };
 
-  /** `perTrip` round trips on a pipelined pool; one statement per round trip on a plain one. */
-  const expected = (perTrip: number[]) => (pipeline ? perTrip : perTrip.flatMap(n => Array<number>(n).fill(1)));
+  /**
+   * `perTrip` round trips on a pipelined pool; on a plain one, `plain` statements one per round trip,
+   * which is what `main` sends there. A flight sends some statements only in case they are needed
+   * when they travel together, so `plain` can be fewer than the pipelined statements.
+   */
+  const expected = (perTrip: number[], plain = perTrip.reduce((sum, n) => sum + n, 0)) =>
+    pipeline ? perTrip : Array<number>(plain).fill(1);
   /** Runs `write` and returns the round trips of its transaction. */
   const tripsOf = async (write: () => Promise<unknown>) => {
     sent.length = 0;
@@ -196,7 +201,7 @@ describe.each([
   describe('a fence check as the first member of a flight', () => {
     const scratch = `"${schemaName}".flight_scratch`;
 
-    it("rejects a stale writer's flight once and rolls back the statements sent with it", async () => {
+    it("rejects a stale writer's flight once, rolling back what went with the check or sending nothing behind it", async () => {
       const { stale } = await takenOver(`run-${randomUUID()}`);
       sent.length = 0;
 
@@ -209,8 +214,9 @@ describe.each([
       expect(isRunFenceConflictError(error)).toBe(true);
       expect(conflicts).toEqual([stale]);
       expect((await store.db.any(`SELECT id FROM ${scratch}`)).length).toBe(0);
-      // The check and the insert behind it go out together on a pipelined connection.
-      expect(sizes(roundTrips(sent))).toEqual(pipeline ? [3, 1] : [1, 1, 1, 1]);
+      // The check and the insert behind it go out together on a pipelined connection; on a plain
+      // one the check runs alone first and the insert is never sent, as without flights.
+      expect(sizes(roundTrips(sent))).toEqual(pipeline ? [3, 1] : [1, 1, 1]);
       expect(roundTrips(sent).at(-1)).toEqual(['ROLLBACK']);
     });
 
@@ -280,7 +286,8 @@ describe.each([
       );
 
       expect(isWorkflowStepConflictError(error) && error.reason).toBe('missing');
-      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1]));
+      // Plain: BEGIN, lock, ROLLBACK; the guard read goes with the lock only when they travel together.
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1], 3));
       expect(roundTrips(sent).at(-1)).toEqual(['ROLLBACK']);
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
     });
@@ -321,7 +328,8 @@ describe.each([
 
       expect(isRunFenceConflictError(error)).toBe(true);
       expect(conflicts).toEqual([stale]);
-      expect(sizes(roundTrips(sent))).toEqual(expected([4, 1]));
+      // Plain: BEGIN, the fence check alone, ROLLBACK.
+      expect(sizes(roundTrips(sent))).toEqual(expected([4, 1], 3));
     });
   });
 
@@ -360,7 +368,8 @@ describe.each([
         });
       });
       expect(merged).toBeNull();
-      expect(trips).toEqual(expected([3, 1]));
+      // Plain: BEGIN, lock, COMMIT; the step read goes with the lock only when they travel together.
+      expect(trips).toEqual(expected([3, 1], 3));
     });
 
     it("rejects a stale writer's merge with one conflict and writes nothing", async () => {
@@ -379,7 +388,7 @@ describe.each([
 
       expect(isRunFenceConflictError(error)).toBe(true);
       expect(conflicts).toEqual([stale]);
-      expect(sizes(roundTrips(sent))).toEqual(expected([4, 1]));
+      expect(sizes(roundTrips(sent))).toEqual(expected([4, 1], 3));
       const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
       expect(steps?.first).toMatchObject({ output: 'kept' });
     });
@@ -487,7 +496,7 @@ describe.each([
 
       expect(isRunFenceConflictError(error)).toBe(true);
       expect(conflicts).toEqual([stale]);
-      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1]));
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1], 3));
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId: stale.runId })).toBeNull();
     });
   });
@@ -540,7 +549,7 @@ describe.each([
 
       expect(isRunFenceConflictError(error)).toBe(true);
       expect(conflicts).toEqual([stale]);
-      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1]));
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1], 3));
       expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('running');
     });
   });
@@ -569,7 +578,8 @@ describe.each([
         result = await claim(runId, 'owner-b', true);
       });
 
-      expect(trips).toEqual(expected([2, 3]));
+      // Plain: BEGIN, lock, UPDATE, COMMIT; the owner read goes with the UPDATE only when they travel together.
+      expect(trips).toEqual(expected([2, 3], 4));
       expect(result).toMatchObject({
         acquired: true,
         record: { ownerId: 'owner-b', generation: first.record!.generation + 1 },
@@ -622,7 +632,7 @@ describe.each([
 
       expect(isRunFenceConflictError(error)).toBe(true);
       expect(conflicts).toEqual([stale]);
-      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1]));
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1], 3));
       expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('running');
     });
   });
@@ -652,6 +662,35 @@ describe.each([
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
     });
 
+    it('detaches the runs built on its state before the DELETEs go out with COMMIT', async () => {
+      const base = `base-${randomUUID()}`;
+      const { lastSeq } = (await workflows.writeWorkflowRunCheckpoint({
+        workflowName,
+        runId: base,
+        header: header(base),
+        steps: {},
+        state: { n: 1 },
+      }))!;
+      const child = `child-${randomUUID()}`;
+      await workflows.writeWorkflowRunCheckpoint({
+        workflowName,
+        runId: child,
+        header: header(child),
+        steps: {},
+        stateBase: { workflowName, runId: base, seq: lastSeq },
+      });
+
+      const trips = await tripsOf(() =>
+        workflows.deleteWorkflowRunById({ workflowName, runId: base, storageVersion: 2 }),
+      );
+
+      // BEGIN and the lock; the detach reads the children, the base's state, and rewrites the child's
+      // entry, one statement at a time; then both DELETEs with COMMIT.
+      expect(trips).toEqual(expected([2, 1, 1, 1, 3]));
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId: base })).toBeNull();
+      expect(await workflows.loadWorkflowRunState({ workflowName, runId: child })).toEqual({ n: 1 });
+    });
+
     it('deletes nothing when the guard does not match', async () => {
       const runId = await storedRun({}, 'running');
 
@@ -659,7 +698,8 @@ describe.each([
         workflows.deleteWorkflowRunById({ workflowName, runId, expectedStatus: 'success' }),
       );
 
-      expect(trips).toEqual(expected([3, 1]));
+      // Plain: BEGIN, run lock, COMMIT; the v1 record lock goes with the run lock only when they travel together.
+      expect(trips).toEqual(expected([3, 1], 3));
       expect(roundTrips(sent).at(-1)).toEqual(['COMMIT']);
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).not.toBeNull();
     });
@@ -675,7 +715,7 @@ describe.each([
 
       expect(isRunFenceConflictError(error)).toBe(true);
       expect(conflicts).toEqual([stale]);
-      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1]));
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1], 3));
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).not.toBeNull();
     });
   });
@@ -716,7 +756,8 @@ describe.each([
         workflows.dropUnusedStateEntries({ workflowName, runId, expectedLastSeq: lastSeq - 1 }),
       );
 
-      expect(trips).toEqual(expected([4, 1]));
+      // Plain: BEGIN, lock, COMMIT; the two reads go with the lock only when they travel together.
+      expect(trips).toEqual(expected([4, 1], 3));
       expect(await drafts(runId)).toBe(1);
     });
   });

@@ -275,6 +275,19 @@ export async function runFlight<const T extends readonly Promise<unknown>[]>(
   return settleInPositionOrder(fn());
 }
 
+/** Transaction clients whose flights send their statements together; see {@link sendsFlightsTogether}. */
+const directFlights = new WeakSet<object>();
+
+/**
+ * Whether a flight on `t` sends its statements to the server together: `t` is a transaction's
+ * client on a pipelined connection, with no `deadlineAt`, and not a pinned client's. Anywhere else a
+ * flight runs its statements one after another, so a statement sent only in case it is needed costs
+ * a round trip of its own; domain code checks this before sending one. Internal to the package.
+ */
+export function sendsFlightsTogether(t: Omit<TxClient, 'batch'>): boolean {
+  return directFlights.has(t);
+}
+
 /**
  * Waits for every member to settle, then throws the rejection that is first in position order or
  * returns the results in position order.
@@ -561,6 +574,7 @@ export class TransactionClient implements TxClient {
     }
     // A deadline sets the timeouts before each statement, so its statements stay one at a time.
     this.#direct = !options.sequential && deadlineAt === undefined && isPipelined(client);
+    if (this.#direct) directFlights.add(this);
     const statement =
       <T>(read: (result: QueryResult, query: string) => T) =>
       (query: string, values?: QueryValues): Promise<T> =>
