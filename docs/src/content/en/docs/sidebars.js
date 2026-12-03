@@ -790,6 +790,11 @@ const sidebars = {
               id: 'guides/build-an-eval-loop',
               label: 'Build an eval loop',
             },
+            {
+              type: 'doc',
+              id: 'guides/testing-agents-with-memory',
+              label: 'Testing agents with memory',
+            },
           ],
         },
       ],
