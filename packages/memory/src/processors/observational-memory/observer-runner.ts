@@ -265,7 +265,11 @@ export class ObserverRunner {
     if (!requestContext) return [undefined];
     try {
       const resolved = model({ requestContext });
-      if (resolved instanceof Promise) return [undefined]; // can't await in sync context
+      if (resolved instanceof Promise) {
+        // Can't await in a sync check. Only its id is wanted here, so a rejection must not go unhandled.
+        resolved.catch(() => undefined);
+        return [undefined];
+      }
       return this.candidateRouterIds(resolved, requestContext);
     } catch {
       return [undefined];
