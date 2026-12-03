@@ -240,7 +240,10 @@ describe('mastra init --knowledge', () => {
       expect.stringContaining('Upgrade @mastra/server from 1.80.0 (Knowledge needs 1.82.0 or later)'),
       'Knowledge (alpha)',
     );
-    expect(prompts.note).not.toHaveBeenCalledWith(expect.stringContaining('Upgrade @mastra/core'), expect.anything());
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining('Upgrade @mastra/core from 1.90.0 (to stay compatible with the other upgrades)'),
+      'Knowledge (alpha)',
+    );
   });
 
   it('leaves Knowledge for the user when the Mastra storage cannot hold it', async () => {
@@ -287,7 +290,7 @@ describe('mastra init --knowledge', () => {
     );
   });
 
-  it('upgrades a supported storage adapter that predates Knowledge', async () => {
+  it('upgrades Core and Server along with a storage adapter that predates Knowledge', async () => {
     const install = vi.spyOn(DepsService.prototype, 'installPackages').mockResolvedValue(undefined as never);
     const index = `import { LibSQLStore } from '@mastra/libsql';\n${MASTRA_INDEX.replace(
       '  agents: { agent },',
@@ -297,18 +300,23 @@ describe('mastra init --knowledge', () => {
     await fs.writeFile(
       path.join(dirPath, '..', '..', 'package.json'),
       JSON.stringify({
-        dependencies: { '@mastra/core': '1.90.0', '@mastra/server': '1.90.0', '@mastra/libsql': '1.21.0' },
+        dependencies: { '@mastra/core': '1.86.0', '@mastra/server': '1.86.0', '@mastra/libsql': '1.28.0' },
       }),
     );
 
     await enableKnowledge({ dirPath });
     expect(prompts.note).toHaveBeenCalledWith(
-      expect.stringContaining('Upgrade @mastra/libsql from 1.21.0 (Knowledge needs 1.29.0 or later)'),
+      expect.stringContaining('Upgrade @mastra/libsql from 1.28.0 (Knowledge needs 1.29.0 or later)'),
+      'Knowledge (alpha)',
+    );
+    // A newer adapter needs a newer Core, so Core and Server move with it.
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining('Upgrade @mastra/core from 1.86.0 (to stay compatible with the other upgrades)'),
       'Knowledge (alpha)',
     );
 
     await enableKnowledge({ dirPath, yes: true });
-    expect(install).toHaveBeenCalledWith(['@mastra/libsql@latest']);
+    expect(install).toHaveBeenCalledWith(['@mastra/libsql@latest', '@mastra/core@latest', '@mastra/server@latest']);
     expect(await readIndex(dirPath)).toContain(KNOWLEDGE_ENTRY);
   });
 

@@ -347,29 +347,40 @@ export async function enableKnowledge({
     const declared = manifest.dependencies?.[name] ?? manifest.devDependencies?.[name];
     return installed ?? (declared && semver.validRange(declared) ? semver.minVersion(declared)?.version : declared);
   };
-  const packageChanges: Array<{ name: string; from?: string; min: string }> = [];
+  const packageChanges: Array<{ name: string; from?: string; min?: string }> = [];
   const requirements: Array<[name: string, min: string]> = [
     ['@mastra/core', KNOWLEDGE_MIN_VERSION],
     ['@mastra/server', KNOWLEDGE_MIN_VERSION],
     ...plan.storagePackages.map((name): [string, string] => [name, KNOWLEDGE_STORE_VERSIONS[name]!]),
   ];
+  const versions = new Map<string, string | undefined>();
   for (const [name, min] of requirements) {
     const version = await installedVersion(name);
+    versions.set(name, version);
     const coerced = version ? semver.coerce(version) : null;
     if (version === undefined ? name === '@mastra/server' : coerced && semver.lt(coerced, min)) {
       packageChanges.push({ name, from: version, min });
     }
   }
   const needsPackages = packageChanges.length > 0;
+  // Newer releases of these packages expect a matching Core, so when any of them moves, move them all together.
+  if (needsPackages) {
+    for (const [name] of requirements) {
+      const from = versions.get(name);
+      if (from && !packageChanges.some(change => change.name === name)) packageChanges.push({ name, from });
+    }
+  }
 
   const indexChanged = plan.content !== indexSource;
   const hasChanges = needsPackages || indexChanged || agentContent !== undefined;
   // Only rendered when someone will read it, so `--yes` skips the diff entirely.
   const describeChanges = () => [
     ...packageChanges.map(({ name, from, min }) =>
-      from
-        ? `Upgrade ${color.cyan(name)} from ${from} (Knowledge needs ${min} or later)`
-        : `Install ${color.cyan(name)}`,
+      !from
+        ? `Install ${color.cyan(name)}`
+        : min
+          ? `Upgrade ${color.cyan(name)} from ${from} (Knowledge needs ${min} or later)`
+          : `Upgrade ${color.cyan(name)} from ${from} (to stay compatible with the other upgrades)`,
     ),
     ...(indexChanged ? [`${color.cyan(relative(indexPath))}\n${renderDiff(indexSource, plan.content)}`] : []),
     ...(agentContent ? [`${color.cyan(relative(agentPath))}\n${renderDiff(agentSource!, agentContent)}`] : []),
