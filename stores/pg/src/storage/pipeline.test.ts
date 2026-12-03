@@ -11,6 +11,7 @@ import {
   TransactionRolledBackError,
 } from './client';
 import type { DbClient, TransactionClient, TxClient } from './client';
+import type { Queryable } from './db/run-fencing';
 import { connectionString, TEST_CONFIG, txClientWithoutFlight } from './test-utils';
 import { PostgresStore } from '.';
 
@@ -366,6 +367,13 @@ describe.each([
       const results = await db.tx(t => runFlight(t, () => [t.one('SELECT 1 AS n'), t.none(insert, [1])]));
       expect(results).toEqual([{ n: 1 }, null]);
       expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
+    });
+
+    it('takes what the domains pass as Queryable, including the store client outside a transaction', async () => {
+      const queryable: Queryable = db;
+      const results = await runFlight(queryable, () => [queryable.none(insert, [1]), queryable.one('SELECT 1 AS n')]);
+      expect(results).toEqual([null, { n: 1 }]);
+      expect(await storedIds()).toEqual([1]);
     });
 
     it('returns the results in position order on a client without flight', async () => {
