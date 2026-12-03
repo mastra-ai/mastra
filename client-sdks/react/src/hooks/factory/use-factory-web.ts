@@ -202,12 +202,16 @@ export function useSetSessionModelMutation(
 
 const MASTRA_GATEWAY_CATALOG_PROVIDER = 'mastra';
 
+/**
+ * Route loaders prefetch the providers and the gateway credits, so neither request takes the query's abort signal:
+ * a cancelled navigation would otherwise abort the request the page is about to reuse.
+ */
 export function providersQueryOptions(
   web: FactoryWeb,
 ): UseQueryOptions<ProvidersResponse, Error, ProvidersResponse, ReturnType<typeof factoryWebKeys.providers>> {
   return queryOptions({
     queryKey: factoryWebKeys.providers(),
-    queryFn: ({ signal }) => web.providers({ signal }),
+    queryFn: () => web.providers(),
   });
 }
 
@@ -260,13 +264,23 @@ export function useConnectMastraGateway() {
 }
 
 /** A payment finished in another tab lands in the balance when the user comes back. */
-export function useMastraGatewayCreditsQuery() {
-  const web = useFactoryWeb();
-  return useQuery<MastraGatewayCredits>({
+export function mastraGatewayCreditsQueryOptions(
+  web: FactoryWeb,
+): UseQueryOptions<
+  MastraGatewayCredits,
+  Error,
+  MastraGatewayCredits,
+  ReturnType<typeof factoryWebKeys.mastraGatewayCredits>
+> {
+  return queryOptions({
     queryKey: factoryWebKeys.mastraGatewayCredits(),
-    queryFn: ({ signal }) => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER, { signal }),
+    queryFn: () => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER),
     refetchOnWindowFocus: 'always',
   });
+}
+
+export function useMastraGatewayCreditsQuery() {
+  return useQuery(mastraGatewayCreditsQueryOptions(useFactoryWeb()));
 }
 
 export interface RemoveProviderKeyArgs {
@@ -395,6 +409,35 @@ export function useRenameProviderAccount() {
       web.renameProviderAccount(provider, accountId, label, scope),
     onSuccess: () => invalidateCredentialDependentQueries(queryClient),
   });
+}
+
+/**
+ * The provider credential writes as promise actions, for the provider list, its rows, the add-provider drawer, the
+ * API key dialog and the sign-in dialog. Each write refreshes what a credential change affects.
+ */
+export function useProviderCredentialActions() {
+  const { mutateAsync: startOAuth } = useStartProviderOAuth();
+  const { mutateAsync: completeOAuth } = useCompleteProviderOAuth();
+  const { mutateAsync: pollOAuth } = usePollProviderOAuth();
+  const { mutateAsync: cancelOAuth } = useCancelProviderOAuth();
+  const { mutateAsync: connectGateway } = useConnectMastraGateway();
+  const { mutateAsync: saveKey } = useSaveProviderKey();
+  const { mutateAsync: removeKey } = useRemoveProviderKey();
+  const { mutateAsync: signOut } = useSignOutProviderOAuth();
+  const { mutateAsync: removeAccount } = useRemoveProviderAccount();
+  const { mutateAsync: renameAccount } = useRenameProviderAccount();
+  return {
+    startOAuth,
+    completeOAuth,
+    pollOAuth,
+    cancelOAuth,
+    connectGateway,
+    saveKey,
+    removeKey,
+    signOut,
+    removeAccount,
+    renameAccount,
+  };
 }
 
 // Voice

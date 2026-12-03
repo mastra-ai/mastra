@@ -1,8 +1,9 @@
 export {
+  customProvidersQueryOptions,
   refusalCode,
   saveCheckFailure,
   useCheckCustomProvider,
-  useCustomProviderSavePending,
+  useCustomProviderActions,
   useCustomProvidersQuery,
   useRemoveCustomProvider,
   useSaveCustomProvider,

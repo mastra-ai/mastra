@@ -8,19 +8,16 @@ const GLYPH_DEFAULTS_Y: Record<ModelDefaults, number> = { personal: 4, factory: 
 
 export function ModelRoutingSwitch({
   value,
-  pending,
   disabled,
   onValueChange,
 }: {
   value: FactoryModelScope;
-  pending: boolean;
   disabled?: boolean;
   onValueChange: (scope: FactoryModelScope) => void;
 }) {
   return (
     <SegmentedControl
       aria-label="Model routing"
-      aria-busy={pending}
       disabled={disabled}
       value={value}
       onValueChange={onValueChange}

@@ -1,6 +1,5 @@
-import { ProviderListWithCustomEndpoints } from '@mastra/playground-ui/domains/factory';
+import { ProviderList as SharedProviderList, ProviderListWithCustomEndpoints } from '@mastra/playground-ui/domains/factory';
 
-import { useFactoryAuth } from '../../../../../../hooks/useFactoryAuth';
 import { useCustomProviderActions, useCustomProvidersQuery } from '../../../../../../hooks/use-custom-providers';
 import { useProviderCredentialActions, useProvidersQuery } from '../../../../../../hooks/use-providers';
 import { MastraGatewayBilling } from '../../../../workspaces/components/MastraGatewayBilling';
@@ -10,14 +9,6 @@ import type { CredentialScope } from '../../provider-credential';
 
 /** Factory's providers: the shared list plus its custom OpenAI-compatible endpoints. */
 export function ProviderList({ credentialScope }: { credentialScope: CredentialScope }) {
-  const authQuery = useFactoryAuth();
-  const { authEnabled } = useCredentialAccess(credentialScope);
-  return (
-    <ProviderListWithCustomEndpoints
-      credentialScope={credentialScope}
-      auth={{ authEnabled, pending: authQuery.isPending }}
-    />
-  );
   const access = useCredentialAccess(credentialScope);
   const providersQuery = useProvidersQuery();
   const customProvidersQuery = useCustomProvidersQuery();

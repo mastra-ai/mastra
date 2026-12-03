@@ -1,16 +1,10 @@
 import { MAX_OAUTH_ACCOUNTS_PER_PROVIDER } from '@internal/factory-contract';
 import type { OAuthStartResponse, ProviderAccountInfo, ProviderInfo } from '@mastra/client-js';
-import {
-  useRemoveProviderAccount,
-  useRemoveProviderKey,
-  useRenameProviderAccount,
-  useSignOutProviderOAuth,
-  useStartProviderOAuth,
-} from '@mastra/react/hooks/factory';
 import { useState } from 'react';
 import { RenameSessionDialog } from '../../sessions-nav/rename-session-dialog';
 import { providerDisplayName } from '../model-picker-catalog';
 import { ConnectedRow, ProviderIcon } from '../provider-rows';
+import type { ProviderCredentialActions } from './provider-actions';
 import {
   CREDENTIAL_STATUS,
   SIGN_IN_EXPIRED_STATUS,
@@ -35,6 +29,14 @@ import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { SettingsItem, SettingsItemIcon } from '@/ds/new/settings';
+
+/** The writes a connected provider's row makes. */
+export type ConnectedProviderActions = Pick<
+  ProviderCredentialActions,
+  'startOAuth' | 'signOut' | 'removeKey' | 'removeAccount' | 'renameAccount'
+>;
+
+type RowAction = 'signingOut' | 'removing' | 'startingSignIn';
 
 export interface ProviderConnection {
   provider: ProviderInfo;
@@ -64,16 +66,11 @@ const STARTING_SIGN_IN_STATUS: StatusPresentation = {
   description: 'Opening the provider sign-in',
 };
 
-function pendingStatus(pending: {
-  signingOut: boolean;
-  removing: boolean;
-  startingSignIn: boolean;
-}): StatusPresentation | undefined {
-  if (pending.signingOut) return SIGNING_OUT_STATUS;
-  if (pending.removing) return REMOVING_STATUS;
-  if (pending.startingSignIn) return STARTING_SIGN_IN_STATUS;
-  return undefined;
-}
+const ROW_ACTION_STATUS: Record<RowAction, StatusPresentation> = {
+  signingOut: SIGNING_OUT_STATUS,
+  removing: REMOVING_STATUS,
+  startingSignIn: STARTING_SIGN_IN_STATUS,
+};
 
 export function ConnectedProviderRow({
   connection,
@@ -81,6 +78,7 @@ export function ConnectedProviderRow({
   disabled,
   onUpdateKey,
   onOAuthStarted,
+  actions,
   variant = 'list',
 }: {
   /** `list`: an `li` of a `ProviderRows` list. `settings`: a `SettingsItem` in a settings card. */
@@ -90,47 +88,63 @@ export function ConnectedProviderRow({
   disabled: boolean;
   onUpdateKey: () => void;
   onOAuthStarted?: (provider: string, session: OAuthStartResponse) => void;
+  actions: ConnectedProviderActions;
 }) {
   const { provider, status, credential, signInExpired } = connection;
   const displayName = providerDisplayName(provider.provider);
-  const signOutMutation = useSignOutProviderOAuth();
-  const removeKeyMutation = useRemoveProviderKey();
-  const startOAuthMutation = useStartProviderOAuth();
-  const removeAccountMutation = useRemoveProviderAccount();
-  const renameAccountMutation = useRenameProviderAccount();
+  const [running, setRunning] = useState<RowAction>();
+  const [removingAccountId, setRemovingAccountId] = useState<string>();
   const [renaming, setRenaming] = useState<{ account: ProviderAccountInfo; name: string }>();
-  const pending = pendingStatus({
-    signingOut: signOutMutation.isPending,
-    removing: removeKeyMutation.isPending,
-    startingSignIn: startOAuthMutation.isPending,
-  });
+  const pending = running && ROW_ACTION_STATUS[running];
 
-  const signOut = () => {
-    signOutMutation.mutate(
-      { provider: provider.provider, scope: requestScope },
-      { onError: error => toast.error(error.message || 'Failed to sign out') },
-    );
+  /** Runs one row action, shows its progress, and toasts its failure. */
+  const run = async <T,>(action: RowAction, write: () => Promise<T>, failure: string): Promise<T | undefined> => {
+    setRunning(action);
+    try {
+      return await write();
+    } catch (error) {
+      toast.error((error instanceof Error && error.message) || failure);
+      return undefined;
+    } finally {
+      setRunning(undefined);
+    }
   };
 
-  const startSignIn = (onStarted: (provider: string, session: OAuthStartResponse) => void, target?: SignInTarget) => {
-    startOAuthMutation.mutate(signInRequest(provider, requestScope, target), {
-      onSuccess: session => onStarted(provider.provider, session),
-      onError: error => toast.error(error.message || 'Failed to start sign-in'),
-    });
+  const signOut = () =>
+    void run(
+      'signingOut',
+      () => actions.signOut({ provider: provider.provider, scope: requestScope }),
+      'Failed to sign out',
+    );
+
+  const startSignIn = async (
+    onStarted: (provider: string, session: OAuthStartResponse) => void,
+    target?: SignInTarget,
+  ) => {
+    const session = await run(
+      'startingSignIn',
+      () => actions.startOAuth(signInRequest(provider, requestScope, target)),
+      'Failed to start sign-in',
+    );
+    if (session) onStarted(provider.provider, session);
   };
 
-  const removeKey = () => {
-    removeKeyMutation.mutate(
-      { provider: provider.provider, scope: requestScope },
-      { onError: error => toast.error(error.message || 'Failed to remove API key') },
+  const removeKey = () =>
+    void run(
+      'removing',
+      () => actions.removeKey({ provider: provider.provider, scope: requestScope }),
+      'Failed to remove API key',
     );
-  };
 
-  const removeAccount = (accountId: string) => {
-    removeAccountMutation.mutate(
-      { provider: provider.provider, accountId, scope: requestScope },
-      { onError: error => toast.error(error.message || 'Failed to remove account') },
-    );
+  const removeAccount = async (accountId: string) => {
+    setRemovingAccountId(accountId);
+    try {
+      await actions.removeAccount({ provider: provider.provider, accountId, scope: requestScope });
+    } catch (error) {
+      toast.error((error instanceof Error && error.message) || 'Failed to remove account');
+    } finally {
+      setRemovingAccountId(undefined);
+    }
   };
 
   const onSignInStarted = provider.oauth?.supported === true ? onOAuthStarted : undefined;
@@ -142,7 +156,6 @@ export function ConnectedProviderRow({
   // subscription does not stop the provider: the others still serve requests.
   const accountsStatus = accounts.every(account => account.expired) ? undefined : CREDENTIAL_STATUS.oauth;
   const rowStatus = several ? accountsStatus : status;
-  const removingAccountId = removeAccountMutation.isPending ? removeAccountMutation.variables.accountId : undefined;
   // The provider's credentials change one action at a time.
   const locked = disabled || pending !== undefined || removingAccountId !== undefined;
   // A server that lists no account holds one sign-in per provider, and would replace it.
@@ -152,9 +165,11 @@ export function ConnectedProviderRow({
       displayName={displayName}
       credential={credential}
       disabled={locked}
-      onSignInAgain={onSignInStarted && signInExpired && !several ? () => startSignIn(onSignInStarted) : undefined}
+      onSignInAgain={
+        onSignInStarted && signInExpired && !several ? () => void startSignIn(onSignInStarted) : undefined
+      }
       onAddAccount={
-        onSignInStarted && canAddAccount ? () => startSignIn(onSignInStarted, { addAccount: true }) : undefined
+        onSignInStarted && canAddAccount ? () => void startSignIn(onSignInStarted, { addAccount: true }) : undefined
       }
       onRename={sole ? () => setRenaming({ account: sole, name: accountLabel(sole, 0) }) : undefined}
       signOutLabel={several ? 'Sign out of all accounts' : 'Sign out'}
@@ -171,7 +186,7 @@ export function ConnectedProviderRow({
       inputLabel="Account name"
       description={renaming.account.owner ? `Signed in as ${renaming.account.owner}.` : undefined}
       onRename={label =>
-        renameAccountMutation.mutateAsync({
+        actions.renameAccount({
           provider: provider.provider,
           accountId: renaming.account.id,
           label,
@@ -231,9 +246,11 @@ export function ConnectedProviderRow({
             label={accountLabel(account, index)}
             removing={removingAccountId === account.id}
             disabled={locked}
-            onSignInAgain={onSignInStarted ? () => startSignIn(onSignInStarted, { accountId: account.id }) : undefined}
+            onSignInAgain={
+              onSignInStarted ? () => void startSignIn(onSignInStarted, { accountId: account.id }) : undefined
+            }
             onRename={() => setRenaming({ account, name: accountLabel(account, index) })}
-            onRemove={() => removeAccount(account.id)}
+            onRemove={() => void removeAccount(account.id)}
           />
         ))}
       {renameDialog}
