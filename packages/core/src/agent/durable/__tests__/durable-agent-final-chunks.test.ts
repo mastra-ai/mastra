@@ -18,6 +18,7 @@ import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { OutputProcessor } from '../../../processors';
+import { REPROCESS_PART_KEY } from '../../../processors/stream-reprocess';
 import { BackgroundTasksInMemory } from '../../../storage/domains/background-tasks/inmemory';
 import { InMemoryStore } from '../../../storage/mock';
 import type { ChunkType } from '../../../stream/types';
@@ -1183,6 +1184,58 @@ describe('the result of a background task that finishes during the run', () => {
     expect(JSON.stringify(chunks.filter(toolOutcome))).not.toContain('Paris');
     const { messages } = await memory.recall({ threadId: THREAD.thread, resourceId: THREAD.resource });
     expect(JSON.stringify(messages)).toContain('Paris');
+  }, 30_000);
+
+  // A failed publish says nothing about the processors, so it is not reported as their failure.
+  it('publishes nothing more for the call when its publish fails', async () => {
+    const { events, chunks, full } = await runInProcess(({ pubsub, runId }) => {
+      const publish = pubsub.publish.bind(pubsub);
+      let failed = false;
+      vi.spyOn(pubsub, 'publish').mockImplementation(async (topic: string, event: any) => {
+        if (!failed && isBackgroundCompletion(event?.data)) {
+          failed = true;
+          throw new Error('broker unavailable');
+        }
+        return publish(topic, event);
+      });
+      return {
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, runId) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', [], 'A')],
+      };
+    });
+
+    expect(full?.error).toBeUndefined();
+    expect(textOf(chunks)).toBe('Done.');
+    expect(chunkEvents(events, isBackgroundCompletion)).toEqual([]);
+  }, 30_000);
+
+  // The result already went out, so a fixed tool-error behind it would contradict it.
+  it('adds no tool error behind a published result when a held part fails as it is released', async () => {
+    const { events, full } = await runInProcess(({ pubsub, runId }) => ({
+      model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+      tools: { lookup: backgroundLookup(pubsub, runId) },
+      backgroundTasks: { tools: { lookup: true } },
+      outputProcessors: [
+        {
+          id: 'holds',
+          processDataParts: true,
+          processOutputStream: async ({ part, state }) => {
+            if (part.type === 'data-held') throw new Error('held part cannot be released');
+            // Holds a part for release right after the result, as BatchPartsProcessor does.
+            if (isBackgroundCompletion(part)) state[REPROCESS_PART_KEY] = { type: 'data-held', data: {} };
+            return part;
+          },
+        } satisfies OutputProcessor,
+      ],
+    }));
+
+    expect(full?.error).toBeUndefined();
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data.type).toBe('tool-result');
+    expect(published[0]!.outputProcessed).toBe(true);
   }, 30_000);
 
   // Plain drops it, since the run's stream is closed. Processing it here would run the processors

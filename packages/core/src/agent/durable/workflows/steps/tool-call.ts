@@ -119,12 +119,7 @@ import type {
   RunRegistryEntry,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
-import {
-  isRunExecuting,
-  pipelineRequestContext,
-  publishProcessedChunk,
-  resolveOutputPipeline,
-} from '../../utils/output-pipeline';
+import { isRunExecuting, pipelineRequestContext, resolveOutputPipeline } from '../../utils/output-pipeline';
 import type { DurableOutputPipeline } from '../../utils/output-pipeline';
 import {
   rebuildRunToolsFromMastra,
@@ -2124,10 +2119,11 @@ export function createDurableToolCallStep() {
        * after it publishes FINISH, so a completion just after the end can still run the processors,
        * whose output then goes out after FINISH, where no reader takes it.
        *
-       * When the processors fail on a chunk, or cannot be listed, the raw chunk could leak what a
-       * redaction processor exists to hide, so a fixed tool-error for the call goes out instead, marked,
-       * carrying nothing from the tool; plain's stream errors there. The result is still saved through
-       * onResult.
+       * When the processors fail, or cannot be listed, before anything for the call went out, the raw
+       * chunk could leak what a redaction processor exists to hide, so a fixed tool-error for the call
+       * goes out instead, marked, carrying nothing from the tool; plain's stream errors there. A failure
+       * after something went out (a held part that fails as it is released) and a failed publish are
+       * logged and end the call's chunks there. The result is still saved through onResult.
        * @param bgRunId - The run that dispatched the task
        * @param chunks - The chunks to publish, in order
        * @param task - The task's id and how it ended, for the tool-error that replaces them on a failure
@@ -2189,21 +2185,26 @@ export function createDurableToolCallStep() {
             }
           }
         }
-        for (const chunk of chunks) {
-          if (!pipeline.final) {
-            try {
-              await emitChunkEvent(pubsub, bgRunId, chunk);
-            } catch (error) {
-              logger?.error?.('[DurableAgent] Failed to publish a background task result', {
-                runId,
-                toolCallId,
-                error,
-              });
-            }
-            continue;
-          }
+        // Whether anything for this call reached the run stream: a failure after that cannot be reported
+        // as the call's outcome, since readers already have one.
+        let published = false;
+        const publish = async (chunk: ChunkType, final?: true) => {
           try {
-            await publishProcessedChunk(pubsub, bgRunId, chunk, pipeline, {
+            await emitChunkEvent(pubsub, bgRunId, chunk, final);
+          } catch (error) {
+            throw new DurableChunkPublishError(error);
+          }
+          published = true;
+        };
+        for (const chunk of chunks) {
+          try {
+            if (!pipeline.final) {
+              await publish(chunk);
+              continue;
+            }
+            await processAndEmitChunk(chunk, {
+              runner: pipeline.runner,
+              processorStates: pipeline.processorStates,
               requestContext: pipelineRequestContext(
                 getRunRegistryEntry(runId, mastra as Mastra | undefined),
                 runId,
@@ -2211,9 +2212,28 @@ export function createDurableToolCallStep() {
               ),
               messageList,
               endSpansAfterProcessing: true,
+              // Plain enqueues what processOutputStream writes past the output processors.
+              streamWriter: { custom: async data => publish(data as ChunkType, true) },
+              emitChunk: processed => publish(processed, true),
             });
           } catch (error) {
-            // Nothing after a failed chunk goes out: the call's result is reported as the failure.
+            // Nothing more goes out for this call after a failure.
+            if (error instanceof DurableChunkPublishError) {
+              logger?.error?.('[DurableAgent] Failed to publish a background task result', {
+                runId,
+                toolCallId,
+                error: error.cause,
+              });
+              return;
+            }
+            if (published) {
+              logger?.error?.('[DurableAgent] Output processors failed on a background task result already published', {
+                runId,
+                toolCallId,
+                error,
+              });
+              return;
+            }
             return publishProcessorFailure(error);
           }
         }
