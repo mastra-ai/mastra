@@ -232,10 +232,8 @@ describe('thread recall scope', () => {
         eventHandler?.({ type: 'thread_created', thread });
       },
       delete: (threadId: string) => {
-        threads.splice(
-          threads.findIndex(t => t.id === threadId),
-          1,
-        );
+        const index = threads.findIndex(t => t.id === threadId);
+        if (index >= 0) threads.splice(index, 1);
         eventHandler?.({ type: 'thread_deleted', threadId });
       },
     };
@@ -364,7 +362,39 @@ describe('thread recall scope', () => {
     });
 
     expect(getThreadRecallScope(recallScopes, 'resumed-shared')).toBe('resource');
-    expect(threads[0]?.metadata).toEqual({ recallScope: 'resource' });
+    expect(threads[0]?.metadata?.recallScope).toBeUndefined();
+    expect(session.thread.setSettingOn).not.toHaveBeenCalled();
+  });
+
+  it('isolates a startup thread it cannot read when new threads are isolated', async () => {
+    const { session } = createScopeSession([{ id: 'startup-unreadable', createdAt: new Date() }]);
+    session.thread.getById.mockRejectedValueOnce(new Error('storage down'));
+
+    await expect(
+      applyRecallScopeToStartupThread(session as never, new Date(0), {
+        recallScopes,
+        newThreadRecallScope: () => 'thread',
+      }),
+    ).rejects.toThrow('storage down');
+
+    expect(await runOn('startup-unreadable')).toBe('thread');
+  });
+
+  it("keeps a thread's scope read when another thread is deleted meanwhile", async () => {
+    const { session } = createScopeSession([{ id: 'other-thread', createdAt: new Date(0) }]);
+    attachOMThreadStatePersistence(session as never, { recallScopes, newThreadRecallScope: () => 'resource' });
+    let finishRead: () => void = () => {};
+    const heldRead = new Promise<void>(resolve => (finishRead = resolve));
+    const run = runOn('kept-thread', {}, async () => {
+      await heldRead;
+      return { recallScope: 'thread' };
+    });
+
+    session.delete('other-thread');
+    finishRead();
+
+    expect(await run).toBe('thread');
+    expect(getThreadRecallScope(recallScopes, 'kept-thread')).toBe('thread');
   });
 
   it("doesn't let a run that started reading before a clone existed override the clone's scope", async () => {
@@ -379,9 +409,19 @@ describe('thread recall scope', () => {
       return undefined; // the clone didn't exist when this run read it
     });
 
+    // Hold the clone's read of its source, so the run finishes its own read first.
+    let finishSourceRead: () => void = () => {};
+    const heldSourceRead = new Promise<void>(resolve => (finishSourceRead = resolve));
+    const getById = session.thread.getById.getMockImplementation()!;
+    session.thread.getById.mockImplementationOnce(async args => {
+      await heldSourceRead;
+      return getById(args);
+    });
     session.create({ id: 'late-clone', createdAt: new Date(), metadata: { clone: { sourceThreadId: 'late-source' } } });
     finishRead();
-    await run;
+    await flush();
+    finishSourceRead();
+    expect(await run).toBe('thread');
     await flush();
 
     expect(getThreadRecallScope(recallScopes, 'late-clone')).toBe('thread');
@@ -474,12 +514,12 @@ describe('isolated thread scope on a real controller', () => {
     expect(await startRun(createThreadRecallScopes(), clone.id, readMetadata)).toBe('thread');
   }, 30_000);
 
-  it('stores a shared thread scope too', async () => {
+  it('writes nothing for a new thread that shares memory', async () => {
     const { session, readMetadata, recallScopes } = await createStoredController(() => 'resource');
     const thread = await session.thread.create();
 
     expect(await startRun(recallScopes, thread.id, readMetadata)).toBe('resource');
-    await vi.waitFor(async () => expect((await readMetadata(thread.id))?.recallScope).toBe('resource'));
+    expect((await readMetadata(thread.id))?.recallScope).toBeUndefined();
     expect(await startRun(createThreadRecallScopes(), thread.id, readMetadata)).toBe('resource');
   }, 30_000);
 
