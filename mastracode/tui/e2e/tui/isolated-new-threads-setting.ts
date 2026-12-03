@@ -92,14 +92,14 @@ export const isolatedNewThreadsSettingScenario: McE2eScenario = {
       `%${PROMPT}%`,
     );
     assert.ok(isolated, 'the prompt went to a stored thread');
-    assert.equal(isolated.recallScope, 'thread', 'the new thread is stored with isolated memory');
+    assert.equal(isolated.memoryScope, 'thread', 'the new thread is stored with isolated memory');
 
     const earlier = readThreadMetadata(
       'select json(metadata) as metadata from mastra_threads where id = ?',
       EARLIER_THREAD_ID,
     );
     assert.ok(earlier, 'the earlier thread is still stored');
-    assert.equal(earlier.recallScope, undefined, 'turning the setting on leaves earlier threads alone');
+    assert.equal(earlier.memoryScope, undefined, 'turning the setting on leaves earlier threads alone');
 
     terminal.keyCtrlC();
   },

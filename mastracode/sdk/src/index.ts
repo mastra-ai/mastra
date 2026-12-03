@@ -88,13 +88,13 @@ import {
 } from './agents/prompts/agent-instructions.js';
 import { builtinSubagents } from './agents/subagents/index.js';
 import {
-  applyRecallScopeToStartupThread,
   attachOMThreadStatePersistence,
-  createThreadRecallScopes,
+  attachThreadMemoryScopePersistence,
   restoreOMThreadStateForCurrentThread,
-  withThreadRecallScope,
+  stampStartupThreadMemoryScope,
+  withThreadMemoryScope,
 } from './agents/thread-caveman-state.js';
-import type { ThreadStateOptions } from './agents/thread-caveman-state.js';
+import type { PendingMemoryScopeWrites, ThreadMemoryScopeOptions } from './agents/thread-caveman-state.js';
 import { createDynamicTools, createToolHooks } from './agents/tools.js';
 import type { PostToolObserver, ToolLike } from './agents/tools.js';
 
@@ -952,12 +952,14 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     ...(config?.scopes ?? []),
     ...(knowledgeOption === true && !(config?.scopes ?? []).length ? [`org:${LOCAL_KNOWLEDGE_ORG_ID}`] : []),
   ];
-  const threadState: ThreadStateOptions = {
-    recallScopes: createThreadRecallScopes(),
-    newThreadRecallScope: () =>
+  // Per-controller map of in-flight/failed memoryScope writes, shared between session creation and memory resolution.
+  const pendingMemoryScopeWrites: PendingMemoryScopeWrites = new Map();
+  const memoryScopeOptions: ThreadMemoryScopeOptions = {
+    newThreadMemoryScope: () =>
       !config?.disableSettingsOmSeed && loadSettings(config?.settingsPath).preferences.isolatedNewThreads
         ? 'thread'
         : 'resource',
+    pendingWrites: pendingMemoryScopeWrites,
   };
   // Read through the controller: mounted on a parent Mastra, threads live in that Mastra's storage.
   const readThreadMetadata = async (threadId: string) => {
@@ -970,7 +972,6 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
           disableSettingsOmSeed: config?.disableSettingsOmSeed,
           embedder,
           embedderOptions: config?.embedderOptions,
-          recallScopes: threadState.recallScopes,
         })
       : undefined;
   const memory =
@@ -981,7 +982,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         (dynamicMemory &&
           Object.assign(
             withCredentialTenantPreparation(
-              withThreadRecallScope(dynamicMemory, readThreadMetadata, threadState.recallScopes),
+              withThreadMemoryScope(dynamicMemory, readThreadMetadata, pendingMemoryScopeWrites),
             ),
             {
               settled: dynamicMemory.settled,
@@ -2025,14 +2026,30 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         },
   });
 
+  const controllerStartedAt = new Date();
+  const stampStartupScope = (session: Session<MastraCodeState>) =>
+    stampStartupThreadMemoryScope(
+      session as unknown as Session<Record<string, unknown>>,
+      controllerStartedAt,
+      memoryScopeOptions,
+    );
   controller.onSessionCreated(session => {
     liveSessions.add(session);
+    sessionPendingMemoryScopeWrites.set(session, pendingMemoryScopeWrites);
+    if (typeof session.subscribe === 'function') {
+      attachThreadMemoryScopePersistence(session as unknown as Session<Record<string, unknown>>, memoryScopeOptions);
+    }
+    // When cross-agent signals are off, no blocking peer-claim listener runs; start the startup
+    // stamp here so pendingMemoryScopeWrites tracks it before createSession() returns.
+    if (!useCrossAgentSignals) {
+      void stampStartupScope(session).catch(error => {
+        console.warn('Failed to save startup thread memory scope:', error);
+      });
+    }
   });
   controller.onSessionDeleted(session => {
     liveSessions.delete(session);
   });
-
-  const controllerStartedAt = new Date();
   const sessionPeerCleanup = new WeakMap<Session<MastraCodeState>, () => void>();
   // Thread ownership advertisement is part of experimental cross-agent
   // communication: without it, sessions never claim or advertise their thread to
@@ -2042,15 +2059,15 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   if (useCrossAgentSignals) {
     controller.onSessionCreated(
       async session => {
-        // Give a new startup thread its recall scope before it is claimed, so a peer can't wake it
-        // with shared memory first.
-        await applyRecallScopeToStartupThread(
-          session as unknown as Session<Record<string, unknown>>,
-          controllerStartedAt,
-          threadState,
-        ).catch(() => {
-          // Don't crash startup if storage hiccups. The thread's first run reads its scope from storage.
-        });
+        // Stamp a fresh startup thread before peer claims advertise it; if stamping fails, skip
+        // claiming only that unstamped startup thread while keeping peer discovery active for the session.
+        let startupStamped = true;
+        try {
+          await stampStartupScope(session);
+        } catch (error) {
+          startupStamped = false;
+          console.warn('Failed to save startup thread memory scope:', error);
+        }
         const advertisement = createSessionThreadAdvertisement({
           session,
           controller,
@@ -2058,7 +2075,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         });
         sessionPeerCleanup.set(session, () => advertisement.close());
         const initialThreadId = session.thread.getId();
-        if (initialThreadId) {
+        if (initialThreadId && startupStamped) {
           // This listener blocks session creation, so bound the initial claim:
           // an unsettled PubSub subscription must not hang createSession().
           // The claim keeps settling in the background either way.
@@ -2109,8 +2126,6 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   return {
     controller: controller,
     storage,
-    threadState,
-    controllerStartedAt,
     storageMaintenance,
     createKnowledgeInspector: (session: Session<MastraCodeState>, knowledgeKey?: string) =>
       createScopedKnowledgeInspector({
@@ -2246,6 +2261,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
  */
 export type MastraCodeAgentController = Awaited<ReturnType<typeof createMastraCodeAgentController>>;
 
+// Maps sessions minted by createMastraCodeAgentController to their controller's pending
+// memoryScope writes without widening MastraCodeAgentController or wireSessionConcerns.
+const sessionPendingMemoryScopeWrites = new WeakMap<Session<MastraCodeState>, PendingMemoryScopeWrites>();
+
 /**
  * Wires the session-scoped concerns MastraCode layers on top of a Session:
  * hookManager thread-id sync, GitHub PR polling for the current thread, and
@@ -2257,7 +2276,6 @@ export type MastraCodeAgentController = Awaited<ReturnType<typeof createMastraCo
 export async function wireSessionConcerns(
   base: Pick<MastraCodeAgentController, 'hookManager' | 'githubSignals' | 'setActiveSession'>,
   session: Session<MastraCodeState>,
-  threadState?: ThreadStateOptions,
 ): Promise<void> {
   const { hookManager, githubSignals } = base;
   base.setActiveSession(session);
@@ -2302,8 +2320,9 @@ export async function wireSessionConcerns(
   // Persist MastraCode-owned /om settings per-thread (mastracode-only concern;
   // intentionally not in core's controller loadThreadMetadata).
   const omThreadStateSession = session as unknown as Session<Record<string, unknown>>;
-  attachOMThreadStatePersistence(omThreadStateSession, threadState);
-  await restoreOMThreadStateForCurrentThread(omThreadStateSession).catch(() => {
+  const pendingWrites = sessionPendingMemoryScopeWrites.get(session);
+  attachOMThreadStatePersistence(omThreadStateSession, pendingWrites);
+  await restoreOMThreadStateForCurrentThread(omThreadStateSession, pendingWrites).catch(() => {
     // Persistence is best-effort; don't crash startup if storage hiccups.
   });
 }
@@ -2336,15 +2355,7 @@ export async function bootLocalAgentController(config?: MastraCodeConfig) {
     createInitialThread: config?.createInitialThread,
     resumeLatestThread: config?.resumeLatestThread,
   });
-  await wireSessionConcerns(base, session, base.threadState);
-  // A session's first thread is created inside createSession(), before thread_created is subscribed.
-  await applyRecallScopeToStartupThread(
-    session as unknown as Session<Record<string, unknown>>,
-    base.controllerStartedAt,
-    base.threadState,
-  ).catch(() => {
-    // Don't crash startup if storage hiccups. The thread's first run reads its scope from storage.
-  });
+  await wireSessionConcerns(base, session);
   // Knowledge is opt-in: only touch Knowledge storage when a runtime is configured, and never let
   // an incompatible or failing Knowledge store stop the agent from starting.
   let knowledgeInspector: Awaited<ReturnType<typeof base.createKnowledgeInspector>>;

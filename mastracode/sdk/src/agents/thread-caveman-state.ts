@@ -1,11 +1,36 @@
 import type { AgentControllerRequestContext, AgentControllerThread, Session } from '@mastra/core/agent-controller';
-import type { RequestContext } from '@mastra/core/request-context';
+import { RequestContext } from '@mastra/core/request-context';
+
+/** Where a thread's memory reaches: `'thread'` keeps observations and recall inside it. */
+export type MemoryScope = 'thread' | 'resource';
+
+const isMemoryScope = (value: unknown): value is MemoryScope => value === 'thread' || value === 'resource';
+
+/** Reads a stored thread's metadata: undefined when no thread is stored with the id. */
+export type ReadThreadMetadata = (threadId: string) => Promise<Record<string, unknown> | undefined>;
+
+/** In-flight or failed `memoryScope` write tracked per controller so runs never bypass an unfinished or failed stamp. */
+export interface PendingMemoryScopeWrite {
+  promise: Promise<void>;
+  retry: () => Promise<void>;
+}
+
+export type PendingMemoryScopeWrites = Map<string, PendingMemoryScopeWrite>;
+
+export interface ThreadMemoryScopeOptions {
+  /** Memory scope given to a newly created thread. */
+  newThreadMemoryScope: () => MemoryScope;
+  /** Per-controller map of in-flight or failed scope writes. */
+  pendingWrites?: PendingMemoryScopeWrites;
+}
 
 interface ThreadStateSetting {
   key: string;
   isValid(value: unknown): boolean;
   seedMissingFromCurrentState?: boolean;
   clearValueWhenMissing?: unknown;
+  /** Default true. Set false for immutable per-thread metadata stamped on creation instead of on `state_changed`. */
+  persistOnStateChange?: boolean;
 }
 
 const THREAD_STATE_SETTINGS: ThreadStateSetting[] = [
@@ -25,7 +50,47 @@ const THREAD_STATE_SETTINGS: ThreadStateSetting[] = [
       Array.isArray(value) && value.every(item => typeof item === 'string'),
     clearValueWhenMissing: [],
   },
+  {
+    key: 'memoryScope',
+    isValid: isMemoryScope,
+    clearValueWhenMissing: 'resource',
+    persistOnStateChange: false,
+  },
 ];
+
+function trackMemoryScopeWrite(
+  pendingWrites: PendingMemoryScopeWrites | undefined,
+  threadId: string,
+  write: () => Promise<void>,
+): Promise<void> {
+  const promise = write();
+  if (!pendingWrites) return promise;
+  const entry: PendingMemoryScopeWrite = { promise, retry: write };
+  pendingWrites.set(threadId, entry);
+  // Only delete once the write commits. A failed write stays tracked so the next run retries it
+  // and fails closed if storage writes are still failing, rather than opening shared recall.
+  void promise.then(
+    () => {
+      if (pendingWrites.get(threadId) === entry) pendingWrites.delete(threadId);
+    },
+    () => {},
+  );
+  return promise;
+}
+
+async function flushMemoryScopeWrite(
+  pendingWrites: PendingMemoryScopeWrites | undefined,
+  threadId: string,
+): Promise<void> {
+  const entry = pendingWrites?.get(threadId);
+  if (!entry) return;
+  try {
+    await entry.promise;
+  } catch {
+    await entry.retry();
+    if (pendingWrites?.get(threadId) === entry) pendingWrites.delete(threadId);
+  }
+}
 
 function getStateValue(session: Session<Record<string, unknown>>, setting: ThreadStateSetting): unknown {
   const value = session.state.get()[setting.key];
@@ -37,6 +102,32 @@ function stateValuesEqual(left: unknown, right: unknown): boolean {
     return left.length === right.length && left.every((item, index) => item === right[index]);
   }
   return left === right;
+}
+
+function sourceThreadIdOf(metadata: Record<string, unknown> | undefined): string | undefined {
+  const clone = metadata?.clone;
+  if (clone && typeof clone === 'object' && 'sourceThreadId' in clone && typeof clone.sourceThreadId === 'string') {
+    return clone.sourceThreadId;
+  }
+  return metadata?.forkedSubagent === true && typeof metadata.parentThreadId === 'string'
+    ? metadata.parentThreadId
+    : undefined;
+}
+
+/**
+ * Resolves a thread's stored `memoryScope`, walking `clone.sourceThreadId` / forked subagent
+ * `parentThreadId` links until a stamped ancestor is found (or defaulting to `'resource'`).
+ */
+async function readMemoryScope(
+  threadId: string,
+  readMetadata: ReadThreadMetadata,
+  visited = new Set<string>(),
+): Promise<MemoryScope> {
+  visited.add(threadId);
+  const metadata = await readMetadata(threadId);
+  if (isMemoryScope(metadata?.memoryScope)) return metadata.memoryScope;
+  const sourceId = sourceThreadIdOf(metadata);
+  return sourceId && !visited.has(sourceId) ? readMemoryScope(sourceId, readMetadata, visited) : 'resource';
 }
 
 async function findThread(
@@ -53,7 +144,14 @@ async function findThread(
  * - Otherwise, persist the current session.state value to the thread so future
  *   sessions see the user's last-selected setting.
  */
-async function restoreSettingsForThread(session: Session<Record<string, unknown>>, threadId: string): Promise<void> {
+async function restoreSettingsForThread(
+  session: Session<Record<string, unknown>>,
+  threadId: string,
+  pendingWrites?: PendingMemoryScopeWrites,
+): Promise<void> {
+  await flushMemoryScopeWrite(pendingWrites, threadId).catch(() => {
+    // Keep restore best-effort; a failed scope write stays tracked and fails closed on the next run.
+  });
   const thread = await findThread(session, threadId);
   if (session.thread.getId() !== threadId) return;
 
@@ -97,195 +195,111 @@ async function restoreSettingsForThread(session: Session<Record<string, unknown>
   }
 }
 
-/** Where a thread's memory reaches: thread keeps its observations and recall inside it. */
-export type RecallScope = 'thread' | 'resource';
-
-const RECALL_SCOPE_KEY = 'recallScope';
-
-const isRecallScope = (value: unknown): value is RecallScope => value === 'thread' || value === 'resource';
-
-/**
- * One controller's loaded thread recall scopes, by thread id. A thread's scope is fixed when it is
- * created, so an entry only goes away when the thread is deleted. A promise stands in while a new
- * clone's source scope is being read. Thread ids are only unique within one storage, so each
- * controller keeps its own map.
- */
-export class ThreadRecallScopes extends Map<string, RecallScope | Promise<RecallScope>> {
-  /**
-   * Counts, per thread id, the times a thread's known scope was dropped (the thread was deleted, or
-   * a clone's source lookup failed), so a scope read that started before isn't cached after.
-   */
-  readonly invalidations = new Map<string, number>();
-
-  /** Drops a thread's scope and invalidates scope reads already in flight for it. */
-  invalidate(threadId: string): void {
-    this.delete(threadId);
-    this.invalidations.set(threadId, (this.invalidations.get(threadId) ?? 0) + 1);
-  }
-}
-
-export function createThreadRecallScopes(): ThreadRecallScopes {
-  return new ThreadRecallScopes();
-}
-
-export interface ThreadStateOptions {
-  recallScopes: ThreadRecallScopes;
-  /** The recall scope a new thread is created with. */
-  newThreadRecallScope: () => RecallScope;
-}
-
-/** Reads a stored thread's metadata: undefined when no thread is stored with the id. */
-export type ReadThreadMetadata = (threadId: string) => Promise<Record<string, unknown> | undefined>;
-
-/** The recall scope loaded for a thread, or undefined before a run has loaded it. */
-export function getThreadRecallScope(
-  recallScopes: ThreadRecallScopes | undefined,
-  threadId: string | null | undefined,
-): RecallScope | undefined {
-  const scope = threadId ? recallScopes?.get(threadId) : undefined;
-  return typeof scope === 'string' ? scope : undefined;
-}
-
-/** The thread a clone or forked subagent was copied from. */
-function sourceThreadIdOf(metadata: Record<string, unknown> | undefined): string | undefined {
-  const clone = metadata?.clone;
-  const cloneSource =
-    clone && typeof clone === 'object' ? (clone as { sourceThreadId?: unknown }).sourceThreadId : undefined;
-  if (typeof cloneSource === 'string') return cloneSource;
-  return metadata?.forkedSubagent === true && typeof metadata.parentThreadId === 'string'
-    ? metadata.parentThreadId
-    : undefined;
-}
-
-/**
- * A thread's recall scope: the loaded one, else its stored metadata, else the scope of the thread
- * it was cloned or forked from, else resource (threads created before the setting existed, and
- * threads whose source is gone). A storage error rejects instead of falling back to shared memory.
- */
-async function resolveRecallScope(
-  recallScopes: ThreadRecallScopes,
-  threadId: string,
-  readMetadata: ReadThreadMetadata,
-  visited = new Set<string>(),
-): Promise<RecallScope> {
-  const loaded = recallScopes.get(threadId);
-  if (loaded !== undefined) return loaded;
-  visited.add(threadId);
-  const metadata = await readMetadata(threadId);
-  const stored = metadata?.[RECALL_SCOPE_KEY];
-  if (isRecallScope(stored)) return stored;
-  const sourceThreadId = sourceThreadIdOf(metadata);
-  return sourceThreadId && !visited.has(sourceThreadId)
-    ? resolveRecallScope(recallScopes, sourceThreadId, readMetadata, visited)
-    : 'resource';
-}
-
-/**
- * Wraps a memory resolver so the recall scope of the thread a run is bound to is loaded before
- * memory resolves. Memory reads it with getThreadRecallScope.
- */
-export function withThreadRecallScope<T>(
-  resolve: (ctx: { requestContext: RequestContext }) => T,
-  readMetadata: ReadThreadMetadata,
-  recallScopes: ThreadRecallScopes,
-) {
-  return async (ctx: { requestContext: RequestContext }): Promise<T> => {
-    const threadId = (
-      ctx.requestContext.get('controller') as Pick<AgentControllerRequestContext, 'threadId'> | undefined
-    )?.threadId;
-    if (threadId && getThreadRecallScope(recallScopes, threadId) === undefined) {
-      const invalidations = recallScopes.invalidations.get(threadId);
-      const scope = await resolveRecallScope(recallScopes, threadId, readMetadata);
-      // A scope registered by thread creation while this read ran wins, and a thread deleted
-      // meanwhile isn't cached.
-      if (!recallScopes.has(threadId) && recallScopes.invalidations.get(threadId) === invalidations) {
-        recallScopes.set(threadId, scope);
-      }
-      // A clone created while this read ran: wait for its source's scope.
-      await recallScopes.get(threadId);
-    }
-    return resolve(ctx);
-  };
-}
-
-/**
- * Fixes a new thread's recall scope and stamps it on the thread's metadata: a clone or forked
- * subagent keeps its source's scope, any other new thread takes newThreadRecallScope. The scope is
- * registered before thread_created returns, so the thread's first run already uses it.
- *
- * Isolated scopes are written, and so is a clone's shared scope, so a clone doesn't follow its
- * source's id after the source is deleted. Other shared threads need no write: a thread with no
- * stored scope shares memory. If a write is lost, the thread keeps its scope in this process, but a
- * later process reads it like a thread created before the setting existed.
- */
-function applyNewThreadRecallScope(
+async function persistCreatedThreadMemoryScope(
   session: Session<Record<string, unknown>>,
   thread: Pick<AgentControllerThread, 'id' | 'metadata'>,
-  { recallScopes, newThreadRecallScope }: ThreadStateOptions,
+  capturedScope: MemoryScope,
 ): Promise<void> {
-  const stored = thread.metadata?.[RECALL_SCOPE_KEY];
-  if (isRecallScope(stored)) {
-    recallScopes.set(thread.id, stored);
-    return Promise.resolve();
+  const stored = thread.metadata?.memoryScope;
+  let scope: MemoryScope;
+  if (isMemoryScope(stored)) {
+    scope = stored;
+  } else {
+    const sourceId = sourceThreadIdOf(thread.metadata);
+    scope = sourceId
+      ? await readMemoryScope(sourceId, async id => (await session.thread.getById({ threadId: id }))?.metadata)
+      : capturedScope;
   }
-  const sourceThreadId = sourceThreadIdOf(thread.metadata);
-  if (!sourceThreadId) {
-    const scope = newThreadRecallScope();
-    recallScopes.set(thread.id, scope);
-    return scope === 'thread' ? writeRecallScope(session, thread.id, scope) : Promise.resolve();
+  // Use setSettingsOn (which rejects on storage write failure) bound to the originating thread id
+  // so a failed write fails closed and a rapid switch never stamps another thread.
+  await session.thread.setSettingsOn({ threadId: thread.id, settings: { memoryScope: scope } });
+  if (session.thread.getId() === thread.id) {
+    await session.state.set({ memoryScope: scope });
   }
-  const readMetadata: ReadThreadMetadata = async threadId =>
-    (await session.thread.getById({ threadId }))?.metadata ?? undefined;
-  const pending = resolveRecallScope(recallScopes, sourceThreadId, readMetadata);
-  recallScopes.set(thread.id, pending);
-  return pending.then(
-    scope => {
-      if (recallScopes.get(thread.id) !== pending) return; // deleted meanwhile
-      recallScopes.set(thread.id, scope);
-      return writeRecallScope(session, thread.id, scope);
-    },
-    error => {
-      // The clone's first run reads its scope from storage instead.
-      if (recallScopes.get(thread.id) === pending) recallScopes.invalidate(thread.id);
-      throw error;
-    },
-  );
-}
-
-function writeRecallScope(
-  session: Session<Record<string, unknown>>,
-  threadId: string,
-  scope: RecallScope,
-): Promise<void> {
-  return session.thread.setSettingOn({ threadId, key: RECALL_SCOPE_KEY, value: scope });
 }
 
 /**
- * Gives the current thread a new thread's recall scope when it was created at or after
- * createdSince. The startup thread is created before the thread_created subscription exists. A
- * thread this controller already has a scope for keeps it, such as one resumed in a new session.
- * When the thread can't be read and new threads are isolated, it is isolated in this process, so
- * a storage hiccup at startup doesn't give a new isolated thread shared memory.
+ * Stamps `memoryScope` on a newly created startup thread before `createSession()` resolves (and
+ * before peer ownership claims advertise the thread). Leaves resumed/older threads untouched.
  */
-export async function applyRecallScopeToStartupThread(
+export async function stampStartupThreadMemoryScope(
   session: Session<Record<string, unknown>>,
   createdSince: Date,
-  options: ThreadStateOptions,
+  options: ThreadMemoryScopeOptions,
 ): Promise<void> {
   const threadId = session.thread.getId();
-  if (!threadId || options.recallScopes.has(threadId)) return;
-  let thread: Awaited<ReturnType<typeof session.thread.getById>>;
-  try {
-    thread = await session.thread.getById({ threadId });
-  } catch (error) {
-    if (!options.recallScopes.has(threadId) && options.newThreadRecallScope() === 'thread') {
-      options.recallScopes.set(threadId, 'thread');
+  if (!threadId) return;
+  // Capture the preference at creation time so a retry after a failed write keeps the same scope
+  // even if the user toggles the setting before storage recovers.
+  const capturedScope = options.newThreadMemoryScope();
+  await trackMemoryScopeWrite(options.pendingWrites, threadId, async () => {
+    const thread = await session.thread.getById({ threadId });
+    if (!thread?.createdAt || isMemoryScope(thread.metadata?.memoryScope)) return;
+    if (new Date(thread.createdAt).getTime() < createdSince.getTime()) return;
+    await session.thread.setSettingsOn({ threadId, settings: { memoryScope: capturedScope } });
+    if (session.thread.getId() === threadId) {
+      await session.state.set({ memoryScope: capturedScope });
     }
-    throw error;
-  }
-  if (options.recallScopes.has(threadId)) return;
-  if (!thread || new Date(thread.createdAt).getTime() < createdSince.getTime()) return;
-  await applyNewThreadRecallScope(session, thread, options);
+  });
+}
+
+/**
+ * Subscribes a session to stamp `memoryScope` on every created/cloned thread and clean up tracked
+ * writes when a thread is deleted. Attached from `controller.onSessionCreated` so direct SDK
+ * sessions get the same isolation as `wireSessionConcerns` sessions.
+ */
+export function attachThreadMemoryScopePersistence(
+  session: Session<Record<string, unknown>>,
+  options: ThreadMemoryScopeOptions,
+): void {
+  session.subscribe(event => {
+    if (event.type === 'thread_deleted') {
+      options.pendingWrites?.delete(event.threadId);
+      return;
+    }
+    if (event.type === 'thread_created') {
+      // Capture the preference at creation time so retries preserve the scope the thread was created with.
+      const capturedScope = options.newThreadMemoryScope();
+      void trackMemoryScopeWrite(options.pendingWrites, event.thread.id, () =>
+        persistCreatedThreadMemoryScope(session, event.thread, capturedScope),
+      ).catch(error => {
+        console.warn(`Failed to save the memory scope of thread ${event.thread.id}`, error);
+      });
+    }
+  });
+}
+
+/**
+ * Awaits the thread's persisted `memoryScope` before dynamic memory resolves, because
+ * MastraCode's thread-state restore is fire-and-forget and peer-woken or forked threads may run
+ * without becoming the session's active thread. Rejects on storage errors instead of falling back
+ * to shared memory.
+ */
+export function withThreadMemoryScope<T>(
+  resolve: (ctx: { requestContext: RequestContext }) => T,
+  readMetadata: ReadThreadMetadata,
+  pendingWrites?: PendingMemoryScopeWrites,
+) {
+  return async (ctx: { requestContext: RequestContext }): Promise<T> => {
+    const controller = ctx.requestContext.get('controller') as
+      | AgentControllerRequestContext<Record<string, unknown>>
+      | undefined;
+    const threadId = controller?.threadId;
+    if (!threadId) return resolve(ctx);
+
+    await flushMemoryScopeWrite(pendingWrites, threadId);
+    const scope = await readMemoryScope(threadId, readMetadata);
+    if (controller.getState?.()?.memoryScope === scope) return resolve(ctx);
+
+    const requestContext = new RequestContext(ctx.requestContext.entries());
+    const baseState = controller.getState?.() ?? {};
+    requestContext.set('controller', {
+      ...controller,
+      state: { ...baseState, memoryScope: scope },
+      getState: () => ({ ...(controller.getState?.() ?? {}), memoryScope: scope }),
+    });
+    return resolve({ requestContext });
+  };
 }
 
 /**
@@ -298,21 +312,12 @@ export async function applyRecallScopeToStartupThread(
  */
 export function attachOMThreadStatePersistence(
   session: Session<Record<string, unknown>>,
-  options?: ThreadStateOptions,
+  pendingWrites?: PendingMemoryScopeWrites,
 ): void {
   session.subscribe(event => {
-    if (event.type === 'thread_created' && options) {
-      void applyNewThreadRecallScope(session, event.thread, options).catch(error => {
-        console.warn(`Failed to save the memory scope of thread ${event.thread.id}`, error);
-      });
-    }
-    if (event.type === 'thread_deleted' && options) {
-      // A new thread can reuse the id.
-      options.recallScopes.invalidate(event.threadId);
-    }
     if (event.type === 'thread_changed' || event.type === 'thread_created') {
       const threadId = event.type === 'thread_changed' ? event.threadId : event.thread.id;
-      void restoreSettingsForThread(session, threadId).catch(() => {
+      void restoreSettingsForThread(session, threadId, pendingWrites).catch(() => {
         // Persistence is best-effort; don't crash the TUI if storage hiccups.
       });
       return;
@@ -320,6 +325,7 @@ export function attachOMThreadStatePersistence(
 
     if (event.type === 'state_changed') {
       for (const setting of THREAD_STATE_SETTINGS) {
+        if (setting.persistOnStateChange === false) continue;
         if (!event.changedKeys.includes(setting.key)) continue;
         const value = event.state[setting.key];
         if (!setting.isValid(value)) continue;
@@ -336,8 +342,11 @@ export function attachOMThreadStatePersistence(
  * thread. Called once at TUI startup after the initial thread is selected,
  * since the subscription set up later misses the startup `thread_changed` event.
  */
-export async function restoreOMThreadStateForCurrentThread(session: Session<Record<string, unknown>>): Promise<void> {
+export async function restoreOMThreadStateForCurrentThread(
+  session: Session<Record<string, unknown>>,
+  pendingWrites?: PendingMemoryScopeWrites,
+): Promise<void> {
   const threadId = session.thread.getId();
   if (!threadId) return;
-  await restoreSettingsForThread(session, threadId);
+  await restoreSettingsForThread(session, threadId, pendingWrites);
 }
