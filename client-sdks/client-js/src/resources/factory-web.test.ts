@@ -39,6 +39,9 @@ describe('FactoryWeb resource', () => {
     await web.saveProviderKey('open ai', { key: 'k', scope: 'user' });
     await web.removeProviderKey('openai', 'org');
     await web.pollProviderOAuth('anthropic', 'o1');
+    await web.startProviderOAuth('anthropic', { mode: 'paste-code', addAccount: true });
+    await web.startProviderOAuth('anthropic', { accountId: 'acc 1', scope: 'org' });
+    await web.removeProviderAccount('anthropic', 'acc 1', 'org');
     await web.voiceSettings('fp-1');
     await web.workspaceTree('/ws', 'src');
     await web.workspacePatches('/ws', 'branch');
@@ -57,6 +60,9 @@ describe('FactoryWeb resource', () => {
       ['PUT', '/web/config/providers/open%20ai/key', JSON.stringify({ key: 'k', scope: 'user' })],
       ['DELETE', '/web/config/providers/openai/key?scope=org', undefined],
       ['POST', '/web/config/providers/anthropic/oauth/poll', JSON.stringify({ sessionId: 'o1' })],
+      ['POST', '/web/config/providers/anthropic/oauth/start', JSON.stringify({ mode: 'paste-code', addAccount: true })],
+      ['POST', '/web/config/providers/anthropic/oauth/start', JSON.stringify({ accountId: 'acc 1', scope: 'org' })],
+      ['DELETE', '/web/config/providers/anthropic/oauth/accounts/acc%201?scope=org', undefined],
       ['GET', '/web/voice/settings?factoryId=fp-1', undefined],
       ['GET', '/web/workspace/tree?workspacePath=%2Fws&path=src', undefined],
       ['GET', '/web/workspace/changes/patches?workspacePath=%2Fws&scope=branch', undefined],

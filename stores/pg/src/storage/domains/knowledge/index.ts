@@ -189,11 +189,6 @@ export class KnowledgePG extends KnowledgeStorage {
       this.#sequences = new PgKnowledgeSequences({
         client,
         schemaName,
-        readable: async (id, read) => {
-          // getPage returns a deleted page too; a sequence reads only through a live one.
-          const page = await this.#pages.getPage({ id, read });
-          return !!page && !page.deletedAt;
-        },
       });
     }
   }
@@ -269,7 +264,7 @@ export class KnowledgePG extends KnowledgeStorage {
       const client = new TransactionDbClient(tx);
       if (this.#importers) await new PgKnowledgeImporters({ client, schemaName: this.#schemaName }).clearOnReset();
       const sequences = this.#sequences
-        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName, readable: async () => false })
+        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName })
         : undefined;
       await sequences?.dropOnReset();
       await resetPgKnowledgePagesSchema(client, this.#schemaName);
@@ -278,8 +273,7 @@ export class KnowledgePG extends KnowledgeStorage {
   }
 
   async dangerouslyClearAll(): Promise<void> {
-    await this.#sequences?.clearAll();
-    await this.#pages.clearAll();
+    await this.#pages.clearAll(this.#sequences?.clearTables);
   }
 
   /**
@@ -482,6 +476,11 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['listPageBodyLinkSources']>[0],
   ): ReturnType<KnowledgePageStore['listPageBodyLinkSources']> {
     return this.#pages.listPageBodyLinkSources(input);
+  }
+  override listPageBodyLinkSourcesByRef(
+    input: Parameters<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>> {
+    return this.#pages.listPageBodyLinkSourcesByRef(input);
   }
 
   override countPageLinks(

@@ -33,7 +33,8 @@ const BendingChevron = createCentralIcon('DisclosureChevron', () => (
 ));
 
 // Tailwind needs static class names, so map instead of interpolating.
-const bendTransition = 'transition-[--disclosure-chevron-bend] duration-normal ease-out-custom';
+// Color too, so a hover color on the chevron fades instead of replacing the bend's transition.
+const bendTransition = 'transition-[--disclosure-chevron-bend,color] duration-normal ease-out-custom';
 
 const base = {
   down: `${bendTransition} [--disclosure-chevron-bend:1]`,

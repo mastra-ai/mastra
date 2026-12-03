@@ -5,6 +5,9 @@ import type { KnowledgePageStore } from './pages';
 import { InMemoryKnowledgePageStore } from './pages-inmemory';
 import { InMemoryKnowledgeSequencesStorage } from './sequences-inmemory';
 
+/** Page store calls that only read. */
+const READ_ONLY = /^(get|list|search|count|find)[A-Z]/;
+
 export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   readonly #pageStore = new InMemoryKnowledgePageStore();
   readonly #importers = new InMemoryKnowledgeImportersStorage();
@@ -121,6 +124,11 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     input: Parameters<NonNullable<KnowledgeStorage['findPagesByNames']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
     return this.#pageStore.findPagesByNames(input);
+  }
+  override listPageBodyLinkSourcesByRef(
+    input: Parameters<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>> {
+    return this.#pageStore.listPageBodyLinkSourcesByRef(input);
   }
 
   override findPagesByName(
@@ -289,6 +297,8 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
         }
         const value = Reflect.get(target, property, target);
         if (typeof value !== 'function' || !(property in target.#pageStore)) return value;
+        // A read changes nothing, so it needs no snapshot to roll back.
+        if (typeof property === 'string' && READ_ONLY.test(property)) return value.bind(target);
         return (...args: unknown[]) => target.#savepoint(() => value.apply(target, args));
       },
     });

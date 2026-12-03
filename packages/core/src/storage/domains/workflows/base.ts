@@ -20,6 +20,7 @@ import type {
   StoredWorkflowRun,
   StoredWorkflowRunHeader,
   WorkflowRunAppendHeader,
+  WorkflowRunAppendResult,
   WorkflowRunHeader,
 } from './journal';
 import type { StatePatchOp } from './state-patch';
@@ -86,6 +87,16 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * @experimental
    */
   supportsRunJournal(): boolean {
+    return false;
+  }
+
+  /**
+   * Whether `appendWorkflowRunEntries` applies a `headerPatch` in the same write as the append.
+   * Callers check it before passing one: an adapter written before the option existed ignores it.
+   * Without it, append first and then call `updateWorkflowRunHeader`, as two writes.
+   * @experimental
+   */
+  supportsAppendHeaderPatch(): boolean {
     return false;
   }
 
@@ -341,6 +352,15 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * marked `__continuationStarted`, and the run's state and request context stay as stored. With
    * `startGuard.previousStep`, that step's result is written too when it's still the one the
    * guard's event started, as `updateWorkflowResults` does.
+   *
+   * `headerPatch` (on stores whose `supportsAppendHeaderPatch()` is true, header-less appends only)
+   * patches the stored header in the same write, as `updateWorkflowRunHeader` would right after the
+   * append: only when the header's status matches the patch's `expectedStatus`, checked under the
+   * same lock as the guards, with `requestContext` merged into the patched header. The entries are
+   * appended either way. The result then says whether the patch was applied (`headerApplied`) and
+   * holds the header as stored after the write (`header`). A rejection by the guards or the fence
+   * (thrown) or by the append's own `expectedStatus` (null) writes neither, and so does a run that
+   * isn't stored (null).
    * @experimental
    */
   async appendWorkflowRunEntries(
@@ -357,7 +377,7 @@ export abstract class WorkflowsStorage extends StorageDomain {
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
     } & WorkflowRunAppendHeader,
-  ): Promise<{ lastSeq: number; runToken?: string } | null> {
+  ): Promise<WorkflowRunAppendResult | null> {
     throw runJournalNotSupportedError(this.constructor.name);
   }
 

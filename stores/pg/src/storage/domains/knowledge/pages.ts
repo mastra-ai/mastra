@@ -5,10 +5,13 @@ import {
   knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   knowledgePageKeyProblem,
+  compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
+  knowledgeSearchTermWeights,
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
 } from '@internal/core/knowledge-compat';
+import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -443,6 +446,69 @@ export function escapeLike(term: string): string {
   return term.replace(/[\\%_]/g, match => `\\${match}`);
 }
 
+let capitalsByLower: Map<string, string> | undefined;
+
+/**
+ * For each lowercase letter, the non-ASCII characters JavaScript lowercases to it (á ← Á,
+ * в ← В, k ← the Kelvin sign…). Cased scripts all sit below U+20000. İ lowercases to two
+ * characters and is handled in {@link knowledgeSearchRegex}.
+ */
+function nonAsciiCapitalsByLower(): Map<string, string> {
+  if (!capitalsByLower) {
+    capitalsByLower = new Map();
+    for (let cp = 0x80; cp < 0x20000; cp++) {
+      const char = String.fromCodePoint(cp);
+      const lower = char.toLowerCase();
+      if (lower !== char && [...lower].length === 1)
+        capitalsByLower.set(lower, (capitalsByLower.get(lower) ?? '') + char);
+    }
+    // JavaScript lowercases Σ to ς at the end of a word, so a query's ς can match a stored Σ too.
+    capitalsByLower.set('ς', 'Σ');
+  }
+  return capitalsByLower;
+}
+
+const DOTTED_CAPITAL_I = '\u0130';
+const COMBINING_DOT = '\u0307';
+
+/** One regular-expression piece matching `char`, or any stored character that lowercases to it. */
+function regexChar(char: string, extra = ''): string {
+  const set = (nonAsciiCapitalsByLower().get(char) ?? '') + extra;
+  if (set) return `[${char}${set}]`;
+  return /[\\^$.|?*+()[\]{}]/.test(char) ? `\\${char}` : char;
+}
+
+/**
+ * A regular expression, to test against `lower(column COLLATE "C")`, that matches where
+ * JavaScript's `column.toLowerCase().includes(word)` does (#31774), for a word already lowercased
+ * in JavaScript. Under `"C"`, `lower()` folds ASCII only, and other locales miss capitals such as
+ * the Kelvin sign; each word letter that a non-ASCII capital lowercases to becomes a class such as
+ * `[áÁ]`. The expression is bound as a parameter, so the SQL stays the same size whatever the
+ * query's script. İ lowercases to i plus a combining dot, so a word holding that pair, starting
+ * with the dot or ending in i gets alternatives where the stored İ stands for it. Each pair uses
+ * its own group, so all combinations fit in one expression whose size grows linearly with the word.
+ */
+export function knowledgeSearchRegex(word: string): string {
+  const chars = [...word];
+  let pattern = '';
+  for (let at = 0; at < chars.length; at++) {
+    const char = chars[at]!;
+    if (char === 'i' && chars[at + 1] === COMBINING_DOT) {
+      pattern += `(?:${DOTTED_CAPITAL_I}|${regexChar('i')}${COMBINING_DOT})`;
+      at++;
+      continue;
+    }
+    const takesDottedI = (char === COMBINING_DOT && at === 0) || (char === 'i' && at === chars.length - 1);
+    pattern += regexChar(char, takesDottedI ? DOTTED_CAPITAL_I : '');
+  }
+  return pattern;
+}
+
+/** `column`, lowercased for a {@link knowledgeSearchRegex} test. */
+function foldedColumn(column: string): string {
+  return `lower(COALESCE(${column}, '') COLLATE "C")`;
+}
+
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: string }).code === PG_UNIQUE_VIOLATION;
 }
@@ -462,7 +528,7 @@ export type PgPagePlaced = (
   tx: TxClient,
   pageId: string,
   from: string | null,
-  options?: { reposition?: boolean },
+  options?: { reposition?: boolean; actor?: string },
 ) => Promise<void>;
 
 export class PgKnowledgePages implements KnowledgePageStore {
@@ -564,11 +630,6 @@ export class PgKnowledgePages implements KnowledgePageStore {
         iso(event.at),
       ],
     );
-  }
-
-  async #lockPage(db: Queryable, id: string): Promise<KnowledgePage | null> {
-    const rows = await this.#rows(db, `SELECT * FROM ${this.#pages} WHERE "id" = $1 FOR UPDATE`, [id]);
-    return rows[0] ? toPage(rows[0]) : null;
   }
 
   async #requireLivePage(db: Queryable, id: string, lock = true): Promise<KnowledgePage> {
@@ -677,6 +738,20 @@ export class PgKnowledgePages implements KnowledgePageStore {
       [arriving.rootId ?? arriving.childrenOf, parentId, exceptId ?? null],
     );
     if (rows[0]) throw new core.KnowledgePageKeyConflictError(String(rows[0].key), parentId);
+  }
+
+  /**
+   * Locks two live pages in the one order every structural writer uses: an ancestor before its
+   * descendant (as marking a sequence and locking a subtree do), and otherwise the lower id first.
+   * `maybeAncestor` is the page that may sit above `other`; the pair comes back in argument order.
+   */
+  async #lockPair(db: Queryable, maybeAncestor: string, other: string): Promise<[KnowledgePage, KnowledgePage]> {
+    if (maybeAncestor < other || (await this.#isInSubtree(db, maybeAncestor, other))) {
+      const first = await this.#requireLivePage(db, maybeAncestor);
+      return [first, await this.#requireLivePage(db, other)];
+    }
+    const second = await this.#requireLivePage(db, other);
+    return [await this.#requireLivePage(db, maybeAncestor), second];
   }
 
   async #isInSubtree(db: Queryable, rootId: string, candidateId: string): Promise<boolean> {
@@ -1392,10 +1467,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (input.parentId === input.id) {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
-      // The parent before the page, as marking a sequence, merging and locking a subtree do, so a
-      // move can't hold its page while waiting on a parent that a writer of its children holds.
-      const parent = await this.#requireLivePage(tx, input.parentId);
-      const page = await this.#requireLivePage(tx, input.id);
+      const [parent, page] = await this.#lockPair(tx, input.parentId, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be moved`);
       if (input.key !== undefined) {
@@ -1480,12 +1552,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#tx(async tx => {
       if (input.sourceId === input.targetId)
         throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
-      // Lock in id order so two opposing merges can't deadlock.
-      const [firstId, secondId] = [input.sourceId, input.targetId].sort();
-      await this.#lockPage(tx, firstId!);
-      await this.#lockPage(tx, secondId!);
-      const source = await this.#requireLivePage(tx, input.sourceId, false);
-      const target = await this.#requireLivePage(tx, input.targetId, false);
+      const [target, source] = await this.#lockPair(tx, input.targetId, input.sourceId);
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
       if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
       if (await this.#isInSubtree(tx, source.id, target.id)) {
@@ -1517,7 +1584,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
           [source.id, target.id],
         );
         // Live children join the target's sequence, if it is one, after its items in their old order.
-        for (const child of moved) await this.#placed?.(tx, String(child.id), source.id, { reposition: true });
+        for (const child of moved)
+          await this.#placed?.(tx, String(child.id), source.id, {
+            reposition: true,
+            actor: input.provenance.author,
+          });
       } catch (error) {
         if (isUniqueViolation(error)) throw new KnowledgeConflictError(source.id);
         throw error;
@@ -1968,6 +2039,19 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    const refs = [...new Set(input.refs)];
+    const targets = [...new Set(input.toPageIds)];
+    if (!refs.length || !targets.length) return [];
+    const params = new Params();
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT DISTINCT "fromPageId" FROM ${this.#links} WHERE "toPageId" = ANY(${params.add(targets)}::text[]) AND "ref" = ANY(${params.add(refs)}::text[])`,
+      params.values,
+    );
+    return rows.map(row => String(row.fromPageId));
+  }
+
   /**
    * Every resolved link touching `ids` whose both ends are live and readable, one row per
    * (from, to, kind); no self-links. Note links go through the same visible-note rule as listNotes.
@@ -2271,59 +2355,114 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const words = knowledgeSearchWords(input.query);
     if (!words.length) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
-    const hits: KnowledgePageSearchHit[] = [];
 
-    {
+    // Builds the readable page and note sources, once to count word frequencies and once to rank.
+    const pageSource = () => {
       const params = new Params();
       const filter = new ReadFilter(input.read, params, this.#pages);
-      const patterns = words.map(word => params.add(`%${escapeLike(word)}%`));
-      const phrasePattern = params.add(`%${escapeLike(phrase)}%`);
+      const patterns = words.map(word => params.add(knowledgeSearchRegex(word)));
       const where = [`p."deletedAt" IS NULL`, `NOT p."isScope"`, filter.readable('s')];
       if (input.scopeIds?.length) where.push(`p."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
-      const anyField = patterns
-        .map(pattern => `(p."name" ILIKE ${pattern} OR p."description" ILIKE ${pattern} OR p."body" ILIKE ${pattern})`)
-        .join(' OR ');
-      where.push(`(${anyField})`);
-      const score = patterns
-        .map(
-          pattern =>
-            `(CASE WHEN p."name" ILIKE ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN p."description" ILIKE ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN p."body" ILIKE ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
-        )
-        .join(' + ');
-      const count = patterns
-        .map(
-          pattern =>
-            `(CASE WHEN p."name" ILIKE ${pattern} OR p."description" ILIKE ${pattern} OR p."body" ILIKE ${pattern} THEN 1 ELSE 0 END)`,
-        )
-        .join(' + ');
-      const tier = `CASE WHEN p."canonicalName" LIKE ${phrasePattern} THEN 0 ELSE 1 END`;
-      const rows = await this.#rows(
-        this.#client,
-        `SELECT p.* FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId" WHERE ${where.join(' AND ')} ORDER BY ${tier}, (${count}) DESC, (${score}) DESC, p."updatedAt" DESC, p."id" ASC LIMIT ${limit}`,
-        params.values,
+      const has = patterns.map(
+        pattern =>
+          `(${foldedColumn('p."name"')} ~ ${pattern} OR ${foldedColumn('p."description"')} ~ ${pattern} OR ${foldedColumn('p."body"')} ~ ${pattern})`,
       );
-      for (const row of rows) hits.push({ type: 'page', page: toPage(row) });
-    }
-    if (hits.length >= limit) return hits;
-
-    {
+      return {
+        params,
+        patterns,
+        has,
+        from: `${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId" WHERE ${where.join(' AND ')}`,
+      };
+    };
+    const noteSource = () => {
       const params = new Params();
       const filter = new ReadFilter(input.read, params, this.#pages);
       const extra = [`n."deletedAt" IS NULL`, `np."deletedAt" IS NULL`];
       if (input.scopeIds?.length) extra.push(`np."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
-      const noteHas = words.map(word => `n."text" ILIKE ${params.add(`%${escapeLike(word)}%`)}`);
-      extra.push(`(${noteHas.join(' OR ')})`);
-      const noteScore = noteHas.map(has => `(CASE WHEN ${has} THEN 1 ELSE 0 END)`).join(' + ');
+      const has = words.map(word => `${foldedColumn('n."text"')} ~ ${params.add(knowledgeSearchRegex(word))}`);
+      return { params, has, from: `${this.#visibleNotes(filter)} AND ${extra.join(' AND ')}` };
+    };
+
+    // How many searchable documents (pages and notes) there are, and how many contain each word.
+    const counts = (has: string[]) =>
+      ['COUNT(*)::int AS total', ...has.map((h, i) => `COUNT(*) FILTER (WHERE ${h})::int AS df${i}`)].join(', ');
+    const pageStats = pageSource();
+    const noteStats = noteSource();
+    const [pageCount] = await this.#rows(
+      this.#client,
+      `SELECT ${counts(pageStats.has)} FROM ${pageStats.from}`,
+      pageStats.params.values,
+    );
+    const [noteCount] = await this.#rows(
+      this.#client,
+      `SELECT ${counts(noteStats.has)} FROM ${noteStats.from}`,
+      noteStats.params.values,
+    );
+    const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
+    const weights = knowledgeSearchTermWeights(
+      words.map((_, i) => stat(pageCount, `df${i}`) + stat(noteCount, `df${i}`)),
+      stat(pageCount, 'total') + stat(noteCount, 'total'),
+    );
+    const sum = (has: string[], value: (i: number) => string | number) =>
+      has.map((h, i) => `(CASE WHEN ${h} THEN ${value(i)} ELSE 0 END)`).join(' + ');
+
+    const ranked: (KnowledgeSearchRank & { hit: KnowledgePageSearchHit })[] = [];
+    {
+      const { params, patterns, has, from } = pageSource();
+      const phrasePattern = params.add(`%${escapeLike(phrase)}%`);
+      const points = patterns
+        .map(
+          pattern =>
+            `(CASE WHEN ${foldedColumn('p."name"')} ~ ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${foldedColumn('p."description"')} ~ ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${foldedColumn('p."body"')} ~ ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
+        )
+        .join(' + ');
       const rows = await this.#rows(
         this.#client,
-        `SELECT ${this.#noteColumns()}, row_to_json(np) AS "pageJson" FROM ${this.#visibleNotes(filter)} AND ${extra.join(' AND ')} ORDER BY (${noteScore}) DESC, n."updatedAt" DESC, n."id" DESC LIMIT ${limit - hits.length}`,
+        `SELECT * FROM (SELECT p.*, CASE WHEN p."canonicalName" LIKE ${phrasePattern} THEN 0 ELSE 1 END AS "searchTier", (${sum(has, i => `${params.add(weights[i]!)}::int`)}) AS "searchScore", (${sum(has, () => 1)}) AS "searchMatched", (${points}) AS "searchPoints" FROM ${from} AND (${has.join(' OR ')})) ranked ORDER BY "searchTier", "searchScore" DESC, "searchMatched" DESC, "searchPoints" DESC, "updatedAt" DESC, "id" COLLATE "C" ASC LIMIT ${limit}`,
         params.values,
       );
       for (const row of rows) {
-        hits.push({ type: 'note', note: toNote(row), page: toPage(parseJson<Row>(row.pageJson)) });
+        const page = toPage(row);
+        ranked.push({
+          tier: Number(row.searchTier),
+          score: Number(row.searchScore),
+          matched: Number(row.searchMatched),
+          points: Number(row.searchPoints),
+          updatedAt: page.updatedAt,
+          type: 'page',
+          id: page.id,
+          hit: { type: 'page', page },
+        });
       }
     }
-    return hits;
+    {
+      const { params, has, from } = noteSource();
+      const score = sum(has, i => `${params.add(weights[i]!)}::int`);
+      const matched = sum(has, () => 1);
+      const rows = await this.#rows(
+        this.#client,
+        `SELECT ${this.#noteColumns()}, row_to_json(np) AS "pageJson", (${score}) AS "searchScore", (${matched}) AS "searchMatched" FROM ${from} AND (${has.join(' OR ')}) ORDER BY "searchScore" DESC, "searchMatched" DESC, n."updatedAt" DESC, n."id" COLLATE "C" ASC LIMIT ${limit}`,
+        params.values,
+      );
+      for (const row of rows) {
+        const note = toNote(row);
+        const matchedWords = Number(row.searchMatched);
+        ranked.push({
+          tier: 1,
+          score: Number(row.searchScore),
+          matched: matchedWords,
+          points: matchedWords * KNOWLEDGE_SEARCH_WEIGHTS.body,
+          updatedAt: note.updatedAt,
+          type: 'note',
+          id: note.id,
+          hit: { type: 'note', note, page: toPage(parseJson<Row>(row.pageJson)) },
+        });
+      }
+    }
+    return ranked
+      .sort(compareKnowledgeSearchHits)
+      .slice(0, limit)
+      .map(rank => rank.hit);
   }
 
   async listPageActivity(
@@ -2552,11 +2691,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   /** Deletes every row but keeps the tables and the schema-version marker. */
-  async clearAll(): Promise<void> {
+  /** `alsoClear` (qualified names) go in the same `TRUNCATE`, so either every table clears or none does. */
+  async clearAll(alsoClear: string[] = []): Promise<void> {
     const t = PG_KNOWLEDGE_PAGES_TABLES;
-    const tables = [t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages]
-      .map(name => this.#q(name))
-      .join(', ');
+    const tables = [
+      ...alsoClear,
+      ...[t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages].map(name => this.#q(name)),
+    ].join(', ');
     await this.#client.query(`TRUNCATE ${tables}`);
   }
 

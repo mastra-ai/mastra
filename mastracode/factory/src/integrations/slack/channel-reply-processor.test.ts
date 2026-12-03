@@ -4,8 +4,15 @@ import { factoryReplyInstructions, sessionLink } from './channel-reply-processor
 
 describe('factoryReplyInstructions', () => {
   it('tells a run with the reply tool that pull request links are posted for it', () => {
-    expect(factoryReplyInstructions({ canReply: true }).join('\n')).toContain("so don't post the link yourself");
-    expect(factoryReplyInstructions({ canReply: false }).join('\n')).not.toContain("so don't post the link yourself");
+    expect(factoryReplyInstructions({ canReply: true }).join('\n')).toContain("so don't post that link yourself");
+    expect(factoryReplyInstructions({ canReply: false }).join('\n')).not.toContain("so don't post that link yourself");
+  });
+
+  it('limits the posted-for-you rule to pull requests the run opens, so it links ones a card or side session opened', () => {
+    const text = factoryReplyInstructions({ canReply: true }).join('\n');
+    expect(text).toContain('When you open a pull request yourself, its link is posted to this thread for you');
+    expect(text).toContain('A pull request a work item or side session opened is not posted here: link it');
+    expect(text).not.toContain("so don't post the link yourself");
   });
 
   it('tells every channel run how to link GitHub, Linear and Factory references', () => {

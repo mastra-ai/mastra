@@ -8,8 +8,10 @@ import {
   FACTORY_JIRA_EVENTS,
   FACTORY_LINEAR_EVENTS,
   IDENTIFIER_RE,
+  phaseModelSchema,
 } from '@internal/factory-contract';
 import type {
+  PhaseModel,
   FactoryPhaseTool,
   BoardPhaseKind,
   FactoryGithubEventName,
@@ -29,7 +31,9 @@ import type {
 } from '@internal/factory-contract';
 import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
 import {
+  isAgentId,
   isBoardIdentifier,
+  isMiscasedCodeAgentId,
   MAX_ROLE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   MAX_TOOL_NAME_LENGTH,
@@ -76,7 +80,7 @@ const BOARD_EVENT_NAMES: Readonly<Record<BoardEventIntegration, readonly string[
   incidentio: FACTORY_INCIDENTIO_EVENTS,
 };
 
-/** The agent Factory runs every phase with. */
+/** The agent Factory runs itself, and the one a phase runs on unless it names another. */
 export const FACTORY_AGENT_ID = CODE_AGENT_ID;
 
 /** The session context a working phase runs in when it names none. */
@@ -90,9 +94,24 @@ export const REVIEW_CONTEXT = 'review';
 
 /** Who runs a working phase, and with what. */
 export interface BoardPhaseRunner {
-  /** Must be `code-agent`, the agent Factory runs; omitted means that agent. */
+  /**
+   * The agent that runs the phase; omitted means `code-agent`, the only agent Factory runs.
+   * Another agent is for a host that serves boards on Factory storage and runs the cards itself:
+   * `MastraFactory` refuses a board that names one, since it would never run that phase.
+   */
   readonly agentId?: string;
-  /** Skill started when a card enters the phase. Without one, entering the phase starts no run. */
+  /**
+   * What the code agent runs the phase on: one of the packs the project's work-item runs use, by
+   * its id (`{ kind: 'pack', packId }`), or a single model with its thinking level
+   * (`{ kind: 'model', modelId, thinkingLevel }`). A pack is a reference: its models stay in the
+   * set. Omitted, or naming a pack that left the set, means the set's default pack. Ignored on a
+   * phase another agent runs. A pack or a model a person picked for the session wins.
+   */
+  readonly model?: PhaseModel;
+  /**
+   * Skill started when a card enters the phase. Without one, entering a `code-agent` phase starts
+   * no run, and another agent's phase is prompted with the card and the runner's instructions.
+   */
   readonly skill?: string;
   /**
    * The session the phase runs in. Phases naming the same context share one session per card;
@@ -311,7 +330,7 @@ const MAX_DESCRIPTION_LENGTH = 2_000;
 const MAX_INSTRUCTIONS_LENGTH = 1_000;
 const MAX_GOAL_OBJECTIVE_LENGTH = 2_000;
 const MAX_GOAL_RUNS = 50;
-const RUNNER_KEYS: ReadonlySet<string> = new Set(['agentId', 'skill', 'context', 'instructions', 'goal']);
+const RUNNER_KEYS: ReadonlySet<string> = new Set(['agentId', 'model', 'skill', 'context', 'instructions', 'goal']);
 const GOAL_KEYS: ReadonlySet<string> = new Set(['objective', 'maxRuns']);
 const EXIT_TOOL_KEYS: ReadonlySet<string> = new Set(['id', 'autoApprove', 'autoApproveWhen']);
 const WORKING_ONLY_FIELDS = ['runner', 'autoStart', 'autoStartWhen', 'exitTool', 'tools'] as const;
@@ -366,7 +385,7 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
   const runner: unknown = phase.runner ?? {};
   if (!isPlainObject(runner) || Object.keys(runner).some(key => !RUNNER_KEYS.has(key))) {
     throw new BoardDefinitionError(
-      `Phase "${phaseId}" runner may only set agentId, skill, context, instructions and goal.`,
+      `Phase "${phaseId}" runner may only set agentId, model, skill, context, instructions and goal.`,
     );
   }
   const role: unknown = phase.role;
@@ -375,12 +394,23 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
   }
   const context = runner.context ?? role ?? DEFAULT_PHASE_CONTEXT;
   if (!isContext(context)) throw new BoardDefinitionError(`Working phase "${phaseId}" must declare a valid context.`);
+  // Only the id's shape is checked here: which agents exist is the host's to say, per write.
   const agentId = runner.agentId ?? FACTORY_AGENT_ID;
-  if (agentId !== FACTORY_AGENT_ID) {
+  if (!isAgentId(agentId)) {
     throw new BoardDefinitionError(
-      `Phase "${phaseId}" names unknown agent "${String(agentId)}"; Factory runs "${FACTORY_AGENT_ID}".`,
+      isMiscasedCodeAgentId(agentId)
+        ? `Phase "${phaseId}" runner.agentId must be "${FACTORY_AGENT_ID}" in lower case.`
+        : `Phase "${phaseId}" runner.agentId must be an agent id.`,
     );
   }
+  // Only the shape is checked here too: which packs exist changes without the board changing.
+  const parsedModel = runner.model === undefined ? undefined : phaseModelSchema.safeParse(runner.model);
+  if (parsedModel && !parsedModel.success) {
+    throw new BoardDefinitionError(
+      `Phase "${phaseId}" runner.model must be { kind: 'pack', packId } or { kind: 'model', modelId: 'provider/model', thinkingLevel }.`,
+    );
+  }
+  const model = parsedModel?.data;
   const skill = runner.skill;
   if (
     skill !== undefined &&
@@ -394,7 +424,7 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
     MAX_INSTRUCTIONS_LENGTH,
   );
   const goal = resolveGoal(phaseId, runner.goal);
-  if (goal !== undefined && skill === undefined) {
+  if (goal !== undefined && skill === undefined && agentId === FACTORY_AGENT_ID) {
     throw new BoardDefinitionError(
       `Phase "${phaseId}" runner.goal needs runner.skill: the skill's run pursues the goal.`,
     );
@@ -402,6 +432,7 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
   return Object.freeze({
     agentId,
     context,
+    ...(model !== undefined ? { model: Object.freeze(model) } : {}),
     ...(skill !== undefined ? { skill } : {}),
     ...(instructions !== undefined ? { instructions } : {}),
     ...(goal !== undefined ? { goal } : {}),
