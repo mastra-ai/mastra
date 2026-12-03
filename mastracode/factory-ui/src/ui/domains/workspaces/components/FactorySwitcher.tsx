@@ -39,11 +39,7 @@ export function FactorySwitcher() {
       >
         <FactoryIcon />
         {factoryId && activeFactoryQuery.isPending ? (
-          <Skeleton
-            role="status"
-            aria-label="Loading factory"
-            className="h-3.5 w-24"
-          />
+          <Skeleton role="status" aria-label="Loading factory" className="h-3.5 w-24" />
         ) : (
           <Txt tone="ink" as="span" variant="caption" className="min-w-0 truncate">
             {activeFactory?.name ?? 'Select a factory…'}

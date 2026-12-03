@@ -335,7 +335,8 @@ function withinScope(pages: KnowledgePagePayload[], scopeId: string | null): Kno
   return pages.filter(isInside);
 }
 
-const SKELETON_ROW_WIDTHS = ['w-32', 'w-24', 'w-40', 'w-28', 'w-36', 'w-20'];const CHILD_PAGES_CARD = cn('rounded-xl p-1', raisedSurfaceStyle);
+const SKELETON_ROW_WIDTHS = ['w-32', 'w-24', 'w-40', 'w-28', 'w-36', 'w-20'];
+const CHILD_PAGES_CARD = cn('rounded-xl p-1', raisedSurfaceStyle);
 const CHILD_PAGES_TREE = 'rounded-lg bg-nested p-1';
 
 function PageTreeSkeleton({ rows }: { rows: number }) {

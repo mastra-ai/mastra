@@ -24,13 +24,7 @@ export function SidebarNavigationSkeleton({
               <span className="flex h-lh shrink-0 items-center">
                 <Skeleton className="size-4 shrink-0" />
               </span>
-              <Sidebar.NavLabel
-                description={
-                  description && (
-                    <SkeletonText line="text-meta" className="h-2.5 w-20" />
-                  )
-                }
-              >
+              <Sidebar.NavLabel description={description && <SkeletonText line="text-meta" className="h-2.5 w-20" />}>
                 <SkeletonText line="text-label" className="h-3 w-3/4 max-w-40" />
               </Sidebar.NavLabel>
             </div>

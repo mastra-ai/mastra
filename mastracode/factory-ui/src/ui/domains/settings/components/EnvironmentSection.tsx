@@ -44,9 +44,7 @@ export function EnvironmentSkeleton({ label }: { label: string }) {
             <SettingsRow
               aria-hidden
               label={<SkeletonText line="text-label" className="w-28" />}
-              description={
-                <SkeletonText line="text-caption" className="w-48 max-w-full" />
-              }
+              description={<SkeletonText line="text-caption" className="w-48 max-w-full" />}
             >
               <Skeleton className="h-control-sm w-55 max-w-full rounded-full" />
             </SettingsRow>

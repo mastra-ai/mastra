@@ -1,7 +1,6 @@
 import { SkeletonText } from '@/ds/components/Skeleton/skeleton-text';
 import { Txt } from '@/ds/components/Txt';
 
-
 export type MainHeaderDescriptionProps = {
   children?: React.ReactNode;
   isLoading?: boolean;

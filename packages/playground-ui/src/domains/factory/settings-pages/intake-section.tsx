@@ -48,9 +48,7 @@ function IntakeSkeleton() {
           <SettingsItem
             media={<Skeleton className="size-avatar-md shrink-0 rounded-lg" />}
             title={<SkeletonText line="text-label" className="w-24" />}
-            description={
-              <SkeletonText line="text-caption" className="w-48 max-w-full" />
-            }
+            description={<SkeletonText line="text-caption" className="w-48 max-w-full" />}
           >
             <Skeleton className="h-control-sm w-24 rounded-full" />
           </SettingsItem>

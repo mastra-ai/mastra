@@ -12,11 +12,7 @@ export function RuleDecisionsSkeleton() {
         </DayHeading>
         <ul className={RAIL_LIST}>
           {Array.from({ length: 4 }, (_, index) => (
-            <RailRow
-              key={index}
-              connected={index < 3}
-              mark={<Skeleton className="size-3.5 rounded-full" />}
-            >
+            <RailRow key={index} connected={index < 3} mark={<Skeleton className="size-3.5 rounded-full" />}>
               <div className={cn('flex min-h-7 min-w-0 items-center gap-2 py-0.5', RAIL_ROW_BODY)}>
                 <SkeletonText line="text-column" className="w-32" />
                 <Skeleton className="h-4.5 w-16" />

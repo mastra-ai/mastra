@@ -49,10 +49,7 @@ export function DebugSection() {
           <SettingsSkeleton
             label="Loading versions"
             placeholder={
-              <SettingsItem
-                aria-hidden
-                title={<SkeletonText line="text-label" className="w-40" />}
-              >
+              <SettingsItem aria-hidden title={<SkeletonText line="text-label" className="w-40" />}>
                 <SkeletonText line="text-caption" className="w-12" />
               </SettingsItem>
             }

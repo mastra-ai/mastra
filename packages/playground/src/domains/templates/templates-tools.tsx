@@ -33,11 +33,7 @@ export function TemplatesTools({
 }: TemplatesToolsProps) {
   if (isLoading) {
     return (
-      <div
-        role="status"
-        aria-label="Loading filters"
-        className={cn('mx-auto flex flex-wrap gap-1.5 py-5', className)}
-      >
+      <div role="status" aria-label="Loading filters" className={cn('mx-auto flex flex-wrap gap-1.5 py-5', className)}>
         {['w-60', 'w-28', 'w-28'].map((width, i) => (
           <Skeleton key={i} aria-hidden className={cn('h-control-sm rounded-full', width)} />
         ))}

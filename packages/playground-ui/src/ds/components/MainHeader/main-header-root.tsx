@@ -52,11 +52,7 @@ export function MainHeaderRoot({
         )}
       </Txt>
       {description && (
-        <Txt
-          variant="caption"
-          tone="muted"
-          className="m-0"
-        >
+        <Txt variant="caption" tone="muted" className="m-0">
           {descriptionIsLoading ? <SkeletonText line="" className="h-3 w-120 max-w-full" /> : description}
         </Txt>
       )}

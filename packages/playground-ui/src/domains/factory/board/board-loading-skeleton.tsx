@@ -32,9 +32,7 @@ export function BoardLoadingSkeleton({ layout }: { layout: BoardLayout }) {
                   </div>
                 </>
               }
-              search={
-                <Skeleton className="h-control-sm w-48 max-w-full flex-1 rounded-full max-sm:min-w-0" />
-              }
+              search={<Skeleton className="h-control-sm w-48 max-w-full flex-1 rounded-full max-sm:min-w-0" />}
               aside={<Skeleton className="size-control-sm rounded-full" />}
             />
           </div>

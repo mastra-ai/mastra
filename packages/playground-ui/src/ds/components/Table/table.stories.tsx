@@ -734,7 +734,8 @@ export const InsetLoading: Story = {
     layout: 'padded',
     docs: {
       description: {
-        story: 'The real header renders right away. `TableSkeletonRows` fills the body, and aria-busy is set while loading.',
+        story:
+          'The real header renders right away. `TableSkeletonRows` fills the body, and aria-busy is set while loading.',
       },
     },
   },

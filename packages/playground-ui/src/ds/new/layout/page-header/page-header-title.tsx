@@ -15,10 +15,7 @@ export function PageHeaderTitle({ children, className, isLoading, ...props }: Pa
       variant="heading"
       tone="ink"
       data-slot="page-header-title"
-      className={cn(
-        'flex min-w-0 items-center gap-2 wrap-anywhere',
-        className,
-      )}
+      className={cn('flex min-w-0 items-center gap-2 wrap-anywhere', className)}
       {...props}
     >
       {isLoading ? <SkeletonText line="" className="h-4 w-60 max-w-full" /> : children}
