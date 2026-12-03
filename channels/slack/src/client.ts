@@ -1,6 +1,14 @@
 import type { SlackAppManifest, SlackAppCredentials } from './types';
 
-const SLACK_API_BASE = 'https://slack.com/api';
+/**
+ * URL for a Slack Web API method. Honors `SLACK_API_URL` the same way
+ * `@chat-adapter/slack` does, so manifest, token and OAuth calls reach the
+ * same host as message traffic (GovSlack, or a local Slack emulator).
+ */
+export function slackApiUrl(method: string): string {
+  const base = process.env.SLACK_API_URL || 'https://slack.com/api/';
+  return new URL(method, base.endsWith('/') ? base : `${base}/`).toString();
+}
 const SLACK_API_TIMEOUT_MS = 30_000;
 
 /**
@@ -104,7 +112,7 @@ export class SlackManifestClient {
       );
     }
 
-    const response = await fetch(`${SLACK_API_BASE}/tooling.tokens.rotate`, {
+    const response = await fetch(slackApiUrl('tooling.tokens.rotate'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -154,7 +162,7 @@ export class SlackManifestClient {
     // Ensure tokens are fresh
     await this.rotateToken();
 
-    const response = await fetch(`${SLACK_API_BASE}/apps.manifest.create`, {
+    const response = await fetch(slackApiUrl('apps.manifest.create'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -209,7 +217,7 @@ export class SlackManifestClient {
   async deleteApp(appId: string): Promise<void> {
     await this.rotateToken();
 
-    const response = await fetch(`${SLACK_API_BASE}/apps.manifest.delete`, {
+    const response = await fetch(slackApiUrl('apps.manifest.delete'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -241,7 +249,7 @@ export class SlackManifestClient {
   async appExists(appId: string): Promise<boolean> {
     await this.rotateToken();
 
-    const response = await fetch(`${SLACK_API_BASE}/apps.manifest.export`, {
+    const response = await fetch(slackApiUrl('apps.manifest.export'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -276,7 +284,7 @@ export class SlackManifestClient {
   async updateApp(appId: string, manifest: SlackAppManifest): Promise<void> {
     await this.rotateToken();
 
-    const response = await fetch(`${SLACK_API_BASE}/apps.manifest.update`, {
+    const response = await fetch(slackApiUrl('apps.manifest.update'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -311,7 +319,7 @@ export class SlackManifestClient {
     formData.append('app_id', appId);
     formData.append('image', new Blob([imageData], { type: 'image/png' }), 'icon.png');
 
-    const response = await fetch(`${SLACK_API_BASE}/apps.icon.set`, {
+    const response = await fetch(slackApiUrl('apps.icon.set'), {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.#token}`,

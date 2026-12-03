@@ -400,10 +400,14 @@ The client speaks the MCP `2026-07-28` revision. On connect it asks the server w
     type: 'JsonSchemaValidator',
     isOptional: true,
     description:
-      'Validator used for MCP tool schemas and structured results. The default supports JSON Schema 2020-12. Provide a compatible validator such as CfWorkerJsonSchemaValidator in runtimes that disallow dynamic code generation.',
+      'Validator used for MCP tool structured results. The default uses Ajv and supports JSON Schema 2020-12. On Cloudflare Workers, which disallow code generation from strings, the default is `CfWorkerJsonSchemaValidator`. A validator you provide is always used instead. See [validation on Cloudflare Workers](#validation-on-cloudflare-workers).',
   },
 ]}
 />
+
+## Validation on Cloudflare Workers
+
+Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile the JSON Schemas MCP tools advertise. On Workers, `MCPClient` validates tool input and structured output with the `@cfworker/json-schema` interpreter instead. Bundlers that target Workers select it through the `workerd` export condition, so you don't need to configure anything. A `jsonSchemaValidator` you pass replaces the interpreter for structured output only. Tool input is always validated by Mastra. The interpreter accepts and rejects the same tool input as Ajv, except in three known cases: it accepts `0.3` as a multiple of `0.1`, it accepts `a@b` as an `email`, and it validates schemas that declare a `$schema` other than draft-07 or 2020-12, which fail validation outside Workers.
 
 ## Tool approval
 
