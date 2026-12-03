@@ -351,6 +351,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       knowledgePositionBetween,
       knowledgeSequenceItemSearchText,
       knowledgeSequencePageItemId,
+      checkKnowledgeSequencePagePosition,
       refuseKnowledgeSequencePagePosition,
     } = await loadCore();
     const externalId = knowledgeSequencePageItemId(pageId);
@@ -374,6 +375,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         await tx.execute({ sql: `UPDATE "${PAGES}" SET position = ? WHERE id = ?`, args: [position, pageId] });
       } else {
         position = String(page.position);
+        checkKnowledgeSequencePagePosition(position);
         const taken = await tx.execute({
           sql: `SELECT 1 FROM "${T.items}" WHERE ${others} AND position = ? LIMIT 1`,
           args: [sequenceId, externalId, position],

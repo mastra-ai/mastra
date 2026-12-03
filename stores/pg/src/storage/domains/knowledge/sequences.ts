@@ -336,6 +336,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       knowledgePositionBetween,
       knowledgeSequenceItemSearchText,
       knowledgeSequencePageItemId,
+      checkKnowledgeSequencePagePosition,
       refuseKnowledgeSequencePagePosition,
     } = await loadCore();
     const externalId = knowledgeSequencePageItemId(pageId);
@@ -355,6 +356,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         await tx.none(`UPDATE ${this.#t.pages} SET "position" = $2 WHERE "id" = $1`, [pageId, position]);
       } else {
         position = String(page.position);
+        checkKnowledgeSequencePagePosition(position);
         const taken = await tx.oneOrNone(`SELECT 1 FROM ${this.#t.items} WHERE ${others} AND "position" = $3 LIMIT 1`, [
           sequenceId,
           externalId,

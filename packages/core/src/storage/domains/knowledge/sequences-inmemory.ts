@@ -21,6 +21,7 @@ import {
   knowledgeSequencePageItemId,
   KnowledgeSequenceTooManyChildrenError,
   MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN,
+  checkKnowledgeSequencePagePosition,
   refuseKnowledgeSequencePagePosition,
   KnowledgeSequenceOrderByChangeError,
   KnowledgeSequenceParentNestedError,
@@ -128,6 +129,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     if (!sequence || sequence.orderBy !== 'position') return undefined;
     const items = this.#positioned(parentId, knowledgeSequencePageItemId(pageId));
     if (requested === undefined) return knowledgePositionBetween(items.at(-1)?.position ?? undefined);
+    checkKnowledgeSequencePagePosition(requested);
     if (items.some(item => item.position === requested)) refuseKnowledgeSequencePagePosition(requested);
     return requested;
   }

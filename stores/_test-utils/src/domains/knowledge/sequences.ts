@@ -972,6 +972,37 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await consistent();
       });
 
+      it('re-keys child positions a cursor cannot decode on marking, and refuses one on a later page write', async () => {
+        const { store, list, make, sequences, consistent } = await withChildren('position');
+        await make('One', { position: 'A' });
+        await make('Two', { position: 'B' });
+        await make('Three', { position: 'b_c' });
+        await sequences.markSequence({ pageId: list.id, orderBy: 'position' });
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        do {
+          const page = await sequences.listItems({ sequenceId: list.id, read: 'all', limit: 1, cursor });
+          seen.push(...page.items.map(i => i.title!));
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        expect(seen).toEqual(['One', 'Two', 'Three']);
+        await consistent();
+
+        await expect(make('Bad', { position: 'a_b' })).rejects.toBeInstanceOf(KnowledgeSequenceItemInvalidError);
+        const outside = await store.createPage({ parentId: list.parentId!, name: 'Outside', provenance: host });
+        await expect(
+          store.movePage({
+            id: outside.id,
+            parentId: list.id,
+            position: 'Z',
+            expectedVersion: outside.version,
+            provenance: host,
+          }),
+        ).rejects.toBeInstanceOf(KnowledgeSequenceItemInvalidError);
+        expect((await sequences.listItems({ sequenceId: list.id, read: 'all', limit: 100 })).items).toHaveLength(3);
+        await consistent();
+      });
+
       it('reorders a page within a position sequence in both rows, and keeps them equal under concurrent moves', async () => {
         const { store, list, make, sequences, titles, pageOf, consistent } = await withChildren('position');
         await sequences.markSequence({ pageId: list.id, orderBy: 'position' });

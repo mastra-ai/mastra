@@ -283,8 +283,8 @@ export class KnowledgeSequencePageItemError extends Error {
 
 /**
  * The keys child pages take as page items when a `position` sequence is marked: their own positions in
- * order, with a key that is missing or repeats an earlier sibling's replaced by one between its
- * neighbours. Returns `[pageId, position]` in order; the caller writes changed keys back to the pages.
+ * order, with a key that is missing, is not a sequence position key, or repeats an earlier sibling's
+ * replaced by one between its neighbours, so every kept key round-trips through a cursor. Returns `[pageId, position]` in order; the caller writes changed keys back to the pages.
  */
 export function knowledgeSequenceMarkPositions(
   children: { id: string; position?: string | null }[],
@@ -301,14 +301,26 @@ export function knowledgeSequenceMarkPositions(
   const placed: [string, string][] = [];
   for (const [index, child] of sorted.entries()) {
     const previous = placed.at(-1)?.[1];
-    if (child.position && (previous === undefined || child.position > previous)) {
-      placed.push([child.id, child.position]);
+    const fits = (c: { position?: string | null }) =>
+      !!c.position && KNOWLEDGE_SEQUENCE_POSITION.test(c.position) && (previous === undefined || c.position > previous);
+    if (fits(child)) {
+      placed.push([child.id, child.position!]);
       continue;
     }
-    const next = sorted.slice(index + 1).find(c => c.position && (previous === undefined || c.position > previous));
+    const next = sorted.slice(index + 1).find(fits);
     placed.push([child.id, knowledgePositionBetween(previous, next?.position ?? undefined)]);
   }
   return placed;
+}
+
+/**
+ * Refuses a child page's explicit position that is not a sequence position key (`[0-9a-z]`, not ending
+ * in `0`), so its item's cursor can decode it.
+ */
+export function checkKnowledgeSequencePagePosition(position: string): void {
+  if (!KNOWLEDGE_SEQUENCE_POSITION.test(position)) {
+    invalid('position', `${JSON.stringify(position)} is not a sequence position key.`);
+  }
 }
 
 /** Refuses a child page's position that another item of its `position` sequence holds. */
