@@ -15,7 +15,7 @@ export type TracesExplorerSpansProps = {
 export function TracesExplorerSpans({ traceSpans }: TracesExplorerSpansProps) {
   const { rows } = useTracesList();
   const { selection } = useTracesSelection();
-  const listedRow = rows.find(row => row.traceId === selection.traceId);
+  const listedRow = rows?.find(row => row.traceId === selection.traceId);
 
   return (
     <TracePanel.Spans

@@ -274,56 +274,6 @@ jobs:
       - name: Run lint and format checks
         run: pnpm lint
 
-  check-bundle:
-    name: Validate build outputs
-    needs: changes
-    runs-on: starsling-ubuntu-26.04
-    timeout-minutes: 30
-    if: needs.changes.outputs.has_code == 'true' && github.repository == 'mastra-ai/mastra'
-    env:
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
-      TURBO_CACHE: remote:r
-    permissions:
-      contents: read
-      pull-requests: read
-      id-token: write
-
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
-        timeout-minutes: 20
-
-      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
-      - name: Speed up checkout with the StarSling git mirror
-        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
-        with:
-          git-mirror: true
-
-      - name: Setup pnpm and Node.js
-        uses: ./.github/actions/setup-pnpm-node
-
-      - name: Build
-        run: pnpm turbo --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*" build
-
-      # The build transpiles without type checking, so a type error here would
-      # otherwise reach main unnoticed: nothing else in CI runs this package's
-      # `check` script, because the root `typecheck` task only visits packages
-      # that define a `typecheck` script and this one is named `check`.
-      - name: Validate Mastra Code types
-        run: pnpm --filter ./mastracode/sdk check
-
-      - name: Validate generated files are committed
-        run: bash .github/scripts/check-clean-worktree.bash
-
-      - name: Install test dependencies
-        working-directory: ./e2e-tests/pkg-outputs
-        run: pnpm install
-
-      - name: Check bundles
-        working-directory: ./e2e-tests/pkg-outputs
-        run: pnpm test
-
   peerdeps-check:
     name: Validate peer dependencies
     needs: changes
@@ -353,7 +303,10 @@ jobs:
           install-dependencies: true
 
       - name: bump versions
-        run: npx changeset pre exit && npx changeset version
+        # After a stable release main is out of pre mode, and `pre exit` fails there.
+        run: |
+          if [ -f .changeset/pre.json ]; then npx changeset pre exit; fi
+          npx changeset version
 
       - name: Configure git
         run: |

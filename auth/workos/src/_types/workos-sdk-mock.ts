@@ -30,6 +30,7 @@ const userManagement: Record<string, MethodSpy> = {
   getUser: vi.fn(),
   createOrganizationMembership: vi.fn(),
   authenticateWithCode: vi.fn(),
+  authenticateWithRefreshToken: vi.fn(),
 };
 
 /** Spy on `workos.organizations.*`. */
@@ -68,6 +69,9 @@ export const GenerateLinkIntent = {
 };
 
 export class WorkOS {
+  /** The SDK exposes its own version; AuthKit reads it to gate its v12 code paths. */
+  version = '12.2.0';
+
   userManagement = workosSdkMock.userManagement;
   organizations = workosSdkMock.organizations;
   authorization = workosSdkMock.authorization;

@@ -176,7 +176,7 @@ export const spanDetailById: Record<string, Awaited<ReturnType<MastraClient['get
   },
 };
 
-export const emptyEntityNames: Awaited<ReturnType<MastraClient['getEntityNames']>> = { entityNames: [] };
+export const emptyEntityNames: Awaited<ReturnType<MastraClient['getEntityNames']>> = { names: [] };
 export const emptyEnvironments: Awaited<ReturnType<MastraClient['getEnvironments']>> = { environments: [] };
 
 /** Thread list returned after switching from Spans to Threads. */

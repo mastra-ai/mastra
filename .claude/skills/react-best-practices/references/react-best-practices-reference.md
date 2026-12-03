@@ -4,7 +4,7 @@
 Mastra Engineering
 January 2026
 
-This catalog is an index for React performance and quality guidance used by agents and LLMs. It contains 27 rules across 9 categories, prioritized by impact. The canonical guidance — detailed explanations, incorrect vs. correct examples, review smells, and impact metrics — lives in `references/rules/*.md`.
+This catalog is an index for React performance and quality guidance used by agents and LLMs. It contains 28 rules across 9 categories, prioritized by impact. The canonical guidance — detailed explanations, incorrect vs. correct examples, review smells, and impact metrics — lives in `references/rules/*.md`.
 
 ## How to Use This Catalog
 
@@ -19,7 +19,7 @@ This catalog is an index for React performance and quality guidance used by agen
 | 1        | Eliminating Waterfalls    | CRITICAL                      | 1          |
 | 2        | Bundle Size Optimization  | CRITICAL                      | 2          |
 | 3        | Client-Side Data Fetching | MEDIUM-HIGH                   | 1          |
-| 4        | Re-render Optimization    | MEDIUM                        | 6          |
+| 4        | Re-render Optimization    | MEDIUM                        | 7          |
 | 5        | Rendering Performance     | MEDIUM                        | 2          |
 | 6        | JavaScript Performance    | LOW-MEDIUM                    | 3          |
 | 7        | Component Structure       | MEDIUM-HIGH (maintainability) | 8          |
@@ -33,7 +33,7 @@ This catalog is an index for React performance and quality guidance used by agen
 | Eliminating Waterfalls    | Waterfalls are the #1 performance killer. Each sequential await adds full network latency. Eliminating them yields the largest gains.                                                          |
 | Bundle Size Optimization  | Reducing initial bundle size improves Time to Interactive and Largest Contentful Paint.                                                                                                        |
 | Client-Side Data Fetching | Automatic deduplication and efficient data fetching patterns reduce redundant network requests.                                                                                                |
-| Re-render Optimization    | Reducing unnecessary re-renders minimizes wasted computation and improves UI responsiveness.                                                                                                   |
+| Re-render Optimization    | Reducing unnecessary re-renders minimizes wasted computation and improves UI responsiveness. Effects sync with external systems only; user actions fire from their event.                      |
 | Rendering Performance     | Optimizing the rendering process reduces the work the browser needs to do.                                                                                                                     |
 | JavaScript Performance    | Micro-optimizations for hot paths can add up to meaningful improvements.                                                                                                                       |
 | Component Structure       | Bloated components are hard to test, review, and reuse, and unrelated state changes re-render everything.                                                                                      |
@@ -71,6 +71,7 @@ This catalog is an index for React performance and quality guidance used by agen
 | `rerender-no-useeffect-state-reset`        | Never Reset State with useEffect — Remount via Component Hierarchy | MEDIUM-HIGH | Remount stateful branches when upstream identity changes instead of resetting state in `useEffect`.               | `references/rules/rerender-no-useeffect-state-reset.md`        |
 | `rerender-no-usememo-usecallback`          | Do Not Add useMemo or useCallback                                  | MEDIUM      | Never introduce `useMemo` or `useCallback`; leave memoization decisions to developers with profiler evidence.     | `references/rules/rerender-no-usememo-usecallback.md`          |
 | `rerender-no-setstate-in-render-or-effect` | Do Not setState During Render or Effects                           | MEDIUM-HIGH | Derive values during render or move state ownership to an intermediate component instead of syncing with setters. | `references/rules/rerender-no-setstate-in-render-or-effect.md` |
+| `rerender-no-actions-in-effects`           | Fire User Actions from Handlers, Never from Effects                | HIGH        | Fire user-caused writes from the handler or a route `action`, never from `useEffect`; no `useRef` run-once guard. | `references/rules/rerender-no-actions-in-effects.md`           |
 
 ### 5. Rendering Performance
 

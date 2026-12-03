@@ -207,6 +207,24 @@ describe('skill tool', () => {
     expect(result).toContain('- scripts/deploy.sh');
   });
 
+  it('names no host path when the skill ships files, since the host path can mean nothing to the model', async () => {
+    const skill = makeSkill({
+      instructions: 'Use files.',
+      references: ['notes.md'],
+      scripts: ['build.sh'],
+      assets: ['logo.png'],
+    });
+    const skills = createMockWorkspaceSkills({
+      get: vi.fn(async () => skill),
+    });
+    const { skill: tool } = createSkillTools(skills);
+
+    const result = await exec(tool, { name: 'test-skill' });
+
+    expect(result).toContain('- scripts/build.sh');
+    expect(result).not.toContain(skill.path);
+  });
+
   it('appends assets section when skill has assets', async () => {
     const skill = makeSkill({
       instructions: 'Use assets.',

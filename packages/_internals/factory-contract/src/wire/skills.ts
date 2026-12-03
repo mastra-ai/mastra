@@ -21,6 +21,15 @@ export interface FactorySkillInfo {
   originalChanged?: boolean;
   /** Set for a skill this Factory created (`origin: 'project'`): who saved it last, and when. */
   created?: { updatedBy: string; updatedAt: string };
+  /** The skill's text files besides SKILL.md, by skill-relative path (`references/…`, `scripts/…`, `assets/…`). */
+  files?: Record<string, string>;
+  /**
+   * Files agents can read but the project can't edit, by skill-relative path, with their size in bytes: binary
+   * files, files outside `references/`, `scripts/`, and `assets/`, and files too long to edit.
+   */
+  readOnlyFiles?: Record<string, number>;
+  /** True when the project's edit has its own copy of the files, so changes to the original's files don't show up until reverted. */
+  ownFiles?: boolean;
 }
 
 export interface FactorySkillsResponse {

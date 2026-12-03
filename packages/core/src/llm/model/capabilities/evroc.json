@@ -40,18 +40,9 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "Qwen/Qwen3.6-35B-A3B": [
+    "evroc/roc": [
       {
-        "type": "toggle"
-      }
-    ],
-    "Qwen/Qwen3.8-27B": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
+        "type": "budget_tokens"
       }
     ],
     "zai-org/GLM-5.2": [
@@ -69,19 +60,28 @@
         "values": ["none", "high"]
       }
     ],
-    "google/gemma-4-26B-A4B-it": [
-      {
-        "type": "toggle"
-      }
-    ],
     "moonshotai/Kimi-K2.6": [
       {
         "type": "budget_tokens"
       }
     ],
-    "evroc/roc": [
+    "google/gemma-4-26B-A4B-it": [
       {
-        "type": "budget_tokens"
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.6-35B-A3B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.8-27B": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
       }
     ]
   }

@@ -15,6 +15,7 @@ import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/sessio
 import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { ChatSessionBoundary } from '../../../context/ChatSessionProvider';
 import { AGENT_CONTROLLER_ID } from '../../../services/constants';
+import { modelFallbackEvent, modelFallbackStream } from './model-fallback-stream';
 import { ModelPicker } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine/ModelPicker';
 
 if (typeof globalThis.Element !== 'undefined' && !Element.prototype.scrollIntoView) {
@@ -59,7 +60,7 @@ function RoutedThread() {
   );
 }
 
-function renderRoute(initialThreadId: string) {
+function renderRoute(initialThreadId: string, stream?: ReturnType<typeof modelFallbackStream>) {
   const requestedThreads: string[] = [];
   window.__MASTRACODE_CONFIG__ = { authEnabled: true };
   server.use(
@@ -90,6 +91,7 @@ function renderRoute(initialThreadId: string) {
     // The server resolves the thread's owner and billing scope; a work-item thread is Factory-billed.
     http.get(`${TEST_BASE_URL}/web/config/models`, ({ request }) => {
       const params = new URL(request.url).searchParams;
+      if (!params.has('sessionId')) return HttpResponse.json({ models });
       expect(params.get('sessionId')).toBe(SESSION_ID);
       expect(params.get('resourceId')).toBe(RESOURCE_ID);
       const threadId = params.get('threadId') ?? '';
@@ -103,7 +105,12 @@ function renderRoute(initialThreadId: string) {
           {
             id: 'default',
             name: factoryBilled ? 'Factory build' : 'My build',
-            models: [{ modelId: defaultModelId, thinkingLevel: 'medium' }],
+            models: stream
+              ? [
+                  { modelId: 'openai/gpt-5', thinkingLevel: 'medium' },
+                  { modelId: 'anthropic/claude-sonnet-4-6', thinkingLevel: 'medium' },
+                ]
+              : [{ modelId: defaultModelId, thinkingLevel: 'medium' }],
           },
         ],
         defaultModelPackId: 'default',
@@ -123,10 +130,12 @@ function renderRoute(initialThreadId: string) {
       }),
     ),
     http.put(`${API}/sessions/:sessionId/state`, () => HttpResponse.json({ ok: true })),
-    http.get(
-      `${API}/sessions/:sessionId/stream`,
-      () => new HttpResponse(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } }),
-    ),
+    stream?.handler ??
+      http.get(
+        `${API}/sessions/:sessionId/stream`,
+        () => new HttpResponse(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } }),
+      ),
+    http.get(`${API}/sessions/:sessionId/threads`, () => HttpResponse.json({ threads: [] })),
     http.get(`${API}/sessions/:sessionId/permissions`, () => HttpResponse.json({ categories: {}, tools: {} })),
     http.get(`${API}/sessions/:sessionId/threads/:threadId/messages`, () => HttpResponse.json({ messages: [] })),
   );
@@ -193,6 +202,23 @@ afterEach(() => {
 });
 
 describe('ModelPicker on a routed thread', () => {
+  it('does not carry a fallback to another thread with the same pack members', async () => {
+    const user = userEvent.setup();
+    const stream = modelFallbackStream(API);
+    renderRoute(WORK_THREAD_ID, stream);
+    const trigger = await screen.findByRole('button', { name: 'Session model' });
+    expect(trigger).toHaveTextContent('Factory build');
+    await stream.emit({ type: 'agent_start' });
+    await stream.emit(modelFallbackEvent('openai/gpt-5', 'anthropic/claude-sonnet-4-6'));
+    expect(await within(trigger).findByText('Claude Sonnet 4.6')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('link', { name: 'Open chat thread' }));
+    const pack = await screen.findByText('My build');
+    const nextTrigger = screen.getByRole('button', { name: /^Session model/ });
+    expect(nextTrigger).toContainElement(pack);
+    expect(nextTrigger).toHaveTextContent('GPT-5');
+    expect(within(nextTrigger).queryByLabelText(/^Fallback:/)).not.toBeInTheDocument();
+  });
   it('follows the displayed work-item thread, not the session-primary thread, across navigation', async () => {
     const user = userEvent.setup();
     const { requestedThreads } = renderRoute(WORK_THREAD_ID);

@@ -466,11 +466,13 @@ The default in-memory pub/sub can't cross instance boundaries, so on serverless 
 
 Without a shared pub/sub, that instance can't reach the active run and starts its own, leaving the original run untouched and the thread processed twice.
 
-Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so leases and signals coordinate across instances:
+Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so leases and signals coordinate across instances, and a server cache on the same Redis so every instance reads the same agent run streams:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
+import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { Redis } from 'ioredis'
 import { yourAgent } from './agents/your-agent'
 
 export const mastra = new Mastra({
@@ -479,10 +481,14 @@ export const mastra = new Mastra({
     url: process.env.REDIS_URL,
     keyPrefix: 'mastra:my-app',
   }),
+  cache: new RedisServerCache(
+    { client: new Redis(process.env.REDIS_URL!) },
+    { keyPrefix: 'mastra:my-app:cache:' },
+  ),
 })
 ```
 
-Vercel's managed Redis integration and Upstash Redis both work well. For more on when a distributed pub/sub is needed, see the [PubSub guide](/docs/server/pubsub) and the [`RedisStreamsPubSub` reference](/reference/pubsub/redis-streams).
+Replicas of one deployment use the same `keyPrefix` values, and another deployment on the same Redis needs its own on both the pubsub and the cache. Vercel's managed Redis integration and Upstash Redis both work well. For more on when a distributed pub/sub is needed, see the [PubSub guide](/docs/server/pubsub) and the [`RedisStreamsPubSub` reference](/reference/pubsub/redis-streams).
 
 ## Other adapters
 

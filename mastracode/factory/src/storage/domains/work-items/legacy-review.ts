@@ -140,6 +140,14 @@ export function isLegacyReviewPlacement(board: string | null, primarySourceType:
   return board === LEGACY_REVIEW_BOARD || (board === null && primarySourceType === 'pull-request');
 }
 
+/**
+ * Whether a stored placement may read otherwise than it is stored, judged from the placement alone:
+ * on the retired Review board, or with no board in Review's stage, which reads as Work's.
+ */
+export function mayReadAsLegacyReview(board: string | null, stages: readonly string[]): boolean {
+  return board === LEGACY_REVIEW_BOARD || (board === null && stages.includes('review'));
+}
+
 function workStage(stage: string): string {
   return stage === 'review' ? 'pr-review' : stage;
 }

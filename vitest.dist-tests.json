@@ -5,6 +5,8 @@
   "deployers/cloudflare/src/workerd-agent-stream.test.ts": "runs a deployer build in workerd",
   "deployers/cloudflare/src/workerd-builtin-mcp.test.ts": "runs a deployer build in workerd",
   "deployers/cloudflare/src/workerd-file-based-agents.test.ts": "runs a deployer build in workerd",
+  "deployers/cloudflare/src/workerd-json-schema-validation.test.ts": "runs built packages in workerd",
+  "deployers/cloudflare/src/workerd-thread-title.test.ts": "runs a deployer build in workerd",
   "deployers/cloudflare/src/workerd-web-fetch.test.ts": "runs a deployer build in workerd",
   "observability/_test-utils/import.test.ts": "imports the built package entry points",
   "observability/deepeval/src/tracing.test.ts": "a third-party dependency requires @mastra/core's CJS build",

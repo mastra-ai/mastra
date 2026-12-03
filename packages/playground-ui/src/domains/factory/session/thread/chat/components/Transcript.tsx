@@ -6,9 +6,9 @@ import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 
-import { drawsModelFallback } from '../services/modelFallback';
+import { drawsRoutingSwitch } from '../services/routingSwitch';
 import { FactoryKnowledgeLinks } from './knowledge/FactoryKnowledgeLinks';
-import { ModelFallbackPart } from './ModelFallbackActivity';
+import { RoutingSwitchPart } from './RoutingSwitchActivity';
 import { RunErrorNotice } from './RunErrorNotice';
 import { SubmitPlanCard } from './SubmitPlanCard';
 import { NotificationCard, NotificationSummaryCard } from './TranscriptNotifications';
@@ -31,7 +31,7 @@ const FACTORY_TRANSCRIPT_SLOTS: TranscriptSlots = {
   Suspension: SuspensionCard,
   Subagent: SubagentCard,
   SubmitPlan: SubmitPlanCard,
-  DataPart: { draws: drawsModelFallback, Component: ModelFallbackPart },
+  DataPart: { draws: drawsRoutingSwitch, Component: RoutingSwitchPart },
 };
 
 export function TranscriptEntries(props: ComponentProps<typeof HostTranscriptEntries>) {

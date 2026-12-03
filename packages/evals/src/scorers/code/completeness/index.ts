@@ -1,7 +1,7 @@
-import type { MastraDBMessage } from '@mastra/core/agent';
 import { createScorer } from '@mastra/core/evals';
 import nlp from 'compromise';
 import { getTextContentFromMastraDBMessage } from '../../utils';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 function normalizeString(str: string): string {
   // Remove diacritics and convert to lowercase
@@ -87,32 +87,18 @@ export function createCompletenessScorer() {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      const isInputInvalid =
-        !run.input ||
-        run.input.inputMessages.some((i: MastraDBMessage) => {
-          const content = getTextContentFromMastraDBMessage(i);
-          return content === null || content === undefined;
-        });
-
-      const isOutputInvalid =
-        !run.output ||
-        run.output.some((i: MastraDBMessage) => {
-          const content = getTextContentFromMastraDBMessage(i);
-          return content === null || content === undefined;
-        });
-
-      if (isInputInvalid || isOutputInvalid) {
+      if (run.input == null || run.output == null) {
         throw new Error('Inputs cannot be null or undefined');
       }
 
-      const input = run.input?.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
-      const output = run.output?.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
+      const agentRun = isAgentRun(run);
+      const input = getInputText(run.input);
+      const output = agentRun
+        ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : getStepOutputText(run.output);
 
-      const inputToProcess = input;
-      const outputToProcess = output;
-
-      const inputDoc = nlp(inputToProcess.trim());
-      const outputDoc = nlp(outputToProcess.trim());
+      const inputDoc = nlp(input.trim());
+      const outputDoc = nlp(output.trim());
 
       // Extract and log elements
       const inputElements = extractElements(inputDoc);

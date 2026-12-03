@@ -261,6 +261,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/amd-tokenlab',
+          label: 'AMD Token Lab',
+        },
+        {
+          type: 'doc',
           id: 'providers/anonrouter',
           label: 'AnonRouter',
         },
@@ -766,6 +771,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/kimchi',
+          label: 'Kimchi Inference',
+        },
+        {
+          type: 'doc',
           id: 'providers/kimi-code-plan-global',
           label: 'Kimi For Coding (kimi.ai)',
         },
@@ -1167,7 +1177,7 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/privatemode-ai',
-          label: 'Privatemode AI',
+          label: 'Privatemode',
         },
         {
           type: 'doc',
@@ -1433,6 +1443,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/togetherai',
           label: 'Together AI',
+        },
+        {
+          type: 'doc',
+          id: 'providers/tokenharbor',
+          label: 'Token Harbor',
         },
         {
           type: 'doc',
