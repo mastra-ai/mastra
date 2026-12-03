@@ -7,6 +7,7 @@ import type {
 } from '@mastra/client-js';
 import { useQueryClient } from '@tanstack/react-query';
 import type { UseQueryResult } from '@tanstack/react-query';
+import { useRef, useState } from 'react';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
@@ -20,6 +21,7 @@ import {
 } from './use-boards';
 
 const NO_BOARDS: readonly InstalledBoardInfo[] = [];
+const NOTHING_ASKED: ReadonlyMap<string, boolean> = new Map();
 
 /** Whether a phase starts on its own, and a switch that saves the board at once. */
 export interface PhaseAutoStart {
@@ -59,14 +61,20 @@ export function usePhaseSetup(factoryProjectId: string, boardKey: string): Phase
   const agents = useBoardAgents(factoryProjectId).data;
   const modelPacks = useBoardModelPacks(factoryProjectId).data;
   const save = useSaveBoardMutation(factoryProjectId, boardKey);
-  // Whether the caller may edit the project's boards, read off the intake routes the cards list anyway.
-  const canEdit = factory && intakeRoutes.data?.canEdit;
+  // What each phase was switched to, until its save settles: another phase's save leaves it shown.
+  const [asked, setAsked] = useState<ReadonlyMap<string, boolean>>(NOTHING_ASKED);
+  // One save at a time, each against the board the one before stored, so two switches never race.
+  const saves = useRef<Promise<unknown>>(Promise.resolve());
+  // The project lets the caller edit boards (read off the intake routes the cards list anyway), and this
+  // board can be edited at all: the retired Review board is read-only.
+  const canEdit =
+    factory !== undefined &&
+    intakeRoutes.data?.canEdit === true &&
+    boards.find(board => board.id === boardKey)?.editable !== false;
 
-  const switchAutoStart = async (phaseId: string, on: boolean) => {
+  const saveAutoStart = async (phaseId: string, on: boolean) => {
     // Read here, not on mount: only someone switching a phase needs the stored board and its revision.
-    const stored = await queryClient.fetchQuery(storedBoardQueryOptions(factory, boardKey));
-    if (!stored.canEdit || !stored.board.editable) throw new Error(`${stored.board.name} can't be edited`);
-    const { board } = stored;
+    const { board } = await queryClient.fetchQuery(storedBoardQueryOptions(factory, boardKey));
     return save.mutateAsync(
       {
         name: board.name,
@@ -90,17 +98,30 @@ export function usePhaseSetup(factoryProjectId: string, boardKey: string): Phase
       },
     );
   };
+  const switchAutoStart = (phaseId: string, on: boolean) => {
+    setAsked(current => new Map(current).set(phaseId, on));
+    const saved = saves.current.then(() => saveAutoStart(phaseId, on));
+    saves.current = saved.catch(() => {});
+    return saved.finally(() =>
+      setAsked(current => {
+        // A later switch of the same phase owns its marker now.
+        if (current.get(phaseId) !== on) return current;
+        const next = new Map(current);
+        next.delete(phaseId);
+        return next;
+      }),
+    );
+  };
 
   return {
     intakeRoutes,
     forPhase: phase => {
-      const asked = save.isPending ? save.variables.phases.find(candidate => candidate.key === phase.id) : undefined;
       return {
         boards,
         agents,
         modelPacks,
         autoStart: {
-          autoStart: (asked ?? phase).autoStart ?? false,
+          autoStart: asked.get(phase.id) ?? phase.autoStart ?? false,
           autoStartWhen: phase.autoStartWhen,
           setAutoStart: canEdit ? on => switchAutoStart(phase.id, on) : undefined,
         },

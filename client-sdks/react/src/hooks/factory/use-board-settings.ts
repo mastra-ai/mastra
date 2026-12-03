@@ -12,7 +12,6 @@ import type {
   IntakeRouteAgainResponse,
   IntakeRouteInfo,
   IntakeRouteInput,
-  IntakeRouteListResponse,
   IntakeRoutePatch,
   IntakeSkippedResponse,
   IntakeTestBody,
@@ -40,6 +39,7 @@ import type {
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
+import { intakeRoutesQueryOptions } from './use-boards';
 
 const NOT_ROUTED_PAGE = 20;
 
@@ -145,25 +145,34 @@ export function useIntakeRouteWrites(
   });
 }
 
-/** What a batch of rule writes left: the project's rules as they are now, and the rules it created. */
+/** What a batch of rule writes left: the rules it created, and the project's rules as they are now. */
 export interface IntakeRouteWriteResult {
   created: IntakeRouteInfo[];
-  rules: IntakeRouteInfo[];
+  /**
+   * The project's rules, read again once the writes went through. Undefined when that read failed: the writes still
+   * went through, so a caller must not send them again.
+   */
+  rules: IntakeRouteInfo[] | undefined;
 }
 
 /**
- * Sends a batch of rule writes with `useIntakeRouteWrites` and answers with the rules as they are once reloaded. A
- * failed batch rejects with the server's error, after the rules reload too.
+ * Sends a batch of rule writes with `useIntakeRouteWrites` and answers with the rules as they are once read again,
+ * whether or not a screen shows them. A failed batch rejects with the server's error; a failed read after it resolves
+ * without the rules.
  */
 export function useIntakeRouteWriter(
   factoryProjectId: string | undefined,
 ): (writes: RouteWrite[]) => Promise<IntakeRouteWriteResult> {
+  const factory = useFactory(factoryProjectId);
   const { mutateAsync } = useIntakeRouteWrites(factoryProjectId);
   const queryClient = useQueryClient();
   return async writes => {
     const created = await mutateAsync(writes);
-    const rules =
-      queryClient.getQueryData<IntakeRouteListResponse>(factoryKeys.intakeRoutes(factoryProjectId))?.intakeRoutes ?? [];
+    // The writes marked the rules stale: this reads them unless a screen's reload already did.
+    const rules = await queryClient.fetchQuery(intakeRoutesQueryOptions(factory)).then(
+      response => response.intakeRoutes,
+      () => undefined,
+    );
     return { created, rules };
   };
 }

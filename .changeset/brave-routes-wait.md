@@ -11,7 +11,7 @@ Added the Factory board settings and routing reads that `@mastra/playground-ui` 
 - `useUnsavedEdits` tracks an editor's unsaved edits, asks before the tab reloads or closes, and answers your router's navigation blocker with `blocksLeave(fromPage, toPage)`
 - `useBoardSettingsScreen` reports a board the project hasn't installed as `status: 'missing'`
 - The new query options keep their answer fresh for 15 to 60 seconds (`staleTime`), so a page doesn't refetch what its route loader just read, and their reads don't take the query's abort signal, so a loader's read outlives the page that started it
-- `useIntakeRouteWriter` sends a rule's writes and answers with the rules they leave, for `RulePanel`'s `onWrite`
+- `useIntakeRouteWriter` sends a rule's writes and answers with the rules as they read after them, for `RulePanel`'s `onWrite`. A failed write rejects; a failed read after writes that went through answers without `rules`, so they aren't sent twice
 - `prefetchBoardSettings` and `prefetchBoardRouting` start every read of a board's settings or routing page on your `QueryClient`
 
 ```tsx
