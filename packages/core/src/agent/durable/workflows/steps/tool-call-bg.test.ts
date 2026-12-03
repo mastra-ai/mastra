@@ -1352,6 +1352,8 @@ describe('durable tool-call background task dispatch', () => {
       },
     });
 
+    // Published once the step has decided where the chunks are processed, so after onChunk returns.
+    await vi.waitFor(() => expect(vi.mocked(emitChunkEvent).mock.calls).toHaveLength(2));
     const calls = vi.mocked(emitChunkEvent).mock.calls;
     const types = calls.map(c => c[2].type);
     expect(types).toContain('tool-call');
@@ -1399,6 +1401,8 @@ describe('durable tool-call background task dispatch', () => {
       },
     });
 
+    // Published once the step has decided where the chunks are processed, so after onChunk returns.
+    await vi.waitFor(() => expect(vi.mocked(emitChunkEvent).mock.calls).toHaveLength(2));
     const calls = vi.mocked(emitChunkEvent).mock.calls;
     const types = calls.map(c => c[2].type);
     expect(types).toContain('tool-call');

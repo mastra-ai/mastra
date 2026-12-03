@@ -2121,6 +2121,10 @@ export function createDurableToolCallStep() {
         if (!pipeline) return;
         for (const chunk of chunks) {
           try {
+            if (!pipeline.final) {
+              await emitChunkEvent(pubsub, bgRunId, chunk);
+              continue;
+            }
             await publishProcessedChunk(pubsub, bgRunId, chunk, pipeline, {
               requestContext: pipelineRequestContext(
                 getRunRegistryEntry(runId, mastra as Mastra | undefined),
