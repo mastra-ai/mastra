@@ -13,7 +13,7 @@ import {
   MASTRA_RESOURCE_ID_KEY,
   MASTRA_THREAD_ID_KEY,
   RequestContext,
-  withoutLiveRequestKeys,
+  isReservedRequestContextKey,
 } from '../../request-context';
 import type { TargetType } from '../../storage/types';
 import type { MastraToolInvocationOptions, ToolHookContext, ToolHooks } from '../../tools/types';
@@ -424,24 +424,24 @@ async function executeAgent(
   };
 }
 
+/** Unprefixed keys a controller session's authorization reads: who runs it, and for a trusted actor, its tenant. */
+const SESSION_AUTHORIZATION_KEYS = new Set(['user', 'userPermissions', 'userRoles', 'actor', 'organizationId']);
+
 /**
  * An item's stored request context is data that anyone who can write dataset items sets, so it
- * can't say who runs a controller session: the session's authorization reads these keys. They
- * come only from the caller's request context.
+ * can't change how a controller session is authorized. Framework keys and the keys above come
+ * only from the caller's request context.
  */
 export function itemRequestContextForTarget(
   targetType: TargetType,
   itemRequestContext: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
   if (targetType !== 'agent-controller' || !itemRequestContext) return itemRequestContext;
-  const {
-    user: _user,
-    userPermissions: _permissions,
-    userRoles: _roles,
-    actor: _actor,
-    ...rest
-  } = withoutLiveRequestKeys(itemRequestContext);
-  return rest;
+  return Object.fromEntries(
+    Object.entries(itemRequestContext).filter(
+      ([key]) => !SESSION_AUTHORIZATION_KEYS.has(key) && !isReservedRequestContextKey(key),
+    ),
+  );
 }
 
 /**

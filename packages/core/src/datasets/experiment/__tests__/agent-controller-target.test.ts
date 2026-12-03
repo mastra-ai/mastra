@@ -204,6 +204,38 @@ describe('agent-controller experiment target', () => {
     expect(model.doStreamCalls).toHaveLength(0);
   });
 
+  it("keeps a trusted actor's tenant from the caller, not from an item's stored context", async () => {
+    const model = streamModel([{ type: 'finish', finishReason: 'stop', usage }]);
+    const checkedTenants: unknown[] = [];
+    const fga = {
+      check: async () => false,
+      require: async () => {
+        throw new Error('not used');
+      },
+      requireActor: async (_actor: unknown, { context }: { context?: { requestContext?: RequestContext } }) => {
+        const tenant = context?.requestContext?.get('organizationId');
+        checkedTenants.push(tenant);
+        if (tenant !== 'trusted-org') throw new Error(`FGA denied for tenant ${tenant}`);
+      },
+      filterAccessible: async () => [],
+    };
+    const { dataset } = await setup(codeAgent(model, []), undefined, fga);
+    await dataset.addItem({ input: 'Deploy', requestContext: { organizationId: 'trusted-org' } });
+
+    const summary = await dataset.startExperiment({
+      targetType: 'agent-controller',
+      targetId: 'code',
+      requestContext: { actor: true, organizationId: 'acme' },
+    });
+
+    expect(summary.results.map(result => result.error?.message)).toEqual([
+      'FGA denied for tenant acme',
+      'FGA denied for tenant acme',
+    ]);
+    expect(new Set(checkedTenants)).toEqual(new Set(['acme']));
+    expect(model.doStreamCalls).toHaveLength(0);
+  });
+
   it('never starts the run when the item times out while its session is starting', async () => {
     const model = streamModel([
       { type: 'text-start', id: 't' },
