@@ -36,7 +36,7 @@ export interface KnowledgeActivityResponse {
 
 /** One committed write the caller can read. Ids they can't read are left out; re-read what changed. */
 export interface KnowledgeChangeNotice {
-  kind: 'scope' | 'page' | 'note' | 'pin';
+  kind: 'scope' | 'page' | 'note' | 'pin' | 'item';
   op: string;
   pageId?: string;
   scopeId?: string;

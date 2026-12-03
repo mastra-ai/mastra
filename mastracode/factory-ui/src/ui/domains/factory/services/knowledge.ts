@@ -85,7 +85,7 @@ export function fetchKnowledgeSearch(
 
 /** One committed write the member can read: re-read what it names through the other routes. */
 export interface KnowledgeChangeNotice {
-  kind: 'scope' | 'page' | 'note' | 'pin';
+  kind: 'scope' | 'page' | 'note' | 'pin' | 'item';
   op: string;
   pageId?: string;
   scopeId?: string;

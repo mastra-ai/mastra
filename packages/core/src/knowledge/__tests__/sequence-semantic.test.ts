@@ -239,9 +239,15 @@ describe('Knowledge semantic search over sequence items', () => {
     const a = (await append(acme(), support.ref, 'Customer wants money back')).item;
     const sequences = store.sequences!;
     const read = sequences.getItemsByExternalId.bind(sequences);
-    sequences.getItemsByExternalId = async () => {
-      sequences.getItemsByExternalId = read;
-      throw new Error('Connection terminated');
+    // The recheck read after the vector write fails once.
+    const upsert = vector.upsert.bind(vector);
+    vector.upsert = async input => {
+      vector.upsert = upsert;
+      sequences.getItemsByExternalId = async () => {
+        sequences.getItemsByExternalId = read;
+        throw new Error('Connection terminated');
+      };
+      return upsert(input);
     };
     const edited = await acme()('knowledge_sequence', { op: 'edit', item: a.ref, version: 1, body: 'Refund issued' });
     expect(edited.item).toMatchObject({ body: 'Refund issued', version: 2 });
