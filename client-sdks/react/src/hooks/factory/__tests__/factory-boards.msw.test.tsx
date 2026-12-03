@@ -126,7 +126,7 @@ describe('Factory board definition hooks', () => {
         http.get(`${API}/intake-routes`, () => HttpResponse.json({ intakeRoutes: [], canEdit: true })),
       );
       const { result } = renderHook(() => usePhaseSetup(FP, 'work'), { wrapper: setup().wrapper });
-      const phase = { id: 'review', autoStart: false, autoStartWhen: null };
+      const phase = { id: 'review', autoStart: false };
       await waitFor(() => {
         expect(result.current.intakeRoutes.data?.canEdit).toBe(true);
         expect(result.current.forPhase(phase).boards).toHaveLength(1);
@@ -161,8 +161,8 @@ describe('Factory board definition hooks', () => {
         }),
       );
       const { result } = renderHook(() => usePhaseSetup(FP, 'work'), { wrapper: setup().wrapper });
-      const a = { id: 'a', autoStart: false, autoStartWhen: null };
-      const b = { id: 'b', autoStart: false, autoStartWhen: null };
+      const a = { id: 'a', autoStart: false };
+      const b = { id: 'b', autoStart: false };
       await waitFor(() => expect(result.current.forPhase(a).autoStart.setAutoStart).toBeDefined());
 
       let savingA!: Promise<unknown>;
