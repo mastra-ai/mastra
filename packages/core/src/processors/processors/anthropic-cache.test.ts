@@ -1,0 +1,214 @@
+import type { LanguageModelV2Prompt } from '@ai-sdk/provider-v5';
+import { describe, expect, it } from 'vitest';
+import { MessageList } from '../../agent/message-list';
+import type { MastraLanguageModel } from '../../llm/model/shared.types';
+import type { ProcessLLMRequestArgs } from '../index';
+import { AnthropicCacheProcessor } from './anthropic-cache';
+
+const anthropicModel = { provider: 'anthropic.messages', modelId: 'claude-sonnet-4-5' } as MastraLanguageModel;
+const openaiModel = { provider: 'openai.responses', modelId: 'gpt-5' } as MastraLanguageModel;
+
+const oneHour = { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } };
+const fiveMinutes = { anthropic: { cacheControl: { type: 'ephemeral', ttl: '5m' } } };
+
+// Memory's context, as observational memory renders it: a preamble, then each observation chunk as its
+// own closed block, then what changes more often (date hints, the current task).
+const MEMORY_PREAMBLE = 'The following observations block contains your memory of past conversations.';
+const OLD_CHUNK = '<observations>\n- user likes tea\n</observations>';
+const NEW_CHUNK = '<observations>\n- user moved to Lisbon\n</observations>';
+const TASK = '<current-task>Plan the trip</current-task>';
+
+const conversation: LanguageModelV2Prompt = [
+  { role: 'user', content: [{ type: 'text', text: 'First question' }] },
+  { role: 'assistant', content: [{ type: 'text', text: 'First answer' }] },
+  {
+    role: 'user',
+    content: [
+      { type: 'text', text: 'Earlier part' },
+      { type: 'text', text: 'Follow-up' },
+    ],
+  },
+];
+
+const plainPrompt = (): LanguageModelV2Prompt => [
+  { role: 'system', content: 'Instructions' },
+  { role: 'system', content: 'Skills' },
+  ...structuredClone(conversation),
+];
+
+/** A prompt with memory's context after the instructions, and the message list memory tagged it in. */
+const memoryRequest = (hint?: 'old' | 'new') => {
+  const memory = [MEMORY_PREAMBLE, OLD_CHUNK, NEW_CHUNK, TASK];
+  const messageList = new MessageList();
+  for (const content of memory) messageList.addSystem(content, 'observational-memory');
+  const prompt: LanguageModelV2Prompt = [
+    { role: 'system', content: 'Instructions' },
+    { role: 'system', content: 'Skills' },
+    ...memory.map(content => ({
+      role: 'system' as const,
+      content,
+      ...(hint && content === (hint === 'old' ? OLD_CHUNK : NEW_CHUNK)
+        ? { providerOptions: { mastra: { cacheBoundary: true } } }
+        : {}),
+    })),
+    ...structuredClone(conversation),
+  ];
+  return { prompt, messageList };
+};
+
+const run = async (
+  processor: AnthropicCacheProcessor,
+  prompt: LanguageModelV2Prompt,
+  options: Partial<ProcessLLMRequestArgs> = {},
+) => {
+  const result = await processor.processLLMRequest({
+    prompt,
+    model: anthropicModel,
+    apiProviderId: 'anthropic.messages',
+    stepNumber: 0,
+    steps: [],
+    state: {},
+    messages: [],
+    abort: (() => {
+      throw new Error('abort');
+    }) as never,
+    retryCount: 0,
+    ...options,
+  } as ProcessLLMRequestArgs);
+  return result && 'prompt' in result ? result.prompt : undefined;
+};
+
+/** Indexes of prompt messages that carry an Anthropic cache mark on the message or one of its parts. */
+const markedIndexes = (prompt: LanguageModelV2Prompt | undefined) =>
+  (prompt ?? []).flatMap((message, index) => {
+    const parts: { providerOptions?: any }[] = typeof message.content === 'string' ? [message] : message.content;
+    return parts.some(part => part.providerOptions?.anthropic?.cacheControl) ? [index] : [];
+  });
+
+describe('AnthropicCacheProcessor', () => {
+  it('marks the last system message and the last part of the latest message with a 1h TTL by default', async () => {
+    const out = await run(new AnthropicCacheProcessor(), plainPrompt());
+
+    expect(markedIndexes(out)).toEqual([1, 4]);
+    expect(out![1]!.providerOptions).toEqual(oneHour);
+    const latest = out![4]!.content as any[];
+    expect(latest[0].providerOptions).toBeUndefined();
+    expect(latest[1].providerOptions).toEqual(oneHour);
+  });
+
+  it('passes the configured TTL through to every mark', async () => {
+    const { prompt, messageList } = memoryRequest('new');
+    const out = await run(new AnthropicCacheProcessor({ ttl: '5m' }), prompt, { messageList });
+
+    expect(markedIndexes(out)).toEqual([1, 4, 5, 8]);
+    expect(out![1]!.providerOptions).toEqual(fiveMinutes);
+    expect(out![4]!.providerOptions).toMatchObject(fiveMinutes);
+    expect(out![5]!.providerOptions).toEqual(fiveMinutes);
+    expect((out![8]!.content as any[]).at(-1).providerOptions).toEqual(fiveMinutes);
+  });
+
+  it('leaves the stored messages and the incoming prompt unchanged', async () => {
+    const { prompt, messageList } = memoryRequest('new');
+    const before = structuredClone(prompt);
+
+    await run(new AnthropicCacheProcessor(), prompt, { messageList });
+
+    expect(prompt).toEqual(before);
+    expect(JSON.stringify(messageList.get.all.db())).not.toContain('cacheControl');
+  });
+
+  it('marks the system message before memory context, so a memory rewrite keeps the instructions cached', async () => {
+    const { prompt, messageList } = memoryRequest();
+    const out = await run(new AnthropicCacheProcessor(), prompt, { messageList });
+
+    // Instructions end (1), memory end (5), latest message (8), and the last chunk found by its text (4).
+    expect(markedIndexes(out)).toEqual([1, 4, 5, 8]);
+  });
+
+  it("marks the chunk memory hints with providerOptions.mastra.cacheBoundary over the last chunk's text", async () => {
+    const { prompt, messageList } = memoryRequest('old');
+    const out = await run(new AnthropicCacheProcessor(), prompt, { messageList });
+
+    expect(markedIndexes(out)).toEqual([1, 3, 5, 8]);
+    expect(out![3]!.providerOptions).toEqual({ mastra: { cacheBoundary: true }, ...oneHour });
+  });
+
+  it('finds memory context only by the observational-memory tag, never by text an instruction could contain', async () => {
+    const { prompt } = memoryRequest();
+    const out = await run(new AnthropicCacheProcessor(), prompt, { messageList: new MessageList() });
+
+    expect(markedIndexes(out)).toEqual([5, 8]);
+  });
+
+  it('never writes more than four marks, counting tool marks and request-level caching seen on the input step', async () => {
+    const processor = new AnthropicCacheProcessor();
+    const state: Record<string, unknown> = {};
+    await processor.processInputStep({
+      tools: { search: { providerOptions: oneHour } },
+      providerOptions: {},
+      state,
+    } as never);
+    const { prompt, messageList } = memoryRequest('new');
+    const out = await run(processor, prompt, { messageList, state });
+
+    // Tool mark + three prompt marks = four; the optional chunk mark is left out.
+    expect(markedIndexes(out)).toEqual([1, 5, 8]);
+
+    const automaticState: Record<string, unknown> = {};
+    await processor.processInputStep({
+      tools: {},
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      state: automaticState,
+    } as never);
+    const automatic = memoryRequest('new');
+    const automaticOut = await run(processor, automatic.prompt, {
+      messageList: automatic.messageList,
+      state: automaticState,
+    });
+    expect(markedIndexes(automaticOut)).toEqual([1, 5, 8]);
+  });
+
+  it('counts marks already on the prompt toward the limit', async () => {
+    const { prompt, messageList } = memoryRequest('new');
+    prompt[0] = { ...prompt[0]!, providerOptions: oneHour } as LanguageModelV2Prompt[number];
+
+    const out = await run(new AnthropicCacheProcessor(), prompt, { messageList });
+
+    expect(markedIndexes(out)).toEqual([0, 1, 5, 8]);
+  });
+
+  it('marks only the last system message and the latest message on Chat Completions routes', async () => {
+    // Core merges leading system messages into one for `*.chat` and skips the merge when an earlier one carries
+    // providerOptions, so only the last system message may hold a mark.
+    const { prompt, messageList } = memoryRequest();
+    const out = await run(new AnthropicCacheProcessor(), prompt, {
+      messageList,
+      apiProviderId: 'openrouter.chat',
+      model: { provider: 'openrouter', modelId: 'anthropic/claude-sonnet-4.5' } as MastraLanguageModel,
+    });
+
+    expect(markedIndexes(out)).toEqual([5, 8]);
+  });
+
+  it('marks Anthropic models routed through a gateway by model id', async () => {
+    const out = await run(new AnthropicCacheProcessor(), plainPrompt(), {
+      apiProviderId: undefined,
+      model: { provider: 'mastra', modelId: 'anthropic/claude-sonnet-4-5' } as MastraLanguageModel,
+    });
+
+    expect(markedIndexes(out)).toEqual([1, 4]);
+  });
+
+  it('leaves prompts for other providers unchanged', async () => {
+    const out = await run(new AnthropicCacheProcessor(), plainPrompt(), {
+      apiProviderId: 'openai.responses',
+      model: openaiModel,
+    });
+
+    expect(out).toBeUndefined();
+  });
+
+  it('rejects a TTL Anthropic does not accept', () => {
+    expect(() => new AnthropicCacheProcessor({ ttl: '10m' as never })).toThrow(/ttl/);
+  });
+});
