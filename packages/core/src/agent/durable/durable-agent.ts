@@ -534,6 +534,10 @@ export class DurableAgent<
     return this.#wrappedAgent.__listLLMRequestProcessors(requestContext, errorProcessorOverrides);
   }
 
+  override __openPreparationScope(requestContext: any) {
+    return this.#wrappedAgent.__openPreparationScope(requestContext);
+  }
+
   // --- Sub-agents ---
   override listAgents(options?: any) {
     return this.#wrappedAgent.listAgents(options);
