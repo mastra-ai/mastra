@@ -355,6 +355,18 @@ function toolResultRequestContext(
 /** What the stream reports for a background task result its output processors failed on. */
 export const BACKGROUND_RESULT_PROCESSOR_FAILURE = 'An output processor failed on this background task result';
 
+/** What the stream reports for a background task result still being processed when the run finished. */
+export const BACKGROUND_RESULT_STILL_PROCESSING =
+  'This background task result was still being processed when the run finished; it is saved';
+
+/** Where one background completion's publish stands. */
+type BackgroundCompletionState = {
+  /** The run finished without it: nothing more goes out for the call. */
+  abandoned: boolean;
+  /** The call's outcome (its result, an error or a tripwire) reached the run stream. */
+  outcomePublished: boolean;
+};
+
 class DurableOutputProcessorError extends Error {
   constructor(error: unknown) {
     super(error instanceof Error ? error.message : String(error), { cause: error });
@@ -2086,6 +2098,41 @@ export function createDurableToolCallStep() {
           tool,
         );
       /**
+       * Publishes a marked tool-error for the call with a fixed message and nothing from the tool, so
+       * readers learn the call ended without seeing a result its processors did not clear.
+       */
+      const publishFixedToolError = async (
+        bgRunId: string,
+        task: { taskId: string; status: 'completed' | 'failed' },
+        message: string,
+      ) => {
+        if (!pubsub) return;
+        try {
+          await emitChunkEvent(
+            pubsub,
+            bgRunId,
+            {
+              type: 'tool-error',
+              runId: bgRunId,
+              from: ChunkFrom.AGENT,
+              payload: {
+                toolCallId,
+                toolName,
+                error: { name: 'DurableOutputProcessorError', message },
+                providerMetadata: backgroundResultMetadata(task.taskId, task.status),
+              },
+            } as ChunkType,
+            true,
+          );
+        } catch (emitError) {
+          logger?.error?.('[DurableAgent] Failed to publish a background task result', {
+            runId,
+            toolCallId,
+            error: emitError,
+          });
+        }
+      };
+      /**
        * Publishes what a finished background task reports on its run's stream: the result or error, and
        * the call it belongs to when that call is replayed. Plain enqueues these on the run's stream, so
        * the output processors run over them, and drops them once the run's stream has closed. Here they
@@ -2116,6 +2163,7 @@ export function createDurableToolCallStep() {
         bgRunId: string,
         chunks: ChunkType[],
         task: { taskId: string; status: 'completed' | 'failed' },
+        completion: BackgroundCompletionState,
       ) => {
         if (!pubsub || chunks.length === 0) return;
         const publishProcessorFailure = async (error: unknown) => {
@@ -2124,30 +2172,9 @@ export function createDurableToolCallStep() {
             toolCallId,
             error,
           });
-          try {
-            await emitChunkEvent(
-              pubsub,
-              bgRunId,
-              {
-                type: 'tool-error',
-                runId: bgRunId,
-                from: ChunkFrom.AGENT,
-                payload: {
-                  toolCallId,
-                  toolName,
-                  error: { name: 'DurableOutputProcessorError', message: BACKGROUND_RESULT_PROCESSOR_FAILURE },
-                  providerMetadata: backgroundResultMetadata(task.taskId, task.status),
-                },
-              } as ChunkType,
-              true,
-            );
-          } catch (emitError) {
-            logger?.error?.('[DurableAgent] Failed to publish a background task result', {
-              runId,
-              toolCallId,
-              error: emitError,
-            });
-          }
+          if (completion.abandoned) return;
+          completion.outcomePublished = true;
+          await publishFixedToolError(bgRunId, task, BACKGROUND_RESULT_PROCESSOR_FAILURE);
         };
         let pipeline: DurableOutputPipeline = { final: false };
         if (bgRunId === runId && !leavesOutputToCaller) {
@@ -2176,18 +2203,19 @@ export function createDurableToolCallStep() {
             }
           }
         }
-        // Whether the call's outcome (its result, an error or a tripwire) reached the run stream: a failure
-        // after that cannot be reported as the outcome, since readers already have one. The re-sent tool
-        // call and data a processor writes are not an outcome, so a failure after them still reports one.
-        let published = false;
+        // Records when the call's outcome (its result, an error or a tripwire) reached the run stream: a
+        // failure after that cannot be reported as the outcome, since readers already have one. The re-sent
+        // tool call and data a processor writes are not an outcome, so a failure after them still reports one.
         const publish = async (chunk: ChunkType, final?: true) => {
+          // The run reported the call as still processing and moved on: nothing more goes out for it.
+          if (completion.abandoned) return;
           try {
             await emitChunkEvent(pubsub, bgRunId, chunk, final);
           } catch (error) {
             throw new DurableChunkPublishError(error);
           }
           if (chunk.type === 'tool-result' || chunk.type === 'tool-error' || chunk.type === 'tripwire') {
-            published = true;
+            completion.outcomePublished = true;
           }
         };
         for (const chunk of chunks) {
@@ -2220,7 +2248,7 @@ export function createDurableToolCallStep() {
               });
               return;
             }
-            if (published) {
+            if (completion.outcomePublished) {
               logger?.error?.('[DurableAgent] Output processors failed on a background task result already published', {
                 runId,
                 toolCallId,
@@ -2397,11 +2425,22 @@ export function createDurableToolCallStep() {
               // completion must not depend on output processors, which may themselves wait for that
               // completion. The run waits for them instead, before the step after a background check
               // and before FINISH, in this process.
+              const completion: BackgroundCompletionState = { abandoned: false, outcomePublished: false };
               backgroundCompletionPublished = backgroundCompletionPublished.then(() =>
-                publishBackgroundCompletion(bgRunId, completionChunks, task),
+                publishBackgroundCompletion(bgRunId, completionChunks, task, completion),
               );
               const runEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined) ?? registryEntry;
-              if (runEntry) trackCompletionPublish(runEntry, backgroundCompletionPublished);
+              if (runEntry) {
+                trackCompletionPublish(runEntry, backgroundCompletionPublished, async () => {
+                  // The run finishes without the processed result: the stream gets a terminal outcome for
+                  // the call instead, and the result, published whenever the processors finish, is dropped.
+                  if (completion.abandoned) return;
+                  completion.abandoned = true;
+                  if (!completion.outcomePublished) {
+                    await publishFixedToolError(bgRunId, task, BACKGROUND_RESULT_STILL_PROCESSING);
+                  }
+                });
+              }
             } catch {
               // PubSub may be closed — ignore
             }

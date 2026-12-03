@@ -20,8 +20,6 @@ export type BackgroundResultRecord = {
 
 const BACKGROUND_RESULTS = createRunScopeKey<Map<string, BackgroundResultRecord>>('durable-background-results');
 
-const COMPLETION_PUBLISHES = createRunScopeKey<Set<Promise<void>>>('durable-background-completion-publishes');
-
 const RUN_ENDED = createRunScopeKey<true>('durable-run-ended');
 
 /** Records that this process is ending the run: it publishes FINISH next, after which no reader listens. */
@@ -43,39 +41,68 @@ export function hasRunEnded(entry: RunRegistryEntry | undefined): boolean {
  */
 export const BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS = 30_000;
 
+let completionPublishTimeoutMs = BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS;
+
+/**
+ * Tests only: shortens the wait for background completion publishes. Without an argument it restores
+ * {@link BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS}.
+ * @internal
+ */
+export function __setCompletionPublishTimeoutForTests(timeoutMs?: number): void {
+  completionPublishTimeoutMs = timeoutMs ?? BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS;
+}
+
+/** A background completion this process is publishing for the run. */
+type PendingCompletion = {
+  /** Settles once its chunks went out or were given up; never rejects. */
+  settled: Promise<void>;
+  /** Gives it up: reports the call's outcome as still processing and drops what follows. */
+  abandon: () => Promise<void>;
+};
+
+const COMPLETION_PUBLISHES = createRunScopeKey<Set<PendingCompletion>>('durable-background-completion-publishes');
+
 /**
  * Records a background completion's chunks being processed and published in this process. The task's
  * own hooks do not wait for them, since a processor may itself wait for the task's completion; the run
  * waits for them instead, through {@link awaitCompletionPublishes}.
  * @param publish - Settles once the chunks went out or were given up
+ * @param abandon - Called when the run finishes without them
  */
-export function trackCompletionPublish(entry: RunRegistryEntry, publish: Promise<void>): void {
+export function trackCompletionPublish(
+  entry: RunRegistryEntry,
+  publish: Promise<void>,
+  abandon: () => Promise<void>,
+): void {
   const scope = (entry.runScope ??= createRunScope());
   let pending = scope.get(COMPLETION_PUBLISHES);
   if (!pending) scope.set(COMPLETION_PUBLISHES, (pending = new Set()));
   // A rejected publish only ends the wait for it; it must not fail the step that waits.
-  const settled: Promise<void> = publish.catch(() => {});
-  pending.add(settled);
-  void settled.then(() => pending.delete(settled));
+  const record: PendingCompletion = { settled: publish.catch(() => {}), abandon };
+  pending.add(record);
+  void record.settled.then(() => pending.delete(record));
 }
 
 /**
  * Waits for the background completions this process is still publishing for the run, so their chunks
  * reach readers before the run moves past them. Publishes running in another process are not seen here.
- * @returns False when `timeoutMs` passed first
+ * @param abandonAtLimit - Before FINISH: give up what is still pending at the limit, so each such call
+ * gets a terminal outcome on the stream before it closes and nothing after it
+ * @returns False when the limit passed first
  */
 export async function awaitCompletionPublishes(
   entry: RunRegistryEntry | undefined,
-  timeoutMs: number = BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS,
+  { abandonAtLimit = false }: { abandonAtLimit?: boolean } = {},
 ): Promise<boolean> {
-  const pending = [...(entry?.runScope?.get(COMPLETION_PUBLISHES) ?? [])];
-  if (pending.length === 0) return true;
+  const pending = entry?.runScope?.get(COMPLETION_PUBLISHES);
+  if (!pending?.size) return true;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let done: boolean;
   try {
-    return await Promise.race([
-      Promise.all(pending).then(() => true),
+    done = await Promise.race([
+      Promise.all([...pending].map(record => record.settled)).then(() => true),
       new Promise<false>(resolve => {
-        timer = setTimeout(() => resolve(false), timeoutMs);
+        timer = setTimeout(() => resolve(false), completionPublishTimeoutMs);
         // The wait alone must not keep the process alive.
         timer.unref?.();
       }),
@@ -83,6 +110,10 @@ export async function awaitCompletionPublishes(
   } finally {
     clearTimeout(timer);
   }
+  if (!done && abandonAtLimit) {
+    for (const record of [...pending]) await record.abandon().catch(() => {});
+  }
+  return done;
 }
 
 /** Returns the record for `taskId`, replacing one left by an earlier attempt of the tool-call step. */

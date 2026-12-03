@@ -1392,9 +1392,14 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             if (closing) await closing;
 
             // Background results this process is still processing go out before FINISH, after which no
-            // reader takes them. At the limit FINISH goes out and they follow it, unread. Publishes in
-            // another process are not seen here.
-            if (!(await awaitCompletionPublishes(getRunRegistryEntry(state.runId, mastra as Mastra | undefined)))) {
+            // reader takes them. At the limit each call still pending gets a fixed tool-error instead, so
+            // the stream ends with an outcome for every call; its result, already saved, is then not
+            // published. Publishes in another process are not seen here (COR-1710).
+            if (
+              !(await awaitCompletionPublishes(getRunRegistryEntry(state.runId, mastra as Mastra | undefined), {
+                abandonAtLimit: true,
+              }))
+            ) {
               logger?.warn?.('[DurableAgent] Background task results are still being processed at the end of the run', {
                 runId: state.runId,
               });

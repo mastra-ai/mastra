@@ -29,7 +29,8 @@ import type { AgentStreamEvent } from '../../streams/types';
 import type { AgentConfig } from '../../types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
 import { getRunRegistryEntry } from '../run-registry';
-import { BACKGROUND_RESULT_PROCESSOR_FAILURE } from '../workflows/steps/tool-call';
+import { __setCompletionPublishTimeoutForTests } from '../workflows/shared/background-results';
+import { BACKGROUND_RESULT_PROCESSOR_FAILURE, BACKGROUND_RESULT_STILL_PROCESSING } from '../workflows/steps/tool-call';
 
 /** Delivers every event as a JSON copy, as a pubsub that reaches other processes does. */
 class JsonEventEmitterPubSub extends EventEmitterPubSub {
@@ -1223,6 +1224,45 @@ describe('the result of a background task that finishes during the run', () => {
     const [published] = chunkEvents(events, isBackgroundCompletion);
     expect(published!.outputProcessed).toBe(true);
     expect(events.indexOf(published!)).toBeLessThan(
+      events.findIndex(event => event.type === AgentStreamEventTypes.FINISH),
+    );
+  }, 30_000);
+
+  // The stream closed with the call still open: readers never learned how it ended.
+  it('is reported as still processing before FINISH when its processors outlast the wait, and not after', async () => {
+    __setCompletionPublishTimeoutForTests(300);
+    cleanup.push(async () => __setCompletionPublishTimeoutForTests());
+    let finishSeen!: () => void;
+    const finished = new Promise<void>(resolve => (finishSeen = resolve));
+    let returned!: () => void;
+    const processorReturned = new Promise<void>(resolve => (returned = resolve));
+    // Returns its rewrite only once FINISH is out, past every wait of the run.
+    const hold = async () => {
+      await finished;
+      returned();
+    };
+    const { events, full } = await runInProcess(({ pubsub, runId }) => {
+      void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+        if (event.type === AgentStreamEventTypes.FINISH) finishSeen();
+      });
+      return {
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, runId) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', [], 'A', hold)],
+      };
+    });
+
+    expect(full?.error).toBeUndefined();
+    await processorReturned;
+    // Whatever the processor's return would publish has had its turn.
+    for (let turn = 0; turn < 100; turn++) await new Promise(resolve => setImmediate(resolve));
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data.type).toBe('tool-error');
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(published[0]!.data.payload.error.message).toBe(BACKGROUND_RESULT_STILL_PROCESSING);
+    expect(events.indexOf(published[0]!)).toBeLessThan(
       events.findIndex(event => event.type === AgentStreamEventTypes.FINISH),
     );
   }, 30_000);

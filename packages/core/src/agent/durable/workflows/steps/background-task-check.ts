@@ -99,8 +99,9 @@ export function createDurableBackgroundTaskCheckStep() {
         );
         // Their chunks go out before this check's step-finish, as plain enqueues them before it. The
         // task's hooks do not wait for the output processors, so the run does, here. At the limit the
-        // step goes on and the chunks follow whenever the processors finish, after this step, or after
-        // FINISH where no reader takes them. Only publishes in this process are seen.
+        // step goes on and nothing is given up: the stream is still open, so the chunks reach readers
+        // whenever the processors finish, and the wait before FINISH gives up what is still pending
+        // then. Only publishes in this process are seen.
         if (!(await awaitCompletionPublishes(registryEntry))) {
           params.mastra?.getLogger?.()?.warn?.('[DurableAgent] Background task results are still being processed', {
             runId,
