@@ -6471,8 +6471,14 @@ export class AgentThreadStreamRuntime {
       // Same run, newer generation: the lease is transferred from the parked owner without the key going empty.
       lease = await this.#acquireThreadLease(resolvedPubSub, key, runId, owner);
     } catch (error) {
-      restoreParkedRenewal();
-      throw error;
+      lease = await this.#settleFailedParkedLeaseMove(
+        resolvedPubSub,
+        key,
+        owner,
+        heldOwner,
+        error,
+        restoreParkedRenewal,
+      );
     }
     if (!lease.acquired) {
       restoreParkedRenewal();
@@ -6494,6 +6500,29 @@ export class AgentThreadStreamRuntime {
     }
     this.#startLeaseRenewal(resolvedPubSub, key, runId, owner);
     record.leaseOwner = owner;
+  }
+
+  /**
+   * Decide what a lease move whose call failed did. The backend may have committed the transfer and lost only its
+   * reply, so the lease owner is read before anything is restored: renewing the parked owner after a committed move
+   * would be refused on every tick and leave the lease to expire.
+   * - Under the resume's `owner`: the move happened, and the resume goes on with the lease.
+   * - Under the parked `heldOwner`, free, or unreadable: the parked renewal is restored and `error` is thrown.
+   * - Under anyone else: that holder's lease is left alone and `error` is thrown.
+   */
+  async #settleFailedParkedLeaseMove(
+    pubsub: PubSub,
+    key: string,
+    owner: string,
+    heldOwner: string | undefined,
+    error: unknown,
+    restoreParkedRenewal: () => void,
+  ): Promise<{ acquired: boolean; owner?: string }> {
+    const unreadable = Symbol('unreadable');
+    const current = await this.#readLeaseOwnerInTime(this.#getLeaseProvider(pubsub), key).catch(() => unreadable);
+    if (current === owner) return { acquired: true, owner };
+    if (current === heldOwner || current === undefined || current === unreadable) restoreParkedRenewal();
+    throw error;
   }
 
   closeRunContinuation<OUTPUT>(ownerOutput: MastraModelOutput<OUTPUT>, pubsub?: PubSub): boolean {

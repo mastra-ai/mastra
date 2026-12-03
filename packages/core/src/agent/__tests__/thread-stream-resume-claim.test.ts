@@ -689,6 +689,43 @@ describe('thread identity on durable execution claims', () => {
     30_000,
   );
 
+  // The backend commits the transfer and loses its reply. Renewing the parked owner after that would be refused on
+  // every tick and let the lease expire, so the resume reads the owner, finds the lease under its own claim, and goes
+  // on with it.
+  it('a resume whose lease transfer commits but loses its reply keeps renewing the moved lease and finishes', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const { runId, parkedOwner } = await parkRun(c, api);
+    let lostReply = false;
+    api.connection.onTransfer = async (fromOwner, _toOwner, transfer) => {
+      if (lostReply || fromOwner !== parkedOwner) return transfer();
+      lostReply = true;
+      await transfer();
+      throw new Error('the connection dropped before the reply');
+    };
+
+    c.closeTools();
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await vi.waitFor(() => expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']), {
+      timeout: 10_000,
+    });
+    expect(lostReply).toBe(true);
+    const owner = (await c.leaseOwner())!;
+    expect(ownerGeneration(owner)).toBe(c.executions[1]!.claim!.generation);
+    // Renewals of the moved lease go on past a whole TTL.
+    const renewed = () => api.connection.renewAnswers.filter(answer => answer.owner === owner && answer.renewed);
+    const renewedBefore = renewed().length;
+    await vi.waitFor(() => expect(renewed().length).toBeGreaterThan(renewedBefore + 3), { timeout: 5 * LEASE_TTL_MS });
+    expect(await c.leaseOwner()).toBe(owner);
+
+    c.openTools();
+    await resumed.done;
+    expect(resumed.text()).toEqual([ANSWER]);
+    expect(c.registrations()).toHaveLength(1);
+    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
+
   it('a run recovered in another process carries its new stream on the claim and holds the lease under it', async () => {
     const c = await cluster({ hangIn: ['crashed'] });
     const crashed = await c.boot('crashed', { workers: true });
