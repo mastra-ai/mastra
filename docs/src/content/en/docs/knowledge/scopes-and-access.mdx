@@ -177,7 +177,7 @@ export const support = new Agent({
 })
 ```
 
-These identities grant nothing on their own. Name them in an access rule, for example `{ principal: 'agent:support', role: 'viewer' }`, to give that agent access to a scope.
+These identities grant nothing on their own. Name them in an access rule, for example `{ principal: 'agent:support:org:$orgId', role: 'viewer' }`, to give that agent access to a scope within the run's organization. `agent:support` binds no organization, so a rule naming it on a per-organization scope such as `team:$orgId:$teamId` grants access in every organization. Use it only for access you mean to share across organizations.
 
 `knowledgePersonaScopes()` adds a read-only convention on top: each agent reads its own `#persona` page, and every agent of a role or team reads that scope's `#rules` page, pinned into its context. To let one agent edit those rules, pass `agent:persona:role:<role>:edit` or `agent:persona:team:<teamId>:edit` in that run's scopes.
 
