@@ -1350,6 +1350,66 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
+  // The same refusal, but the backend never answers the hand-back of the resume's lease. The refusal must not wait for
+  // it: the resume is refused while the hand-back is still pending, and the parked renewal restarts. The next resume
+  // takes the thread again and finishes the run.
+  it('a resume refused over a late but live retake whose hand-back never answers restores the parked renewal', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const { runId, parkedOwner } = await parkRun(c, api);
+    let slowed = false;
+    let handBackPending = false;
+    api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
+      if (slowed && toOwner === parkedOwner) {
+        // The hand-back reaches a backend that never answers it.
+        handBackPending = true;
+        return new Promise<boolean>(() => {});
+      }
+      if (slowed || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
+      slowed = true;
+      const transferred = await transfer();
+      await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), {
+        timeout: 5 * LEASE_TTL_MS,
+        interval: 5,
+      });
+      api.connection.beforeAcquire = async owner => {
+        if (owner !== toOwner) return;
+        api.connection.beforeAcquire = undefined;
+        // A backend that takes one TTL to commit the retake, so its reply is late although its lease is live.
+        const askedAt = Date.now();
+        await vi.waitFor(() => expect(Date.now()).toBeGreaterThanOrEqual(askedAt + LEASE_TTL_MS), {
+          timeout: 5 * LEASE_TTL_MS,
+          interval: 5,
+        });
+      };
+      return transferred;
+    };
+
+    await expect(api.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toMatchObject({
+      name: 'AgentThreadLeaseConflictError',
+    });
+    const refusedAt = c.leaseHistory.length;
+    expect(handBackPending).toBe(true);
+    expect(await c.runStatus(runId)).toBe('suspended');
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect']);
+    // The parked renewal restarted without waiting for the hand-back. Its last confirmation is old, so it checks the
+    // lease at once and tries to take it back; the lease is still under the refused resume's owner, whose hand-back
+    // never landed.
+    await vi.waitFor(() =>
+      expect(
+        c.leaseHistory.slice(refusedAt).some(change => change.call === 'acquire' && isRetakeOwner(change.owner)),
+      ).toBe(true),
+    );
+
+    // The next resume takes the thread again, from the refused resume's older generation if its lease is still live.
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await resumed.done;
+    expectAnswered(resumed);
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
+
   // The resume stops the parked renewal while it moves the lease. A backend that never answers the move must not leave
   // the resume pending while the parked lease expires: the resume gives up after a bound, is refused, and the parked
   // run renews its lease again. A move the backend commits only after the resume gave up is handed back to the parked

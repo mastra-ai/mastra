@@ -6668,14 +6668,23 @@ export class AgentThreadStreamRuntime {
   /**
    * Give a lease held under a refused resume's `owner` back to the parked run: transferred straight to the parked
    * `heldOwner`, or released when that is not possible. The owner names the resume's own claim generation, and both
-   * calls act only on a lease under it, so another run's lease is never touched.
+   * calls act only on a lease under it, so another run's lease is never touched, however late they land. The caller
+   * waits at most one renewal interval: a backend that never answers must not keep the refusal, and the parked
+   * renewal restored after it, waiting. The calls go on in the background.
    */
   async #handParkedLeaseBack(pubsub: PubSub, key: string, owner: string, heldOwner: string | undefined): Promise<void> {
     const provider = this.#getLeaseProvider(pubsub);
-    const handedBack =
-      heldOwner !== undefined &&
-      (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
-    if (!handedBack) await provider.releaseLease(key, owner).catch(() => {});
+    const handBack = (async () => {
+      const handedBack =
+        heldOwner !== undefined &&
+        (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
+      if (!handedBack) await provider.releaseLease(key, owner).catch(() => {});
+    })();
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      handBack,
+      new Promise<void>(resolve => (giveUp = setTimeout(resolve, AGENT_THREAD_LEASE_RENEW_INTERVAL_MS))),
+    ]).finally(() => clearTimeout(giveUp));
   }
 
   /**
