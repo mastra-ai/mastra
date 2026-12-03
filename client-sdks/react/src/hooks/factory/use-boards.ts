@@ -100,6 +100,8 @@ export function useSaveBoardMutation(
     mutationKey: factoryKeys.boardWrite(factoryProjectId, boardKey),
     mutationFn: body => factory!.replaceBoard(boardKey, body),
     onSuccess: async response => {
+      // A read sent before the save would answer the older revision once it lands: drop it.
+      await queryClient.cancelQueries({ queryKey: factoryKeys.board(factoryProjectId, boardKey), exact: true });
       queryClient.setQueryData(factoryKeys.board(factoryProjectId, boardKey), response);
       // The catalog serves the edited board to the rest of the app.
       await queryClient.invalidateQueries({ queryKey: factoryKeys.boardCatalog(factoryProjectId), exact: true });
