@@ -64,9 +64,12 @@ describe('durable preparation', () => {
    * An agent whose workspace, memory and input processors are all functions of the request,
    * registered with Mastra so the workspace and memory side effects run as in an application.
    */
-  function createDynamicAgent() {
+  function createDynamicAgent({ durable = false }: { durable?: boolean } = {}) {
     const calls = { workspace: 0, memory: 0, inputProcessors: 0 };
-    const counted = (requestContext: RequestContext) => requestContext.get(PROBE_KEY) !== undefined;
+    // Set by a test whose preparation builds its own request context, so no probe can be placed on it.
+    const window = { countEveryContext: false };
+    const counted = (requestContext: RequestContext) =>
+      window.countEveryContext || requestContext.get(PROBE_KEY) !== undefined;
     const workspace = new Workspace({ id: 'dynamic-workspace', filesystem: new LocalFilesystem({ basePath }) });
     const memory = new MockMemory();
     const marker: Processor = { id: 'marker', processInput: async ({ messages }) => messages };
@@ -89,9 +92,14 @@ describe('durable preparation', () => {
         return [marker];
       },
     });
-    const mastra = new Mastra({ logger: false, agents: { agent }, storage: new InMemoryStore() });
+    const durableAgent = durable ? createDurableAgent({ agent, pubsub: new EventEmitterPubSub() }) : undefined;
+    const mastra = new Mastra({
+      logger: false,
+      agents: { agent: (durableAgent ?? agent) as Agent },
+      storage: new InMemoryStore(),
+    });
 
-    return { agent, mastra, calls };
+    return { agent, durableAgent, mastra, memory, calls, window };
   }
 
   function probeContext() {
@@ -100,19 +108,85 @@ describe('durable preparation', () => {
     return requestContext;
   }
 
-  it('runs each dynamic resolver once per preparation', async () => {
-    const { agent, mastra, calls } = createDynamicAgent();
+  const memoryOptions = { thread: 'thread-1', resource: 'resource-1' };
+  // Identity scopes in place of `memory`, as the Inngest agent passes them. Preparation resolves
+  // them itself and continues on a derived copy of the request context.
+  const scopedOptions = { scopes: ['resource:resource-1', 'thread:thread-1'] };
 
-    await prepareForDurableExecution({
-      agent,
-      mastra,
-      messages: 'Hello',
-      requestContext: probeContext(),
-      options: { memory: { thread: 'thread-1', resource: 'resource-1' } },
-    });
+  const callers: Array<{
+    caller: string;
+    durable?: boolean;
+    prepare: (setup: ReturnType<typeof createDynamicAgent>) => Promise<unknown>;
+  }> = [
+    {
+      caller: 'an Agent passed to prepareForDurableExecution',
+      prepare: ({ agent, mastra }) =>
+        prepareForDurableExecution({
+          agent,
+          mastra,
+          messages: 'Hello',
+          requestContext: probeContext(),
+          options: { memory: memoryOptions },
+        }),
+    },
+    {
+      caller: 'DurableAgent.prepare()',
+      durable: true,
+      prepare: ({ durableAgent }) =>
+        durableAgent!.prepare('Hello', { requestContext: probeContext(), memory: memoryOptions }),
+    },
+    {
+      // Preparation calls the getters on what it is given, so the DurableAgent must hand the
+      // scope to the agent its getters forward to.
+      caller: 'a DurableAgent passed to prepareForDurableExecution',
+      durable: true,
+      prepare: ({ durableAgent, mastra }) =>
+        prepareForDurableExecution({
+          agent: durableAgent as unknown as Agent,
+          mastra,
+          messages: 'Hello',
+          requestContext: probeContext(),
+          options: { memory: memoryOptions },
+        }),
+    },
+    {
+      caller: 'a caller that leaves scopes to preparation',
+      prepare: ({ agent, mastra }) =>
+        prepareForDurableExecution({
+          agent,
+          mastra,
+          messages: 'Hello',
+          requestContext: probeContext(),
+          options: scopedOptions,
+          optionsAreResolved: true,
+        }),
+    },
+    {
+      caller: 'a caller that passes no request context',
+      prepare: async ({ agent, mastra, window }) => {
+        window.countEveryContext = true;
+        try {
+          return await prepareForDurableExecution({
+            agent,
+            mastra,
+            messages: 'Hello',
+            options: scopedOptions,
+            optionsAreResolved: true,
+          });
+        } finally {
+          window.countEveryContext = false;
+        }
+      },
+    },
+  ];
+
+  it.each(callers)('runs each dynamic resolver once per preparation for $caller', async ({ durable, prepare }) => {
+    const setup = createDynamicAgent({ durable });
+
+    await prepare(setup);
 
     // Before preparation scopes: workspace 7, memory 10, inputProcessors 3.
-    expect(calls).toEqual({ workspace: 1, memory: 1, inputProcessors: 1 });
+    expect(setup.calls).toEqual({ workspace: 1, memory: 1, inputProcessors: 1 });
   });
 
   it('gives the input and the LLM-request lanes the same instances of the configured processors', async () => {
