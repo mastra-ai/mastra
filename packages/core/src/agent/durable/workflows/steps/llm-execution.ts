@@ -470,6 +470,39 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       // mirrors the regular agent which sets stepResult.reason = 'error' and
       // emits a deferred error chunk rather than crashing the loop. Used by
       // the exhausted-models path and by run-level timeout expiry (#21724).
+      /**
+       * Runs the step's terminal error or its step-finish through the output processors, as plain does
+       * once nothing recovered the failure. A processor may observe or rewrite either one, but a
+       * reader must still learn that the step failed, so a processor that drops or blocks the chunk,
+       * or throws, leaves the original chunk to publish. Plain falls back the same way and enqueues
+       * the result past the processors, so it is published marked processed.
+       * @returns The chunk to publish, and whether it is final here
+       */
+      const processTerminalChunk = async <T extends { type: string; payload: any }>(
+        chunk: T,
+      ): Promise<{ chunk: T; final: boolean }> => {
+        const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+        const outputProcessors = entry?.outputProcessors ?? resolvedOutputProcessors ?? [];
+        if (outputProcessors.length === 0) return { chunk, final: true };
+        // Processors without their states (an entry evicted mid-step): the reader runs them on the chunk.
+        if (!entry?.processorStates) return { chunk, final: false };
+        try {
+          const { part } = await new ProcessorRunner({
+            lateSignalSink,
+            inputProcessors: [],
+            outputProcessors,
+            logger: logger as any,
+            agentName: typedInput.agentName ?? typedInput.agentId,
+            agent: entry.agent,
+            processorStates: entry.processorStates,
+          }).processPart(chunk as unknown as ChunkType, entry.processorStates, undefined, requestContext);
+          return { chunk: (part as unknown as T | null) ?? chunk, final: true };
+        } catch (processorError) {
+          ownership?.throwIfLost();
+          logger?.debug?.(`Output processor failed on the terminal ${chunk.type} chunk: ${processorError}`, { runId });
+          return { chunk, final: true };
+        }
+      };
       let terminateAttemptSpans: ((termination: SpanTermination) => void) | undefined;
       let tracingTermination: SpanTermination | undefined;
       const recordTermination = (termination: SpanTermination) => {
@@ -516,26 +549,30 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
         // Emit the deferred error chunk so consumers see it
         if (pubsub) {
+          const errorChunk = await processTerminalChunk({
+            type: 'error',
+            runId,
+            from: ChunkFrom.AGENT,
+            payload: { error: fatalError },
+          });
           await emitChunkEvent(
             pubsub,
             runId,
             {
-              type: 'error',
-              runId,
-              from: ChunkFrom.AGENT,
+              ...errorChunk.chunk,
               // Serialize explicitly: a raw Error JSON-stringifies to `{}` on plain
               // transports, which destroys the producer stack and makes crashes
               // unattributable on the consumer side. Own fields (statusCode, ...)
               // are kept so the caller sees the full provider error.
-              payload: { error: serializeError(fatalError) },
-            },
-            undefined,
+              payload: { ...errorChunk.chunk.payload, error: serializeError(errorChunk.chunk.payload.error) },
+            } as ChunkType,
+            errorChunk.final || undefined,
             structuredOutputError ? { structuredOutputError: true } : undefined,
           );
 
           if (!signalPreempted) {
             // Emit step-finish so MastraModelOutput resolves finishReason to 'error'.
-            await emitChunkEvent(pubsub, runId, {
+            const stepFinish = await processTerminalChunk({
               type: 'step-finish',
               runId,
               from: ChunkFrom.AGENT,
@@ -550,6 +587,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 metadata: {},
               },
             });
+            await emitChunkEvent(pubsub, runId, stepFinish.chunk as ChunkType, stepFinish.final || undefined);
           }
         }
 
