@@ -56,11 +56,19 @@ import type {
   PruneOptions,
   PruneResult,
   RetentionTablesDescriptor,
+  StorageColumn,
   TableRetentionPolicy,
 } from '@mastra/core/storage';
 import type { StepResult, WorkflowRunState, WorkflowRunStatus } from '@mastra/core/workflows';
 import { schemaNamePrefix } from '../../../shared/schema-name';
-import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
+import {
+  PgDB,
+  resolvePgConfig,
+  generateTableSQL,
+  generateIndexSQL,
+  getSchemaName as dbGetSchemaName,
+  getTableName as dbGetTableName,
+} from '../../db';
 import type { PgDomainConfig } from '../../db';
 import { buildConstraintName, normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import {
@@ -306,6 +314,23 @@ type DraftPayload = { state: Record<string, any> } | { on: StateVersion; ops: St
 const entryRows = (param: string) => `jsonb_array_elements(${param}::jsonb) WITH ORDINALITY AS e(elem, ord)`;
 const ENTRY_VALUES = `e.elem ->> 'kind', e.elem ->> 'step_id', e.elem -> 'payload'`;
 
+/**
+ * The storage v2 runs table as this adapter creates it: core's columns plus `step_graph`, which keeps
+ * the header's `serializedStepGraph` out of the `header` value. Every write changes the header, and
+ * Postgres stores a changed jsonb value again in full, so a graph inside it was rewritten (and its
+ * TOAST chunks with it) on every step (#32427). Core's shared schema doesn't declare the column, so
+ * `init()` adds it to new and existing tables alike.
+ */
+const RUNS_COLUMNS: Record<string, StorageColumn> = {
+  ...WORKFLOW_RUN_JOURNAL_TABLE_CONFIGS[TABLE_WORKFLOW_RUNS].columns,
+  step_graph: { type: 'jsonb', nullable: true },
+};
+
+/** The columns this adapter creates a storage v2 run table with: {@link RUNS_COLUMNS} for the runs table. */
+function journalTableColumns(tableName: string, columns: Record<string, StorageColumn>): Record<string, StorageColumn> {
+  return tableName === TABLE_WORKFLOW_RUNS ? RUNS_COLUMNS : columns;
+}
+
 /** The state columns of a storage v2 run row (`StoredStateColumns`). */
 const STATE_COLUMNS = `"stateSeq", "statePatchCount", "statePatchBytes", "stateBytes"`;
 /** The columns of a `StoredWorkflowRunHeader`. */
@@ -540,13 +565,17 @@ export class WorkflowsPG extends WorkflowsStorage {
       statements.push(
         generateTableSQL({
           tableName: tableName as TABLE_NAMES,
-          schema: config.columns,
+          schema: journalTableColumns(tableName, config.columns),
           schemaName,
           compositePrimaryKey: config.compositePrimaryKey,
           includeAllConstraints: true,
         }),
       );
     }
+    // `CREATE TABLE IF NOT EXISTS` skips a runs table created before `step_graph` existed, and with
+    // `disableInit` nothing else adds the column.
+    const runsTable = dbGetTableName({ indexName: TABLE_WORKFLOW_RUNS, schemaName: dbGetSchemaName(schemaName) });
+    statements.push(`ALTER TABLE ${runsTable} ADD COLUMN IF NOT EXISTS "step_graph" JSONB;`);
 
     for (const idx of WorkflowsPG.getDefaultIndexDefs(schemaPrefix)) {
       statements.push(generateIndexSQL(idx, schemaName));
@@ -648,15 +677,15 @@ export class WorkflowsPG extends WorkflowsStorage {
     for (const [tableName, config] of Object.entries(WORKFLOW_RUN_JOURNAL_TABLE_CONFIGS)) {
       await this.#db.createTable({
         tableName: tableName as TABLE_NAMES,
-        schema: config.columns,
+        schema: journalTableColumns(tableName, config.columns),
         compositePrimaryKey: config.compositePrimaryKey,
       });
     }
-    // Runs tables created by @mastra/pg 1.36.0-alpha.0 lack the state columns.
+    // Runs tables created by @mastra/pg 1.36.0-alpha.0 lack the state columns, and earlier ones lack `step_graph`.
     await this.#db.alterTable({
       tableName: TABLE_WORKFLOW_RUNS as TABLE_NAMES,
-      schema: WORKFLOW_RUN_JOURNAL_TABLE_CONFIGS[TABLE_WORKFLOW_RUNS].columns,
-      ifNotExists: ['stateSeq', 'statePatchCount', 'statePatchBytes', 'stateBytes'],
+      schema: RUNS_COLUMNS,
+      ifNotExists: ['stateSeq', 'statePatchCount', 'statePatchBytes', 'stateBytes', 'step_graph'],
     });
     await this.#db.alterTable({
       tableName: TABLE_WORKFLOW_RUN_ENTRIES as TABLE_NAMES,
