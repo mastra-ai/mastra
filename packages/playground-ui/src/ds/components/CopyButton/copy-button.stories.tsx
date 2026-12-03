@@ -39,6 +39,7 @@ export const WithCustomTooltip: Story = {
 export const WithLabel: Story = {
   args: {
     content: 'Connect this project to Mastra.',
+    label: 'prompt',
     children: 'Copy prompt',
   },
 };
