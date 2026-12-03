@@ -13,7 +13,7 @@ export function DataPanelHeaderContent({ children }: DataPanelHeaderContentProps
     <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
       {Children.toArray(children).map((child, index) => (
         <Fragment key={index}>
-          {index > 0 && <div aria-hidden="true" className="bg-border-strong mx-1 h-4 w-px shrink-0" />}
+          {index > 0 && <div aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-border-strong" />}
           {child}
         </Fragment>
       ))}

@@ -115,7 +115,7 @@ export const WithMetadata: Story = {
 export const Inline: Story = {
   render: () => (
     <div className="grid h-150 grid-cols-1 gap-4 p-4 md:grid-cols-[1fr_minmax(0,28rem)]">
-      <div className="border-border rounded-xl border border-dashed p-4">
+      <div className="rounded-xl border border-dashed border-border p-4">
         <p className="text-caption text-muted-foreground">Page content</p>
       </div>
       <DataPanel variant="inline" title="Span abc123">
