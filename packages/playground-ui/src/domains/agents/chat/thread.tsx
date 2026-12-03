@@ -495,7 +495,6 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
               {showModelSwitcher && features.model && !features.model.loading ? (
                 <ComposerModelNotices warning={features.model.warning} notice={features.model.notice} />
               ) : null}
-              {showModelSwitcher && !features.model ? features.slots?.modelWarning : null}
               <ComposerActions>
                 <ComposerActionRow
                   canExecute={canExecuteAgent}
@@ -511,7 +510,6 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
                   }}
                   speechInput={features.slots?.speechInput}
                   model={features.model}
-                  legacyModelSwitcher={features.slots?.modelSwitcher}
                   modelSettings={features.slots?.modelSettings}
                   voiceCallButton={features.slots?.voiceCallButton}
                 />
@@ -537,8 +535,6 @@ interface ComposerActionRowProps {
   onSetText: (text: string) => void;
   speechInput?: AgentChatSlots['speechInput'];
   model?: AgentChatModel;
-  /** The deprecated `modelSwitcher` slot, for hosts that don't pass `model` yet. */
-  legacyModelSwitcher?: React.ReactNode;
   modelSettings?: AgentChatSlots['modelSettings'];
   voiceCallButton?: React.ReactNode;
 }
@@ -555,7 +551,6 @@ const ComposerActionRow = ({
   onSetText,
   speechInput,
   model,
-  legacyModelSwitcher,
   modelSettings,
   voiceCallButton,
 }: ComposerActionRowProps) => {
@@ -568,7 +563,7 @@ const ComposerActionRow = ({
       <ComposerActionsEnd>
         {showModelSwitcher && agentId && (
           <>
-            {model ? <ComposerModelPicker model={model} /> : legacyModelSwitcher}
+            {model ? <ComposerModelPicker model={model} /> : null}
             <ComposerActionsDetail>{modelSettings?.(agentId)}</ComposerActionsDetail>
           </>
         )}
