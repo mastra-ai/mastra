@@ -21,9 +21,12 @@ export HUGGINGFACE_TOKEN=your_token_here
 ### 3. Install dependencies and download
 
 ```bash
+# From explorations/longmemeval
 pnpm install
-pnpm download:hf
+pnpm download
 ```
+
+The files are saved to `data/`.
 
 ## Option 2: Git LFS
 
@@ -43,9 +46,10 @@ git lfs install
 ### 2. Clone with Git LFS
 
 ```bash
-git clone https://huggingface.co/datasets/xiaowu0162/longmemeval
-cd longmemeval
-cp *.json ../data/
+# From explorations/longmemeval
+git clone https://huggingface.co/datasets/xiaowu0162/longmemeval .temp-longmemeval
+mkdir -p data
+cp .temp-longmemeval/*.json data/
 ```
 
 ## Option 3: Manual Download from Google Drive
@@ -58,6 +62,7 @@ Go to: https://drive.google.com/file/d/1zJgtYRFhOh5zDQzzatiddfjYhFSnyQ80/view
 
 ```bash
 # From explorations/longmemeval
+mkdir -p data
 cd data
 tar -xzvf ~/Downloads/longmemeval_data.tar.gz
 ```
