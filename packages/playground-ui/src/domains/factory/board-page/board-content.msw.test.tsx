@@ -270,6 +270,32 @@ describe('BoardContent', () => {
       await vi.waitFor(() => expect(activityReads).not.toEqual([]));
       expect(activityReads.map(read => read.searchParams.get('actorIds'))).toEqual(['u2']);
     });
+
+    it('still reads its activity once, without people, when the filters fail', async () => {
+      serveBoard();
+      server.use(
+        http.get(`${API}/work-items/filter-options`, () =>
+          HttpResponse.json({ error: 'unavailable' }, { status: 500 }),
+        ),
+      );
+      const activityReads: URL[] = [];
+      const record = ({ request }: { request: Request }) => {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith('/audit')) activityReads.push(url);
+      };
+      server.events.on('request:start', record);
+      onTestFinished(() => void server.events.removeListener('request:start', record));
+
+      renderWithProviders(
+        <BoardNavigationProvider value={navigation}>
+          <BoardContent factoryProjectId={FP} kind="work" definition={definition} host={host} />
+        </BoardNavigationProvider>,
+      );
+
+      expect(await screen.findByText('Fix the login redirect')).toBeTruthy();
+      await vi.waitFor(() => expect(activityReads).not.toEqual([]));
+      expect(activityReads.map(read => read.searchParams.get('actorIds'))).toEqual([null]);
+    });
   });
 
   describe('when the host runs some phases on its own agents', () => {
