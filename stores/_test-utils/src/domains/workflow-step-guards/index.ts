@@ -409,6 +409,13 @@ export function createWorkflowStepGuardTests({
         return { ...context, claim, prune };
       }
 
+      const runningUnderFirst: StepResult<any, any, any, any> = {
+        status: 'running',
+        startedAt: 1,
+        payload: {},
+        metadata: { startedBy: 'first' },
+      };
+
       const marked = (result: StepResult<any, any, any, any> | undefined) => ({
         ...result,
         metadata: { ...result?.metadata, __continuationStarted: true },
@@ -423,6 +430,25 @@ export function createWorkflowStepGuardTests({
         expect(after!.context.step).toEqual(marked(stored));
         expect(after!.context.next).toMatchObject({ status: 'running', payload: 1 });
         expect(after!.requestContext).toEqual({ n: 3 });
+        // The marked entry keeps the step's first-write position, which orders the run's steps.
+        expect(Object.keys(after!.context)).toEqual(['step', 'later', 'next']);
+      });
+
+      it('does not mark a predecessor that is not a success of the occurrence named', async () => {
+        const { a, runId, claim, load } = await setupFinished();
+        // Still started by `first`, but stored as running rather than as a success.
+        await writeStep(a, runId, { stepId: 'step', requestContext: {}, result: runningUnderFirst });
+        const before = (await load())!.context.step;
+        await claim('next-first');
+        expect((await load())!.context.step).toEqual(before);
+      });
+
+      it('rejects a prune by name of a step that has not succeeded', async () => {
+        const { a, runId, prune, load } = await setupFinished();
+        await writeStep(a, runId, { stepId: 'step', requestContext: {}, result: runningUnderFirst });
+        const before = await load();
+        await expect(prune()).rejects.toMatchObject({ code: 'WORKFLOW_STEP_CONFLICT', reason: 'stale' });
+        expect(await load()).toEqual(before);
       });
 
       it('rejects a stale predecessor, a late completion and a competing successor after the mark', async () => {
@@ -482,6 +508,7 @@ export function createWorkflowStepGuardTests({
         await prune();
         const pruned = await load();
         expect(pruned!.context.step).toEqual(marked(stored));
+        expect(Object.keys(pruned!.context)).toEqual(['step', 'later']);
         expect(stateOf(pruned)).toEqual({ n: 2 });
         expect(pruned!.requestContext).toEqual({ n: 2 });
         await prune();
