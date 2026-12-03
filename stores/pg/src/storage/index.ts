@@ -178,7 +178,16 @@ export {
 };
 export type { VNextPostgresObservabilityConfig };
 export { PoolAdapter } from './client';
-export type { DbClient, TxClient, QueryValues, Pool, PoolClient, QueryResult } from './client';
+export type {
+  DbClient,
+  TxClient,
+  FlightOptions,
+  FlightResults,
+  QueryValues,
+  Pool,
+  PoolClient,
+  QueryResult,
+} from './client';
 export type { PgDomainConfig, PgDomainClientConfig, PgDomainPoolConfig, PgDomainRestConfig } from './db';
 export { PgFactoryStorage, type PgFactoryStorageConfig } from './factory-storage';
 
