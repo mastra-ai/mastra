@@ -58,6 +58,14 @@ const COLUMN_DDL: Record<CollectionColumnSpec['type'], string> = {
   'uuid-pk': 'UUID',
 };
 
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 function assertIdentifier(kind: string, name: string): void {
   if (!IDENTIFIER_RE.test(name)) {
     throw new Error(`PgFactoryStorage: invalid ${kind} identifier '${name}'`);
@@ -568,7 +576,10 @@ export class PgFactoryStorage extends FactoryStorage {
   }
 
   async ensureCollections(schemas: CollectionSchema[]): Promise<void> {
-    for (const schema of schemas) {
+    for (const declared of schemas) {
+      // Identifiers are interpolated into SQL here and in every later query, so validate and use
+      // one private copy the caller cannot change once validated.
+      const schema = deepFreeze(structuredClone(declared));
       this.#validateCollection(schema);
       if (!this.#config.disableInit) await this.#ensureCollection(schema);
       this.#schemas.set(schema.name, schema);

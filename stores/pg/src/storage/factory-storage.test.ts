@@ -241,6 +241,47 @@ describe('PgFactoryStorage capabilities', () => {
     }
   });
 
+  it('uses the schema as validated, even if the caller changes it during or after setup', async () => {
+    const pool = new Pool({ connectionString });
+    const storage = new PgFactoryStorage({ connectionString });
+    const table = 'validated_snapshot';
+    const schema: CollectionSchema = {
+      name: table,
+      columns: { id: { type: 'uuid-pk' }, label: { type: 'text' } },
+      indexes: [{ name: 'validated_snapshot_label', columns: ['label'] }],
+    };
+    const injected = 'x" ON "pg_class';
+    const storagePool = storage.authDatabase().pool as Pool;
+    const query = storagePool.query.bind(storagePool);
+    const sent: string[] = [];
+    const spy = vi.spyOn(storagePool, 'query').mockImplementation(((text: string, values?: unknown[]) => {
+      // Change the declared schema once setup is underway, after it was validated.
+      schema.indexes![0]!.name = injected;
+      schema.columns['bad-column'] = { type: 'text' };
+      sent.push(text);
+      return query(text, values);
+    }) as never);
+
+    try {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+      await storage.ensureCollections([schema]);
+      spy.mockRestore();
+      expect(sent.length).toBeGreaterThan(0);
+      expect(sent.join('\n')).not.toContain(injected);
+      expect(sent.join('\n')).not.toContain('bad-column');
+
+      const { rows } = await pool.query(`SELECT indexname FROM pg_indexes WHERE tablename = $1`, [table]);
+      expect(rows.map(row => row.indexname)).toContain('validated_snapshot_label');
+      const inserted = await storage.ops.insertOne<{ id: string; label: string }>(table, { label: 'kept' });
+      expect(await storage.ops.findOne(table, { id: inserted.id })).toEqual({ id: inserted.id, label: 'kept' });
+    } finally {
+      spy.mockRestore();
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`).catch(() => {});
+      await pool.end();
+      await storage.close();
+    }
+  });
+
   it.each([
     ['init is disabled', true],
     ['init runs', false],
