@@ -18,7 +18,7 @@ import type { ProviderConnection } from './connected-provider-row';
 import { MastraGatewayCreditsNotice } from './mastra-gateway-credits-notice';
 import {
   CREDENTIAL_STATUS,
-  SIGN_IN_EXPIRED_LABEL,
+  SIGN_IN_EXPIRED_STATUS,
   credentialAt,
   sharedSourceStatus,
   signInExpiredAt,
@@ -26,17 +26,10 @@ import {
 } from './provider-credential';
 import type { CredentialScope, ProviderAuthState } from './provider-credential';
 import { Button } from '@/ds/components/Button';
-import type { StatusPresentation } from '@/ds/components/StatusIndicators';
 import { Txt } from '@/ds/components/Txt';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 
 const ORG_SCOPE_AUDIENCE = 'Shared with every Factory in your organization.';
-
-const SIGN_IN_EXPIRED_STATUS: StatusPresentation = {
-  label: SIGN_IN_EXPIRED_LABEL,
-  tone: 'error',
-  description: 'Could not renew this sign-in. Sign in again to keep using it.',
-};
 
 /** Custom endpoints the host manages: its rows and a way to add one from the drawer. */
 export interface ProviderListCustomEndpoints {

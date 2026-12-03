@@ -137,7 +137,7 @@ Create a workflow using `createWorkflow()` with `inputSchema` and `outputSchema`
         message: z.string()
       }),
       outputSchema: z.object({
-        output: z.string()
+        formatted: z.string()
       })
     })
       .then(step1)
@@ -159,7 +159,7 @@ Create a workflow using `createWorkflow()` with `inputSchema` and `outputSchema`
         message: v.string()
       })),
       outputSchema: toStandardJsonSchema(v.object({
-        output: v.string()
+        formatted: v.string()
       }))
     })
       .then(step1)
@@ -180,7 +180,7 @@ Create a workflow using `createWorkflow()` with `inputSchema` and `outputSchema`
         message: "string"
       }),
       outputSchema: type({
-        output: "string"
+        formatted: "string"
       })
     })
       .then(step1)

@@ -2692,12 +2692,9 @@ describe('FactoryDecisionDispatcher', () => {
       });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const beforeSkillRun = vi.fn(
-        async (input: { item: { id: string }; binding: { threadId: string }; session: unknown }) => {
+        async (_input: { item: { id: string }; binding: { threadId: string }; session: unknown }) => {
           order.push('before');
           if (fails) throw new Error('slack down');
-          expect(input.item.id).toBe(item.id);
-          expect(input.binding.threadId).toBe('thread-1');
-          expect(input.session).toBe(session);
         },
       );
       const dispatcher = new FactoryDecisionDispatcher({
@@ -2712,10 +2709,61 @@ describe('FactoryDecisionDispatcher', () => {
       await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
 
       expect(beforeSkillRun).toHaveBeenCalledOnce();
+      const [input] = beforeSkillRun.mock.calls[0]!;
+      expect(input.item.id).toBe(item.id);
+      expect(input.binding.threadId).toBe('thread-1');
+      expect(input.session).toBe(session);
       expect(order).toEqual(['before', 'skill']);
       expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]?.status).toBe('succeeded');
       warn.mockRestore();
     }
+  });
+
+  it("doesn't tell beforeSkillRun about a replay whose kickoff already landed, since no run starts", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'invokeSkill',
+      role: 'work',
+      skillName: 'understand-issue',
+      arguments: 'Issue 42',
+      idempotencyKey: 'skill-1',
+    });
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    const { controller, session } = createSession(undefined, { initialDeliveredSignalIds: [record!.id] });
+    await storage.prepareRunStart({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: PROJECT_ID,
+      workItem: {
+        id: item.id,
+        input: {
+          externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+          title: 'Fix issue',
+          stages: ['execute'],
+          sessions: {},
+          metadata: {},
+        },
+      },
+      role: 'work',
+      session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+      resourceId: PROJECT_ID,
+      kickoffKey: 'kickoff-null',
+      kickoffMessage: null,
+    });
+    const beforeSkillRun = vi.fn(async () => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+      beforeSkillRun,
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(session.sendSignal).not.toHaveBeenCalled();
+    expect(beforeSkillRun).not.toHaveBeenCalled();
   });
 
   it('sends the resolved skill activation as the bound session kickoff prompt', async () => {

@@ -2311,6 +2311,19 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(hits.map(hit => (hit.type === 'note' ? hit.note.id : hit.page.id))).toEqual([visible.id]);
       });
 
+      it('refuses a search word longer than 128 characters instead of dropping or cutting it', async () => {
+        const acme = await scope('org:acme', ORG);
+        const longest = 'a'.repeat(128);
+        const p = await page(acme.id, 'Long words', { body: `see ${longest}` });
+        const r = read(['org:acme']);
+        const hits = await store.searchPages({ query: longest, read: r });
+        expect(hits.map(hit => hit.page.id)).toEqual([p.id]);
+        for (const word of ['a'.repeat(129), 'é'.repeat(129), 'x'.repeat(8_000)]) {
+          await rejectsNamed(store.searchPages({ query: `long ${word}`, read: r }), 'KnowledgeInvalidSearchError');
+          await rejectsNamed(store.searchPages({ query: word, read: r }), /at most 128 characters/);
+        }
+      });
+
       it('treats % and _ in the query as literal characters', async () => {
         const acme = await scope('org:acme', ORG);
         const percent = await page(acme.id, 'Discount 50% off');

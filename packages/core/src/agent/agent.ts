@@ -14542,6 +14542,13 @@ export class Agent<
             this.clearPubsubTopic(runId, registryEntry);
         }
       };
+      // A recovered stream whose *setup* fails (e.g. its pubsub subscription
+      // rejects) never reaches the destructure below, but onError still arms the
+      // auto-cleanup timer from inside that failure. Track the recovered output
+      // separately so the release closure can skip revoking a continuation that
+      // was never created — same guard #setupRecoveredStream uses for the
+      // partially-built stream it discards.
+      let cleanupOutput: MastraModelOutput<TOutput> | undefined;
       // Single cleanup path for the auto-cleanup timer, the explicit cleanup(),
       // and the recovery error paths. Revokes continuation before unsubscribing
       // the pubsub reader, then tears down the owned registry entries. Runs at
@@ -14549,7 +14556,9 @@ export class Agent<
       const runCleanup = createRunCleanup({
         scheduleTimer: cleanup => this.scheduleReaderCleanup(executionFence, cleanup),
         release: () => {
-          agentThreadStreamRuntime.closeRunContinuation(output, this.getPubSub());
+          if (cleanupOutput) {
+            agentThreadStreamRuntime.closeRunContinuation(cleanupOutput, this.getPubSub());
+          }
           streamCleanup?.();
           cleanupOwnedRegistryState();
         },
@@ -14589,6 +14598,9 @@ export class Agent<
       });
       const { output, cleanup: createdStreamCleanup, ready } = stream;
       streamCleanup = createdStreamCleanup;
+      // Now that the recovered output exists, let the cleanup closure above
+      // revoke its continuation.
+      cleanupOutput = output;
       // The recovery's strict registration has resolved, so the claim can name its stream before restartRun
       // dispatches the workflow.
       this.#setClaimThreadStream(requestContext, runId, executionFence, threadRegistration?.streamId);
