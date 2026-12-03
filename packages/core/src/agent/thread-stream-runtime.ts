@@ -6450,12 +6450,13 @@ export class AgentThreadStreamRuntime {
    * refused and the run stays parked.
    */
   async reacquireParkedRunLease(runId: string, pubsub?: PubSub, generation?: number): Promise<void> {
-    const outcome = Promise.withResolvers<boolean>();
+    let settle!: (refused: boolean) => void;
+    const refused = new Promise<boolean>(resolve => (settle = resolve));
     try {
-      await this.#reacquireParkedRunLease(runId, pubsub, generation, outcome.promise);
-      outcome.resolve(false);
+      await this.#reacquireParkedRunLease(runId, pubsub, generation, refused);
+      settle(false);
     } catch (error) {
-      outcome.resolve(true);
+      settle(true);
       throw error;
     }
   }
