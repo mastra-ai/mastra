@@ -21,9 +21,19 @@ import { IntegrationItem } from './IntegrationItem';
 import { PlatformConnectButton, PlatformReconnectButton } from './PlatformProviderConnections';
 import { IconArrowRightLeft } from '@mastra/playground-ui/icons/central/IconArrowRightLeft';
 
-const APPS: FactoryGithubApp[] = ['factory-github', 'factory-reviews-github'];
+export const FACTORY_GITHUB_APPS: FactoryGithubApp[] = ['factory-github', 'factory-reviews-github'];
 
-function appName(app: FactoryGithubApp): string {
+/** What each Mastra Factory app does on GitHub. */
+export const FACTORY_GITHUB_APP_ROLES: Record<FactoryGithubApp, string> = {
+  'factory-github': 'Pushes branches and opens pull requests.',
+  'factory-reviews-github': "Reviews and approves Factory's pull requests.",
+};
+
+/** Why Factory asks for two apps. */
+export const FACTORY_GITHUB_APPS_REASON =
+  "GitHub doesn't let an app approve its own pull requests, so Factory uses two: one opens them, the other approves them. With both, Factory can take a change from card to merge on its own.";
+
+export function appName(app: FactoryGithubApp): string {
   return PLATFORM_CONNECT_PROVIDERS[app].displayName;
 }
 
@@ -53,7 +63,7 @@ export function GithubAppsSwitchRows() {
   if (!status || status.mode !== 'legacy') return null;
   return (
     <>
-      {APPS.map(app => (
+      {FACTORY_GITHUB_APPS.map(app => (
         <GithubAppRow key={app} app={app} status={status} />
       ))}
       <SwitchRow status={status} />
@@ -71,7 +81,7 @@ function GithubAppRow({ app, status }: { app: FactoryGithubApp; status: GithubSw
     <IntegrationItem
       provider="github"
       name={appName(app)}
-      description={accounts.length > 0 ? accounts.join(', ') : 'Not installed'}
+      description={`${FACTORY_GITHUB_APP_ROLES[app]} ${accounts.length > 0 ? `Installed on ${accounts.join(', ')}.` : 'Not installed.'}`}
       error={expired ? 'Needs reauthorization' : undefined}
     >
       {expired ? <PlatformReconnectButton provider={app} connectionId={expired.id} /> : null}
@@ -120,7 +130,16 @@ function SwitchRow({ status }: { status: GithubSwitchStatus }) {
   };
 
   return (
-    <IntegrationItem provider="github" name="Switch to the Mastra Factory apps" description={description}>
+    <IntegrationItem
+      provider="github"
+      name="Switch to the Mastra Factory apps"
+      description={
+        <>
+          <span className="block">{FACTORY_GITHUB_APPS_REASON}</span>
+          <span className="mt-1 block">{description}</span>
+        </>
+      }
+    >
       <Button size="sm" icon={<IconArrowRightLeft />} disabled={!ready} onClick={() => setConfirming(true)}>
         Switch
       </Button>

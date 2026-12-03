@@ -8,15 +8,18 @@ import { useState } from 'react';
 
 import { queryKeys } from '../../../../api/keys';
 import { useGitLabProjectsQuery, useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
+import { useGithubSwitchQuery } from '../../../../hooks/useGithubApps';
 import { useGithubReposQuery, useRefreshGithubReposMutation } from '../../../../hooks/useGithubRepos';
 import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
 import { gitLabProjectRepository } from '../../factory/services/gitlab';
+import { PlatformManageLink } from '../../settings/components/PlatformProviderConnections';
 import type { GithubStatus, SourceControlRepository } from '../services/github';
 import { githubCallbackAwaitsAccess } from '../services/githubCallbackRecovery';
 import { gitLabUnavailableReason, githubUnavailableReason, repositoryHost } from '../services/sourceControlHosts';
 import type { SourceControlHost } from '../services/sourceControlHosts';
 import type { GitHubAppCallbackResult } from './GitHubAppCallbackHandler';
 import { OnboardingConnectionSkeleton } from './onboarding/OnboardingConnectionSkeleton';
+import { OnboardingGithubAppsRows } from './onboarding/OnboardingGithubAppsRows';
 import { OnboardingGithubHostRow } from './onboarding/OnboardingGithubHostRow';
 import { OnboardingGithubNotice } from './onboarding/OnboardingGithubNotice';
 import { OnboardingGitlabHostRow } from './onboarding/OnboardingGitlabHostRow';
@@ -61,7 +64,12 @@ export function VcsFactoryStep({
   const search = query === '' ? '' : debouncedQuery;
   const queryClient = useQueryClient();
   const githubStatus = useGithubStatusQuery();
-  const connected = githubStatus.data?.connected === true;
+  // An org admin on a server that offers the Mastra Factory apps sets GitHub up on them, not the legacy
+  // app; anyone else (or a server without the apps) connects GitHub as before.
+  const githubSwitch = useGithubSwitchQuery(githubStatus.data?.mode === 'legacy');
+  const awaitingSwitch = githubStatus.data?.mode === 'legacy' && githubSwitch.isPending;
+  const switchStatus = githubSwitch.data?.mode === 'legacy' ? githubSwitch.data : undefined;
+  const connected = githubStatus.data?.connected === true && !switchStatus && !awaitingSwitch;
   const gitlabStatus = useGitLabStatusQuery();
   const gitlabConfigured = Boolean(gitlabStatus.data?.enabled && gitlabStatus.data.configured);
   const anyHostReady = connected || gitlabConfigured;
@@ -81,7 +89,7 @@ export function VcsFactoryStep({
   // A failed first load has no list; its empty-list text would wrongly blame repository access.
   const repositoriesFailed = repositoryQuery.isError && repositoryQuery.data === undefined;
   const refreshFailed = host === 'github' && refreshRepos.isError;
-  const statusPending = githubStatus.isPending || gitlabStatus.isPending;
+  const statusPending = githubStatus.isPending || gitlabStatus.isPending || awaitingSwitch;
   const chooseRepository = (repository: SourceControlRepository) => {
     setChosenRepository(repository);
     onPreviewRepository?.(repository);
@@ -169,9 +177,13 @@ export function VcsFactoryStep({
         showRepositories &&
         host === 'github' && (
           <>
-            <Button variant="ghost" size="sm" onClick={onManageConnection}>
-              Manage access
-            </Button>
+            {githubStatus.data?.mode === 'connect' ? (
+              <PlatformManageLink provider="factory-github" />
+            ) : (
+              <Button variant="ghost" size="sm" onClick={onManageConnection}>
+                Manage access
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -206,7 +218,8 @@ export function VcsFactoryStep({
       )}
       {(showGithubRow || showGitlabRow) && (
         <OnboardingInset>
-          {showGithubRow && (
+          {showGithubRow && switchStatus && <OnboardingGithubAppsRows status={switchStatus} />}
+          {showGithubRow && !switchStatus && (
             <OnboardingGithubHostRow
               redirecting={githubRedirecting}
               unavailableReason={githubUnavailableReason(githubStatus.data?.reason)}

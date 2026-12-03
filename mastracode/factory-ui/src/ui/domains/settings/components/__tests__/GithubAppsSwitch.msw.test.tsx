@@ -155,11 +155,20 @@ describe('Switching GitHub to the Mastra Factory apps', () => {
     await within(sourceControl()).findByText('Switch to the Mastra Factory apps');
     const switchRow = rowOf('Switch to the Mastra Factory apps');
     expect(within(switchRow).getByText('Install the Mastra Factory Reviews GitHub app first.')).toBeInTheDocument();
+    expect(
+      within(switchRow).getByText(/GitHub doesn't let an app approve its own pull requests, so Factory uses two/),
+    ).toBeInTheDocument();
     expect(within(switchRow).getByRole('button', { name: 'Switch' })).toBeDisabled();
-    expect(within(rowOf('Mastra Factory GitHub app')).getByText('acme')).toBeInTheDocument();
+    expect(
+      within(rowOf('Mastra Factory GitHub app')).getByText(
+        'Pushes branches and opens pull requests. Installed on acme.',
+      ),
+    ).toBeInTheDocument();
 
     const reviewsRow = rowOf('Mastra Factory Reviews GitHub app');
-    expect(within(reviewsRow).getByText('Not installed')).toBeInTheDocument();
+    expect(
+      within(reviewsRow).getByText("Reviews and approves Factory's pull requests. Not installed."),
+    ).toBeInTheDocument();
     await userEvent.click(
       within(reviewsRow).getByRole('button', { name: 'Connect Mastra Factory Reviews GitHub app' }),
     );
