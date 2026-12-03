@@ -10,9 +10,15 @@ import {
   TransactionDeadlineError,
   TransactionRolledBackError,
 } from './client';
-import type { DbClient, TxClient } from './client';
+import type { DbClient, TransactionClient, TxClient } from './client';
 import { connectionString, TEST_CONFIG, txClientWithoutFlight } from './test-utils';
 import { PostgresStore } from '.';
+
+/** `t.savepoint`, which the transactions of `tx` have and `TxClient` does not declare. */
+const savepointOf =
+  (t: TxClient) =>
+  <T>(name: string, callback: () => Promise<T>): Promise<T> =>
+    (t as unknown as TransactionClient).savepoint(name, callback);
 
 // Without the pipeline flag that PG_TEST_PIPELINE adds to TEST_CONFIG.
 const { pipeline: _pipeline, ...host } = TEST_CONFIG as PostgresStoreConfig & {
@@ -378,6 +384,20 @@ describe.each([
       );
       expect((error as Error).message).toMatch(/commit flight ended this transaction/);
       expect(await storedIds()).toEqual([1]);
+    });
+
+    it('is refused inside a savepoint before anything is sent, and the transaction stays usable', async () => {
+      let refused: unknown;
+      await db.tx(async t => {
+        await t.none(insert, [1]);
+        refused = await failure(savepointOf(t)('sp', () => t.flight!(() => [t.none(insert, [2])], { commit: true })));
+        await t.none(insert, [3]);
+      });
+      expect((refused as Error).message).toMatch(/cannot run inside a savepoint/);
+      expect(await storedIds()).toEqual([1, 3]);
+      expect(sqlOf(sent)).toContain('ROLLBACK TO SAVEPOINT sp');
+      expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toHaveLength(1);
+      expect(sqlOf(sent).at(-1)).toBe('COMMIT');
     });
 
     it('refuses a check wrapped around a statement, before COMMIT is sent', async () => {

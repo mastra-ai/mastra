@@ -289,6 +289,9 @@ export interface FlightOptions {
    * statement or flight on the transaction after a commit flight throws. Without pipelining,
    * `COMMIT` follows the statements once they all succeeded, and is not sent otherwise.
    *
+   * Not inside a savepoint: `COMMIT` ends the whole transaction, not the savepoint, so a commit flight
+   * started while a savepoint is open throws before it sends anything.
+   *
    * Because `COMMIT` is already on its way, only a failure the server sees can stop it:
    * - `fn` must return exactly the promises its statements return, one per statement, with no
    *   check wrapped around them. Enforced.
@@ -505,6 +508,8 @@ export class TransactionClient implements TxClient {
   #begin: Promise<unknown> | undefined;
   /** The reply to the `COMMIT` a commit flight sent; after it the transaction takes no statement. */
   #flightCommit: Promise<CommitReply> | undefined;
+  /** Savepoints open now; a commit flight would end the whole transaction under them. */
+  #openSavepoints = 0;
 
   /**
    * `options.begin` is a `BEGIN` sent without waiting for its reply; every result of a statement sent
@@ -645,21 +650,28 @@ export class TransactionClient implements TxClient {
   async savepoint<T>(name: string, callback: () => Promise<T>): Promise<T> {
     // drain() waits for the open flight, which would wait for this savepoint.
     if (this.#flight) throw new Error('A savepoint cannot run while a flight is open on the same transaction.');
-    await this.drain();
-    await trustedViews.get(this)!.none(`SAVEPOINT ${name}`);
+    this.#openSavepoints++;
     try {
-      const result = await callback();
       await this.drain();
-      await trustedViews.get(this)!.none(`RELEASE SAVEPOINT ${name}`);
-      return result;
-    } catch (error) {
-      await this.drain().catch(() => undefined);
-      // It restores the timeouts set before the savepoint, so set them again before the next statement.
-      this.#timeoutsReadAt = undefined;
-      // Not bounded by the deadline: it takes no locks, and it keeps the caller's own error.
-      await this.#enqueue(() => this.client.query(`ROLLBACK TO SAVEPOINT ${name}`));
-      await this.#enqueue(() => this.client.query(`RELEASE SAVEPOINT ${name}`));
-      throw error;
+      await trustedViews.get(this)!.none(`SAVEPOINT ${name}`);
+      try {
+        const result = await callback();
+        await this.drain();
+        await trustedViews.get(this)!.none(`RELEASE SAVEPOINT ${name}`);
+        return result;
+      } catch (error) {
+        await this.drain().catch(() => undefined);
+        // A commit flight already ended the whole transaction: there is no savepoint to go back to.
+        if (this.#flightCommit) throw error;
+        // It restores the timeouts set before the savepoint, so set them again before the next statement.
+        this.#timeoutsReadAt = undefined;
+        // Not bounded by the deadline: it takes no locks, and it keeps the caller's own error.
+        await this.#enqueue(() => this.client.query(`ROLLBACK TO SAVEPOINT ${name}`));
+        await this.#enqueue(() => this.client.query(`RELEASE SAVEPOINT ${name}`));
+        throw error;
+      }
+    } finally {
+      this.#openSavepoints--;
     }
   }
 
@@ -733,6 +745,11 @@ export class TransactionClient implements TxClient {
     }
     if (this.#flight) {
       return Promise.reject(new Error('A flight cannot start while another flight on the same transaction is open.'));
+    }
+    if (options?.commit && this.#openSavepoints > 0) {
+      return Promise.reject(
+        new Error('A commit flight cannot run inside a savepoint: its COMMIT would end the whole transaction.'),
+      );
     }
     const flight: Flight = { accepting: false, direct: this.#direct, commit: !!options?.commit, statements: [] };
     this.#flight = flight;
