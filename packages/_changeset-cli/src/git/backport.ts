@@ -129,12 +129,17 @@ cc @${prDetails.data.user.login}
  */
 async function main() {
   const { values, positionals } = parseArgs({
-    options: { continue: { type: 'boolean', default: false } },
+    options: { continue: { type: 'boolean', default: false }, help: { type: 'boolean', short: 'h', default: false } },
     allowPositionals: true,
   });
+  const usage = 'Usage: backport <pr> [--continue]';
+  if (values.help) {
+    console.log(usage);
+    return;
+  }
   const pr = positionals[0];
   if (!pr) {
-    console.error('Usage: backport <pr> [--continue]');
+    console.error(usage);
     process.exit(1);
   }
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-import { parseArgs } from 'node:util';
 import * as p from '@clack/prompts';
 import color from 'picocolors';
+import { parseArguments } from './args.js';
 import { createCustomChangeset } from './changeset/createCustomChangeset.js';
 import { getChangesetMessage } from './changeset/getChangesetMessage.js';
 import { getVersionBumps } from './changeset/getVersionBumps.js';
@@ -18,29 +18,6 @@ function onCancel(message = 'Interrupted...'): never {
 
 function nonEmptyArray(arr: string[]): boolean {
   return arr.filter(Boolean).length > 0;
-}
-
-function parseArguments(args: string[]): CliArgs {
-  const { values } = parseArgs({
-    args,
-    options: {
-      message: { type: 'string', short: 'm', default: '' },
-      skipPrompt: { type: 'boolean', short: 's', default: false },
-      major: { type: 'string', multiple: true, default: [] },
-      minor: { type: 'string', multiple: true, default: [] },
-      patch: { type: 'string', multiple: true, default: [] },
-    },
-    allowPositionals: true,
-    strict: false,
-  });
-
-  return {
-    message: String(values.message),
-    skipPrompt: Boolean(values.skipPrompt),
-    major: (values.major as string[]).map(String),
-    minor: (values.minor as string[]).map(String),
-    patch: (values.patch as string[]).map(String),
-  };
 }
 
 async function detectChangedPackages(): Promise<ChangedPackage[]> {
@@ -101,7 +78,13 @@ function displaySummary(versionBumps: VersionBumps, updatedPeerDeps: UpdatedPeer
 async function main() {
   p.intro('Mastra Changesets');
 
-  const parsedArgs = parseArguments(process.argv.slice(2));
+  let parsedArgs: CliArgs;
+  try {
+    parsedArgs = parseArguments(process.argv.slice(2));
+  } catch (error) {
+    p.cancel((error as Error).message);
+    process.exit(1);
+  }
 
   try {
     // Detect changed packages

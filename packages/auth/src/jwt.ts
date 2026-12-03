@@ -2,7 +2,7 @@ import type { User, IUserProvider } from '@internal/auth';
 import { MastraAuthProvider, jwtAudienceIncludes, normalizeMastraUser, withSubjectAsId } from '@internal/auth/provider';
 import type { MastraAuthOAuthMetadata, MastraAuthProviderOptions } from '@internal/auth/provider';
 
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, customFetch, errors, jwtVerify } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
 
 import { verifyHmac } from './utils';
@@ -44,6 +44,29 @@ function defaultMapUser(payload: JwtUser): User | null {
   };
 }
 
+const JWKS_COOLDOWN_MS = 6_000;
+
+/**
+ * jose only starts its cooldown after a successful fetch, so an unreachable or failing
+ * JWKS endpoint would be hit once per request. Refuse to refetch until the cooldown passes.
+ */
+function failureCooldownFetch(): typeof fetch {
+  let failedAt = -Infinity;
+  return async (input, init) => {
+    if (Date.now() - failedAt < JWKS_COOLDOWN_MS) {
+      throw new errors.JOSEError('JWKS endpoint failed recently; waiting before fetching it again');
+    }
+    try {
+      const response = await fetch(input, init);
+      if (response.status !== 200) failedAt = Date.now();
+      return response;
+    } catch (error) {
+      failedAt = Date.now();
+      throw error;
+    }
+  };
+}
+
 export class MastraJwtAuth extends MastraAuthProvider<JwtUser> implements IUserProvider {
   protected secret: string;
   protected issuer?: string;
@@ -67,7 +90,11 @@ export class MastraJwtAuth extends MastraAuthProvider<JwtUser> implements IUserP
 
     if (jwksUri) {
       // Cache keys, wait between refetches and time out so tokens with random `kid`s cannot hammer the JWKS endpoint.
-      this.jwks = createRemoteJWKSet(new URL(jwksUri), { cooldownDuration: 6_000, timeoutDuration: 10_000 });
+      this.jwks = createRemoteJWKSet(new URL(jwksUri), {
+        cooldownDuration: JWKS_COOLDOWN_MS,
+        timeoutDuration: 10_000,
+        [customFetch]: failureCooldownFetch(),
+      });
     }
     this.issuer = options?.issuer ?? process.env.JWT_AUTH_ISSUER;
     this.mapUser = options?.mapUser ?? defaultMapUser;

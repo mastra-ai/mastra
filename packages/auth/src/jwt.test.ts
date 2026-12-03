@@ -309,6 +309,40 @@ describe('MastraJwtAuth', () => {
       expect(jwksRequests - before).toBeLessThanOrEqual(10);
     });
 
+    it('keeps limiting JWKS fetches while the endpoint is failing', async () => {
+      let outageRequests = 0;
+      const failing = createServer((_req, res) => {
+        outageRequests++;
+        res.statusCode = 503;
+        res.end();
+      });
+      await new Promise<void>(resolve => failing.listen(0, '127.0.0.1', resolve));
+      try {
+        const auth = new MastraJwtAuth({
+          jwksUri: `http://127.0.0.1:${(failing.address() as AddressInfo).port}/.well-known/jwks.json`,
+          issuer: ISSUER,
+        });
+        const token = await sign({ sub: 'user-1' });
+        for (let i = 0; i < 30; i++) {
+          await expect(auth.authenticateToken(token)).rejects.toThrow();
+        }
+        expect(outageRequests).toBe(1);
+      } finally {
+        await new Promise(resolve => failing.close(resolve));
+      }
+    });
+
+    it('keeps verifying cached keys without refetching', async () => {
+      const auth = new MastraJwtAuth({ jwksUri, issuer: ISSUER });
+      const before = jwksRequests;
+      for (let i = 0; i < 20; i++) {
+        await expect(auth.authenticateToken(await sign({ sub: `user-${i}` }))).resolves.toMatchObject({
+          sub: `user-${i}`,
+        });
+      }
+      expect(jwksRequests - before).toBe(1);
+    });
+
     it('verifies tokens signed by a key in the JWKS', async () => {
       const auth = new MastraJwtAuth({ jwksUri, issuer: ISSUER });
       const payload = await auth.authenticateToken(await sign({ sub: 'user-1' }));

@@ -20,7 +20,9 @@ function openEditor(template: string): string {
     }
 
     // Remove comment lines and trim
+    // Some editors save a UTF-8 BOM, which would hide the '#' of the first comment line.
     return readFileSync(file, 'utf8')
+      .replace(/^\uFEFF/, '')
       .split('\n')
       .filter(line => !line.startsWith('#'))
       .join('\n')

@@ -47,6 +47,18 @@ describe('getChangesetMessage', () => {
     expect(message).toBe('Fixed the thing\n\nSecond paragraph');
   });
 
+  it('drops the template comments when the editor saves a byte order mark', async () => {
+    useEditor(`
+      import { readFileSync, writeFileSync } from 'node:fs';
+      const file = process.argv[2];
+      writeFileSync(file, '\\uFEFF' + readFileSync(file, 'utf8') + 'Fixed the thing\\n');
+    `);
+
+    const message = await getChangesetMessage({ '@mastra/core': 'patch' }, onCancel);
+
+    expect(message).toBe('Fixed the thing');
+  });
+
   it('shows the planned version bumps in the file the editor opens', async () => {
     const seen = join(dir, 'seen.md');
     useEditor(`
