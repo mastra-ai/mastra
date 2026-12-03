@@ -7,7 +7,7 @@ tags: structure, readability, rendering, control-flow, maintainability
 
 ## Branch the Body, Keep One Wrapper
 
-When a component renders mutually exclusive top-level states — loading, empty, error, or a mode switch — pick the view with guard clauses (early returns), but keep the layout wrapper in ONE place. Don't ternary the whole returned JSX, and don't paste the wrapper into every branch either. Wrap a small body component that returns the bare content for each state.
+When a component renders mutually exclusive top-level states — loading, error, empty, or a mode switch — pick the view with guard clauses (early returns), but keep the layout wrapper in ONE place. Don't ternary the whole returned JSX, and don't paste the wrapper into every branch either. Wrap a small body component that returns the bare content for each state.
 
 **Incorrect (a ternary tree inside the wrapper):**
 
@@ -59,6 +59,7 @@ function PanelBody({ itemId, isDetailOpen }: { itemId: string; isDetailOpen: boo
 
   if (isLoading) return <Skeleton />;
   if (error) return <ErrorState error={error} />;
+  if (!items || items.length === 0) return <EmptyState titleSlot="No items yet" />;
   if (isDetailOpen) return <Detail items={items} />;
   return <List items={items} />;
 }
@@ -72,12 +73,35 @@ function ThingPanel({ itemId, isDetailOpen }: ThingPanelProps) {
 }
 ```
 
+### Query states: four branches, in this order
+
+A component that owns a query MUST branch on its four states with early returns, in this order, each with its own UI:
+
+1. `isLoading` → skeleton, with the same footprint as the resolved UI
+2. `error` → error state
+3. no data (`undefined`, or an empty collection the view has nothing to show for) → empty state
+4. resolved data → the real UI, whose children receive non-optional data
+
+Never merge the empty case into the loading guard. When a query settles without data (an unknown id, a hook that resolves to nothing, a disabled query), `isLoading || !data` keeps the skeleton up forever instead of telling the user there is nothing. Don't drop the error branch either: an error must render its own state, not fall through to the empty state.
+
+```tsx
+// Incorrect: an unknown agent shows a skeleton forever, and errors are never shown
+if (isLoading || !agent) return <AgentOverviewSkeleton />;
+return <AgentOverviewContent agent={agent} />;
+
+// Correct
+if (isLoading) return <AgentOverviewSkeleton />;
+if (error) return <ErrorState error={error} />;
+if (!agent) return <EmptyState titleSlot="Agent not found" />;
+return <AgentOverviewContent agent={agent} />;
+```
+
 Prefer colocating the query with the branch that renders its result. The component that calls `useQuery` or a data hook owns that hook's `isLoading` and `error` states; do not spread query props into a child just so the child can rediscover loading/error responsibility.
 
-If a parent must call the query because multiple sibling regions share the data, that parent is the data owner. It should branch on `isLoading` and `error` before rendering ready children, then pass those children only the data and view flags they can render.
+If a parent must call the query because multiple sibling regions share the data, that parent is the data owner. It should branch on `isLoading`, `error`, and missing data before rendering ready children, then pass those children only the data and view flags they can render.
 
-Hooks must run before the first branch, so if the body component owns the query hook, it handles its own loading/error guards above the ready branch. Lifting the wrapper to the parent is the same idea — wherever it lives, it appears once.
+Hooks must run before the first branch, so if the body component owns the query hook, it handles its own loading/error/empty guards above the ready branch. Lifting the wrapper to the parent is the same idea — wherever it lives, it appears once.
 
 This applies only to **mutually exclusive** views. When regions coexist in the layout — `<Panel><Detail /><List /></Panel>` — do not hoist one skeleton over both; let each child own its loading state (a skeleton colocated inside `<Detail />` / `<List />`). A top-level early return there would wrongly hide siblings.
 
-Smell: the component's `return` is `a ? <X/> : b ? <Y/> : <Z/>`, or the same layout shell (`<Panel>`, `<Card>`, `<Layout>`) is repeated across several `return`s. Lift the shell out and branch the body.
+Smell: the component's `return` is `a ? <X/> : b ? <Y/> : <Z/>`, or the same layout shell (`<Panel>`, `<Card>`, `<Layout>`) is repeated across several `return`s. Lift the shell out and branch the body. Also a smell: `isLoading || !data` in one guard, or a query owner with no `error` branch or no empty branch.

@@ -36,17 +36,24 @@ import { useAgent } from '@mastra/react/hooks/agents';
 import { useMemory } from '@mastra/react/hooks/memory';
 
 function MemoryCapability({ agentId }: { agentId: string }) {
-  const { data: memory, isLoading } = useMemory({ agentId });
-  const enabled = Boolean(memory?.result);
+  const { data: memory, isLoading, error } = useMemory({ agentId });
 
-  return <CapabilityRow label="Memory" status={isLoading ? 'Checking' : enabled ? 'On' : 'Off'} enabled={enabled} />;
+  if (isLoading) return <CapabilityRowSkeleton label="Memory" />;
+  if (error) return <CapabilityRow label="Memory" status="Unavailable" enabled={false} />;
+  if (!memory) return <CapabilityRow label="Memory" status="Unknown" enabled={false} />;
+
+  return <CapabilityRow label="Memory" status={memory.result ? 'On' : 'Off'} enabled={memory.result} />;
 }
 
 function ToolsCapability({ agentId }: { agentId: string }) {
-  const { data: agent, isLoading } = useAgent({ agentId });
-  const count = Object.keys(agent?.tools ?? {}).length;
+  const { data: agent, isLoading, error } = useAgent({ agentId });
 
-  return <CapabilityRow label="Tools" status={isLoading ? 'Checking' : String(count)} enabled={count > 0} />;
+  if (isLoading) return <CapabilityRowSkeleton label="Tools" />;
+  if (error) return <CapabilityRow label="Tools" status="Unavailable" enabled={false} />;
+  if (!agent) return <CapabilityRow label="Tools" status="Unknown" enabled={false} />;
+
+  const count = Object.keys(agent.tools).length;
+  return <CapabilityRow label="Tools" status={String(count)} enabled={count > 0} />;
 }
 
 function CapabilitiesPanel({ agentId }: { agentId: string }) {
@@ -61,6 +68,6 @@ function CapabilitiesPanel({ agentId }: { agentId: string }) {
 
 `CapabilityRow` is the domain part from `playground-ui`: it takes resolved props and never fetches. The per-item fetching components (`MemoryCapability`, `ToolsCapability`) are host components, because domain components never fetch (`structure-domain-components-no-fetch`). Inside `playground-ui`, apply the same rule with props instead of queries: one part per item, each taking its resolved data from the host.
 
-TanStack Query dedupes the requests across instances (`client-request-dedupe`), so per-component ownership costs no extra network, and status derivation lives inside the component that owns the query (`structure-early-return-render-branches`). If an aggregate over the set is needed (a count, a summary), derive it in a sibling component from the same deduped queries via small shared pure functions — don't resurrect the config array for it.
+TanStack Query dedupes the requests across instances (`client-request-dedupe`), so per-component ownership costs no extra network, and each component that owns a query branches on its four states — loading, error, no data, resolved — in that order (`structure-early-return-render-branches`). If an aggregate over the set is needed (a count, a summary), derive it in a sibling component from the same deduped queries via small shared pure functions — don't resurrect the config array for it.
 
 Smell: a `const items: SomeShape[] = [...]` literal followed by `items.map(item => <Row {...item} />)`; status helpers taking `isLoading`/`enabled` flags as parameters; adding a feature means editing an array instead of adding a component.
