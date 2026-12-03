@@ -621,4 +621,57 @@ describe.each([
       expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('running');
     });
   });
+
+  describe('a run delete', () => {
+    it('deletes a storage v2 run in two round trips: fence and lock, then the DELETEs with COMMIT', async () => {
+      const runId = await storedRun({ first: succeeded('e1') });
+      const { current } = await takenOver(runId);
+
+      const trips = await tripsOf(() =>
+        workflows.deleteWorkflowRunById({ workflowName, runId, storageVersion: 2, fence: current }),
+      );
+
+      expect(trips).toEqual(expected([3, 3]));
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
+    });
+
+    it('locks both records of a guarded delete in the first round trip and deletes what it checked', async () => {
+      const runId = await storedRun({}, 'success');
+
+      const trips = await tripsOf(() =>
+        workflows.deleteWorkflowRunById({ workflowName, runId, expectedStatus: 'success' }),
+      );
+
+      // BEGIN, the run lock and the v1 record lock; then the run's two tables with COMMIT.
+      expect(trips).toEqual(expected([3, 3]));
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
+    });
+
+    it('deletes nothing when the guard does not match', async () => {
+      const runId = await storedRun({}, 'running');
+
+      const trips = await tripsOf(() =>
+        workflows.deleteWorkflowRunById({ workflowName, runId, expectedStatus: 'success' }),
+      );
+
+      expect(trips).toEqual(expected([3, 1]));
+      expect(roundTrips(sent).at(-1)).toEqual(['COMMIT']);
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).not.toBeNull();
+    });
+
+    it("rejects a stale writer's delete with one conflict", async () => {
+      const runId = await storedRun();
+      const { stale } = await takenOver(runId);
+
+      sent.length = 0;
+      const { error, conflicts } = await inFenceScope(stale, () =>
+        workflows.deleteWorkflowRunById({ workflowName, runId, storageVersion: 2 }),
+      );
+
+      expect(isRunFenceConflictError(error)).toBe(true);
+      expect(conflicts).toEqual([stale]);
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1]));
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).not.toBeNull();
+    });
+  });
 });

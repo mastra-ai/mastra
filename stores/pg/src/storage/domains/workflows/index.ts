@@ -2687,38 +2687,52 @@ export class WorkflowsPG extends WorkflowsStorage {
         );
         return;
       }
+      // Built before the first flight, which issues its statements at once.
+      const snapshotLock =
+        guarded && storageVersion !== 2
+          ? `SELECT ${await this.#statusExpression('snapshot')} AS status, ${await this.#snapshotFieldExpression('snapshot', 'guardedOnlySnapshotId')} AS "guardedOnlySnapshotId" FROM ${snapshotTable} WHERE run_id = $1 AND workflow_name = $2 FOR UPDATE`
+          : undefined;
       await this.#db.client.tx(async t => {
-        if (resolvedFence) await assertRunFence(t, this.#runOwnersTable(), resolvedFence, 'deleteWorkflowRunById');
         // The storage v2 header is locked first: its row lock waits out an in-flight append, and the
         // entries delete, a later statement, then sees that append's entries. The runs built on
-        // this one's state are detached while its entries can still be read.
-        const run = await t.oneOrNone<{
-          stateShared: boolean;
-          status: WorkflowRunStatus;
-          guardedOnlySnapshotId: string | null;
-        }>(
-          `SELECT "stateShared", status, header ->> 'guardedOnlySnapshotId' AS "guardedOnlySnapshotId" FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
-          [workflowName, runId],
+        // this one's state are detached while its entries can still be read. The v1 record is
+        // locked like the header, so the record checked is the one deleted.
+        const [run, snapshot] = await runFencedFlight(
+          t,
+          this.#runOwnersTable(),
+          resolvedFence,
+          'deleteWorkflowRunById',
+          () =>
+            [
+              t.oneOrNone<{ stateShared: boolean; status: WorkflowRunStatus; guardedOnlySnapshotId: string | null }>(
+                `SELECT "stateShared", status, header ->> 'guardedOnlySnapshotId' AS "guardedOnlySnapshotId" FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
+                [workflowName, runId],
+              ),
+              snapshotLock
+                ? t.oneOrNone<{ status: string | null; guardedOnlySnapshotId: string | null }>(snapshotLock, [
+                    runId,
+                    workflowName,
+                  ])
+                : Promise.resolve(null),
+            ] as const,
         );
         if (guarded && run && !matches(run)) return;
-        let snapshot: { status: string | null; guardedOnlySnapshotId: string | null } | null = null;
-        if (guarded && storageVersion !== 2) {
-          // Locked like the header, so the record checked is the one deleted.
-          snapshot = await t.oneOrNone<{ status: string | null; guardedOnlySnapshotId: string | null }>(
-            `SELECT ${await this.#statusExpression('snapshot')} AS status, ${await this.#snapshotFieldExpression('snapshot', 'guardedOnlySnapshotId')} AS "guardedOnlySnapshotId" FROM ${snapshotTable} WHERE run_id = $1 AND workflow_name = $2 FOR UPDATE`,
-            [runId, workflowName],
-          );
-          if (snapshot && !matches(snapshot)) return;
-        }
+        if (snapshot && !matches(snapshot)) return;
         if (run?.stateShared) await this.#detachStateChildren(t, workflowName, runId);
         // A row lock can't cover a row that isn't there yet, so a guarded delete only touches the
         // rows it locked and checked: a run stored after the lookup is not deleted unchecked.
         const tables = guarded
           ? [...(run ? [this.#runsTable(), this.#entriesTable()] : []), ...(snapshot ? [snapshotTable] : [])]
           : [this.#runsTable(), this.#entriesTable(), ...(storageVersion === 2 ? [] : [snapshotTable])];
-        for (const table of tables) {
-          await t.none(`DELETE FROM ${table} WHERE run_id = $1 AND workflow_name = $2`, [runId, workflowName]);
-        }
+        if (!tables.length) return;
+        await runFlight(
+          t,
+          () =>
+            tables.map(table =>
+              t.none(`DELETE FROM ${table} WHERE run_id = $1 AND workflow_name = $2`, [runId, workflowName]),
+            ),
+          { commit: true },
+        );
       });
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
