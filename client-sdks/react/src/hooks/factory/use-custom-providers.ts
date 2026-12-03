@@ -129,8 +129,15 @@ export function useRemoveCustomProvider() {
   });
 }
 
+/** The custom endpoint writes, each a promise that rejects when the server refuses it. */
+export interface CustomProviderActions {
+  save: (body: SaveCustomProviderBody) => Promise<Awaited<ReturnType<FactoryWeb['saveCustomProvider']>>>;
+  check: (body: CheckCustomProviderBody) => Promise<Awaited<ReturnType<FactoryWeb['checkCustomProvider']>>>;
+  remove: (args: RemoveCustomProviderArgs) => Promise<Awaited<ReturnType<FactoryWeb['removeCustomProvider']>>>;
+}
+
 /** The custom endpoint writes as promise actions, for the custom endpoint rows, form and dialog. */
-export function useCustomProviderActions() {
+export function useCustomProviderActions(): CustomProviderActions {
   const { mutateAsync: save } = useSaveCustomProvider();
   const { mutateAsync: check } = useCheckCustomProvider();
   const { mutateAsync: remove } = useRemoveCustomProvider();
@@ -148,9 +155,9 @@ export function prefetchProviderSettings(
   queryClient: QueryClient,
   web: FactoryWeb,
   { staleTime = PROVIDER_SETTINGS_STALE_TIME }: { staleTime?: number } = {},
-) {
+): Promise<void> {
   return Promise.all([
     queryClient.prefetchQuery({ ...providersQueryOptions(web), staleTime }),
     queryClient.prefetchQuery({ ...customProvidersQueryOptions(web), staleTime }),
-  ]);
+  ]).then(() => undefined);
 }

@@ -411,11 +411,28 @@ export function useRenameProviderAccount() {
   });
 }
 
+/** What a `FactoryWeb` request resolves with. */
+type WebResult<K extends keyof FactoryWeb> = FactoryWeb[K] extends (...args: never[]) => Promise<infer R> ? R : never;
+
+/** The provider credential writes, each a promise that rejects when the server refuses it. */
+export interface ProviderCredentialActions {
+  startOAuth: (args: StartProviderOAuthArgs) => Promise<WebResult<'startProviderOAuth'>>;
+  completeOAuth: (args: CompleteProviderOAuthArgs) => Promise<WebResult<'completeProviderOAuth'>>;
+  pollOAuth: (args: PollProviderOAuthArgs) => Promise<WebResult<'pollProviderOAuth'>>;
+  cancelOAuth: (args: CancelProviderOAuthArgs) => Promise<WebResult<'cancelProviderOAuth'>>;
+  connectGateway: (args: { scope?: 'user' | 'org' }) => Promise<WebResult<'connectProvider'>>;
+  saveKey: (args: SaveProviderKeyArgs) => Promise<WebResult<'saveProviderKey'>>;
+  removeKey: (args: RemoveProviderKeyArgs) => Promise<WebResult<'removeProviderKey'>>;
+  signOut: (args: SignOutProviderOAuthArgs) => Promise<WebResult<'signOutProviderOAuth'>>;
+  removeAccount: (args: RemoveProviderAccountArgs) => Promise<WebResult<'removeProviderAccount'>>;
+  renameAccount: (args: RenameProviderAccountArgs) => Promise<WebResult<'renameProviderAccount'>>;
+}
+
 /**
  * The provider credential writes as promise actions, for the provider list, its rows, the add-provider drawer, the
  * API key dialog and the sign-in dialog. Each write refreshes what a credential change affects.
  */
-export function useProviderCredentialActions() {
+export function useProviderCredentialActions(): ProviderCredentialActions {
   const { mutateAsync: startOAuth } = useStartProviderOAuth();
   const { mutateAsync: completeOAuth } = useCompleteProviderOAuth();
   const { mutateAsync: pollOAuth } = usePollProviderOAuth();

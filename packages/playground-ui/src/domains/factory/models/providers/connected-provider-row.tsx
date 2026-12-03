@@ -165,9 +165,7 @@ export function ConnectedProviderRow({
       displayName={displayName}
       credential={credential}
       disabled={locked}
-      onSignInAgain={
-        onSignInStarted && signInExpired && !several ? () => void startSignIn(onSignInStarted) : undefined
-      }
+      onSignInAgain={onSignInStarted && signInExpired && !several ? () => void startSignIn(onSignInStarted) : undefined}
       onAddAccount={
         onSignInStarted && canAddAccount ? () => void startSignIn(onSignInStarted, { addAccount: true }) : undefined
       }

@@ -429,11 +429,7 @@ export function CustomProviderForm({
             Cancel
           </Button>
         )}
-        <Button
-          loading={request === 'test'}
-          disabled={busy && request !== 'test'}
-          onClick={() => void test()}
-        >
+        <Button loading={request === 'test'} disabled={busy && request !== 'test'} onClick={() => void test()}>
           Test
         </Button>
         {offerUncheckedSave && (

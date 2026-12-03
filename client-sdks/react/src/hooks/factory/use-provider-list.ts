@@ -1,16 +1,39 @@
+import type { CustomProviderInfo, ProviderInfo } from '@mastra/client-js';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
 import { useFactoryWeb } from './context';
 import { customProvidersQueryOptions, useCustomProviderActions } from './use-custom-providers';
+import type { CustomProviderActions } from './use-custom-providers';
 import { providersQueryOptions, useProviderCredentialActions } from './use-factory-web';
+import type { ProviderCredentialActions } from './use-factory-web';
+
+export interface ProviderListData {
+  providers: ProviderInfo[];
+  /** Whether the viewer may write org-wide keys. */
+  orgKeyAdmin: boolean;
+}
+
+export interface ProviderListState {
+  isPending: boolean;
+  error: Error | null;
+  /** Reads again what failed. */
+  retry: () => void;
+  data: ProviderListData | undefined;
+  actions: ProviderCredentialActions;
+}
+
+export interface ProviderListWithCustomEndpointsState extends Omit<ProviderListState, 'data'> {
+  data: (ProviderListData & { customProviders: CustomProviderInfo[] }) | undefined;
+  customProviderActions: CustomProviderActions;
+}
 
 /**
  * What a provider list reads and writes: the providers, whether the viewer may write org-wide keys, and the
  * credential writes. The host shows its skeleton while `isPending`, its error part (with `retry`) when `data` is
  * missing after that, and the list once `data` arrives.
  */
-export function useProviderList() {
+export function useProviderList(): ProviderListState {
   const query = useQuery(providersQueryOptions(useFactoryWeb()));
   const actions = useProviderCredentialActions();
   const { refetch } = query;
@@ -24,7 +47,7 @@ export function useProviderList() {
 }
 
 /** `useProviderList` plus the custom OpenAI-compatible endpoints and their writes. `retry` reads again what failed. */
-export function useProviderListWithCustomEndpoints() {
+export function useProviderListWithCustomEndpoints(): ProviderListWithCustomEndpointsState {
   const list = useProviderList();
   const custom = useQuery(customProvidersQueryOptions(useFactoryWeb()));
   const customProviderActions = useCustomProviderActions();

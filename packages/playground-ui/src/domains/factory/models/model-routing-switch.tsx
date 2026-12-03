@@ -16,12 +16,7 @@ export function ModelRoutingSwitch({
   onValueChange: (scope: FactoryModelScope) => void;
 }) {
   return (
-    <SegmentedControl
-      aria-label="Model routing"
-      disabled={disabled}
-      value={value}
-      onValueChange={onValueChange}
-    >
+    <SegmentedControl aria-label="Model routing" disabled={disabled} value={value} onValueChange={onValueChange}>
       <SegmentedControlItem value="user">
         <RouteGlyph scope="user" />
         {MODEL_SCOPE_LABELS.user}

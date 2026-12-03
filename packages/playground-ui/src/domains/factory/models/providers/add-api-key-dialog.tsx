@@ -152,11 +152,7 @@ export function AddApiKeyDialog({
         </DialogBody>
         <DialogFooter>
           <DialogCancel>Cancel</DialogCancel>
-          <DialogAction
-            disabled={!keyDraft.trim()}
-            onConfirm={() => void saveKey()}
-            loading={saving}
-          >
+          <DialogAction disabled={!keyDraft.trim()} onConfirm={() => void saveKey()} loading={saving}>
             Save
           </DialogAction>
         </DialogFooter>

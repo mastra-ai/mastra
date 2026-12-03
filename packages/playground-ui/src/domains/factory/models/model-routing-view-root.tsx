@@ -38,7 +38,8 @@ export interface ModelRoutingViewProps {
 }
 
 export const TITLE = 'Model routing';
-export const DESCRIPTION = 'Which defaults chats and work-item runs use. Running threads keep the model they already picked.';
+export const DESCRIPTION =
+  'Which defaults chats and work-item runs use. Running threads keep the model they already picked.';
 
 export function ModelRoutingViewRoot({
   scope,

@@ -43,14 +43,7 @@ function failureMessage(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught);
 }
 
-export function ModelPackList({
-  label,
-  packSet,
-  models,
-  startModelId,
-  readOnly,
-  onSave,
-}: ModelPackListProps) {
+export function ModelPackList({ label, packSet, models, startModelId, readOnly, onSave }: ModelPackListProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);

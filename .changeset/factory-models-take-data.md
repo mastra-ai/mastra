@@ -54,5 +54,5 @@ if (!list.data) return <ProviderList.Error error={list.error} onRetry={list.retr
 - New `queryOptions` factories: `customProvidersQueryOptions(web)` and `mastraGatewayCreditsQueryOptions(web)`, beside `providersQueryOptions(web)`. These reads no longer pass the query's abort signal, so a route loader's prefetch is never cancelled under the page that reuses it.
 - `prefetchProviderSettings(queryClient, web)` prefetches the providers and the custom endpoints together.
 - `useProviderList()` and `useProviderListWithCustomEndpoints()` return what a provider list shows and does: `isPending`, `error`, `retry` (reads again what failed), `data` (`providers`, `orgKeyAdmin`, and `customProviders` for the second) and the write `actions`.
-- `useProviderCredentialActions()` and `useCustomProviderActions()` return the writes as promise actions for the components above.
+- `useProviderCredentialActions()` and `useCustomProviderActions()` return the writes as promise actions for the components above Their types are exported as `ProviderCredentialActions` and `CustomProviderActions`, and the list hooks' as `ProviderListState` and `ProviderListWithCustomEndpointsState`.
 - `useCustomProviderSavePending` is removed. Track a custom endpoint save with `CustomProviderForm`'s `onSavingChange`.

@@ -94,7 +94,9 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
     setFailure(undefined);
     setCompleting(true);
     try {
-      reportAlreadySignedIn(await actions.complete({ provider, sessionId: session.sessionId, code: authorizationCode }));
+      reportAlreadySignedIn(
+        await actions.complete({ provider, sessionId: session.sessionId, code: authorizationCode }),
+      );
       onComplete();
     } catch (error) {
       setFailure(error);
@@ -142,11 +144,7 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
           {/* An ended sign-in leaves this one control, which takes the focus. */}
           <DialogCancel ref={ended ? focusOnAttach : undefined}>Cancel</DialogCancel>
           {!ended && (
-            <DialogAction
-              disabled={!code.trim()}
-              onConfirm={() => void complete()}
-              loading={completing}
-            >
+            <DialogAction disabled={!code.trim()} onConfirm={() => void complete()} loading={completing}>
               Complete sign in
             </DialogAction>
           )}
