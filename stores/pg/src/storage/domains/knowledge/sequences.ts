@@ -191,6 +191,39 @@ async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemBat
 /** PostgreSQL can't bind text holding a NUL, so no stored key holds one: reads leave such keys out. */
 const bindable = (value: string) => !value.includes('\u0000');
 
+function unstorableField(item: KnowledgeSequenceItemRecord): string | undefined {
+  for (const [field, value] of Object.entries({
+    externalId: item.externalId,
+    externalParentId: item.externalParentId,
+    type: item.type,
+    title: item.title,
+    body: item.body,
+    authorSourceId: item.author?.sourceId,
+    authorName: item.author?.name,
+    writtenBy: item.writtenBy,
+  }))
+    if (value?.includes('\u0000')) return field;
+  // PostgreSQL accepts paired UTF-16 surrogates in JSON, but not lone ones or NULs, including keys.
+  const invalidJsonText = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (const [field, value] of [
+    ['links', item.links],
+    ['properties', item.properties],
+  ] as const) {
+    const pending: unknown[] = [value];
+    while (pending.length) {
+      const value = pending.pop();
+      if (typeof value === 'string' && invalidJsonText.test(value)) return field;
+      if (value && typeof value === 'object') {
+        for (const [key, child] of Object.entries(value)) {
+          if (invalidJsonText.test(key)) return field;
+          pending.push(child);
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
  * The results with each item's last written state replaced by its row as stored (jsonb orders
  * object keys), so a result matches what a later read returns.
@@ -615,6 +648,39 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           if (mayBeUnstorable(item)) await refuseUnstorable(tx, (await plan(input.items.slice(0, i + 1))).results);
         }
         throw error;
+      }
+      if (input.refusals === 'report') {
+        const { KnowledgeSequenceItemInvalidError } = await loadCore();
+        const refused = new Map<number, KnowledgeSequenceItemBatchResult>();
+        const accepted = input.items.map((_, index) => index);
+        // Refuse a mutation before replanning: later items must not see a row that cannot be stored.
+        for (;;) {
+          let rejected = false;
+          for (const [index, result] of planned.results.entries()) {
+            if ((result.status !== 'created' && result.status !== 'updated') || !mayBeUnstorable(result.item)) continue;
+            const field = unstorableField(result.item);
+            if (!field) continue;
+            refused.set(accepted[index]!, {
+              status: 'refused',
+              error: new KnowledgeSequenceItemInvalidError(
+                field,
+                `A sequence item's ${field} contains a NUL character or a lone surrogate PostgreSQL cannot store.`,
+              ),
+            });
+            accepted.splice(index, 1);
+            rejected = true;
+            break;
+          }
+          if (!rejected) break;
+          planned = await plan(accepted.map(index => input.items[index]!));
+        }
+        const stored = await this.#write(
+          tx,
+          planned.writes.map(write => write.item),
+        );
+        const results = storedResults(planned.results, stored);
+        let index = 0;
+        return input.items.map((_, original) => refused.get(original) ?? results[index++]!);
       }
       const { results, writes } = planned;
       await refuseUnstorable(tx, results);

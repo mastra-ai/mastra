@@ -78,6 +78,26 @@ const items = (n: number, label: string) =>
 const formula = (n: number) => 1 + 2 * Math.ceil(n / PG_SEQUENCE_ITEM_CHUNK);
 
 describe('PostgreSQL bulk sequence item writes', () => {
+  it('replans report-mode siblings without rows refused for PostgreSQL encoding', async () => {
+    const sequenceId = await sequence('report-encoding');
+    const input = items(5, 'report');
+    input[0] = { ...input[0]!, body: 'bad\u0000body' };
+    const results = await store.sequences!.upsertItems({
+      sequenceId,
+      refusals: 'report',
+      items: [
+        input[0]!,
+        { ...input[1]!, externalParentId: input[0]!.externalId },
+        { ...input[2]!, externalId: input[0]!.externalId, properties: { emoji: '😀' } },
+        { ...input[3]!, properties: { invalid: '\uD800' } },
+        { ...input[4]!, properties: { literal: '\\u0000' } },
+      ],
+    });
+    expect(results.map(result => result.status)).toEqual(['refused', 'refused', 'created', 'refused', 'created']);
+    const { items: stored } = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(stored.map(item => item.externalId).sort()).toEqual(['report-0', 'report-4']);
+    expect(stored.find(item => item.externalId === 'report-0')?.properties).toEqual({ emoji: '😀' });
+  });
   it('caps its chunk at 100 rows, far under the 65,535-parameter limit', () => {
     expect(PG_SEQUENCE_ITEM_CHUNK).toBe(100);
   });
