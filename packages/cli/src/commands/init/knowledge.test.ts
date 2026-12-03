@@ -213,6 +213,133 @@ describe('mastra init --knowledge', () => {
     else expect(install).not.toHaveBeenCalled();
   });
 
+  it('upgrades @mastra/core and @mastra/server when they predate Knowledge', async () => {
+    const install = vi.spyOn(DepsService.prototype, 'installPackages').mockResolvedValue(undefined as never);
+    const dirPath = await createProject(MASTRA_INDEX);
+    await fs.writeFile(
+      path.join(dirPath, '..', '..', 'package.json'),
+      JSON.stringify({ dependencies: { '@mastra/core': '^1.80.0', '@mastra/server': '1.80.0' } }),
+    );
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    expect(install).toHaveBeenCalledWith(['@mastra/core@latest', '@mastra/server@latest']);
+    expect(prompts.note).toHaveBeenCalledWith(expect.stringContaining('Updated'), 'Knowledge (alpha)');
+  });
+
+  it('shows the upgrade in the preview', async () => {
+    const dirPath = await createProject(MASTRA_INDEX);
+    await fs.writeFile(
+      path.join(dirPath, '..', '..', 'package.json'),
+      JSON.stringify({ dependencies: { '@mastra/core': '1.90.0', '@mastra/server': '1.80.0' } }),
+    );
+
+    await enableKnowledge({ dirPath });
+
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining('Upgrade @mastra/server from 1.80.0 (Knowledge needs 1.82.0 or later)'),
+      'Knowledge (alpha)',
+    );
+    expect(prompts.note).not.toHaveBeenCalledWith(expect.stringContaining('Upgrade @mastra/core'), expect.anything());
+  });
+
+  it('leaves Knowledge for the user when the Mastra storage cannot hold it', async () => {
+    const index = `import { UpstashStore } from '@mastra/upstash';\n${MASTRA_INDEX.replace(
+      '  agents: { agent },',
+      "  agents: { agent },\n  storage: new UpstashStore({ id: 'store', url: 'x', token: 'y' }),",
+    )}`;
+    const dirPath = await createProject(index);
+
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ manual: true, agentUpdated: false });
+
+    expect(await readIndex(dirPath)).toBe(index);
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining("// Your Mastra storage doesn't support Knowledge."),
+      'Knowledge (alpha)',
+    );
+  });
+
+  it('follows a storage variable to the store it creates', async () => {
+    const index = MASTRA_INDEX.replace(
+      'export const mastra = new Mastra({\n',
+      "const storage = new UpstashStore({ id: 'store', url: 'x', token: 'y' });\n\nexport const mastra = new Mastra({\n  storage,\n",
+    );
+    const dirPath = await createProject(`import { UpstashStore } from '@mastra/upstash';\n${index}`);
+
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ manual: true, agentUpdated: false });
+
+    expect(await readIndex(dirPath)).not.toContain('new Knowledge(');
+  });
+
+  it('leaves Knowledge for the user when it cannot tell what the storage is', async () => {
+    const index = `import { createStorage } from './storage';\n${MASTRA_INDEX.replace(
+      '  agents: { agent },',
+      '  agents: { agent },\n  storage: createStorage(),',
+    )}`;
+    const dirPath = await createProject(index);
+
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ manual: true });
+
+    expect(await readIndex(dirPath)).toBe(index);
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining("// Couldn't confirm that your Mastra storage supports Knowledge."),
+      'Knowledge (alpha)',
+    );
+  });
+
+  it('upgrades a supported storage adapter that predates Knowledge', async () => {
+    const install = vi.spyOn(DepsService.prototype, 'installPackages').mockResolvedValue(undefined as never);
+    const index = `import { LibSQLStore } from '@mastra/libsql';\n${MASTRA_INDEX.replace(
+      '  agents: { agent },',
+      "  agents: { agent },\n  storage: new LibSQLStore({ id: 'store', url: 'file:./mastra.db' }),",
+    )}`;
+    const dirPath = await createProject(index);
+    await fs.writeFile(
+      path.join(dirPath, '..', '..', 'package.json'),
+      JSON.stringify({
+        dependencies: { '@mastra/core': '1.90.0', '@mastra/server': '1.90.0', '@mastra/libsql': '1.21.0' },
+      }),
+    );
+
+    await enableKnowledge({ dirPath });
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining('Upgrade @mastra/libsql from 1.21.0 (Knowledge needs 1.29.0 or later)'),
+      'Knowledge (alpha)',
+    );
+
+    await enableKnowledge({ dirPath, yes: true });
+    expect(install).toHaveBeenCalledWith(['@mastra/libsql@latest']);
+    expect(await readIndex(dirPath)).toContain(KNOWLEDGE_ENTRY);
+  });
+
+  it('adds the routes to an existing apiRoutes list, keeping custom routes', async () => {
+    const dirPath = await createProject(
+      MASTRA_INDEX.replace(
+        '  agents: { agent },',
+        '  agents: { agent },\n  server: {\n    apiRoutes: [customRoute],\n  },',
+      ),
+    );
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    expect(await readIndex(dirPath)).toContain('    apiRoutes: [customRoute, ...KNOWLEDGE_ROUTES],');
+  });
+
+  it('asks the user to extend apiRoutes it cannot edit, keeping what is there', async () => {
+    const dirPath = await createProject(
+      MASTRA_INDEX.replace('  agents: { agent },', '  agents: { agent },\n  server: {\n    apiRoutes: myRoutes,\n  },'),
+    );
+
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ manual: true });
+
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining(
+        '// Add to your existing server.apiRoutes, keeping the routes already there:\n...KNOWLEDGE_ROUTES,',
+      ),
+      'Knowledge (alpha)',
+    );
+  });
+
   it('adds the routes to a server block the project already has', async () => {
     const dirPath = await createProject(
       MASTRA_INDEX.replace('  agents: { agent },', '  agents: { agent },\n  server: {\n    port: 4000,\n  },'),
