@@ -304,7 +304,12 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
    * `reposition` (no position was asked for) appends the page after every item, writing the key to the
    * page too; otherwise its key must be one no other item holds. Throwing rolls the page write back.
    */
-  async pagePlaced(tx: Executor, pageId: string, from: string | null, options: { reposition?: boolean } = {}) {
+  async pagePlaced(
+    tx: Executor,
+    pageId: string,
+    from: string | null,
+    options: { reposition?: boolean; actor?: string } = {},
+  ) {
     const page = (
       await tx.execute({
         sql: `SELECT parentId, isScope, deletedAt, updatedBy FROM "${PAGES}" WHERE id = ?`,
@@ -329,7 +334,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       const deletedAt = page.deletedAt === null ? Date.now() : Date.parse(String(page.deletedAt));
       await tx.execute({
         sql: `UPDATE "${T.items}" SET title = NULL, deletedAt = ?, writtenBy = ?, version = version + 1 WHERE sequenceId = ? AND externalId = ? AND deletedAt IS NULL`,
-        args: [deletedAt, String(JSON.parse(String(page.updatedBy)).author), sequenceId, externalId],
+        args: [deletedAt, options.actor ?? String(JSON.parse(String(page.updatedBy)).author), sequenceId, externalId],
       });
     }
   }
@@ -339,7 +344,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     sequenceId: string,
     orderBy: KnowledgeSequenceOrderBy,
     pageId: string,
-    options: { reposition?: boolean } = {},
+    options: { reposition?: boolean; actor?: string } = {},
   ): Promise<void> {
     const {
       createKnowledgeUlid,
@@ -380,7 +385,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const title = String(page.name);
     // A page item is found by its page's name, like any item by its title.
     const searchText = knowledgeSequenceItemSearchText({ title, body: null, links: [], properties: null });
-    const writtenBy = String(JSON.parse(String(page.updatedBy)).author);
+    const writtenBy = options.actor ?? String(JSON.parse(String(page.updatedBy)).author);
     const stored = await this.#item(tx, sequenceId, externalId);
     if (!stored) {
       await tx.execute({

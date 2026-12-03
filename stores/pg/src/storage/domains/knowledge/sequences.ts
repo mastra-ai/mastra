@@ -291,7 +291,12 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
    * The page store holds the page's row (and the new parent's) by now, so each sequence row is
    * locked after them, the same order `markSequence` takes.
    */
-  async pagePlaced(tx: Queryable, pageId: string, from: string | null, options: { reposition?: boolean } = {}) {
+  async pagePlaced(
+    tx: Queryable,
+    pageId: string,
+    from: string | null,
+    options: { reposition?: boolean; actor?: string } = {},
+  ) {
     const page = await tx.oneOrNone(
       `SELECT "parentId", "isScope", "deletedAt", "updatedBy" FROM ${this.#t.pages} WHERE "id" = $1`,
       [pageId],
@@ -314,7 +319,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       }
       await tx.none(
         `UPDATE ${this.#t.items} SET "title" = NULL, "deletedAt" = $1, "writtenBy" = $2, "version" = "version" + 1 WHERE "sequenceId" = $3 AND "externalId" = $4 AND "deletedAt" IS NULL`,
-        [page.deletedAt ?? new Date(), String(page.updatedBy.author), sequenceId, externalId],
+        [page.deletedAt ?? new Date(), options.actor ?? String(page.updatedBy.author), sequenceId, externalId],
       );
     }
   }
@@ -324,7 +329,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     sequenceId: string,
     orderBy: KnowledgeSequenceOrderBy,
     pageId: string,
-    options: { reposition?: boolean } = {},
+    options: { reposition?: boolean; actor?: string } = {},
   ): Promise<void> {
     const {
       createKnowledgeUlid,
@@ -362,7 +367,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const title = String(page.name);
     // A page item is found by its page's name, like any item by its title.
     const searchText = knowledgeSequenceItemSearchText({ title, body: null, links: [], properties: null });
-    const writtenBy = String(page.updatedBy.author);
+    const writtenBy = options.actor ?? String(page.updatedBy.author);
     const stored = await this.#item(tx, sequenceId, externalId);
     if (!stored) {
       await tx.none(

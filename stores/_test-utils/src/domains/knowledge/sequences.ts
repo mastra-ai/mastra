@@ -1066,6 +1066,24 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await consistent();
       });
 
+      it("records the merging writer, not the page's creator, on an item a merge carries into a sequence", async () => {
+        const { store, scope, list, sequences, read } = await withChildren('timeline');
+        await sequences.markSequence({ pageId: list.id });
+        const outside = await store.createPage({ parentId: scope.id, name: 'Outside', provenance: host });
+        const arrives = await store.createPage({
+          parentId: outside.id,
+          name: 'Arrives',
+          provenance: { author: 'agent:creator' },
+        });
+        await store.mergePages({
+          sourceId: outside.id,
+          targetId: list.id,
+          sourceVersion: outside.version,
+          provenance: { author: 'agent:merger' },
+        });
+        expect((await read()).find(i => i.pageId === arrives.id)).toMatchObject({ writtenBy: 'agent:merger' });
+      });
+
       it("records the deleting writer on a deleted page's item tombstone", async () => {
         const { store, list, sequences, read } = await withChildren('timeline');
         await sequences.markSequence({ pageId: list.id });

@@ -137,7 +137,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
    * from `from`, merged away or deleted. Tombstones the item in a sequence the page left and writes
    * (or revives) the one in the sequence it is now a live child of.
    */
-  pagePlaced(page: KnowledgePage, from: string | null): void {
+  pagePlaced(page: KnowledgePage, from: string | null, actor?: string): void {
     const externalId = knowledgeSequencePageItemId(page.id);
     const live = !page.deletedAt && !page.isScope;
     for (const sequenceId of new Set([from, page.parentId])) {
@@ -147,14 +147,14 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       const key = keyOf(sequenceId, externalId);
       const stored = this.#s.items.get(key);
       if (live && sequenceId === page.parentId) {
-        this.#s.items.set(key, this.#pageItem(sequence, page, stored));
+        this.#s.items.set(key, this.#pageItem(sequence, page, stored, actor));
       } else if (stored && !stored.deletedAt) {
         this.#s.items.set(key, {
           ...stored,
           title: null,
           deletedAt: page.deletedAt ?? new Date(),
           // A deleted page keeps its last editor in `updatedBy` here; the tombstone is the deleter's.
-          writtenBy: (page.deletedAt && page.deletedBy) || page.updatedBy.author,
+          writtenBy: actor ?? ((page.deletedAt && page.deletedBy) || page.updatedBy.author),
           version: stored.version + 1,
         });
       }
@@ -165,6 +165,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     sequence: KnowledgeSequenceRecord,
     page: KnowledgePage,
     stored: KnowledgeSequenceItemRecord | undefined,
+    actor?: string,
   ): KnowledgeSequenceItemRecord {
     const fields = {
       occurredAt: sequence.orderBy === 'timeline' ? new Date(page.createdAt) : null,
@@ -195,7 +196,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       ...fields,
       pageId: page.id,
       deletedAt: null,
-      writtenBy: page.updatedBy.author,
+      writtenBy: actor ?? page.updatedBy.author,
       version: (stored?.version ?? 0) + 1,
     };
   }

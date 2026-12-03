@@ -59,7 +59,7 @@ export type PagePlaced = (
   tx: PageExecutor,
   pageId: string,
   from: string | null,
-  options?: { reposition?: boolean },
+  options?: { reposition?: boolean; actor?: string },
 ) => Promise<void>;
 
 export const KNOWLEDGE_PAGE_TABLES = {
@@ -1253,7 +1253,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           position: String(child.position),
           countLimitId: input.sourceId,
         });
-        await this.#placed?.(tx, String(child.id), input.sourceId, { reposition: true });
+        await this.#placed?.(tx, String(child.id), input.sourceId, {
+          reposition: true,
+          actor: input.provenance.author,
+        });
       }
       await this.#placed?.(tx, input.sourceId, source.parentId === null ? null : String(source.parentId));
       await tx.execute({

@@ -107,7 +107,8 @@ export interface InMemoryKnowledgePagePlacement {
   /** Before the page changes: the position a page takes under `parentId`, or undefined to choose as usual. May refuse. */
   pagePosition(parentId: string, pageId: string, requested: string | undefined): string | undefined;
   /** After the page changed; `from` is its parent before. Never refuses. */
-  pagePlaced(page: KnowledgePage, from: string | null): void;
+  /** `actor` records who moved `page` when that is not its last editor, e.g. a merge of its parent. */
+  pagePlaced(page: KnowledgePage, from: string | null, actor?: string): void;
 }
 
 export class InMemoryKnowledgePageStore implements KnowledgePageStore {
@@ -874,7 +875,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       child.parentId = target.id;
       child.position = this.placement?.pagePosition(target.id, child.id, undefined) ?? position;
       position = child.position;
-      this.placement?.pagePlaced(child, source.id);
+      this.placement?.pagePlaced(child, source.id, input.provenance.author);
     }
     for (const { page } of subtree) if (page.id !== source.id) page.scopeId = target.scopeId;
     for (const page of this.#pages.values()) {

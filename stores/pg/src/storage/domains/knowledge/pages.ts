@@ -462,7 +462,7 @@ export type PgPagePlaced = (
   tx: TxClient,
   pageId: string,
   from: string | null,
-  options?: { reposition?: boolean },
+  options?: { reposition?: boolean; actor?: string },
 ) => Promise<void>;
 
 export class PgKnowledgePages implements KnowledgePageStore {
@@ -1517,7 +1517,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
           [source.id, target.id],
         );
         // Live children join the target's sequence, if it is one, after its items in their old order.
-        for (const child of moved) await this.#placed?.(tx, String(child.id), source.id, { reposition: true });
+        for (const child of moved)
+          await this.#placed?.(tx, String(child.id), source.id, {
+            reposition: true,
+            actor: input.provenance.author,
+          });
       } catch (error) {
         if (isUniqueViolation(error)) throw new KnowledgeConflictError(source.id);
         throw error;
