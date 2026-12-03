@@ -14,13 +14,8 @@ import { isInteractive } from '../auth/credentials';
 const KNOWLEDGE_MODULE = '@mastra/core/knowledge';
 const ROUTES_MODULE = '@mastra/server/server-adapter';
 const AGENT_ENTRY = "knowledge: 'knowledge',";
-/** Store packages with the Knowledge storage domain, and the first release of each with the page API it needs. */
-const KNOWLEDGE_STORE_VERSIONS: Record<string, string> = {
-  '@mastra/libsql': '1.29.0',
-  '@mastra/pg': '1.35.0',
-  '@mastra/mysql': '0.16.0',
-  '@mastra/mongodb': '1.26.0',
-};
+/** The first LibSQL release with the page API Knowledge needs. */
+const LIBSQL_MIN_VERSION = '1.29.0';
 const STORAGE_REQUIREMENT =
   'Knowledge uses your Mastra storage, which has to support it: LibSQL, PostgreSQL, MySQL, MongoDB, or the in-memory default.';
 /** The first releases with Knowledge (`@mastra/core/knowledge`) and `KNOWLEDGE_ROUTES`. */
@@ -66,63 +61,22 @@ function importedName(ast: t.File | undefined, module: string, name: string) {
   return undefined;
 }
 
-/**
- * Whether a `storage` value supports Knowledge, and through which store packages: `supported` is `false` when it
- * only constructs stores without the Knowledge domain, and `undefined` when that can't be told from the file.
- */
-function storageSupport(ast: t.File, storage: t.Node): { supported: boolean | undefined; packages: string[] } {
-  const sources = new Map<string, { module: string; name: string }>();
-  const variables = new Map<string, t.Node>();
-  for (const statement of ast.program.body) {
-    if (t.isImportDeclaration(statement)) {
-      for (const specifier of statement.specifiers) {
-        if (t.isImportSpecifier(specifier) && t.isIdentifier(specifier.imported)) {
-          sources.set(specifier.local.name, { module: statement.source.value, name: specifier.imported.name });
-        }
-      }
-    }
-    const declaration = t.isExportNamedDeclaration(statement) ? statement.declaration : statement;
-    if (t.isVariableDeclaration(declaration) && declaration.kind === 'const') {
-      for (const entry of declaration.declarations) {
-        if (t.isIdentifier(entry.id) && entry.init) variables.set(entry.id.name, entry.init);
-      }
-    }
+/** Whether `node` is `new <name>(...)` with `name` imported from `module`. */
+function isNew(ast: t.File, node: t.Node | null | undefined, module: string, name: string): boolean {
+  const local = importedName(ast, module, name);
+  return local !== undefined && t.isNewExpression(node) && t.isIdentifier(node.callee, { name: local });
+}
+
+/** Whether `storage` is the starter's: a LibSQLStore, or a composite store whose default is one and keeps Knowledge. */
+function isStarterStorage(ast: t.File, storage: t.Node): boolean {
+  if (isNew(ast, storage, '@mastra/libsql', 'LibSQLStore')) return true;
+  if (!isNew(ast, storage, '@mastra/core/storage', 'MastraCompositeStore')) return false;
+  const config = (storage as t.NewExpression).arguments[0];
+  if (!isPlainObject(config) || !isNew(ast, property(config, 'default')?.value, '@mastra/libsql', 'LibSQLStore')) {
+    return false;
   }
-  // Follow `storage` / `storage: store` to a module-level `const store = new …`.
-  const value = t.isIdentifier(storage) ? variables.get(storage.name) : storage;
-  // A composite store serves Knowledge from its default store, unless its domains route Knowledge elsewhere.
-  const callee = t.isNewExpression(value) && t.isIdentifier(value.callee) && sources.get(value.callee.name);
-  if (callee && callee.module === '@mastra/core/storage' && callee.name === 'MastraCompositeStore') {
-    const config = (value as t.NewExpression).arguments[0];
-    const fallback = isPlainObject(config) ? property(config, 'default') : undefined;
-    const domains = isPlainObject(config) ? property(config, 'domains') : undefined;
-    const ownKnowledge = domains && !(isPlainObject(domains.value) && !property(domains.value, 'knowledge'));
-    return fallback && !ownKnowledge ? storageSupport(ast, fallback.value) : { supported: undefined, packages: [] };
-  }
-  // The stores `storage` may be: the value itself, or each branch of a `? :`, `||` or `??`.
-  const stores: Array<{ module: string; name: string }> = [];
-  let unresolved = false;
-  const collect = (node: t.Node | null | undefined): void => {
-    if (t.isConditionalExpression(node)) return [node.consequent, node.alternate].forEach(collect);
-    if (t.isLogicalExpression(node)) return [node.left, node.right].forEach(collect);
-    const store = t.isNewExpression(node) && t.isIdentifier(node.callee) && sources.get(node.callee.name);
-    if (store) stores.push(store);
-    else unresolved = true;
-  };
-  collect(value);
-  const known = stores.filter(
-    store =>
-      store.module in KNOWLEDGE_STORE_VERSIONS ||
-      (store.module.startsWith('@mastra/core') && store.name === 'InMemoryStore'),
-  );
-  const packages = [
-    ...new Set(known.flatMap(store => (store.module in KNOWLEDGE_STORE_VERSIONS ? [store.module] : []))),
-  ];
-  // A wrapper or a conditional with any store we don't recognize could still route Knowledge to it.
-  if (unresolved || !stores.length || (known.length && known.length < stores.length)) {
-    return { supported: undefined, packages };
-  }
-  return { supported: known.length > 0, packages };
+  const domains = property(config, 'domains')?.value;
+  return !domains || (isPlainObject(domains) && !property(domains, 'knowledge'));
 }
 
 function property(object: t.ObjectExpression, name: string) {
@@ -214,18 +168,11 @@ export function planMastraKnowledge(
 
   const knowledge = property(config, 'knowledge');
   const storage = property(config, 'storage');
-  // Without a storage option, Mastra uses storage.ts if there is one, otherwise its in-memory store.
-  const support = storage
-    ? storageSupport(ast!, storage.value)
-    : { supported: files.storage ? undefined : true, packages: [] };
-  // Knowledge inherits the Mastra storage, so only set it up when that storage is known to support it.
-  if (!knowledge && support.supported !== true) {
-    const why =
-      support.supported === false
-        ? "// Your Mastra storage doesn't support Knowledge."
-        : "// Couldn't confirm that your Mastra storage supports Knowledge.";
+  // Knowledge inherits the Mastra storage, so it's only set up automatically on the starter's storage: LibSQL, or
+  // none (the in-memory default), unless mastra dev loads a storage.ts in its place.
+  if (!knowledge && (storage ? !isStarterStorage(ast!, storage.value) : files.storage)) {
     const setup = manualSetup();
-    return { ...setup, manual: [why, `// ${STORAGE_REQUIREMENT}`, ...setup.manual] };
+    return { ...setup, manual: [`// ${STORAGE_REQUIREMENT}`, ...setup.manual] };
   }
   const server = property(config, 'server');
   const serverConfig = isPlainObject(server?.value) ? server.value : undefined;
@@ -239,7 +186,7 @@ export function planMastraKnowledge(
 
   const plan: MastraKnowledgePlan = {
     content: source,
-    storagePackages: support.packages,
+    storagePackages: storage && isStarterStorage(ast!, storage.value) ? ['@mastra/libsql'] : [],
     manual: [],
     registered: isPlainObject(knowledge?.value) && property(knowledge.value, 'knowledge') !== undefined,
   };
@@ -404,7 +351,7 @@ export async function enableKnowledge({
   const requirements: Array<[name: string, min: string]> = [
     ['@mastra/core', KNOWLEDGE_MIN_VERSION],
     ...(serverDeclared ? [['@mastra/server', KNOWLEDGE_MIN_VERSION] as [string, string]] : []),
-    ...plan.storagePackages.map((name): [string, string] => [name, KNOWLEDGE_STORE_VERSIONS[name]!]),
+    ...plan.storagePackages.map((name): [string, string] => [name, LIBSQL_MIN_VERSION]),
   ];
   const versions = new Map<string, string | undefined>();
   const outdated: Array<{ name: string; version: string; min: string }> = [];

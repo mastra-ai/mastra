@@ -287,51 +287,27 @@ describe('mastra init --knowledge', () => {
 
   it.each([
     [
-      'cannot hold it',
-      `import { UpstashStore } from '@mastra/upstash';\n${MASTRA_INDEX.replace(
-        '  agents: { agent },',
-        "  agents: { agent },\n  storage: new UpstashStore({ id: 'store', url: 'x', token: 'y' }),",
-      )}`,
-      "// Your Mastra storage doesn't support Knowledge.",
+      'is not the starter LibSQL store',
+      `import { PostgresStore } from '@mastra/pg';\n${withConfig("  storage: new PostgresStore({ id: 'pg' }),")}`,
     ],
-    [
-      'cannot hold it, through a variable',
-      `import { UpstashStore } from '@mastra/upstash';\n${MASTRA_INDEX.replace(
-        'export const mastra = new Mastra({\n',
-        "const storage = new UpstashStore({ id: 'store', url: 'x', token: 'y' });\n\nexport const mastra = new Mastra({\n  storage,\n",
-      )}`,
-      "// Your Mastra storage doesn't support Knowledge.",
-    ],
-    [
-      'is unknown',
-      `import { createStorage } from './storage';\n${MASTRA_INDEX.replace(
-        '  agents: { agent },',
-        '  agents: { agent },\n  storage: createStorage(),',
-      )}`,
-      "// Couldn't confirm that your Mastra storage supports Knowledge.",
-    ],
-    [
-      'may be one that cannot hold it',
-      `import { PostgresStore } from '@mastra/pg';\nimport { UpstashStore } from '@mastra/upstash';\n${withConfig(
-        "  storage: usePostgres ? new PostgresStore({ id: 'pg' }) : new UpstashStore({ id: 'up' }),",
-      )}`,
-      "// Couldn't confirm that your Mastra storage supports Knowledge.",
-    ],
+    ['is built elsewhere', `import { storage } from './storage';\n${withConfig('  storage,')}`],
     [
       'is a composite that routes Knowledge elsewhere',
       `import { MastraCompositeStore } from '@mastra/core/storage';\n${LIBSQL_INDEX.replace(
         "new LibSQLStore({ id: 'store', url: 'file:./mastra.db' })",
         "new MastraCompositeStore({ id: 'c', default: new LibSQLStore({ id: 'store' }), domains: { knowledge: false } })",
       )}`,
-      "// Couldn't confirm that your Mastra storage supports Knowledge.",
     ],
-  ])('leaves Knowledge for the user when the Mastra storage %s', async (_case, index, reason) => {
+  ])('leaves Knowledge for the user when the Mastra storage %s', async (_case, index) => {
     const dirPath = await createProject(index);
 
     await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ manual: true, agentUpdated: false });
 
     expect(await readIndex(dirPath)).toBe(index);
-    expect(prompts.note).toHaveBeenCalledWith(expect.stringContaining(reason), 'Knowledge (alpha)');
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining('// Knowledge uses your Mastra storage, which has to support it'),
+      'Knowledge (alpha)',
+    );
   });
 
   const DEPLOYER = '  deployer: new CustomDeployer({\n    server: {\n      region: "us",\n    },\n  }),';
@@ -374,13 +350,6 @@ describe('mastra init --knowledge', () => {
       'mounts the routes when KNOWLEDGE_ROUTES is only mentioned in a comment',
       `// TODO: mount KNOWLEDGE_ROUTES\n${MASTRA_INDEX}`,
       [SERVER_ENTRY],
-    ],
-    [
-      'sets up Knowledge on a supported store built with other objects',
-      `import { Pool } from 'pg';\nimport { PostgresStore } from '@mastra/pg';\n${withConfig(
-        "  storage: new PostgresStore({ id: 'pg', pool: new Pool() }),",
-      )}`,
-      [KNOWLEDGE_ENTRY],
     ],
     [
       'fills in a config-less new Mastra()',
