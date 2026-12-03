@@ -11,6 +11,8 @@ const widths = ['75%', '50%', '65%', '90%', '60%', '80%'] as const;
 const headerWidths = ['3rem', '5rem', '4rem', '3.5rem', '4.5rem', '3rem'] as const;
 
 export type DataListSkeletonProps = {
+  /** Announced while loading, e.g. "Loading datasets". */
+  label?: string;
   columns?: string;
   numberOfRows?: number;
   fit?: DataListFit;
@@ -52,6 +54,7 @@ export function DataListSkeletonRows({ columnCount, numberOfRows = 3 }: DataList
  * band with one placeholder label per column, then rows of placeholder cells.
  */
 export function DataListSkeleton({
+  label = 'Loading',
   columns = 'auto 1fr auto auto',
   numberOfRows = 3,
   fit,
@@ -62,15 +65,17 @@ export function DataListSkeleton({
   const skeletonColumns = columnParts.map(col => (col === 'auto' ? 'minmax(6rem, auto)' : col)).join(' ');
 
   return (
-    <DataListRoot columns={skeletonColumns} fit={fit} variant={variant}>
-      <DataListTop>
-        {Array.from({ length: columnCount }).map((_, colIdx) => (
-          <DataListTopCell key={colIdx}>
-            <SkeletonBar width={headerWidths[colIdx % headerWidths.length] ?? headerWidths[0]} className="h-3" />
-          </DataListTopCell>
-        ))}
-      </DataListTop>
-      <DataListSkeletonRows columnCount={columnCount} numberOfRows={numberOfRows} />
-    </DataListRoot>
+    <div role="status" aria-label={label} data-slot="data-list-skeleton" className="h-full min-h-0">
+      <DataListRoot columns={skeletonColumns} fit={fit} variant={variant}>
+        <DataListTop>
+          {Array.from({ length: columnCount }).map((_, colIdx) => (
+            <DataListTopCell key={colIdx}>
+              <SkeletonBar width={headerWidths[colIdx % headerWidths.length] ?? headerWidths[0]} className="h-3" />
+            </DataListTopCell>
+          ))}
+        </DataListTop>
+        <DataListSkeletonRows columnCount={columnCount} numberOfRows={numberOfRows} />
+      </DataListRoot>
+    </div>
   );
 }

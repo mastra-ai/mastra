@@ -47,6 +47,8 @@ type ComboboxSharedProps = {
   emptyText?: string;
   className?: string;
   disabled?: boolean;
+  /** Options are still loading: the trigger is disabled, busy, and says so in place of `placeholder`. */
+  isLoading?: boolean;
   /**
    * `default` inside a `Field` is a form field you type in to search. `ghost` (and the legacy `outline`/`link`),
    * or any variant outside a `Field`, is a compact trigger with the search inside the popup.
@@ -569,7 +571,10 @@ function MultipleCombobox({
  * custom non-text placeholders) it keeps a compact trigger with the search inside the popup. For anything
  * these props don't cover (groups, rich items), compose the parts directly (`ComboboxRoot`, ...).
  */
-export function Combobox(props: ComboboxProps) {
+export function Combobox(incoming: ComboboxProps) {
+  const props: ComboboxProps = incoming.isLoading
+    ? { ...incoming, options: [], disabled: true, placeholder: 'Loading…' }
+    : incoming;
   const field = useFieldAriaIds();
   const generatedName = React.useId();
   const multiple = isMultipleCombobox(props);
