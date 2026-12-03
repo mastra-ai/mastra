@@ -148,6 +148,7 @@ type PhantomSerializedKeys = Exclude<
   | 'isTaskComplete' // shadow of isTaskComplete (scorer names only)
   | 'structuredOutput' // serialized form of structuredOutput
   | 'toolsetToolNames' // names of call-time toolsets tools (cross-process detection)
+  | 'toolsetToolOwners' // the toolset each call-time toolsets tool came from
 >;
 
 describe('DurableAgent ↔ Agent parity gate', () => {

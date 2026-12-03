@@ -22,6 +22,7 @@ export class DurableRunStateUnavailableError extends MastraError {
     category = ErrorCategory.SYSTEM,
     details,
     cause,
+    source: sourceOverride,
   }: {
     field: keyof RunRegistryEntry;
     id: Uppercase<string>;
@@ -29,8 +30,12 @@ export class DurableRunStateUnavailableError extends MastraError {
     category?: ErrorCategory;
     details?: Record<string, string | number | boolean>;
     cause?: unknown;
+    /** Where this particular value came from, when more specific than the field's row (e.g. `processor:<id>`). */
+    source?: string;
   }) {
-    const { mode, source } = RUN_STATE_MODES[field] as RunStateFieldMode;
+    const row = RUN_STATE_MODES[field] as RunStateFieldMode;
+    const mode = row.mode;
+    const source = sourceOverride ?? row.source;
     const processId = typeof process === 'undefined' ? undefined : process.pid;
     super(
       {

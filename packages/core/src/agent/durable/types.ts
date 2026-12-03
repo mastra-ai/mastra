@@ -66,6 +66,7 @@ import type { AgentStreamsConfig } from '../streams/types';
 import type { TripwireData } from '../trip-wire';
 import type { AgentMethodType, GoalConfig, StructuredOutputOptions, ToolsInput } from '../types';
 import type { ExecutionFence } from './execution-fence';
+import type { StepToolOrigin } from './utils/step-tool-manifest';
 import type { ResponseRecord } from './workflows/shared/schemas';
 
 /**
@@ -246,6 +247,12 @@ export interface SerializableDurableOptions {
    * loudly instead of silently dropping them.
    */
   toolsetToolNames?: string[];
+  /**
+   * The toolset each call-time `toolsets` tool came from, by tool name (a later
+   * toolset wins a name clash, as in the agent). Lets the model step record where
+   * an offered tool came from when it runs on another process.
+   */
+  toolsetToolOwners?: Record<string, string>;
   /** Maximum number of agentic loop iterations */
   maxSteps?: number;
   /** Tool selection strategy */
@@ -481,6 +488,10 @@ export interface DurableToolCallInput {
   output?: unknown;
   /** Tool names enabled for the step that produced this call, or null if a processor cleared the restriction */
   activeTools?: string[] | null;
+  /** Every tool offered to the model for that step, by name, with where it came from */
+  offeredTools?: Record<string, StepToolOrigin>;
+  /** Token of the model step that offered `offeredTools`; see `RunRegistryEntry.toolsStepToken`. */
+  offeredToolsStep?: string;
   /** First-chunk clock of the step that produced this call, applied when spans end on suspend */
   completionStartTime?: Date;
   /** Time to first token of the same step, applied the same way */
@@ -848,6 +859,11 @@ export interface RunRegistryEntry {
    * adopts the segment it runs in.
    */
   toolsSegment?: string;
+  /**
+   * Token of the last model step this process ran for the run. Its tool calls carry the same
+   * token, so a tool step trusts this entry's tool snapshot only for calls from that step.
+   */
+  toolsStepToken?: string;
   /**
    * The method that started the run (`stream` or `generate`). A warm resume
    * rebuilds `requestTools` for this method, so a streamed run's sub-agents keep

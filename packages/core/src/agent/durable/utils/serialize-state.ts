@@ -286,11 +286,27 @@ export function serializeToolsetToolNames(
 }
 
 /**
+ * Map each call-time toolset tool to the toolset it came from. A later toolset
+ * replaces an earlier one's tool with the same name, as the agent does.
+ */
+export function serializeToolsetToolOwners(
+  toolsets: Record<string, Record<string, unknown> | undefined> | undefined,
+): Record<string, string> | undefined {
+  if (!toolsets) return undefined;
+  const owners: Record<string, string> = {};
+  for (const [toolsetName, toolset] of Object.entries(toolsets)) {
+    for (const name of Object.keys(toolset ?? {})) owners[name] = toolsetName;
+  }
+  return Object.keys(owners).length > 0 ? owners : undefined;
+}
+
+/**
  * Extract serializable options from agent execution options
  */
 export function serializeDurableOptions(options: {
   clientTools?: SerializableDurableOptions['clientTools'];
   toolsetToolNames?: string[];
+  toolsetToolOwners?: Record<string, string>;
   maxSteps?: number;
   toolChoice?: any;
   activeTools?: string[];
@@ -335,6 +351,7 @@ export function serializeDurableOptions(options: {
   return {
     clientTools: options.clientTools,
     toolsetToolNames: options.toolsetToolNames,
+    toolsetToolOwners: options.toolsetToolOwners,
     maxSteps: options.maxSteps,
     toolChoice: serializedToolChoice,
     activeTools: options.activeTools,

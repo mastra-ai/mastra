@@ -54,7 +54,7 @@ import type { CachedLLMStepResponse } from '../../../../processors';
 import { PrepareStepProcessor } from '../../../../processors/processors/prepare-step';
 import { resolveMaxProcessorRetries } from '../../../../processors/retry-budget';
 import type { ProcessorState } from '../../../../processors/runner';
-import { ProcessorRunner } from '../../../../processors/runner';
+import { getStepToolOrigins, ProcessorRunner } from '../../../../processors/runner';
 import type { ProcessorLateSignalSink } from '../../../../processors/send-signal';
 import {
   needsTrailingAssistantGuard,
@@ -102,6 +102,8 @@ import {
 import type { DurableAgenticWorkflowInput, DurableLLMStepOutput, DurableToolCallInput } from '../../types';
 import { resolveRuntimeDependencies, resolveModelFromListEntry } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
+import { buildStepToolManifest } from '../../utils/step-tool-manifest';
+import type { StepToolOrigin } from '../../utils/step-tool-manifest';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
@@ -222,6 +224,8 @@ const durableLLMOutputSchema = z.object({
       providerExecuted: z.boolean().optional(),
       output: z.any().optional(),
       activeTools: z.array(z.string()).nullable().optional(),
+      offeredTools: z.record(z.string(), z.string()).optional(),
+      offeredToolsStep: z.string().optional(),
       requireApproval: z.boolean().optional(),
       hasSuspendSchema: z.boolean().optional(),
       stepSpanData: z.any().optional(),
@@ -977,6 +981,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             let currentTools = tools as unknown as ToolSet;
             let currentToolChoice = execOptions.toolChoice as ToolChoice<ToolSet> | undefined;
             let currentActiveTools = execOptions.activeTools;
+            let stepProcessorToolOrigins: Readonly<Record<string, string>> | undefined;
+            let offeredTools: Record<string, StepToolOrigin> | undefined;
+            const offeredToolsStep = crypto.randomUUID();
             // Per-entry settings shallow-merge over call-time settings, timeout
             // fields included — same precedence as the in-process loop.
             const entrySettings = modelEntry.config.settings;
@@ -1106,6 +1113,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 : undefined;
 
             const registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+            // Tool calls from this step trust this process's tool snapshot only while it is this step's.
+            if (registryEntry) registryEntry.toolsStepToken = offeredToolsStep;
             const selectedRunAbortSignal = registryEntry?.abortSignal ?? abortSignal;
             if (selectedRunAbortSignal) {
               const endAbortedAttempt = () => {
@@ -1193,6 +1202,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   writer: inputStepWriter,
                 });
                 ownership?.throwIfLost();
+                stepProcessorToolOrigins = getStepToolOrigins(processInputStepResult);
                 const merged = composeStepInput(
                   {
                     messageId: currentMessageId,
@@ -2520,6 +2530,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                         | Record<string, { requireApproval?: unknown; hasSuspendSchema?: unknown } | undefined>
                         | undefined
                     )?.[payload.toolName];
+                    // Every tool offered this step and where it came from, so the tool
+                    // step on another process can tell a model mistake from a tool it lacks.
+                    offeredTools ??= buildStepToolManifest({
+                      tools: currentTools as Record<string, unknown> | undefined,
+                      activeTools: currentActiveTools,
+                      processorOrigins: stepProcessorToolOrigins,
+                      toolsetToolOwners: execOptions.toolsetToolOwners,
+                      clientToolNames: execOptions.clientTools ? Object.keys(execOptions.clientTools) : undefined,
+                    });
                     toolCalls.push({
                       toolCallId: payload.toolCallId,
                       toolName: payload.toolName,
@@ -2528,6 +2547,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       providerExecuted: payload.providerExecuted,
                       output: payload.output,
                       activeTools: currentActiveTools ?? null,
+                      offeredTools,
+                      offeredToolsStep,
                       ...(effectiveTool?.requireApproval ? { requireApproval: true } : {}),
                       ...(effectiveTool?.hasSuspendSchema ? { hasSuspendSchema: true } : {}),
                     });

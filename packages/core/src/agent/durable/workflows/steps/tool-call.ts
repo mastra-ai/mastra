@@ -101,6 +101,7 @@ import {
   globalRunRegistry,
   markRunActive,
 } from '../../run-registry';
+import { DurableRunStateUnavailableError } from '../../run-state-unavailable-error';
 import {
   claimSegmentEnd,
   liveSegmentSpan,
@@ -125,6 +126,8 @@ import {
 } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
+import { describeStepToolOrigin } from '../../utils/step-tool-manifest';
+import type { StepToolOrigin } from '../../utils/step-tool-manifest';
 import { recordBackgroundResult } from '../shared/background-results';
 import { calculateAccumulatedUsage, carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState } from '../shared/message-list-state';
@@ -143,6 +146,9 @@ const durableToolCallInputSchema = z.object({
   providerExecuted: z.boolean().optional(),
   output: z.any().optional(),
   activeTools: z.array(z.string()).nullable().optional(),
+  // Tools the model step offered, by name, with their origin (see step-tool-manifest.ts).
+  offeredTools: z.record(z.string(), z.string()).optional(),
+  offeredToolsStep: z.string().optional(),
   // Stamps from the step's *effective* tool set so the durable foreach
   // concurrency gate can see approval/suspension capability that the run-start
   // `toolsMetadata` lacks (e.g. tools added by input processors, issue #24377).
@@ -509,7 +515,16 @@ export function createDurableToolCallStep() {
       const pubsub = (params as any)[PUBSUB_SYMBOL] as PubSub | undefined;
 
       const typedInput = inputData as DurableToolCallInput;
-      const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools } = typedInput;
+      const {
+        toolCallId,
+        toolName,
+        args: rawArgs,
+        providerExecuted,
+        output,
+        activeTools,
+        offeredTools,
+        offeredToolsStep,
+      } = typedInput;
       const suspendData = ownToolCallSuspendData(params.suspendData, toolCallId);
 
       // Extract resumeData from tool call arguments (autoResumeSuspendedTools path)
@@ -728,12 +743,24 @@ export function createDurableToolCallStep() {
       // name, then by id). Mirrors the non-durable tool-call step.
       let registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
       const registryModel = registryEntry?.model as { __metadataOnly?: boolean } | undefined;
-      const hasAuthoritativeToolSnapshot =
+      // A hydrated entry means this process ran a model step of this run, or rebuilt the run (e.g. to
+      // resume it). A model step stamps its token on the entry; when that token is another step's,
+      // the snapshot holds that step's tools (closures), so the call is treated like a cold worker's
+      // and those tools are not used. An entry no model step stamped is trusted as before.
+      const hydratedRegistryEntry =
         !!registryEntry &&
         registryEntry.isPlaceholder !== true &&
         !!registryModel &&
-        registryModel.__metadataOnly !== true &&
-        (registryEntry.baseTools !== undefined || registryEntry.tools !== undefined);
+        registryModel.__metadataOnly !== true;
+      const snapshotFromAnotherStep =
+        hydratedRegistryEntry &&
+        offeredToolsStep !== undefined &&
+        registryEntry!.toolsStepToken !== undefined &&
+        registryEntry!.toolsStepToken !== offeredToolsStep;
+      const ranThisModelStep = hydratedRegistryEntry && !snapshotFromAnotherStep;
+      const snapshotTools = snapshotFromAnotherStep ? undefined : registryEntry?.tools;
+      const hasAuthoritativeToolSnapshot =
+        ranThisModelStep && (registryEntry!.baseTools !== undefined || registryEntry!.tools !== undefined);
       const observability = (mastra as Mastra | undefined)?.observability?.getSelectedInstance({ requestContext });
 
       // Tracing context for per-chunk PROCESSOR_RUN spans: the run's AGENT_RUN span (live
@@ -746,7 +773,7 @@ export function createDurableToolCallStep() {
         ? createObservabilityContext({ currentSpan: processorAgentSpan })
         : undefined;
 
-      let tool = registryEntry?.tools?.[toolName];
+      let tool = snapshotTools?.[toolName];
       let mastraTools: Record<string, any> | undefined;
       // Tools rebuilt from the Mastra instance when the per-process registry is
       // empty (cross-process worker). Populated lazily below; reused for
@@ -760,11 +787,11 @@ export function createDurableToolCallStep() {
       let rebuiltRequestContext: RequestContext | undefined;
 
       if (!tool) {
-        tool = findProviderToolByName(registryEntry?.tools as any, toolName) as typeof tool;
+        tool = findProviderToolByName(snapshotTools as any, toolName) as typeof tool;
       }
 
       if (!tool) {
-        tool = Object.values(registryEntry?.tools ?? {}).find(
+        tool = Object.values(snapshotTools ?? {}).find(
           (t: any) => t && typeof t === 'object' && 'id' in t && t.id === toolName,
         ) as typeof tool;
       }
@@ -872,9 +899,38 @@ export function createDurableToolCallStep() {
       const activeToolKey = toolKey ?? toolName;
       const isHiddenByActiveTools = effectiveActiveTools !== undefined && !effectiveActiveTools.includes(activeToolKey);
 
-      if (!tool || isHiddenByActiveTools) {
+      // The model step saved every tool it offered, even none. On a process that didn't run that
+      // model step, only offered tools may run, and an offered tool this process can't rebuild is
+      // named instead of reported as not found.
+      const enforceOfferedTools = offeredTools !== undefined && !ranThisModelStep;
+      const offeredOrigin = enforceOfferedTools ? (offeredTools[activeToolKey] ?? offeredTools[toolName]) : undefined;
+
+      if (enforceOfferedTools && !tool && offeredOrigin) {
+        const unavailable = new DurableRunStateUnavailableError({
+          id: 'DURABLE_AGENT_STEP_TOOL_UNAVAILABLE',
+          field: 'tools',
+          source: offeredOrigin,
+          text: `Tool "${toolName}" not found on this process: it was offered to the model by ${describeStepToolOrigin(offeredOrigin as StepToolOrigin)}, which this process cannot rebuild.`,
+          details: { agentId: initData.agentId, runId, toolName },
+        });
+        logger?.warn(unavailable.message, { runId, toolName, source: offeredOrigin });
+        const error = { name: unavailable.name, message: unavailable.message };
+        if (pubsub) {
+          await emitChunkEvent(pubsub, runId, {
+            type: 'tool-error',
+            runId,
+            from: ChunkFrom.AGENT,
+            payload: { toolCallId, toolName, args, error },
+          });
+        }
+        return { ...typedInput, error };
+      }
+
+      const isNotOffered = enforceOfferedTools && !offeredOrigin;
+      if (!tool || isHiddenByActiveTools || isNotOffered) {
         const availableToolNames =
           effectiveActiveTools ??
+          (enforceOfferedTools ? Object.keys(offeredTools) : undefined) ??
           Object.keys(
             hasAuthoritativeToolSnapshot ? (registryEntry?.tools ?? {}) : (rebuiltTools ?? registryEntry?.tools ?? {}),
           );

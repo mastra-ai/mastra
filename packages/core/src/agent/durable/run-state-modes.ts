@@ -48,11 +48,15 @@ export const RUN_STATE_MODES = {
     source: 'rebuildRunToolsFromMastra -> agent.getToolsForExecution',
     status: 'dropped',
     ticket: 'COR-1688',
-    note: 'Per-step tools and activeTools added by input processors are not rebuilt.',
+    note: 'Per-step tools added by input processors are not rebuilt. Each tool call carries the step tool manifest (offeredTools), so another process names the processor instead of reporting the tool not found, and runs nothing the model was not offered.',
   },
   baseTools: { mode: 'R', source: 'agent.getToolsForExecution' },
   requestTools: { mode: 'R', source: 'agent.getToolsForExecution with the resuming request context' },
   toolsSegment: { mode: 'S', source: 'step segment in the request context' },
+  toolsStepToken: {
+    mode: 'X',
+    note: "Marks which model step wrote this process's tool snapshot; another process has none, by design.",
+  },
   methodType: {
     mode: 'S',
     status: 'dropped',

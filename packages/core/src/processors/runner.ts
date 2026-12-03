@@ -418,6 +418,47 @@ function buildProcessInputStepSpanOutput(args: {
   return output;
 }
 
+const stepToolOrigins = new WeakMap<object, Record<string, string>>();
+
+/**
+ * Which processor added each tool key during `runProcessInputStep`, keyed by the
+ * result it returned. Internal: the durable model step saves it with each tool call
+ * so a tool step on another process can name the processor whose tool it lacks.
+ */
+export function getStepToolOrigins(result: RunProcessInputStepResult): Readonly<Record<string, string>> | undefined {
+  return stepToolOrigins.get(result);
+}
+
+const processorWorkflowToolOrigins = new WeakMap<MessageList, Record<string, string>>();
+
+/**
+ * Called by each processor step inside a processor workflow, so tools added there are
+ * attributed to the processor that added them rather than to the workflow. Internal.
+ */
+export function recordProcessorWorkflowStepTools(
+  messageList: MessageList,
+  toolsBefore: Record<string, unknown> | undefined,
+  toolsAfter: Record<string, unknown> | undefined,
+  processorId: string,
+) {
+  if (!toolsAfter) return;
+  let origins = processorWorkflowToolOrigins.get(messageList);
+  if (!origins) processorWorkflowToolOrigins.set(messageList, (origins = {}));
+  recordAddedTools(origins, toolsBefore, toolsAfter, processorId);
+}
+
+/** Attributes every tool the processor added or replaced (a different object under the same key). */
+function recordAddedTools(
+  origins: Record<string, string>,
+  before: Record<string, unknown> | undefined,
+  tools: Record<string, unknown> | undefined,
+  processorId: string,
+) {
+  for (const [key, tool] of Object.entries(tools ?? {})) {
+    if (before?.[key] !== tool) origins[key] = processorId;
+  }
+}
+
 export class ProcessorRunner {
   public readonly inputProcessors: ProcessorOrWorkflow[];
   public readonly outputProcessors: ProcessorOrWorkflow[];
@@ -1872,8 +1913,12 @@ export class ProcessorRunner {
         ? [...this.inputProcessors, new TrailingAssistantGuard()]
         : this.inputProcessors;
 
+    const toolOrigins: Record<string, string> = {};
+
     // Run through all input processors that have processInputStep
     for (const [index, processorOrWorkflow] of processors.entries()) {
+      const toolsBefore: Record<string, unknown> = { ...stepInput.tools };
+      processorWorkflowToolOrigins.delete(messageList);
       const processableMessages: MastraDBMessage[] = messageList.get.all.db();
       const idsBeforeProcessing = processableMessages.map((m: MastraDBMessage) => m.id);
       const check = messageList.makeMessageSourceChecker();
@@ -1907,6 +1952,14 @@ export class ProcessorRunner {
           args.abortSignal,
         );
         Object.assign(stepInput, result);
+        recordAddedTools(toolOrigins, toolsBefore, stepInput.tools, processorOrWorkflow.id);
+        // Processors inside the workflow recorded their own additions; the last one to add a
+        // surviving tool owns it, even when the workflow's net result looks unchanged.
+        const nestedOrigins = processorWorkflowToolOrigins.get(messageList);
+        processorWorkflowToolOrigins.delete(messageList);
+        for (const [key, processorId] of Object.entries(nestedOrigins ?? {})) {
+          if (stepInput.tools && key in stepInput.tools) toolOrigins[key] = processorId;
+        }
         await this.runWorkflowComputeStateSignals({
           workflow: processorOrWorkflow,
           messageList,
@@ -2095,6 +2148,7 @@ export class ProcessorRunner {
           messageList.replaceAllSystemMessages(systemMessages);
         }
         Object.assign(stepInput, rest);
+        recordAddedTools(toolOrigins, toolsBefore, stepInput.tools, processor.id);
 
         await this.runComputeStateSignal({
           processor,
@@ -2155,6 +2209,7 @@ export class ProcessorRunner {
       }
     }
 
+    stepToolOrigins.set(stepInput, toolOrigins);
     return stepInput;
   }
 

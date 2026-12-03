@@ -50,6 +50,7 @@ import {
   endOutputStreamSpanAtStepEnd,
   endOutputStreamSpanOutsideStep,
   findOwnModelStepSpan,
+  recordProcessorWorkflowStepTools,
 } from '../processors/runner';
 import type { ProcessorLateSignalSink } from '../processors/send-signal';
 import { createProcessorSendSignal, PROCESSOR_LATE_SIGNAL_SINK } from '../processors/send-signal';
@@ -1519,6 +1520,7 @@ export function createStepFromProcessor<TProcessorId extends string>(
                 processor,
                 stepNumber: stepNumber ?? 0,
               });
+              recordProcessorWorkflowStepTools(checkedMessageList, tools, validatedResult.tools, processor.id);
 
               if (validatedResult.messages) {
                 ProcessorRunner.applyMessagesToMessageList(
