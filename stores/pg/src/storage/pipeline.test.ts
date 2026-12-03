@@ -1,8 +1,9 @@
 import { Pool } from 'pg';
 import type { PoolClient, QueryResult } from 'pg';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PostgresStoreConfig } from '../shared/config';
+import { PgVector } from '../vector';
 import {
   PinnedClientAdapter,
   PoolAdapter,
@@ -12,8 +13,9 @@ import {
 } from './client';
 import type { DbClient, TransactionClient, TxClient } from './client';
 import type { Queryable } from './db/run-fencing';
+import type { ObservabilityStoragePostgresVNext } from './domains/observability/v-next';
 import { connectionString, TEST_CONFIG, txClientWithoutFlight } from './test-utils';
-import { PostgresStore } from '.';
+import { PostgresStore, PostgresStoreVNext } from '.';
 
 /** `t.savepoint`, which the transactions of `tx` have and `TxClient` does not declare. */
 const savepointOf =
@@ -69,6 +71,60 @@ describe('the pipeline option of PostgresStore', () => {
       pipeline: true,
     } as PostgresStoreConfig;
     expect(await checkedOutPipeline(connector)).toBe(true);
+  });
+
+  const connectorOf = (extra: object) => ({
+    port: host.port,
+    database: host.database,
+    user: host.user,
+    password: async () => (TEST_CONFIG as { password: string }).password,
+    ...extra,
+  });
+
+  // The plan keeps pipelining off every pool but the store's own; a spread config must not carry it elsewhere.
+  it.each([
+    { shape: 'connection string', config: { connectionString, pipeline: true } },
+    { shape: 'Cloud SQL connector', config: connectorOf({ pipeline: true }) },
+  ])('keeps the observability pool unpipelined when its $shape config carries pipeline', async ({ config }) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const connect = vi.spyOn(Pool.prototype, 'connect');
+    const store = new PostgresStoreVNext({
+      id: 'pipeline-observability',
+      connectionString,
+      pipeline: true,
+      observability: config as never,
+    });
+    try {
+      // Any read reaches the observability pool; the tables need not exist.
+      await (store.stores.observability as ObservabilityStoragePostgresVNext)
+        .getSpan({ traceId: 'trace', spanId: 'span' })
+        .catch(() => undefined);
+      const observabilityPools = new Set(connect.mock.contexts as Pool[]);
+      observabilityPools.delete(store.pool);
+      expect(observabilityPools.size).toBe(1);
+      connect.mockRestore();
+      for (const pool of observabilityPools) {
+        const client = await pool.connect();
+        client.release();
+        expect(client.pipeline).toBe(false);
+      }
+      expect(await checkedOutPipeline({ id: 'pipeline-primary', connectionString, pipeline: true })).toBe(true);
+    } finally {
+      connect.mockRestore();
+      vi.restoreAllMocks();
+      await store.close();
+    }
+  });
+
+  it('keeps a PgVector pool unpipelined when its Cloud SQL connector config carries pipeline', async () => {
+    const vector = new PgVector({ id: 'pipeline-vector', ...connectorOf({ pipeline: true }) } as never);
+    try {
+      const client = await vector.pool.connect();
+      client.release();
+      expect(client.pipeline).toBe(false);
+    } finally {
+      await vector.disconnect();
+    }
   });
 });
 
@@ -370,10 +426,16 @@ describe.each([
     });
 
     it('takes what the domains pass as Queryable, including the store client outside a transaction', async () => {
-      const queryable: Queryable = db;
-      const results = await runFlight(queryable, () => [queryable.none(insert, [1]), queryable.one('SELECT 1 AS n')]);
-      expect(results).toEqual([null, { n: 1 }]);
-      expect(await storedIds()).toEqual([1]);
+      // Its own pool: recordSent supports only the promise form of connect(), and pool.query uses callbacks.
+      const own = new Pool({ connectionString, pipeline });
+      try {
+        const queryable: Queryable = new PoolAdapter(own);
+        const results = await runFlight(queryable, () => [queryable.none(insert, [1]), queryable.one('SELECT 1 AS n')]);
+        expect(results).toEqual([null, { n: 1 }]);
+        expect(await storedIds()).toEqual([1]);
+      } finally {
+        await own.end();
+      }
     });
 
     it('returns the results in position order on a client without flight', async () => {

@@ -3,6 +3,7 @@ import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { createStorageErrorId, MastraCompositeStore } from '@mastra/core/storage';
 import type { StorageDomains } from '@mastra/core/storage';
 import { Pool } from 'pg';
+import type { ClientConfig } from 'pg';
 import {
   validateConfig,
   isCloudSqlConfig,
@@ -57,7 +58,6 @@ type ConnectionStringPoolConfig = {
   ssl?: ConnectionOptions | boolean;
   max?: number;
   idleTimeoutMillis?: number;
-  pipeline?: boolean;
 };
 
 type HostPoolConfig = {
@@ -69,21 +69,22 @@ type HostPoolConfig = {
   ssl?: ConnectionOptions | boolean;
   max?: number;
   idleTimeoutMillis?: number;
-  pipeline?: boolean;
 };
 
-function createConnectionStringPool(config: ConnectionStringPoolConfig): Pool {
+// `pipeline` is an argument, not read from the config, so a config spread into the observability
+// pool's settings cannot turn it on there.
+function createConnectionStringPool(config: ConnectionStringPoolConfig, pipeline?: boolean): Pool {
   return new Pool({
     ...buildConnectionStringPoolConfig(config, {
       max: DEFAULT_MAX_CONNECTIONS,
       idleTimeoutMillis: DEFAULT_IDLE_TIMEOUT_MS,
     }),
     // Not in the shared helper: `PgVector` builds its pools with it and does not take this option.
-    pipeline: config.pipeline,
+    pipeline,
   });
 }
 
-function createHostPool(config: HostPoolConfig): Pool {
+function createHostPool(config: HostPoolConfig, pipeline?: boolean): Pool {
   return new Pool({
     host: config.host,
     port: config.port,
@@ -93,7 +94,7 @@ function createHostPool(config: HostPoolConfig): Pool {
     ssl: config.ssl,
     max: config.max ?? DEFAULT_MAX_CONNECTIONS,
     idleTimeoutMillis: config.idleTimeoutMillis ?? DEFAULT_IDLE_TIMEOUT_MS,
-    pipeline: config.pipeline,
+    pipeline,
   });
 }
 
@@ -331,11 +332,11 @@ export class PostgresStore extends MastraCompositeStore {
 
   #buildPool(config: PostgresStoreConfig): Pool {
     if (isConnectionStringConfig(config)) {
-      return createConnectionStringPool(config);
+      return createConnectionStringPool(config, config.pipeline);
     }
 
     if (isHostConfig(config)) {
-      return createHostPool(config);
+      return createHostPool(config, config.pipeline);
     }
 
     if (isCloudSqlConfig(config)) {
@@ -669,8 +670,10 @@ export class PostgresStoreVNext extends PostgresStore {
       const pool = createHostPool(cfg);
       return { client: new PoolAdapter(pool), pool, owned: true };
     }
-    // Cloud SQL connector / pg ClientConfig style — pass through to pg.Pool.
-    const pool = new Pool(cfg as never);
+    // Cloud SQL connector / pg ClientConfig style — pass through to pg.Pool, without the store's
+    // `pipeline` option, which a spread primary config would carry here.
+    const { pipeline: _pipeline, ...clientConfig } = cfg as ClientConfig;
+    const pool = new Pool(clientConfig);
     return { client: new PoolAdapter(pool), pool, owned: true };
   }
 
