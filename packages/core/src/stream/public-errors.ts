@@ -27,10 +27,10 @@ export function withPublicLiveErrors<T>(value: T): T {
 }
 
 /**
- * Looks where a chunk keeps errors: `payload.error`, a failed workflow's `payload.metadata.error`, a finish's
- * failed tool calls in `payload.output.steps[].content[]`, and the chunk's own `error` on an AI SDK v4 error part,
- * which a sub-agent on a v1 model streams. Only a finish or step-finish holds a step summary in `payload.output`;
- * elsewhere it is a tool's or a step's own value. Never mutates the chunk.
+ * Looks where a chunk keeps errors: `payload.error`, `payload.metadata.error` (a failed workflow's, a processor
+ * rejection's), a finish's failed tool calls and rejected steps in `payload.output.steps[]`, and the chunk's own
+ * `error` on an AI SDK v4 error part, which a sub-agent on a v1 model streams. Only a finish or step-finish holds a
+ * step summary in `payload.output`; elsewhere it is a tool's or a step's own value. Never mutates the chunk.
  */
 function withPublicErrors<T>(chunk: T, rewrites: (error: unknown) => boolean): T {
   if (!chunk || typeof chunk !== 'object') return chunk;
@@ -51,21 +51,37 @@ function withPublicError<T>(holder: T, rewrites: (error: unknown) => boolean): T
   return rewrites(error) ? { ...holder, error: toPersistedErrorIdentity(error) } : holder;
 }
 
+/** A step summary's failed tool calls (`content[]` tool errors) and a rejected step's `tripwire.metadata.error`. */
 function withPublicStepErrors(output: unknown, rewrites: (error: unknown) => boolean): unknown {
   const steps = (output as { steps?: unknown } | null)?.steps;
   if (!Array.isArray(steps)) return output;
   let changed = false;
   const publicSteps = steps.map(step => {
-    const content = (step as { content?: unknown } | null)?.content;
-    if (!Array.isArray(content)) return step;
-    const publicContent = content.map(part =>
-      (part as { type?: unknown } | null)?.type === 'tool-error' ? withPublicError(part, rewrites) : part,
-    );
-    if (publicContent.every((part, index) => part === content[index])) return step;
-    changed = true;
-    return { ...step, content: publicContent };
+    if (!step || typeof step !== 'object') return step;
+    const { content, tripwire } = step as { content?: unknown; tripwire?: unknown };
+    let publicStep = step as object;
+    if (Array.isArray(content)) {
+      const publicContent = content.map(part =>
+        (part as { type?: unknown } | null)?.type === 'tool-error' ? withPublicError(part, rewrites) : part,
+      );
+      if (publicContent.some((part, index) => part !== content[index])) {
+        publicStep = withStepField(publicStep, 'content', publicContent);
+      }
+    }
+    if (tripwire && typeof tripwire === 'object') {
+      const fields = tripwire as Record<string, unknown>;
+      const publicTripwire = withField(fields, 'metadata', withPublicError(fields.metadata, rewrites));
+      if (publicTripwire !== tripwire) publicStep = withStepField(publicStep, 'tripwire', publicTripwire);
+    }
+    if (publicStep !== step) changed = true;
+    return publicStep;
   });
   return changed ? { ...(output as object), steps: publicSteps } : output;
+}
+
+/** A copy of `step` with `field` replaced, keeping its prototype so a step result's getters (`text`) still work. */
+function withStepField(step: object, field: string, value: unknown): object {
+  return Object.assign(Object.create(Object.getPrototypeOf(step)), step, { [field]: value });
 }
 
 function withField(holder: Record<string, unknown>, field: string, value: unknown): Record<string, unknown> {

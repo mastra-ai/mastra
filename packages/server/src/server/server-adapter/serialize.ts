@@ -96,7 +96,10 @@ function publicPayload(
       withPublicErrors(payload[nestedField], true, (above ?? new WeakSet()).add(chunk)),
     );
   }
-  if (type === 'workflow-finish') return withField(payload, 'metadata', withPublicError(payload.metadata, nested));
+  // A failed workflow, or a processor rejecting a run, keeps the error in its metadata.
+  if (type === 'workflow-finish' || type === 'tripwire') {
+    return withField(payload, 'metadata', withPublicError(payload.metadata, nested));
+  }
   if (type === 'finish' || type === 'step-finish') {
     return withField(payload, 'output', withPublicStepErrors(payload.output, nested));
   }
@@ -111,21 +114,34 @@ function withPublicError<T>(holder: T, nested: boolean): T {
   return { ...holder, error: toPersistedErrorIdentity(error) };
 }
 
-/** A finish chunk's `output.steps[].content[]` keeps each step's failed tool calls, error included. */
+/** A finish chunk's `output.steps[]`: each step's failed tool calls in `content[]` and a rejected step's `tripwire`. */
 function withPublicStepErrors(output: unknown, nested: boolean): unknown {
   if (!output || typeof output !== 'object') return output;
   const { steps } = output as { steps?: unknown };
   if (!Array.isArray(steps)) return output;
   let changed = false;
   const publicSteps = steps.map(step => {
-    const content = (step as { content?: unknown } | null)?.content;
-    if (!Array.isArray(content)) return step;
-    const publicContent = content.map(part =>
-      (part as { type?: unknown } | null)?.type === 'tool-error' ? withPublicError(part, nested) : part,
-    );
-    if (publicContent.every((part, index) => part === content[index])) return step;
-    changed = true;
-    return { ...step, content: publicContent };
+    if (!step || typeof step !== 'object') return step;
+    const { content, tripwire } = step as { content?: unknown; tripwire?: unknown };
+    let publicStep = step as Record<string, unknown>;
+    if (Array.isArray(content)) {
+      const publicContent = content.map(part =>
+        (part as { type?: unknown } | null)?.type === 'tool-error' ? withPublicError(part, nested) : part,
+      );
+      if (publicContent.some((part, index) => part !== content[index])) {
+        publicStep = { ...publicStep, content: publicContent };
+      }
+    }
+    if (tripwire && typeof tripwire === 'object') {
+      const fields = tripwire as Record<string, unknown>;
+      publicStep = withField(
+        publicStep,
+        'tripwire',
+        withField(fields, 'metadata', withPublicError(fields.metadata, nested)),
+      );
+    }
+    if (publicStep !== step) changed = true;
+    return publicStep;
   });
   return changed ? { ...output, steps: publicSteps } : output;
 }
