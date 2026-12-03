@@ -4551,6 +4551,24 @@ describe('ProcessorRunner', () => {
           );
         });
 
+        // On main a failed save leaves the sender's copy unchanged, so sending again saves again.
+        it('saves again when the same signal is resent after a failed save of a deleted thread', async () => {
+          const { memory, store, lanes, keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
+          await memory.deleteThread('thread-1');
+          // The memory with storage is observed on its store: a spy on the memory itself would change its path.
+          const saveTarget: any = threadHome === 'in its storage' ? store : memory;
+          vi.spyOn(saveTarget, 'saveThread').mockRejectedValueOnce(new Error('thread store unavailable'));
+          const signal = { cacheKey: 'progress:C', contents: 'progress C' };
+
+          await expect(keptSend(signal)).rejects.toThrow('thread store unavailable');
+          const retried = await keptSend(signal);
+
+          expect(retried).not.toMatchObject({ skipped: true });
+          const stored = await stateSignals();
+          expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:C' });
+          expect(Object.keys(stored).sort()).toEqual([...lanes, 'progress'].sort());
+        });
+
         it('recreates a thread deleted after the step from the step copy', async () => {
           const { memory, lanes, keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
           await memory.deleteThread('thread-1');

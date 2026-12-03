@@ -516,9 +516,14 @@ export class StateSignalStepBatch {
         if (!thread) return null;
         const result = await publishStateSignal({ ...args, thread, threadId: this.#threadId });
         if (result.skipped) return result;
+        const unsaved = thread.metadata;
         thread.metadata = setStateSignalMetadata(thread.metadata, result.stateId, result.tracking);
         this.#changed.set(result.stateId, result.tracking);
-        await this.#write();
+        await this.#write().catch(error => {
+          // Not saved: a retry must not find this tracking and skip itself, as on the unbatched path.
+          thread.metadata = unsaved;
+          throw error;
+        });
         return result;
       });
     // The caller gets the task's error; the chain only needs to know it settled.
