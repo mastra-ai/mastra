@@ -94,7 +94,6 @@ export interface CreateOptions {
   empty?: boolean;
   llmProvider?: CreateLLMProvider;
   llmApiKey?: string;
-  knowledge?: boolean;
   skills?: boolean;
   git?: boolean;
   template?: string | boolean;
@@ -189,34 +188,23 @@ async function promptForProvider(): Promise<CreateLLMProvider> {
   );
 }
 
-type OptionalFeature = 'observability' | 'knowledge';
-
-async function promptForOptionalFeatures(knowledgeFromFlag: boolean): Promise<OptionalFeature[]> {
-  const fromFlags: OptionalFeature[] = knowledgeFromFlag ? ['knowledge'] : [];
-  const choices = await p.multiselect({
-    message: 'Add optional features (leave unchecked to skip)',
+async function promptForObservabilityOptIn(): Promise<boolean> {
+  const choice = await p.select({
+    message: `Enable Mastra platform observability? (opens auth flow)`,
     options: [
-      {
-        value: 'knowledge',
-        label: `Knowledge (alpha) ${color.dim('· lets your agent save and search notes, stored locally')}`,
-      },
-      {
-        value: 'observability',
-        label: `Observability ${color.dim('· sends traces with prompts to Mastra (account required)')}`,
-      },
+      { value: 'yes', label: 'Yes' },
+      { value: 'no', label: 'No' },
     ],
-    // Observability starts checked, as the old yes/no prompt defaulted to yes.
-    initialValues: ['observability', ...fromFlags],
-    required: false,
+    initialValue: 'yes',
+    showInstructions: false,
   });
 
-  if (p.isCancel(choices)) {
-    // Cancelling never signs in: keep only what flags asked for.
-    if (!fromFlags.length) p.log.info('Skipping optional features.');
-    return fromFlags;
+  if (p.isCancel(choice)) {
+    p.log.info('Skipping Mastra platform setup.');
+    return false;
   }
 
-  return choices as OptionalFeature[];
+  return choice === 'yes';
 }
 
 async function promptForApiKey(provider: CreateLLMProvider): Promise<string | undefined> {
@@ -255,7 +243,6 @@ function normalizeDirectCreateOptions(args: CreateOptions): NormalizedCreateOpti
     empty: args.empty ?? false,
     llmProvider: args.llmProvider,
     llmApiKey: args.llmApiKey,
-    knowledge: args.knowledge ?? false,
     skills: args.skills ?? true,
     git: args.git ?? true,
     template: args.template,
@@ -291,7 +278,6 @@ export const create = async (args: CreateOptions): Promise<void> => {
   let llmApiKey = options.llmApiKey;
   let providerSelectionMethod: 'cli_args' | 'interactive' | undefined;
   let observabilityEnabled = false;
-  let knowledgeEnabled = options.knowledge;
   let needsGatewayKey = false;
   let platformSetupController: AbortController | undefined;
   let platformSetupPromise: Promise<PlatformSetupResult> | undefined;
@@ -311,12 +297,9 @@ export const create = async (args: CreateOptions): Promise<void> => {
     // The Gateway key comes from the Mastra sign-in, so nobody has to paste one.
     needsGatewayKey = llmProvider === 'mastra' && llmApiKey === undefined;
 
-    const offerOptionalFeatures = options.projectName === undefined || options.llmProvider === undefined;
-    if (offerOptionalFeatures) {
-      const features = await promptForOptionalFeatures(knowledgeEnabled);
-      knowledgeEnabled = features.includes('knowledge');
-      analytics?.trackEvent('cli_knowledge_selected', { command: 'create', enabled: knowledgeEnabled });
-      observabilityEnabled = features.includes('observability');
+    const offerObservability = options.projectName === undefined || options.llmProvider === undefined;
+    if (offerObservability) {
+      observabilityEnabled = await promptForObservabilityOptIn();
       analytics?.trackEvent('cli_observability_selected', {
         command: 'create',
         enabled: observabilityEnabled,
@@ -413,7 +396,6 @@ export const create = async (args: CreateOptions): Promise<void> => {
             provider: llmProvider!,
             apiKey: llmApiKey,
             versionTag: versionTag ?? 'latest',
-            knowledgeEnabled,
           });
           selectedApiKeyEnv = providerConfig.apiKeyEnv;
           selectedApiKeyWritten = providerConfig.apiKeyWritten;

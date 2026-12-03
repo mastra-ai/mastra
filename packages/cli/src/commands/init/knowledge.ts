@@ -300,8 +300,10 @@ export async function enableKnowledge({
   };
 
   let apply = hasChanges;
+  let asked = false;
   if (apply && !yes) {
     if (isInteractive()) {
+      asked = true;
       p.note(describeChanges().join('\n\n'), 'Knowledge (alpha): changes to apply');
       const answer = await p.confirm({ message: 'Apply these changes?', initialValue: true });
       apply = answer === true;
@@ -322,7 +324,8 @@ export async function enableKnowledge({
     } else {
       finish(manual, plan.manual.length === 0);
     }
-    return { applied: false, manual: plan.manual.length > 0, agentUpdated: false };
+    const outcome = hasChanges ? (asked ? 'declined' : 'printed') : plan.manual.length ? 'manual' : 'already_set_up';
+    return { applied: false, manual: plan.manual.length > 0, agentUpdated: false, outcome } as const;
   }
 
   if (needsServer) await depService.installPackages([`@mastra/server${versionTag ? `@${versionTag}` : ''}`]);
@@ -334,5 +337,10 @@ export async function enableKnowledge({
     ...manual,
     ...(agentContent ? ['The agent can now save and search notes.'] : []),
   ]);
-  return { applied: true, manual: plan.manual.length > 0, agentUpdated: agentContent !== undefined };
+  return {
+    applied: true,
+    manual: plan.manual.length > 0,
+    agentUpdated: agentContent !== undefined,
+    outcome: 'applied',
+  } as const;
 }

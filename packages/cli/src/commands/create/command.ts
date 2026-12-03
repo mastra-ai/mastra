@@ -17,7 +17,6 @@ export interface CreateCommandOptions {
   empty?: boolean;
   llm?: CreateLLMProvider;
   llmApiKey?: string;
-  knowledge?: boolean;
   skills: boolean;
   git: boolean;
   template?: string | boolean;
@@ -30,7 +29,6 @@ export interface NormalizedCreateOptions {
   empty: boolean;
   llmProvider?: CreateLLMProvider;
   llmApiKey?: string;
-  knowledge: boolean;
   skills: boolean;
   git: boolean;
   template?: string | boolean;
@@ -72,7 +70,6 @@ export function configureCreateCommand(command: Command) {
       parseCreateLLMProvider,
     )
     .option('-k, --llm-api-key <key>', 'API key for the model provider; cannot be used with --empty or --template')
-    .option('--knowledge', 'Add Knowledge (alpha) to the default template; cannot be used with --empty or --template')
     .option('--no-skills', 'Do not install Mastra skills')
     .option('--no-git', 'Do not initialize a git repository')
     .option('--no-install', 'Skip installing dependencies')
@@ -92,7 +89,6 @@ export function normalizeCreateCommandOptions(
     empty: options.empty ?? false,
     llmProvider: options.llm,
     llmApiKey: options.llmApiKey,
-    knowledge: options.knowledge ?? false,
     skills: options.skills,
     git: options.git,
     template: options.template,
@@ -118,9 +114,6 @@ export function validateCreateOptionConflicts(options: NormalizedCreateOptions):
   }
   if (mode !== 'managed' && options.llmApiKey !== undefined) {
     throw new Error('The --llm-api-key option can only be used with the default template');
-  }
-  if (mode !== 'managed' && options.knowledge) {
-    throw new Error('The --knowledge option can only be used with the default template');
   }
 
   return mode;

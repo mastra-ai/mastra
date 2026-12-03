@@ -2,7 +2,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import type { PackageManager } from '../../utils/package-manager';
-import { addKnowledgeToAgent, planMastraKnowledge } from '../init/knowledge';
 import type { CreateLLMProvider } from './command';
 import { PNPM_WORKSPACE } from './utils';
 import type { ResolvedMastraVersions } from './version-resolver';
@@ -171,12 +170,6 @@ function setEnvValue(source: string, key: string, value: string): TransformResul
   );
 }
 
-function addServerDependency(source: string): string {
-  const manifest = JSON.parse(source) as { dependencies?: Record<string, string> };
-  manifest.dependencies = { ...manifest.dependencies, '@mastra/server': 'latest' };
-  return `${JSON.stringify(manifest, null, 2)}\n`;
-}
-
 function adaptReadme(
   source: string,
   provider: CreateLLMProvider,
@@ -252,7 +245,6 @@ export async function adaptDefaultTemplate({
   provider,
   apiKey,
   versionTag,
-  knowledgeEnabled = false,
 }: {
   projectPath: string;
   projectName: string;
@@ -260,7 +252,6 @@ export async function adaptDefaultTemplate({
   provider: CreateLLMProvider;
   apiKey?: string;
   versionTag: string;
-  knowledgeEnabled?: boolean;
 }): Promise<ManagedTemplateAdaptationResult> {
   const config = MANAGED_PROVIDER_CONFIGS[provider];
   let adaptationFailed = false;
@@ -286,27 +277,9 @@ export async function adaptDefaultTemplate({
     }
   }
 
-  if (knowledgeEnabled) {
-    try {
-      const indexPath = path.join(projectPath, 'src/mastra/index.ts');
-      const plan = planMastraKnowledge(await fs.readFile(indexPath, 'utf8'));
-      // The agent can use this key only after a complete setup is present in index.ts.
-      if (plan.manual.length || !plan.registered) {
-        adaptationFailed = true;
-      } else if (!plan.added.length || (await write(indexPath, plan.content))) {
-        const content = addKnowledgeToAgent(await fs.readFile(agentPath, 'utf8'));
-        if (content === undefined) adaptationFailed = true;
-        else await write(agentPath, content);
-      }
-    } catch {
-      adaptationFailed = true;
-    }
-  }
-
   const packageJsonPath = path.join(projectPath, 'package.json');
   try {
-    const original = await fs.readFile(packageJsonPath, 'utf8');
-    const source = knowledgeEnabled ? addServerDependency(original) : original;
+    const source = await fs.readFile(packageJsonPath, 'utf8');
     const mastraPackages = collectMastraPackages(source);
     const resolvedVersions = await resolveMastraPackageVersions(mastraPackages, versionTag);
     if (resolvedVersions === undefined && mastraPackages.length > 0) {

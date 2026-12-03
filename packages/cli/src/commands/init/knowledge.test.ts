@@ -89,6 +89,7 @@ describe('mastra init --knowledge', () => {
       applied: true,
       manual: false,
       agentUpdated: true,
+      outcome: 'applied',
     });
 
     const index = await readIndex(dirPath);
@@ -149,7 +150,7 @@ describe('mastra init --knowledge', () => {
       const install = vi.spyOn(DepsService.prototype, 'installPackages');
       const dirPath = await createProject(MASTRA_INDEX);
 
-      await expect(enableKnowledge({ dirPath })).resolves.toMatchObject({ applied: false });
+      await expect(enableKnowledge({ dirPath })).resolves.toMatchObject({ applied: false, outcome: 'declined' });
 
       expect(await readIndex(dirPath)).toBe(MASTRA_INDEX);
       expect(await readAgent(dirPath)).toBe(STARTER_AGENT);
@@ -160,7 +161,7 @@ describe('mastra init --knowledge', () => {
     it('prints the changes instead of applying them when no one can answer and --yes is not set', async () => {
       const dirPath = await createProject(MASTRA_INDEX);
 
-      await expect(enableKnowledge({ dirPath })).resolves.toMatchObject({ applied: false });
+      await expect(enableKnowledge({ dirPath })).resolves.toMatchObject({ applied: false, outcome: 'printed' });
 
       expect(prompts.confirm).not.toHaveBeenCalled();
       expect(await readIndex(dirPath)).toBe(MASTRA_INDEX);
@@ -294,7 +295,11 @@ describe('mastra init --knowledge', () => {
     await enableKnowledge({ dirPath, yes: true });
     const [index, agent] = await Promise.all([readIndex(dirPath), readAgent(dirPath)]);
 
-    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ applied: false, manual: false });
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({
+      applied: false,
+      manual: false,
+      outcome: 'already_set_up',
+    });
 
     expect(await readIndex(dirPath)).toBe(index);
     expect(await readAgent(dirPath)).toBe(agent);

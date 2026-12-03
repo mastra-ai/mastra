@@ -19,7 +19,6 @@ function createOptions(overrides: Partial<NormalizedCreateOptions> = {}): Normal
     empty: false,
     llmProvider: undefined,
     llmApiKey: undefined,
-    knowledge: false,
     skills: true,
     git: true,
     template: undefined,
@@ -107,14 +106,6 @@ describe('create option validation', () => {
       overrides: { template: 'agent-harness', llmApiKey: 'secret' },
       message: 'The --llm-api-key option can only be used with the default template',
     },
-    {
-      overrides: { empty: true, knowledge: true },
-      message: 'The --knowledge option can only be used with the default template',
-    },
-    {
-      overrides: { template: 'agent-harness', knowledge: true },
-      message: 'The --knowledge option can only be used with the default template',
-    },
   ])('rejects $message', ({ overrides, message }) => {
     expect(() => validateCreateOptionConflicts(createOptions(overrides))).toThrow(message);
   });
@@ -173,7 +164,6 @@ describe('shared create Commander wiring', () => {
       empty: false,
       llmProvider: undefined,
       llmApiKey: undefined,
-      knowledge: false,
       skills: true,
       git: true,
       template: undefined,
@@ -191,7 +181,6 @@ describe('shared create Commander wiring', () => {
       'anthropic',
       '--llm-api-key',
       'secret',
-      '--knowledge',
       '--no-skills',
       '--no-git',
       '--timeout',
@@ -206,7 +195,6 @@ describe('shared create Commander wiring', () => {
       empty: false,
       llmProvider: 'anthropic',
       llmApiKey: 'secret',
-      knowledge: true,
       skills: false,
       git: false,
       template: undefined,
@@ -225,7 +213,6 @@ describe('shared create Commander wiring', () => {
       empty: false,
       llmProvider: undefined,
       llmApiKey: undefined,
-      knowledge: false,
       skills: true,
       git: true,
       template: undefined,

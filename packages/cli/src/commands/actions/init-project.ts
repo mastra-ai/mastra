@@ -26,6 +26,9 @@ interface InitArgs {
 }
 
 export const initProject = async (args: InitArgs) => {
+  if (args.knowledge) {
+    analytics.trackEvent('cli_knowledge_selected', { command: 'init', enabled: true, selection_method: 'cli_args' });
+  }
   if (args.observability !== undefined) {
     analytics.trackEvent('cli_observability_selected', {
       command: 'init',
@@ -56,7 +59,8 @@ export const initProject = async (args: InitArgs) => {
       if (args.knowledge && existsSync(mastraDir)) {
         // Projects from `mastra create` have agents/agent.ts; ones from `mastra init` have agents/weather-agent.ts.
         const agentFile = existsSync(path.join(mastraDir, 'agents', 'agent.ts')) ? 'agent.ts' : 'weather-agent.ts';
-        await enableKnowledge({ dirPath: mastraDir, versionTag, agentFile, yes: args.yes });
+        const { outcome } = await enableKnowledge({ dirPath: mastraDir, versionTag, agentFile, yes: args.yes });
+        analytics.trackEvent('cli_knowledge_outcome', { command: 'init', outcome });
         return;
       }
 
