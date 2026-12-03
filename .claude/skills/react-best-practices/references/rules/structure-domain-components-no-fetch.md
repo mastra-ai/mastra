@@ -27,7 +27,7 @@ export function AgentOverview({ agentId, readOnly }: { agentId: string; readOnly
   const { data: agent, isPending, error } = useAgent({ agentId });
 
   if (isPending) return <AgentOverviewSkeleton />;
-  if (error) return <ErrorState error={error} />;
+  if (error && !agent) return <ErrorState error={error} />;
   if (!agent) return <EmptyState titleSlot="Agent not found" />;
 
   return (
@@ -105,7 +105,7 @@ function AgentOverviewPage({ agentId }: { agentId: string }) {
     return <AgentOverview header={<AgentOverview.HeaderSkeleton />} tools={<AgentOverview.ToolsSkeleton />} />;
   }
 
-  if (error) return <ErrorState error={error} />;
+  if (error && !agent) return <ErrorState error={error} />;
   if (!agent) return <EmptyState titleSlot="Agent not found" />;
 
   return (
@@ -128,7 +128,7 @@ Mutations follow the same split: the part calls `onCreate(values)`; the host cal
 
 ### Guidelines
 
-- **The host owns loading, error, and empty states.** It branches with early returns in the fixed order `isPending` (skeleton parts) → `error` (error state) → no data (empty state) → resolved parts, and never merges the empty case into the loading branch (`structure-early-return-render-branches`). Parts take resolved data, never `T | undefined` (`types-no-null`).
+- **The host owns loading, error, and empty states.** It branches with early returns in the fixed order `isPending` (skeleton parts) → `error` without cached data (error state) → no data (empty state) → resolved parts, and never merges the empty case into the loading branch (`structure-early-return-render-branches`). Parts take resolved data, never `T | undefined` (`types-no-null`).
 - **Adapt per host by composition, not flags.** Leave out a slot, swap a part, or omit a callback to hide its action. Never add `isStudio`, `isMcpApp`, `readOnly`, `hideX`, or `variant` props that only exist to tell hosts apart.
 - **Props where they make sense.** A small, closed part can take plain props instead of sub-parts; split into compound members once hosts need to choose, reorder, or replace pieces (`structure-narrow-apis`).
 - **Independent loading per slot** stays possible: the host renders one small host component per slot that owns its query and picks the skeleton or the resolved part. Those components live in the host, not in `playground-ui`.

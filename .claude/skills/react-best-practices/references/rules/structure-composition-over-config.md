@@ -39,7 +39,7 @@ function MemoryCapability({ agentId }: { agentId: string }) {
   const { data: memory, isPending, error } = useMemory({ agentId });
 
   if (isPending) return <CapabilityRowSkeleton label="Memory" />;
-  if (error) return <CapabilityRow label="Memory" status="Unavailable" enabled={false} />;
+  if (error && !memory) return <CapabilityRow label="Memory" status="Unavailable" enabled={false} />;
   if (!memory) return <CapabilityRow label="Memory" status="Unknown" enabled={false} />;
 
   return <CapabilityRow label="Memory" status={memory.result ? 'On' : 'Off'} enabled={memory.result} />;
@@ -49,7 +49,7 @@ function ToolsCapability({ agentId }: { agentId: string }) {
   const { data: agent, isPending, error } = useAgent({ agentId });
 
   if (isPending) return <CapabilityRowSkeleton label="Tools" />;
-  if (error) return <CapabilityRow label="Tools" status="Unavailable" enabled={false} />;
+  if (error && !agent) return <CapabilityRow label="Tools" status="Unavailable" enabled={false} />;
   if (!agent) return <CapabilityRow label="Tools" status="Unknown" enabled={false} />;
 
   const count = Object.keys(agent.tools).length;
