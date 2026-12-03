@@ -1,6 +1,6 @@
 {
   "name": "@mastra/platform",
-  "version": "0.3.0-alpha.7",
+  "version": "0.4.0-alpha.0",
   "description": "Mastra Platform hosted Memory, Knowledge, Browser, and workspace clients",
   "type": "module",
   "main": "dist/index.js",
@@ -43,11 +43,30 @@
     "zod": "catalog:",
     "@mastra/pg": "workspace:*",
     "@mastra/platform-workspace": "workspace:*",
+    "@hono/node-server": "^2.1.3",
+    "@mastra/hono": "workspace:*",
+    "hono": "^4.13.13",
+    "@mastra/libsql": "workspace:*",
+    "@mastra/redis": "workspace:*",
     "playwright-core": "^1.64.1"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.82.0-0 <2.0.0-0",
-    "zod": "^3.25.0 || ^4.0.0"
+    "@mastra/core": ">=1.86.0-0 <2.0.0-0",
+    "zod": "^3.25.0 || ^4.0.0",
+    "@mastra/libsql": ">=1.0.0-0 <2.0.0-0",
+    "@mastra/pg": ">=1.0.0-0 <2.0.0-0",
+    "@mastra/redis": ">=1.0.0-0 <2.0.0-0"
+  },
+  "peerDependenciesMeta": {
+    "@mastra/libsql": {
+      "optional": true
+    },
+    "@mastra/pg": {
+      "optional": true
+    },
+    "@mastra/redis": {
+      "optional": true
+    }
   },
   "files": [
     "dist",
@@ -67,6 +86,8 @@
   },
   "dependencies": {
     "@mastra/agent-browser": "workspace:*",
+    "@mastra/client-js": "workspace:*",
+    "@mastra/connect": "workspace:*",
     "@mastra/platform-workspace": "workspace:*"
   }
 }

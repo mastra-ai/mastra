@@ -7,6 +7,7 @@ const memoryConstructorMock = vi.fn();
 const memorySettledMock = vi.fn(async (): Promise<void> => {});
 const getOmScopeMock = vi.fn();
 const resolveModelMock = vi.fn();
+const activeHostRouteModelIdsMock = vi.fn((): string[] | undefined => undefined);
 const loadSettingsMock = vi.fn();
 const embedInSubprocessMock = vi.fn();
 const fastembedDoEmbedMock = vi.fn();
@@ -41,6 +42,7 @@ vi.mock('../utils/project.js', () => ({
 
 vi.mock('./model.js', async () => ({
   getActiveMemoryRoute: (await vi.importActual<typeof import('./model.js')>('./model.js')).getActiveMemoryRoute,
+  activeHostRouteModelIds: activeHostRouteModelIdsMock,
   resolveModel: resolveModelMock,
   canUseProvider: () => false,
 }));
@@ -158,6 +160,7 @@ describe('getDynamicMemory', () => {
     getOmScopeMock.mockReset();
     resolveModelMock.mockReset();
     resolveModelMock.mockImplementation((modelId: string) => ({ modelId }));
+    activeHostRouteModelIdsMock.mockReset().mockReturnValue(undefined);
     loadSettingsMock.mockReset();
     loadSettingsMock.mockReturnValue({ models: {} });
     delete process.env.MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY;
@@ -497,6 +500,28 @@ describe('getDynamicMemory', () => {
     expect(resolveModelMock).not.toHaveBeenCalled();
   });
 
+  it('gives an auto role the low-cost model of each provider left on the host route, in order', async () => {
+    const state: Record<string, unknown> = {
+      observerModelSelection: 'auto',
+      reflectorModelSelection: 'auto',
+      currentModelId: 'anthropic/claude-opus-4-8',
+    };
+    const requestContext = createRequestContext(state);
+    const { config } = await createMemoryConfig(state);
+    const om = config.options.observationalMemory;
+
+    activeHostRouteModelIdsMock.mockReturnValue(['anthropic/claude-opus-4-8', 'openai/gpt-5.6-sol']);
+    expect(om.observation.model({ requestContext })).toEqual([
+      { id: 'anthropic/claude-haiku-4-5', model: { modelId: 'anthropic/claude-haiku-4-5' } },
+      { id: 'openai/gpt-6-luna', model: { modelId: 'openai/gpt-6-luna' } },
+    ]);
+    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-4-5');
+
+    activeHostRouteModelIdsMock.mockReturnValue(['anthropic/claude-opus-4-8', 'anthropic/claude-sonnet-5-5']);
+    expect(om.reflection.model({ requestContext })).toBe('auto');
+    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-4-5');
+  });
+
   it('keeps an explicit role pinned while the auto role follows the main model', async () => {
     const state: Record<string, unknown> = {
       observerModelId: 'deepseek/deepseek-v4-flash',
@@ -669,6 +694,7 @@ describe('model-route OM models', () => {
     getOmScopeMock.mockReturnValue('thread');
     resolveModelMock.mockReset();
     resolveModelMock.mockImplementation((modelId: string) => ({ modelId }));
+    activeHostRouteModelIdsMock.mockReset().mockReturnValue(undefined);
     loadSettingsMock.mockReset();
     loadSettingsMock.mockReturnValue({ models: {} });
     vi.unstubAllEnvs();

@@ -5,6 +5,7 @@ import { homedir, hostname } from 'node:os';
 import path from 'node:path';
 
 import type { Agent } from '@mastra/core/agent';
+import { createDurableAgent } from '@mastra/core/agent/durable';
 import { AgentController, migratePersistedModelSelection } from '@mastra/core/agent-controller';
 import type {
   IntervalHandler,
@@ -71,6 +72,7 @@ import {
   getGoalJudgeModel,
   resolveModel,
   setHostModelRoute,
+  startHostModelRouteOnRecentFallback,
 } from './agents/model.js';
 import { buildMode } from './agents/modes/build.js';
 import { fastMode } from './agents/modes/explore.js';
@@ -100,9 +102,9 @@ import { AuthStorage } from './auth/storage.js';
 import { CODE_AGENT_ID, DEFAULT_CONFIG_DIR, DEFAULT_OM_MODEL_ID, validateConfigDirName } from './constants.js';
 import {
   resolveAgentStreamsOff,
+  resolveEventedStorageVersion,
   resolveExperimentalAgent,
   validateExperimentalAgent,
-  wrapExperimentalAgent,
 } from './experimental-agent.js';
 import { HookManager } from './hooks/index.js';
 import { createKnowledgeInspector as createScopedKnowledgeInspector } from './knowledge-inspector.js';
@@ -663,6 +665,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   const authStorage = createAuthStorage();
   const globalSettings = loadSettings(config?.settingsPath);
   const experimentalAgent = resolveExperimentalAgent(globalSettings);
+  const eventedStorageVersion = experimentalAgent === 'evented' ? resolveEventedStorageVersion() : undefined;
   const agentStreamsOff = resolveAgentStreamsOff();
   const backgroundToolsEnabled = globalSettings.backgroundTools?.enabled ?? false;
   const storedGatewayKey = authStorage.getStoredApiKey(MASTRA_GATEWAY_PROVIDER);
@@ -1435,6 +1438,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       | undefined;
     const hasSessionLevel = isThinkingLevelSetting(controller?.state?.thinkingLevel);
     setHostModelRoute(ctx.requestContext, await config?.resolveModelRoute?.(ctx));
+    await startHostModelRouteOnRecentFallback(ctx.requestContext);
     return getDynamicModel(ctx, config?.settingsPath, {
       modeless,
       defaultThinkingLevel: hasSessionLevel ? undefined : await config?.resolveDefaultThinkingLevel?.(ctx),
@@ -1443,7 +1447,11 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   const baseCodeAgent: Agent = createCodingAgent({
     id: CODE_AGENT_ID,
     name: 'Code Agent',
-    ...(agentStreamsOff ? { durable: false } : {}),
+    ...(experimentalAgent === 'evented'
+      ? { durable: { executionEngine: 'evented', storageVersion: eventedStorageVersion } }
+      : agentStreamsOff
+        ? { durable: false }
+        : {}),
     // Workspace is wired per-request at the AgentController level (see
     // `config.workspace` below), so opt out of the factory's default local
     // workspace. An explicit `undefined` is required: the factory only builds a
@@ -1647,6 +1655,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       // `continue` nudge and spend the one retry this handler allows.
       new CyberRefusalHandler(),
       new RouteAwareStreamErrorRetryProcessor({
+        credentialStore: authStorage,
         matchers: [
           // Account rotation owns a stream the provider cut after accepting the
           // request, with its own per-step budget. The matcher walk stops at the
@@ -1689,7 +1698,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     // ceiling for custom/plugin processors that might retry indefinitely.
     maxProcessorRetries: MASTRACODE_MAX_PROCESSOR_RETRIES,
   });
-  const codeAgent = wrapExperimentalAgent(baseCodeAgent, experimentalAgent);
+  const codeAgent =
+    experimentalAgent === 'durable'
+      ? (createDurableAgent({ agent: baseCodeAgent }) as unknown as Agent)
+      : baseCodeAgent;
 
   const planMode = createPlanMode(!disabledBuiltinTools.has('submit_plan'));
   const defaultModes: AgentControllerMode[] = [
