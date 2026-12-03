@@ -18,7 +18,7 @@ const { status, handleCopy } = useCopyToClipboard({ text: id, label: 'run ID' })
 </CopyTooltip>;
 ```
 
-**`CopyButton`** takes a `label` naming what it copies; without one it reads "Copy" and "Copied". `tooltip` is deprecated in its favor. It also takes text as children, and an `icon`. Its accessible name no longer changes after a copy. `CopyIcon`, `CopyLabel`, `CopyTooltip` and `copyLabels` are exported for custom controls.
+**`CopyButton`** takes a `label` naming what it copies; without one it reads "Copy" and "Copied". `tooltip` is deprecated in its favor. It also takes text as children, and an `icon`. An icon button keeps its accessible name after a copy (it used to become "Copied!"); a button with text takes its name from what it shows. `CopyIcon`, `CopyLabel`, `CopyTooltip` and `copyLabels` are exported for custom controls.
 
 ```tsx
 // Before
