@@ -8,7 +8,7 @@ Fixed structured output on durable and evented agents. The process that runs the
 
 In these cases the model step publishes no structured result. The reader builds it from the text after the step, as before, and a validation failure is reported by the reader without failing the run:
 
-- the call passes `outputProcessors` and the model step runs on a worker in another process, which does not have those processors;
+- the call, or a resume, passes `outputProcessors` and the model step runs on a worker in another process, which does not have those processors;
 - an input processor or `prepareStep` gives the step its own structured output schema;
 - the agent has output processors and the model step runs on a worker that holds no processor state for the run.
 
