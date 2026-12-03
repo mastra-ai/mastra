@@ -23,6 +23,7 @@ import {
   CLOSE_REASONS,
   INTAKE_ROUTE_RULE_FIELDS,
   intakeRouteTargetSchema,
+  MODEL_PACK_ID_PATTERN,
   PULL_REQUEST_STATUSES,
   ROUTE_EVENTS,
   routeEventsProblem,
@@ -599,8 +600,6 @@ const intakeTestResponseSchema = z.object({
 });
 const workItemPathSchema = z.object({ id: uuidSchema });
 const transitionPathSchema = z.object({ id: uuidSchema, workItemId: uuidSchema });
-
-const MODEL_PACK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 const modelPackSchema = z
   .object({
@@ -1319,22 +1318,75 @@ function refineSkillContent(content: string, context: z.RefinementCtx, directory
 
 const skillContentSchema = z.string().min(1).max(MAX_SKILL_OVERRIDE_LENGTH);
 
+/** Most files a created skill may hold besides its SKILL.md. */
+export const MAX_SKILL_FILES = 50;
+/** Largest total size of a created skill's files, in characters. */
+export const MAX_SKILL_FILES_LENGTH = 1_000_000;
+
+/** A created skill's file path: relative, inside `references/`, `scripts/`, or `assets/`. */
+export const skillFilePathSchema = z
+  .string()
+  .max(512)
+  .refine(
+    filePath => {
+      const [dir, ...rest] = filePath.split('/');
+      return (
+        (dir === 'references' || dir === 'scripts' || dir === 'assets') &&
+        rest.length > 0 &&
+        rest.every(segment => segment !== '' && segment !== '.' && segment !== '..' && !segment.includes('\\'))
+      );
+    },
+    { message: 'File paths must be relative paths inside references/, scripts/, or assets/' },
+  );
+
+/** A created skill's files by path. A path can't be both a file and the folder of another. */
+const skillFilesSchema = z
+  .record(skillFilePathSchema, z.string().max(MAX_SKILL_OVERRIDE_LENGTH))
+  .superRefine((files, context) => {
+    const paths = Object.keys(files);
+    if (paths.length > MAX_SKILL_FILES) {
+      // Stop here: the request is refused anyway, and the checks below shouldn't scale with an oversized body.
+      context.addIssue({ code: 'custom', message: `A skill can hold at most ${MAX_SKILL_FILES} files` });
+      return;
+    }
+    const length = Object.values(files).reduce((total, content) => total + content.length, 0);
+    if (length > MAX_SKILL_FILES_LENGTH) {
+      context.addIssue({
+        code: 'custom',
+        message: `A skill's files can total at most ${MAX_SKILL_FILES_LENGTH} characters`,
+      });
+    }
+    const filePaths = new Set(paths);
+    const clashes = new Set<string>();
+    for (const filePath of paths) {
+      const segments = filePath.split('/');
+      for (let depth = 1; depth < segments.length; depth++) {
+        const folder = segments.slice(0, depth).join('/');
+        if (filePaths.has(folder)) clashes.add(folder);
+      }
+    }
+    for (const filePath of clashes) {
+      context.addIssue({ code: 'custom', message: `"${filePath}" is both a file and a folder`, path: [filePath] });
+    }
+  });
+
 export const skillOverrideBodySchema = z
-  .object({ content: skillContentSchema })
+  .object({ content: skillContentSchema, files: skillFilesSchema.optional() })
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context));
 
 /**
  * The full save request: the edited SKILL.md must load under the skill's own
- * name, exactly as the runtime validates it.
+ * name, exactly as the runtime validates it. `files` replaces a created skill's
+ * files; leaving it out keeps them.
  */
 export const skillOverrideSaveRequestSchema = skillPathSchema
-  .extend({ content: skillContentSchema })
+  .extend({ content: skillContentSchema, files: skillFilesSchema.optional() })
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
 /** A new skill's SKILL.md must load under the name it is created with, exactly as the runtime validates it. */
 export const skillCreateBodySchema = z
-  .object({ name: skillNameSchema, content: skillContentSchema })
+  .object({ name: skillNameSchema, content: skillContentSchema, files: skillFilesSchema.optional() })
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 

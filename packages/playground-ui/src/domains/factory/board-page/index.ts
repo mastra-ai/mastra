@@ -10,6 +10,7 @@ export * from './board-sort';
 export * from './board-source-filters';
 export * from './board-source-icon';
 export * from './board-view-controls';
+export * from './prefetch-board-content';
 export * from './use-board-composer';
 export * from './use-board-decisions';
 export * from './use-board-deep-link';

@@ -28,29 +28,31 @@ describe('ObservabilityListBody', () => {
     });
   });
 
-  describe('when an error is shown', () => {
-    it('hides the chart', () => {
+  describe('when the host fills the fallback (the list failed, or has nothing to show)', () => {
+    const withFallback = () =>
       render(
-        <ObservabilityListBody toolbar={toolbar} chart={chart} error={<p>Failed</p>}>
+        <ObservabilityListBody toolbar={toolbar} chart={chart} fallback={<p>Failed</p>}>
           <ul aria-label="Traces" />
         </ObservabilityListBody>,
       );
+
+    it('shows it in place of the list', () => {
+      withFallback();
 
       expect(screen.getByText('Failed')).toBeTruthy();
+      expect(screen.queryByRole('list', { name: 'Traces' })).toBeNull();
+    });
+
+    it('hides the chart', () => {
+      withFallback();
+
       expect(screen.queryByRole('region', { name: 'Traces over time' })).toBeNull();
     });
-  });
 
-  describe('when the empty state is shown', () => {
-    it('hides the chart', () => {
-      render(
-        <ObservabilityListBody toolbar={toolbar} chart={chart} empty={<p>No traces yet</p>}>
-          <ul aria-label="Traces" />
-        </ObservabilityListBody>,
-      );
+    it('keeps the toolbar', () => {
+      withFallback();
 
-      expect(screen.getByText('No traces yet')).toBeTruthy();
-      expect(screen.queryByRole('region', { name: 'Traces over time' })).toBeNull();
+      expect(screen.getByRole('toolbar', { name: 'Filters' })).toBeTruthy();
     });
   });
 });

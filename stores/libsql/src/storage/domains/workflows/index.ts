@@ -290,6 +290,9 @@ function storedHeader(row: Record<string, SqliteValue>): StoredWorkflowRunHeader
 /** What a header-less append returns: the run's new `lastSeq`, its `runToken` and state columns. */
 type AppendedRow = { lastSeq: number; runToken: string } & StoredStateColumns;
 
+/** With a header patch, an append also returns whether it applied and the header after the write. */
+type PatchedAppendRow = AppendedRow & { headerApplied?: boolean; header?: WorkflowRunHeader };
+
 /**
  * The run a `state-base` entry's payload names: the expressions of the state base index, which
  * a lookup must repeat exactly to use it.
@@ -587,6 +590,12 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
           // Backs finding the runs built on a run's state, to detach them when it is deleted.
           `CREATE INDEX IF NOT EXISTS mastra_workflow_run_entries_state_base_idx ON ${TABLE_WORKFLOW_RUN_ENTRIES}
             (${STATE_BASE_WORKFLOW_EXPR}, ${STATE_BASE_RUN_EXPR}) WHERE kind = 'state-base'`,
+          // Backs resource-filtered listings and pagination counts over v1 snapshots and storage v2 runs.
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_snapshot_resourceid_createdat_idx ON ${TABLE_WORKFLOW_SNAPSHOT} (resourceId, createdAt DESC)`,
+          // Backs status-filtered v1 listings and counts; the expression is `listWorkflowRuns`' v1 status predicate.
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_snapshot_status_createdat_idx ON ${TABLE_WORKFLOW_SNAPSHOT} (json_extract(snapshot, '$.status'), createdAt DESC)`,
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_runs_resourceid_createdat_idx ON ${TABLE_WORKFLOW_RUNS} (resourceId, createdAt DESC)`,
+          `CREATE INDEX IF NOT EXISTS mastra_workflow_runs_status_createdat_idx ON ${TABLE_WORKFLOW_RUNS} (status, createdAt DESC)`,
         ].map(sql => ({ sql, args: [] })),
         'write',
       ),
@@ -606,6 +615,10 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
 
   /** @experimental */
   supportsRunJournal(): boolean {
+    return true;
+  }
+
+  supportsAppendHeaderPatch(): boolean {
     return true;
   }
 
@@ -1063,7 +1076,8 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
    * With a header, one batch behind the write lock (see `#writeRun` for `expectedStatus`): the
    * header upsert adds the entry count to `lastSeq`, and the insert numbers the entries up to it,
    * so writes to one run never interleave. Header-less, `#appendWithoutHeader` in a write
-   * transaction, or `#appendGuarded` when the write carries step guards.
+   * transaction, or `#appendGuarded` when the write carries step guards; a header patch is applied
+   * in the same transaction.
    */
   async appendWorkflowRunEntries(
     args: {
@@ -1079,14 +1093,15 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
     } & WorkflowRunAppendHeader,
-  ): Promise<{ lastSeq: number; runToken: string } | null> {
+  ): Promise<{ lastSeq: number; runToken: string; headerApplied?: boolean; header?: WorkflowRunHeader } | null> {
     const { workflowName, runId, steps, stepPatches, state, statePatch, startStateSeq, expectedStatus } = args;
     const entries = journalEntries(steps, { state, statePatch }, false, stepPatches);
     const write = stateColumnsWrite({ state, statePatch }, false);
     const check = this.#runFenceCheck(args.fence, runId, 'appendWorkflowRunEntries');
     const guarded = !!(args.startGuard || args.completionGuard);
     if (guarded && args.header) throw new Error('Step guards apply to header-less appends');
-    let row: AppendedRow | null;
+    if (args.headerPatch && args.header) throw new Error('A header patch applies to header-less appends');
+    let row: PatchedAppendRow | null;
     try {
       if (args.header) {
         const run: RunWrite = {
@@ -1124,6 +1139,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
               requestContext: args.requestContext,
               startStateSeq,
               expectedStatus,
+              headerPatch: args.headerPatch,
             });
           }),
         'appendWorkflowRunEntries',
@@ -1133,9 +1149,9 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       throw this.#runError('APPEND_WORKFLOW_RUN_ENTRIES', workflowName, runId, error);
     }
     if (!row) return null;
-    const { lastSeq, runToken, ...columns } = row;
+    const { lastSeq, runToken, headerApplied, header, ...columns } = row;
     await this.checkpointStateIfDue({ workflowName, runId, columns });
-    return { lastSeq, runToken };
+    return { lastSeq, runToken, ...(args.headerPatch && { headerApplied: !!headerApplied, header }) };
   }
 
   /**
@@ -1158,6 +1174,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       expectedStatus,
       startGuard,
       completionGuard,
+      headerPatch,
     }: {
       workflowName: string;
       runId: string;
@@ -1170,8 +1187,9 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
+      headerPatch?: UpdateWorkflowStateOptions;
     },
-  ): Promise<AppendedRow | null> {
+  ): Promise<PatchedAppendRow | null> {
     const [stepId, ...others] = Object.keys(steps);
     if (!stepId || others.length) throw new Error('A guarded append writes exactly one step');
     const previousStepId = startGuard?.previousStep?.stepId;
@@ -1199,6 +1217,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       write: stateColumnsWrite(stateWrite, false),
       requestContext: pruneOnly ? undefined : requestContext,
       startStateSeq,
+      headerPatch,
     });
   }
 
@@ -1266,7 +1285,9 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
    * A header-less append (`WorkflowRunAppendHeader`), inside a write transaction: adds the entries
    * after the run's `lastSeq`, merges `requestContext` into the header's (read and written here,
    * since SQLite's JSON merge is deep), and applies `write` to the state columns. Null when the run
-   * isn't stored, or when its status doesn't match `expectedStatus`.
+   * isn't stored, or when its status doesn't match `expectedStatus`. With `headerPatch`, also
+   * patches the header (and its status) when the stored status matches the patch's
+   * `expectedStatus`, and returns whether it did and the header as written.
    */
   async #appendWithoutHeader(
     tx: SqliteTransaction,
@@ -1278,6 +1299,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       requestContext,
       startStateSeq,
       expectedStatus,
+      headerPatch,
     }: {
       workflowName: string;
       runId: string;
@@ -1286,27 +1308,45 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       requestContext?: Record<string, any>;
       startStateSeq?: number;
       expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+      headerPatch?: UpdateWorkflowStateOptions;
     },
-  ): Promise<AppendedRow | null> {
+  ): Promise<PatchedAppendRow | null> {
     const run = { workflowName, runId };
     let header: string | undefined;
-    if (requestContext !== undefined) {
+    let patchedStatus: WorkflowRunStatus | undefined;
+    let patched: Pick<PatchedAppendRow, 'headerApplied' | 'header'> = {};
+    if (requestContext !== undefined || headerPatch) {
       const stored = await tx.execute({
         sql: `SELECT json(header) AS header FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
         args: [workflowName, runId],
       });
       if (!stored.rows[0]) return null;
-      const current: WorkflowRunHeader = JSON.parse(stored.rows[0].header as string);
-      header = safeStringify({ ...current, requestContext: { ...current.requestContext, ...requestContext } });
+      let next: WorkflowRunHeader = JSON.parse(stored.rows[0].header as string);
+      if (requestContext !== undefined) {
+        next = { ...next, requestContext: { ...next.requestContext, ...requestContext } };
+      }
+      if (headerPatch) {
+        const { expectedStatus: expectedHeaderStatus, ...patch } = headerPatch;
+        // The write transaction holds the database's write lock, so the status read above is still current.
+        if (matchesExpectedWorkflowStatus(next.status, expectedHeaderStatus)) {
+          next = { ...next, ...patch };
+          patchedStatus = next.status;
+        }
+      }
+      const json = safeStringify(next);
+      if (requestContext !== undefined || patchedStatus !== undefined) header = json;
+      // Parsed back, so the header returned is the one stored, without what JSON drops.
+      if (headerPatch) patched = { headerApplied: patchedStatus !== undefined, header: JSON.parse(json) };
     }
     const bumped = await tx.execute({
       sql: `UPDATE ${TABLE_WORKFLOW_RUNS} SET lastSeq = lastSeq + ?, startStateSeq = COALESCE(?, startStateSeq),
-          ${header === undefined ? '' : 'header = jsonb(?),'} updatedAt = ?
+          ${header === undefined ? '' : 'header = jsonb(?),'}${patchedStatus === undefined ? '' : ' status = ?,'} updatedAt = ?
         WHERE workflow_name = ? AND run_id = ? AND (? IS NULL OR status IN (SELECT value FROM json_each(?)))`,
       args: [
         entries.length,
         startStateSeq ?? null,
         ...(header === undefined ? [] : [header]),
+        ...(patchedStatus === undefined ? [] : [patchedStatus]),
         new Date().toISOString(),
         workflowName,
         runId,
@@ -1323,7 +1363,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
       args: [workflowName, runId],
     });
     const row = result.rows[0]!;
-    return { lastSeq: Number(row.lastSeq), runToken: row.runToken as string, ...stateColumnsOf(row) };
+    return { lastSeq: Number(row.lastSeq), runToken: row.runToken as string, ...stateColumnsOf(row), ...patched };
   }
 
   async mergeWorkflowRunStepResult({

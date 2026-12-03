@@ -40,6 +40,23 @@ describe('CompletenessMetric', () => {
       expect(result.preprocessStepResult?.missingElements).toContain('lazy');
     });
 
+    it('scores every message of an agent run, not just the first and last', async () => {
+      const run = createAgentTestRun({
+        inputMessages: [
+          createTestMessage({ content: 'List the planets Mercury and Venus.', role: 'user', id: 'in-1' }),
+          createTestMessage({ content: 'Also mention Jupiter and Saturn.', role: 'user', id: 'in-2' }),
+        ],
+        output: [
+          createTestMessage({ content: 'Mercury and Venus are inner planets.', role: 'assistant', id: 'out-1' }),
+          createTestMessage({ content: 'Jupiter and Saturn are gas giants.', role: 'assistant', id: 'out-2' }),
+        ],
+      });
+      const result = await scorer.run(run);
+
+      expect(result.preprocessStepResult?.inputElements).toContain('jupiter');
+      expect(result.preprocessStepResult?.missingElements).not.toContain('mercury');
+    });
+
     it('should handle completely different texts', async () => {
       const original = 'The weather is sunny today';
       const simplified = 'I like to eat pizza';
@@ -87,6 +104,38 @@ describe('CompletenessMetric', () => {
       await expect(scorer.run(createAgentTestRun({ inputMessages: null, output: null }))).rejects.toThrow();
       // @ts-expect-error Testing invalid input
       await expect(scorer.run(createAgentTestRun({ inputMessages: undefined, output: undefined }))).rejects.toThrow();
+    });
+  });
+
+  describe('workflow step runs', () => {
+    // A step hands the scorer its own input and output objects, not agent messages
+    it('scores the text of a step that answers a question', async () => {
+      const result = await scorer.run({
+        input: { text: 'The quick brown fox jumps over the lazy dog' },
+        output: { text: 'The fox jumps over the dog' },
+      });
+
+      expect(result.score).toBeLessThan(1.0);
+      expect(result.score).toBeGreaterThan(0.5);
+      expect(result.preprocessStepResult?.missingElements).toContain('brown');
+    });
+
+    it.each([
+      ['its own field names', (reply: string) => ({ reply })],
+      ['an array of values', (reply: string) => [reply, null]],
+      ['a content array with a null entry', (reply: string) => ({ content: [null, reply] })],
+    ])('scores a step with %s on the text of its values', async (_title, toOutput) => {
+      const score = async (reply: string) =>
+        (await scorer.run({ input: { question: 'What is the weather in Paris today?' }, output: toOutput(reply) }))
+          .score;
+
+      expect(await score('The weather in Paris today is sunny.')).toBeGreaterThan(await score('I like pizza'));
+    });
+
+    it('scores an empty step reply as 0', async () => {
+      const result = await scorer.run({ input: { question: 'What is the weather in Paris today?' }, output: '' });
+
+      expect(result.score).toBe(0);
     });
   });
 

@@ -5,6 +5,7 @@ import type { User } from '@workos-inc/node';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { workosSdkMock } from './_types/workos-sdk-mock';
+import { WebSessionStorage } from './session-storage';
 import { MastraAuthWorkos } from './index';
 
 // One shared mock for the WorkOS SDK, registered identically by every test file
@@ -21,6 +22,7 @@ const mockCreateOrganizationMembership = workosSdkMock.userManagement.createOrga
 const mockCreateOrganization = workosSdkMock.organizations.createOrganization;
 const mockGetOrganizationByExternalId = workosSdkMock.organizations.getOrganizationByExternalId;
 const mockAuthenticateWithCode = workosSdkMock.userManagement.authenticateWithCode;
+const mockAuthenticateWithRefreshToken = workosSdkMock.userManagement.authenticateWithRefreshToken;
 
 // Mock the verifyJwks function
 vi.mock('@mastra/auth', () => ({
@@ -65,6 +67,7 @@ describe('MastraAuthWorkos', () => {
     mockCreateOrganization.mockReset();
     mockGetOrganizationByExternalId.mockReset();
     mockAuthenticateWithCode.mockReset();
+    mockAuthenticateWithRefreshToken.mockReset();
     vi.mocked(verifyJwks).mockReset();
     // Reset environment variables
     delete process.env.WORKOS_API_KEY;
@@ -714,6 +717,135 @@ describe('MastraAuthWorkos', () => {
       });
       expect(mockListOrganizationMemberships).toHaveBeenCalledTimes(1);
       expect(autoPagination).toHaveBeenCalledTimes(1);
+    });
+
+    // AuthKit 0.7.1 seals the session without an `encode` option, so
+    // iron-webcrypto serializes it with its lossless JSON encoder and throws
+    // "Data is not JSON serializable" on the SDK v12 `Date` timestamps. When a
+    // session refreshes, withAuth() re-seals the refreshed session, swallows
+    // that throw and returns `{ user: null }` — so a user whose token refresh
+    // succeeded is dropped. This drives the real AuthService (not the
+    // AuthService mocked at the top of this file, which never reaches the
+    // encryption) so both the refresh and the re-seal run for real.
+    // See mastra-ai/mastra#32053.
+    it('returns a refreshed user and reseals SDK v12 timestamps', async () => {
+      const actualAuthkit = await vi.importActual<typeof import('@workos/authkit-session')>('@workos/authkit-session');
+
+      // The real CookieSessionStorage is abstract and reads the cookie through
+      // the framework adapter, so reuse the package's own Web Request parser.
+      class TestSessionStorage extends actualAuthkit.CookieSessionStorage<Request, Response> {
+        getCookie(request: Request, name: string): Promise<string | null> {
+          return WebSessionStorage.prototype.getCookie(request, name);
+        }
+      }
+
+      // Replace only the auth service, wired to the provider's own config,
+      // WorkOS client and session encryption.
+      class RefreshRegressionProvider extends MastraAuthWorkos {
+        useRealAuthService() {
+          this.authService = new actualAuthkit.AuthService(
+            this.config,
+            new TestSessionStorage(this.config),
+            this.workos as any,
+            sessionEncryption,
+          );
+        }
+      }
+
+      const encodeSegment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      const makeAccessToken = (claims: Record<string, unknown>) =>
+        `${encodeSegment({ alg: 'RS256', typ: 'JWT' })}.${encodeSegment(claims)}.signature`;
+
+      const oldAccessToken = makeAccessToken({
+        sid: 'session-old',
+        sub: 'user_01H',
+        auth_time: 1700000000,
+        exp: 1700003600,
+      });
+      const newAccessToken = makeAccessToken({
+        sid: 'session-new',
+        sub: 'user_01H',
+        org_id: 'org_01H',
+        auth_time: 1700000000,
+        exp: 1700003600,
+      });
+
+      // A cookie sealed the way handleCallback seals it: ISO-string timestamps.
+      const sealed = await sessionEncryption.sealData(
+        {
+          accessToken: oldAccessToken,
+          refreshToken: 'refresh-old',
+          user: {
+            object: 'user',
+            id: 'user_01H',
+            email: 'ada@example.com',
+            createdAt: '2025-12-31T23:59:59.000Z',
+            updatedAt: '2026-01-02T03:04:05.678Z',
+            lastSignInAt: null,
+          },
+          organizationId: 'org_01H',
+        },
+        { password: mockCookiePassword },
+      );
+
+      // The refresh response carries SDK v12 `Date` timestamps, as in production.
+      mockAuthenticateWithRefreshToken.mockResolvedValueOnce({
+        accessToken: newAccessToken,
+        refreshToken: 'refresh-new',
+        user: {
+          object: 'user',
+          id: 'user_01H',
+          email: 'ada@example.com',
+          createdAt: new Date('2026-02-01T10:00:00.000Z'),
+          updatedAt: new Date('2026-02-02T11:22:33.444Z'),
+          lastSignInAt: new Date('2026-02-03T12:00:00.000Z'),
+        },
+        impersonator: undefined,
+      });
+
+      // An invalid access token selects the refresh branch without needing JWKS.
+      const verifyTokenSpy = vi.spyOn(actualAuthkit.AuthKitCore.prototype, 'verifyToken').mockResolvedValue(false);
+      try {
+        const auth = new RefreshRegressionProvider({
+          apiKey: mockApiKey,
+          clientId: mockClientId,
+          redirectUri: mockRedirectUri,
+          session: { cookiePassword: mockCookiePassword },
+        });
+        auth.useRealAuthService();
+
+        const request = new Request('https://example.com', {
+          headers: { Cookie: `wos_session=${sealed}` },
+        });
+        const user = await auth.getCurrentUser(request);
+
+        expect(mockAuthenticateWithRefreshToken).toHaveBeenCalledTimes(1);
+        expect(mockAuthenticateWithRefreshToken).toHaveBeenCalledWith({
+          refreshToken: 'refresh-old',
+          clientId: mockClientId,
+          organizationId: undefined,
+        });
+
+        expect(user).not.toBeNull();
+        expect(user).toMatchObject({ id: 'user_01H', workosId: 'user_01H', organizationId: 'org_01H' });
+
+        const refreshedSealed = (user as any)?._refreshedSessionData;
+        expect(typeof refreshedSealed).toBe('string');
+
+        const refreshed = await sessionEncryption.unsealData<{
+          accessToken: string;
+          refreshToken: string;
+          user: { createdAt: string; updatedAt: string; lastSignInAt: string | null };
+        }>(refreshedSealed, { password: mockCookiePassword });
+
+        expect(refreshed.accessToken).toBe(newAccessToken);
+        expect(refreshed.refreshToken).toBe('refresh-new');
+        expect(refreshed.user.createdAt).toBe('2026-02-01T10:00:00.000Z');
+        expect(refreshed.user.updatedAt).toBe('2026-02-02T11:22:33.444Z');
+        expect(refreshed.user.lastSignInAt).toBe('2026-02-03T12:00:00.000Z');
+      } finally {
+        verifyTokenSpy.mockRestore();
+      }
     });
   });
 
