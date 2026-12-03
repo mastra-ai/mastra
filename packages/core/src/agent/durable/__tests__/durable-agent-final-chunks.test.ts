@@ -952,21 +952,18 @@ describe("a call's own outputProcessors on a run whose steps execute in another 
     30_000,
   );
 
-  // The tool step on B rebuilt the agent's processors for a call-time run too, so a failure to list
-  // them failed the run over processors B never runs for it.
-  it("runs on a worker whose tool step cannot list the agent's processors", async () => {
+  // B's tool step and model step rebuilt the agent's processors for a call-time run too, so a failure
+  // to list them failed the run over processors B never runs for it.
+  it("runs on a worker that cannot list the agent's processors", async () => {
     const modelCalls: string[] = [];
     const callSeen: Array<{ host: string; type: string }> = [];
     const { chunks, full } = await runOnWorker(
       (host, gate) => ({
         model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
         tools: { lookup },
-        // Only the tool step's rebuild fails. The model step's rebuild still lists the agent's
-        // processors for a call-time run, so failing it too would fail the run there.
+        // Every listing on B fails, in the tool step's rebuild and in the model step's.
         outputProcessors: () => {
-          if (host === 'B' && new Error().stack?.includes('rebuildRunToolsFromMastra')) {
-            throw new Error('processor config store unreachable');
-          }
+          if (host === 'B') throw new Error('processor config store unreachable');
           return [rewriting('agent-own', 'Paris', 'Rome', [], host)];
         },
       }),

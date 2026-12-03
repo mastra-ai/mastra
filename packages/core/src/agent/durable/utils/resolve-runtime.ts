@@ -247,13 +247,16 @@ async function rebuildProcessorPipeline(options: {
   requestContext: RequestContext;
   emptyErrorProcessorOverride?: boolean;
   processorStates?: Map<string, ProcessorState>;
+  /** Set for a run whose call replaced the output processors: the agent's own are neither listed nor used. */
+  skipOutputProcessors?: boolean;
   logger?: { error?: (...args: any[]) => void };
 }) {
-  const { agent, agentId, requestContext, emptyErrorProcessorOverride, processorStates, logger } = options;
+  const { agent, agentId, requestContext, emptyErrorProcessorOverride, processorStates, skipOutputProcessors, logger } =
+    options;
 
   try {
     const inputProcessors = await agent.listInputProcessors?.(requestContext);
-    const outputProcessors = await agent.listOutputProcessors?.(requestContext);
+    const outputProcessors = skipOutputProcessors ? undefined : await agent.listOutputProcessors?.(requestContext);
     const errorProcessorOverride = emptyErrorProcessorOverride ? [] : undefined;
     const errorProcessors = (await agent.__resolveRunErrorProcessors?.(requestContext, errorProcessorOverride))
       ?.errorProcessors;
@@ -537,6 +540,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         requestContext: resolveRequestContext,
         emptyErrorProcessorOverride: input.options?.emptyErrorProcessorOverride,
         processorStates: globalEntry?.processorStates,
+        // A run whose call replaced the output processors runs none here, so a failure to list the
+        // agent's own must not fail it (the tool-call step skips them the same way).
+        skipOutputProcessors: leavesOutputProcessorsToCaller(input.options, globalEntry, options.requestContext, runId),
         logger,
       });
       inputProcessors = rebuiltProcessors.inputProcessors;
