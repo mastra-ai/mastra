@@ -230,7 +230,8 @@ export interface TxClient {
    * A statement issued after `fn` returned, while the flight is still open, throws, and so do a
    * nested flight and a savepoint inside a flight. Without pipelining, and in a transaction with a
    * `deadlineAt`, the statements run one after another; members behind a failing one still run
-   * and are rolled back with the transaction.
+   * and are rolled back with the transaction. The transaction's `COMMIT` or `ROLLBACK` waits for
+   * the flight, so a member that never settles holds the transaction open.
    *
    * With `commit: true` the flight sends `COMMIT` behind its statements and ends the transaction;
    * see {@link FlightOptions.commit}.
@@ -303,7 +304,9 @@ export interface FlightOptions {
    * - Values must be serialized before the flight (no objects for `pg` to `JSON.stringify` or
    *   `toPostgres`), so `pg` cannot fail to encode one after the others were sent. Enforced.
    * - The row-count checks of `one`, `oneOrNone` and `many` run after the server ran the statement.
-   *   When one rejects, the flight throws but the transaction is committed. Use them only where that
+   *   When one rejects on a pipelined connection, the flight throws but the transaction is
+   *   committed; without pipelining the rejection stops `COMMIT` and the transaction rolls back, so
+   *   tests on a plain pool do not catch this. Use them only where that
    *   rejection cannot happen, or where it means the statement wrote nothing.
    */
   commit?: boolean;

@@ -374,7 +374,7 @@ const storage = new PostgresStore({
 })
 ```
 
-With the option on, every transaction saves one round trip, and statements that the store groups together reach the server at once. The server still runs them in order, so results don't change. Pipelining works directly against PostgreSQL and through PgBouncer in transaction mode.
+With the option on, a transaction saves one round trip, and statements that the store groups together reach the server at once. Transactions that set an isolation level above read committed, or that run against a deadline, keep their round trips. The server still runs them in order, so results don't change. Pipelining works directly against PostgreSQL and through PgBouncer in transaction mode.
 
 A pool you pass yourself gets the same behavior when you create it with `new Pool({ pipeline: true })`.
 

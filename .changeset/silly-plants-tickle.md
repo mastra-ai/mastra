@@ -2,7 +2,7 @@
 '@mastra/pg': minor
 ---
 
-Added an experimental `pipeline` option to `PostgresStore`. With it on, the store's pool uses query pipelining: a transaction sends `BEGIN` and its statements without waiting for each reply, so every transaction saves at least one round trip to the database. This matters most when the database is far from the application.
+Added an experimental `pipeline` option to `PostgresStore`. With it on, the store's pool uses query pipelining: a transaction sends `BEGIN` and its statements without waiting for each reply, so most transactions save a round trip to the database. Transactions that set an isolation level above read committed, or that run against a deadline, keep their round trips. This matters most when the database is far from the application.
 
 ```ts
 const storage = new PostgresStore({
