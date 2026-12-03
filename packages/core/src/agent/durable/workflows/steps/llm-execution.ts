@@ -2235,7 +2235,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       break;
                     }
                   } else {
-                    await publishStepStartChunk(pubsub, runId, stepStartChunk, undefined, inputData.stepIndex ?? 0);
+                    // Without output processors the chunk is already final, so readers must not run theirs.
+                    await publishStepStartChunk(
+                      pubsub,
+                      runId,
+                      stepStartChunk,
+                      effectiveOutputProcessors.length === 0 || undefined,
+                      inputData.stepIndex ?? 0,
+                    );
                   }
                 }
 
@@ -2536,7 +2543,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     if (effectiveOutputProcessors.length === 0) recordProcessedChunk(clientChunk);
                     trackOpenReasoning(clientChunk, openReasoningIds);
                     const marks = await publishObjectFor(clientChunk);
-                    await emitChunkEvent(pubsub, runId, clientChunk, undefined, marks);
+                    // With no output processors the chunk is final as the model sent it.
+                    await emitChunkEvent(pubsub, runId, clientChunk, publishesFinal || undefined, marks);
                   }
                 }
 

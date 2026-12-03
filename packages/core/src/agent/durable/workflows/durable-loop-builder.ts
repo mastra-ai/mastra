@@ -1310,11 +1310,13 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             if (pubsub && !tripwire && finishResult.titleForStream) {
               const title = await finishResult.titleForStream;
               if (title && initData.state?.threadId) {
-                await emitChunkEvent(pubsub, state.runId, {
-                  type: 'data-thread-title',
-                  data: { threadId: initData.state.threadId, title },
-                  transient: true,
-                });
+                // Marked processed: plain writes the title through the finish writer, past the output processors.
+                await emitChunkEvent(
+                  pubsub,
+                  state.runId,
+                  { type: 'data-thread-title', data: { threadId: initData.state.threadId, title }, transient: true },
+                  true,
+                );
               }
             }
 
