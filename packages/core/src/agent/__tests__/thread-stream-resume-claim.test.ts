@@ -622,6 +622,7 @@ describe('thread identity on durable execution claims', () => {
     // Nothing else reached the follower once the run let go of the thread.
     expect(follower.statuses()).toEqual(['suspended', 'success']);
     expect(follower.errors()).toEqual([]);
+    expect(follower.texts()).toEqual(registrations.length === 1 ? [ANSWER] : [ANSWER, ANSWER]);
   }, 30_000);
 
   // A resume that cannot move the lease to its claim is refused before it dispatches, and a later resume still finishes
@@ -870,40 +871,57 @@ describe('thread identity on durable execution claims', () => {
   // A slow transfer answers after the lease it committed may already have run out. The resume times its renewal from
   // when it asked for the lease, so it notices the lapse at once and takes the lease back, instead of finding it gone
   // at its first renewal and aborting the run as having lost its lease.
-  it('a resume whose lease transfer answers after the moved lease expired keeps the lease and finishes', async () => {
-    const c = await cluster({ approval: true });
-    const api = await c.boot('api', { workers: false });
-    await c.boot('worker', { workers: true });
-    const { runId, parkedOwner } = await parkRun(c, api);
-    let slowed = false;
-    api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
-      if (slowed || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
-      slowed = true;
-      const transferred = await transfer();
-      // The reply arrives once the lease the transfer committed has expired.
-      await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), {
-        timeout: 5 * LEASE_TTL_MS,
-        interval: 5,
+  // A late reply's lease is not trusted, so the resume asks for the lease again. A read of the owner that gets no answer
+  // says nothing about another run, so it asks again just the same.
+  it.each(['the owner read answers', 'the owner read gets no answer'] as const)(
+    'a resume whose lease transfer answers after the moved lease expired retakes the lease and finishes when %s',
+    async ownerRead => {
+      const c = await cluster({ approval: true });
+      const api = await c.boot('api', { workers: false });
+      await c.boot('worker', { workers: true });
+      const { runId, parkedOwner } = await parkRun(c, api);
+      const leaseRead = Promise.withResolvers<void>();
+      let slowed = false;
+      api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
+        if (slowed || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
+        slowed = true;
+        const transferred = await transfer();
+        // The reply arrives once the lease the transfer committed has expired.
+        await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), {
+          timeout: 5 * LEASE_TTL_MS,
+          interval: 5,
+        });
+        // Held past one renewal interval, so the resume's read of the owner gives up.
+        if (ownerRead === 'the owner read gets no answer') api.connection.holdLeaseRead = leaseRead.promise;
+        return transferred;
+      };
+
+      c.closeTools();
+      const acquiredBefore = api.connection.acquireAnswers.length;
+      const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+      api.connection.holdLeaseRead = undefined;
+      leaseRead.resolve();
+      await vi.waitFor(() => expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']), {
+        timeout: 10_000,
       });
-      return transferred;
-    };
+      expect(slowed).toBe(true);
+      await vi.waitFor(async () =>
+        expect(ownerGeneration(await c.leaseOwner())).toBe(c.executions[1]!.claim!.generation),
+      );
+      // Renewal counts from the retake that answered in time, so the lease holds without the run taking it back again.
+      expect(api.connection.acquireAnswers.slice(acquiredBefore).filter(answer => isRetakeOwner(answer.owner))).toEqual(
+        [],
+      );
 
-    c.closeTools();
-    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
-    await vi.waitFor(() => expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']), {
-      timeout: 10_000,
-    });
-    expect(slowed).toBe(true);
-    await vi.waitFor(async () =>
-      expect(ownerGeneration(await c.leaseOwner())).toBe(c.executions[1]!.claim!.generation),
-    );
-
-    c.openTools();
-    await resumed.done;
-    expect(resumed.text()).toEqual([ANSWER]);
-    expect(resumed.parts.filter(part => part.type === 'error' || part.type === 'abort')).toEqual([]);
-    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
-  }, 30_000);
+      c.openTools();
+      await resumed.done;
+      expect(resumed.text()).toEqual([ANSWER]);
+      expect(resumed.parts.filter(part => part.type === 'error' || part.type === 'abort')).toEqual([]);
+      expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+      await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+    },
+    30_000,
+  );
 
   // The same slow transfer, answered after the moved lease expired, so the resume does not trust it, and it cannot get
   // a lease it can trust either. It must not dispatch beside a run that may hold the thread: it is refused with the
