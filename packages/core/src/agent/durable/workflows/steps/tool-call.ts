@@ -2192,7 +2192,7 @@ export function createDurableToolCallStep() {
           const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
           // Only a positive signal counts, as for the processing below: a missing status says nothing.
           afterRun =
-            hasRunEnded(runId) ||
+            hasRunEnded(runId, mastra as Mastra | undefined) ||
             (await hasRunEndedInStorage(mastra as Mastra | undefined, runId)) ||
             (await isRunParkedInStorage(mastra as Mastra | undefined, runId));
           if (entry?.outputProcessors?.length === 0) {
