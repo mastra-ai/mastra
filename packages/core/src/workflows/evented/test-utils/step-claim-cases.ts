@@ -10,6 +10,7 @@ import { Mastra } from '../../../mastra';
 import type { MastraStorage } from '../../../storage';
 import { WorkflowsStorage } from '../../../storage/domains/workflows/base';
 import type { WorkflowRunHeader } from '../../../storage/domains/workflows/journal';
+import type { StepResult } from '../../types';
 import { createStep, createWorkflow } from '..';
 
 const Num = z.object({ n: z.number() });
@@ -150,25 +151,45 @@ async function endRunBeforeClaim(storage: MastraStorage, endedStatus: 'success' 
 }
 
 /**
- * Runs `first` then `second` on storage v2 and returns the store's reads of `first`'s stored result
- * (`loadWorkflowRunSteps` calls naming it), and how `second`'s start marked `first`. With
- * `via: 'default'`, `appendWorkflowRunEntriesContinuing` runs the base class default on the same
- * store, as on a store that doesn't override it.
+ * Runs `first` on storage v2, then `second` (`chain`) or the parallel entry of `a` and `b`
+ * (`parallel`), and returns the store's reads of `first`'s stored result (`loadWorkflowRunSteps`
+ * calls naming it), the `appendWorkflowRunEntriesContinuing` calls, and `first` as stored while
+ * its successor ran. A leaf start marks `first` in its running write; a control entry prunes it
+ * by name. With `via: 'default'`, `appendWorkflowRunEntriesContinuing` runs the base class
+ * default on the same store, as on a store that doesn't override it.
  */
-async function predecessorReadsFor(storage: MastraStorage, via: 'store' | 'default') {
+async function predecessorReadsFor(storage: MastraStorage, via: 'store' | 'default', shape: 'chain' | 'parallel') {
+  const store = (await storage.getStore('workflows'))!;
+  let runId = '';
+  let firstWhileSuccessorRan: StepResult<any, any, any, any> | undefined;
   const step = (id: string) =>
     createStep({ id, inputSchema: Num, outputSchema: Num, execute: async ({ inputData }) => inputData });
-  const workflow = createWorkflow({
-    id: `step-claim-predecessor-${via}`,
+  // Read before the run ends: its end marks every finished step continued.
+  const successor = (id: string) =>
+    createStep({
+      id,
+      inputSchema: Num,
+      outputSchema: Num,
+      execute: async ({ inputData }) => {
+        const stored = await store.loadWorkflowRun({ workflowName: workflow.id, runId, successfulSteps: 'full' });
+        firstWhileSuccessorRan ??= stored!.steps.first as StepResult<any, any, any, any>;
+        return inputData;
+      },
+    });
+  const builder = createWorkflow({
+    id: `step-claim-predecessor-${shape}-${via}`,
     inputSchema: Num,
     outputSchema: Num,
     options: { storageVersion: 2 },
-  })
-    .then(step('first'))
-    .then(step('second'))
-    .commit();
+  }).then(step('first'));
+  const workflow =
+    shape === 'chain'
+      ? builder.then(successor('second')).commit()
+      : builder
+          .parallel([successor('a'), successor('b')])
+          .then(createStep({ id: 'join', inputSchema: z.any(), outputSchema: Num, execute: async () => ({ n: 0 }) }))
+          .commit();
 
-  const store = (await storage.getStore('workflows'))!;
   const reads = vi.spyOn(store, 'loadWorkflowRunSteps');
   const continuing = vi.spyOn(store, 'appendWorkflowRunEntriesContinuing');
   if (via === 'default') {
@@ -180,16 +201,12 @@ async function predecessorReadsFor(storage: MastraStorage, via: 'store' | 'defau
   await mastra.startWorkers();
   try {
     const run = await workflow.createRun();
+    runId = run.runId;
     expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'success' });
-    const stored = await store.loadWorkflowRun({
-      workflowName: workflow.id,
-      runId: run.runId,
-      successfulSteps: 'full',
-    });
     return {
       predecessorReads: reads.mock.calls.filter(([args]) => args.stepIds.includes('first')).length,
-      continued: continuing.mock.calls.map(([args]) => args.continued),
-      first: stored!.steps.first,
+      continuing: continuing.mock.calls.map(([args]) => args),
+      first: firstWhileSuccessorRan,
     };
   } finally {
     await mastra.stopWorkers();
@@ -243,21 +260,46 @@ export function describeStepClaimCases({
       },
     );
 
-    // A step's start marks its predecessor continued. The dispatch holds the predecessor as a stub,
-    // and its stored result used to be loaded only to be written back marked.
+    // A step's start, or a control entry after it, marks its predecessor continued. The dispatch
+    // holds the predecessor as a stub, and its stored result used to be loaded only to be written
+    // back marked. Stores with step guards override `appendWorkflowRunEntriesContinuing`; the
+    // `default` runs show what a guarded store that doesn't would do.
     describe.skipIf(!stepGuards)('marking the predecessor when a step starts', () => {
+      const markedFirst = { status: 'success', output: { n: 0 }, metadata: { __continuationStarted: true } };
+
       it('does not read the predecessor stored result on a store that marks it itself', async () => {
-        const { predecessorReads, continued, first } = await predecessorReadsFor(getStorage(), 'store');
+        const { predecessorReads, continuing, first } = await predecessorReadsFor(getStorage(), 'store', 'chain');
         expect(predecessorReads).toBe(0);
-        expect(continued).toEqual([{ stepId: 'first', eventId: first!.metadata!.startedBy }]);
-        expect(first).toMatchObject({ status: 'success', output: { n: 0 }, metadata: { __continuationStarted: true } });
+        expect(continuing).toEqual([
+          expect.objectContaining({
+            steps: { second: expect.objectContaining({ status: 'running' }) },
+            continued: { stepId: 'first', eventId: first!.metadata!.startedBy },
+          }),
+        ]);
+        // Marked by `second`'s start: the run's end marks every finished step too.
+        expect(first).toMatchObject(markedFirst);
       });
 
       it('reads it once through the default of a store that does not', async () => {
-        const { predecessorReads, continued, first } = await predecessorReadsFor(getStorage(), 'default');
-        expect(continued).toEqual([{ stepId: 'first', eventId: first!.metadata!.startedBy }]);
+        const { predecessorReads, continuing, first } = await predecessorReadsFor(getStorage(), 'default', 'chain');
+        expect(continuing).toEqual([
+          expect.objectContaining({ continued: { stepId: 'first', eventId: first!.metadata!.startedBy } }),
+        ]);
         expect(predecessorReads).toBe(1);
-        expect(first).toMatchObject({ status: 'success', output: { n: 0 }, metadata: { __continuationStarted: true } });
+        expect(first).toMatchObject(markedFirst);
+      });
+
+      it('prunes the predecessor of a control entry by name, without reading its stored result', async () => {
+        const { predecessorReads, continuing, first } = await predecessorReadsFor(getStorage(), 'store', 'parallel');
+        expect(predecessorReads).toBe(0);
+        expect(continuing).toEqual([
+          expect.objectContaining({
+            steps: {},
+            continued: { stepId: 'first', eventId: first!.metadata!.startedBy },
+            completionGuard: { eventId: first!.metadata!.startedBy, pruneOnly: true },
+          }),
+        ]);
+        expect(first).toMatchObject(markedFirst);
       });
     });
   });
