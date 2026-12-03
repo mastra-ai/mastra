@@ -393,6 +393,77 @@ describe('Knowledge semantic search over sequence items', () => {
       }
     });
 
+    it.each(['during indexing', 'in the same flush'] as const)(
+      'keeps repairing a live item when vector deletion is unavailable and an item is removed %s',
+      async when => {
+        knowledge = new Knowledge({
+          storage,
+          scopes: { ...knowledgeMemoryScopes(), 'docs:$orgId': {} },
+          tools: true,
+          vector,
+          embedder: conceptEmbedder(embedder),
+          importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+        });
+        (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+        const host = knowledge.importers!.host;
+        const started = await host.startRun('b1');
+        if (started.status === 'skipped') throw new Error('skipped');
+        const flush = async (seq: number, ops: Parameters<typeof knowledgeImporterFlushDigest>[0]['ops']) =>
+          host.flush({
+            runId: started.runId,
+            generation: started.generation,
+            seq,
+            digest: await knowledgeImporterFlushDigest({ ops }),
+            ops,
+          });
+        await flush(1, [{ op: 'upsert', item: { sourceId: 'general', title: 'General', body: '', sequence: {} } }]);
+        const first = [message('m1', 'Customer wants money back'), message('m2', 'Courier lost the parcel')];
+        if (when === 'in the same flush') await flush(2, first);
+        // Like Astra: the store can't delete vectors by id.
+        vector.failDeletes = true;
+        const upsert = vector.upsert.bind(vector);
+        let overlapped = false;
+        vector.upsert = async input => {
+          if (!overlapped && input.ids?.some(id => id.startsWith('item:'))) {
+            overlapped = true;
+            // While the outer flush embeds, a newer flush edits m2 (and, during indexing, removes m1).
+            await flush(
+              when === 'during indexing' ? 3 : 4,
+              when === 'during indexing'
+                ? [
+                    { op: 'removeSequenceItem', sequence: 'general', externalId: 'm1' },
+                    message('m2', 'Holiday rota posted'),
+                  ]
+                : [message('m2', 'Holiday rota posted')],
+            );
+          }
+          return upsert(input);
+        };
+        await flush(
+          when === 'during indexing' ? 2 : 3,
+          when === 'during indexing'
+            ? first
+            : [{ op: 'removeSequenceItem', sequence: 'general', externalId: 'm1' }, message('m2', 'Refund issued')],
+        );
+        expect(overlapped).toBe(true);
+
+        const rows = [...vector.indexes.values()].flatMap(index => [...index.rows.entries()]);
+        const items = await store.sequences!.getItemsByExternalId({
+          sequenceId: (await store.getPageByPath({
+            scopeId: (await store.getScopesByAddress(['docs:acme']))[0]!.id,
+            path: ['feed', 'general'],
+            read: 'all',
+          }))!.id,
+          externalIds: ['m2'],
+        });
+        const m2 = items.get('m2')!;
+        const v = rows.find(([id]) => id === `item:${m2.sequenceId}/${m2.id}`)![1];
+        // Axis 2 is holiday: m2's vector follows its edit, not the text the outer flush embedded.
+        expect(v.indexOf(Math.max(...v))).toBe(2);
+        expect(warnings.some(w => w.includes('deleteVectors is not supported'))).toBe(true);
+      },
+    );
+
     it('embeds a flush of items in one batch after commit, and searches them by meaning', async () => {
       const batches: number[] = [];
       const base = conceptEmbedder(embedder);

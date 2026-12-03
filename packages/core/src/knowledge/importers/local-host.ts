@@ -435,16 +435,30 @@ export function createLocalKnowledgeImporterHost(
           externalIds: job.externalIds,
         });
         for (let repairs = 0; items.size; repairs++) {
-          await semantic.indexItems(job.sequenceId, [...items.values()]);
+          const batch = [...items.values()];
+          await semantic.indexItems(job.sequenceId, batch).catch(error => {
+            // Every live item stored and only the cleanup of gone ones failed: warn and keep repairing.
+            if ((error as { knowledgeStoredItems?: number }).knowledgeStoredItems !== batch.length) throw error;
+            writer.warn(
+              `Knowledge importer: removing vectors of removed items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+            );
+          });
           const latest = await sequences.getItemsByExternalId({
             sequenceId: job.sequenceId,
             externalIds: [...items.keys()],
           });
           const removed = [...items].filter(([id]) => !latest.get(id) || latest.get(id)?.deletedAt);
-          await semantic.removeItems(
-            job.sequenceId,
-            removed.map(([, item]) => item.id),
-          );
+          // A store that can't delete vectors (Astra) must not stop the repair of live items below.
+          await semantic
+            .removeItems(
+              job.sequenceId,
+              removed.map(([, item]) => item.id),
+            )
+            .catch(error =>
+              writer.warn(
+                `Knowledge importer: removing vectors of ${removed.length} removed items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+              ),
+            );
           const changed = new Map(
             [...items].flatMap(([id, indexed]) => {
               const item = latest.get(id);
