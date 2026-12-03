@@ -266,7 +266,7 @@ jobs:
     needs: publish-e2e-registry
     name: E2E light suites
     runs-on: starsling-ubuntu-26.04
-    timeout-minutes: 226
+    timeout-minutes: 228
     permissions:
       contents: read
       id-token: write
@@ -321,6 +321,7 @@ jobs:
       - name: Extract E2E registry snapshot
         id: registry
         if: ${{ !cancelled() }}
+        timeout-minutes: 1
         shell: bash
         run: |
           [ "$FIRST" = success ] || [ "$RETRY" = success ]
