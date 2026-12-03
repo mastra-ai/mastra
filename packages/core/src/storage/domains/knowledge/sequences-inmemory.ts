@@ -315,6 +315,11 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     const { orderBy } = sequence;
     const key = keyOf(input.sequenceId, input.externalId);
     const stored = this.#s.items.get(key);
+    // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
+    if (stored?.deletedAt && !input.restore) return { status: 'ignored', reason: 'deleted', item: copy(stored) };
+    if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
+      return { status: 'ignored', reason: 'stale', item: copy(stored) };
+    }
     const position = orderBy === 'position' ? await this.#position(input, stored) : null;
     const fields = {
       occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
@@ -341,11 +346,8 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       this.#s.items.set(key, item);
       return { status: 'created', item: copy(item) };
     }
-    if (stored.deletedAt && !input.restore) return { status: 'ignored', reason: 'deleted', item: copy(stored) };
-    if (!stored.deletedAt) {
-      if (sameKnowledgeSequenceItem(stored, input, position)) return { status: 'unchanged', item: copy(stored) };
-      if (isStaleKnowledgeSequenceEdit(stored, input))
-        return { status: 'ignored', reason: 'stale', item: copy(stored) };
+    if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
+      return { status: 'unchanged', item: copy(stored) };
     }
     this.#checkParent(input.sequenceId, input.externalId, fields.externalParentId);
     const item = { ...stored, ...fields, deletedAt: null, version: stored.version + 1 };

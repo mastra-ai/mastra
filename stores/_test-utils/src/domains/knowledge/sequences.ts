@@ -796,6 +796,29 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(dated).toMatchObject({ status: 'created', item: { occurredAt: at(3) } });
       });
 
+      it('keeps a replayed after placement in place, and ignores an older edit to a key another item now holds', async () => {
+        const { put, ids } = await positioned();
+        await put('a');
+        await put('x', { editedAt: at(1) });
+        await put('b', { after: 'a' });
+        expect(await ids()).toEqual(['a', 'b', 'x']);
+        const moved = await put('x', { after: 'a', editedAt: at(2) });
+        expect(moved).toMatchObject({ status: 'updated' });
+        expect(await ids()).toEqual(['a', 'x', 'b']);
+        await put('c', { after: 'a' });
+        expect(await ids()).toEqual(['a', 'c', 'x', 'b']);
+        expect(await put('x', { after: 'a', editedAt: at(2) })).toMatchObject({ status: 'unchanged' });
+        expect(await ids()).toEqual(['a', 'c', 'x', 'b']);
+
+        const old = moved.status === 'updated' ? moved.item.position! : '';
+        await put('y', { position: 'zz', editedAt: at(1) });
+        // x holds the key y asks for; the edit is older than y's, so it is stale, not a clash.
+        expect(await put('y', { position: old, editedAt: at(0) })).toMatchObject({
+          status: 'ignored',
+          reason: 'stale',
+        });
+      });
+
       it('takes an explicit position key, and refuses a bad key, two placements, or an unknown anchor', async () => {
         const { put, ids } = await positioned();
         await put('x', { position: 'm' });

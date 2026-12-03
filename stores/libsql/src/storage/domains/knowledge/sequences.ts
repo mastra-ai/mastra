@@ -454,6 +454,13 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       checkKnowledgeSequenceItemInput(input, sequence);
       const { orderBy } = sequence;
       const stored = await this.#item(tx, input.sequenceId, input.externalId);
+      // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
+      if (stored?.deletedAt && !input.restore) {
+        return { status: 'ignored' as const, reason: 'deleted' as const, item: stored };
+      }
+      if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
+        return { status: 'ignored' as const, reason: 'stale' as const, item: stored };
+      }
       const position = orderBy === 'position' ? await this.#position(tx, input, stored) : null;
       const content = knowledgeSequenceItemContent(input);
       const fields = [
@@ -480,13 +487,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         });
         return { status: 'created' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
       }
-      if (stored.deletedAt && !input.restore)
-        return { status: 'ignored' as const, reason: 'deleted' as const, item: stored };
-      if (!stored.deletedAt) {
-        if (sameKnowledgeSequenceItem(stored, input, position)) return { status: 'unchanged' as const, item: stored };
-        if (isStaleKnowledgeSequenceEdit(stored, input)) {
-          return { status: 'ignored' as const, reason: 'stale' as const, item: stored };
-        }
+      if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
+        return { status: 'unchanged' as const, item: stored };
       }
       await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
       await tx.execute({

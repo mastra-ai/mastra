@@ -731,6 +731,16 @@ export async function knowledgeSequenceItemPosition(
     }
     return input.position;
   }
+  // A replay of a relative placement (same edit time, same item) keeps its key, even if items arrived around it since.
+  if (
+    (input.after !== undefined || input.before !== undefined) &&
+    stored?.position &&
+    !stored.deletedAt &&
+    input.editedAt &&
+    sameKnowledgeSequenceItem(stored, input, stored.position)
+  ) {
+    return stored.position;
+  }
   for (const side of ['after', 'before'] as const) {
     const anchor = input[side];
     if (anchor === undefined) continue;
