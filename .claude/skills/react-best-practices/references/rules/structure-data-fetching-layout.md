@@ -10,7 +10,7 @@ tags: structure, data-fetching, layout, skeleton, loading, composition, hosts
 When a screen needs data, split it in two:
 
 1. A **layout component** — pure, no data, no hooks. It only positions named slots (`header`, `sidebar`, `content`, …) at the right place in the DOM. In `playground-ui` it is the root of the compound domain component (`structure-domain-components-no-fetch`).
-2. The **host component** — a page in Studio (`packages/playground`), Platform, or an MCP app. It owns the query (a `@mastra/react/hooks/<domain>` hook, never one from `@mastra/playground-ui`) and branches on the four query states in order: skeletons while loading, an error state, an empty state when the query settles without data, or the resolved domain parts.
+2. The **host component** — a page in Studio (`packages/playground`), Platform, or an MCP app. It owns the query (a `@mastra/react/hooks/<domain>` hook, never one from `@mastra/playground-ui`) and branches on the four query states in order: skeletons while the query is pending, an error state, an empty state when the query completed without a result, or the resolved domain parts.
 
 Domain components in `playground-ui` never fetch; the fetching side of this rule always lives in the host.
 
@@ -87,9 +87,9 @@ export function AgentOverviewLayout({ header, tools }: AgentOverviewLayoutProps)
 import { useAgent } from '@mastra/react/hooks/agents';
 
 function AgentOverviewPage({ agentId }: { agentId: string }) {
-  const { data: agent, isLoading, error } = useAgent({ agentId });
+  const { data: agent, isPending, error } = useAgent({ agentId });
 
-  if (isLoading) {
+  if (isPending) {
     return <AgentOverview header={<AgentOverview.HeaderSkeleton />} tools={<AgentOverview.ToolsSkeleton />} />;
   }
 
@@ -110,7 +110,7 @@ function AgentOverviewPage({ agentId }: { agentId: string }) {
 ### Guidelines
 
 - **Layout components are dumb.** Slot props are `ReactNode`; no hooks, no data types, no `isLoading` prop. If the layout needs to know about loading, the branching is in the wrong place. An optional slot (`tools?: ReactNode`) takes no space when a host omits it or passes an empty node (`null`, `false`, e.g. `tools={show && <Tools />}`): no reserved column, no gap.
-- **Branch per state, not per slot.** Use early returns in the fixed order `isLoading` → `error` → no data → resolved (see `structure-early-return-render-branches`) to pick a whole set of slot contents; avoid an `isLoading ? … : …` ternary in every slot, and never write `isLoading || !data` in one guard.
+- **Branch per state, not per slot.** Use early returns in the fixed order `isPending` → `error` → no data → resolved (see `structure-early-return-render-branches`) to pick a whole set of slot contents; avoid an `isLoading ? … : …` ternary in every slot, and never write `isLoading || !data` in one guard.
 - **Domain parts receive resolved data.** `AgentOverview.Header` takes `agent`, not `agent | undefined` — absence is handled by the host's branch (see `types-no-null`, `structure-derive-dont-duplicate`).
 - **Each domain part has a matching skeleton** with the same footprint, so the slot keeps its size across states.
 - **Independent data per slot:** if slots fetch independently, the host renders one small host component per slot that owns its own query and picks the skeleton or the resolved part, instead of hoisting one loading state over the whole layout. These per-slot components live in the host, never in `playground-ui`; the domain layout still positions them.

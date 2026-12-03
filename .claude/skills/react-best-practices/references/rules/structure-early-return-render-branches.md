@@ -55,9 +55,9 @@ function ThingPanel({ itemId, isDetailOpen }: ThingPanelProps) {
 
 ```tsx
 function PanelBody({ itemId, isDetailOpen }: { itemId: string; isDetailOpen: boolean }) {
-  const { data: items, isLoading, error } = useItems(itemId);
+  const { data: items, isPending, error } = useItems(itemId);
 
-  if (isLoading) return <Skeleton />;
+  if (isPending) return <Skeleton />;
   if (error) return <ErrorState error={error} />;
   if (!items || items.length === 0) return <EmptyState titleSlot="No items yet" />;
   if (isDetailOpen) return <Detail items={items} />;
@@ -77,12 +77,14 @@ function ThingPanel({ itemId, isDetailOpen }: ThingPanelProps) {
 
 A component that owns a query MUST branch on its four states with early returns, in this order, each with its own UI:
 
-1. `isLoading` → skeleton, with the same footprint as the resolved UI
+1. `isPending` → skeleton, with the same footprint as the resolved UI
 2. `error` → error state
-3. no data (`undefined`, or an empty collection the view has nothing to show for) → empty state
+3. no data — the query completed without a result (`null`/`undefined`, or an empty collection the view has nothing to show for) → empty state
 4. resolved data → the real UI, whose children receive non-optional data
 
-Never merge the empty case into the loading guard. When a query settles without data (an unknown id, a hook that resolves to nothing, a disabled query), `isLoading || !data` keeps the skeleton up forever instead of telling the user there is nothing. Don't drop the error branch either: an error must render its own state, not fall through to the empty state.
+Use `isPending`, not `isLoading`, for the first branch. `isPending` stays true until the query has data or an error: while it loads, and also before it runs (disabled, or paused offline). In TanStack Query v5, `isLoading` is `isPending && isFetching`, so it is `false` for a query that hasn't run, which then falls through to the empty state and shows "not found" before any request. The empty state is only for a query that completed without a result. Don't mount a query owner before its inputs exist either: narrow at the caller (`client-request-dedupe`) so a disabled query doesn't sit on a skeleton.
+
+Never merge the empty case into the loading guard. When a query completes without data (an unknown id, a hook that resolves to `null`), `isLoading || !data` keeps the skeleton up forever instead of telling the user there is nothing. Don't drop the error branch either: an error must render its own state, not fall through to the empty state.
 
 ```tsx
 // Incorrect: an unknown agent shows a skeleton forever, and errors are never shown
@@ -90,18 +92,18 @@ if (isLoading || !agent) return <AgentOverviewSkeleton />;
 return <AgentOverviewContent agent={agent} />;
 
 // Correct
-if (isLoading) return <AgentOverviewSkeleton />;
+if (isPending) return <AgentOverviewSkeleton />;
 if (error) return <ErrorState error={error} />;
 if (!agent) return <EmptyState titleSlot="Agent not found" />;
 return <AgentOverviewContent agent={agent} />;
 ```
 
-Prefer colocating the query with the branch that renders its result. The component that calls `useQuery` or a data hook owns that hook's `isLoading` and `error` states; do not spread query props into a child just so the child can rediscover loading/error responsibility.
+Prefer colocating the query with the branch that renders its result. The component that calls `useQuery` or a data hook owns that hook's pending and error states; do not spread query props into a child just so the child can rediscover loading/error responsibility.
 
-If a parent must call the query because multiple sibling regions share the data, that parent is the data owner. It should branch on `isLoading`, `error`, and missing data before rendering ready children, then pass those children only the data and view flags they can render.
+If a parent must call the query because multiple sibling regions share the data, that parent is the data owner. It should branch on `isPending`, `error`, and missing data before rendering ready children, then pass those children only the data and view flags they can render.
 
 Hooks must run before the first branch, so if the body component owns the query hook, it handles its own loading/error/empty guards above the ready branch. Lifting the wrapper to the parent is the same idea — wherever it lives, it appears once.
 
 This applies only to **mutually exclusive** views. When regions coexist in the layout — `<Panel><Detail /><List /></Panel>` — do not hoist one skeleton over both; let each child own its loading state (a skeleton colocated inside `<Detail />` / `<List />`). A top-level early return there would wrongly hide siblings.
 
-Smell: the component's `return` is `a ? <X/> : b ? <Y/> : <Z/>`, or the same layout shell (`<Panel>`, `<Card>`, `<Layout>`) is repeated across several `return`s. Lift the shell out and branch the body. Also a smell: `isLoading || !data` in one guard, or a query owner with no `error` branch or no empty branch.
+Smell: the component's `return` is `a ? <X/> : b ? <Y/> : <Z/>`, or the same layout shell (`<Panel>`, `<Card>`, `<Layout>`) is repeated across several `return`s. Lift the shell out and branch the body. Also a smell: `isLoading || !data` in one guard, `isLoading` as the first branch of a query owner (use `isPending`), or a query owner with no `error` branch or no empty branch.
