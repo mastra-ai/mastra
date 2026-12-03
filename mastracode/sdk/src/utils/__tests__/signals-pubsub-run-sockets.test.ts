@@ -73,6 +73,22 @@ describe.runIf(process.platform !== 'win32')('run topic sockets', () => {
     expect(runSockets(rootDir)).toEqual([]);
   });
 
+  it('leaves no socket file behind for a process that only observed an ended run', async () => {
+    const rootDir = createRoot();
+    const observer = createSignalsPubSub(RESOURCE, { rootDir });
+    cleanups.push(() => observer.close());
+
+    // An observer never calls clearTopic: only the run's own publisher does.
+    const runId = randomUUID();
+    const topics = [`agent.stream.${runId}`, `agent.control.${runId}`, `agent.control.${runId}.ack`];
+    const onEvent = () => {};
+    for (const topic of topics) await observer.subscribe(topic, onEvent);
+    expect(runSockets(rootDir)).toHaveLength(3);
+
+    for (const topic of topics) await observer.unsubscribe(topic, onEvent);
+    await waitFor(() => runSockets(rootDir).length === 0, "the observer's sockets to close");
+  });
+
   it("still delivers a run's stream to a reader in another process until the run ends", async () => {
     const rootDir = createRoot();
     const runner = createSignalsPubSub(RESOURCE, { rootDir });
