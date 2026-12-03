@@ -1048,6 +1048,55 @@ describe('a processor that rewrites tool errors', () => {
   }, 60_000);
 });
 
+describe('which streams of a resumed run are produced', () => {
+  // A resume that passes its own output processors, or that resumes a run whose start passed them, has closures only
+  // this process holds: the new stream stays relayed.
+  it.each([
+    { how: 'a resume that passes its own output processors', atStart: false, atResume: true },
+    { how: 'a resume of a run whose start passed them', atStart: true, atResume: false },
+  ])(
+    '$how opens a relayed stream',
+    async ({ atStart, atResume }) => {
+      const c = await cluster({ toolCalls: 0, approval: true });
+      const api = await c.boot('api', { workers: false });
+      await c.boot('worker', { workers: true });
+      const session = await c.boot('session', { workers: false });
+      const follower = await follow(session.agent, c.threadId);
+      c.openTools();
+      const passThrough = { id: 'pass', processOutputStream: async ({ part }: any) => part };
+
+      const { runId } = await startRun(api.agent, c.threadId, atStart ? { outputProcessors: [passThrough] } : {});
+      await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+      // Resumed in another process, so the new stream is a new decision.
+      await drain(
+        await session.agent.approveToolCall({
+          runId,
+          toolCallId: 'call-step-0',
+          ...(atResume ? { outputProcessors: [passThrough] } : {}),
+        }),
+      ).done;
+      await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']));
+      const registrations = c.threadEvents().filter(event => event.type === 'run-registered');
+      expect(registrations.map(event => event.process)).toEqual(['api', 'session']);
+      expect(registrations[1]!.data.mode).toBeUndefined();
+      // The resuming process relays its stream; no producer writes it.
+      const resumedParts = streamParts(c).filter(event => event.data.streamId === registrations[1]!.data.streamId);
+      expect(resumedParts.length).toBeGreaterThan(0);
+      for (const part of resumedParts) {
+        expect({ process: part.process, produced: String(part.data.sourceId).startsWith('exec:') }).toEqual({
+          process: 'session',
+          produced: false,
+        });
+      }
+      // Not asserted: when the first stream was relayed too, the starting process's record continues across the
+      // suspension and relays the resumed segment as well, so followers get the answer twice. Both relays predate
+      // produced runs.
+      expect(follower.texts()).toContain(ANSWER);
+    },
+    60_000,
+  );
+});
+
 describe('work queued behind a produced run with the starting process alive', () => {
   // The process that ended the run publishes its end while the starting process may still read the run. Until the
   // local record ends, the thread stays active there, and a message queued behind the run waits for that end.
