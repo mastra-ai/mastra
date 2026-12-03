@@ -54,6 +54,26 @@ export function useRecentAuditEvents(
   return useQuery(recentAuditEventsQueryOptions(useFactory(factoryProjectId), group, limit, actorIds));
 }
 
+/** The board's recent activity: who filed and moved its cards, with a profile for each of `actorIds`. */
+export function boardActivityQueryOptions(factory: Factory | undefined, board: string, actorIds: readonly string[]) {
+  return recentAuditEventsQueryOptions(factory, `board-${board}-activity`, 200, actorIds);
+}
+
+/**
+ * The board's recent activity. `actorIds` are the people the board's filters name; while they are unknown
+ * (`undefined`) nothing is read, since the activity is keyed by them and would download twice.
+ */
+export function useBoardActivity(
+  factoryProjectId: string | undefined,
+  board: string,
+  actorIds: readonly string[] | undefined,
+): UseQueryResult<WireAuditPage> {
+  return useQuery({
+    ...boardActivityQueryOptions(useFactory(factoryProjectId), board, actorIds ?? []),
+    enabled: actorIds !== undefined,
+  });
+}
+
 export function sessionActivityQueryOptions(
   factory: Factory | undefined,
 ): UseQueryOptions<SessionActivityResponse, Error, SessionActivityResponse, QueryKey> {

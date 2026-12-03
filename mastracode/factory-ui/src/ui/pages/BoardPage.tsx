@@ -8,8 +8,8 @@ import { useSidebarHeaderSlots } from '../domains/chat/components/useSidebarHead
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 import type { BoardKind } from '@mastra/playground-ui/domains/factory';
 import type { FactoryProject } from '../domains/workspaces/services/github';
-import { BoardNavigationProvider, BoardContent } from '@mastra/playground-ui/domains/factory';
-import { useBoardHost } from './board/useBoardHost';
+import { BoardNavigationProvider } from '@mastra/playground-ui/domains/factory';
+import { HostedBoard } from './board/HostedBoard';
 import { useRouterBoardNavigation } from './board/useRouterBoardNavigation';
 import { BoardLoadingSkeleton } from '../domains/factory/components/BoardLoadingSkeleton';
 import { LoadErrorState } from '../ui/LoadErrorState';
@@ -66,28 +66,27 @@ function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) 
       />
     );
   }
-  return <InstalledBoard factory={factory} definition={definition} />;
+  return <InstalledBoard factory={factory} definition={definition} boards={catalog.data} />;
 }
 
-function InstalledBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
+interface InstalledBoardProps {
+  factory: FactoryProject;
+  definition: InstalledBoardInfo;
+  boards: readonly InstalledBoardInfo[];
+}
+
+function InstalledBoard(props: InstalledBoardProps) {
   // Before the host's hooks: a board without a repository reads none of its sources.
-  if (factory.repositories.length === 0) return <ConnectRepositoryEmptyState factoryId={factory.id} />;
-  return <LinkedBoard factory={factory} definition={definition} />;
+  if (props.factory.repositories.length === 0) return <ConnectRepositoryEmptyState factoryId={props.factory.id} />;
+  return <LinkedBoard {...props} />;
 }
 
-function LinkedBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
+function LinkedBoard({ factory, definition, boards }: InstalledBoardProps) {
   const kind = definition.id;
   const navigation = useRouterBoardNavigation(factory.id, kind);
-  const host = useBoardHost(factory, definition);
   return (
     <BoardNavigationProvider value={navigation}>
-      <BoardContent
-        key={`${factory.id}:${kind}`}
-        factoryProjectId={factory.id}
-        kind={kind}
-        definition={definition}
-        host={host}
-      />
+      <HostedBoard key={`${factory.id}:${kind}`} factory={factory} definition={definition} boards={boards} />
     </BoardNavigationProvider>
   );
 }

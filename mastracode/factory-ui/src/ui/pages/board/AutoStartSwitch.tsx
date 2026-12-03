@@ -1,8 +1,6 @@
 import type { InstalledPhaseInfo } from '@mastra/client-js';
+import { StartsToggle, onItsOwn, startsText, withAutoStart } from '@mastra/playground-ui/domains/factory';
 import { useBoardQuery, useSaveBoardMutation } from '@mastra/react/hooks/factory';
-import { withAutoStart } from '../rules/board-draft';
-import { onItsOwn, startsText } from '../rules/phase-summary';
-import { StartsToggle } from './starts-toggle';
 
 /**
  * How a phase starts, switched from the board itself: the change saves the board at once. When someone saved the board
@@ -34,12 +32,10 @@ export function AutoStartSwitch({
       autoStart={autoStart}
       starts={startsText({ autoStart, autoStartWhen })}
       toggle={autoStart ? onItsOwn('Start automatically', autoStartWhen) : 'Start automatically'}
-      pending={save.isPending}
-      failed={save.isError}
       onChange={
         editable
           ? on =>
-              save.mutate(
+              save.mutateAsync(
                 {
                   name: board.name,
                   description: board.description,

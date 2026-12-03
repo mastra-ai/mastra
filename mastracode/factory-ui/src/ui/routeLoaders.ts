@@ -9,8 +9,10 @@ import { providersQueryOptions } from '../hooks/use-providers';
 import { factoriesQueryOptions } from '../hooks/useFactories';
 import {
   boardCatalogQueryOptions,
+  boardDecisionsQueryOptions,
   factoryDecisionHistoryQueryOptions,
   intakeRoutesQueryOptions,
+  prefetchBoardContent,
   sessionActivityQueryOptions,
   sessionWorkItemsQueryOptions,
   workItemActivityQueryOptions,
@@ -32,7 +34,7 @@ import { sessionRowsQueryOptions } from '../hooks/useSessionRows';
 import { threadMessagesQueryOptions } from '../hooks/useAgentControllerThreadMessages';
 import { userSessionQueryOptions } from '../hooks/useWorkspaces';
 import { AGENT_CONTROLLER_ID } from './domains/chat/services/constants';
-import { boardDecisionsQueryOptions, prefetchBoardContent } from '@mastra/playground-ui/domains/factory';
+import { boardPhasesRequestFromSearch } from '@mastra/playground-ui/domains/factory';
 import { linkedSessionRepository } from './domains/factory/hooks/useSessionRepository';
 import { activityDepth, DEFAULT_ACTIVITY_PERIOD } from './domains/factory/periodActivity';
 import { ruleDecisionGroup } from './domains/factory/ruleDecisionGroups';
@@ -135,9 +137,10 @@ export const prefetchBoard: Prefetch = (services, { params, request }) => {
   const { queryClient, api } = services;
   // The board's reads leave with the Factory list, not once it answers: waiting to hear a
   // repository is linked would start every board a round trip later.
+  const board = params.boardId ?? DEFAULT_BOARD_ID;
   prefetchBoardContent(queryClient, api.mastra.getFactory(factoryId), {
-    board: params.boardId ?? DEFAULT_BOARD_ID,
-    searchParams: new URL(request.url).searchParams,
+    board,
+    view: boardPhasesRequestFromSearch(board, new URL(request.url).searchParams),
   });
   whenFactoryListed(services, factoryId, factory => {
     if (!hasLinkedRepository(factory)) return;

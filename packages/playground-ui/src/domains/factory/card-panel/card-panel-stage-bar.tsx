@@ -1,6 +1,11 @@
 import { BUSY_CARD_MOVE_REFUSAL } from '@internal/factory-contract';
 import type { InstalledBoardInfo, InstalledPhaseInfo, WorkItem } from '@mastra/client-js';
-import { useCardSessions } from '@mastra/react/hooks/factory';
+import {
+  useBoardCatalog,
+  useCardSessions,
+  useItemDecisions,
+  useTransitionWorkItemMutation,
+} from '@mastra/react/hooks/factory';
 
 import {
   CardStageBar as SharedCardStageBar,
@@ -8,14 +13,15 @@ import {
   canMoveTo,
   installedPhaseName,
   phaseIconKind,
-  useItemDecisions,
-  useBoardItems,
+  useCardMoves,
 } from '..';
 import type { CardStagePhase, PullRequestSubscription } from '..';
 import { elapsedLabel } from '../session';
 import { cardStages, enteredCurrentStageAt, stageBlockReason, stageDescription } from './card-stage-bar';
 import type { StageStep } from './card-stage-bar';
 import { toast } from '@/ds/components/Toaster';
+
+const NO_BOARDS: readonly InstalledBoardInfo[] = [];
 
 export function CardPanelStageBar({
   item,
@@ -38,11 +44,13 @@ export function CardPanelStageBar({
   openContext?: string;
 }) {
   const { effectByItem } = useItemDecisions(factoryProjectId);
-  const { move, evaluatingStages } = useBoardItems({
-    factoryProjectId: factoryProjectId,
+  const catalog = useBoardCatalog(factoryProjectId);
+  const transition = useTransitionWorkItemMutation(factoryProjectId, currentUserId);
+  const { move } = useCardMoves({
+    boards: catalog.data ?? NO_BOARDS,
     kind: board.id,
     items: sessionItems,
-    currentUserId,
+    transition: transition.mutateAsync,
     onFailure: message => toast.error(message),
   });
   const cardSessions = useCardSessions(factoryProjectId);
@@ -72,7 +80,7 @@ export function CardPanelStageBar({
       previous={neighbour(stages.previous)}
       next={neighbour(stages.next)}
       enteredAt={enteredAt}
-      moving={evaluatingStages.has(item.id)}
+      moving={transition.pendingTransitions.some(pending => pending.itemId === item.id)}
       elapsed={elapsedLabel}
       onMove={stage => move(item.id, stage)}
     />

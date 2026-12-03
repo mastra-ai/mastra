@@ -1,35 +1,47 @@
-import type { WorkItem } from '@mastra/client-js';
-import { useBoardCatalog, useDeleteWorkItemMutation, useTransitionWorkItemMutation } from '@mastra/react/hooks/factory';
+import type { TransitionOutcome, WorkItem } from '@mastra/client-js';
 
 import { useRef, useState } from 'react';
 import type { BoardKind, BoardStageId } from '..';
 import type { DragPayload } from '../board';
 import { boardLoop, boardOf, itemBoard, pullRequestMayEnter } from '../card';
+import type { BoardInfo } from '../card';
+
+/** A card's move as the host sends it: to `stage` of `board`, for `cause`. */
+export interface CardTransition {
+  item: WorkItem;
+  board: string;
+  stage: string;
+  cause?: string;
+  /** Asks the server to run the card's current phase again. */
+  reenter?: boolean;
+}
 
 interface MoveOptions {
   /** What the server records as the reason for the move; a drag says so, a card button does not. */
   cause?: string;
 }
 
-/** The moves that rewrite a board's persisted cards, for a caller that holds the cards it acts on. */
-export function useBoardItems({
-  factoryProjectId,
+/**
+ * The moves a person makes on the cards the caller holds: gated by each card's board, sent through
+ * the host's `transition`, and why the server refused one, per card.
+ */
+export function useCardMoves({
+  boards,
   kind,
-  currentUserId,
-  onFailure,
   items: all,
+  transition,
+  onFailure,
 }: {
-  factoryProjectId: string | undefined;
+  /** The catalog's boards: a card's board decides where it may go. */
+  boards: readonly BoardInfo[];
   kind: BoardKind;
   /** The cards to act on: the ones the caller shows, and the ones holding a session. */
   items: readonly WorkItem[];
-  currentUserId?: string;
+  /** Sends a move; answers how the server took it. */
+  transition: (move: CardTransition) => Promise<TransitionOutcome>;
   /** Where a failure goes when no card is on screen to carry it, e.g. the search palette. */
   onFailure?: (message: string) => void;
 }) {
-  const catalog = useBoardCatalog(factoryProjectId);
-  const transition = useTransitionWorkItemMutation(factoryProjectId, currentUserId);
-  const remove = useDeleteWorkItemMutation(factoryProjectId);
   const [transitionReasons, setTransitionReasons] = useState<Record<string, string>>({});
   const movingRef = useRef<Set<string>>(new Set());
 
@@ -50,16 +62,13 @@ export function useBoardItems({
       setTransitionReasons(current => ({ ...current, [item.id]: reason }));
       onFailure?.(reason);
     };
-    // `mutateAsync`, because the search palette closes on select: react-query
-    // drops the callbacks passed to `mutate` once the caller unmounts.
-    void transition
-      .mutateAsync({
-        item,
-        board: toBoard,
-        stage: toStage,
-        cause: options.cause ?? 'card_action',
-        ...(item.stages.length === 1 && item.stages[0] === toStage ? { reenter: true } : {}),
-      })
+    void transition({
+      item,
+      board: toBoard,
+      stage: toStage,
+      cause: options.cause ?? 'card_action',
+      ...(item.stages.length === 1 && item.stages[0] === toStage ? { reenter: true } : {}),
+    })
       .then(result => {
         if (result.status === 'rejected') refused(result.reason);
       })
@@ -69,10 +78,9 @@ export function useBoardItems({
 
   const move = (id: string, toStage: string, options: MoveOptions = {}) => {
     const item = all.find(candidate => candidate.id === id);
-    // Held in a ref, not in mutation state: two clicks can land in the same render
-    // and otherwise queue the same move twice.
+    // Held in a ref, not in state: two clicks can land in the same render and otherwise queue the same move twice.
     if (!item || movingRef.current.has(id)) return;
-    const definition = boardOf(catalog.data, item);
+    const definition = boardOf(boards, item);
     if (!pullRequestMayEnter(definition, item, toStage)) return;
     // Only a board without a pull request loop is held to its declared moves here; the server judges the rest.
     if (boardLoop(definition) === undefined) {
@@ -99,13 +107,5 @@ export function useBoardItems({
     move(payload.id, toStage, { cause });
   };
 
-  return {
-    mutationError: [transition, remove].find(mutation => mutation.isError)?.error,
-    evaluatingStages: new Map(transition.pendingTransitions.map(({ itemId, stage }) => [itemId, stage])),
-    transitionReasons,
-    move,
-    moveToBoard,
-    remove: (id: string) => remove.mutate(id),
-    handleDrop,
-  };
+  return { transitionReasons, move, moveToBoard, handleDrop };
 }

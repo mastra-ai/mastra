@@ -1,15 +1,22 @@
 import type { WorkItem } from '@internal/factory-contract';
 import type { InstalledBoardInfo } from '@mastra/client-js';
-import { useRunQueue } from '@mastra/react/hooks/factory';
+import {
+  useBoardCatalog,
+  useBoardDecisions,
+  useRunQueue,
+  useTransitionWorkItemMutation,
+} from '@mastra/react/hooks/factory';
 import type { ReactNode } from 'react';
 
-import { cardControls, currentItemStage, useBoardDecisions, useBoardItems } from '..';
+import { cardControls, currentItemStage, useCardMoves } from '..';
 import { emptyThreadClass } from '../session/empty-thread-state';
 import { Button } from '@/ds/components/Button';
 import { Logo } from '@/ds/components/Logo';
 import { Notice } from '@/ds/components/Notice';
 import { toast } from '@/ds/components/Toaster';
 import { Txt } from '@/ds/components/Txt';
+
+const NO_BOARDS: readonly InstalledBoardInfo[] = [];
 
 /** What a card's draft shows before its first message: the card and the moves it can make. */
 export function CardDraftEmptyState({
@@ -63,18 +70,20 @@ export function CardDraftActions({
 }) {
   const decisions = useBoardDecisions(factoryProjectId);
   const queuePosition = useRunQueue(factoryProjectId).data?.queued.find(run => run.workItem?.id === item.id)?.position;
-  const items = useBoardItems({
-    factoryProjectId,
+  const catalog = useBoardCatalog(factoryProjectId);
+  const transition = useTransitionWorkItemMutation(factoryProjectId, currentUserId);
+  const items = useCardMoves({
+    boards: catalog.data ?? NO_BOARDS,
     kind: board.id,
     items: [item],
-    currentUserId,
+    transition: transition.mutateAsync,
     onFailure: message => toast.error(message),
   });
   const { actions } = cardControls({
     item,
     definition: board,
     columnStage: currentItemStage(item, board) ?? board.initialPhase,
-    evaluatingStage: items.evaluatingStages.get(item.id),
+    evaluatingStage: transition.pendingTransitions.find(pending => pending.itemId === item.id)?.stage,
     transitionReason: items.transitionReasons[item.id],
     decision: decisions.effectByItem.get(item.id),
     queuePosition,

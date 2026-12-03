@@ -5,8 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { releaseBoard } from '../../e2e/ui/board-catalog';
 import { server } from '../../e2e/ui/msw-server';
 import { renderHookWithProviders, waitForMutationsIdle } from '../../e2e/ui/render';
-import { useBoardComposer, useBoardItems } from '@mastra/playground-ui/domains/factory';
+import { useBoardComposer, useCardMoves } from '@mastra/playground-ui/domains/factory';
+import type { BoardKind } from '@mastra/playground-ui/domains/factory';
 import { MemoryRouter } from 'react-router';
+import { useBoardWrites } from '../ui/pages/board/useBoardWrites';
 import { useRouterBoardNavigation } from '../ui/pages/board/useRouterBoardNavigation';
 import type { WorkItem } from '@internal/factory-contract';
 
@@ -34,6 +36,12 @@ const item: WorkItem = {
 };
 const wireItem = { ...item, factoryProjectId: 'fp-1', externalSource: null };
 
+/** A board's moves on `item`, sent through the host's writes. */
+function useMoves(kind: BoardKind) {
+  const { writes } = useBoardWrites('fp-1', undefined);
+  return useCardMoves({ boards: [releaseBoard], kind, items: [item], transition: writes.transition });
+}
+
 describe('custom board operations', () => {
   beforeEach(() => {
     server.use(http.get('*/web/factory/projects/:id/boards', () => HttpResponse.json({ boards: [releaseBoard] })));
@@ -42,9 +50,7 @@ describe('custom board operations', () => {
   it.each(['shipping', 'shipped', 'execute'])('does not dispatch a drag to undeclared destination %s', async stage => {
     const transition = vi.fn(() => HttpResponse.json({}));
     server.use(http.post('*/web/factory/projects/:id/work-items/:itemId/transition', transition));
-    const { result, client } = renderHookWithProviders(() =>
-      useBoardItems({ factoryProjectId: 'fp-1', kind: 'release', items: [item] }),
-    );
+    const { result, client } = renderHookWithProviders(() => useMoves('release'));
     await waitForMutationsIdle(client);
     act(() =>
       result.current.handleDrop({ kind: 'work-item', id: item.id, fromStage: 'queued', ownerKind: 'free' }, stage),
@@ -68,9 +74,7 @@ describe('custom board operations', () => {
       });
     });
     server.use(http.post('*/web/factory/projects/:id/work-items/:itemId/transition', transition));
-    const { result, client } = renderHookWithProviders(() =>
-      useBoardItems({ factoryProjectId: 'fp-1', kind, items: [item] }),
-    );
+    const { result, client } = renderHookWithProviders(() => useMoves(kind));
     await waitForMutationsIdle(client);
     act(() =>
       result.current.handleDrop(
@@ -91,7 +95,9 @@ describe('custom board operations', () => {
         return HttpResponse.json({ workItem: wireItem });
       }),
     );
-    const { result } = renderHookWithProviders(() => useBoardComposer('fp-1', releaseBoard));
+    const { result } = renderHookWithProviders(() =>
+      useBoardComposer(releaseBoard, useBoardWrites('fp-1', undefined).writes),
+    );
     await act(() => result.current.submit('queued', item.title));
     expect(body).toEqual({ board: 'release', title: item.title });
   });
@@ -108,9 +114,7 @@ describe('custom board operations', () => {
           });
         }),
       );
-      const { result, client } = renderHookWithProviders(() =>
-        useBoardItems({ factoryProjectId: 'fp-1', kind: 'release', items: [item] }),
-      );
+      const { result, client } = renderHookWithProviders(() => useMoves('release'));
       await waitForMutationsIdle(client);
       act(() => result.current.move(item.id, 'preparing'));
       await waitFor(() => expect(result.current.transitionReasons[item.id]).toBe(code));
