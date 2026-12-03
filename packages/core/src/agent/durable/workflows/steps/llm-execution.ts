@@ -833,7 +833,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
           }),
         );
         if (pubsub) {
-          await emitChunkEvent(pubsub, runId, feedbackSignal.toDataPart());
+          // Marked processed: plain enqueues signal parts past the output processors.
+          await emitChunkEvent(pubsub, runId, feedbackSignal.toDataPart(), true);
         }
       }
       const initialEchoes = signalRegistry?.initialSignalEchoes?.splice(0) ?? [];
@@ -894,7 +895,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       );
       if (pubsub) {
         for (const signal of [...initialEchoes, ...admittedSignals]) {
-          await emitChunkEvent(pubsub, runId, signal.toDataPart());
+          // Marked processed: plain enqueues signal parts past the output processors.
+          await emitChunkEvent(pubsub, runId, signal.toDataPart(), true);
         }
       }
       // Mirror Agent: later iterations continue the same assistant message behind a step-start

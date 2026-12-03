@@ -421,6 +421,15 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
     return emitChunkEvent(runtime.pubsub, runtime.runId, chunk as any);
   }
 
+  /**
+   * Publish a signal part the loop drained into the transcript. Plain enqueues signal parts past the
+   * output processors, so they are final as produced and go out marked processed.
+   */
+  #emitSignalPart(runtime: DurableLoopRuntime, chunk: unknown): void | Promise<void> {
+    if (!runtime.pubsub) return;
+    return emitChunkEvent(runtime.pubsub, runtime.runId, chunk as any, true);
+  }
+
   // ── Step factories ─────────────────────────────────────────────────────
   // Tools and model are resolved from Mastra at runtime; the workflow is
   // created once at startup and reused for all runs.
@@ -473,7 +482,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             drainPendingSignals,
             rotateResponseMessageId: sealMessageId => list().rotateResponseMessageId(sealMessageId),
             addSignal: signal => list().addSignal(signal),
-            emitChunk: chunk => this.emitChunk(rt, chunk),
+            emitChunk: chunk => this.#emitSignalPart(rt, chunk),
             sealMessageId: execOutput.messageId,
             // Durable's shipped contract: drain is best-effort — redelivery
             // re-runs this site and signals stay queued on failure.
@@ -911,7 +920,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             drainPendingSignals,
             rotateResponseMessageId: () => list().rotateResponseMessageId(),
             addSignal: signal => list().addSignal(signal),
-            emitChunk: chunk => this.emitChunk(rt, chunk),
+            emitChunk: chunk => this.#emitSignalPart(rt, chunk),
             // Durable's shipped contract: drain is best-effort — redelivery
             // re-runs this site and signals stay queued on failure.
             errorPolicy: 'best-effort',
