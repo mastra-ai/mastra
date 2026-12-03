@@ -78,6 +78,43 @@ const items = (n: number, label: string) =>
 const formula = (n: number) => 1 + 2 * Math.ceil(n / PG_SEQUENCE_ITEM_CHUNK);
 
 describe('PostgreSQL bulk sequence item writes', () => {
+  it('refuses an invalid held-parent ID while committing report-mode siblings', async () => {
+    const sequenceId = await sequence('held-parent-encoding-report');
+    const bad = { ...items(1, 'bad-held')[0]!, externalParentId: 'missing\u0000parent' };
+    const results = await store.sequences!.upsertItems({
+      sequenceId,
+      parents: 'hold',
+      refusals: 'report',
+      items: [...items(1, 'before'), bad, ...items(1, 'after')],
+    });
+    expect(results.map(result => result.status)).toEqual(['created', 'refused', 'created']);
+    expect(results[1]).toMatchObject({
+      status: 'refused',
+      error: { name: 'KnowledgeSequenceItemInvalidError', field: 'pendingParentId' },
+    });
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items
+        .map(item => item.externalId)
+        .sort(),
+    ).toEqual(['after-0', 'before-0']);
+  });
+
+  it('rolls back siblings when a held-parent ID cannot be stored in default mode', async () => {
+    const sequenceId = await sequence('held-parent-encoding-throw');
+    await expect(
+      store.sequences!.upsertItems({
+        sequenceId,
+        parents: 'hold',
+        items: [
+          ...items(1, 'before'),
+          { ...items(1, 'bad-held')[0]!, externalParentId: 'missing\u0000parent' },
+          ...items(1, 'after'),
+        ],
+      }),
+    ).rejects.toThrow();
+    expect((await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items).toEqual([]);
+  });
+
   it('reads each item once while replanning a dense batch of encoding refusals', async () => {
     const sequenceId = await sequence('dense-encoding-refusals');
     const input = items(40, 'dense').map(item => ({ ...item, body: 'bad\u0000body' }));

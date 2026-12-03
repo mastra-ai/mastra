@@ -177,6 +177,7 @@ async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemBat
     const text = [
       item.externalId,
       item.externalParentId,
+      item.pendingParentId,
       item.type,
       item.title,
       item.body,
@@ -199,6 +200,7 @@ function unstorableField(item: KnowledgeSequenceItemRecord): string | undefined 
   for (const [field, value] of Object.entries({
     externalId: item.externalId,
     externalParentId: item.externalParentId,
+    pendingParentId: item.pendingParentId,
     type: item.type,
     title: item.title,
     body: item.body,
