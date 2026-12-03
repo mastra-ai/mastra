@@ -53,7 +53,9 @@ import { useBoardPhasesQuery } from './use-work-items';
  * error or the loaded part from `status`.
  */
 export type ScreenState<Data, Failure = FactoryRequestError> =
-  { status: 'pending' } | { status: 'error'; error: Failure } | { status: 'success'; data: Data };
+  | { status: 'pending' }
+  | { status: 'error'; error: Failure }
+  | { status: 'success'; data: Data };
 
 /** The model packs a phase panel offers, as far as they are known. */
 export type BoardModelPacksState =
