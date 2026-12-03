@@ -38,6 +38,21 @@ describe('thinkingProviderOptions', () => {
     expect(thinkingProviderOptions('mastra/anthropic/claude-3-5-haiku', 'high')).toBeUndefined();
   });
 
+  // The gateway's chat effort tops out at `xhigh`; the native options keep `max` for clients that read them.
+  it('asks a Gateway-routed model for at most xhigh in the OpenRouter format', () => {
+    expect(thinkingProviderOptions('mastra/anthropic/claude-sonnet-4-6', 'max')).toEqual({
+      anthropic: { thinking: { type: 'adaptive', display: 'summarized' }, effort: 'max' },
+      openrouter: { reasoning: { effort: 'xhigh' } },
+    });
+    expect(thinkingProviderOptions('mastra/openai/gpt-5.6', 'max')).toEqual({
+      openai: { reasoningEffort: 'max' },
+      openrouter: { reasoning: { effort: 'xhigh' } },
+    });
+    expect(thinkingProviderOptions('mastra/deepseek/deepseek-r1', 'max')).toEqual({
+      openrouter: { reasoning: { effort: 'xhigh' } },
+    });
+  });
+
   it('uses the OpenRouter format for other Gateway-routed models', () => {
     expect(thinkingProviderOptions('mastra/deepseek/deepseek-r1', 'medium')).toEqual({
       openrouter: { reasoning: { effort: 'medium' } },

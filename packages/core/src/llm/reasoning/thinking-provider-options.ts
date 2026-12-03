@@ -4,7 +4,7 @@ import { resolveGoogleThinkingConfig } from './gemini-thinking';
 import { MASTRA_GATEWAY_PREFIX, normalizeAnthropicModelId, stripMastraGatewayPrefix } from './model-ids';
 import { runThinkingLevel } from './thinking';
 import type { ActiveThinkingLevel, ThinkingLevelSetting } from './thinking';
-import { isThinkingAdapterProvider, thinkingRequestFormatFor } from './thinking-request';
+import { isThinkingAdapterProvider, openRouterReasoning, thinkingRequestFormatFor } from './thinking-request';
 
 export type ThinkingProviderOptionsRecord = Record<string, Record<string, JSONValue>>;
 
@@ -48,7 +48,7 @@ export function thinkingProviderOptions(
     if (!native || !modelId.startsWith(MASTRA_GATEWAY_PREFIX)) return native;
     // The gateway's chat endpoint reads only OpenRouter's `reasoning` and translates it for each
     // provider. Its Anthropic client, used with a custom fetch, still reads the native key.
-    return { ...native, openrouter: { reasoning: { effort: runLevel } } };
+    return { ...native, openrouter: openRouterReasoning(runLevel) };
   }
 
   const format = thinkingRequestFormatFor(modelId);

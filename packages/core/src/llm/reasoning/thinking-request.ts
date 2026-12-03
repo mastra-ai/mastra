@@ -15,9 +15,14 @@ const LOW_TO_HIGH: readonly ActiveThinkingLevel[] = ['low', 'medium', 'high'];
 const sendReasoningEffort = (reasoningEffort: ActiveThinkingLevel): ThinkingProviderOptions => ({ reasoningEffort });
 const ENABLE_REASONING: ThinkingProviderOptions = { reasoning: { enabled: true } };
 
+/** OpenRouter's `reasoning` for a level. Its effort, also read by the Mastra gateway, tops out at `xhigh`. */
+export function openRouterReasoning(effort: ActiveThinkingLevel): ThinkingProviderOptions {
+  return { reasoning: { effort: effort === 'max' ? 'xhigh' : effort } };
+}
+
 const OPENROUTER_FORMAT: ThinkingRequestFormat = {
   optionsKey: 'openrouter',
-  sendEffort: effort => ({ reasoning: { effort } }),
+  sendEffort: openRouterReasoning,
   enableThinking: ENABLE_REASONING,
 };
 
