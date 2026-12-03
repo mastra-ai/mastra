@@ -1,5 +1,15 @@
 # @mastra/auth-workos
 
+## 1.7.1
+
+### Patch Changes
+
+- Fixed WorkOS sign-in and session refresh. `@mastra/auth-workos` now uses an AuthKit session release that serializes the `Date` timestamps the WorkOS SDK returns, so sessions seal and reseal correctly and a refreshed user stays signed in instead of being reported as unauthenticated. ([#32063](https://github.com/mastra-ai/mastra/pull/32063))
+
+  Fixes #32053.
+
+- Fix `handleCallback` failing with "Data is not JSON serializable" when sealing the AuthKit session cookie. The WorkOS SDK returns `Date` objects for the user's `createdAt`, `updatedAt` and `lastSignInAt` fields, which the AuthKit session sealer rejects; these are now normalized to ISO strings before the session is sealed. ([#31652](https://github.com/mastra-ai/mastra/pull/31652))
+
 ## 1.7.1-alpha.1
 
 ### Patch Changes

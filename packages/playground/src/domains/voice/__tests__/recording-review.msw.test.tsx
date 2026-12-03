@@ -5,7 +5,13 @@ import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LiveKitRecordingReview } from '../components/livekit-recording-review';
-import { recordedTrace, recordingEnabledPackages, readyRecording, unavailableRecording } from './fixtures/recording';
+import {
+  recordedFullTrace,
+  recordedTrace,
+  recordingEnabledPackages,
+  readyRecording,
+  unavailableRecording,
+} from './fixtures/recording';
 import { TraceSpanPanel } from '@/domains/traces/components/trace-span-panel';
 import { emptyScorers } from '@/pages/traces/__tests__/fixtures/traces';
 import { TestLinkProvider } from '@/test/link-provider';
@@ -35,13 +41,13 @@ describe('LiveKitRecordingReview', () => {
         http.get(`${BASE_URL}/api/system/packages`, () => HttpResponse.json(recordingEnabledPackages)),
         http.get(`${BASE_URL}/api/scores/scorers`, () => HttpResponse.json(emptyScorers)),
         http.get(`${BASE_URL}/voice/livekit/recordings/:traceId`, () => HttpResponse.json(readyRecording)),
+        // The panel loads the trace it shows.
+        http.get(`${BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(recordedFullTrace)),
       );
       renderWithProviders(
         <TestLinkProvider>
           <TraceSpanPanel
             traceId={recordedTrace.traceId}
-            spans={recordedTrace.spans}
-            isLoadingSpans={false}
             selectedSpanId={null}
             onSpanSelect={() => {}}
             onClose={() => {}}

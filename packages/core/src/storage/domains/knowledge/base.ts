@@ -484,6 +484,14 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     scopeId?: string;
     limit?: number;
   }): Promise<Record<string, KnowledgePage[]>>;
+  /**
+   * Source page ids (distinct, any order, unfiltered: core-internal) of body links with a `ref` in
+   * `refs` that resolved to a page in `toPageIds`. Core uses it to find the pages that link to a
+   * namesake by name, without reading the bodies of the pages that link to it by id or path.
+   *
+   * @experimental
+   */
+  listPageBodyLinkSourcesByRef?(input: { refs: string[]; toPageIds: string[] }): Promise<string[]>;
 
   /**
    * Applies `writes` in one transaction with the end state, activity rows and versions of making

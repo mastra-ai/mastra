@@ -50,13 +50,27 @@ function parse(template: string): Segment[] {
   return segments;
 }
 
-function expression(body: string): Segment[] {
+/** The variable names of an RFC 6570 template, in order of appearance. */
+export function uriTemplateVariables(template: string): string[] {
+  const names: string[] = [];
+  for (const [, body] of template.matchAll(/\{([^}]*)\}/g)) {
+    for (const { name } of variableSpecs(body!).specs) if (!names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+function variableSpecs(body: string): { operator: string; specs: { name: string; exploded: boolean }[] } {
   const operator = '+#./;?&'.includes(body[0] ?? '') ? body[0]! : '';
   const specs = body
     .slice(operator.length)
     .split(',')
     .map(spec => ({ name: spec.replace(/[*]|:\d*$/g, '').trim(), exploded: spec.includes('*') }))
     .filter(spec => spec.name);
+  return { operator, specs };
+}
+
+function expression(body: string): Segment[] {
+  const { operator, specs } = variableSpecs(body);
   switch (operator) {
     case '':
       return [run(encoded, 1)];
