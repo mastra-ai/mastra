@@ -145,6 +145,34 @@ const PG_SEQUENCE_ITEM_COLUMNS = [
 /** PostgreSQL binds up to 65,535 parameters a statement; chunks stay at 100 rows, far under it. */
 export const PG_SEQUENCE_ITEM_CHUNK = Math.min(100, Math.floor(65_535 / PG_SEQUENCE_ITEM_COLUMNS.length));
 
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * A batch writes only each item's final row, so a mutation PostgreSQL can't store (a NUL in text
+ * or JSON) could be replaced before SQL sees it. Casting the fields of each such mutation raises the
+ * error a write of it alone would, and the batch rolls back.
+ */
+async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemUpsertResult[]): Promise<void> {
+  for (const { status, item } of results) {
+    if ((status !== 'created' && status !== 'updated') || !JSON.stringify(item).includes('\\u0000')) continue;
+    const text = [
+      item.externalId,
+      item.externalParentId,
+      item.type,
+      item.title,
+      item.body,
+      item.author?.sourceId,
+      item.author?.name,
+      item.writtenBy,
+    ].join('');
+    await tx.one('SELECT $1::text, $2::jsonb, $3::jsonb', [
+      text,
+      JSON.stringify(item.links),
+      item.properties ? JSON.stringify(item.properties) : null,
+    ]);
+  }
+}
+
 /**
  * The results with each item's last written state replaced by its row as stored (jsonb orders
  * object keys), so a result matches what a later read returns.
@@ -537,9 +565,16 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
           for (const row of rows)
             nearest[Number(row.i) - 1]!.push({ position: row.position, externalId: row.externalId });
+          // The outer ORDER BY keeps requests apart but not the rows within one: put each nearest first.
+          nearest.forEach((rows, i) =>
+            rows.sort((a, b) =>
+              requests[i]!.side === 'after' ? cmp(a.position, b.position) : cmp(b.position, a.position),
+            ),
+          );
           return nearest;
         },
       });
+      await refuseUnstorable(tx, results);
       const stored = await this.#write(
         tx,
         writes.map(write => write.item),
