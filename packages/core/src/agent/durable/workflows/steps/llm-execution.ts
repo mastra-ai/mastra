@@ -2852,6 +2852,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 !outputStream.error
               ) {
                 const finalization = await objectAccumulator.finalize(finishReason as MastraFinishReason);
+                // Validation can be slow (async refinements). A cancellation that arrived meanwhile ends
+                // the step as an abort, through the catch below, as on plain: the caller no longer waits
+                // for the answer, so neither its result nor a validation failure is reported.
+                if (executionAbortSignal?.aborted) {
+                  const abortError = new Error('The run was cancelled while its answer was validated');
+                  abortError.name = 'AbortError';
+                  throw abortError;
+                }
                 // A validation (or truncation) failure under errorStrategy 'strict' fails the step, as on
                 // the plain engine (D1). finalize() returns the error itself, so the step needs no
                 // isStructuredOutputError lookup to tell it from a provider error. Like plain, it goes to
