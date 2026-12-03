@@ -2,6 +2,22 @@
 '@mastra/core': patch
 ---
 
-Durable agents now resolve their model, instructions, workspace and memory at the same time when they prepare a run, then their input, output and error processors at the same time, so preparation waits for the slowest of them instead of their sum.
+Durable agents now prepare a run faster: the dynamic `model`, `instructions`, `workspace` and `memory` functions run at the same time, then the `inputProcessors`, `outputProcessors` and `errorProcessors` functions. One of these functions must not rely on another having run first, or on a request context key that another one writes. Set such keys before you call the agent.
 
-Dynamic configuration functions of a durable agent can therefore run at the same time. One must not depend on another having run first, for example by reading a request context value that another one writes. A `workspace` function with its filesystem and sandbox resolvers, a `memory` function or an `instructions` function can now run even when model resolution fails; no thread is created in that case.
+```ts
+// Before: the workspace function relied on a key the instructions function wrote
+const agent = new Agent({
+  instructions: async ({ requestContext }) => {
+    requestContext.set('tenant', await lookupTenant());
+    return 'You are a helpful assistant.';
+  },
+  workspace: ({ requestContext }) => workspaces[requestContext.get('tenant')],
+  // ...
+});
+
+// After: set the key before the call
+requestContext.set('tenant', await lookupTenant());
+await durableAgent.stream('Hello', { requestContext });
+```
+
+A `workspace` function with its filesystem and sandbox resolvers, a `memory` function or an `instructions` function can now run even when the model fails to resolve. No thread is created in that case.
