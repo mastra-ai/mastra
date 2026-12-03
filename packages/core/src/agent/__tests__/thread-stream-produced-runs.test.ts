@@ -1000,7 +1000,32 @@ describe('followers of a produced run with the starting process alive', () => {
     expect(types.slice(types.indexOf('abort') + 1)).toEqual(['thread-run-status']);
     expect(follower.texts()).toEqual([]);
   }, 60_000);
+});
 
+describe('a produced run that fails in a step', () => {
+  // A step that throws ends the run in workflow.fail. On a fenced store settle writes the error part and the end; on
+  // one without, the worker that handled the failure does (covered with the starting process alive above).
+  it('on a store with run fencing gives followers one error part and one failed end, from the worker', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false, failToolResults: true });
+    await c.boot('worker', { workers: true, failToolResults: true });
+    const session = await c.boot('session', { workers: false, failToolResults: true });
+    const follower = await follow(session.agent, c.threadId);
+
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    api.kill();
+    c.openTools();
+
+    await expectEnds(c, [['worker', 'failed']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+    expect(follower.types()).toEqual(['start', 'step-start', 'tool-call', 'error', 'thread-run-status']);
+    const errors = streamParts(c).filter(event => event.data.part.type === 'error');
+    expect(errors.map(event => event.process)).toEqual(['worker']);
+  }, 60_000);
+});
+
+describe('work queued behind a produced run with the starting process alive', () => {
   // The process that ended the run publishes its end while the starting process may still read the run. Until the
   // local record ends, the thread stays active there, and a message queued behind the run waits for that end.
   it('a follow-up queued in the starting process starts once, after the local end, when the end arrives first', async () => {
