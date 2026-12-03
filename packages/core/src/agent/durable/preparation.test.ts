@@ -180,14 +180,17 @@ describe('durable preparation', () => {
     },
   ];
 
-  it.each(callers)('runs each dynamic resolver once per preparation for $caller', async ({ durable, prepare }) => {
-    const setup = createDynamicAgent({ durable });
+  it.each(callers)(
+    'runs each dynamic resolver once before and once after input processors for $caller',
+    async ({ durable, prepare }) => {
+      const setup = createDynamicAgent({ durable });
 
-    await prepare(setup);
+      await prepare(setup);
 
-    // Before preparation scopes: workspace 7, memory 10, inputProcessors 3.
-    expect(setup.calls).toEqual({ workspace: 1, memory: 1, inputProcessors: 1 });
-  });
+      // Before preparation scopes: workspace 7, memory 10, inputProcessors 3.
+      expect(setup.calls).toEqual({ workspace: 2, memory: 2, inputProcessors: 2 });
+    },
+  );
 
   it('gives the input and the LLM-request lanes the same instances of the configured processors', async () => {
     // A processor that keeps state per instance must see processInput and processLLMRequest on one object.
@@ -241,7 +244,8 @@ describe('durable preparation', () => {
     await prepareForDurableExecution({ agent, messages: 'Hello' });
 
     expect(lookups).toEqual([{ found: true, ids: ['lookup'] }]);
-    expect(callbackCalls).toBe(1);
+    // Once before input processors (the lookups share it) and once for tool assembly after them.
+    expect(callbackCalls).toBe(2);
   });
 
   it('runs a resolver again after it rejected', async () => {
@@ -344,8 +348,8 @@ describe('durable preparation', () => {
         if (factoryCalls === 1) await secondPreparationStarted.promise;
         return new Workspace({ id: `workspace-${factoryCalls}`, filesystem: new LocalFilesystem({ basePath }) });
       },
-      // Holds the second preparation before tool assembly, which resolves the workspace again,
-      // until the first one has finished and closed its scope.
+      // Holds the second preparation before tool assembly until the first one has finished and
+      // closed its scope. Tool assembly resolves the workspace once more for each preparation.
       inputProcessors: [
         {
           id: 'hold-second',
@@ -365,12 +369,14 @@ describe('durable preparation', () => {
       prepareForDurableExecution({ agent, messages: 'second turn', requestContext }),
     ]);
 
-    expect(factoryCalls).toBe(1);
+    // One shared resolution before input processors, then one tool assembly resolution each. If the
+    // first close dropped the second's scope, its tool assembly would resolve at every site.
+    expect(factoryCalls).toBe(3);
     expect(second.registryEntry.workspace).toBe(first.registryEntry.workspace);
 
     // Both scopes are closed now, so the next preparation on the object resolves afresh.
     const third = await prepareForDurableExecution({ agent, messages: 'third turn', requestContext });
-    expect(factoryCalls).toBe(2);
+    expect(factoryCalls).toBe(5);
     expect(third.registryEntry.workspace).not.toBe(first.registryEntry.workspace);
   });
 
@@ -418,6 +424,68 @@ describe('durable preparation', () => {
 
     expect(registryEntry.workspace).toBe(workspaces.b);
     expect(registryEntry.memory).toBe(memories.b);
+  });
+
+  // An input processor can route the request, for example to another tenant, by writing the
+  // context key that the workspace or memory function reads. The instructions and processors
+  // resolved before it keep the first choice; the tools assembled after it follow the new one.
+  const routeToTenantB: Processor = {
+    id: 'route-to-tenant-b',
+    processInput: async ({ messages, requestContext }) => {
+      requestContext?.set('tenant', 'b');
+      return messages;
+    },
+  };
+
+  it('assembles workspace tools from the workspace an input processor routed to', async () => {
+    const workspaces: Record<string, Workspace> = {
+      // Read-only, so it offers no write tool; tenant b's workspace does.
+      a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath, readOnly: true }) }),
+      b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
+    };
+    const agent = new Agent({
+      id: 'routed-workspace-agent',
+      name: 'Routed Workspace Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      workspace: ({ requestContext }) => workspaces[requestContext.get('tenant') as string],
+      inputProcessors: [routeToTenantB],
+    });
+    const requestContext = new RequestContext();
+    requestContext.set('tenant', 'a');
+
+    const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
+
+    expect(registryEntry.workspace).toBe(workspaces.a);
+    expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
+  });
+
+  it('assembles memory tools from the memory an input processor routed to', async () => {
+    const memories: Record<string, MockMemory> = {
+      a: new MockMemory(),
+      // Only tenant b's memory has working memory, so only it offers the working-memory tool.
+      b: new MockMemory({ enableWorkingMemory: true }),
+    };
+    const agent = new Agent({
+      id: 'routed-memory-agent',
+      name: 'Routed Memory Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      memory: ({ requestContext }) => memories[requestContext.get('tenant') as string]!,
+      inputProcessors: [routeToTenantB],
+    });
+    const requestContext = new RequestContext();
+    requestContext.set('tenant', 'a');
+
+    const { registryEntry } = await prepareForDurableExecution({
+      agent,
+      messages: 'Hello',
+      requestContext,
+      options: { memory: memoryOptions },
+    });
+
+    expect(registryEntry.memory).toBe(memories.a);
+    expect(Object.keys(registryEntry.tools)).toContain('updateWorkingMemory');
   });
 
   it("keeps a durable run's browser tools and processors on its own workspace while another request resolves another one", async () => {

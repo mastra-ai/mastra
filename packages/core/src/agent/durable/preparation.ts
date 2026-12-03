@@ -150,6 +150,8 @@ interface DurablePreparationAgent {
   ): Promise<LLMRequestProcessorOrWorkflow[]>;
   /** Shares dynamic resolutions for `requestContext` until the returned function is called. */
   __openPreparationScope?(requestContext: RequestContext): () => void;
+  /** Drops the shared resolutions of an open scope so the next ones see the current context. */
+  __resetPreparationScope?(requestContext: RequestContext): void;
 }
 
 /**
@@ -714,6 +716,10 @@ async function prepareInScope<OUTPUT>(
           });
         throw inputProcessorError;
       }
+    } finally {
+      // Input processors may have changed the context a workspace or memory function reads, so
+      // tool assembly resolves them again, as it did before preparation shared resolutions.
+      typedAgent.__resetPreparationScope?.(requestContext);
     }
   }
 

@@ -538,6 +538,10 @@ export class DurableAgent<
     return this.#wrappedAgent.__openPreparationScope(requestContext);
   }
 
+  override __resetPreparationScope(requestContext: any) {
+    return this.#wrappedAgent.__resetPreparationScope(requestContext);
+  }
+
   // --- Sub-agents ---
   override listAgents(options?: any) {
     return this.#wrappedAgent.listAgents(options);

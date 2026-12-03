@@ -2510,6 +2510,17 @@ export class Agent<
   }
 
   /**
+   * Drops what the open preparation scope of `requestContext` has resolved, keeping the scope
+   * open, so the next resolution runs again against the context as it is now. Durable
+   * preparation calls it after input processors ran: they are user code that may change the
+   * keys a workspace or memory function reads, and the tools assembled after them must see that.
+   * @internal
+   */
+  __resetPreparationScope(requestContext: RequestContext): void {
+    this.#preparationScopes.get(requestContext)?.resolutions.clear();
+  }
+
+  /**
    * Runs `resolve` once per open preparation scope of `requestContext` and shares its promise.
    * Without an open scope it returns what `resolve` returns, untouched: callers await it exactly
    * as they awaited the resolver before scopes existed, so code that depends on the order of
