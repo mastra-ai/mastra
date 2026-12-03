@@ -1058,6 +1058,25 @@ function withDefinedToolHooks<T extends { hooks?: ToolHooks | null }>(options: T
 const SLOW_TOOL_SOURCE_MS = 100;
 
 /**
+ * The entries of a request context, copied, so a preparation memo can tell whether the context
+ * was written since a resolution started. Undefined for an object that cannot list its entries,
+ * which then gets no memo.
+ */
+function contextEntriesOf(requestContext: RequestContext | undefined): Map<string, unknown> | undefined {
+  if (typeof requestContext?.entries !== 'function') return undefined;
+  return new Map(requestContext.entries() as Iterable<[string, unknown]>);
+}
+
+/** Whether two copies of a context's entries hold the same keys with the same values by identity. */
+function sameContextEntries(before: Map<string, unknown>, now: Map<string, unknown>): boolean {
+  if (before.size !== now.size) return false;
+  for (const [key, value] of now) {
+    if (!before.has(key) || !Object.is(before.get(key), value)) return false;
+  }
+  return true;
+}
+
+/**
  * Assistant messages in a delegating agent's context that keep content once tool calls
  * and tool results are removed. Reasoning still counts, so this matches the iteration
  * delegation hooks saw before `stripParentToolParts` also dropped reasoning (#29276).
@@ -1168,7 +1187,11 @@ export class Agent<
   // Open durable preparation scopes; see `__openPreparationScope`.
   #preparationScopes = new WeakMap<
     RequestContext,
-    { openCount: number; overlapped: boolean; paused: boolean; resolutions: Map<string, Promise<unknown>> }
+    {
+      openCount: number;
+      overlapped: boolean;
+      resolutions: Map<string, { promise: Promise<unknown>; entries: Map<string, unknown> }>;
+    }
   >();
   #workflows?: DynamicArgument<Record<string, AnyWorkflow>, TRequestContext>;
   #defaultGenerateOptionsLegacy: DynamicArgument<AgentGenerateOptions, TRequestContext>;
@@ -2490,11 +2513,14 @@ export class Agent<
    * caller that reuses and mutates one `RequestContext` across calls still gets a fresh
    * resolution per call.
    *
-   * The memo is used only where it returns what resolving again would: the scope is keyed by
-   * the `RequestContext` object, and once a second scope opens on an object that already has one,
-   * nothing is cached for that object until all of them have closed, so overlapping preparations
-   * never share or invalidate each other's resolutions. A rejected resolution is dropped, so the
-   * next call runs the resolver again.
+   * A cached resolution is reused only while the request context holds exactly the entries it
+   * held when that resolution started: the same keys, each with the same value by identity. Any
+   * `set`, `delete` or `clear` since then, by anyone (preparation, an input processor, a resolver,
+   * a tools callback), makes the next call resolve again. A value changed in place (a field of an
+   * object stored under a key) is not seen. Once a second scope opens on an object that already
+   * has one, nothing is cached for that object until all of them have closed, so overlapping
+   * preparations never share or invalidate each other's resolutions. A rejected resolution is
+   * dropped, so the next call runs the resolver again.
    * @internal
    */
   __openPreparationScope(requestContext: RequestContext): () => void {
@@ -2503,7 +2529,7 @@ export class Agent<
       scope.overlapped = true;
       scope.resolutions.clear();
     } else {
-      scope = { openCount: 0, overlapped: false, paused: false, resolutions: new Map() };
+      scope = { openCount: 0, overlapped: false, resolutions: new Map() };
       this.#preparationScopes.set(requestContext, scope);
     }
     scope.openCount++;
@@ -2520,30 +2546,10 @@ export class Agent<
   }
 
   /**
-   * Turns the memo of the open scope on `requestContext` off until the returned function is
-   * called, which turns it back on, empty. Durable preparation pauses it while input processors
-   * run: they are user code that may change the keys a workspace or memory function reads, so
-   * every resolution during them, and the first ones after them, run against the current context.
-   * @internal
-   */
-  __pausePreparationScope(requestContext: RequestContext): () => void {
-    const scope = this.#preparationScopes.get(requestContext);
-    if (!scope) return () => {};
-    scope.paused = true;
-    scope.resolutions.clear();
-    let resumed = false;
-    return () => {
-      if (resumed) return;
-      resumed = true;
-      scope.paused = false;
-      scope.resolutions.clear();
-    };
-  }
-
-  /**
-   * Runs `resolve` once per open preparation scope of `requestContext` and shares its promise.
-   * Without an active memo (no scope, a paused scope, or overlapping scopes) it returns what
-   * `resolve` returns, untouched: callers await it exactly as they awaited the resolver before
+   * Runs `resolve` once per open preparation scope of `requestContext` and shares its promise for
+   * as long as the context's entries stay what they were when it started (see
+   * `__openPreparationScope`). Without an active memo (no scope, or overlapping scopes) it returns
+   * what `resolve` returns, untouched: callers await it exactly as they awaited the resolver before
    * scopes existed, so code that depends on the order of those awaits sees no extra microtask.
    */
   #resolveOncePerPreparation<R>(
@@ -2552,15 +2558,19 @@ export class Agent<
     resolve: () => R,
   ): R | Promise<Awaited<R>> {
     const scope = requestContext ? this.#preparationScopes.get(requestContext) : undefined;
-    if (!scope || scope.paused || scope.overlapped) return resolve();
+    if (!scope || scope.overlapped) return resolve();
+    // Taken before the resolver runs, so a resolver that writes the context invalidates its own entry.
+    const entries = contextEntriesOf(requestContext);
+    if (!entries) return resolve();
 
-    const pending = scope.resolutions.get(key) as Promise<Awaited<R>> | undefined;
-    if (pending) return pending;
+    const cached = scope.resolutions.get(key);
+    if (cached && sameContextEntries(cached.entries, entries)) return cached.promise as Promise<Awaited<R>>;
 
     const resolution = Promise.resolve(resolve());
-    scope.resolutions.set(key, resolution);
+    const entry = { promise: resolution, entries };
+    scope.resolutions.set(key, entry);
     resolution.catch(() => {
-      if (scope.resolutions.get(key) === resolution) scope.resolutions.delete(key);
+      if (scope.resolutions.get(key) === entry) scope.resolutions.delete(key);
     });
     return resolution;
   }

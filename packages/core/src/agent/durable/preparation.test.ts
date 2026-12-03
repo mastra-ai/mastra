@@ -118,7 +118,11 @@ describe('durable preparation', () => {
    * An agent whose workspace, memory and input processors are all functions of the request,
    * registered with Mastra so the workspace and memory side effects run as in an application.
    */
-  function createDynamicAgent({ durable = false }: { durable?: boolean } = {}) {
+  function createDynamicAgent({
+    durable = false,
+    withMemory = true,
+    processorWritesContext = false,
+  }: { durable?: boolean; withMemory?: boolean; processorWritesContext?: boolean } = {}) {
     const calls = { workspace: 0, memory: 0, inputProcessors: 0 };
     // Set by a test whose preparation builds its own request context, so no probe can be placed on it.
     const window = { countEveryContext: false };
@@ -126,7 +130,13 @@ describe('durable preparation', () => {
       window.countEveryContext || requestContext.get(PROBE_KEY) !== undefined;
     const workspace = new Workspace({ id: 'dynamic-workspace', filesystem: new LocalFilesystem({ basePath }) });
     const memory = new MockMemory();
-    const marker: Processor = { id: 'marker', processInput: async ({ messages }) => messages };
+    const marker: Processor = {
+      id: 'marker',
+      processInput: async ({ messages, requestContext }) => {
+        if (processorWritesContext) requestContext?.set('marker-ran', true);
+        return messages;
+      },
+    };
 
     const agent = new Agent({
       id: 'dynamic-agent',
@@ -137,10 +147,14 @@ describe('durable preparation', () => {
         if (counted(requestContext)) calls.workspace++;
         return workspace;
       },
-      memory: ({ requestContext }) => {
-        if (counted(requestContext)) calls.memory++;
-        return memory;
-      },
+      ...(withMemory
+        ? {
+            memory: ({ requestContext }: { requestContext: RequestContext }) => {
+              if (counted(requestContext)) calls.memory++;
+              return memory;
+            },
+          }
+        : {}),
       inputProcessors: ({ requestContext }) => {
         if (counted(requestContext)) calls.inputProcessors++;
         return [marker];
@@ -235,16 +249,45 @@ describe('durable preparation', () => {
   ];
 
   it.each(callers)(
-    'runs each dynamic resolver once before and once after input processors for $caller',
+    'runs each dynamic resolver again only after the request context changed, for $caller',
     async ({ durable, prepare }) => {
       const setup = createDynamicAgent({ durable });
 
       await prepare(setup);
 
-      // Before preparation scopes: workspace 7, memory 10, inputProcessors 3.
-      expect(setup.calls).toEqual({ workspace: 2, memory: 2, inputProcessors: 2 });
+      // Before preparation scopes: workspace 7, memory 10, inputProcessors 3. The workspace and
+      // memory resolve once before preparation sets `MastraMemory` in the context and once after;
+      // the input-processor callback first runs after it, and nothing writes the context later.
+      expect(setup.calls).toEqual({ workspace: 2, memory: 2, inputProcessors: 1 });
     },
   );
+
+  it.each([
+    // No memory: preparation never writes the context, so one resolution serves it all.
+    {
+      agentShape: 'without memory',
+      options: { withMemory: false },
+      expected: { workspace: 1, memory: 0, inputProcessors: 1 },
+    },
+    // An input processor that writes the context makes tool assembly resolve each function again.
+    {
+      agentShape: 'with an input processor that writes the context',
+      options: { processorWritesContext: true },
+      expected: { workspace: 3, memory: 3, inputProcessors: 2 },
+    },
+  ])('counts the resolver calls of one preparation for an agent $agentShape', async ({ options, expected }) => {
+    const setup = createDynamicAgent(options);
+
+    await prepareForDurableExecution({
+      agent: setup.agent,
+      mastra: setup.mastra,
+      messages: 'Hello',
+      requestContext: probeContext(),
+      options: { memory: memoryOptions },
+    });
+
+    expect(setup.calls).toEqual(expected);
+  });
 
   it('gives the input and the LLM-request lanes the same instances of the configured processors', async () => {
     // A processor that keeps state per instance must see processInput and processLLMRequest on one object.
@@ -272,7 +315,7 @@ describe('durable preparation', () => {
     expect(llmRequestLane[0]).toBe(instancesThatRanInput[0]);
   });
 
-  it('resolves processor lookups afresh while input processors run, as before', async () => {
+  it('gives a processor that looks itself up during preparation the instance that is running', async () => {
     const lookups: Array<{ foundItself: boolean; ids: string[] }> = [];
     class LookupProcessor implements Processor {
       readonly id = 'lookup';
@@ -293,11 +336,12 @@ describe('durable preparation', () => {
 
     await prepareForDurableExecution({ agent, messages: 'Hello' });
 
-    // The callback builds new instances on every call, and a lookup during processInput calls it.
-    expect(lookups).toEqual([{ foundItself: false, ids: ['lookup'] }]);
+    // The callback builds new instances on every call; the context is unchanged since its first
+    // call, so the lookups share that result and find the running instance.
+    expect(lookups).toEqual([{ foundItself: true, ids: ['lookup'] }]);
   });
 
-  it('shares the configured processors with processor lookups made outside input processors', async () => {
+  it('shares the configured processors with processor lookups made during tool assembly', async () => {
     let callbackCalls = 0;
     const lookups: string[] = [];
     const agent: Agent = new Agent({
@@ -309,7 +353,8 @@ describe('durable preparation', () => {
         callbackCalls++;
         return [{ id: 'lookup', processInput: async ({ messages }) => messages }];
       },
-      // Tool assembly runs after input processors; its lookups share that stretch's resolution.
+      // Tool assembly runs after input processors; with the context unchanged, its lookups share
+      // the callback result the processor lists were built from.
       tools: async ({ requestContext }) => {
         const found = await agent.resolveProcessorById('lookup', requestContext);
         const { inputProcessorIds } = await agent.getConfiguredProcessorIds(requestContext);
@@ -321,8 +366,7 @@ describe('durable preparation', () => {
     await prepareForDurableExecution({ agent, messages: 'Hello' });
 
     expect(lookups).toEqual(['lookup', 'lookup']);
-    // Once before input processors, once for tool assembly, which its lookups share.
-    expect(callbackCalls).toBe(2);
+    expect(callbackCalls).toBe(1);
   });
 
   // A function can fail by throwing or, as most application resolvers do, by returning a promise
@@ -497,8 +541,9 @@ describe('durable preparation', () => {
       requestContext: overlap.requestContext,
     });
 
-    // Once before input processors, once after.
-    expect(overlap.factoryCalls()).toBe(2);
+    // This agent has no memory, so preparation never writes the context and one resolution serves
+    // the whole preparation.
+    expect(overlap.factoryCalls()).toBe(1);
   });
 
   it('closes the scope of a preparation that fails after resolving', async () => {
@@ -511,13 +556,20 @@ describe('durable preparation', () => {
     );
     const memories = Object.fromEntries(tenants.map(tenant => [tenant, new MockMemory()]));
     const tenantOf = (requestContext: RequestContext) => requestContext.get('tenant') as (typeof tenants)[number];
+    const calls = { workspace: 0, memory: 0 };
     const agent = new Agent({
       id: 'failing-agent',
       name: 'Failing Agent',
       instructions: 'You are a helpful assistant.',
       model: createTextModel() as LanguageModelV2,
-      workspace: ({ requestContext }) => workspaces[tenantOf(requestContext)],
-      memory: ({ requestContext }) => memories[tenantOf(requestContext)]!,
+      workspace: ({ requestContext }) => {
+        calls.workspace++;
+        return workspaces[tenantOf(requestContext)];
+      },
+      memory: ({ requestContext }) => {
+        calls.memory++;
+        return memories[tenantOf(requestContext)]!;
+      },
       // Fails tenant a's preparation after its workspace and memory were resolved.
       inputProcessors: [
         {
@@ -535,6 +587,17 @@ describe('durable preparation', () => {
     await expect(
       prepareForDurableExecution({ agent, messages: 'Hello', requestContext, options: { memory: memoryOptions } }),
     ).rejects.toThrow('Input processor error');
+
+    // With the context left as the failed preparation left it, a memo that outlived the
+    // preparation would answer these calls. Each one runs the function, so the scope is closed.
+    calls.workspace = 0;
+    calls.memory = 0;
+    await agent.getWorkspace({ requestContext });
+    await agent.getWorkspace({ requestContext });
+    await agent.getMemory({ requestContext });
+    await agent.getMemory({ requestContext });
+    expect(calls).toEqual({ workspace: 2, memory: 2 });
+
     requestContext.set('tenant', 'b');
     const { registryEntry } = await prepareForDurableExecution({
       agent,
@@ -557,6 +620,157 @@ describe('durable preparation', () => {
       return messages;
     },
   };
+
+  it('assembles workspace tools from the workspace a factory picks once preparation set MastraMemory', async () => {
+    const workspaces: Record<string, Workspace> = {
+      // Read-only, so it offers no write tool.
+      before: new Workspace({ id: 'before-memory', filesystem: new LocalFilesystem({ basePath, readOnly: true }) }),
+      after: new Workspace({ id: 'after-memory', filesystem: new LocalFilesystem({ basePath }) }),
+    };
+    const agent = new Agent({
+      id: 'memory-aware-workspace-agent',
+      name: 'Memory-aware Workspace Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      memory: new MockMemory(),
+      workspace: ({ requestContext }) => (requestContext.get('MastraMemory') ? workspaces.after : workspaces.before),
+    });
+
+    const { registryEntry } = await prepareForDurableExecution({
+      agent,
+      messages: 'Hello',
+      requestContext: new RequestContext(),
+      options: { memory: memoryOptions },
+    });
+
+    // The workspace instructions come from the resolution made before `MastraMemory` was set.
+    expect(registryEntry.workspace).toBe(workspaces.before);
+    expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
+  });
+
+  it('assembles memory tools from the memory a tools function routed to', async () => {
+    const memories: Record<string, MockMemory> = {
+      a: new MockMemory(),
+      // Only tenant b's memory has working memory, so only it offers the working-memory tool.
+      b: new MockMemory({ enableWorkingMemory: true }),
+    };
+    const agent = new Agent({
+      id: 'tools-route-agent',
+      name: 'Tools Route Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      memory: ({ requestContext }) => memories[requestContext.get('tenant') as string]!,
+      // Runs at the start of tool assembly, before the memory tools are listed.
+      tools: ({ requestContext }) => {
+        requestContext.set('tenant', 'b');
+        return {};
+      },
+    });
+    const requestContext = new RequestContext();
+    requestContext.set('tenant', 'a');
+
+    const { registryEntry } = await prepareForDurableExecution({
+      agent,
+      messages: 'Hello',
+      requestContext,
+      options: { memory: memoryOptions },
+    });
+
+    expect(registryEntry.memory).toBe(memories.a);
+    expect(Object.keys(registryEntry.tools)).toContain('updateWorkingMemory');
+  });
+
+  it('assembles workspace tools from the workspace an outputProcessors function routed to', async () => {
+    const workspaces: Record<string, Workspace> = {
+      a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath, readOnly: true }) }),
+      b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
+    };
+    const agent = new Agent({
+      id: 'output-route-agent',
+      name: 'Output Route Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      workspace: ({ requestContext }) => workspaces[requestContext.get('tenant') as string],
+      outputProcessors: ({ requestContext }) => {
+        requestContext.set('tenant', 'b');
+        return [];
+      },
+    });
+    const requestContext = new RequestContext();
+    requestContext.set('tenant', 'a');
+
+    const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
+
+    expect(registryEntry.workspace).toBe(workspaces.a);
+    expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
+  });
+
+  describe('the memo of an open scope', () => {
+    /** An agent whose workspace factory counts its calls, and an open scope on a context for tenant a. */
+    function openScope() {
+      let calls = 0;
+      const workspace = new Workspace({ id: 'counted-workspace', filesystem: new LocalFilesystem({ basePath }) });
+      const agent = new Agent({
+        id: 'scoped-agent',
+        name: 'Scoped Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        workspace: () => {
+          calls++;
+          return workspace;
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('tenant', 'a');
+      const close = agent.__openPreparationScope(requestContext);
+      return { agent, requestContext, close, calls: () => calls };
+    }
+
+    it.each([
+      { change: 'a key is deleted', write: (requestContext: RequestContext) => requestContext.delete('tenant') },
+      { change: 'the context is cleared', write: (requestContext: RequestContext) => requestContext.clear() },
+      { change: 'a key is added', write: (requestContext: RequestContext) => requestContext.set('region', 'eu') },
+    ])('resolves again after $change', async ({ write }) => {
+      const { agent, requestContext, close, calls } = openScope();
+      try {
+        await agent.getWorkspace({ requestContext });
+        write(requestContext);
+        await agent.getWorkspace({ requestContext });
+        await agent.getWorkspace({ requestContext });
+      } finally {
+        close();
+      }
+      // Once before the write, once after it; the call after that reuses the second.
+      expect(calls()).toBe(2);
+    });
+
+    it('keeps its resolution when a key is set to the value it already holds', async () => {
+      const { agent, requestContext, close, calls } = openScope();
+      try {
+        await agent.getWorkspace({ requestContext });
+        requestContext.set('tenant', 'a');
+        await agent.getWorkspace({ requestContext });
+      } finally {
+        close();
+      }
+      expect(calls()).toBe(1);
+    });
+
+    // Known limit: entries are compared by identity, so a value changed in place is not seen.
+    it('does not see a value changed in place', async () => {
+      const { agent, requestContext, close, calls } = openScope();
+      const route = { tenant: 'a' };
+      requestContext.set('route', route);
+      try {
+        await agent.getWorkspace({ requestContext });
+        route.tenant = 'b';
+        await agent.getWorkspace({ requestContext });
+      } finally {
+        close();
+      }
+      expect(calls()).toBe(1);
+    });
+  });
 
   it('gives a later input processor the workspace and memory an earlier one routed to', async () => {
     const workspaces: Record<string, Workspace> = {
@@ -1125,17 +1339,15 @@ describe('durable preparation', () => {
       return ticks;
     }
 
-    // The memo is off without a scope, while input processors run (paused) and while two
-    // preparations overlap on one context; a getter must then settle exactly as before.
-    const memoOffStates = ['no scope', 'a paused scope', 'overlapping scopes'] as const;
+    // The memo is off without a scope and while two preparations overlap on one context; a
+    // getter must then settle exactly as before.
+    const memoOffStates = ['no scope', 'overlapping scopes'] as const;
 
     /** Returns a request context in the given state, and the function that ends that state. */
     function contextWithMemoOff(agent: Agent, state: (typeof memoOffStates)[number]) {
       const requestContext = new RequestContext();
       if (state === 'no scope') return { requestContext, end: () => {} };
-      const closers = [agent.__openPreparationScope(requestContext)];
-      if (state === 'a paused scope') closers.push(agent.__pausePreparationScope(requestContext));
-      else closers.push(agent.__openPreparationScope(requestContext));
+      const closers = [agent.__openPreparationScope(requestContext), agent.__openPreparationScope(requestContext)];
       return { requestContext, end: () => closers.reverse().forEach(close => close()) };
     }
 
