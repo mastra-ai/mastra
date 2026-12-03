@@ -206,6 +206,36 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect(read.items).toEqual([]);
   });
 
+  // Text with a literal backslash-u escape is storable, but looks unstorable until PostgreSQL casts it.
+  it.each([
+    ['no unstorable mutation', -1],
+    ['an unstorable mutation midway', 20],
+  ] as const)(
+    'checks a refused batch with %s in one pass, first refusal first, and writes nothing',
+    async (_name, nulAt) => {
+      const sequenceId = await sequence(`refused-suspects-${nulAt}`);
+      const rows = items(41, `s${nulAt}`).map((row, i) => ({
+        ...row,
+        body: i === nulAt ? 'a\u0000b' : `C:\\u0000\\path ${i}`,
+      }));
+      rows[40] = { ...rows[40]!, externalParentId: 'missing' };
+      const expected =
+        nulAt < 0
+          ? 'KnowledgeSequenceParentNotFoundError'
+          : (await store.sequences!.upsertItem({ sequenceId, ...rows[nulAt]! }).catch(e => e)).message;
+      let error: Error | undefined;
+      const statements = await statementsFor(async () => {
+        error = await store.sequences!.upsertItems({ sequenceId, items: rows }).catch(e => e);
+      });
+      expect(error).toBeInstanceOf(Error);
+      expect(nulAt < 0 ? error!.name : error!.message).toBe(expected);
+      // The lock, one items read, a children read, and at most one cast per suspect mutation: no replans.
+      expect(statements).toBeLessThanOrEqual(3 + 40);
+      const read = await store.sequences!.listItems({ sequenceId, read: 'all', includeDeleted: true, limit: 100 });
+      expect(read.items).toEqual([]);
+    },
+  );
+
   it('reports an earlier missing parent before a later item, parent or anchor ID PostgreSQL cannot bind', async () => {
     const sequenceId = await sequence('orphan-then-nul-id');
     const [first, second, third] = items(3, 'n');

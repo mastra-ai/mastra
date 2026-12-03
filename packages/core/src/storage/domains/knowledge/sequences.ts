@@ -905,6 +905,8 @@ export async function planKnowledgeSequenceItemUpserts(
   sequence: KnowledgeSequenceRecord,
   inputs: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[],
   reads: KnowledgeSequenceItemReads,
+  /** Takes each result at its turn, so a store still sees the ones before a refusal the plan throws. */
+  onResult?: (result: KnowledgeSequenceItemUpsertResult) => void,
 ): Promise<{ results: KnowledgeSequenceItemUpsertResult[]; writes: KnowledgeSequenceItemWrite[] }> {
   const sequenceId = sequence.pageId;
   const items = inputs.map(input => ({ ...input, sequenceId }));
@@ -1101,7 +1103,13 @@ export async function planKnowledgeSequenceItemUpserts(
     }
   };
 
-  const results: KnowledgeSequenceItemUpsertResult[] = [];
+  const planned: KnowledgeSequenceItemUpsertResult[] = [];
+  const results = {
+    push(result: KnowledgeSequenceItemUpsertResult) {
+      planned.push(result);
+      onResult?.(result);
+    },
+  };
   const changed = new Set<string>();
   for (const [i, input] of items.entries()) {
     if (refused.has(i)) throw refused.get(i);
@@ -1157,7 +1165,7 @@ export async function planKnowledgeSequenceItemUpserts(
     results.push({ status, item: copyKnowledgeSequenceItem(item) });
   }
   return {
-    results,
+    results: planned,
     writes: [...changed].map(externalId => ({ item: now.get(externalId)!, stored: before.has(externalId) })),
   };
 }

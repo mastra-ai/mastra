@@ -594,16 +594,14 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           return nearest;
         },
       };
-      const plan = (items: typeof input.items) => planKnowledgeSequenceItemUpserts(sequence, items, reads);
-      let planned: Awaited<ReturnType<typeof plan>>;
+      // A refusal at its turn must not hide an earlier mutation PostgreSQL can't store: check the
+      // results planned before it, in input order, from the one pass.
+      const before: KnowledgeSequenceItemUpsertResult[] = [];
+      let planned: Awaited<ReturnType<typeof planKnowledgeSequenceItemUpserts>>;
       try {
-        planned = await plan(input.items);
+        planned = await planKnowledgeSequenceItemUpserts(sequence, input.items, reads, result => before.push(result));
       } catch (error) {
-        // A refusal at its turn must not hide an earlier mutation PostgreSQL can't store: replan up to
-        // each input that might hold one. Only a refused batch pays for this.
-        for (const [i, item] of input.items.entries()) {
-          if (mayBeUnstorable(item)) await refuseUnstorable(tx, (await plan(input.items.slice(0, i + 1))).results);
-        }
+        await refuseUnstorable(tx, before);
         throw error;
       }
       const { results, writes } = planned;
