@@ -68,6 +68,45 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
 
     const acme = { addresses: ['org:acme'], prefixes: [], children: [] };
 
+    it.each([
+      { explicit: true, operation: 'create' },
+      { explicit: false, operation: 'create' },
+      { explicit: true, operation: 'move' },
+      { explicit: false, operation: 'move' },
+    ])('serializes $operation and item placement with explicit position $explicit', async ({ explicit, operation }) => {
+      const { store, scope, sequences } = await setup();
+      const page = await store.createPage({ parentId: scope.id, name: 'Ordered', provenance: host });
+      const incoming =
+        operation === 'move'
+          ? await store.createPage({ parentId: scope.id, name: 'Incoming', provenance: host })
+          : null;
+      await sequences.markSequence({ pageId: page.id, orderBy: 'position' });
+      const placement = explicit ? { position: 'a1' } : {};
+      const light = sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'light',
+        body: 'Light',
+        ...placement,
+        writtenBy: importer,
+        resolvedSchema: null,
+      });
+      await Promise.resolve();
+      const child = incoming
+        ? store.movePage({
+            id: incoming.id,
+            expectedVersion: incoming.version,
+            parentId: page.id,
+            ...placement,
+            provenance: host,
+          })
+        : store.createPage({ parentId: page.id, name: 'Child', ...placement, provenance: host });
+      const results = await Promise.allSettled([light, child]);
+      const { items } = await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 100 });
+      expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(explicit ? 1 : 2);
+      expect(items).toHaveLength(explicit ? 1 : 2);
+      expect(new Set(items.map(item => item.position)).size).toBe(items.length);
+    });
+
     it('marks a live page a sequence once, and refuses a deleted one', async () => {
       const { store, scope, page, sequences } = await setup();
       expect(await sequences.markSequence({ pageId: page.id })).toEqual({ status: 'unchanged' });

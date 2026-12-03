@@ -93,12 +93,20 @@ function compare(a: OrderKey, b: OrderKey): number {
  */
 export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage {
   #s: State = { sequences: new Map(), items: new Map() };
-  /** Item writes run one at a time, as a row lock makes them on SQL stores, so placements don't race. */
-  #writes: Promise<unknown> = Promise.resolve();
+  /** Page placement and item writes share the same per-sequence queue. */
+  #writes = new Map<string, Promise<void>>();
 
-  #serialized<R>(write: () => Promise<R>): Promise<R> {
-    const run = this.#writes.then(write, write);
-    this.#writes = run.catch(() => undefined);
+  serialize<R>(sequenceIds: (string | null)[], write: () => R | Promise<R>): Promise<R> {
+    const ids = [...new Set(sequenceIds.filter((id): id is string => id !== null))];
+    const run = Promise.all(ids.map(id => this.#writes.get(id))).then(write);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    for (const id of ids) this.#writes.set(id, tail);
+    void tail.then(() => {
+      for (const id of ids) if (this.#writes.get(id) === tail) this.#writes.delete(id);
+    });
     return run;
   }
 
@@ -211,11 +219,13 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return sequence;
   }
 
-  async markSequence({
-    pageId,
-    orderBy = 'timeline',
-    ...rest
-  }: MarkKnowledgeSequenceInput): Promise<{ status: 'created' | 'unchanged' | 'updated' }> {
+  async markSequence(input: MarkKnowledgeSequenceInput): Promise<{ status: 'created' | 'unchanged' | 'updated' }> {
+    return this.serialize([input.pageId], () => this.#markSequence(input));
+  }
+
+  #markSequence({ pageId, orderBy = 'timeline', ...rest }: MarkKnowledgeSequenceInput): {
+    status: 'created' | 'unchanged' | 'updated';
+  } {
     const declaration = checkKnowledgeSequenceMark(rest);
     const found = this.lookup(pageId);
     if (!found || found.page.deletedAt) throw new KnowledgeNotFoundError('page', pageId);
@@ -291,7 +301,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
   }
 
   upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    return this.#serialized(() => this.#upsertItem(input));
+    return this.serialize([input.sequenceId], () => this.#upsertItem(input));
   }
 
   async #upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
@@ -343,7 +353,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     writtenBy: string;
     deletedAt?: Date;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
-    return this.#serialized(async () => this.#removeItem(input));
+    return this.serialize([input.sequenceId], async () => this.#removeItem(input));
   }
 
   #removeItem(input: {
