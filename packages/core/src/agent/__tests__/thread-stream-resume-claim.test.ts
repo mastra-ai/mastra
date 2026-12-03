@@ -102,10 +102,17 @@ class ProcessConnection extends LeasingBrokerConnection {
   /** Runs before each acquisition this process asks for, for a test that acts on the lease table first. */
   beforeAcquire: ((owner: string) => Promise<void>) | undefined;
 
-  /** Let the test act on the lease table first, then record the lease table's answer to an acquisition. */
+  /** Runs after the lease table answered an acquisition and before the answer reaches this process, as a slow reply. */
+  afterAcquire: ((owner: string, acquired: boolean) => Promise<void>) | undefined;
+
+  /**
+   * Let the test act on the lease table first, record the lease table's answer to an acquisition, and let the test
+   * hold that answer.
+   */
   override async acquireLease(key: string, owner: string, ttlMs: number) {
     await this.beforeAcquire?.(owner);
     const lease = await super.acquireLease(key, owner, ttlMs);
+    await this.afterAcquire?.(owner, lease.acquired);
     this.acquireAnswers.push({ owner, acquired: lease.acquired });
     return lease;
   }
@@ -895,16 +902,20 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
-  // The same slow transfer, answered after the moved lease expired, and the resume cannot confirm it still holds the
-  // lease. It must not dispatch beside a run that may hold the thread: it checks who holds the lease before it returns
-  // and is refused with the run still parked.
+  // The same slow transfer, answered after the moved lease expired, so the resume does not trust it, and it cannot get
+  // a lease it can trust either. It must not dispatch beside a run that may hold the thread: it is refused with the
+  // run still parked.
   it.each([
     // Another run takes the thread before the reply arrives: its lease is left alone, and nothing here renews.
     { situation: 'finds another run on the thread', after: 'another holder' },
     // The lease is free, but another run takes it just before the resume asks for it again: the same.
     { situation: 'loses the free lease to another run', after: 'another holder' },
-    // The owner read gets no answer: nothing is known, so the parked renewal comes back and takes the lapsed lease back.
-    { situation: 'gets no answer about the lease', after: 'parked renewal restored' },
+    // The resume asks for the free lease again, but that reply too arrives after its lease expired, and another run
+    // took the thread meanwhile: the same.
+    { situation: 'gets a late retake after another run took the thread', after: 'another holder' },
+    // Every reply arrives late and nobody else takes the thread: the parked renewal comes back and takes the lapsed
+    // lease back.
+    { situation: 'gets a late retake too', after: 'parked renewal restored' },
   ] as const)(
     'a resume whose late lease transfer $situation is refused and runs nothing',
     async ({ situation, after }) => {
@@ -912,7 +923,6 @@ describe('thread identity on durable execution claims', () => {
       const api = await c.boot('api', { workers: false });
       await c.boot('worker', { workers: true });
       const { runId, parkedOwner } = await parkRun(c, api);
-      const leaseRead = Promise.withResolvers<void>();
       let slowed = false;
       api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
         if (slowed || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
@@ -931,7 +941,18 @@ describe('thread identity on durable execution claims', () => {
             await c.leases.acquireLease(c.threadKey, ANOTHER_HOLDER, 60_000);
           };
         } else {
-          api.connection.holdLeaseRead = leaseRead.promise;
+          // The retake commits, and its reply arrives once the lease it took expired too.
+          api.connection.afterAcquire = async (owner, acquired) => {
+            if (owner !== toOwner || !acquired) return;
+            api.connection.afterAcquire = undefined;
+            await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), {
+              timeout: 5 * LEASE_TTL_MS,
+              interval: 5,
+            });
+            if (situation === 'gets a late retake after another run took the thread') {
+              await c.leases.acquireLease(c.threadKey, ANOTHER_HOLDER, 60_000);
+            }
+          };
         }
         return transferred;
       };
@@ -940,8 +961,6 @@ describe('thread identity on durable execution claims', () => {
       await expect(api.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toMatchObject({
         name: 'AgentThreadLeaseConflictError',
       });
-      api.connection.holdLeaseRead = undefined;
-      leaseRead.resolve();
       expect(slowed).toBe(true);
       expect(await c.runStatus(runId)).toBe('suspended');
       expect(c.executions.map(execution => execution.tool)).toEqual(['inspect']);
