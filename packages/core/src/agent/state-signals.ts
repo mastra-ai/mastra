@@ -351,3 +351,104 @@ export async function applyStateSignal({
 
   return result;
 }
+
+/**
+ * State-signal tracking of one processor step. The thread is read once, on first use, every signal
+ * of the step updates that in-memory copy, and {@link StateSignalStepBatch.flush} writes the
+ * changed tracking in one write.
+ *
+ * @internal Used by `ProcessorRunner.runProcessInputStep`.
+ */
+export class StateSignalStepBatch {
+  readonly #memory: MastraMemory;
+  readonly #threadId: string;
+  readonly #resourceId: string;
+  readonly #memoryConfig?: MemoryConfigInternal;
+  readonly #fallbackThread?: StorageThreadType;
+  #load?: Promise<StorageThreadType | null>;
+  #thread?: StorageThreadType;
+  readonly #changed = new Map<string, StateSignalTracking>();
+  #closed = false;
+
+  constructor({
+    memory,
+    threadId,
+    resourceId,
+    memoryConfig,
+    fallbackThread,
+  }: {
+    memory: MastraMemory;
+    threadId: string;
+    resourceId: string;
+    memoryConfig?: MemoryConfigInternal;
+    /** Used when storage does not have the thread, as the unbatched path does. */
+    fallbackThread?: StorageThreadType;
+  }) {
+    this.#memory = memory;
+    this.#threadId = threadId;
+    this.#resourceId = resourceId;
+    this.#memoryConfig = memoryConfig;
+    this.#fallbackThread = fallbackThread;
+  }
+
+  /** True once the step ended. Signals sent after that read and save the thread on their own. */
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  /**
+   * The step's thread, read once. Resolves `null` when neither storage nor the request context
+   * has it. A failed read is not cached, so the next caller reads again.
+   */
+  getThread(): Promise<StorageThreadType | null> {
+    this.#load ??= this.#read().catch(error => {
+      this.#load = undefined;
+      throw error;
+    });
+    return this.#load;
+  }
+
+  async #read(): Promise<StorageThreadType | null> {
+    const loaded = (await this.#memory.getThreadById({ threadId: this.#threadId })) ?? this.#fallbackThread;
+    if (!loaded) return null;
+    this.#thread = {
+      ...loaded,
+      id: this.#threadId,
+      resourceId: loaded.resourceId ?? this.#resourceId,
+      createdAt: loaded.createdAt ?? new Date(),
+      updatedAt: loaded.updatedAt ?? new Date(),
+      metadata: loaded.metadata,
+    };
+    return this.#thread;
+  }
+
+  /**
+   * Publishes a signal against the step's thread and keeps its tracking for {@link flush}.
+   * Call {@link getThread} first. A signal that finishes after the step ended is written at once.
+   */
+  async publish(args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>): Promise<ApplyStateSignalResult> {
+    const thread = this.#thread;
+    if (!thread) throw new Error(`State signal published before thread ${this.#threadId} was loaded`);
+    const result = await publishStateSignal({ ...args, thread, threadId: this.#threadId });
+    if (result.skipped) return result;
+
+    // Mutated in place: callers hold this object and later signals of the step must see this tracking.
+    thread.metadata = setStateSignalMetadata(thread.metadata, result.stateId, result.tracking);
+    this.#changed.set(result.stateId, result.tracking);
+    if (this.#closed) await this.flush();
+    return result;
+  }
+
+  /** Ends the step and writes the tracking changed since the last flush. No change, no write. */
+  async flush(): Promise<void> {
+    this.#closed = true;
+    const thread = this.#thread;
+    if (!thread || this.#changed.size === 0) return;
+    this.#changed.clear();
+
+    await this.#memory.saveThread({
+      thread: { ...thread, updatedAt: new Date() },
+      memoryConfig: this.#memoryConfig,
+    });
+  }
+}
