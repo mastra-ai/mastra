@@ -235,6 +235,43 @@ describe('BoardContent', () => {
     });
   });
 
+  describe('when the board mounts before its filters answer', () => {
+    it('reads its activity once, with the people the filters name', async () => {
+      serveBoard();
+      const filterOptions = Promise.withResolvers<void>();
+      server.use(
+        http.get(`${API}/work-items/filter-options`, async () => {
+          await filterOptions.promise;
+          return HttpResponse.json({
+            actorIds: ['u2'],
+            people: [],
+            labels: [],
+          } satisfies WorkItemFilterOptionsResponse);
+        }),
+      );
+      const activityReads: URL[] = [];
+      const record = ({ request }: { request: Request }) => {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith('/audit')) activityReads.push(url);
+      };
+      server.events.on('request:start', record);
+      onTestFinished(() => void server.events.removeListener('request:start', record));
+
+      renderWithProviders(
+        <BoardNavigationProvider value={navigation}>
+          <BoardContent factoryProjectId={FP} kind="work" definition={definition} host={host} />
+        </BoardNavigationProvider>,
+      );
+
+      expect(await screen.findByText('Fix the login redirect')).toBeTruthy();
+      expect(activityReads).toEqual([]);
+      filterOptions.resolve();
+
+      await vi.waitFor(() => expect(activityReads).not.toEqual([]));
+      expect(activityReads.map(read => read.searchParams.get('actorIds'))).toEqual(['u2']);
+    });
+  });
+
   describe('when the host runs some phases on its own agents', () => {
     const agents: BoardCatalogResponse['agents'] = [
       { id: 'code-agent', name: 'Code agent' },

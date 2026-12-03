@@ -156,9 +156,14 @@ export function BoardContent({
     return positions;
   }, [runQueue.data]);
   const composer = useBoardComposer(factoryProjectId, definition, currentUserId);
-  const filterOptions = useWorkItemFilterOptionsQuery(factoryProjectId).data;
+  const filterOptionsRead = useWorkItemFilterOptionsQuery(factoryProjectId);
+  const filterOptions = filterOptionsRead.data;
   const factory = useFactory(factoryProjectId);
-  const activityPage = useQuery(boardActivityQueryOptions(factory, kind, filterOptions?.actorIds ?? NO_ACTORS)).data;
+  // Keyed by the people the filters name: read before they answer, the activity would download twice.
+  const activityPage = useQuery({
+    ...boardActivityQueryOptions(factory, kind, filterOptions?.actorIds ?? NO_ACTORS),
+    enabled: !filterOptionsRead.isPending,
+  }).data;
   const participants = boardParticipants({
     people: filterOptions?.people ?? NO_PEOPLE,
     activityPage,
