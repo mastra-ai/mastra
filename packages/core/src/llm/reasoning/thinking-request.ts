@@ -1,5 +1,6 @@
 import type { JSONValue } from '../../stream/types';
 import { MASTRA_GATEWAY_PREFIX, stripMastraGatewayPrefix } from './model-ids';
+import { openRouterReasoning } from './openrouter-reasoning';
 import type { ActiveThinkingLevel } from './thinking';
 
 type ThinkingProviderOptions = Record<string, JSONValue>;
@@ -17,7 +18,7 @@ const ENABLE_REASONING: ThinkingProviderOptions = { reasoning: { enabled: true }
 
 const OPENROUTER_FORMAT: ThinkingRequestFormat = {
   optionsKey: 'openrouter',
-  sendEffort: effort => ({ reasoning: { effort } }),
+  sendEffort: openRouterReasoning,
   enableThinking: ENABLE_REASONING,
 };
 
