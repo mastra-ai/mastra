@@ -6555,8 +6555,9 @@ export class AgentThreadStreamRuntime {
    *   only saves that acquire attempt.
    * - Otherwise the lease is asked for once more; a reply within one TTL of that request counts, and renewal counts
    *   from it.
-   * - When that attempt fails or answers late too: the resume is refused, the run stays parked, and the parked
-   *   renewal comes back only when the lease is the parked owner's or free.
+   * - When that attempt fails or answers late too: the resume is refused and the run stays parked. A lease still under
+   *   this resume's owner, or one the read cannot name, is handed back to the parked owner (or released). The parked
+   *   renewal then comes back unless another run holds the lease.
    */
   async #confirmLateParkedLeaseMove(
     pubsub: PubSub,
@@ -6575,7 +6576,17 @@ export class AgentThreadStreamRuntime {
     const lease = await this.#acquireThreadLease(pubsub, key, runId, owner).catch(() => ({ acquired: false }));
     if (lease.acquired && Date.now() < askedAt + AGENT_THREAD_LEASE_TTL_MS) return askedAt;
     const after = await this.#readLeaseOwnerInTime(provider, key).catch(() => null);
-    if (after === heldOwner || after === undefined) restoreParkedRenewal();
+    if (after === owner || after === null) {
+      // The lease may still be live under this resume's owner, which nothing renews once the resume is refused. That
+      // owner names this claim's generation, so it is this resume's own lease: hand it straight back to the parked
+      // owner, or failing that release it, so the parked run renews the thread again. Both calls act only on a lease
+      // under this owner, so an unanswered read is handled the same way without touching another run's lease.
+      const handedBack =
+        heldOwner !== undefined &&
+        (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
+      if (!handedBack) await provider.releaseLease(key, owner).catch(() => {});
+    }
+    if (after === owner || after === null || after === heldOwner || after === undefined) restoreParkedRenewal();
     throw new AgentThreadLeaseConflictError(runId, typeof after === 'string' ? after : 'another owner');
   }
 

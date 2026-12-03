@@ -1037,6 +1037,60 @@ describe('thread identity on durable execution claims', () => {
     expect(c.executions.map(execution => `${execution.process}:${execution.tool}`)).toEqual(['api:inspect']);
   }, 30_000);
 
+  // The resume asks for the lease again after a late transfer, and the backend commits that request only after one
+  // TTL, so its reply is late although the lease it just took is live. The resume does not trust it and is refused, so
+  // nothing would renew that lease: it goes back to the parked run, which keeps renewing the thread and keeps the
+  // continuation its next resume continues the parked stream with.
+  it('a resume refused over a late but live retake gives the lease back to the parked run', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const { runId, parkedOwner } = await parkRun(c, api);
+    let slowed = false;
+    let retakeDelayed = false;
+    api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
+      if (slowed || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
+      slowed = true;
+      const transferred = await transfer();
+      await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), {
+        timeout: 5 * LEASE_TTL_MS,
+        interval: 5,
+      });
+      api.connection.beforeAcquire = async owner => {
+        if (owner !== toOwner) return;
+        api.connection.beforeAcquire = undefined;
+        retakeDelayed = true;
+        // The fault under test: a backend that takes one TTL to commit the request.
+        const askedAt = Date.now();
+        await vi.waitFor(() => expect(Date.now()).toBeGreaterThanOrEqual(askedAt + LEASE_TTL_MS), {
+          timeout: 5 * LEASE_TTL_MS,
+          interval: 5,
+        });
+      };
+      return transferred;
+    };
+
+    await expect(api.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toMatchObject({
+      name: 'AgentThreadLeaseConflictError',
+    });
+    expect(retakeDelayed).toBe(true);
+    expect(await c.runStatus(runId)).toBe('suspended');
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect']);
+    // The parked owner renews the thread lease again, past a whole TTL.
+    const renewed = () => api.connection.renewAnswers.filter(answer => answer.owner === parkedOwner && answer.renewed);
+    const renewedBefore = renewed().length;
+    await vi.waitFor(() => expect(renewed().length).toBeGreaterThan(renewedBefore + 3), { timeout: 5 * LEASE_TTL_MS });
+    expect(await c.leaseOwner()).toBe(parkedOwner);
+
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await resumed.done;
+    expect(resumed.text()).toEqual([ANSWER]);
+    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+    // The parked run kept its continuation, so the resume continued the parked stream.
+    expect(c.registrations()).toHaveLength(1);
+    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
+
   it('a run recovered in another process carries its new stream on the claim and holds the lease under it', async () => {
     const c = await cluster({ hangIn: ['crashed'] });
     const crashed = await c.boot('crashed', { workers: true });
