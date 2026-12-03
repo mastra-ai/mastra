@@ -61,6 +61,8 @@ export async function awaitCompletionPublishes(
       Promise.all(pending).then(() => true),
       new Promise<false>(resolve => {
         timer = setTimeout(() => resolve(false), timeoutMs);
+        // The wait alone must not keep the process alive.
+        timer.unref?.();
       }),
     ]);
   } finally {
