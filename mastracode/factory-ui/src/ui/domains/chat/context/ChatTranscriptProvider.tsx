@@ -70,7 +70,11 @@ export function ChatTranscriptProvider({
 
   return (
     <ChatConnectionProvider onEvent={onEvent}>
-      <ChatRuntimeValueProvider runtime={runtime} threadId={transcriptApi.transcript.threadId ?? threadId}>
+      <ChatRuntimeValueProvider
+        runtime={runtime}
+        threadId={transcriptApi.transcript.threadId ?? threadId}
+        clearModelFallback={() => dispatchRuntime({ type: 'clear-model-fallback' })}
+      >
         <ChatTranscriptValueProvider
           threadId={threadId}
           viewerId={viewerId}
@@ -89,10 +93,12 @@ function ChatRuntimeValueProvider({
   children,
   runtime,
   threadId,
+  clearModelFallback,
 }: {
   children: ReactNode;
   runtime: ChatRuntimeState;
   threadId?: string;
+  clearModelFallback: () => void;
 }) {
   const { state } = useChatConnection();
   const sessionState = !threadId || state?.threadId === threadId ? state : undefined;
@@ -107,6 +113,8 @@ function ChatRuntimeValueProvider({
         bufferingObservations: runtime.bufferingObservations,
         goal: runtime.goal,
         runsStarted: runtime.runsStarted,
+        fallbackModelId: runtime.fallbackModelId,
+        clearModelFallback,
         tokensPerSec: runtime.tokensPerSec,
       }}
     >

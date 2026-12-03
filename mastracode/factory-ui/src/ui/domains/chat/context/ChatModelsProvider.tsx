@@ -1,7 +1,7 @@
 import { defaultModelPack } from '@internal/factory-contract';
 import type { ModelPackSet, ModelSelectionRequest } from '@internal/factory-contract';
 import type { ReactNode } from 'react';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 
 import { useDefaultModelQuery, useFallbackModelQuery } from '@mastra/react/hooks/factory';
 import { usePendingSessionModel, useSetSessionModelMutation } from '../../../../hooks/useSessionModel';
@@ -12,6 +12,7 @@ import {
 import { routedModelDefaults } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/chatDefaultModel';
 import { ChatModelsContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
 import type { ChatModelsApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+import { ChatRuntimeContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatRuntimeContext';
 import { useChatConnection } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatConnection';
 import { useChatModelScope } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelScope';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
@@ -75,6 +76,8 @@ function useDraftModels(
 function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 'selection'> {
   const { sessionId, resourceId, sessionThreadId } = useChatSessionContext();
   const { state } = useChatConnection();
+  const runtime = useContext(ChatRuntimeContext);
+  const liveFallback = runtime?.fallbackModelId;
   const { catalogTarget, sessionModelsQuery } = useChatModelScope();
   const catalog = sessionModelsQuery.data;
   const packSet: ModelPackSet = {
@@ -98,8 +101,13 @@ function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 's
   const phaseModel = !pending && stored?.kind === 'model' ? stored : undefined;
   const activeModelId =
     selectedPack?.models[0]?.modelId ?? pendingModel?.modelId ?? phaseModel?.modelId ?? state?.modelId ?? draftModelId;
+  const fallbackModelId =
+    !pending && liveFallback !== activeModelId && selectedPack?.models.some(({ modelId }) => modelId === liveFallback)
+      ? liveFallback
+      : undefined;
   return {
     activeModelId,
+    fallbackModelId,
     modelPacks: packSet.modelPacks,
     defaultModelPack: defaultModelPack(packSet),
     selectedPack,
@@ -110,6 +118,7 @@ function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 's
     error: sessionModelsQuery.error ?? undefined,
     select: async next => {
       await setSessionModel(next);
+      runtime?.clearModelFallback?.();
     },
   };
 }
