@@ -7530,10 +7530,15 @@ export class AgentThreadStreamRuntime {
           this.#releaseUnusedThreadControlSubscription(state, key);
         } else if (this.#hasPendingThreadWork(state, key)) {
           // A produced run's workers still finish it under the thread lease after this process read its end, and a
-          // drain moves that lease to the follow-up: the workers' last steps would lose the run and fail it.
-          void (record.produced ? this.#waitForProducedRunRelease(pubsub, key, record.runId) : Promise.resolve()).then(
-            () => this.#drainPendingSignals(state, pubsub, key, record),
-          );
+          // drain moves that lease to the follow-up: the workers' last steps would lose the run and fail it. Any other
+          // run drains at once, in this turn: the drain claims the queued work before anything else can.
+          if (record.produced) {
+            void this.#waitForProducedRunRelease(pubsub, key, record.runId).then(() =>
+              this.#drainPendingSignals(state, pubsub, key, record),
+            );
+          } else {
+            void this.#drainPendingSignals(state, pubsub, key, record);
+          }
         } else if (this.#isStorageBacked(record)) {
           // A storage-backed run's leftovers are only known to the store. The lease is released first, as for
           // any run with nothing queued here, since a read can outlast this run's hold on it; a check that finds
