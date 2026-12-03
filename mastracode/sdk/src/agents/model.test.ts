@@ -491,6 +491,24 @@ describe('getDynamicModel model route', () => {
     ]);
   });
 
+  it('starts a host route on its first model when the fallback record cannot be read', async () => {
+    const request = requestWithSession('anthropic/claude-fable-5');
+    const controller = request.requestContext.get('controller') as { getThreadSetting: () => Promise<unknown> };
+    controller.getThreadSetting = () => Promise.reject(new Error('storage unavailable'));
+    setHostModelRoute(request.requestContext, [
+      { modelId: 'anthropic/claude-fable-5' },
+      { modelId: 'openai/gpt-5.6-sol' },
+    ]);
+    await startHostModelRouteOnRecentFallback(request.requestContext);
+
+    const model = getDynamicModel(request);
+
+    expect((model as Array<{ id?: string }>).map(entry => entry.id)).toEqual([
+      'anthropic/claude-fable-5',
+      'openai/gpt-5.6-sol',
+    ]);
+  });
+
   it('runs the session model alone when the host route is empty, even with a pending hop', () => {
     const request = requestWithSession('anthropic/claude-fable-5', {
       threadId: 'thread-1',

@@ -2046,6 +2046,7 @@ describe('createLLMExecutionStep gateway provider tools', () => {
 
     expect(completionResult.stepResult.reason).toBe('stop');
     expect(completionResult.fallbackModelIndex).toBeUndefined();
+    expect(completionResult.fallbackModelId).toBeUndefined();
     expect(firstModelStream).toHaveBeenCalledTimes(1);
     expect(secondModelStream).toHaveBeenCalledTimes(2);
   });
@@ -2204,6 +2205,29 @@ describe('createLLMExecutionStep gateway provider tools', () => {
 
     expect(primaryStream).toHaveBeenCalledTimes(1);
     expect(fallbackStream).toHaveBeenCalledTimes(2);
+
+    // Two models can share an id (one model listed twice with different settings):
+    // the run resumes on the one at the position it was serving from.
+    primaryStream.mockClear();
+    fallbackStream.mockClear();
+    fallbackStream.mockResolvedValueOnce({
+      stream: convertArrayToReadableStream([
+        { type: 'text-delta', textDelta: 'Completed on the second entry' },
+        { type: 'finish', finishReason: 'stop', usage: testUsage },
+      ]),
+      request: {},
+      response: { headers: undefined },
+      warnings: [],
+    });
+    const sharedIdInput = createIterationInput();
+    sharedIdInput.fallbackModelIndex = 1;
+    sharedIdInput.fallbackModelId = 'shared-id';
+    await stepWithModels([modelConfig('shared-id', primaryStream), modelConfig('shared-id', fallbackStream)]).execute(
+      createExecuteParams(sharedIdInput),
+    );
+
+    expect(primaryStream).not.toHaveBeenCalled();
+    expect(fallbackStream).toHaveBeenCalledTimes(1);
   });
 
   it('does not signal a processor retry when aborted during the retry delay', async () => {

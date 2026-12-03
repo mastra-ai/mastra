@@ -1247,6 +1247,9 @@ function carriedFallbackModelIndex(
   models: ModelManagerModelConfig[],
   carried: { fallbackModelIndex?: number; fallbackModelId?: string },
 ): number {
+  const saved = carried.fallbackModelIndex ?? 0;
+  // Two models can share an id: the saved position tells them apart.
+  if (models[saved]?.id === carried.fallbackModelId) return saved;
   const byId = models.findIndex(candidate => candidate.id === carried.fallbackModelId);
   // An unnamed model gets a new random id each time the models resolve: its position is all there is.
   return byId >= 0 ? byId : carried.fallbackModelIndex || 0;
@@ -3602,8 +3605,6 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       // contains both the tool execution and the text output, so no additional loop iteration is needed.
       // The shouldContinue/hasPendingToolCalls decision is computed above so reconciliation can run
       // before the returned snapshots are built.
-      const nextFallbackModelIndex = shouldContinue ? activeFallbackModelIndex : 0;
-
       // On terminal exit, materialize spans for provider tool calls whose result never arrived.
       // On retry (shouldRetry), pending calls from the rejected attempt must also be flushed —
       // the LLM will produce a fresh response with new tool calls.
@@ -3647,7 +3648,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // Track processor retry count for next iteration
         processorRetryCount: nextProcessorRetryCount,
         processorRetryFeedback: retryFeedbackText,
-        ...carriedFallbackModel(models, nextFallbackModelIndex),
+        // A run that ends here never resumes, so it carries no model.
+        ...(shouldContinue ? carriedFallbackModel(models, activeFallbackModelIndex) : {}),
       };
     },
   });

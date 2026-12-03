@@ -354,7 +354,8 @@ function liveSessionModelWriter(controller: ModelCatalog): SessionModelWriter {
         ),
       };
     }
-    const previous = (await thread.getById?.({ threadId }))?.metadata?.[FACTORY_MODEL_SELECTION_SETTING];
+    const metadata = (await thread.getById?.({ threadId }))?.metadata;
+    const previous = metadata?.[FACTORY_MODEL_SELECTION_SETTING];
     // A pick is a fresh start: the route runs from its first model, whatever fell back before.
     // Cleared before the pick is saved, so a failed clear leaves the previous pick in place.
     await thread.setSettingOn({ threadId, key: MODEL_FALLBACK_STATE_KEY, value: undefined });
@@ -365,6 +366,11 @@ function liveSessionModelWriter(controller: ModelCatalog): SessionModelWriter {
         : session.model.switch(target.modelId));
     } catch (error) {
       await thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: previous });
+      await thread.setSettingOn({
+        threadId,
+        key: MODEL_FALLBACK_STATE_KEY,
+        value: metadata?.[MODEL_FALLBACK_STATE_KEY],
+      });
       throw error;
     }
   };
