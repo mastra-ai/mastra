@@ -22,7 +22,7 @@ Several built-in systems publish and subscribe to events through the same pub/su
 - **Scheduled workflows**: The scheduler dispatches due runs by publishing to the workflow topic. See [Scheduled workflows](/docs/workflows/scheduled-workflows).
 - **Background tasks**: A task manager dispatches work to a worker group and fans task lifecycle updates out to subscribers, which is how background task streams stay live. See [Background task streaming](/docs/harness/background-tasks#subscribe-to-all-task-events).
 - **Agent signals**: Sending a signal to an active agent run publishes an event on a thread topic. The event reaches the process that holds the run. A step of an evented run that executes in a different process gets the signal only through [storage that shares pending signals across processes](#signals-sent-to-a-running-evented-agent).
-- **Resumable streams**: Stream chunks are published per run, so a client that reconnects can replay what it missed.
+- **Resumable streams**: Stream chunks are published per run and recorded in the server cache, so a client that reconnects can replay what it missed.
 
 Because these systems run on one bus, the backend you choose applies to all of them at once.
 
@@ -81,44 +81,49 @@ Use a distributed backend when you run more than one instance or host, and every
 
 For example, sending a signal to an agent run requires the signal event to cross the process boundary to the instance that owns the run. With the in-process default, that instance never receives the event.
 
+Configure a server cache (`cache`) that every instance shares in the same step. Each agent run keeps its ownership record and its numbered event log in that cache. With the default `InMemoryServerCache`, each instance has its own: the observe and abort routes only find a run on the instance that started it, and an [evented agent](#evented-workflows-and-agents) step that runs on another instance publishes events that a reconnecting client can't skip by offset.
+
 [Durable agent](/docs/harness/durable-agents#run-ownership) crash recovery also depends on the backend when the storage adapter doesn't support run fencing. Recovery then uses the backend's leases to tell whether another instance still drives a run. `RedisStreamsPubSub` provides leases across hosts. `GoogleCloudPubSub` doesn't.
 
 Both backends below deliver across processes and hosts and persist events for redelivery.
 
-The following example uses [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/):
+The following example uses [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/), with `RedisServerCache` from `@mastra/redis` on the same Redis:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
+import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { Redis } from 'ioredis'
 
 export const mastra = new Mastra({
-  pubsub: new RedisStreamsPubSub({
-    url: 'redis://localhost:6379',
-  }),
+  pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL! }),
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
 })
 ```
 
-The following example uses [Google Cloud Pub/Sub](https://cloud.google.com/pubsub/docs):
+The following example uses [Google Cloud Pub/Sub](https://cloud.google.com/pubsub/docs). Google Cloud Pub/Sub has no matching server cache, so use any cache that every process shares: `RedisServerCache` from `@mastra/redis` as below, `ValkeyServerCache` from `@mastra/valkey`, or `ConvexServerCache` from `@mastra/convex`.
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
 import { GoogleCloudPubSub } from '@mastra/google-cloud-pubsub'
+import { RedisServerCache } from '@mastra/redis'
+import { Redis } from 'ioredis'
 
 export const mastra = new Mastra({
-  pubsub: new GoogleCloudPubSub({
-    projectId: 'my-project',
-  }),
+  pubsub: new GoogleCloudPubSub({ projectId: 'my-project' }),
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
 })
 ```
 
 ## Evented workflows and agents
 
-Workflows on the [evented execution engine](/docs/workflows/scheduled-workflows#execution-engine) and agents using [evented durable execution](/docs/harness/durable-agents#execution-variants) advance a run one event at a time. Any worker can take the next event, which lets several processes share one run. That only holds when the deployment has both of the following:
+Workflows on the [evented execution engine](/docs/workflows/scheduled-workflows#execution-engine) and agents using [evented durable execution](/docs/harness/durable-agents#execution-variants) advance a run one event at a time. Any worker can take the next event, which lets several processes share one run. That only holds when the deployment has the following:
 
 - **A PubSub backend that redelivers unacknowledged events**: When a worker stops in the middle of a step, the backend gives the step's event to another worker.
 - **A storage adapter with workflow step guards**: The backend can deliver the same event more than once, and the step guard keeps a later delivery from saving the step's result a second time. A step can still run more than once, so [make steps with side effects idempotent](/docs/workflows/overview#restarting-active-workflow-runs).
+- **For evented agents, a server cache that every process shares**: Each step appends its stream events to the run's log in the cache, which numbers them. With the default `InMemoryServerCache`, a step on another process publishes its events without a number, so a client that reconnects with an offset receives most of the run again.
 
-The backends that redeliver are marked **Yes** in the [Choosing a backend](#choosing-a-backend) table. A backend's reference page says whether redelivery can be turned off. The storage adapters with workflow step guards are `@mastra/pg` and `@mastra/libsql`. With `@mastra/libsql`, see [evented agent worker takeover](/reference/pubsub/redis-streams#evented-agent-worker-takeover) for the database setups that work across machines.
+The backends that redeliver are marked **Yes** in the [Choosing a backend](#choosing-a-backend) table. A backend's reference page says whether redelivery can be turned off. The storage adapters with workflow step guards are `@mastra/pg` and `@mastra/libsql`. With `@mastra/libsql`, see [evented agent worker takeover](/reference/pubsub/redis-streams#evented-agent-worker-takeover) for the database setups that work across machines. Set the cache as in the [distributed deployment examples](#distributed-deployments).
 
 [`EventEmitterPubSub`](/reference/pubsub/event-emitter) and [`UnixSocketPubSub`](/reference/pubsub/unix-socket-pubsub) don't redeliver an event that a stopped process received and never acknowledged. On the default `EventEmitterPubSub`, evented workflows and agents run in one process, which is how you try the evented engine locally and run it in tests. Don't use either backend to run evented workflows or agents on several processes:
 
@@ -138,19 +143,23 @@ Messages and other signals sent to an evented agent's active run wait until a mo
 | `@mastra/libsql` | Yes | [Depends on the connection](/integrations/databases/libsql#pending-signals) |
 | `InMemoryStore` | Yes | No |
 
-A run keeps its signals in storage when the agent's memory uses storage that keeps pending signals and the run is the thread's active run, with a thread and a `resourceId`. A run started with `prepare()` and a run with `readOnly` memory aren't the thread's active run. Any other evented run keeps its signals in the memory of the process that started it, and they reach the run only when that process executes the run's next step. Otherwise the agent answers them in a new turn after the run ends. Input from `queueMessage()` and `queueSignal()` always stays in process memory.
+A run keeps its signals in storage when the agent's memory uses storage that keeps pending signals and the run is the thread's active run, with a thread and a `resourceId`. A run started with `prepare()` and a run with `readOnly` memory aren't the thread's active run. Any other evented run keeps its signals in the memory of the process that started it, and they reach the run only when that process executes the run's next step. Otherwise the agent answers them in a new turn after the run ends. Input from `queueMessage()` and `queueSignal()` waits in the memory of the process that queued it, and is lost if that process stops. When that process finds the thread held by another process's run instead of starting the turn itself, it passes the input to that process. If that run keeps its signals in storage, the passed input is stored as a row that waits for the run to end, and all rows the run releases start the thread's next turn together.
 
 A stored signal that the run never takes waits for the thread's next run. The process that started the run starts that next run with the signal when the run ends, if that process is still up. When another run already holds the thread and reads the same storage, that run takes the signal at its next model request, or, if it already made its last one, the signal starts the thread's next turn when that run ends. Otherwise the signal waits for the thread's next run that reads the same storage. A run that fails deletes the signals its failed turn took, whether it fails in the process that started it or on a worker, and the thread's next run receives only the ones it never took. A failure that carries no saved progress is the exception, such as a step that runs out of deliveries with `storageVersion: 2`: the run then puts back the signals it took and never saved, and the thread's next run receives them again. When a run's `modelSettings.timeout.totalMs` deadline fires in the process that started it while another process executes its steps, the starting process saves only the turn's input, and the signals the interrupted step took and never saved go back to pending, so the thread's next run receives them again, also when the run saved earlier progress. A suspended run stops receiving signals once another run uses its thread, and signals sent to it afterwards wait for the thread's next run or are answered `blocked`, as [`sendSignal()`](/reference/agents/agent#sendsignalsignal-options) describes. A signal taken by a step that crashes before the run saves its progress is taken again by the thread's next run if the crashed run never recovers or ends.
 
 ### Warning for unsupported setups
 
-Mastra logs a warning the first time an evented run is created in a setup that can't support several processes:
+Mastra logs a warning when a setup can't support several processes:
 
 - The PubSub backend delivers to other processes and doesn't redeliver unacknowledged events.
 - The PubSub backend redelivers unacknowledged events and the storage adapter has no workflow step guards.
+- The PubSub backend delivers to other processes, an evented agent is registered, and the server cache is `InMemoryServerCache`.
 - The PubSub backend delivers to other processes and an evented agent's active run keeps its signals in one process.
 
-Mastra logs the last case as a separate warning, the first time such a run starts, beginning with `Signals sent to running evented agents aren't supported on several processes with this setup`. It names the cause: the run has no memory, thread, or `resourceId`, the agent's memory storage doesn't keep pending signals, or that storage keeps them in one process.
+The first two cases share one warning, logged the first time an evented run is created. The others are separate warnings:
+
+- The server cache warning begins with `Evented agents aren't supported on several processes with this setup` and names the in-memory cache: `cache` on `Mastra`, or the cache of a `CachingPubSub` you configured as `pubsub`. Each process that can run an evented agent's steps logs it at startup, including dedicated workers. Mastra treats any other cache class as shared.
+- The signals warning begins with `Signals sent to running evented agents aren't supported on several processes with this setup`, logged the first time such a run starts. It names the cause: the run has no memory, thread, or `resourceId`, the agent's memory storage doesn't keep pending signals, or that storage keeps them in one process.
 
 The default `EventEmitterPubSub` doesn't trigger the warning, because its events never leave the process. `UnixSocketPubSub` triggers it even when one process uses the socket, because Mastra can't tell how many processes share it.
 
@@ -175,9 +184,9 @@ To disable the warning for a setup that one process uses, set the `MASTRA_DISABL
 
 ## Resumable streams
 
-Resumable streams let a client reconnect and replay events it missed, which requires the backend to keep recent history. Distributed backends such as [`RedisStreamsPubSub`](/reference/pubsub/redis-streams) persist events, so they support replay on their own.
+[Resumable streams](/docs/agents/resumable-streams) let a client reconnect and replay events it missed. Mastra records each agent run's events in the server cache before publishing them and numbers them, so a client can replay a run from the start or from an offset. Replay reaches across processes only when they share the cache, as in the [distributed deployment examples](#distributed-deployments). [`RedisStreamsPubSub`](/reference/pubsub/redis-streams) also retains events and replays a topic to a new subscriber, but only from the start.
 
-In-process delivery doesn't keep history. To add replay on top of [`EventEmitterPubSub`](/reference/pubsub/event-emitter), wrap it in [`CachingPubSub`](/reference/pubsub/caching-pubsub), which records published events per topic so a late or reconnecting subscriber can catch up before continuing with live events.
+To record other topics too, wrap the backend in [`CachingPubSub`](/reference/pubsub/caching-pubsub). It records events per topic, except those Mastra publishes for the local process only, such as per-run workflow watch events, so a late or reconnecting subscriber can catch up before continuing with live events.
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'

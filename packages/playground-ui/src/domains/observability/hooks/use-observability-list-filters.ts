@@ -184,3 +184,8 @@ export function useObservabilityListFilters<F extends string = 'startedAt'>(
     filtersApplied,
   };
 }
+
+/** The time range, filter and sort state of a spans or threads list, as `useObservabilityListFilters` keeps it. */
+export type ObservabilityListFilters<F extends string = 'startedAt'> = ReturnType<
+  typeof useObservabilityListFilters<F>
+>;

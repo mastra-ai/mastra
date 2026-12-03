@@ -108,10 +108,12 @@ test('weather agent quality', { timeout: 60_000 }, async () => {
 
 Available matchers:
 
-- `toHaveVerdict(verdict)`: asserts the run's verdict (`"passed"`, `"scored"`, or `"failed"`).
-- `toHaveScoreAbove(scorerName, min)` / `toHaveScoreBelow(scorerName, max)`: asserts a scorer's average score. Categorized scorer configs use dot-paths, for example `"agent.my-scorer"` or `"steps.step-1.my-scorer"`.
-- `toPassGates()`: asserts all gates passed. Fails when no gates were configured.
-- `toPassThresholds()`: asserts all scorer thresholds passed. Fails when no thresholds were configured.
+- `toHaveVerdict(verdict)`: asserts the run's verdict (`"passed"`, `"scored"`, or `"failed"`). Fails when the run has no verdict, because no gates or thresholds were configured or every run wasn't scorable.
+- `toHaveScoreAbove(scorerName, min)` / `toHaveScoreBelow(scorerName, max)`: asserts a scorer's average score. Categorized scorer configs use dot-paths, for example `"agent.my-scorer"` or `"steps.step-1.my-scorer"`. They work without gates or thresholds, and fail when the scorer isn't in the result.
+- `toPassGates()`: asserts all gates passed. Fails when there are no gate results, because no gates were configured or every gate run wasn't scorable.
+- `toPassThresholds()`: asserts all scorer thresholds passed. Fails when there are no threshold results, because no thresholds were configured or every scorer run wasn't scorable.
+
+Every matcher also fails when it receives something other than a `runEvals` result, for example a result that wasn't awaited. Adding `.not` doesn't skip any of these checks.
 
 ## Evaluating a workflow
 

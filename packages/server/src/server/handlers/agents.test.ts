@@ -528,7 +528,8 @@ describe('getProvidersHandler', () => {
 
     it('does not fall back to cached Mastra models when the v2 catalog fails', async () => {
       process.env.MASTRA_GATEWAY_VERSION = 'v2';
-      process.env.MASTRA_GATEWAY_API_KEY = 'test-key';
+      // A key no earlier test used, so the shared Gateway model list cache has nothing for it.
+      process.env.MASTRA_GATEWAY_API_KEY = 'outage-test-key';
       Object.assign(globalThis, {
         __MOCK_PROVIDER_REGISTRY__: {
           mastra: {

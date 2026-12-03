@@ -771,6 +771,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/kimchi',
+          label: 'Kimchi Inference',
+        },
+        {
+          type: 'doc',
           id: 'providers/kimi-code-plan-global',
           label: 'Kimi For Coding (kimi.ai)',
         },
@@ -1438,6 +1443,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/togetherai',
           label: 'Together AI',
+        },
+        {
+          type: 'doc',
+          id: 'providers/tokenharbor',
+          label: 'Token Harbor',
         },
         {
           type: 'doc',

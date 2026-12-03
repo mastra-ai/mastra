@@ -79,6 +79,8 @@ import {
 } from './boards/index.js';
 import type { BoardRegistry, InstalledBoard } from './boards/index.js';
 import { intakeEvaluatorFrom } from './boards/intake-routing.js';
+import { createIntegrationBoardSetup } from './boards/integration-board-setup.js';
+import type { IntegrationBoardSetup } from './boards/integration-board-setup.js';
 import { occupiedPhasesOf, ownReviewBoard, ProjectBoardCache, toBoardSource } from './boards/project-boards.js';
 import type { ProjectBoardSource } from './boards/project-boards.js';
 import { publishDispatchWake, subscribeDispatchWakes } from './dispatch-wake.js';
@@ -126,6 +128,7 @@ import {
 } from './integrations/platform/foundation/connect-event-poller.js';
 import { isPlatformConnectEventSource } from './integrations/platform/foundation/connect-events.js';
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
+import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
@@ -270,7 +273,7 @@ import {
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
 } from './tools/reports.js';
-import type { FactoryReporting } from './tools/reports.js';
+import type { FactoryReporting, FactoryRunEndInput } from './tools/reports.js';
 import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-watch.js';
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
@@ -728,6 +731,7 @@ export class MastraFactory {
   #boardStore:
     | { writes: BoardWrites; boards: ProjectBoardCache; projects: FactoryProjectsStorage; audit: AuditDomain }
     | undefined;
+  #boardSetup: IntegrationBoardSetup | undefined;
   readonly #skills: readonly InlineSkill[];
   readonly #configVersion: string;
   /** Recall embedder, built once from `config.embedder`. Undefined → the SDK's local fastembed. */
@@ -957,6 +961,16 @@ export class MastraFactory {
     const publicOrigin = (this.#config.publicUrl ?? 'http://localhost:4111').replace(/\/+$/, '');
     const allowedOrigins = (this.#config.allowedOrigins ?? []).map(o => o.replace(/\/+$/, '')).filter(Boolean);
     const storage = instrumentAsyncMethods(this.#config.storage, 'storage');
+    // Core only refuses storage v2 when a run starts; fail at boot instead of on the first card or build.
+    if (this.#config.experimentalWorkflowStorageV2) {
+      const workflows = await storage.getMastraStorage().getStore('workflows');
+      if (workflows && !workflows.supportsRunJournal()) {
+        throw new Error(
+          "MastraFactory: 'experimentalWorkflowStorageV2' needs a storage adapter that supports workflow storage v2, " +
+            "such as PgFactoryStorage from '@mastra/pg' or LibSQLFactoryStorage from '@mastra/libsql'.",
+        );
+      }
+    }
     const vector = this.#config.vector;
     // Every Memory over these vectors must embed with the same model, or recall would compare
     // vectors from different models.
@@ -1048,6 +1062,10 @@ export class MastraFactory {
       if (!integrations.some(integration => integration.id === 'vanta')) {
         const { PlatformVantaIntegration } = await import('./integrations/platform/vanta/integration.js');
         integrations.push(new PlatformVantaIntegration());
+      }
+      if (!integrations.some(integration => integration.id === 'mastra-alerts')) {
+        const { PlatformAlertsIntegration } = await import('./integrations/platform/alerts/integration.js');
+        integrations.push(new PlatformAlertsIntegration());
       }
     }
     // Never let the key be a silent no-op: it only applies to the integration
@@ -1267,6 +1285,25 @@ export class MastraFactory {
         projects: factoryProjectsStorage,
         audit: auditDomain,
       };
+      this.#boardSetup = createIntegrationBoardSetup({
+        writes: this.#boardStore.writes,
+        boards: projectBoards,
+        storage: storedBoardsStorage,
+        audit: async (scope, entry) => {
+          await auditDomain.record({ orgId: scope.orgId, actorId: 'factory', actorType: 'system', ...entry });
+        },
+        // Factory's own setup writes are few per project, so the newest page holds any it made.
+        audited: async (scope, action, targetId) => {
+          const { events } = await auditDomain.list({
+            orgId: scope.orgId,
+            factoryProjectId: scope.factoryProjectId,
+            actions: [action],
+            actorId: 'factory',
+            limit: 100,
+          });
+          return events.some(event => event.targets.some(target => target.id === targetId));
+        },
+      });
       await timedPhase('prepare.boards.preload', () =>
         projectBoards
           .preload()
@@ -1542,10 +1579,20 @@ export class MastraFactory {
           }),
       };
     };
+    const integrationsRunEnd = async (input: FactoryRunEndInput) => {
+      await Promise.all(
+        integrations.map(integration =>
+          integration.afterWorkItemRun
+            ? runIntegrationHook(integration.id, 'run-end', () => integration.afterWorkItemRun!(input))
+            : undefined,
+        ),
+      );
+    };
     const sessionReports = {
       sessions: sourceControlSessions,
       workItems: workItemsStorage,
       reporting: factoryReporting,
+      onRunEnd: integrationsRunEnd,
     };
     const reportSessionRunEnd = createSessionRunEndReporter(sessionReports);
     // Repeated attempts of one delivery send one report: identical failures to
@@ -2637,6 +2684,14 @@ export class MastraFactory {
                 reconcileToolResults: () => factoryProcessor?.reconcileBoundThreads() ?? Promise.resolve(),
                 reconcileRunBinding: binding => factoryProcessor?.reconcileBinding(binding) ?? Promise.resolve(),
                 prepareBinding,
+                beforeSkillRun: async ({ item, binding, session }) => {
+                  for (const integration of integrations) {
+                    if (!integration.beforeWorkItemRun) continue;
+                    await runIntegrationHook(integration.id, 'run-start', () =>
+                      integration.beforeWorkItemRun!({ item, binding, thread: session.thread }),
+                    );
+                  }
+                },
                 ...(githubIntegration
                   ? {
                       dismissStaleReviews: async decision => {
@@ -2665,6 +2720,7 @@ export class MastraFactory {
                 reportRunEnd: createWorkItemRunEndReporter({
                   workItems: storage.getDomain<WorkItemsStorage>('work-items'),
                   reporting: factoryReporting,
+                  onRunEnd: integrationsRunEnd,
                 }),
                 resolveLinkedWorkItemParentId: async ({ orgId, factoryProjectId, decision }) => {
                   if (decision.source !== 'github-pr') return null;
@@ -2993,6 +3049,7 @@ export class MastraFactory {
             ...(this.#keptCards ? { keptCards: this.#keptCards } : {}),
             // Only with the boards domain ready, as intake routes are.
             ...(this.#projectBoards ? { notRouted: storedBoardsStorage } : {}),
+            ...(this.#boardSetup ? { boardSetup: this.#boardSetup } : {}),
             factoryReady,
             domains,
             // The Platform GitHub lane only receives pushes through its polling worker.

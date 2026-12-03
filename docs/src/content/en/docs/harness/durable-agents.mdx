@@ -76,7 +76,7 @@ A durable agent adds three layers on top of a regular agent:
 
 1. **PubSub streaming**: The loop publishes chunks to a PubSub topic keyed by the run ID. The caller subscribes to that topic and pipes the chunks into a `ReadableStream`, while the cache replays any chunks missed during a disconnect.
 
-1. **Cache layer**: An optional cache (in-memory by default, Redis or another backend in production) stores published events so that a late subscriber can catch up.
+1. **Cache layer**: The server cache stores and numbers published events so that a late subscriber can catch up. It's in-memory by default. A deployment with several processes uses one they all share, such as Redis.
 
 ## Execution variants
 
@@ -85,7 +85,7 @@ Choose the engine based on where the agent should run:
 | Native agent setting | Wrapper equivalent | Best for |
 | - | - | - |
 | `durable.executionEngine: 'default'` | `createDurableAgent()` from `@mastra/core/agent/durable` | Local development and single-process servers. You get a stream you can await directly. |
-| `durable.executionEngine: 'evented'` | `createEventedAgent()` from `@mastra/core/agent/durable` | Runs in the background, and you can follow the run through PubSub. It can run in one process or across multiple processes with a [supported PubSub backend and storage adapter](/docs/server/pubsub#evented-workflows-and-agents). |
+| `durable.executionEngine: 'evented'` | `createEventedAgent()` from `@mastra/core/agent/durable` | Runs in the background, and you can follow the run through PubSub. It can run in one process or across multiple processes with a [supported PubSub backend, storage adapter, and server cache](/docs/server/pubsub#evented-workflows-and-agents). |
 | No native setting | `createInngestAgent()` from `@mastra/inngest` | On Inngest, with step memoization, retries, and a monitoring dashboard. |
 
 To set a default for registered native agents, use `durable.executionEngine` on [Mastra](/reference/core/mastra-class). An explicit agent setting overrides it. The choice is fixed at registration or first execution. Wrapper factories select their own engine without changing the wrapped agent's selection.
@@ -115,7 +115,7 @@ const agent = new Agent({
 export const eventedWriter = createEventedAgent({ agent })
 ```
 
-In one process, an evented agent runs on the default PubSub backend with no extra setup, which is how you try it locally. To run its steps on several processes, such as dedicated [workers](/docs/deployment/workers), configure a PubSub backend that redelivers unacknowledged events and a storage adapter with workflow step guards. `EventEmitterPubSub` and `UnixSocketPubSub` don't qualify. Messages sent to a running evented agent reach a run on another process only when the agent's memory uses [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent). See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents) for the supported backends and adapters.
+In one process, an evented agent runs on the default PubSub backend with no extra setup, which is how you try it locally. To run its steps on several processes, such as dedicated [workers](/docs/deployment/workers), configure a PubSub backend that redelivers unacknowledged events, a storage adapter with workflow step guards, and a server cache that every process shares. `EventEmitterPubSub` and `UnixSocketPubSub` don't qualify. Messages sent to a running evented agent reach a run on another process only when the agent's memory uses [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent). See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents) for the supported backends and adapters.
 
 ### Resumable streams for stored agents
 
@@ -191,29 +191,31 @@ for await (const chunk of output.fullStream) {
 
 If you pass `idleTimeoutMs` and no chunks arrive for that long, Mastra checks `isAlive` when you provide it. If `isAlive` returns `true` or throws, the timer restarts and the stream stays open. Otherwise the stream ends with an error chunk and detaches the observer. The run itself is only cleaned up when `isAlive` returns `false`.
 
-`createDurableAgent()` and `createEventedAgent()` use an in-memory cache by default, which means resumable streams work within a single process. For reconnects across processes or replicas, share the replay cache, PubSub transport, and run storage between the producer and observer. A shared transport delivers live events but can't recover events held only in another process's cache. Configure a persistent cache backend (for example, Redis) so retained events survive process restarts:
+A registered durable agent uses the server cache of its `Mastra` instance, `InMemoryServerCache` by default, so resumable streams work within a single process. For reconnects across processes or replicas, set the PubSub backend and a server cache on `Mastra` in the same step, and share run storage between every process. The cache holds the events a reconnect replays and each run's ownership record. A shared transport delivers live events but can't recover events held only in another process's cache. A Redis cache also keeps retained events across process restarts:
 
-```typescript title="src/mastra/agents/durable-with-cache.ts" {2,3,5,9}
-import { createDurableAgent } from '@mastra/core/agent/durable'
+```typescript title="src/mastra/index.ts" {2,4,10}
+import { Mastra } from '@mastra/core'
 import { RedisServerCache } from '@mastra/redis'
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
 import Redis from 'ioredis'
+import { durableAgent } from './agents/durable-agent'
 
-const cache = new RedisServerCache({ client: new Redis('redis://localhost:6379') })
-
-export const durableAgent = createDurableAgent({
-  agent,
-  cache,
+export const mastra = new Mastra({
+  agents: { durableAgent },
+  pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL! }),
+  cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
 })
 ```
+
+`createDurableAgent()` also accepts its own `cache`. Evented agents use the `Mastra` cache for run events even when given one, because their steps publish from whichever process runs them.
 
 `createInngestAgent()` doesn't enable caching by default. Pass a `cache` option or register the agent with a `Mastra` instance that has a `serverCache` configured to enable resumable streams.
 
 For cached topics, each published event is recorded in the cache before it's delivered live, so publish latency is bounded by the round-trip to the cache. If the cache write fails, the event is still delivered live but can't be replayed. `@mastra/redis` and `@mastra/valkey` record each event in a single round-trip using a Lua script. `@mastra/redis` falls back to separate commands when the client has no `evalScript` or when Redis Cluster rejects the multi-key script. Per-run workflow watch events (`workflow.events.v2.*`) are never cached. If the cache is remote (for example, in another region) and you don't need to resume a topic, use `shouldCache` to publish that topic straight through:
 
-```typescript title="src/mastra/agents/durable-hot-topics.ts" {5}
+```typescript title="src/mastra/agents/durable-hot-topics.ts" {4}
 export const durableAgent = createDurableAgent({
   agent,
-  cache,
   // Skip the replay cache for the per-chunk stream topic; other topics stay resumable.
   shouldCache: topic => !topic.startsWith('agent.stream.'),
 })

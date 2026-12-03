@@ -23,6 +23,7 @@ import {
   PULL_REQUEST_CLOSED_ROUTE,
   PULL_REQUEST_INTAKE_ROUTE,
   PULL_REQUEST_MERGED_ROUTE,
+  PULL_REQUEST_OPENED_ROUTE,
   PULL_REQUEST_REVIEW_REQUESTED_ROUTE,
   PULL_REQUEST_UPDATED_ROUTE,
   REOPENED_ROUTE,
@@ -36,6 +37,7 @@ const PULL_REQUEST_EVENT_ROUTES = [
   PULL_REQUEST_CLOSED_ISSUE_ROUTE,
   PULL_REQUEST_UPDATED_ROUTE,
   PULL_REQUEST_REVIEW_REQUESTED_ROUTE,
+  PULL_REQUEST_OPENED_ROUTE,
 ];
 /** The defaults added after the placement routes, in order: the event routes, then the catch-all. */
 const LATER_ROUTE_NAMES = [
@@ -171,7 +173,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
       when: null,
       target: { boardKey: 'work', phaseKey: 'intake' },
     });
-    // A pull request's merge, close, push and review request move its Work card through routes too.
+    // A pull request's merge, close, push, review request and opening by a card's session move its Work card through routes too.
     expect(pullRequestEvents).toMatchObject([
       { position: 6, on: ['pull_request.merged'], when: null, target: { boardKey: 'work', phaseKey: 'done' } },
       {
@@ -189,18 +191,26 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
       {
         position: 9,
         on: ['pull_request.synchronized'],
+        when: PULL_REQUEST_UPDATED_ROUTE.when,
         target: { boardKey: 'work', phaseKey: 'pr-review' },
       },
       {
         position: 10,
         on: ['pull_request.review_requested'],
+        when: PULL_REQUEST_REVIEW_REQUESTED_ROUTE.when,
+        target: { boardKey: 'work', phaseKey: 'pr-review' },
+      },
+      {
+        position: 11,
+        on: ['pull_request.opened'],
+        when: PULL_REQUEST_OPENED_ROUTE.when,
         target: { boardKey: 'work', phaseKey: 'pr-review' },
       },
     ]);
     // A pull request linked to the card of the issue it closes takes a waiting card to Review.
     expect(linkedPullRequests).toMatchObject({
       name: LINKED_PULL_REQUEST_ROUTE.name,
-      position: 11,
+      position: 12,
       on: ['pull_request.opened'],
       when: LINKED_PULL_REQUEST_ROUTE.when,
       target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: false },
@@ -209,7 +219,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     // Every new issue no route above placed lands in Work › Intake, through a route the admin can re-point.
     expect(catchAll).toMatchObject({
       name: CATCH_ALL_INTAKE_ROUTE.name,
-      position: 12,
+      position: 13,
       on: ['work_item.opened'],
       when: null,
       target: { boardKey: 'work', phaseKey: 'intake', joinClosedIssue: false },
@@ -277,6 +287,23 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     await boards.createIntakeRoute(scope, route('Merged docs', { on: ['pull_request.merged'] }), 'u');
 
     expect((await names(boards, scope)).slice(-2)).toEqual([CATCH_ALL_INTAKE_ROUTE.name, 'Merged docs']);
+  });
+
+  it('adds a route by name once when two clients ask unless named, and returns the one there', async () => {
+    const { boards, scope, secondClient } = await setup({ seeded: true });
+    const other = await secondClient();
+
+    const [a, b] = await Promise.all([
+      boards.createIntakeRouteUnlessNamed(scope, route('Alerts'), 'factory'),
+      other.createIntakeRouteUnlessNamed(scope, route('Alerts'), 'factory'),
+    ]);
+
+    expect(a.route.id).toBe(b.route.id);
+    expect([a.created, b.created].sort()).toEqual([false, true]);
+    expect((await names(boards, scope)).filter(name => name === 'Alerts')).toHaveLength(1);
+    // Without it, a same-named route is a second route, as before.
+    await boards.createIntakeRoute(scope, route('Alerts'), 'u');
+    expect((await names(boards, scope)).filter(name => name === 'Alerts')).toHaveLength(2);
   });
 
   it('seeds the default routes once when two clients read a new project at once', async () => {

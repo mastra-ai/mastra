@@ -1,6 +1,6 @@
 {
   "name": "@mastra/core",
-  "version": "1.87.0-alpha.20",
+  "version": "1.88.0-alpha.0",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
@@ -974,7 +974,7 @@
     "@ai-sdk/togetherai-v7": "npm:@ai-sdk/togetherai@3.0.83",
     "@ai-sdk/xai-v7": "npm:@ai-sdk/xai@5.0.35",
     "@ast-grep/napi": "^0.40.5",
-    "@babel/core": "^8.0.9",
+    "@babel/core": "^8.1.4",
     "@copilotkit/aimock": "^1.46.0",
     "@internal/ai-sdk-v4": "workspace:*",
     "@internal/ai-sdk-v5": "workspace:*",
