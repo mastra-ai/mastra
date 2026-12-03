@@ -356,6 +356,8 @@ export interface IdleLoopDeps {
    * loop does not read `defaultOptions` again.
    */
   resolvedOptions?: Record<string, any>;
+  /** The thread to watch, when the caller already knows it. */
+  scope?: ResolvedScope;
 }
 
 /**
@@ -426,14 +428,16 @@ export async function runIdleLoop<
   // Inner calls re-merge defaultOptions; force false so an inherited default cannot re-enter the wrapper.
   (restStreamOptions as Record<string, any>).untilIdle = false;
 
-  const mergedOptions =
-    deps.resolvedOptions ??
-    (deepMerge(
-      (await agent.getDefaultOptions({ requestContext: streamOptions?.requestContext })) as Record<string, unknown>,
-      restStreamOptions as Record<string, unknown>,
-    ) as Record<string, any>);
-
-  const scope = await resolveScope(agent, mergedOptions);
+  const scope =
+    deps.scope ??
+    (await resolveScope(
+      agent,
+      deps.resolvedOptions ??
+        (deepMerge(
+          (await agent.getDefaultOptions({ requestContext: streamOptions?.requestContext })) as Record<string, unknown>,
+          restStreamOptions as Record<string, unknown>,
+        ) as Record<string, any>),
+    ));
 
   // Without a background task manager or memory, there's no continuation to
   // orchestrate — fall through to the plain underlying call with no wrapping.
