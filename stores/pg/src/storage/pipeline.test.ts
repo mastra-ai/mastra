@@ -3,9 +3,15 @@ import type { PoolClient, QueryResult } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { PostgresStoreConfig } from '../shared/config';
-import { PinnedClientAdapter, PoolAdapter, TransactionDeadlineError, TransactionRolledBackError } from './client';
+import {
+  PinnedClientAdapter,
+  PoolAdapter,
+  runFlight,
+  TransactionDeadlineError,
+  TransactionRolledBackError,
+} from './client';
 import type { DbClient, TxClient } from './client';
-import { connectionString, TEST_CONFIG } from './test-utils';
+import { connectionString, TEST_CONFIG, txClientWithoutFlight } from './test-utils';
 import { PostgresStore } from '.';
 
 // Without the pipeline flag that PG_TEST_PIPELINE adds to TEST_CONFIG.
@@ -85,7 +91,7 @@ describe('a BEGIN sent without waiting that fails', () => {
     let statementOutcome: unknown;
     const outcome = await adapter
       .tx(async t => {
-        statementOutcome = await t.flight(() => [t.one('SELECT 1 AS n')]).catch((error: unknown) => error);
+        statementOutcome = await t.flight!(() => [t.one('SELECT 1 AS n')]).catch((error: unknown) => error);
         return 'committed';
       })
       .catch((error: unknown) => error);
@@ -172,19 +178,21 @@ describe.each([
   it('commits what the callback wrote', async () => {
     await db.tx(async t => {
       await t.none(insert, [1]);
-      await t.flight(() => [t.none(insert, [2]), t.none(insert, [3])]);
+      await t.flight!(() => [t.none(insert, [2]), t.none(insert, [3])]);
     });
     expect(await storedIds()).toEqual([1, 2, 3]);
     expect(sqlOf(sent).at(-1)).toBe('COMMIT');
   });
 
   it('sends BEGIN and the statements behind it without waiting only on a pipelined connection', async () => {
-    await db.tx(t => t.flight(() => [t.none(insert, [1]), t.none(insert, [2])]));
+    await db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])]));
     expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
   });
 
   it('waits for the reply to a BEGIN that sets an isolation level other than read committed', async () => {
-    await db.tx(t => t.flight(() => [t.none(insert, [1]), t.none(insert, [2])]), { isolationLevel: 'repeatable read' });
+    await db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])]), {
+      isolationLevel: 'repeatable read',
+    });
     expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 0, 1, 0] : [0, 0, 0, 0]);
     expect(await storedIds()).toEqual([1, 2]);
   });
@@ -192,7 +200,7 @@ describe.each([
   it('rolls back when the callback throws', async () => {
     const error = await failure(
       db.tx(async t => {
-        await t.flight(() => [t.none(insert, [1]), t.none(insert, [2])]);
+        await t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])]);
         throw new Error('callback failed');
       }),
     );
@@ -214,7 +222,7 @@ describe.each([
 
   it("throws a failed statement's error, not the aborted-transaction errors of the statements behind it", async () => {
     const error = await failure(
-      db.tx(t => t.flight(() => [t.none(insert, [1]), t.none('SELECT 1/0'), t.none(insert, [2])])),
+      db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none('SELECT 1/0'), t.none(insert, [2])])),
     );
     expect(code(error)).toBe('22012');
     expect(await storedIds()).toEqual([]);
@@ -224,7 +232,7 @@ describe.each([
     const fenceError = new Error('fence check failed');
     const error = await failure(
       db.tx(t =>
-        t.flight(() => {
+        t.flight!(() => {
           const read = t.one('SELECT 1 AS n');
           const failing = t.none('SELECT 1/0');
           // The check rejects only after the later statement's error settled.
@@ -242,7 +250,7 @@ describe.each([
 
   it('returns the results in position order, each as its statement gave it', async () => {
     const results = await db.tx(t =>
-      t.flight(() => [
+      t.flight!(() => [
         t.one<{ n: number }>('SELECT 1 AS n'),
         t.oneOrNone('SELECT 1 WHERE false'),
         t.any<{ n: number }>('SELECT generate_series(1, 3) AS n'),
@@ -254,7 +262,7 @@ describe.each([
   it('throws for a statement issued after the flight function returned', async () => {
     const error = await failure(
       db.tx(t =>
-        t.flight(() => [
+        t.flight!(() => [
           (async () => {
             await t.one('SELECT 1 AS n');
             await t.none(insert, [1]);
@@ -266,11 +274,63 @@ describe.each([
     expect(await storedIds()).toEqual([]);
   });
 
+  describe('runFlight', () => {
+    it("uses the transaction's own flight", async () => {
+      const results = await db.tx(t => runFlight(t, () => [t.one('SELECT 1 AS n'), t.none(insert, [1])]));
+      expect(results).toEqual([{ n: 1 }, null]);
+      expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
+    });
+
+    it('returns the results in position order on a client without flight', async () => {
+      const results = await db.tx(async t => {
+        const plain = txClientWithoutFlight(t);
+        return runFlight(plain, () => [
+          plain.one<{ n: number }>('SELECT 1 AS n'),
+          plain.oneOrNone('SELECT 1 WHERE false'),
+        ]);
+      });
+      expect(results).toEqual([{ n: 1 }, null]);
+    });
+
+    it('throws the error first in position order on a client without flight', async () => {
+      const fenceError = new Error('fence check failed');
+      const error = await failure(
+        db.tx(async t => {
+          const plain = txClientWithoutFlight(t);
+          await runFlight(plain, () => {
+            const read = plain.one('SELECT 1 AS n');
+            const failing = plain.none('SELECT 1/0');
+            // The check rejects only after the later statement's error settled.
+            const check = (async () => {
+              await read;
+              await failing.catch(() => undefined);
+              throw fenceError;
+            })();
+            return [check, failing];
+          });
+        }),
+      );
+      expect(error).toBe(fenceError);
+    });
+
+    it('leaves the commit to tx on a client without flight', async () => {
+      await db.tx(async t => {
+        const plain = txClientWithoutFlight(t);
+        await runFlight(plain, () => [plain.none(insert, [1])], { commit: true });
+        // Nothing was committed early, so the transaction still takes statements.
+        await plain.none(insert, [2]);
+      });
+      expect(await storedIds()).toEqual([1, 2]);
+      expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toHaveLength(1);
+      expect(sqlOf(sent).slice(-2)).toEqual([insert, 'COMMIT']);
+    });
+  });
+
   describe('a commit flight', () => {
     it('commits with the flight and sends no COMMIT after it', async () => {
       const results = await db.tx(async t => {
         await t.none(insert, [1]);
-        return t.flight(() => [t.none(insert, [2]), t.one<{ n: number }>('SELECT 2 AS n')], { commit: true });
+        return t.flight!(() => [t.none(insert, [2]), t.one<{ n: number }>('SELECT 2 AS n')], { commit: true });
       });
       expect(results).toEqual([null, { n: 2 }]);
       expect(await storedIds()).toEqual([1, 2]);
@@ -283,7 +343,7 @@ describe.each([
       const error = await failure(
         db.tx(async t => {
           await t.none(insert, [1]);
-          await t.flight(() => [t.none(insert, [2]), t.none(insert, [1]), t.none(insert, [3])], { commit: true });
+          await t.flight!(() => [t.none(insert, [2]), t.none(insert, [1]), t.none(insert, [3])], { commit: true });
         }),
       );
       expect(code(error)).toBe('23505');
@@ -300,7 +360,7 @@ describe.each([
     it('keeps the data and sends no ROLLBACK when the callback throws after it', async () => {
       const error = await failure(
         db.tx(async t => {
-          await t.flight(() => [t.none(insert, [1])], { commit: true });
+          await t.flight!(() => [t.none(insert, [1])], { commit: true });
           throw new Error('after commit');
         }),
       );
@@ -312,7 +372,7 @@ describe.each([
     it('ends the transaction: any later statement throws', async () => {
       const error = await failure(
         db.tx(async t => {
-          await t.flight(() => [t.none(insert, [1])], { commit: true });
+          await t.flight!(() => [t.none(insert, [1])], { commit: true });
           await t.none(insert, [2]);
         }),
       );
@@ -322,7 +382,7 @@ describe.each([
 
     it('refuses a check wrapped around a statement, before COMMIT is sent', async () => {
       const error = await failure(
-        db.tx(t => t.flight(() => [t.none(insert, [1]), t.one('SELECT 1 AS n').then(() => null)], { commit: true })),
+        db.tx(t => t.flight!(() => [t.none(insert, [1]), t.one('SELECT 1 AS n').then(() => null)], { commit: true })),
       );
       expect((error as Error).message).toMatch(/exactly the promises of the statements/);
       expect(await storedIds()).toEqual([]);
@@ -332,7 +392,7 @@ describe.each([
     it('refuses a value pg would serialize itself, before COMMIT is sent', async () => {
       const error = await failure(
         db.tx(t =>
-          t.flight(() => [t.none(insert, [1]), t.none(`SELECT $1::jsonb`, [{ not: 'serialized' }])], {
+          t.flight!(() => [t.none(insert, [1]), t.none(`SELECT $1::jsonb`, [{ not: 'serialized' }])], {
             commit: true,
           }),
         ),
@@ -347,7 +407,7 @@ describe.each([
         db.tx(async t => {
           await t.none(insert, [1]);
           await t.none('SELECT 1/0').catch(() => undefined);
-          await t.flight(() => [t.none(insert, [2])], { commit: true });
+          await t.flight!(() => [t.none(insert, [2])], { commit: true });
         }),
       );
       expect(code(error)).toBe('22012');
@@ -357,7 +417,7 @@ describe.each([
 
   describe('a transaction with a deadline', () => {
     it('runs its statements one at a time and commits', async () => {
-      await db.tx(t => t.flight(() => [t.none(insert, [1]), t.none(insert, [2])], { commit: true }), {
+      await db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])], { commit: true }), {
         deadlineAt: Date.now() + 10_000,
       });
       expect(await storedIds()).toEqual([1, 2]);
@@ -366,7 +426,7 @@ describe.each([
 
     it('still stops a statement at the deadline', async () => {
       const error = await failure(
-        db.tx(t => t.flight(() => [t.none(insert, [1]), t.none('SELECT pg_sleep(2)')]), {
+        db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none('SELECT pg_sleep(2)')]), {
           deadlineAt: Date.now() + 500,
         }),
       );
@@ -380,9 +440,9 @@ describe.each([
     try {
       const pinned = new PinnedClientAdapter(pool, client);
       const run = (fn: (t: TxClient) => Promise<unknown>) => pinned.tx(fn);
-      await run(t => t.flight(() => [t.none(insert, [1]), t.none(insert, [2])], { commit: true }));
+      await run(t => t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])], { commit: true }));
       const error = await failure(
-        run(t => t.flight(() => [t.none(insert, [3]), t.none(insert, [1])], { commit: true })),
+        run(t => t.flight!(() => [t.none(insert, [3]), t.none(insert, [1])], { commit: true })),
       );
       expect(code(error)).toBe('23505');
       expect(await storedIds()).toEqual([1, 2]);

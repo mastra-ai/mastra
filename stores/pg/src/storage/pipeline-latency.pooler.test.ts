@@ -67,11 +67,11 @@ describe.each([
       for (let run = 0; run < 3; run++) {
         const started = performance.now();
         await store.db.tx(async t => {
-          const [first, second] = await t.flight(() => [
+          const [first, second] = await t.flight!(() => [
             t.one<{ n: number }>(`SELECT n FROM ${table} WHERE id = $1 FOR UPDATE`, [1]),
             t.one<{ n: number }>(`SELECT n FROM ${table} WHERE id = $1 FOR UPDATE`, [2]),
           ]);
-          await t.flight(
+          await t.flight!(
             () => [
               t.none(`UPDATE ${table} SET n = $2 WHERE id = $1`, [1, first.n + 1]),
               t.none(`UPDATE ${table} SET n = $2 WHERE id = $1`, [2, second.n + 1]),
@@ -102,7 +102,7 @@ describe.each([
     try {
       const failure = await store.db
         .tx(t =>
-          t.flight(
+          t.flight!(
             () => [
               t.none(`UPDATE ${table} SET n = n + 100 WHERE id = $1`, [1]),
               t.none(`INSERT INTO ${table} VALUES ($1, 0)`, [2]),
@@ -116,7 +116,7 @@ describe.each([
       const { rows } = await direct.query<{ n: number }>(`SELECT n FROM ${table} ORDER BY id`);
       expect(rows.every(row => row.n < 100)).toBe(true);
       // The same connection, given back to the pool, runs the next transaction.
-      const [{ n }] = await store.db.tx(t => t.flight(() => [t.one<{ n: number }>('SELECT 1 AS n')]));
+      const [{ n }] = await store.db.tx(t => t.flight!(() => [t.one<{ n: number }>('SELECT 1 AS n')]));
       expect(n).toBe(1);
     } finally {
       await pool.end();
