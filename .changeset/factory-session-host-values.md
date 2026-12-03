@@ -45,7 +45,7 @@ const host = { ...route, data, workspacePath, slots: { SubmitPlan: HostSubmitPla
 
 The following are removed: `useThreadSubscriptions`, `useHostSessionRepository`, `useChatModelScope`, `useThreadWorkspacePath`, `useInvalidateWorkspaceChangesOnRunCompletion`, `useRefreshWorkspaceFilesOnToolCalls`, `newChatCatalogTarget`, `SessionList` and `SessionTakeOwnership`. The workspace refresh is now two detectors, `useOnWorkspaceRunCompleted` and `useOnWorkspaceFilesChanged`, that call the host's callbacks. The card panel's pull request links come from `CardPanelHost.sessionSubscriptions`. `newChatCatalogTarget` and `useChatModelCatalogRead` now live in `@mastra/react/hooks/factory`.
 
-**Platform migration** (`SharedFactorySession.tsx`)
+**Platform migration** (a host that fills `SessionHostContext` for a managed agent session)
 
 - Delete the fake `useProject`, `useProjects`, `useProjectSettings`, `useViewer`, `useUserSession`, `useSessionList`, `useSessionRepository`, `pullRequestSubscriptions`, `useTakeSessionOwnership` and `useSessionCard` members.
 - Pass `viewer` as a value, keeping today's: `{ authEnabled: true, user }` with the user from `useAuth`.
