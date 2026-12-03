@@ -61,14 +61,21 @@ class ProcessConnection extends LeasingBrokerConnection {
   failThreadEvent: { type: string; error: unknown } | undefined;
   /** Makes each subscription this process opens to a thread topic reject with this error. */
   failThreadSubscription: Error | undefined;
+  /** The broker keeps each thread event of this type that this process publishes, then the publish rejects. */
+  failThreadEventReply: { type: string; error: unknown } | undefined;
   /** Runs in place of each lease transfer this process asks for; `transfer` performs the real one. */
   onTransfer: ((fromOwner: string, toOwner: string, transfer: () => Promise<boolean>) => Promise<boolean>) | undefined;
 
+  /**
+   * `threadBacklog`, when given, is the broker's retained thread topics: every thread event is kept there, and a new
+   * subscription to a thread topic gets that backlog before later events, as Redis Streams delivers it.
+   */
   constructor(
     readonly name: string,
     emitter: EventEmitter,
     leases: EventEmitterPubSub,
     readonly published: Published[],
+    readonly threadBacklog?: Map<string, Event[]>,
   ) {
     super(emitter, false, leases);
   }
@@ -88,13 +95,59 @@ class ProcessConnection extends LeasingBrokerConnection {
     const failure = this.failThreadEvent;
     if (failure && isThreadEvent && type === failure.type) throw failure.error;
     if (!options?.localOnly) this.published.push({ process: this.name, topic, type, data: event.data });
-    return super.publish(topic, event, options);
+    if (isThreadEvent && !options?.localOnly && this.threadBacklog) {
+      const kept = this.threadBacklog.get(topic) ?? [];
+      kept.push({ ...event, id: crypto.randomUUID(), createdAt: new Date() } as Event);
+      this.threadBacklog.set(topic, kept);
+    }
+    await super.publish(topic, event, options);
+    const lostReply = this.failThreadEventReply;
+    if (lostReply && isThreadEvent && type === lostReply.type) throw lostReply.error;
   }
 
-  /** Fail a thread-topic subscription if the test asked to, as a broker that refuses it would. */
+  /** Each thread-topic callback's replaying wrapper, so unsubscribing finds it. */
+  readonly #replayed = new Map<string, Map<EventCallback, EventCallback>>();
+
+  /** Unsubscribe the wrapper a replaying subscription put in place of the callback. */
+  override unsubscribe(topic: string, cb: EventCallback) {
+    const replayed = this.#replayed.get(topic)?.get(cb);
+    if (replayed) this.#replayed.get(topic)!.delete(cb);
+    return super.unsubscribe(topic, replayed ?? cb);
+  }
+
+  /**
+   * Fail a thread-topic subscription if the test asked to, as a broker that refuses it would. With a retained backlog,
+   * a thread-topic subscription first gets the backlog, then the events published since it subscribed.
+   */
   override async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions) {
     if (this.failThreadSubscription && topic.startsWith('agent.thread-stream.')) throw this.failThreadSubscription;
-    return super.subscribe(topic, cb, options);
+    if (!this.threadBacklog || !topic.startsWith('agent.thread-stream.')) return super.subscribe(topic, cb, options);
+    const backlog = [...(this.threadBacklog.get(topic) ?? [])];
+    let replaying = true;
+    const queued: Array<[Event, (() => Promise<void>) | undefined]> = [];
+    const replayed: EventCallback = (event, ack) => {
+      if (replaying) {
+        queued.push([event, ack]);
+        return;
+      }
+      return cb(event, ack);
+    };
+    if (!this.#replayed.has(topic)) this.#replayed.set(topic, new Map());
+    this.#replayed.get(topic)!.set(cb, replayed);
+    await super.subscribe(topic, replayed, options);
+    // Like Redis Streams, the backlog is read after subscribe() returns, and before later events.
+    setTimeout(
+      () =>
+        void (async () => {
+          for (const event of backlog) await cb(event, async () => {});
+          while (queued.length) {
+            const [event, ack] = queued.shift()!;
+            await cb(event, ack ?? (async () => {}));
+          }
+          replaying = false;
+        })(),
+      0,
+    );
   }
 
   /** Record the renewal, hold it if the test asked to, then record the lease table's answer. */
@@ -160,14 +213,16 @@ function isRetakeOwner(owner: string): boolean {
  * Processes running one agent. Its model calls `inspect`, then with `approval` also `step`, which needs approval, and
  * then answers. It picks its reply from the tool results the prompt holds, so a recovered run that calls the model
  * again gets the same reply. Each tool records the claim its execution carries and waits until the tools are open
- * (`openTools`, closed again with `closeTools`); a tool called in a process named in `hangIn` never returns.
+ * (`openTools`, closed again with `closeTools`); a tool called in a process named in `hangIn` never returns. With
+ * `retainThreadTopics` the broker keeps thread topics and replays them to a new subscriber.
  */
-async function cluster({ approval = false, hangIn = [] as string[] } = {}) {
+async function cluster({ approval = false, hangIn = [] as string[], retainThreadTopics = false } = {}) {
   const emitter = new EventEmitter();
   emitter.setMaxListeners(0);
   const leases = new EventEmitterPubSub();
   const storage = new InMemoryStore();
   const published: Published[] = [];
+  const threadBacklog = retainThreadTopics ? new Map<string, Event[]>() : undefined;
   let toolGate = Promise.withResolvers<void>();
   const executions: Array<{ tool: string; process: string; claim: DurableExecutionClaim | undefined }> = [];
   const model = new MockLanguageModelV2({
@@ -207,7 +262,7 @@ async function cluster({ approval = false, hangIn = [] as string[] } = {}) {
     const { Agent } = await import('../agent');
     const { createTool } = await import('../../tools');
     const { MockMemory } = await import('../../memory/mock');
-    const connection = new ProcessConnection(name, emitter, leases, published);
+    const connection = new ProcessConnection(name, emitter, leases, published, threadBacklog);
     const process = killableProcess({ storage, pubsub: connection });
     const tool = (id: string, requireApproval: boolean) =>
       createTool({
@@ -322,8 +377,13 @@ function drain(output: { fullStream: AsyncIterable<any> }) {
 }
 
 /** Follow the thread from `agent`'s process with run statuses, keeping every part a session would show. */
-async function follow(agent: any, threadId: string) {
-  const subscription = await agent.subscribeToThread({ resourceId: RESOURCE, threadId, withRunStatus: true });
+async function follow(agent: any, threadId: string, { withInitialHistory = false } = {}) {
+  const subscription = await agent.subscribeToThread({
+    resourceId: RESOURCE,
+    threadId,
+    withRunStatus: true,
+    withInitialHistory,
+  });
   const parts: any[] = [];
   void (async () => {
     for await (const part of subscription.stream) parts.push(part);
@@ -662,6 +722,38 @@ describe('thread identity on durable execution claims', () => {
       expect(follower.statuses()).toEqual(['suspended', 'success']);
       expect(follower.errors()).toEqual([]);
       expect(follower.texts()).toEqual(registrations.length === 1 ? [ANSWER] : [ANSWER, ANSWER]);
+    },
+    30_000,
+  );
+
+  // The broker keeps the resume's `run-registered` but its reply fails, so the resume is refused and its stream
+  // discarded. A session that joins later replays both the registration and the discard: the discarded registration
+  // answered nothing, so the session still shows the run parked on its approval.
+  it.each([false, true])(
+    'a session joining after a discarded registration still sees the parked approval (history: %s)',
+    async withInitialHistory => {
+      const c = await cluster({ approval: true, retainThreadTopics: true });
+      const api = await c.boot('api', { workers: false });
+      await c.boot('worker', { workers: true });
+      const { runId } = await parkRun(c, api);
+
+      const resumer = await c.boot('resumer', { workers: false });
+      const lost = new Error('the broker kept the registration but its reply was lost');
+      resumer.connection.failThreadEventReply = { type: 'run-registered', error: lost };
+      await expect(resumer.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toThrow(lost.message);
+      await vi.waitFor(() =>
+        expect(c.published.filter(event => event.process === 'resumer').map(event => event.type)).toEqual([
+          'run-registered',
+          'run-discarded',
+        ]),
+      );
+      expect(await c.runStatus(runId)).toBe('suspended');
+
+      const joiner = await c.boot('joiner', { workers: false });
+      const session = await follow(joiner.agent, c.threadId, { withInitialHistory });
+      await vi.waitFor(() => expect(session.statuses()).toEqual(['suspended']), { timeout: 5_000 });
+      expect(session.parts.map(part => part.type)).toContain('tool-call-approval');
+      expect(session.errors()).toEqual([]);
     },
     30_000,
   );
