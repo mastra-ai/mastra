@@ -68,6 +68,26 @@ describe('parseToolMocksField', () => {
       error: { field: 'toolMocks', message: 'Each tool mock needs a "toolName" string' },
     });
   });
+
+  it('takes a mock whose output is null, or which ignores its args', () => {
+    expect(parseToolMocksField('[{"toolName":"search","args":{},"output":null,"matchArgs":"ignore"}]')).toEqual({
+      value: [{ toolName: 'search', args: {}, output: null, matchArgs: 'ignore' }],
+    });
+  });
+
+  it('refuses a mock that breaks the API contract, before it is sent', () => {
+    const contract = {
+      error: {
+        field: 'toolMocks',
+        message:
+          'Each tool mock needs a "toolName" string, an "args" object and an "output", with "matchArgs" set to "strict" or "ignore" if given',
+      },
+    };
+    expect(parseToolMocksField('[{"toolName":"lookup","output":1}]')).toEqual(contract);
+    expect(parseToolMocksField('[{"toolName":"lookup","args":[],"output":1}]')).toEqual(contract);
+    expect(parseToolMocksField('[{"toolName":"lookup","args":{}}]')).toEqual(contract);
+    expect(parseToolMocksField('[{"toolName":"lookup","args":{},"output":1,"matchArgs":"other"}]')).toEqual(contract);
+  });
 });
 
 describe('parseTrajectoryField', () => {

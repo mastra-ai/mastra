@@ -376,6 +376,21 @@ describe('AddDatasetItemDialog', () => {
     });
   });
 
+  describe('when a tool mock has no args object', () => {
+    it('explains the contract on the tool mocks step and sends nothing', async () => {
+      const { posted } = setupHandlers();
+      renderDialog();
+
+      goToStep(2);
+      type('Tool mocks JSON', '[{"toolName":"getWeather","args":[],"output":{"temp":18}}]');
+      click('Next');
+
+      expect(await screen.findByText(/an "args" object and an "output"/)).not.toBeNull();
+      expect(currentStep()).toBe('Step 2 of 3');
+      expect(posted).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when tool mocks are filled then cleared', () => {
     it('omits tool mocks from the request', async () => {
       const { posted } = setupHandlers();
@@ -421,7 +436,7 @@ describe('AddDatasetItemDialog', () => {
       server.use(
         http.post(`${BASE_URL}/api/datasets/dataset-1/items`, () =>
           HttpResponse.json(
-            { error: 'Validation failed', field: 'toolMocks', errors: [{ path: '/0/output', message: 'Required' }] },
+            { error: 'Validation failed', field: 'toolMocks', errors: [{ path: '/0/args/city', message: 'Required' }] },
             { status: 400 },
           ),
         ),
@@ -429,11 +444,11 @@ describe('AddDatasetItemDialog', () => {
       renderDialog();
 
       goToStep(2);
-      type('Tool mocks JSON', '[{"toolName":"getWeather","args":{}}]');
+      type('Tool mocks JSON', '[{"toolName":"getWeather","args":{},"output":null}]');
       goToStep(3);
       click('Add item');
 
-      expect(await screen.findByText(/\/0\/output/)).not.toBeNull();
+      expect(await screen.findByText(/\/0\/args\/city/)).not.toBeNull();
       expect(screen.getByText(/Required/)).not.toBeNull();
       expect(currentStep()).toBe('Step 2 of 3');
     });

@@ -141,6 +141,16 @@ describe('DatasetItemPanel', () => {
     });
   });
 
+  describe('when the item expects a falsy answer', () => {
+    it('shows it in the editor instead of leaving the editor empty', async () => {
+      renderPurePanel({ item: { ...baseItem, groundTruth: 0 } });
+      await enterEditMode();
+
+      const editor = screen.getByRole('textbox', { name: 'Ground Truth (JSON, optional)' });
+      expect(editor.textContent).toBe('0');
+    });
+  });
+
   describe('when the item is deleted', () => {
     it('asks first, deletes it through the host and closes', async () => {
       const onDelete = vi.fn<() => Promise<void>>(async () => {});

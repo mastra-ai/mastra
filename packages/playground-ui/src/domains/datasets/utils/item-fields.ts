@@ -76,7 +76,15 @@ export function parseToolMocksField(raw: string): ItemFieldResult<DatasetItemToo
   if ('error' in parsed) return parsed;
   if (parsed.value === undefined) return { value: undefined };
   if (!Array.isArray(parsed.value)) return fail('toolMocks', 'Tool mocks must be a JSON array');
-  if (!parsed.value.every(isToolMock)) return fail('toolMocks', 'Each tool mock needs a "toolName" string');
+  if (!parsed.value.every(mock => isRecord(mock) && typeof mock.toolName === 'string')) {
+    return fail('toolMocks', 'Each tool mock needs a "toolName" string');
+  }
+  if (!parsed.value.every(isToolMock)) {
+    return fail(
+      'toolMocks',
+      'Each tool mock needs a "toolName" string, an "args" object and an "output", with "matchArgs" set to "strict" or "ignore" if given',
+    );
+  }
   return { value: parsed.value };
 }
 

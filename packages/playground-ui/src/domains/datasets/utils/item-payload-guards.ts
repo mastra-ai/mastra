@@ -58,9 +58,15 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(item => typeof item === 'string');
 }
 
-/** A tool mock as the API takes it: the tool's name, plus what it was called with and returned. */
+/** A tool mock as the API takes it: the tool's name, the args it matches and the output it serves. */
 export function isToolMock(value: unknown): value is DatasetItemToolMock {
-  return isRecord(value) && typeof value.toolName === 'string';
+  return (
+    isRecord(value) &&
+    typeof value.toolName === 'string' &&
+    isRecord(value.args) &&
+    'output' in value &&
+    (value.matchArgs === undefined || value.matchArgs === 'strict' || value.matchArgs === 'ignore')
+  );
 }
 
 export function isToolMocks(value: unknown): value is DatasetItemToolMock[] {

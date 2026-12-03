@@ -22,6 +22,7 @@ export function copyOfItem(item: DatasetItem): DatasetItemCopy {
   if (expectedTrajectory != null && isExpectedTrajectory(expectedTrajectory))
     copy.expectedTrajectory = expectedTrajectory;
   if (isToolMocks(item.toolMocks)) copy.toolMocks = item.toolMocks;
+  if (item.unmockedToolPolicy != null) copy.unmockedToolPolicy = item.unmockedToolPolicy;
   if (isRecord(item.requestContext)) copy.requestContext = item.requestContext;
   if (isRecord(item.metadata)) copy.metadata = item.metadata;
   return copy;

@@ -25,7 +25,8 @@ interface ItemDraft {
   requestContext: string;
 }
 
-const toText = (value: unknown) => (value ? JSON.stringify(value, null, 2) : '');
+/** An absent value leaves the editor empty; any other, `false` and `0` included, shows as JSON. */
+const toText = (value: unknown) => (value == null ? '' : JSON.stringify(value, null, 2));
 
 const draftOf = (item: DatasetItem): ItemDraft => ({
   input: JSON.stringify(item.input, null, 2),
