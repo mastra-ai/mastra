@@ -580,8 +580,22 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const { sequenceId } = input;
     return this.#client.tx(async tx => {
       const sequence = await this.#lockLive(tx, sequenceId);
+      // Replans share the locked database snapshot; only the planner's candidate rows change.
+      const lookedUp = new Set<string>();
+      const storedItems = new Map<string, KnowledgeSequenceItemRecord>();
       const reads: Parameters<typeof planKnowledgeSequenceItemUpserts>[2] = {
-        items: externalIds => this.#items(tx, sequenceId, externalIds.filter(bindable)),
+        items: async externalIds => {
+          const ids = [...new Set(externalIds.filter(bindable))];
+          const missing = ids.filter(id => !lookedUp.has(id));
+          if (missing.length) {
+            for (const item of await this.#items(tx, sequenceId, missing)) storedItems.set(item.externalId, item);
+            for (const id of missing) lookedUp.add(id);
+          }
+          return ids.flatMap(id => {
+            const item = storedItems.get(id);
+            return item ? [item] : [];
+          });
+        },
         children: async externalIds =>
           (
             await tx.any(

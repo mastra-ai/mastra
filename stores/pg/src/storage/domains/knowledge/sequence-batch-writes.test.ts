@@ -78,6 +78,21 @@ const items = (n: number, label: string) =>
 const formula = (n: number) => 1 + 2 * Math.ceil(n / PG_SEQUENCE_ITEM_CHUNK);
 
 describe('PostgreSQL bulk sequence item writes', () => {
+  it('reads each item once while replanning a dense batch of encoding refusals', async () => {
+    const sequenceId = await sequence('dense-encoding-refusals');
+    const input = items(40, 'dense').map(item => ({ ...item, body: 'bad\u0000body' }));
+    input.push({ ...items(1, 'valid')[0]!, body: 'valid body' });
+    const statements = await statementsFor(async () => {
+      const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+      expect(results.map(result => result.status)).toEqual([...Array(40).fill('refused'), 'created']);
+    });
+    console.log(`dense encoding refusal statements: ${statements}`);
+    expect(statements).toBeLessThanOrEqual(4);
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.body),
+    ).toEqual(['valid body']);
+  });
+
   it('replans report-mode siblings without rows refused for PostgreSQL encoding', async () => {
     const sequenceId = await sequence('report-encoding');
     const input = items(5, 'report');
