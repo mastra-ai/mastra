@@ -3447,6 +3447,49 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 if (!(error instanceof TripWire)) throw error;
                 processOutputStepTripwire = error;
               }
+              // A processor may hold data the hook wrote (a processDataParts batcher). The stream's last
+              // release ran before the hook, and the reader skips marked chunks, so release them here,
+              // processed and marked, before the step's held object-result, as the stream path does.
+              if (
+                !processOutputStepTripwire &&
+                pubsub &&
+                !outputStreamBlocked &&
+                !executionAbortSignal?.aborted &&
+                effectiveOutputProcessors.length > 0 &&
+                registryEntry?.processorStates
+              ) {
+                const released = await getToolResultRunner().flushHeldParts(
+                  registryEntry.processorStates,
+                  createObservabilityContext(modelSpanTracker?.getTracingContext() ?? tracingContext),
+                  requestContext,
+                  messageList,
+                  0,
+                  outputStreamWriter,
+                );
+                for (const r of released) {
+                  if (r.blocked) {
+                    outputStreamBlocked = true;
+                    await emitChunkEvent(
+                      pubsub,
+                      runId,
+                      {
+                        type: 'tripwire',
+                        runId,
+                        from: ChunkFrom.AGENT,
+                        payload: {
+                          reason: r.reason || 'Output processor blocked content',
+                          retry: r.tripwireOptions?.retry,
+                          metadata: r.tripwireOptions?.metadata,
+                          processorId: r.processorId,
+                        },
+                      },
+                      finalMark,
+                    );
+                    break;
+                  }
+                  if (r.part != null) await emitChunkEvent(pubsub, runId, r.part, true);
+                }
+              }
             }
             // The step processors ran over the streamed text and it is in the list; a deadline no longer cuts it off.
             // Publish the accepted step first, in the same tick, so a deadline before the mapping step's snapshot

@@ -19,7 +19,7 @@ import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { OutputProcessor } from '../../../processors';
-import { REPROCESS_PART_KEY } from '../../../processors/stream-reprocess';
+import { FLUSH_HELD_PARTS_KEY, REPROCESS_PART_KEY } from '../../../processors/stream-reprocess';
 import { WorkflowsInMemory } from '../../../storage/domains/workflows/inmemory';
 import { InMemoryStore } from '../../../storage/mock';
 import type { ChunkType } from '../../../stream/types';
@@ -552,6 +552,42 @@ const goalSignals = (tail: AgentStreamEvent<any>[]) =>
 /** The goal step's feedback signal, as the caller reads it. */
 const goalSignalChunks = (chunks: ChunkType<any>[]) =>
   chunks.filter(chunk => chunk.type === 'data-signal' && JSON.stringify(chunk).includes('goal-judge'));
+
+describe('data a processor holds after processOutputStep wrote it', () => {
+  // The stream's last release ran before the hook, so a part the hook wrote and a processor held stayed
+  // in the worker's state and never reached the stream.
+  it('is released, processed and marked, before the step ends', async () => {
+    const { events, chunks, full } = await runInProcess(() => ({
+      model: new MockLanguageModelV2({ doStream: async () => modelStream(text('Done.')) }) as LanguageModelV2,
+      outputProcessors: [
+        {
+          id: 'holds-data',
+          processDataParts: true,
+          // Holds the part until the stream releases what processors hold, as a batcher does.
+          processOutputStream: async ({ part, state }) => {
+            if (part.type !== 'data-review') return part;
+            state[FLUSH_HELD_PARTS_KEY] = () => {
+              delete state[FLUSH_HELD_PARTS_KEY];
+              return [part];
+            };
+            return null;
+          },
+          processOutputStep: async ({ writer, messageList }) => {
+            await writer?.custom({ type: 'data-review', data: { verdict: 'ok' } });
+            return messageList;
+          },
+        } satisfies OutputProcessor,
+      ],
+    }));
+
+    expect(full?.error).toBeUndefined();
+    const published = chunkEvents(events, chunk => chunk.type === 'data-review');
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(events.indexOf(published[0]!)).toBeLessThan(events.findIndex(event => event.data?.type === 'step-finish'));
+    expect(chunks.filter(chunk => chunk.type === 'data-review')).toHaveLength(1);
+  }, 30_000);
+});
 
 describe('a worker that finishes a run it cannot rebuild the processors of', () => {
   // Review Q1, path 3: finalize swallowed a failed rebuild and finished without processOutputResult,
