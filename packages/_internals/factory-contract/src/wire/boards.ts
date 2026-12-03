@@ -234,12 +234,6 @@ export const intakeRouteSchema = z.object({
    * files no pull request, through every edit. Add a route to file pull requests.
    */
   pullRequestOpenedMovesOnly: z.literal(true).optional(),
-  /**
-   * True on a route stored before card-move rules decided outsiders' pull requests: its card moves
-   * skip an outside author's pull request unless its conditions test `pullRequest.trusted`. Edits
-   * keep it; only an explicit `outsiderPullRequestsGated: false` patch clears it.
-   */
-  outsiderPullRequestsGated: z.literal(true).optional(),
   /** Send it back as `expectedRevision` when editing or deleting. */
   revision: z.number().int(),
   createdBy: z.string(),

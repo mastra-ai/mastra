@@ -459,7 +459,12 @@ export abstract class MemoryStorage extends StorageDomain {
   }
 
   /**
-   * Delete the thread's taken rows whose id is in `consumedIds`. Then, if the
+   * Delete the thread's taken rows whose id is in `consumedIds`. A consumed
+   * id never names a queued row: a run consumes a row by claiming it or by
+   * starting with it, a claim never returns a queued row, and a run that
+   * keeps its signals here named itself the signal run through
+   * `setSignalRun` before it started, which made the thread's queued rows
+   * pending. Then, if the
    * thread's signal run is still `runId`, move its other taken rows and its
    * queued rows to pending and clear the signal run. A close that comes after another run
    * became the signal run deletes only what it consumed and leaves the other

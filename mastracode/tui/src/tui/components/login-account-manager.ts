@@ -2,7 +2,7 @@
  * Account manager component for providers with registered accounts —
  * opened by /login on an already-connected provider.
  *
- * Lists the provider's accounts (label + active marker) plus
+ * Lists the provider's accounts (label, owner when renamed, active marker) plus
  * Add another account / Back. Selecting an account opens a submenu for
  * it: Set as active / Re-authenticate… / Remove… / Back.
  */
@@ -15,6 +15,8 @@ import { MenuList } from './menu-list.js';
 export interface ManagedAccount {
   id: string;
   label: string;
+  /** Whose subscription it is, shown when the label doesn't already say. */
+  owner?: string;
   active: boolean;
 }
 
@@ -96,7 +98,10 @@ export class LoginAccountManagerComponent extends Container implements MenuChrom
     return [
       ...this.accounts.map(account => ({
         label: account.label,
-        description: account.active ? theme.fg('success', '✓ active') : undefined,
+        description:
+          [account.owner && theme.fg('muted', account.owner), account.active && theme.fg('success', '✓ active')]
+            .filter(Boolean)
+            .join('  ') || undefined,
         action: () => {
           this.selectedAccount = account;
           this.mode = 'account';
