@@ -11,6 +11,7 @@ import { server } from '../../../test/msw-server';
 import { TEST_BASE_URL } from '../../../test/render';
 import { factoryKeys } from '../keys';
 import { useBoardCatalog, useBoardQuery, useCanEditBoards, useSaveBoardMutation } from '../use-boards';
+import { usePhaseSetup } from '../use-phase-setup';
 
 const FP = 'fp-1';
 const API = `${TEST_BASE_URL}/web/factory/projects/${FP}`;
@@ -20,7 +21,7 @@ const catalog = (title: string) => ({
   problems: [],
 });
 
-const stored = (revision: number) => ({ board: { key: 'work', name: 'Work', phases: [] }, revision, canEdit: true });
+const stored = (revision: number) => ({ board: { key: 'work', name: 'Work', phases: [], revision }, canEdit: true });
 
 function setup() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -55,7 +56,7 @@ describe('Factory board definition hooks', () => {
       );
       await waitFor(() => expect(result.current.boards.data?.[0]?.title).toBe('Work'));
       await act(() => result.current.save.mutateAsync({ name: 'Renamed', phases: [], expectedRevision: 1 }));
-      expect(queryClient.getQueryData(factoryKeys.board(FP, 'work'))).toMatchObject({ revision: 2 });
+      expect(queryClient.getQueryData(factoryKeys.board(FP, 'work'))).toMatchObject({ board: { revision: 2 } });
       await waitFor(() => expect(result.current.boards.data?.[0]?.title).toBe('Renamed'));
     });
   });
@@ -75,17 +76,20 @@ describe('Factory board definition hooks', () => {
       );
       const { queryClient, wrapper } = setup();
       const { result } = renderHook(() => useSaveBoardMutation(FP, 'work'), { wrapper });
-      const read = queryClient.fetchQuery({
-        queryKey: factoryKeys.board(FP, 'work'),
-        queryFn: async () => {
-          const response = await fetch(`${API}/boards/work`);
-          return response.json();
-        },
-      });
+      // The save cancels this read; only what it leaves in the cache matters.
+      const read = queryClient
+        .fetchQuery({
+          queryKey: factoryKeys.board(FP, 'work'),
+          queryFn: async () => {
+            const response = await fetch(`${API}/boards/work`);
+            return response.json();
+          },
+        })
+        .catch(() => {});
       await act(() => result.current.mutateAsync({ name: 'Work', phases: [], expectedRevision: 1 }));
       answerRead();
-      await read.catch(() => {});
-      expect(queryClient.getQueryData(factoryKeys.board(FP, 'work'))).toMatchObject({ revision: 2 });
+      await read;
+      expect(queryClient.getQueryData(factoryKeys.board(FP, 'work'))).toMatchObject({ board: { revision: 2 } });
     });
   });
 
@@ -110,6 +114,96 @@ describe('Factory board definition hooks', () => {
       server.use(http.get(`${API}/intake-routes`, () => HttpResponse.json({ intakeRoutes: [], canEdit: true })));
       const { result } = renderHook(() => useCanEditBoards(FP), { wrapper: setup().wrapper });
       await waitFor(() => expect(result.current).toBe(true));
+    });
+  });
+
+  describe('when the catalog marks the board read-only', () => {
+    it('offers no auto-start switch, even to someone who may edit boards', async () => {
+      server.use(
+        http.get(`${API}/boards`, () =>
+          HttpResponse.json({ ...catalog('Review'), boards: [{ ...catalog('Review').boards[0], editable: false }] }),
+        ),
+        http.get(`${API}/intake-routes`, () => HttpResponse.json({ intakeRoutes: [], canEdit: true })),
+      );
+      const { result } = renderHook(() => usePhaseSetup(FP, 'work'), { wrapper: setup().wrapper });
+      const phase = { id: 'review', autoStart: false, autoStartWhen: null };
+      await waitFor(() => {
+        expect(result.current.intakeRoutes.data?.canEdit).toBe(true);
+        expect(result.current.forPhase(phase).boards).toHaveLength(1);
+      });
+      expect(result.current.forPhase(phase).autoStart.setAutoStart).toBeUndefined();
+    });
+  });
+
+  describe('when a second phase is switched while the first one saves', () => {
+    it('saves them in order, each phase showing its switch until its own save settles', async () => {
+      const phaseA = { key: 'a', name: 'A', autoStart: false, autoStartWhen: null };
+      const phaseB = { key: 'b', name: 'B', autoStart: false, autoStartWhen: null };
+      const saved: { expectedRevision: number; phases: (typeof phaseA)[] }[] = [];
+      const answers: (() => void)[] = [];
+      server.use(
+        http.get(`${API}/boards`, () => HttpResponse.json(catalog('Work'))),
+        http.get(`${API}/intake-routes`, () => HttpResponse.json({ intakeRoutes: [], canEdit: true })),
+        http.get(`${API}/boards/work`, () =>
+          HttpResponse.json({
+            board: { key: 'work', name: 'Work', phases: [phaseA, phaseB], revision: 1 },
+            canEdit: true,
+          }),
+        ),
+        http.patch(`${API}/boards/work`, async ({ request }) => {
+          const body = (await request.json()) as (typeof saved)[number];
+          saved.push(body);
+          await new Promise<void>(resolve => answers.push(resolve));
+          return HttpResponse.json({
+            board: { key: 'work', name: 'Work', phases: body.phases, revision: body.expectedRevision + 1 },
+            canEdit: true,
+          });
+        }),
+      );
+      const { result } = renderHook(() => usePhaseSetup(FP, 'work'), { wrapper: setup().wrapper });
+      const a = { id: 'a', autoStart: false, autoStartWhen: null };
+      const b = { id: 'b', autoStart: false, autoStartWhen: null };
+      await waitFor(() => expect(result.current.forPhase(a).autoStart.setAutoStart).toBeDefined());
+
+      let savingA!: Promise<unknown>;
+      let savingB!: Promise<unknown>;
+      act(() => {
+        savingA = result.current.forPhase(a).autoStart.setAutoStart!(true);
+      });
+      act(() => {
+        savingB = result.current.forPhase(b).autoStart.setAutoStart!(true);
+      });
+      await waitFor(() => expect(saved).toHaveLength(1));
+      expect(saved[0]).toMatchObject({
+        expectedRevision: 1,
+        phases: [
+          { key: 'a', autoStart: true },
+          { key: 'b', autoStart: false },
+        ],
+      });
+      expect(result.current.forPhase(a).autoStart.autoStart).toBe(true);
+      expect(result.current.forPhase(b).autoStart.autoStart).toBe(true);
+
+      // A's save settles: B is sent against the revision A stored, and still shows its switch.
+      await act(async () => {
+        answers[0]!();
+        await savingA;
+      });
+      await waitFor(() => expect(saved).toHaveLength(2));
+      expect(saved[1]).toMatchObject({
+        expectedRevision: 2,
+        phases: [
+          { key: 'a', autoStart: true },
+          { key: 'b', autoStart: true },
+        ],
+      });
+      expect(result.current.forPhase(b).autoStart.autoStart).toBe(true);
+
+      await act(async () => {
+        answers[1]!();
+        await savingB;
+      });
+      expect(result.current.forPhase(b).autoStart.autoStart).toBe(false);
     });
   });
 });
