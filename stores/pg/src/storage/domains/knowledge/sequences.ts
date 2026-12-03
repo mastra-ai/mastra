@@ -715,6 +715,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           planned.writes.map(write => write.item),
         );
         const results = storedResults(planned.results, stored);
+        await this.#logActivity(tx, sequenceId, input.activity, results);
         let index = 0;
         return input.items.map((_, original) => refused.get(original) ?? results[index++]!);
       }

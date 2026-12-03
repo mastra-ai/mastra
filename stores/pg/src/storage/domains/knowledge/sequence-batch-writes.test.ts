@@ -78,6 +78,34 @@ const items = (n: number, label: string) =>
 const formula = (n: number) => 1 + 2 * Math.ceil(n / PG_SEQUENCE_ITEM_CHUNK);
 
 describe('PostgreSQL bulk sequence item writes', () => {
+  it('logs only stored items when a report-mode batch also refuses an item', async () => {
+    const sequenceId = await sequence('mixed-activity');
+    const bad = { ...items(1, 'bad')[0]!, body: 'a\u0000b' };
+    const results = await store.sequences!.upsertItems({
+      sequenceId,
+      refusals: 'report',
+      activity: provenance,
+      items: [bad, ...items(1, 'good')],
+    });
+    expect(results.map(result => result.status)).toEqual(['refused', 'created']);
+    const activity = async () =>
+      (await store.listPageActivity({ read: 'all', pageId: sequenceId })).events.filter(
+        event => event.action === 'sequence-updated',
+      );
+    expect(await activity()).toHaveLength(1);
+    const refused = await store.sequences!.upsertItems({
+      sequenceId,
+      refusals: 'report',
+      activity: provenance,
+      items: [bad],
+    });
+    expect(refused.map(result => result.status)).toEqual(['refused']);
+    expect(await activity()).toHaveLength(1);
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.externalId),
+    ).toEqual(['good-0']);
+  });
+
   it('reads each item once while replanning a dense batch of encoding refusals', async () => {
     const sequenceId = await sequence('dense-encoding-refusals');
     const input = items(40, 'dense').map(item => ({ ...item, body: 'bad\u0000body' }));
