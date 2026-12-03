@@ -57,6 +57,7 @@ type ConnectionStringPoolConfig = {
   ssl?: ConnectionOptions | boolean;
   max?: number;
   idleTimeoutMillis?: number;
+  pipeline?: boolean;
 };
 
 type HostPoolConfig = {
@@ -68,15 +69,18 @@ type HostPoolConfig = {
   ssl?: ConnectionOptions | boolean;
   max?: number;
   idleTimeoutMillis?: number;
+  pipeline?: boolean;
 };
 
 function createConnectionStringPool(config: ConnectionStringPoolConfig): Pool {
-  return new Pool(
-    buildConnectionStringPoolConfig(config, {
+  return new Pool({
+    ...buildConnectionStringPoolConfig(config, {
       max: DEFAULT_MAX_CONNECTIONS,
       idleTimeoutMillis: DEFAULT_IDLE_TIMEOUT_MS,
     }),
-  );
+    // Not in the shared helper: `PgVector` builds its pools with it and does not take this option.
+    pipeline: config.pipeline,
+  });
 }
 
 function createHostPool(config: HostPoolConfig): Pool {
@@ -89,6 +93,7 @@ function createHostPool(config: HostPoolConfig): Pool {
     ssl: config.ssl,
     max: config.max ?? DEFAULT_MAX_CONNECTIONS,
     idleTimeoutMillis: config.idleTimeoutMillis ?? DEFAULT_IDLE_TIMEOUT_MS,
+    pipeline: config.pipeline,
   });
 }
 

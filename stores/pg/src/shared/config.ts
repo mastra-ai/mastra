@@ -82,9 +82,25 @@ export interface PostgresBaseConfig {
 }
 
 /**
+ * Creates the store's pool with `pg` query pipelining (`new Pool({ pipeline: true })`). A
+ * transaction then sends `BEGIN` without waiting for its reply, and statements grouped in a flight
+ * go to the server together, so a transaction takes fewer round trips. A pool you pass yourself
+ * gets the same behavior when it was created with `pipeline: true`.
+ *
+ * Do not combine it with a pool-level `query_timeout`: on a pipelined connection a timeout destroys
+ * the connection, which fails every query in flight on it.
+ *
+ * @default false
+ * @experimental
+ */
+type PipelineOption = {
+  pipeline?: boolean;
+};
+
+/**
  * Connection string configuration.
  */
-export interface ConnectionStringConfig extends PostgresBaseConfig {
+export interface ConnectionStringConfig extends PostgresBaseConfig, PipelineOption {
   connectionString: string;
   ssl?: boolean | ConnectionOptions;
   max?: number;
@@ -94,7 +110,7 @@ export interface ConnectionStringConfig extends PostgresBaseConfig {
 /**
  * Host-based configuration.
  */
-export interface HostConfig extends PostgresBaseConfig {
+export interface HostConfig extends PostgresBaseConfig, PipelineOption {
   host: string;
   port: number;
   database: string;
@@ -153,7 +169,11 @@ export type PostgresStoreConfig =
 /**
  * PostgreSQL configuration for PgVector (uses pg with ConnectionOptions)
  */
-export type PgVectorConfig = (ConnectionStringConfig | HostConfig | (PostgresBaseConfig & ClientConfig)) & {
+export type PgVectorConfig = (
+  | Omit<ConnectionStringConfig, 'pipeline'>
+  | Omit<HostConfig, 'pipeline'>
+  | (PostgresBaseConfig & ClientConfig)
+) & {
   pgPoolOptions?: Omit<PoolConfig, 'connectionString'>;
 };
 
