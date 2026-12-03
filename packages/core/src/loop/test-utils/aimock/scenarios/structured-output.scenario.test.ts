@@ -168,6 +168,53 @@ describeForAllEngines(
       expect(assistant.map(message => message.content.metadata?.structuredOutput)).toEqual([accepted]);
     });
 
+    // COR-1547: a processOutputStep that blocks the answer without a retry also runs after the
+    // model stream, so on every engine the blocked answer's object-result is already out before the
+    // step-finish that reports the tripwire. As on plain, the stream reader settles `output.object`
+    // with that object (it only drops it for a retry), and nothing is saved.
+    it('emits the blocked object before the tripwire when processOutputStep rejects an answer', async () => {
+      const llm = getMock();
+      const blocked = { city: 'Lyon' };
+      const blockAnswer: Processor = {
+        id: 'block-answer',
+        processOutputStep: async ({ abort }) => {
+          abort('Answer rejected');
+        },
+      };
+      const memory = new MockMemory();
+
+      const { output, chunks } = await runLoopScenario({
+        engine,
+        llm,
+        prompt: 'Which city?',
+        structuredOutput: { schema: z.object({ city: z.string() }) },
+        outputProcessors: [blockAnswer],
+        memory,
+        threadId: 'block-thread',
+        resourceId: 'block-user',
+        collectChunks: true,
+        fixtures: m => {
+          m.on({ endpoint: 'chat' }, { content: JSON.stringify(blocked) });
+        },
+      });
+
+      const frames = chunks
+        .filter(chunk => ['object-result', 'step-finish', 'finish', 'tripwire', 'error'].includes(chunk.type))
+        .map(chunk =>
+          chunk.type === 'object-result'
+            ? (chunk as { object?: { city?: string } }).object?.city
+            : chunk.type === 'step-finish' || chunk.type === 'finish'
+              ? `${chunk.type}:${(chunk as { payload: { stepResult: { reason: string } } }).payload.stepResult.reason}`
+              : chunk.type,
+        );
+      expect(frames).toEqual(['Lyon', 'step-finish:tripwire', 'finish:tripwire']);
+      expect(await output.finishReason).toBe('tripwire');
+      expect(await output.object).toEqual(blocked);
+
+      const { messages } = await memory.recall({ threadId: 'block-thread', resourceId: 'block-user' });
+      expect(messages.filter(message => message.role === 'assistant')).toEqual([]);
+    });
+
     // COR-1547: each model attempt builds its own object. An attempt whose stream fails after part of
     // the answer must leave nothing of that part in the object the retried attempt produces. Only the
     // durable engines retry the same model after a mid-stream error; plain does not, so it is skipped.

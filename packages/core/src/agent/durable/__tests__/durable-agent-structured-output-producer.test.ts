@@ -223,6 +223,32 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(results[0]!.data.object).toEqual(answer);
   });
 
+  // processOutputStep runs after the model stream, so an answer it blocks without a retry has
+  // already been published, as on plain. The step-finish that follows carries the tripwire, which
+  // is how a reader without the schema learns the answer was rejected.
+  it('gives a reader without the schema the blocked object, then the tripwire step-finish', async () => {
+    const { tail, full } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ city: 'Lyon' })),
+      structuredOutput: { schema: z.object({ city: z.string() }) },
+      outputProcessors: [
+        {
+          id: 'block-answer',
+          processOutputStep: async ({ abort }) => {
+            abort('Answer rejected');
+          },
+        },
+      ],
+    });
+
+    expect(full.finishReason).toBe('tripwire');
+    expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([{ city: 'Lyon' }]);
+    const types = tail.types();
+    expect(types.indexOf('object-result')).toBeLessThan(types.indexOf('step-finish'));
+    const stepFinish = tail.ofType('step-finish').at(-1)!.data.payload;
+    expect(stepFinish.stepResult.reason).toBe('tripwire');
+    expect(stepFinish.output.steps.at(-1).tripwire.reason).toBe('Answer rejected');
+  });
+
   // The object must match what readers were shown: a processor that redacts text redacts the object too.
   it('gives a reader without the schema the object built from the processed text', async () => {
     const { tail, full } = await runTurn(engine, {
