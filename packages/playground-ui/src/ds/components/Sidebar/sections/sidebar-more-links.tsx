@@ -13,11 +13,11 @@ export type SidebarMoreLinksProps = {
   /** The group's links folded into More. */
   links: SidebarLink[];
   isActive: (link: SidebarLink) => boolean;
-  /** Gets the element to return focus to when Customize sidebar closes. */
-  onCustomize: (returnFocusTo: HTMLElement | undefined) => void;
+  /** Opens Customize sidebar, given the element to return focus to; unset when the sidebar isn't customizable. */
+  onCustomize?: (returnFocusTo: HTMLElement | undefined) => void;
 };
 
-/** A group's More row: the links folded into it, and Customize sidebar. */
+/** A group's More row: the links folded into it, and Customize sidebar when the sidebar is customizable. */
 export function SidebarMoreLinks({ links, isActive, onCustomize }: SidebarMoreLinksProps) {
   const context = useMaybeSidebarState();
   const Link = context?.LinkComponent ?? 'a';
@@ -58,11 +58,15 @@ export function SidebarMoreLinks({ links, isActive, onCustomize }: SidebarMoreLi
       />
       <DropdownMenu.Content align="start" aria-label="More navigation" className="min-w-44">
         {links.map(link => renderMenuLink(link))}
-        {links.length > 0 && <DropdownMenu.Separator />}
-        <DropdownMenu.Item onClick={() => onCustomize(moreTriggerRef.current ?? undefined)}>
-          <IconSettingsSliderHor />
-          Customize sidebar
-        </DropdownMenu.Item>
+        {onCustomize ? (
+          <>
+            {links.length > 0 && <DropdownMenu.Separator />}
+            <DropdownMenu.Item onClick={() => onCustomize(moreTriggerRef.current ?? undefined)}>
+              <IconSettingsSliderHor />
+              Customize sidebar
+            </DropdownMenu.Item>
+          </>
+        ) : null}
       </DropdownMenu.Content>
     </DropdownMenu>
   );

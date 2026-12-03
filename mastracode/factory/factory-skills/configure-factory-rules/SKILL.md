@@ -24,6 +24,8 @@ Remove former global `rules.work` and `rules.review` configuration. There is no 
 
 By default, every integration arrival stays in its routed board's initial phase (Intake for Work) without starting or suggesting a run. This applies to GitHub, GitLab, Linear, Jira, and incident.io; explicit trusted GitHub review requests without an existing card go directly to Review (`pr-review`). Do not restore default arrival automation on the built-in boards.
 
+The project's intake routes alone decide where provider events place and move cards. Integration handlers and the dispatcher do not add trust checks of their own: who may move a card on a pull request event is a route condition (`actor.trusted`, `pullRequest.trusted`, `pullRequest.working`, `card.phase`). To keep outside authors' pull requests from moving cards or starting runs, put the condition on the route. Do not add a guard to a handler. Only merges and closes fall back to the integration's own move when no route handles them; any other pull request event no route takes leaves the card where it is.
+
 `authorTrusted` and `autoStartCandidate` remain available as metadata for custom rules. To triage arrivals automatically, file them into a working triage phase with an intake route and let that phase's `runner` start on its own through `autoStart: true`, optionally narrowed with `autoStartWhen` (for example `item.trusted equals true` to limit it to trusted authors). Do not use a phase `onEnter` handler; it is ignored.
 
 Configure GitHub on the installed `GithubIntegration` or `PlatformGithubIntegration` constructor, and Linear on `LinearIntegration` or `PlatformLinearIntegration`, instead:

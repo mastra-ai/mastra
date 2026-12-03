@@ -63,7 +63,8 @@ export interface LocalKnowledgeImporterHostOptions {
   /**
    * Wall-clock budget for one flush's settle slice; it stops before the next node once this has
    * passed. Default 10 seconds, well inside `flushBudgetMs`. Settle work is also capped at 200
-   * nodes examined and 50 moves per flush.
+   * nodes examined and 50 moves per flush. At 0 or less nothing settles, and a run doesn't chain
+   * for linking pages a flush left to re-resolve.
    */
   settleBudgetMs?: number;
   /**
@@ -322,6 +323,7 @@ export function createLocalKnowledgeImporterHost(
 ): KnowledgeImporterServiceHost {
   const author = options.author ?? (binding => `importer:${binding.id}`);
   const leaseMs = options.leaseMs;
+  const settleBudgetMs = options.settleBudgetMs ?? DEFAULT_SETTLE_BUDGET_MS;
   /** The clock leases are judged by: the store's under `leaseMs`, else this process's. */
   const clock = async (importers: KnowledgeImportersStorage) => (leaseMs !== undefined ? importers.now() : new Date());
   /** Why a running run is no longer live at `now`, or null while it is. */
@@ -683,10 +685,11 @@ export function createLocalKnowledgeImporterHost(
                         after: restarting ? null : hostState[SETTLE_CURSOR_KEY] || null,
                         candidates: Math.max(1, SETTLE_CANDIDATES >> timeouts),
                         moves: SETTLE_MOVES,
-                        until: Math.min(Date.now() + (options.settleBudgetMs ?? DEFAULT_SETTLE_BUDGET_MS), deadlineAt),
+                        until: Math.min(Date.now() + settleBudgetMs, deadlineAt),
                         onStart: () => {
                           settling = true;
                         },
+                        state: hostState,
                       },
                     }
                   : {}),
@@ -714,6 +717,7 @@ export function createLocalKnowledgeImporterHost(
                 ...applied.counts,
                 refused: applied.refused,
                 pending: settled?.pending ?? false,
+                ...(settled?.linksPending ? { linksPending: settled.linksPending } : {}),
                 ...(applied.fallback ? { fallback: applied.fallback } : {}),
               };
               await importers.recordFlush({
@@ -726,6 +730,7 @@ export function createLocalKnowledgeImporterHost(
                   ...applied.counts,
                   refused: applied.refused.length,
                   settled: settled?.settled ?? 0,
+                  ...(applied.linksRepaired ? { linksRepaired: applied.linksRepaired } : {}),
                   ...(applied.fallback ? { fallbacks: 1 } : {}),
                 },
               });
@@ -904,15 +909,23 @@ export function createLocalKnowledgeImporterHost(
             return runReceipt(canceled);
           }
           // Chain on settle work left only when this run's settling made progress and didn't give up,
-          // so a parent that never arrives can't chain runs forever (O3 §C′).
+          // so a parent that never arrives can't chain runs forever (O3 §C′). Linking pages left to
+          // re-resolve chain too when the run re-resolved some (each run re-resolves up to 1,000), and
+          // only while settling has time: a run that re-resolved none doesn't chain for them.
           const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
-          const pending = (last?.receipt as KnowledgeImporterFlushReceipt | undefined)?.pending === true;
+          const lastReceipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
+          const pending = lastReceipt?.pending === true;
+          const linksPending = (lastReceipt?.linksPending ?? 0) > 0;
           const binding = await importers.getBinding(run.bindingId);
           const gaveUp =
             !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
+          const linksRepaired = (run.counts.linksRepaired ?? 0) > 0;
           const chain =
             normalized.backlog ||
-            (normalized.outcome === 'succeeded' && pending && !gaveUp && (run.counts.settled ?? 0) > 0);
+            (normalized.outcome === 'succeeded' &&
+              pending &&
+              !gaveUp &&
+              ((run.counts.settled ?? 0) > 0 || (linksPending && linksRepaired && settleBudgetMs > 0)));
           const finished = await importers.finishRun({
             runId: run.id,
             generation: request.generation,

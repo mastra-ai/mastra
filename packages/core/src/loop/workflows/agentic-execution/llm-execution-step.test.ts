@@ -44,6 +44,8 @@ type IterationData = {
   };
   processorRetryCount?: number;
   fallbackModelIndex?: number;
+  fallbackModelId?: string;
+  fallbackModelTriesEarlierEntries?: boolean;
   processorRetryFeedback?: string;
   backgroundTaskPending?: boolean;
 };
@@ -1924,6 +1926,78 @@ describe('createLLMExecutionStep gateway provider tools', () => {
     expect(firstModelStream).toHaveBeenCalledTimes(1);
   });
 
+  it('still reaches the healthy model ahead after a processor retry on a resume that found its model in another order', async () => {
+    const unavailable = (message: string, statusCode: number) =>
+      new APICallError({ message, url: 'https://provider.example.com/v1/messages', requestBodyValues: {}, statusCode });
+    const restoredStream = vi
+      .fn()
+      .mockRejectedValueOnce(unavailable('restored model needs processor retry', 400))
+      .mockRejectedValue(unavailable('restored model is down', 503));
+    const healthyStream = vi.fn().mockResolvedValue({
+      stream: convertArrayToReadableStream([
+        { type: 'text-delta', textDelta: 'Completed on the model ahead' },
+        { type: 'finish', finishReason: 'stop', usage: testUsage },
+      ]),
+      request: {},
+      response: { headers: undefined },
+      warnings: [],
+    });
+    const modelConfig = (id: string, doStream: unknown) => ({
+      id,
+      maxRetries: 0,
+      model: {
+        specificationVersion: 'v2' as const,
+        provider: 'mock-provider',
+        modelId: id,
+        supportedUrls: {},
+        doGenerate: vi.fn(),
+        doStream,
+      } as any,
+    });
+    // The run saved `restored-model` at position 0; it now resolves behind `healthy-model`.
+    const step = createLLMExecutionStep({
+      agentId: 'test-agent',
+      messageId: 'msg-0',
+      runId: 'test-run',
+      startTimestamp: Date.now(),
+      methodType: 'stream',
+      controller,
+      outputWriter: vi.fn(),
+      messageList,
+      maxProcessorRetries: 1,
+      errorProcessors: [
+        {
+          id: 'retry-restored-model',
+          processAPIError: vi.fn(async ({ error }) => ({
+            retry: error.message === 'restored model needs processor retry',
+          })),
+        },
+      ],
+      models: [modelConfig('healthy-model', healthyStream), modelConfig('restored-model', restoredStream)],
+      tools: {},
+      streamState: { serialize: vi.fn(), deserialize: vi.fn() },
+      _internal: { generateId: () => 'generated-id', threadId: 'thread-123', resourceId: 'resource-456' },
+      logger: { error: vi.fn(), warn: vi.fn(), debug: vi.fn() } as any,
+    } as unknown as OuterLLMRun<{}>);
+    const resumedInput = createIterationInput();
+    resumedInput.fallbackModelId = 'restored-model';
+
+    const retryResult = await step.execute(createExecuteParams(resumedInput));
+    expect(retryResult.stepResult.reason).toBe('retry');
+    expect(healthyStream).not.toHaveBeenCalled();
+
+    const retryInput = createIterationInput();
+    retryInput.processorRetryCount = retryResult.processorRetryCount;
+    retryInput.fallbackModelIndex = retryResult.fallbackModelIndex;
+    retryInput.fallbackModelId = retryResult.fallbackModelId;
+    retryInput.fallbackModelTriesEarlierEntries = retryResult.fallbackModelTriesEarlierEntries;
+    const retried = await step.execute(createExecuteParams(retryInput));
+
+    expect(restoredStream).toHaveBeenCalledTimes(2);
+    expect(healthyStream).toHaveBeenCalledTimes(1);
+    expect(retried.stepResult.reason).toBe('stop');
+  });
+
   it('preserves fallback model index when a successful fallback continues after a tool call', async () => {
     const tools = {
       echo: createTool({
@@ -2045,8 +2119,225 @@ describe('createLLMExecutionStep gateway provider tools', () => {
 
     expect(completionResult.stepResult.reason).toBe('stop');
     expect(completionResult.fallbackModelIndex).toBeUndefined();
+    expect(completionResult.fallbackModelId).toBeUndefined();
     expect(firstModelStream).toHaveBeenCalledTimes(1);
     expect(secondModelStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('resumes on the fallback that was serving when a resumed run resolves its models again', async () => {
+    const tools = {
+      echo: createTool({
+        id: 'echo',
+        description: 'Echo input text',
+        inputSchema: z.object({ text: z.string() }),
+        execute: vi.fn(async ({ text }) => ({ text })),
+      }),
+    };
+    const primaryStream = vi.fn(async () => {
+      throw new APICallError({
+        message: 'primary failed',
+        url: 'https://primary.example.com/v1/messages',
+        requestBodyValues: {},
+        statusCode: 503,
+        isRetryable: true,
+      });
+    });
+    const fallbackStream = vi
+      .fn()
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          { type: 'tool-call', toolCallId: 'call-1', toolName: 'echo', input: '{"text":"continue on fallback"}' },
+          { type: 'finish', finishReason: 'tool-calls', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      })
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          { type: 'text-delta', textDelta: 'Completed on fallback' },
+          { type: 'finish', finishReason: 'stop', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      });
+    const modelConfig = (id: string, doStream: unknown) => ({
+      id,
+      maxRetries: 0,
+      model: {
+        specificationVersion: 'v2' as const,
+        provider: 'mock-provider',
+        modelId: id,
+        supportedUrls: {},
+        doGenerate: vi.fn(),
+        doStream,
+      } as any,
+    });
+    const primary = modelConfig('primary-model', primaryStream);
+    const fallback = modelConfig('secondary-model', fallbackStream);
+    const stepWithModels = (models: unknown[]) =>
+      createLLMExecutionStep({
+        agentId: 'test-agent',
+        messageId: 'msg-0',
+        runId: 'test-run',
+        startTimestamp: Date.now(),
+        methodType: 'stream',
+        controller,
+        outputWriter: vi.fn(),
+        messageList,
+        models,
+        tools,
+        streamState: { serialize: vi.fn(), deserialize: vi.fn() },
+        _internal: { generateId: () => 'generated-id', threadId: 'thread-123', resourceId: 'resource-456' },
+        logger: { error: vi.fn(), warn: vi.fn(), debug: vi.fn() } as any,
+      } as unknown as OuterLLMRun<typeof tools>);
+
+    const toolCallResult = await stepWithModels([primary, fallback]).execute(
+      createExecuteParams(createIterationInput()),
+    );
+
+    expect(toolCallResult.fallbackModelId).toBe('secondary-model');
+
+    // A resumed run resolves its models again. Here the fallback that served now leads the list.
+    const resumedInput = createIterationInput();
+    resumedInput.fallbackModelIndex = toolCallResult.fallbackModelIndex;
+    resumedInput.fallbackModelId = toolCallResult.fallbackModelId;
+    const completionResult = await stepWithModels([fallback, primary]).execute(createExecuteParams(resumedInput));
+
+    expect(completionResult.stepResult.reason).toBe('stop');
+    expect(primaryStream).toHaveBeenCalledTimes(1);
+    expect(fallbackStream).toHaveBeenCalledTimes(2);
+
+    // A run that started on the fallback, because the route led with it, keeps it when
+    // the resumed run resolves the route back in its first order.
+    primaryStream.mockClear();
+    fallbackStream.mockClear();
+    fallbackStream
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          { type: 'tool-call', toolCallId: 'call-3', toolName: 'echo', input: '{"text":"continue on fallback"}' },
+          { type: 'finish', finishReason: 'tool-calls', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      })
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          { type: 'text-delta', textDelta: 'Completed on fallback' },
+          { type: 'finish', finishReason: 'stop', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      });
+    const ledRun = await stepWithModels([fallback, primary]).execute(createExecuteParams(createIterationInput()));
+    const ledResumedInput = createIterationInput();
+    ledResumedInput.fallbackModelIndex = ledRun.fallbackModelIndex;
+    ledResumedInput.fallbackModelId = ledRun.fallbackModelId;
+    await stepWithModels([primary, fallback]).execute(createExecuteParams(ledResumedInput));
+
+    expect(primaryStream).not.toHaveBeenCalled();
+    expect(fallbackStream).toHaveBeenCalledTimes(2);
+
+    // A model without an id gets a new random one each time the models resolve. The run
+    // then resumes on the position it was serving from, as it did before ids were carried.
+    primaryStream.mockClear();
+    fallbackStream.mockClear();
+    fallbackStream
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          { type: 'tool-call', toolCallId: 'call-2', toolName: 'echo', input: '{"text":"continue on fallback"}' },
+          { type: 'finish', finishReason: 'tool-calls', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      })
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          { type: 'text-delta', textDelta: 'Completed on fallback' },
+          { type: 'finish', finishReason: 'stop', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      });
+    const unnamedRun = await stepWithModels([
+      modelConfig('random-id-1', primaryStream),
+      modelConfig('random-id-2', fallbackStream),
+    ]).execute(createExecuteParams(createIterationInput()));
+    const unnamedResumedInput = createIterationInput();
+    unnamedResumedInput.fallbackModelIndex = unnamedRun.fallbackModelIndex;
+    unnamedResumedInput.fallbackModelId = unnamedRun.fallbackModelId;
+    await stepWithModels([
+      modelConfig('random-id-3', primaryStream),
+      modelConfig('random-id-4', fallbackStream),
+    ]).execute(createExecuteParams(unnamedResumedInput));
+
+    expect(primaryStream).toHaveBeenCalledTimes(1);
+    expect(fallbackStream).toHaveBeenCalledTimes(2);
+
+    // Two models can share an id (one model listed twice with different settings):
+    // the run records, and resumes on, the entry that served.
+    primaryStream.mockClear();
+    fallbackStream.mockClear();
+    fallbackStream
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          {
+            type: 'tool-call',
+            toolCallId: 'call-4',
+            toolName: 'echo',
+            input: '{"text":"continue on the second entry"}',
+          },
+          { type: 'finish', finishReason: 'tool-calls', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      })
+      .mockResolvedValueOnce({
+        stream: convertArrayToReadableStream([
+          { type: 'text-delta', textDelta: 'Completed on the second entry' },
+          { type: 'finish', finishReason: 'stop', usage: testUsage },
+        ]),
+        request: {},
+        response: { headers: undefined },
+        warnings: [],
+      });
+    const sharedIdModels = () => [modelConfig('shared-id', primaryStream), modelConfig('shared-id', fallbackStream)];
+    const sharedIdRun = await stepWithModels(sharedIdModels()).execute(createExecuteParams(createIterationInput()));
+    expect(sharedIdRun.fallbackModelIndex).toBe(1);
+    const sharedIdInput = createIterationInput();
+    sharedIdInput.fallbackModelIndex = sharedIdRun.fallbackModelIndex;
+    sharedIdInput.fallbackModelId = sharedIdRun.fallbackModelId;
+    await stepWithModels(sharedIdModels()).execute(createExecuteParams(sharedIdInput));
+
+    expect(primaryStream).toHaveBeenCalledTimes(1);
+    expect(fallbackStream).toHaveBeenCalledTimes(2);
+
+    // When the list came back in another order, the entries now ahead of the restored model
+    // were not tried yet: if the restored model fails, they still get their turn.
+    const healthyStream = vi.fn().mockResolvedValueOnce({
+      stream: convertArrayToReadableStream([
+        { type: 'text-delta', textDelta: 'Completed on the model ahead' },
+        { type: 'finish', finishReason: 'stop', usage: testUsage },
+      ]),
+      request: {},
+      response: { headers: undefined },
+      warnings: [],
+    });
+    const reorderedInput = createIterationInput();
+    reorderedInput.fallbackModelId = 'secondary-model';
+    const reorderedRun = await stepWithModels([
+      modelConfig('primary-model', healthyStream),
+      modelConfig('secondary-model', primaryStream),
+    ]).execute(createExecuteParams(reorderedInput));
+
+    expect(healthyStream).toHaveBeenCalledTimes(1);
+    expect(reorderedRun.stepResult.reason).toBe('stop');
   });
 
   it('does not signal a processor retry when aborted during the retry delay', async () => {
