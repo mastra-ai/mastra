@@ -35,6 +35,31 @@ describe('usePendingDecisions', () => {
     expect(result.current.pending.has('decision-b')).toBe(true);
   });
 
+  it('sends no second action for a decision whose first is on its way', async () => {
+    const { result } = renderHook(() => usePendingDecisions());
+    const first = deferred();
+    let sent = 0;
+    const action = () => {
+      sent += 1;
+      return first.promise;
+    };
+    let firstRun: Promise<unknown> | undefined;
+    act(() => {
+      firstRun = result.current.run('decision-a', action);
+      void result.current.run('decision-a', action);
+    });
+    expect(sent).toBe(1);
+
+    await act(async () => {
+      first.resolve();
+      await firstRun;
+    });
+    act(() => {
+      void result.current.run('decision-a', action);
+    });
+    expect(sent).toBe(2);
+  });
+
   it('stops tracking a decision whose action failed', async () => {
     const { result } = renderHook(() => usePendingDecisions());
     const failing = deferred();
