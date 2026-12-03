@@ -2168,8 +2168,9 @@ export function createDurableToolCallStep() {
             }
           }
         }
-        // Whether anything for this call reached the run stream: a failure after that cannot be reported
-        // as the call's outcome, since readers already have one.
+        // Whether the call's outcome (its result, an error or a tripwire) reached the run stream: a failure
+        // after that cannot be reported as the outcome, since readers already have one. The re-sent tool
+        // call and data a processor writes are not an outcome, so a failure after them still reports one.
         let published = false;
         const publish = async (chunk: ChunkType, final?: true) => {
           try {
@@ -2177,7 +2178,9 @@ export function createDurableToolCallStep() {
           } catch (error) {
             throw new DurableChunkPublishError(error);
           }
-          published = true;
+          if (chunk.type === 'tool-result' || chunk.type === 'tool-error' || chunk.type === 'tripwire') {
+            published = true;
+          }
         };
         for (const chunk of chunks) {
           try {

@@ -1489,6 +1489,42 @@ describe('the result of a background task that finishes during the run', () => {
     expect(seen).toEqual(['tool-call', 'tool-call']);
   }, 30_000);
 
+  // The re-sent tool call is not the call's outcome, so a failure on the result after it still reports one.
+  it('is reported as a fixed tool error after the re-sent tool call when a processor fails on the result', async () => {
+    const { events, agent, runId } = await runInProcess(
+      ({ pubsub, runId: id }) => ({
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, id) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [
+          {
+            id: 'fails',
+            processOutputStream: async ({ part }) => {
+              if (isBackgroundCompletion(part)) throw new Error('redaction service unreachable');
+              return part;
+            },
+          } satisfies OutputProcessor,
+        ],
+      }),
+      { requireToolApproval: true },
+      { read: false },
+    );
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.SUSPENDED)).toBe(true));
+    const resumed: any = await vi.waitFor(() => (agent as any).approveToolCall({ runId, toolCallId: 'call-1' }));
+    for await (const _chunk of (resumed.output ?? resumed).fullStream) {
+      // drain
+    }
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.FINISH)).toBe(true));
+
+    const toolCalls = chunkEvents(events, chunk => chunk.type === 'tool-call' && chunk.payload.toolCallId === 'call-1');
+    expect(toolCalls).toHaveLength(2);
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data.type).toBe('tool-error');
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(published[0]!.data.payload.error.message).toBe(BACKGROUND_RESULT_PROCESSOR_FAILURE);
+  }, 30_000);
+
   it('publishes a tripwire when a processor blocks it', async () => {
     const { events } = await runInProcess(({ pubsub, runId }) => ({
       model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
