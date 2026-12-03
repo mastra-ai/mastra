@@ -1,5 +1,6 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 
 import { ModelCombobox } from '../../settings/components/ModelCombobox';
@@ -17,7 +18,18 @@ export function FactoryDefaultModelForm({ scope, lane }: FactoryDefaultModelForm
   const { catalog, connectedProvider } = lane;
   const label = scope === 'user' ? 'Your default model' : 'Factory default model';
 
-  if (!catalog.isPending && (catalog.catalogError || catalog.models.length === 0)) {
+  if (catalog.isPending)
+    return (
+      <div role="status" aria-label="Loading models">
+        <div aria-hidden>
+          <Field>
+            <FieldLabel>{label}</FieldLabel>
+            <Skeleton className="h-control-md w-full rounded-full" />
+          </Field>
+        </div>
+      </div>
+    );
+  if (catalog.catalogError || catalog.models.length === 0) {
     return (
       <div className="flex flex-col items-start gap-3">
         <Txt as="p" variant="caption" role="alert">
@@ -39,7 +51,6 @@ export function FactoryDefaultModelForm({ scope, lane }: FactoryDefaultModelForm
           value={lane.modelId ?? ''}
           onValueChange={lane.pickModel}
           placeholder="Select a default model"
-          isLoading={catalog.isPending}
         />
       </Field>
       {lane.pickUnavailable && (

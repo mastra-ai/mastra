@@ -67,7 +67,6 @@ export function ModelCombobox({
   auto,
   placeholder,
   disabled,
-  isLoading,
   className,
   variant,
   size,
@@ -79,8 +78,6 @@ export function ModelCombobox({
   auto?: { effectiveModelId?: string | null };
   placeholder?: string;
   disabled?: boolean;
-  /** The models are still loading: the field holds its place, disabled, and says so. */
-  isLoading?: boolean;
   className?: string;
   variant?: ComboboxSingleProps['variant'];
   size?: ComboboxSingleProps['size'];
@@ -116,7 +113,6 @@ export function ModelCombobox({
       allowCustomValue={MODEL_ID_PATTERN.test(customId)}
       onInputValueChange={setQuery}
       disabled={disabled}
-      isLoading={isLoading}
       className={className}
       variant={variant}
       size={size}
