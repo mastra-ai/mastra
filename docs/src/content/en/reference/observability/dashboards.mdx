@@ -1,0 +1,201 @@
+---
+title: 'Reference: Dashboard and saved view schemas | Observability'
+description: 'Zod schemas from @mastra/core/storage/dashboards that validate custom observability dashboard definitions and saved list-page views.'
+packages:
+  - '@mastra/core'
+---
+
+import PropertiesTable from '@site/src/components/PropertiesTable';
+
+# Dashboard and saved view schemas
+
+**Added in:** `@mastra/core@1.81.0`
+
+`@mastra/core/storage/dashboards` exports Zod schemas for two kinds of stored observability state:
+
+- **Dashboard definitions**: the rows, widgets, and queries of a custom observability dashboard.
+- **Saved views**: a named copy of the filters, date range, sort, and columns of the traces, spans, threads, or logs page.
+
+The schemas only validate data. They don't add storage methods: the app that stores dashboards or saved views decides where they live. The entry point imports no server code and works in the browser.
+
+## Usage example
+
+The following example validates a dashboard with one KPI widget that counts traces and compares the count with the previous window:
+
+```typescript
+import { dashboardDefinitionSchema } from '@mastra/core/storage/dashboards'
+
+const result = dashboardDefinitionSchema.safeParse({
+  schemaVersion: 1,
+  defaults: { datePreset: '24h' },
+  rows: [
+    {
+      widgets: [
+        {
+          id: 'runs',
+          span: 12,
+          kind: 'kpis',
+          title: 'Runs',
+          views: [
+            {
+              queries: [
+                {
+                  source: 'traceAggregate',
+                  measures: ['count', 'errorRate'],
+                  compare: 'previousWindow',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+})
+
+if (!result.success) {
+  console.error(result.error.issues)
+}
+```
+
+## Dashboard definitions
+
+### `dashboardDefinitionSchema`
+
+Validates a complete dashboard definition. Unknown keys fail validation.
+
+<PropertiesTable
+  content={[
+  { name: 'schemaVersion', type: '1', description: 'Definition format version. Equals `DASHBOARD_SCHEMA_VERSION`.' },
+  {
+    name: 'defaults',
+    type: '{ datePreset?: string; filters?: FilterNode[] }',
+    description: "Date range preset and filters used when the page URL doesn't set them.",
+    isOptional: true,
+  },
+  { name: 'rows', type: '{ widgets: DashboardWidget[] }[]', description: 'Rows of widgets, top to bottom.' },
+]}
+/>
+
+Each widget accepts the following properties:
+
+<PropertiesTable
+  content={[
+  { name: 'id', type: 'string', description: 'Widget ID. Must be unique across the dashboard.' },
+  { name: 'span', type: '1 | 2 | 3 | 4 | 6 | 12', description: 'Width of the widget in a 12-column grid.' },
+  {
+    name: 'kind',
+    type: 'string',
+    description:
+      'Widget renderer. The built-in kinds are `kpis`, `table`, `timeseries`, and `scores` (`DASHBOARD_WIDGET_KINDS`). Any non-empty string is accepted so an app can add its own kinds.',
+  },
+  { name: 'title', type: 'string', description: 'Widget title.', isOptional: true },
+  { name: 'description', type: 'string', description: 'Widget description.', isOptional: true },
+  {
+    name: 'views',
+    type: 'DashboardWidgetView[]',
+    description:
+      'At least one view. Each view holds the queries the widget runs, plus optional `label`, `description`, table `columns`, kind-specific `options`, and `drilldown`. Two or more views render as tabs.',
+  },
+  {
+    name: 'drilldown',
+    type: '{ action?: DashboardDrilldownTarget; click?: DashboardDrilldownTarget }',
+    description:
+      "Page to open from the widget's action button (`action`) or by clicking a row, bar, or point (`click`). The target page is `traces`, `spans`, `logs`, or `threads`, with optional extra filters.",
+    isOptional: true,
+  },
+  {
+    name: 'scope',
+    type: "'org' | 'project'",
+    description: 'Shows the widget only at this scope. Views and table columns accept `scope` too.',
+    isOptional: true,
+  },
+]}
+/>
+
+Each query sets `source` to `traceAggregate`, `spanAggregate`, `metrics`, or `scores`. Trace and span queries take the same arguments as the trace and span aggregate queries. Metric and score queries also set `request` to `aggregate`, `breakdown`, `timeSeries`, or `percentiles` and take the arguments of that request. Every query accepts an optional `id`, unique within its view, and `compare: 'previousWindow'` to compare each value with the window of equal length before the page's range. The page owns the time range, so a query can't set a timestamp filter.
+
+The schema also enforces these limits:
+
+| Constant | Value | Limit |
+| - | - | - |
+| `DASHBOARD_MAX_WIDGETS` | 20 | Widgets across the whole dashboard |
+| `DASHBOARD_MAX_QUERIES_PER_VIEW` | 8 | Queries in one widget view |
+| `DASHBOARD_MAX_FILTER_DEPTH` | 12 | Nesting depth of filter groups |
+| `DASHBOARD_MAX_BYTES` | 65,536 | Size of the definition as UTF-8 encoded JSON |
+
+### `dashboardDefinitionEnvelopeSchema`
+
+Checks only what a store needs before saving a definition: a known `schemaVersion` from `DASHBOARD_SCHEMA_VERSIONS`, rows of widgets that each have an `id`, a `kind`, and at least one view with queries, unique widget IDs, the widget and query limits, and the size limit. Other keys pass through. A store therefore accepts definitions that use widget kinds or query fields it doesn't know.
+
+### `migrateDashboardDefinition(definition)`
+
+Upgrades a definition that passed `dashboardDefinitionEnvelopeSchema` to the current schema version. Parse the result with `dashboardDefinitionSchema`. Version 1 is the only version today. The function returns its input unchanged.
+
+## Saved views
+
+### `savedViewStateSchema`
+
+Validates the full state of a saved view. Validation fails if the state is larger than `SAVED_VIEW_STATE_MAX_BYTES` (16,384 bytes) as UTF-8 encoded JSON.
+
+<PropertiesTable
+  content={[
+  { name: 'schemaVersion', type: '1', description: 'State format version. Equals `SAVED_VIEW_SCHEMA_VERSION`.' },
+  {
+    name: 'page',
+    type: "'traces' | 'spans' | 'threads' | 'logs'",
+    description: 'List page the view belongs to (`SAVED_VIEW_PAGES`).',
+  },
+  {
+    name: 'filters',
+    type: 'FilterNode[]',
+    description:
+      'Filter bar state in the same encoding as the page URL: tokens (`{ fieldId, value, operatorId? }`) and nested `and`/`or` groups (`{ id, logic, nodes }`). Tokens inside a group need an `id`. Validate a single node with `filterNodeSchema`.',
+  },
+  {
+    name: 'dateRange',
+    type: '{ preset: string } | { from: string; to?: string }',
+    description:
+      "A date preset, or ISO 8601 timestamps with an offset. Without `to`, the range runs to the current time. `from` can't be after `to`.",
+    isOptional: true,
+  },
+  {
+    name: 'sort',
+    type: "{ field: string; direction: 'asc' | 'desc' }",
+    description: 'Sort order of the list.',
+    isOptional: true,
+  },
+  {
+    name: 'columns',
+    type: '{ id: string; visible: boolean }[]',
+    description: 'Columns in display order. Column IDs must be unique.',
+    isOptional: true,
+  },
+  {
+    name: 'options',
+    type: 'Record<string, unknown>',
+    description: 'Page-specific settings, such as the list mode of the traces page.',
+    isOptional: true,
+  },
+]}
+/>
+
+```typescript
+import { savedViewStateSchema } from '@mastra/core/storage/dashboards'
+
+const state = savedViewStateSchema.parse({
+  schemaVersion: 1,
+  page: 'traces',
+  filters: [{ fieldId: 'status', value: 'error' }],
+  dateRange: { preset: '24h' },
+})
+```
+
+### `savedViewStateEnvelopeSchema`
+
+Checks only what a store needs before saving a view: `schemaVersion`, `page`, and the size limit. Other keys pass through. A page can add state without a change to the store. Validate the full state with `savedViewStateSchema` when you apply the view.
+
+## Related
+
+- [Metrics overview](/docs/observability/metrics/overview)
+- [Dashboards on Mastra platform](/docs/mastra-platform/observability/dashboards)
