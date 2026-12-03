@@ -11,6 +11,7 @@ export type { ModelPickerCatalogModel } from './model-picker-catalog';
 export { MissingProviderKeyNotice, ModelNotice } from './model-notice';
 export type {
   ModelPickerAddProvider,
+  ModelPickerLeadingOption,
   ModelPickerModel,
   ModelPickerNotice,
   ModelPickerProvider,

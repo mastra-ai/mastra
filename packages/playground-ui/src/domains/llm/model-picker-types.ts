@@ -36,3 +36,12 @@ export interface ModelPickerAddProvider {
   label: string;
   render: ReactElement;
 }
+
+/** A choice listed first, above the models, e.g. "Auto". Search keeps it while the query matches its label. */
+export interface ModelPickerLeadingOption {
+  label: string;
+  icon?: ReactNode;
+  /** Checked like a picked model. */
+  selected: boolean;
+  onSelect: () => void;
+}

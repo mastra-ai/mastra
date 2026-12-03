@@ -7,6 +7,7 @@ import { ModelPickerProviderOption } from './model-picker-provider-option';
 import { modelPickerStyles } from './model-picker-styles';
 import type {
   ModelPickerAddProvider,
+  ModelPickerLeadingOption,
   ModelPickerModel,
   ModelPickerProvider,
   ModelPickerValue,
@@ -24,6 +25,7 @@ import {
 } from '@/ds/components/Command';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
+import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { cn } from '@/utils/cn';
 import { compareModelReleaseDates } from '@/utils/model';
@@ -107,6 +109,7 @@ export interface ModelPickerPanelProps {
   settings?: ReactNode;
   addProvider?: ModelPickerAddProvider;
   reset?: { label: string; onClick: () => void };
+  leadingOption?: ModelPickerLeadingOption;
   /** Closes the picker: after the "+" link, or a notice's action. */
   onAddProvider: () => void;
   /** Bottom-sheet layout: 44px touch targets and a taller list. */
@@ -148,6 +151,7 @@ export function ModelPickerPanel({
   settings,
   addProvider,
   reset,
+  leadingOption,
   onAddProvider,
   sheet,
 }: ModelPickerPanelProps) {
@@ -286,6 +290,21 @@ export function ModelPickerPanel({
           scrollAreaViewportClassName={cn(modelPickerStyles.listViewport, sheet && 'max-h-[45dvh]')}
         >
           <CommandEmpty className={modelPickerStyles.empty}>No matching model.</CommandEmpty>
+          {leadingOption &&
+          !browsingMore &&
+          leadingOption.label.toLowerCase().includes(deferredQuery.trim().toLowerCase()) ? (
+            <CommandGroup>
+              <CommandItem value={`leading:${leadingOption.label}`} onSelect={leadingOption.onSelect}>
+                {leadingOption.icon ? (
+                  <span aria-hidden className="flex shrink-0">
+                    {leadingOption.icon}
+                  </span>
+                ) : null}
+                <span className="truncate">{leadingOption.label}</span>
+                {leadingOption.selected ? <IconCheckmark2Medium aria-hidden className="ml-auto shrink-0" /> : null}
+              </CommandItem>
+            </CommandGroup>
+          ) : null}
           {deferredQuery ? (
             <CommandGroup>
               {matches.slice(0, MAX_SEARCH_RESULTS).map(({ provider, model }) => renderOption(provider, model))}

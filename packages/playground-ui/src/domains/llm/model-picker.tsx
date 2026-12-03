@@ -2,7 +2,12 @@ import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ModelPickerPanel } from './model-picker-panel';
 import { modelPickerStyles } from './model-picker-styles';
-import type { ModelPickerAddProvider, ModelPickerProvider, ModelPickerValue } from './model-picker-types';
+import type {
+  ModelPickerAddProvider,
+  ModelPickerLeadingOption,
+  ModelPickerProvider,
+  ModelPickerValue,
+} from './model-picker-types';
 import { ProviderLogo } from './provider-logo';
 import { Button } from '@/ds/components/Button';
 import { comboboxTriggerClass } from '@/ds/components/Combobox/combobox-styles';
@@ -39,6 +44,8 @@ export interface ModelPickerProps {
   addProvider?: ModelPickerAddProvider;
   /** An action at the end of the list that goes back to the default, e.g. clearing an override. Pass it only while there is something to reset. */
   reset?: { label: string; onClick: () => void };
+  /** A choice listed first, above the models, e.g. "Auto" while `value` is unset. Picking it closes the picker. */
+  leadingOption?: ModelPickerLeadingOption;
   /** Open filtered to the selected model's provider instead of "All". Suits large catalogs. */
   openOnSelectedProvider?: boolean;
   busy?: boolean;
@@ -82,6 +89,7 @@ export function ModelPicker({
   settings,
   addProvider,
   reset,
+  leadingOption,
   openOnSelectedProvider = false,
   busy,
   unavailableReason,
@@ -225,6 +233,15 @@ export function ModelPicker({
           onClick: () => {
             close();
             reset.onClick();
+          },
+        }
+      }
+      leadingOption={
+        leadingOption && {
+          ...leadingOption,
+          onSelect: () => {
+            close();
+            leadingOption.onSelect();
           },
         }
       }

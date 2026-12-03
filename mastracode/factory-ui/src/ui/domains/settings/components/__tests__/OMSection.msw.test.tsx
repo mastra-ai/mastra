@@ -132,14 +132,11 @@ describe('OMSection', () => {
     expect(modelPicker('Observer')).toHaveAccessibleName('Observer model: Auto (GPT-5.4 Mini)');
     expect(modelPicker('Reflector')).toHaveAccessibleName('Reflector model: Reflector X');
 
-    // A role already on Auto has nothing to go back to.
-    await user.click(modelPicker('Observer'));
-    await screen.findByRole('listbox');
-    expect(screen.queryByRole('option', { name: 'Use Auto' })).not.toBeInTheDocument();
-    await user.keyboard('{Escape}');
+    // Auto leads the list whatever the role is on.
+    await user.click(modelPicker('Reflector'));
+    expect((await screen.findAllByRole('option'))[0]).toHaveAccessibleName('Auto');
+    await user.click(screen.getByRole('option', { name: 'Auto' }));
     await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
-
-    await pickOption(user, modelPicker('Reflector'), 'Use Auto');
 
     await waitFor(() => expect(requestBody).toEqual({ modelId: 'auto' }));
     await waitFor(() => expect(modelPicker('Reflector')).toHaveAccessibleName('Reflector model: Auto (GPT-5.4 Mini)'));

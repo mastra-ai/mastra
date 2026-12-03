@@ -133,6 +133,30 @@ describe('ModelPicker', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
+  it('given a leading option, lists it first, keeps it while a search matches it, and closes once it is picked', () => {
+    const onSelect = vi.fn();
+    render(
+      <ModelPicker
+        providers={[anthropic]}
+        onValueChange={() => {}}
+        leadingOption={{ label: 'Auto', selected: true, onSelect }}
+        aria-label="Observer model"
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Observer model' }));
+
+    expect(optionNames(screen.getByRole('listbox'))).toEqual(['Auto', 'Claude Opus 4.7', 'Claude Sonnet 4.6']);
+    fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: 'aut' } });
+    expect(optionNames(screen.getByRole('listbox'))).toEqual(['Auto']);
+    fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: 'opus' } });
+    expect(optionNames(screen.getByRole('listbox'))).toEqual(['Claude Opus 4.7']);
+
+    fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: '' } });
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: 'Auto' }));
+    expect(onSelect).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
   it('given no reset, offers none even when another model than the default is picked', () => {
     const list = openPicker([anthropic], { defaultModel: { provider: 'anthropic', model: 'claude-opus-4-7' } });
 

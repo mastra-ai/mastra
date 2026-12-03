@@ -68,7 +68,16 @@ export function SettingsModelPicker({
           ? idPickerValue({ id: modelId })
           : undefined
       }
-      reset={auto && !onAuto ? { label: 'Use Auto', onClick: () => onValueChange(AUTO_VALUE) } : undefined}
+      leadingOption={
+        auto && {
+          label: 'Auto',
+          icon: <IconSparklesTwo className="size-icon-sm" />,
+          selected: onAuto,
+          onSelect: () => {
+            if (!onAuto) onValueChange(AUTO_VALUE);
+          },
+        }
+      }
       busy={disabled}
       openOnSelectedProvider
       renderProviderIcon={renderPackProviderIcon}
