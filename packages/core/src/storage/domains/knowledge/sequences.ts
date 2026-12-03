@@ -435,8 +435,9 @@ export abstract class KnowledgeSequencesStorage {
   }): Promise<KnowledgeSequenceItemRecord | null>;
   abstract listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage>;
   /**
-   * Keyword search over item text ({@link knowledgeSequenceItemSearchText}). Ranked by how many query words match, then newest
-   * `occurredAt` (undated last), then `id`. A page item matches on its page's name. Deleted items never match. The visibility filter applies before the
+   * Keyword search over item text ({@link knowledgeSequenceItemSearchText}). Ranked by how many query words match, then the
+   * sequence's own order: newest `occurredAt` first (undated last) on a `timeline` sequence, `position` ascending on a
+   * `position` sequence whatever its items are dated; then `id`. A page item matches on its page's name. Deleted items never match. The visibility filter applies before the
    * limit, so a hidden sequence can't take a slot.
    */
   abstract searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]>;
