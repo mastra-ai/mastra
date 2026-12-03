@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { MastraDBMessage } from '@mastra/core/agent/message-list';
+import type { MastraDBMessage, MastraErrorPart } from '@mastra/core/agent/message-list';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccumulatorPart } from '../../lib/mastra-db';
@@ -220,6 +220,25 @@ describe('MessageFactory', () => {
 
     expect(screen.getByTestId('fallback').textContent).toBe('error');
     expect(fallback).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it("shows a persisted terminal error's message through Text when the app draws no error parts", () => {
+    const { calls, renderers } = makeSpyRenderers();
+
+    render(<MessageFactory message={makeMessage([errorPart()])} {...renderers} />);
+
+    expect(screen.getByTestId('text').textContent).toBe('The model request failed.');
+    expect(calls.Text).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives a persisted terminal error only to the Error renderer when the app draws error parts', () => {
+    const { calls, renderers } = makeSpyRenderers();
+    const renderError = vi.fn((part: MastraErrorPart) => <div data-testid="error-part">{part.error.message}</div>);
+
+    render(<MessageFactory message={makeMessage([errorPart()])} {...renderers} Error={renderError} />);
+
+    expect(screen.getByTestId('error-part').textContent).toBe('The model request failed.');
+    expect(calls.Text).not.toHaveBeenCalled();
   });
 
   it('renders tool-invocation via ToolInvocation, never DynamicTool', () => {
