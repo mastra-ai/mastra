@@ -185,7 +185,8 @@ export function useBoardSettingsScreen(
     onReload: () => void board.refetch(),
   };
   const common = { actions, retrying: board.isFetching };
-  if (board.isError) return { ...common, status: 'error', error: board.error };
+  // A failed background refetch keeps the board on screen, and with it any unsaved edits.
+  if (board.isError && !board.data) return { ...common, status: 'error', error: board.error };
   if (!board.data || catalog.isPending || routes.isPending) return { ...common, status: 'pending' };
   return {
     ...common,
@@ -269,7 +270,8 @@ export function useBoardRoutingScreen(factoryProjectId: string | undefined): Boa
       onApplyReroute: () => applyReroute.mutateAsync(),
     },
   };
-  if (order.isError) return { ...common, status: 'error', error: order.error };
+  // A failed background refetch keeps the order on screen, and with it an unsaved reorder.
+  if (order.isError && !order.data) return { ...common, status: 'error', error: order.error };
   if (!order.data || routes.isPending || catalog.isPending) return { ...common, status: 'pending' };
   return {
     ...common,
@@ -314,7 +316,7 @@ export function useIntakeRuleFocus(factoryProjectId: string | undefined, backTo?
   const retest = useIntakeTest(factoryProjectId);
 
   const actions = { onWrite, onPreview: preview.mutateAsync, onRetest: retest.mutateAsync };
-  const failed = routes.error ?? boards.error;
+  const failed = (!routes.data && routes.error) || (!boards.data && boards.error);
   if (failed) return { actions, status: 'error', error: failed };
   if (!routes.data || !boards.data) return { actions, status: 'pending' };
   return {
@@ -337,7 +339,7 @@ export function useIntakeTestFocus(
 ): ScreenState<IntakeTestFocusData> {
   const test = useIntakeTestQuery(factoryProjectId, subject);
   const boards = useBoardCatalog(factoryProjectId).data;
-  if (test.error) return { status: 'error', error: test.error };
+  if (test.error && !test.data) return { status: 'error', error: test.error };
   if (!test.data) return { status: 'pending' };
   return { status: 'success', data: { result: test.data, boards: boards ?? [] } };
 }
