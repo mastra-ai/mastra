@@ -370,6 +370,19 @@ describe('serializeStreamChunk', () => {
 
         expect(received(chunk).payload.output.payload.error).toEqual(PUBLIC_FORM);
       });
+
+      it("sends a tool's own circular value with the cycle marked", () => {
+        const looped: { type: string; payload: Record<string, unknown> } = { type: 'tool-output', payload: {} };
+        looped.payload.output = looped;
+
+        const sent = serializeStreamChunk({
+          type: 'tool-output',
+          from: 'USER',
+          payload: { toolCallId: 'c1', output: looped },
+        });
+
+        expect(sent).toEqual({ ok: true, json: expect.stringContaining('"[Circular]"') });
+      });
     });
   });
 });

@@ -343,17 +343,14 @@ export let defaultAgentThreadPubSub: PubSub = new EventEmitterPubSub();
  * (`toPersistedErrorIdentity`), the one history saves: a provider error
  * carries the whole model request, its URL and stack, and the retained copy
  * is what a failed run's `failure` replays to later subscribers.
- * Delegated agent chunks are wrapped in `tool-output.payload.output` (and
- * workflow agents' in `workflow-step-output.payload.output`), so known
- * agent-stream wrappers are sanitized recursively. A tool writes its own
- * values through the same wrapper, so a nested error is rewritten only when
- * it is a live `Error`: a tool's own plain value is broadcast as written,
- * whatever its shape. Only broadcast copies are rewritten; the caller's
+ * Delegated agent chunks are wrapped in `tool-output.payload.output`, so known
+ * agent-stream wrappers are sanitized recursively. Their errors are already
+ * public when forwarded (`toPublicForwardedChunk`); there, only a live `Error`
+ * is rewritten, so a tool's own plain value is broadcast as written, whatever
+ * its shape. Only broadcast copies are rewritten; the caller's
  * MastraModelOutput is untouched.
  */
 const DEFAULT_INITIAL_HISTORY_PER_PAGE = 40;
-
-const BROADCAST_WRAPPER_TYPES = new Set(['tool-output', 'workflow-step-output']);
 
 function sanitizeBroadcastPart(part: unknown, nested = false): unknown {
   if (!part || typeof part !== 'object' || !('type' in part)) return part;
@@ -361,15 +358,9 @@ function sanitizeBroadcastPart(part: unknown, nested = false): unknown {
   const payload = typed.payload;
   if (!payload || typeof payload !== 'object') return part;
 
-  if (typed.type && BROADCAST_WRAPPER_TYPES.has(typed.type)) {
-    const output = payload.output as { type?: unknown; from?: unknown } | undefined;
-    // A tool's own output (`from: 'USER'`) is broadcast as written.
-    const nestsAgentChunk =
-      !!output &&
-      typeof output === 'object' &&
-      typeof output.type === 'string' &&
-      (output.from === 'AGENT' || BROADCAST_WRAPPER_TYPES.has(output.type));
-    if (nestsAgentChunk) {
+  if (typed.type === 'tool-output') {
+    const output = payload.output;
+    if (output && typeof output === 'object' && 'type' in output && 'from' in output && output.from === 'AGENT') {
       const sanitizedOutput = sanitizeBroadcastPart(output, true);
       if (sanitizedOutput !== output) {
         return { ...typed, payload: { ...payload, output: sanitizedOutput } };

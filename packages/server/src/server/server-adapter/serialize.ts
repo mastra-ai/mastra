@@ -63,23 +63,36 @@ const NESTED_CHUNK_FIELD: Record<string, string> = {
  * `Error` is rewritten: a tool's own plain value is sent as written, whatever its shape. Core already
  * forwards nested errors in their public form; this covers a core that does not.
  */
-function withPublicErrors(chunk: unknown, nested = false): unknown {
-  if (!chunk || typeof chunk !== 'object') return chunk;
+function withPublicErrors(chunk: unknown, nested = false, above?: WeakSet<object>): unknown {
+  // A chunk already walked above this one is a cycle in a tool's own value; `safeStringify` marks it.
+  if (!chunk || typeof chunk !== 'object' || above?.has(chunk)) return chunk;
   const { type, payload } = chunk as { type?: unknown; payload?: unknown };
   // A tool's own streamed value is not a chunk and is sent as written.
   if (typeof type !== 'string' || !payload || typeof payload !== 'object') return chunk;
   const fields = payload as Record<string, unknown>;
-  const publicFields = publicPayload(type, fields, nested);
+  const publicFields = publicPayload(chunk, type, fields, nested, above);
   return publicFields === fields ? chunk : { ...chunk, payload: publicFields };
 }
 
-function publicPayload(type: string, payload: Record<string, unknown>, nested: boolean): Record<string, unknown> {
+function publicPayload(
+  chunk: object,
+  type: string,
+  payload: Record<string, unknown>,
+  nested: boolean,
+  above: WeakSet<object> | undefined,
+): Record<string, unknown> {
   // Execution events carry the wrapped chunk as their whole payload.
   if (type.startsWith('agent-execution-event-') || type.startsWith('workflow-execution-event-')) {
-    return withPublicErrors(payload, nested) as Record<string, unknown>;
+    return withPublicErrors(payload, nested, (above ?? new WeakSet()).add(chunk)) as Record<string, unknown>;
   }
   const nestedField = NESTED_CHUNK_FIELD[type];
-  if (nestedField) return withField(payload, nestedField, withPublicErrors(payload[nestedField], true));
+  if (nestedField) {
+    return withField(
+      payload,
+      nestedField,
+      withPublicErrors(payload[nestedField], true, (above ?? new WeakSet()).add(chunk)),
+    );
+  }
   if (type === 'workflow-finish') return withField(payload, 'metadata', withPublicError(payload.metadata, nested));
   if (type === 'finish' || type === 'step-finish') {
     return withField(payload, 'output', withPublicStepErrors(payload.output, nested));

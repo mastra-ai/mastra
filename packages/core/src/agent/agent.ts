@@ -164,6 +164,7 @@ import type { ChunkType, MastraAgentNetworkStream, MastraOnFinishCallback } from
 import { ChunkFrom } from '../stream';
 import { usesOpenAIStrictJsonSchema } from '../stream/aisdk/v5/execute';
 import type { FullOutput, MastraModelOutput } from '../stream/base/output';
+import { publicForwardedChunks, toPublicForwardedChunk } from '../stream/public-errors';
 import type { ToolCallChunk, DelegatedPauseIdentity, MastraStreamTransformOptions } from '../stream/types';
 import { createTool } from '../tools';
 import { createWebSearchProviderTool, isWebSearchTool, normalizeWebSearchProvider } from '../tools/builtin/web-search';
@@ -7215,7 +7216,7 @@ export class Agent<
                       const { index: _childIndex, ...parentChunk } = chunk as any;
                       await context.writer.custom(parentChunk);
                     } else {
-                      await context.writer.write(chunk);
+                      await context.writer.write(toPublicForwardedChunk(chunk));
                     }
                   }
 
@@ -7367,7 +7368,7 @@ export class Agent<
                       const { index: _childIndex, ...parentChunk } = chunk as any;
                       await context.writer.custom(parentChunk);
                     } else {
-                      await context.writer.write(chunk);
+                      await context.writer.write(toPublicForwardedChunk(chunk));
                     }
                   }
 
@@ -7804,7 +7805,7 @@ export class Agent<
                   });
 
                   if (context?.writer) {
-                    await streamResult.stream.pipeTo(context.writer);
+                    await streamResult.stream.pipeThrough(publicForwardedChunks()).pipeTo(context.writer);
                   } else {
                     for await (const _chunk of streamResult.stream) {
                       // complete the stream
@@ -7829,7 +7830,7 @@ export class Agent<
                       });
 
                   if (context?.writer) {
-                    await streamResult.fullStream.pipeTo(context.writer);
+                    await streamResult.fullStream.pipeThrough(publicForwardedChunks()).pipeTo(context.writer);
                   }
 
                   result = await streamResult.result;
