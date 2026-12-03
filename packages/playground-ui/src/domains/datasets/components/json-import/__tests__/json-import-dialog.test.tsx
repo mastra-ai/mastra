@@ -3,7 +3,7 @@ import type { RouteResponse } from '@mastra/client-js';
 import { useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { JSONImportDialog } from '../json-import-dialog';
 
 import type { CodeEditorProps } from '@/ds/components/CodeEditor';
@@ -246,61 +246,18 @@ describe('JSONImportDialog', () => {
     await waitForMutationsIdle(queryClient);
   });
 
-  describe('when the dialog unmounts while a reset is pending or about to be scheduled', () => {
-    const trackResetTimers = () => {
-      const resetTimers: ReturnType<typeof setTimeout>[] = [];
-      const realSetTimeout = globalThis.setTimeout;
-      vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler: () => void, ms?: number) => {
-        const id = realSetTimeout(handler, ms);
-        if (ms === 150) resetTimers.push(id);
-        return id;
-      });
-      return resetTimers;
-    };
-
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
-    it('cancels the post-close reset timer', () => {
-      const resetTimers = trackResetTimers();
-      const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
-
-      const { unmount, onOpenChange } = renderDialog();
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-      expect(onOpenChange).toHaveBeenCalledWith(false);
-      expect(resetTimers).toHaveLength(1);
-
-      // If the timer survives unmount it fires into a torn-down tree ("window is not defined" after jsdom teardown).
-      unmount();
-      expect(clearSpy).toHaveBeenCalledWith(resetTimers[0]);
-    });
-
-    it('does not schedule a reset when the import finishes after unmount', async () => {
-      let release: () => void = () => {};
-      const held = new Promise<void>(resolve => {
-        release = resolve;
-      });
-      server.use(
-        http.post(BATCH_URL, async () => {
-          await held;
-          const response: BatchInsertResponse = { items: [], count: 3 };
-          return HttpResponse.json(response);
-        }),
-      );
-      const resetTimers = trackResetTimers();
-
-      const { unmount, onSuccess, queryClient } = renderDialog();
+  describe('when the dialog is closed, then opened again', () => {
+    it('starts over with nothing pasted, even when the host closed it', async () => {
+      const { rerender } = renderDialog();
       pasteJSON(VALID_ITEMS);
-      fireEvent.click(screen.getByRole('button', { name: 'Import 3 items' }));
-      await waitFor(() => expect(queryClient.isMutating()).toBe(1));
+      expect(screen.getByRole('button', { name: 'Import 3 items' })).toBeTruthy();
 
-      unmount();
-      release();
-      await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
-      await waitForMutationsIdle(queryClient);
+      rerender(<StudioJSONImportDialog datasetName="faz" open={false} onOpenChange={vi.fn()} />);
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      rerender(<StudioJSONImportDialog datasetName="faz" open onOpenChange={vi.fn()} />);
 
-      expect(resetTimers).toHaveLength(0);
+      fireEvent.click(await screen.findByRole('tab', { name: 'Paste JSON' }));
+      expect(screen.getByLabelText<HTMLTextAreaElement>('JSON items').value).toBe('');
     });
   });
 

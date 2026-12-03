@@ -3,6 +3,7 @@
 import type { AddDatasetItemParams, DatasetRecord } from '@mastra/client-js';
 import { createContext, useContext, useState } from 'react';
 import type { ReactNode } from 'react';
+import { useDatasetItemDraft } from '../hooks/use-dataset-item-draft';
 import { parseJsonField, parseToolMocksField, parseTrajectoryField } from '../utils/item-fields';
 import type { ItemFieldError } from '../utils/item-fields';
 import { isExpectedTrajectory, isToolMocks } from '../utils/item-payload-guards';
@@ -51,7 +52,10 @@ export type SaveAsDatasetItemDialogProps = {
   source?: AddDatasetItemParams['source'];
   /** The dataset field: `SaveAsDatasetItemDialog.DatasetPicker` with the host's datasets, or its skeleton. */
   picker: ReactNode;
-  /** Adds the item to the picked dataset; the panel closes once it resolves and toasts a rejection. */
+  /**
+   * Adds the item to the picked dataset; the panel closes once it resolves. A rejection carrying schema
+   * errors shows them under their field; any other is toasted.
+   */
   onAdd: (datasetId: string, item: SavedItem) => Promise<void>;
   /**
    * Renders a create-dataset dialog. When set, the Dataset select offers "Create dataset" as its
@@ -64,9 +68,10 @@ type PickContextValue = {
   pickedDatasetId: string;
   pick: (datasetId: string) => void;
   onCreateDataset?: () => void;
-  /** The save in progress: the pick holds still meanwhile. */
-  saving: { isRunning: boolean };
 };
+
+/** Whether the form is saving: the pick holds still meanwhile. */
+const SavingContext = createContext(false);
 
 const PickContext = createContext<PickContextValue | undefined>(undefined);
 
@@ -78,7 +83,8 @@ function usePick() {
 
 /** The dataset field over the datasets the host loaded. */
 export function DatasetPicker({ datasets }: { datasets: DatasetRecord[] }) {
-  const { pickedDatasetId, pick, onCreateDataset, saving } = usePick();
+  const { pickedDatasetId, pick, onCreateDataset } = usePick();
+  const isSaving = useContext(SavingContext);
   // A just-created dataset is picked before the host's refetch lists it: the field waits for it meanwhile.
   const isListed = datasets.some(dataset => dataset.id === pickedDatasetId);
   const isWaitingForPick = Boolean(pickedDatasetId) && !isListed;
@@ -93,7 +99,7 @@ export function DatasetPicker({ datasets }: { datasets: DatasetRecord[] }) {
           if (value === CREATE_DATASET_VALUE) onCreateDataset?.();
           else if (value) pick(value);
         }}
-        disabled={saving.isRunning || isWaitingForPick}
+        disabled={isSaving || isWaitingForPick}
       >
         <SelectTrigger>
           <SelectValue placeholder={isWaitingForPick ? 'Loading datasets...' : 'Select a dataset'} />
@@ -160,42 +166,43 @@ function parseItem(values: SaveAsValues): { item: SavedItem } | { error: ItemFie
 type SaveAsValues = { input: string; groundTruth: string; trajectory: string; toolMocks: string };
 
 type SaveAsFormProps = Pick<SaveAsDatasetItemDialogProps, 'initialValues' | 'source' | 'picker' | 'onClose'> & {
-  /** Saves the item to the picked dataset, tracked: `run` resolves `true` once saved. */
-  saving: { run: (item: SavedItem) => Promise<boolean>; isRunning: boolean };
+  /** Saves the item to the picked dataset. */
+  onSave: (item: SavedItem) => Promise<void>;
   canSave: boolean;
 };
 
 /** The item's editors, seeded from the initial values each time the panel opens. */
-function SaveAsForm({ initialValues, source, picker, onClose, saving, canSave }: SaveAsFormProps) {
-  const [values, setValues] = useState<SaveAsValues>({
+function SaveAsForm({ initialValues, source, picker, onClose, onSave, canSave }: SaveAsFormProps) {
+  const { draft, edit, errors, refuse, showApiErrors } = useDatasetItemDraft<SaveAsValues>(() => ({
     input: initialValues.input,
     groundTruth: initialValues.groundTruth,
     trajectory: initialValues.trajectory ?? '',
     toolMocks: initialValues.toolMocks ?? '',
+  }));
+  const saving = usePendingAction(onSave, {
+    onError: error => {
+      if (showApiErrors(error)) return;
+      toast.error(`Failed to save item: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    },
   });
-  const [formError, setFormError] = useState<ItemFieldError>();
-  const edit = (field: keyof SaveAsValues) => (value: string) => {
-    setValues(current => ({ ...current, [field]: value }));
-    setFormError(undefined);
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsed = parseItem(values);
-    if ('error' in parsed) return setFormError(parsed.error);
+    const parsed = parseItem(draft);
+    if ('error' in parsed) return refuse(parsed.error);
     // The source is passed through as is; it is not editable here.
     if (await saving.run(source ? { ...parsed.item, source } : parsed.item)) onClose();
   };
 
   return (
     <Form onSubmit={handleSubmit}>
-      {picker}
+      <SavingContext.Provider value={saving.isRunning}>{picker}</SavingContext.Provider>
 
-      <DatasetItemFields errors={{ form: formError }}>
-        <DatasetItemFields.Input value={values.input} onChange={edit('input')} className="min-h-30" />
-        <DatasetItemFields.GroundTruth value={values.groundTruth} onChange={edit('groundTruth')} />
-        <DatasetItemFields.Trajectory value={values.trajectory} onChange={edit('trajectory')} />
-        <DatasetItemFields.ToolMocks value={values.toolMocks} onChange={edit('toolMocks')} />
+      <DatasetItemFields errors={errors}>
+        <DatasetItemFields.Input value={draft.input} onChange={edit('input')} className="min-h-30" />
+        <DatasetItemFields.GroundTruth value={draft.groundTruth} onChange={edit('groundTruth')} />
+        <DatasetItemFields.Trajectory value={draft.trajectory} onChange={edit('trajectory')} />
+        <DatasetItemFields.ToolMocks value={draft.toolMocks} onChange={edit('toolMocks')} />
       </DatasetItemFields>
 
       <div className="flex justify-end gap-2 pt-4">
@@ -230,9 +237,6 @@ export function SaveAsDatasetItemDialogRoot({
 }: SaveAsDatasetItemDialogProps) {
   const [pickedDatasetId, setPickedDatasetId] = useState('');
   const [isCreateDatasetOpen, setIsCreateDatasetOpen] = useState(false);
-  const adding = usePendingAction(onAdd, {
-    onError: error => toast.error(`Failed to save item: ${error instanceof Error ? error.message : 'Unknown error'}`),
-  });
 
   const close = () => {
     setPickedDatasetId('');
@@ -245,7 +249,6 @@ export function SaveAsDatasetItemDialogRoot({
         pickedDatasetId,
         pick: setPickedDatasetId,
         onCreateDataset: renderCreateDatasetDialog ? () => setIsCreateDatasetOpen(true) : undefined,
-        saving: adding,
       }}
     >
       <DataPanel
@@ -272,7 +275,7 @@ export function SaveAsDatasetItemDialogRoot({
               source={source}
               picker={picker}
               onClose={close}
-              saving={{ run: item => adding.run(pickedDatasetId, item), isRunning: adding.isRunning }}
+              onSave={item => onAdd(pickedDatasetId, item)}
               canSave={Boolean(pickedDatasetId)}
             />
           )}

@@ -1,8 +1,7 @@
 import type { AddDatasetItemParams, DatasetRecord } from '@mastra/client-js';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { parseFieldErrors } from '../../utils/item-field-errors';
-import type { FieldErrors } from '../../utils/item-field-errors';
+import { useDatasetItemDraft } from '../../hooks/use-dataset-item-draft';
 import { DatasetItemFields } from '../dataset-item-fields-compound';
 import { AddDatasetItemPendingContext } from './add-dataset-item-pending';
 import { buildAddItemPayload } from './build-add-item-payload';
@@ -208,18 +207,23 @@ function AddDatasetItemForm({
   onPendingChange,
 }: AddDatasetItemFormProps) {
   const [step, setStep] = useState<WizardStep>(1);
-  const [draft, setDraft] = useState(() => initialDraft(initialValues));
-  const [formError, setFormError] = useState<AddItemError>();
-  const [apiErrors, setApiErrors] = useState<FieldErrors>();
-  const adding = usePendingAction(onAdd, { onError: error => handleAddError(error) });
+  const { draft, update, edit, errors, refuse, showApiErrors } = useDatasetItemDraft<AddItemDraft>(() =>
+    initialDraft(initialValues),
+  );
+  const adding = usePendingAction(onAdd, {
+    onError: error => {
+      const fieldErrors = showApiErrors(error);
+      if (!fieldErrors) {
+        toast.error(`Failed to add item: ${error instanceof Error ? error.message : 'Unknown error'}`);
+        return;
+      }
+      if (isAddItemField(fieldErrors.field)) setStep(STEP_OF_FIELD[fieldErrors.field]);
+    },
+  });
 
-  const update = (patch: (current: AddItemDraft) => Partial<AddItemDraft>) => {
-    setDraft(current => ({ ...current, ...patch(current) }));
-    setFormError(undefined);
-  };
-
+  /** Shows why a field was refused, on the step that holds it. */
   const showError = (error: AddItemError) => {
-    setFormError(error);
+    refuse(error);
     setStep(STEP_OF_FIELD[error.field]);
   };
 
@@ -229,16 +233,6 @@ function AddDatasetItemForm({
     if ('error' in checked) return showError(checked.error);
     setStep(step === 1 ? 2 : 3);
   };
-
-  function handleAddError(error: unknown) {
-    const fieldErrors = parseFieldErrors(error);
-    if (fieldErrors) {
-      setApiErrors(fieldErrors);
-      if (isAddItemField(fieldErrors.field)) setStep(STEP_OF_FIELD[fieldErrors.field]);
-      return;
-    }
-    toast.error(`Failed to add item: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
 
   const handleSubmit = async () => {
     const payload = buildAddItemPayload(draft);
@@ -250,19 +244,14 @@ function AddDatasetItemForm({
     if (added) onOpenChange(false);
   };
 
-  const errorOf = (field: AddItemField) => (formError?.field === field ? formError.message : undefined);
-
-  const editField = (field: 'input' | 'groundTruth' | 'toolMocks' | 'requestContext') => (value: string) => {
-    update(() => ({ [field]: value }));
-    setApiErrors(undefined);
-  };
+  const errorOf = (field: AddItemField) => (errors.form?.field === field ? errors.form.message : undefined);
 
   return (
     <>
       <WizardHeader step={step} />
 
       <DialogBody>
-        <DatasetItemFields errors={{ form: formError, api: apiErrors }}>
+        <DatasetItemFields errors={errors}>
           {/* Every step stays mounted so what was entered survives going back and forth. */}
           <div hidden={step !== 1} className={cn('flex flex-col gap-6', stepTransition)}>
             {picker}
@@ -270,14 +259,14 @@ function AddDatasetItemForm({
             <div className="grid items-start gap-5 sm:grid-cols-2">
               <DatasetItemFields.Input
                 value={draft.input}
-                onChange={editField('input')}
+                onChange={edit('input')}
                 label="Input"
                 description="What the target receives when this item runs. JSON or plain text."
                 className="h-[220px]"
               />
               <DatasetItemFields.GroundTruth
                 value={draft.groundTruth}
-                onChange={editField('groundTruth')}
+                onChange={edit('groundTruth')}
                 label="Ground truth"
                 description="The expected answer scorers compare against. JSON or plain text."
                 placeholder={GROUND_TRUTH_PLACEHOLDER}
@@ -289,7 +278,7 @@ function AddDatasetItemForm({
           <div hidden={step !== 2} className={stepTransition}>
             <DatasetItemFields.ToolMocks
               value={draft.toolMocks}
-              onChange={editField('toolMocks')}
+              onChange={edit('toolMocks')}
               label={null}
               editorLabel="Tool mocks JSON"
               placeholder={TOOL_MOCKS_PLACEHOLDER}
@@ -308,7 +297,7 @@ function AddDatasetItemForm({
               >
                 <CodeEditor
                   value={draft.requestContext}
-                  onChange={editField('requestContext')}
+                  onChange={edit('requestContext')}
                   aria-label="Request context JSON"
                   placeholder={requestContextPlaceholder(target?.requestContextSchema)}
                   showCopyButton={hasContent(draft.requestContext)}

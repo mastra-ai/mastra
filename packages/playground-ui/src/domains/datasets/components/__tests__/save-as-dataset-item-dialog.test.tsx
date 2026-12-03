@@ -211,6 +211,29 @@ describe('SaveAsDatasetItemDialog', () => {
     });
   });
 
+  describe('when the API rejects the item with schema errors', () => {
+    it('shows them under the field they are about and keeps the panel open', async () => {
+      server.use(
+        http.post(`${BASE_URL}/api/datasets/:datasetId/items`, () =>
+          HttpResponse.json(
+            { error: 'Validation failed', field: 'input', errors: [{ path: '/city', message: 'Required' }] },
+            { status: 400 },
+          ),
+        ),
+      );
+      const onClose = vi.fn();
+      renderDialog({ input: '{"question":"hi"}', groundTruth: '' }, { onClose });
+
+      await screen.findByRole('option', { name: 'Dataset 1' });
+      fireEvent.change(screen.getByRole('combobox', { name: 'Dataset' }), { target: { value: 'dataset-1' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save item' }));
+
+      expect(await screen.findByText(': Required')).not.toBeNull();
+      expect(screen.getByText('input/city')).not.toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when the item is saved', () => {
     it('shows a toast with a Go to dataset action that opens the new item in its dataset', async () => {
       server.use(

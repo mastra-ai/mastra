@@ -5,8 +5,7 @@ import type {
 } from '@mastra/playground-ui/domains/experiments';
 import { ExperimentResultDetail, ExperimentResultPanel } from '@mastra/playground-ui/domains/experiments';
 import { ExperimentResultTracePanel } from './experiment-result-trace-panel';
-import { StudioResultFeedbackTabs } from './result-panel/studio-result-feedback-tabs';
-import { StudioResultUsage } from './result-panel/studio-result-usage';
+import { StudioResultBody } from './result-panel/studio-result-body';
 
 export type StudioExperimentResultDetailProps = Pick<ExperimentResultPanelProps, 'result' | 'title' | 'onClose'> &
   ExperimentResultPanelNavProps & {
@@ -47,21 +46,12 @@ export function StudioExperimentResultDetail({
               <ExperimentResultPanel.Nav onPrevious={onPrevious} onNext={onNext} />
             </ExperimentResultPanel.Actions>
           </ExperimentResultPanel.Header>
-          <StudioResultFeedbackTabs withFeedback={withFeedback}>
-            <ExperimentResultPanel.Content>
-              <ExperimentResultPanel.Metrics>
-                <StudioResultUsage />
-                <ExperimentResultPanel.Details />
-                <ExperimentResultPanel.Tags />
-                <ExperimentResultPanel.Scores
-                  scores={scores ?? []}
-                  onScoreClick={onScoreClick}
-                  featuredScoreId={featuredScoreId}
-                />
-              </ExperimentResultPanel.Metrics>
-              <ExperimentResultPanel.Payloads />
-            </ExperimentResultPanel.Content>
-          </StudioResultFeedbackTabs>
+          <StudioResultBody
+            withFeedback={withFeedback}
+            scores={scores}
+            featuredScoreId={featuredScoreId}
+            onScoreClick={onScoreClick}
+          />
         </ExperimentResultPanel>
       )}
     </ExperimentResultDetail>

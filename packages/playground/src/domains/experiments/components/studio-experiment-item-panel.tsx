@@ -7,8 +7,7 @@ import {
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useDatasetMutations, useScoresByExperimentId } from '@mastra/react/hooks/datasets';
 import { ExperimentResultTracePanel } from './experiment-result-trace-panel';
-import { StudioResultFeedbackTabs } from './result-panel/studio-result-feedback-tabs';
-import { StudioResultUsage } from './result-panel/studio-result-usage';
+import { StudioResultBody } from './result-panel/studio-result-body';
 
 export interface StudioExperimentItemPanelProps extends Pick<ExperimentResultPanelProps, 'fallback'> {
   /** Shows the Feedback tabs and fetches their feedback. */
@@ -69,21 +68,12 @@ export function StudioExperimentItemPanel({ withFeedback, variant, fallback }: S
               <ExperimentResultPanel.Nav onPrevious={goToPreviousItem} onNext={goToNextItem} />
             </ExperimentResultPanel.Actions>
           </ExperimentResultPanel.Header>
-          <StudioResultFeedbackTabs withFeedback={withFeedback}>
-            <ExperimentResultPanel.Content>
-              <ExperimentResultPanel.Metrics>
-                <StudioResultUsage />
-                <ExperimentResultPanel.Details />
-                <ExperimentResultPanel.Tags />
-                <ExperimentResultPanel.Scores
-                  scores={scores ?? []}
-                  onScoreClick={onScoreClick}
-                  featuredScoreId={featuredScoreId}
-                />
-              </ExperimentResultPanel.Metrics>
-              <ExperimentResultPanel.Payloads />
-            </ExperimentResultPanel.Content>
-          </StudioResultFeedbackTabs>
+          <StudioResultBody
+            withFeedback={withFeedback}
+            scores={scores}
+            featuredScoreId={featuredScoreId}
+            onScoreClick={onScoreClick}
+          />
         </ExperimentResultPanel>
       )}
     </ExperimentResultDetail>

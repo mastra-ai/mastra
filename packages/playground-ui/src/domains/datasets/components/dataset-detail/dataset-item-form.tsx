@@ -1,9 +1,7 @@
 'use client';
 
 import type { DatasetItem, UpdateDatasetItemParams } from '@mastra/client-js';
-import { useState } from 'react';
-import { parseFieldErrors } from '../../utils/item-field-errors';
-import type { FieldErrors } from '../../utils/item-field-errors';
+import { useDatasetItemDraft } from '../../hooks/use-dataset-item-draft';
 import { parseJsonField, parseObjectField, parseToolMocksField, parseTrajectoryField } from '../../utils/item-fields';
 import type { ItemFieldError } from '../../utils/item-fields';
 import { DatasetItemFields } from '../dataset-item-fields-compound';
@@ -76,26 +74,17 @@ export interface DatasetItemEditFormProps {
 
 /** Edits a dataset item's payloads as JSON. */
 export function DatasetItemEditForm({ item, onSave, onDone }: DatasetItemEditFormProps) {
-  const [draft, setDraft] = useState(() => draftOf(item));
-  const [formError, setFormError] = useState<ItemFieldError>();
-  const [apiErrors, setApiErrors] = useState<FieldErrors>();
+  const { draft, edit, errors, refuse, showApiErrors } = useDatasetItemDraft(() => draftOf(item));
   const saving = usePendingAction(onSave, {
     onError: error => {
-      const fieldErrors = parseFieldErrors(error);
-      if (fieldErrors) setApiErrors(fieldErrors);
-      else toast.error(`Failed to update item: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      if (showApiErrors(error)) return;
+      toast.error(`Failed to update item: ${error instanceof Error ? error.message : 'Unknown error'}`);
     },
   });
 
-  const edit = (field: keyof ItemDraft) => (value: string) => {
-    setDraft(current => ({ ...current, [field]: value }));
-    setFormError(undefined);
-    setApiErrors(undefined);
-  };
-
   const save = async () => {
     const parsed = parseDraft(draft);
-    if ('error' in parsed) return setFormError(parsed.error);
+    if ('error' in parsed) return refuse(parsed.error);
     if (await saving.run(parsed.changes)) {
       toast.success('Item updated successfully');
       onDone();
@@ -111,7 +100,7 @@ export function DatasetItemEditForm({ item, onSave, onDone }: DatasetItemEditFor
       </div>
 
       <div className="space-y-6">
-        <DatasetItemFields errors={{ form: formError, api: apiErrors }}>
+        <DatasetItemFields errors={errors}>
           <DatasetItemFields.Input value={draft.input} onChange={edit('input')} className="min-h-30" />
           <DatasetItemFields.GroundTruth
             value={draft.groundTruth}
