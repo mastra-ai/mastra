@@ -477,7 +477,8 @@ async function prepareInScope<OUTPUT>(
     resourceId,
   });
 
-  // Add agent instructions, then workspace instructions.
+  // Agent instructions stay ahead of workspace instructions whichever resolved first, as when the
+  // two resolved one after the other.
   if (instructions) {
     if (typeof instructions === 'string') {
       messageList.addSystem(instructions);
