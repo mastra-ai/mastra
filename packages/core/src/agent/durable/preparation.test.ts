@@ -521,11 +521,11 @@ describe('durable preparation', () => {
     });
 
     // The plain path keeps its own resolution; preparation scopes do not reach it.
-    await vi.waitFor(() => expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 }));
+    expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 });
   });
 
   it('keeps the resolver calls of a plain stream() call', async () => {
-    const { agent, calls } = createDynamicAgent();
+    const { agent, memory, calls } = createDynamicAgent();
 
     const output = await agent.stream('Hello', {
       requestContext: probeContext(),
@@ -533,7 +533,11 @@ describe('durable preparation', () => {
     });
     await output.consumeStream();
 
-    // The last memory resolution (saving the turn) can land after the stream is consumed.
-    await vi.waitFor(() => expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 }));
+    // The turn is saved after the stream is consumed; the call resolves memory a last time to save it.
+    await vi.waitFor(async () => {
+      const { messages } = await memory.recall({ threadId: 'thread-1' });
+      expect(messages.map(message => message.role)).toEqual(['user', 'assistant']);
+    });
+    expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 });
   });
 });
