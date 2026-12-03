@@ -37,6 +37,12 @@ type Published = { process: string; topic: string; type: string; data: any };
 
 /** One process's broker connection. It delivers JSON copies and records what it publishes. */
 class ProcessConnection extends LeasingBrokerConnection {
+  /** Rejects a publish this process makes when it returns true, before the broker gets it. */
+  failPublish: ((topic: string, event: Omit<Event, 'id' | 'createdAt'>) => boolean) | undefined;
+  /** Holds the delivery of an event to this process until the returned promise settles. */
+  holdDelivery: ((topic: string, event: Event) => Promise<void> | undefined) | undefined;
+  readonly #delivering = new Map<unknown, (event: Event, ack?: () => Promise<void>) => unknown>();
+
   constructor(
     readonly name: string,
     emitter: EventEmitter,
@@ -48,10 +54,28 @@ class ProcessConnection extends LeasingBrokerConnection {
 
   /** Publish a JSON copy, so no other process shares an object with this one, and record it. */
   override async publish(topic: string, event: Omit<Event, 'id' | 'createdAt'>, options?: { localOnly?: boolean }) {
+    if (this.failPublish?.(topic, event)) throw new Error(`the broker refused a publish to ${topic}`);
     const copy = JSON.parse(JSON.stringify(event)) as Omit<Event, 'id' | 'createdAt'>;
     const type = (copy.data as { type?: string } | undefined)?.type ?? copy.type;
     if (!options?.localOnly) this.published.push({ process: this.name, topic, type, data: copy.data });
     return super.publish(topic, copy, options);
+  }
+
+  /** Deliver through `holdDelivery` when the test set it. */
+  override subscribe(topic: string, cb: any, options?: any) {
+    const deliver = (event: Event, ack?: () => Promise<void>) => {
+      const held = this.holdDelivery?.(topic, event);
+      return held ? held.then(() => cb(event, ack)) : cb(event, ack);
+    };
+    this.#delivering.set(cb, deliver);
+    return super.subscribe(topic, deliver, options);
+  }
+
+  /** Unsubscribe the delivery `subscribe` made for `cb`. */
+  override unsubscribe(topic: string, cb: any) {
+    const deliver = this.#delivering.get(cb) ?? cb;
+    this.#delivering.delete(cb);
+    return super.unsubscribe(topic, deliver as any);
   }
 }
 
@@ -81,11 +105,24 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
   const cache = new InMemoryServerCache();
   const published: Published[] = [];
   let toolGate = Promise.withResolvers<void>();
+  /** Holds the tool calls of a process booted with `hang` until a test lets them go on. */
+  const hungGate = Promise.withResolvers<void>();
   const executions: Array<{ tool: string; process: string }> = [];
   /** Tool calls that returned, in order. */
   const returned: Array<{ tool: string; process: string }> = [];
+  /** The user text each run's first model call answers, one entry per run started. */
+  const runsStarted: string[] = [];
   const model = new MockLanguageModelV2({
     doStream: async ({ prompt }) => {
+      const last = prompt.at(-1);
+      if (last?.role === 'user') {
+        runsStarted.push(
+          last.content
+            .filter(part => part.type === 'text')
+            .map(part => (part as { text: string }).text)
+            .join(''),
+        );
+      }
       const results = prompt.flatMap(message =>
         message.role === 'tool' ? message.content.filter(part => part.type === 'tool-result') : [],
       ).length;
@@ -127,6 +164,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       failToolResults = false,
       hang = false,
       tripwireOnToolResult = false,
+      stampStepFinish = false,
     }: {
       workers: boolean;
       engine?: 'evented' | 'default' | 'plain';
@@ -136,6 +174,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       hang?: boolean;
       /** An output processor blocks every tool result, which trips the tool-call step and the run goes on. */
       tripwireOnToolResult?: boolean;
+      /** An output processor marks every step-finish it sees with `stamped: true`. */
+      stampStepFinish?: boolean;
     },
   ) {
     vi.resetModules();
@@ -153,7 +193,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
         requireApproval,
         execute: async () => {
           executions.push({ tool: id, process: name });
-          if (hang) await new Promise<never>(() => {});
+          if (hang) await hungGate.promise;
           await toolGate.promise;
           returned.push({ tool: id, process: name });
           return { done: true };
@@ -166,7 +206,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       model,
       memory: new MockMemory({ storage: process.storage as InMemoryStore }),
       tools: { inspect: tool('inspect', false), step: tool('step', true) },
-      ...(tripwireOn || failToolResults || tripwireOnToolResult
+      ...(tripwireOn || failToolResults || tripwireOnToolResult || stampStepFinish
         ? {
             outputProcessors: [
               {
@@ -177,6 +217,9 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
                   }
                   if (failToolResults && part.type === 'tool-result') throw new Error('the redactor is down');
                   if (tripwireOnToolResult && part.type === 'tool-result') abort('tool result blocked');
+                  if (stampStepFinish && part.type === 'step-finish') {
+                    return { ...part, payload: { ...part.payload, stamped: true } };
+                  }
                   return part;
                 },
               },
@@ -195,11 +238,24 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     });
     instances.push({ mastra, revive: process.revive });
     if (workers) await mastra.startWorkers();
-    return { name, connection, kill: process.kill, agent: mastra.getAgent('agent') as any };
+    const { agentThreadStreamRuntime } = await import('../thread-stream-runtime');
+    const processAgent = mastra.getAgent('agent') as any;
+    return {
+      name,
+      connection,
+      kill: process.kill,
+      revive: process.revive,
+      mastra,
+      agent: processAgent,
+      /** The run this process's thread runtime holds active on the thread, if any. */
+      activeRunId: () =>
+        agentThreadStreamRuntime.getActiveThreadRunId({ resourceId: RESOURCE, threadId }, processAgent.getPubSub()),
+    };
   }
 
   onTestFinished(async () => {
     toolGate.resolve();
+    hungGate.resolve();
     for (const { mastra, revive } of instances) {
       revive();
       await mastra.shutdown().catch(() => {});
@@ -212,8 +268,11 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     boot,
     threadId,
     openTools: () => toolGate.resolve(),
+    /** Let the tool calls of a process booted with `hang` go on. */
+    releaseHung: () => hungGate.resolve(),
     executions,
     returned,
+    runsStarted,
     /** Every publish of any process, in the order the broker received them. */
     published,
     /** The thread events any process published, in the order the broker received them. */
