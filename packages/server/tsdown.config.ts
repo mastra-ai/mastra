@@ -19,7 +19,7 @@ var __require = (id) => (__createdRequire ??= createRequire(import.meta.url || '
 function assertNoEagerRequire(dir: string) {
   for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
     if (!/\.(js|mjs)$/.test(file)) continue;
-    if (readFileSync(join(dir, file), 'utf8').includes('createRequire(import.meta.url)')) {
+    if (/createRequire\(\s*import\.meta\.url\s*\)/.test(readFileSync(join(dir, file), 'utf8'))) {
       throw new Error(`${file} calls createRequire(import.meta.url) when it loads. Update lazy-require-helper.`);
     }
   }
