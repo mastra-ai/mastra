@@ -435,14 +435,14 @@ describeForAllEngines('AIMock loop scenario: state signal tracking is written on
       if (stepNumber === 0) keptSend = sendStateSignal;
       return undefined;
     });
-    let storedDuringTool: ProcessorStateSignalTracking | undefined;
+    let storedDuringTool: Record<string, ProcessorStateSignalTracking> = {};
     const report = createTool({
       id: 'noop',
       description: 'Reports progress from background work',
       inputSchema: z.object({}),
       execute: async () => {
         await keptSend!({ cacheKey: 'late:v1', contents: 'late progress' });
-        storedDuringTool = stateSignalsOf(await threadStore.getThreadById({ threadId }))['late-lane'];
+        storedDuringTool = stateSignalsOf(await threadStore.getThreadById({ threadId }));
         return { ok: true };
       },
     });
@@ -460,6 +460,8 @@ describeForAllEngines('AIMock loop scenario: state signal tracking is written on
       fixtures: twoStepFixtures(threadStore),
     });
 
-    expect(storedDuringTool).toMatchObject({ currentCacheKey: 'late:v1', version: 1 });
+    expect(storedDuringTool['late-lane']).toMatchObject({ currentCacheKey: 'late:v1', version: 1 });
+    // The late save must not drop the tracking the step stored for the processors after this one.
+    expect(Object.keys(storedDuringTool).sort()).toEqual([...FIVE_LANES, 'late-lane'].sort());
   });
 });

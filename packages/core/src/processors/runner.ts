@@ -19,6 +19,7 @@ import type { IMastraLogger } from '../logger';
 import { latestProcessedModelOutput } from '../loop/shared/steps/tool-result-commit-core';
 import type { MastraMemory } from '../memory/memory';
 import { parseMemoryRequestContext } from '../memory/types';
+import type { StorageThreadType } from '../memory/types';
 import {
   EntityType,
   InternalSpans,
@@ -557,17 +558,14 @@ export class ProcessorRunner {
     if (!loadedThread) {
       throw new Error(`[Processor:${processor.id}] computeStateSignal could not load thread ${resolvedThreadId}`);
     }
-    // The batch's thread is already normalized and is shared by the whole step, so keep its identity.
-    let thread = stateSignalBatch
-      ? loadedThread
-      : {
-          ...loadedThread,
-          id: resolvedThreadId,
-          resourceId: loadedThread.resourceId ?? resolvedResourceId,
-          createdAt: loadedThread.createdAt ?? new Date(),
-          updatedAt: loadedThread.updatedAt ?? new Date(),
-          metadata: loadedThread.metadata,
-        };
+    let thread: StorageThreadType = {
+      ...loadedThread,
+      id: resolvedThreadId,
+      resourceId: loadedThread.resourceId ?? resolvedResourceId,
+      createdAt: loadedThread.createdAt ?? new Date(),
+      updatedAt: loadedThread.updatedAt ?? new Date(),
+      metadata: loadedThread.metadata,
+    };
 
     const stateId = processor.stateId ?? processor.id;
     const beforeAddStateSignal = rotateResponseMessageId;
@@ -612,6 +610,12 @@ export class ProcessorRunner {
             writeSignal: signal => writer?.custom(signal.toDataPart()),
           });
           return batchResult.skipped ? batchResult : batchResult.signal;
+        }
+        if (stateSignalBatch) {
+          // The step ended and wrote its tracking; start this save from the stored thread, not from
+          // the copy taken when this processor ran.
+          const latest = await resolvedMemory.getThreadById({ threadId: resolvedThreadId });
+          if (latest) thread = { ...thread, metadata: latest.metadata };
         }
         const sendResult = await applyStateSignal({
           input: stateSignal,

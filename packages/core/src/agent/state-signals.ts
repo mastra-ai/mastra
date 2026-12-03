@@ -377,7 +377,7 @@ export class StateSignalStepBatch {
   readonly #threadId: string;
   readonly #resourceId: string;
   readonly #memoryConfig?: MemoryConfigInternal;
-  readonly #fallbackThread?: StorageThreadType;
+  readonly #fallbackThread?: Partial<StorageThreadType> & { id: string };
   #load?: Promise<StorageThreadType | null>;
   #thread?: StorageThreadType;
   #stored = false;
@@ -396,7 +396,7 @@ export class StateSignalStepBatch {
     resourceId: string;
     memoryConfig?: MemoryConfigInternal;
     /** Used when storage does not have the thread, as the unbatched path does. */
-    fallbackThread?: StorageThreadType;
+    fallbackThread?: Partial<StorageThreadType> & { id: string };
   }) {
     this.#memory = memory;
     this.#threadId = threadId;
