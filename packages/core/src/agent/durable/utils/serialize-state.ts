@@ -61,10 +61,17 @@ export function serializeToolMetadata(
 }
 
 /**
- * Extract serializable metadata from all tools
+ * Extract the tool metadata stored in `workflowInput.toolsMetadata`.
+ * Only the fields the durable loop reads are kept: the record is stored and reloaded
+ * on every step, and descriptions and input schemas can make it hundreds of KB.
  */
 export function serializeToolsMetadata(tools: Record<string, CoreTool>): SerializableToolMetadata[] {
-  return Object.entries(tools).map(([name, tool]) => serializeToolMetadata(name, tool));
+  return Object.entries(tools).map(([name, tool]) => ({
+    id: 'id' in tool && typeof tool.id === 'string' ? tool.id : name,
+    name,
+    requireApproval: (tool as any).requireApproval,
+    hasSuspendSchema: (tool as any).hasSuspendSchema,
+  }));
 }
 
 /**
