@@ -88,7 +88,7 @@ function readSavedFacts(error: object): Partial<MastraErrorPart['error']> {
   }
   const raw = readField(error, 'reason');
   const reason = typeof raw === 'string' ? providerErrorReason(raw) : undefined;
-  if (reason && reason !== readField(error, 'message')) saved.reason = reason;
+  if (reason) saved.reason = reason;
   return saved;
 }
 
@@ -111,7 +111,8 @@ export function toPersistedErrorIdentity(error: unknown): MastraErrorPart['error
     ...providerErrorFacts(error),
   };
   // Written in one fixed order: the same failure is reduced more than once (history saves it from the raw error, a
-  // server reduces the broadcast copy again), and clients compare the parts by their JSON.
+  // server reduces the broadcast copy again), and clients compare the parts by their JSON. A reason that repeats the
+  // final message, the fallback included, is left out: the second pass can't tell it from the message.
   return {
     name: fields.name,
     message: fields.message,
@@ -125,7 +126,7 @@ export function toPersistedErrorIdentity(error: unknown): MastraErrorPart['error
     ...(fields.requestId !== undefined && { requestId: fields.requestId }),
     ...(fields.modelId !== undefined && { modelId: fields.modelId }),
     ...(fields.codes !== undefined && { codes: fields.codes }),
-    ...(fields.reason !== undefined && { reason: fields.reason }),
+    ...(fields.reason !== undefined && fields.reason !== fields.message && { reason: fields.reason }),
   };
 }
 

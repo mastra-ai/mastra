@@ -242,6 +242,16 @@ describe('the public form of an error, shared by history, subscribers and the wi
           responseBody: '{"detail":"usage limit"}',
         }),
     ],
+    [
+      'a blank wrapper whose provider cause says the fallback message',
+      () =>
+        Object.assign(new Error(''), {
+          cause: Object.assign(new Error('Service Unavailable'), {
+            statusCode: 503,
+            responseBody: '{"error":{"message":"Unknown error"}}',
+          }),
+        }),
+    ],
   ])('reads %s back as the same JSON, so a failure sent again equals the saved one', (_case, makeError) => {
     const saved = toPersistedErrorIdentity(makeError());
     const sentAgain = toPersistedErrorIdentity(JSON.parse(JSON.stringify(saved)));
