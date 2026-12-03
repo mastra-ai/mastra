@@ -1,24 +1,13 @@
-import type { BoardCatalogResponse, InstalledBoardInfo, InstalledPhaseInfo, IntakeRouteInfo } from '@mastra/client-js';
+import type { InstalledBoardInfo, InstalledPhaseInfo } from '@mastra/client-js';
 import {
   BoardContent,
   BoardItemsSkeleton,
-  BoardPhaseSetupCard,
+  BoardPhaseSetupPanel,
   BoardStageCardsError,
-  PhaseArrivalRules,
-  StartsToggle,
-  onItsOwn,
-  phaseArrivals,
-  startsText,
   useBoardRequest,
 } from '@mastra/playground-ui/domains/factory';
 import type { BoardLayout } from '@mastra/playground-ui/domains/factory';
-import {
-  useBoardContent,
-  useBoardModelPacks,
-  useIntakeRoutesQuery,
-  usePhaseAutoStart,
-} from '@mastra/react/hooks/factory';
-import { useMemo } from 'react';
+import { useBoardContent, usePhaseSetup } from '@mastra/react/hooks/factory';
 
 import type { BoardIntakeState } from '../../domains/factory/hooks/useBoardIntakeSetup';
 import type { FactoryProject } from '../../domains/workspaces/services/github';
@@ -38,30 +27,29 @@ export function HostedBoard({ factory, definition }: { factory: FactoryProject; 
     request,
     host.viewer?.userId,
   );
-  const intakeRoutes = useIntakeRoutesQuery(factoryProjectId);
-  const modelPacks = useBoardModelPacks(factoryProjectId).data;
-  const arrivals = useMemo(
-    () => phaseArrivals(intakeRoutes.data?.intakeRoutes ?? [], definition),
-    [intakeRoutes.data, definition],
-  );
+  const setup = usePhaseSetup(factoryProjectId, definition.id);
 
-  const phaseSetup = (phase: InstalledPhaseInfo) => (
-    <PhaseSetup
-      factoryId={factoryProjectId}
-      definition={definition}
-      phase={phase}
-      boards={chrome.boards}
-      arriving={arrivals.get(phase.id) ?? []}
-      rulesState={intakeRoutes.isPending ? 'pending' : intakeRoutes.isError ? 'error' : 'success'}
-      agents={chrome.agents}
-      modelPacks={modelPacks}
-    />
-  );
+  const phaseSetup = (phase: InstalledPhaseInfo) => {
+    const values = setup.forPhase(phase);
+    if (setup.intakeRoutes.isPending)
+      return <BoardPhaseSetupPanel.Skeleton definition={definition} phase={phase} values={values} />;
+    if (setup.intakeRoutes.isError)
+      return <BoardPhaseSetupPanel.Error definition={definition} phase={phase} values={values} />;
+    return (
+      <BoardPhaseSetupPanel
+        definition={definition}
+        phase={phase}
+        values={values}
+        intakeRoutes={setup.intakeRoutes.data.intakeRoutes}
+      />
+    );
+  };
 
   if (phases.isError) return <BoardContent.Error error={phases.error} onRetry={() => void phases.refetch()} />;
   if (!data) {
     return (
       <BoardContent.Skeleton
+        factoryProjectId={factoryProjectId}
         definition={definition}
         request={request}
         host={host}
@@ -90,62 +78,4 @@ function intakePlaceholder(intake: BoardIntakeState, definition: InstalledBoardI
   if (!intake.isPending) return undefined;
   const label = definition.phases.find(phase => phase.id === definition.initialPhase)?.title ?? definition.initialPhase;
   return <BoardItemsSkeleton label={`Loading ${label} column`} layout={layout} />;
-}
-
-function PhaseSetup({
-  factoryId,
-  definition,
-  phase,
-  boards,
-  arriving,
-  rulesState,
-  agents,
-  modelPacks,
-}: {
-  factoryId: string;
-  definition: InstalledBoardInfo;
-  phase: InstalledPhaseInfo;
-  boards: readonly InstalledBoardInfo[];
-  arriving: readonly IntakeRouteInfo[];
-  rulesState: 'pending' | 'error' | 'success';
-  agents: BoardCatalogResponse['agents'] | undefined;
-  modelPacks: Pick<BoardCatalogResponse, 'modelPacks' | 'defaultModelPackId'> | undefined;
-}) {
-  const label = phase.name ?? phase.title;
-  const { autoStart, autoStartWhen, setAutoStart } = usePhaseAutoStart(factoryId, definition.id, phase);
-  return (
-    <BoardPhaseSetupCard
-      boardId={definition.id}
-      phase={phase}
-      phases={definition.phases}
-      label={label}
-      start={definition.initialPhase}
-      rules={
-        rulesState === 'pending' ? (
-          <PhaseArrivalRules.Skeleton />
-        ) : rulesState === 'error' ? (
-          <PhaseArrivalRules.Error />
-        ) : (
-          <PhaseArrivalRules
-            boardId={definition.id}
-            phaseId={phase.id}
-            label={label}
-            arriving={arriving}
-            boards={boards}
-          />
-        )
-      }
-      starts={
-        <StartsToggle
-          label={label}
-          autoStart={autoStart}
-          starts={startsText({ autoStart, autoStartWhen })}
-          toggle={autoStart ? onItsOwn('Start automatically', autoStartWhen) : 'Start automatically'}
-          onChange={setAutoStart}
-        />
-      }
-      agents={agents}
-      modelPacks={modelPacks}
-    />
-  );
 }

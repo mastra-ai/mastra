@@ -7,20 +7,24 @@ import type {
   ReplaceBoardBody,
   StoredBoardResponse,
 } from '@mastra/client-js';
-import { skipToken, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, skipToken, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryKey, UseMutationResult, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
+import { FEED_STALE_TIME } from './stale-time';
 
 /** The read behind `useBoardCatalog`, also used to load the catalog ahead of a page. */
 export function boardCatalogQueryOptions(
   factory: Factory | undefined,
 ): UseQueryOptions<BoardCatalogResponse, Error, BoardCatalogResponse, QueryKey> {
-  return {
+  return queryOptions({
     queryKey: factoryKeys.boardCatalog(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.boardCatalog({ signal }) : skipToken,
-  };
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory ? () => factory.boardCatalog() : skipToken,
+    // Boards change when someone saves one, which refreshes the catalog.
+    staleTime: 60_000,
+  });
 }
 
 /** The project's boards, each with its phases and the phase that plays each part of the pull request loop. */
@@ -58,10 +62,13 @@ export function storedBoardQueryOptions(
   factory: Factory | undefined,
   boardKey: string,
 ): UseQueryOptions<StoredBoardResponse, FactoryRequestError, StoredBoardResponse, QueryKey> {
-  return {
+  return queryOptions({
     queryKey: factoryKeys.board(factory?.factoryProjectId, boardKey),
-    queryFn: factory ? ({ signal }) => factory.board(boardKey, { signal }) : skipToken,
-  };
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory ? () => factory.board(boardKey) : skipToken,
+    // A save answers the board it stored, which replaces this.
+    staleTime: 60_000,
+  });
 }
 
 /** One board as stored, with its revision and whether the caller may edit it. */
@@ -99,10 +106,12 @@ export function useSaveBoardMutation(
 export function intakeRoutesQueryOptions(
   factory: Factory | undefined,
 ): UseQueryOptions<IntakeRouteListResponse, FactoryRequestError, IntakeRouteListResponse, QueryKey> {
-  return {
+  return queryOptions({
     queryKey: factoryKeys.intakeRoutes(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.intakeRoutes({ signal }) : skipToken,
-  };
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory ? () => factory.intakeRoutes() : skipToken,
+    staleTime: FEED_STALE_TIME,
+  });
 }
 
 /** The project's intake routes: which issues and pull requests land on which board. */

@@ -11,7 +11,7 @@ export * from './use-attention-reasons';
 export * from './use-new-board';
 export * from './prefetch-board-content';
 export * from './use-board-content';
-export * from './use-phase-auto-start';
+export * from './use-phase-setup';
 export * from './web-keys';
 export * from './use-factory-web';
 export * from './use-factory-skills';
