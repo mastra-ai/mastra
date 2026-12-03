@@ -61,6 +61,7 @@ beforeEach(() => {
     ),
     http.get(`${TEST_BASE_URL}/api/agents`, () => HttpResponse.json({ 'agent-1': agent('agent-1', 'Agent One') })),
     http.get(`${TEST_BASE_URL}/api/agents/providers`, () => HttpResponse.json(modelProviders)),
+    http.get(`${TEST_BASE_URL}/api/editor/builder/models/available`, () => HttpResponse.json({ providers: [] })),
     http.get(`${TEST_BASE_URL}/api/workflows`, () => HttpResponse.json(noWorkflows)),
     http.get(`${TEST_BASE_URL}/api/processors`, () => HttpResponse.json(noProcessors)),
     http.get(`${TEST_BASE_URL}/api/scores/run/:experimentId`, () =>
@@ -135,7 +136,9 @@ describe('RerunExperimentButton', () => {
     const versionField = await screen.findByRole<HTMLInputElement>('combobox', { name: /^Agent version/ });
     await waitFor(() => expect(versionField.value).toBe('v1'));
     // A pinned version does not change a code-defined agent's model, so the picker keeps showing the agent's own.
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('gpt-4o-mini'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^Model:/ }).getAttribute('title')).toBe('openai/gpt-4o-mini'),
+    );
     fireEvent.click(runButton());
 
     await waitFor(() => expect(triggerCalls).toHaveLength(1));
