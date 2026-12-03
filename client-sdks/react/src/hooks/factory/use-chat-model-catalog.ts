@@ -4,6 +4,7 @@ import type {
   ModelCatalogEntry,
   SessionModelCatalog,
 } from '@mastra/client-js';
+import type { UseQueryResult } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import { useAvailableModelsQuery, useSessionModelCatalogQuery } from './use-factory-web';
@@ -44,6 +45,16 @@ export interface ChatModelProjectSettings {
   isSuccess: boolean;
 }
 
+/** What `useChatModelCatalogRead` read: the payer, the catalog it reads, and the catalog once known. */
+export interface ChatModelCatalogRead {
+  modelScope: FactoryModelScope | undefined;
+  catalogTarget: AvailableModelsTarget;
+  /** The payer is still being read. */
+  scopeLoading: boolean;
+  sessionModelsQuery: UseQueryResult<SessionModelCatalog, Error>;
+  catalog: ChatModelCatalog | undefined;
+}
+
 const NO_PROJECT_SETTINGS: ChatModelProjectSettings = { isSuccess: false };
 
 /** The catalog an unstarted chat reads: the viewer's own models, or the Factory's. */
@@ -62,7 +73,7 @@ export function newChatCatalogTarget(
 export function useChatModelCatalogRead(
   chat: ChatModelCatalogChat,
   project: ChatModelProjectSettings = NO_PROJECT_SETTINGS,
-) {
+): ChatModelCatalogRead {
   const { factoryId, kind, draftSessionId, sessionId, resourceId, threadId, resourceReady, readViewerModels } = chat;
   const sessionTarget: SessionModelCatalogTarget | undefined = draftSessionId
     ? undefined

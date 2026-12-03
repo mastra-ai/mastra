@@ -18,7 +18,7 @@ import type {
   WorkspaceChangesScope,
   WorkspaceFile,
 } from '@mastra/client-js';
-import type { QueryClient, UseQueryOptions } from '@tanstack/react-query';
+import type { QueryClient, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 import { queryOptions, skipToken, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useFactoryWeb } from './context';
@@ -478,7 +478,7 @@ export function voiceSettingsQueryOptions(
   });
 }
 
-export function useVoiceSettings(factoryProjectId: string) {
+export function useVoiceSettings(factoryProjectId: string): UseQueryResult<VoiceSettingsResponse, Error> {
   return useQuery(voiceSettingsQueryOptions(useFactoryWeb(), factoryProjectId));
 }
 
@@ -662,7 +662,7 @@ export function usePlanFile(
   path: string | undefined,
   toolCallId: string | undefined,
   { enabled = true }: { enabled?: boolean } = {},
-) {
+): UseQueryResult<WorkspaceFile, Error> {
   return useQuery({ ...planFileQueryOptions(useFactoryWeb(), workspacePath, path, toolCallId), enabled });
 }
 

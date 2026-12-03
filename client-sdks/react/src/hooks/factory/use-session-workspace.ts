@@ -41,7 +41,9 @@ export function useSessionVoice(factoryProjectId: string | undefined): SessionVo
 }
 
 /** Reads the markdown a `submit_plan` call points at in a session's workspace. Absent without a workspace. */
-export function usePlanFileReader(workspacePath: string | undefined) {
+export function usePlanFileReader(
+  workspacePath: string | undefined,
+): ((request: { path: string; toolCallId: string }) => Promise<string | undefined>) | undefined {
   const web = useFactoryWeb();
   const queryClient = useQueryClient();
   const read = useCallback(
@@ -65,7 +67,10 @@ export interface SubmittedPlanFileInput {
  * The plan file a `submit_plan` call points at. Absolute paths are first resolved against the
  * workspace's `.artifacts` root, or a checkout's. `reading` holds until the file is read or can't be.
  */
-export function useSubmittedPlanFile({ workspacePath, path, toolCallId, enabled }: SubmittedPlanFileInput) {
+export function useSubmittedPlanFile({ workspacePath, path, toolCallId, enabled }: SubmittedPlanFileInput): {
+  content: string | undefined;
+  reading: boolean;
+} {
   const needsRoot = enabled && Boolean(path?.startsWith('/'));
   const rendered = useWorkspaceRenderedListing(workspacePath, '.artifacts', { enabled: needsRoot });
   const rootReadablePath = normalizePlanPath(path, rendered.data?.rootPath);

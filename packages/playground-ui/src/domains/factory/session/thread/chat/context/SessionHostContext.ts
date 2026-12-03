@@ -117,8 +117,8 @@ export interface SessionHostData {
   voice?: SessionVoice;
   /** Lets the viewer take a teammate's session. Absent where sessions have one owner. */
   takeSessionOwnership?(input: { sessionId: string; expectedOwnerId: string }): Promise<void>;
-  /** Reads the markdown a `submit_plan` call points at. Absent where sessions have no workspace. */
-  readPlanFile?(request: SessionPlanFileRequest): Promise<string>;
+  /** Reads the markdown a `submit_plan` call points at; undefined when the file has none. Absent where sessions have no workspace. */
+  readPlanFile?(request: SessionPlanFileRequest): Promise<string | undefined>;
   /** A run in the workspace ended, so what it changed is stale. */
   onWorkspaceRunCompleted?(workspacePath: string): void;
   /** A tool that can change files finished, so the files on screen are stale. */

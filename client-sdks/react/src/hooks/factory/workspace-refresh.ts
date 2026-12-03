@@ -5,7 +5,7 @@ import { useMemo } from 'react';
 import { factoryWebKeys } from './web-keys';
 
 /** After a run: the changes, the open files and the listed folders may all differ. */
-export function refreshWorkspaceAfterRun(queryClient: QueryClient, workspacePath: string) {
+export function refreshWorkspaceAfterRun(queryClient: QueryClient, workspacePath: string): void {
   void queryClient.invalidateQueries({ queryKey: factoryWebKeys.workspaceChanges(workspacePath) });
   void queryClient.invalidateQueries({ queryKey: factoryWebKeys.workspaceFileScope(workspacePath) });
   void queryClient.invalidateQueries({ queryKey: factoryWebKeys.workspaceTreeScope(workspacePath) });
@@ -16,7 +16,7 @@ export function refreshWorkspaceAfterRun(queryClient: QueryClient, workspacePath
  * so what's on screen refetches. The file index lists every path in one read, so even on screen
  * it only goes stale, and is read again when the viewer next reaches for Go to file.
  */
-export function refreshWorkspaceFiles(queryClient: QueryClient, workspacePath: string) {
+export function refreshWorkspaceFiles(queryClient: QueryClient, workspacePath: string): void {
   const fileIndex = hashKey(factoryWebKeys.workspaceFileIndex(workspacePath));
   void queryClient.invalidateQueries({
     queryKey: factoryWebKeys.workspaceTreeScope(workspacePath),
@@ -29,8 +29,14 @@ export function refreshWorkspaceFiles(queryClient: QueryClient, workspacePath: s
   void queryClient.invalidateQueries({ queryKey: factoryWebKeys.workspaceFileScope(workspacePath) });
 }
 
+/** Refreshes a workspace's cached reads after the session changes it. */
+export interface WorkspaceRefresh {
+  onWorkspaceRunCompleted(workspacePath: string): void;
+  onWorkspaceFilesChanged(workspacePath: string): void;
+}
+
 /** The session host's workspace refresh callbacks, over this app's query cache. */
-export function useWorkspaceRefresh() {
+export function useWorkspaceRefresh(): WorkspaceRefresh {
   const queryClient = useQueryClient();
   return useMemo(
     () => ({
