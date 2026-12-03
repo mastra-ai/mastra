@@ -4083,6 +4083,109 @@ describe('ProcessorRunner', () => {
       return { memory, store, lanes, keptSend: keptSend!, stateSignals };
     }
 
+    // A sender kept from step 0 fires while step 1 is open and has not written its tracking yet.
+    // Both are about the same state id, so the later publication must be the one stored.
+    describe.each(['in its storage', 'behind its own API'] as const)(
+      'a sendStateSignal kept from an earlier step while the next step is open (threads %s)',
+      threadHome => {
+        async function runOverlap(order: 'after the step publishes' | 'before the step publishes') {
+          const memory =
+            threadHome === 'in its storage' ? new MockMemory({ storage: new InMemoryStore() }) : new ThreadApiMemory();
+          const createdAt = new Date();
+          await memory.saveThread({
+            thread: {
+              id: 'thread-1',
+              resourceId: 'resource-1',
+              title: 'Thread',
+              metadata: {},
+              createdAt,
+              updatedAt: createdAt,
+            },
+          });
+          const requestContext = new RequestContext();
+          requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+          const lanes = ['knowledge', 'environment', 'sessions'];
+          let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<any>) | undefined;
+          let lateSent: any;
+          const sendLate = async (stepNumber: number) => {
+            if (stepNumber === 1) lateSent = await keptSend!({ cacheKey: 'progress:C', contents: 'progress C' });
+          };
+          const r = new ProcessorRunner({
+            inputProcessors: [
+              ...lanes.map(id => ({
+                id,
+                computeStateSignal: ({ stepNumber }: { stepNumber: number }) => ({
+                  cacheKey: `${id}:v${stepNumber + 1}`,
+                  contents: `${id} state ${stepNumber + 1}`,
+                }),
+              })),
+              {
+                id: 'before-progress',
+                computeStateSignal: async ({ stepNumber }: { stepNumber: number }) => {
+                  if (order === 'before the step publishes') await sendLate(stepNumber);
+                  return undefined;
+                },
+              },
+              {
+                id: 'progress',
+                computeStateSignal: ({ stepNumber, sendStateSignal }) => {
+                  if (stepNumber === 0) keptSend = sendStateSignal;
+                  const value = stepNumber === 0 ? 'A' : 'B';
+                  return { cacheKey: `progress:${value}`, contents: `progress ${value}` };
+                },
+              },
+              {
+                id: 'after-progress',
+                computeStateSignal: async ({ stepNumber }: { stepNumber: number }) => {
+                  if (order === 'after the step publishes') await sendLate(stepNumber);
+                  return undefined;
+                },
+              },
+            ],
+            outputProcessors: [],
+            logger: mockLogger,
+            agentName: 'test-agent',
+          });
+          const messageList = new MessageList({ threadId: 'thread-1' });
+          for (const stepNumber of [0, 1]) {
+            await r.runProcessInputStep({
+              messageList,
+              stepNumber,
+              steps: [],
+              model: {} as any,
+              tools: {},
+              retryCount: 0,
+              requestContext,
+              memory,
+              threadId: 'thread-1',
+              resourceId: 'resource-1',
+            });
+          }
+          const stored = ((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)
+            ?.stateSignals;
+          return { stored, lanes, lateSent };
+        }
+
+        it('stores the kept sender value when it publishes after the step did', async () => {
+          const { stored, lanes, lateSent } = await runOverlap('after the step publishes');
+
+          expect(stored.progress).toMatchObject({
+            currentCacheKey: 'progress:C',
+            version: 3,
+            lastSnapshotSignalId: lateSent.id,
+          });
+          for (const id of lanes) expect(stored[id]).toMatchObject({ currentCacheKey: `${id}:v2`, version: 2 });
+        });
+
+        it('stores the step value when the kept sender published before it', async () => {
+          const { stored, lateSent } = await runOverlap('before the step publishes');
+
+          expect(lateSent.metadata.state).toMatchObject({ cacheKey: 'progress:C', version: 2 });
+          expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:B', version: 3 });
+        });
+      },
+    );
+
     describe.each(['in its storage', 'behind its own API'] as const)(
       'a sendStateSignal kept from an earlier step (threads %s)',
       threadHome => {
