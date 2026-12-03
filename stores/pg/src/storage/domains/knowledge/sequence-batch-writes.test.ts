@@ -78,6 +78,41 @@ const items = (n: number, label: string) =>
 const formula = (n: number) => 1 + 2 * Math.ceil(n / PG_SEQUENCE_ITEM_CHUNK);
 
 describe('PostgreSQL bulk sequence item writes', () => {
+  it('reads each item once while replanning a dense batch of encoding refusals', async () => {
+    const sequenceId = await sequence('dense-encoding-refusals');
+    const input = items(40, 'dense').map(item => ({ ...item, body: 'bad\u0000body' }));
+    input.push({ ...items(1, 'valid')[0]!, body: 'valid body' });
+    const statements = await statementsFor(async () => {
+      const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+      expect(results.map(result => result.status)).toEqual([...Array(40).fill('refused'), 'created']);
+    });
+    console.log(`dense encoding refusal statements: ${statements}`);
+    expect(statements).toBeLessThanOrEqual(4);
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.body),
+    ).toEqual(['valid body']);
+  });
+
+  it('replans report-mode siblings without rows refused for PostgreSQL encoding', async () => {
+    const sequenceId = await sequence('report-encoding');
+    const input = items(5, 'report');
+    input[0] = { ...input[0]!, body: 'bad\u0000body' };
+    const results = await store.sequences!.upsertItems({
+      sequenceId,
+      refusals: 'report',
+      items: [
+        input[0]!,
+        { ...input[1]!, externalParentId: input[0]!.externalId },
+        { ...input[2]!, externalId: input[0]!.externalId, properties: { emoji: '😀' } },
+        { ...input[3]!, properties: { invalid: '\uD800' } },
+        { ...input[4]!, properties: { literal: '\\u0000' } },
+      ],
+    });
+    expect(results.map(result => result.status)).toEqual(['refused', 'refused', 'created', 'refused', 'created']);
+    const { items: stored } = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(stored.map(item => item.externalId).sort()).toEqual(['report-0', 'report-4']);
+    expect(stored.find(item => item.externalId === 'report-0')?.properties).toEqual({ emoji: '😀' });
+  });
   it('caps its chunk at 100 rows, far under the 65,535-parameter limit', () => {
     expect(PG_SEQUENCE_ITEM_CHUNK).toBe(100);
   });
@@ -124,6 +159,71 @@ describe('PostgreSQL bulk sequence item writes', () => {
         }),
       ).rejects.toThrow();
     }
+    const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(read.items).toEqual([]);
+  });
+
+  it('refuses a batch whose earlier mutation holds a lone surrogate in JSON, even when a later one replaces it', async () => {
+    const sequenceId = await sequence('surrogate-then-valid');
+    const [first] = items(1, 'u');
+    const lone = { properties: { note: 'a\ud800b' } };
+    await expect(store.sequences!.upsertItem({ sequenceId, ...first!, ...lone })).rejects.toThrow();
+    await expect(
+      store.sequences!.upsertItems({
+        sequenceId,
+        items: [
+          { ...first!, ...lone },
+          { ...first!, body: 'fine' },
+        ],
+      }),
+    ).rejects.toThrow();
+    const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(read.items).toEqual([]);
+  });
+
+  it('reports an earlier unstorable mutation before a later missing-parent refusal', async () => {
+    const sequenceId = await sequence('nul-then-orphan');
+    const [first, second] = items(2, 'o');
+    const single = await store.sequences!.upsertItem({ sequenceId, ...first!, body: 'a\u0000b' }).catch(e => e);
+    const batch = await store
+      .sequences!.upsertItems({
+        sequenceId,
+        items: [
+          { ...first!, body: 'a\u0000b' },
+          { ...second!, externalParentId: 'missing' },
+        ],
+      })
+      .catch(e => e);
+    expect(batch).toBeInstanceOf(Error);
+    expect(batch.name).not.toBe('KnowledgeSequenceParentNotFoundError');
+    expect(batch.message).toBe(single.message);
+    // Ordinary batches don't pay for it: an orphan alone still refuses as a missing parent.
+    const orphan = await store
+      .sequences!.upsertItems({ sequenceId, items: [{ ...second!, externalParentId: 'missing' }] })
+      .catch(e => e);
+    expect(orphan.name).toBe('KnowledgeSequenceParentNotFoundError');
+    const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(read.items).toEqual([]);
+  });
+
+  it('reports an earlier missing parent before a later item, parent or anchor ID PostgreSQL cannot bind', async () => {
+    const sequenceId = await sequence('orphan-then-nul-id');
+    const [first, second, third] = items(3, 'n');
+    const orphan = { ...first!, externalParentId: 'missing' };
+    for (const later of [
+      { ...second!, externalId: 'n\u0000id' },
+      { ...second!, externalParentId: 'p\u0000id' },
+      { ...third!, position: undefined, after: 'a\u0000id' },
+    ]) {
+      const batch = await store.sequences!.upsertItems({ sequenceId, items: [orphan, later] }).catch(e => e);
+      expect(batch.name).toBe('KnowledgeSequenceParentNotFoundError');
+    }
+    // Alone, the unbindable ID is still refused, by the driver's own error and not an aborted transaction.
+    const alone = await store
+      .sequences!.upsertItems({ sequenceId, items: [{ ...second!, externalId: 'n\u0000id' }] })
+      .catch(e => e);
+    expect(alone).toBeInstanceOf(Error);
+    expect(alone.code).not.toBe('25P02');
     const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
     expect(read.items).toEqual([]);
   });
