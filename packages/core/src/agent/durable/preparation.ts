@@ -75,6 +75,7 @@ import {
   serializeModelConfig,
   serializeModelSettings,
   serializeToolsetToolNames,
+  serializeToolsetToolOwners,
 } from './utils/serialize-state';
 import { generateDurableThreadTitle } from './workflows/finalize-run';
 import { isJsonSafe } from './workflows/shared/schemas';
@@ -940,6 +941,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     options: {
       clientTools: serializeClientTools(execOptions?.clientTools, tools),
       toolsetToolNames: serializeToolsetToolNames(execOptions?.toolsets),
+      toolsetToolOwners: serializeToolsetToolOwners(execOptions?.toolsets),
       maxSteps: execOptions?.maxSteps,
       toolChoice: execOptions?.toolChoice as any,
       activeTools: execOptions?.activeTools,

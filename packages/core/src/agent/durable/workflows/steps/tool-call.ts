@@ -143,6 +143,8 @@ const durableToolCallInputSchema = z.object({
   providerExecuted: z.boolean().optional(),
   output: z.any().optional(),
   activeTools: z.array(z.string()).nullable().optional(),
+  // Tools the model step offered, by name, with their origin (see step-tool-manifest.ts).
+  offeredTools: z.record(z.string(), z.string()).optional(),
   // Stamps from the step's *effective* tool set so the durable foreach
   // concurrency gate can see approval/suspension capability that the run-start
   // `toolsMetadata` lacks (e.g. tools added by input processors, issue #24377).
