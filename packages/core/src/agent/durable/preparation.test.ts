@@ -241,6 +241,35 @@ describe('durable preparation', () => {
     expect(llmRequestLane[0]).toBe(instancesThatRanInput[0]);
   });
 
+  it('gives a processor that looks itself up during preparation the instance that is running', async () => {
+    let callbackCalls = 0;
+    const lookups: Array<{ found: unknown; ids: string[] }> = [];
+    class LookupProcessor implements Processor {
+      readonly id = 'lookup';
+      async processInput({ messages, requestContext }: { messages: any; requestContext?: RequestContext }) {
+        const found = await agent.resolveProcessorById('lookup', requestContext);
+        const { inputProcessorIds } = await agent.getConfiguredProcessorIds(requestContext);
+        lookups.push({ found: found === this, ids: inputProcessorIds });
+        return messages;
+      }
+    }
+    const agent: Agent = new Agent({
+      id: 'lookup-agent',
+      name: 'Lookup Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      inputProcessors: () => {
+        callbackCalls++;
+        return [new LookupProcessor()];
+      },
+    });
+
+    await prepareForDurableExecution({ agent, messages: 'Hello' });
+
+    expect(lookups).toEqual([{ found: true, ids: ['lookup'] }]);
+    expect(callbackCalls).toBe(1);
+  });
+
   it('runs a resolver again after it rejected', async () => {
     const workspace = new Workspace({ id: 'flaky-workspace', filesystem: new LocalFilesystem({ basePath }) });
     let attempts = 0;
@@ -530,7 +559,8 @@ describe('durable preparation', () => {
     const [agentRun] = parent.children;
     expect(agentRun?.type).toBe(SpanType.AGENT_RUN);
     const prepareTools = agentRun?.children.find(child => child.name === 'agent:prepare-tools');
-    expect(prepareTools?.endedWith).toEqual({ output: { toolCount: 1 } });
+    // `slowSourcesMs` joins the output when a source takes 100 ms or more, which a slow machine can hit.
+    expect(prepareTools?.endedWith).toMatchObject({ output: { toolCount: 1 } });
   });
 
   // Each case waits on a resolver that another one releases. Resolved one after another, they never
@@ -731,5 +761,69 @@ describe('durable preparation', () => {
       expect(messages.map(message => message.role)).toEqual(['user', 'assistant']);
     });
     expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 });
+  });
+
+  // Callers outside a preparation may depend on when these getters settle relative to other
+  // promises (an abort that writes storage while the run reads it, for example). Each getter must
+  // settle in as many microtask ticks as the plain async function it was before scopes existed.
+  describe('outside a preparation scope', () => {
+    async function ticksToSettle(promise: Promise<unknown>) {
+      let settled = false;
+      void promise.then(() => (settled = true));
+      let ticks = 0;
+      while (!settled) {
+        await null;
+        ticks++;
+      }
+      return ticks;
+    }
+
+    it('settles getMemory() as soon as before', async () => {
+      const { agent, memory } = createDynamicAgent();
+      // Before scopes, getMemory awaited the memory function's result once, then returned it.
+      const before = async () => {
+        const resolved = await Promise.resolve(memory);
+        return resolved;
+      };
+
+      expect(await ticksToSettle(agent.getMemory({ requestContext: new RequestContext() }))).toBe(
+        await ticksToSettle(before()),
+      );
+    });
+
+    it('settles getWorkspace() as soon as before', async () => {
+      const { agent } = createDynamicAgent();
+      const workspace = await agent.getWorkspace({ requestContext: new RequestContext() });
+      // Before scopes, getWorkspace awaited the factory's result once, then returned it.
+      const before = async () => {
+        const resolved = await Promise.resolve(workspace);
+        return resolved;
+      };
+
+      expect(await ticksToSettle(agent.getWorkspace({ requestContext: new RequestContext() }))).toBe(
+        await ticksToSettle(before()),
+      );
+    });
+
+    it('settles listConfiguredInputProcessors() as soon as before with an async callback', async () => {
+      const processors: Processor[] = [{ id: 'marker', processInput: async ({ messages }) => messages }];
+      const callback = async () => processors;
+      const agent = new Agent({
+        id: 'async-processors-agent',
+        name: 'Async Processors Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        inputProcessors: callback,
+      });
+      // Before scopes, it awaited the callback's promise once, then returned the result.
+      const before = async () => {
+        const resolved = await callback();
+        return resolved;
+      };
+
+      expect(await ticksToSettle(agent.listConfiguredInputProcessors(new RequestContext()))).toBe(
+        await ticksToSettle(before()),
+      );
+    });
   });
 });
