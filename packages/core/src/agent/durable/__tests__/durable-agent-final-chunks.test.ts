@@ -18,6 +18,7 @@ import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { OutputProcessor } from '../../../processors';
+import { BackgroundTasksInMemory } from '../../../storage/domains/background-tasks/inmemory';
 import { InMemoryStore } from '../../../storage/mock';
 import type { ChunkType } from '../../../stream/types';
 import { createTool } from '../../../tools';
@@ -25,6 +26,7 @@ import { Agent } from '../../agent';
 import type { AgentStreamEvent } from '../../streams/types';
 import type { AgentConfig } from '../../types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
+import { BACKGROUND_RESULT_PROCESSOR_FAILURE } from '../workflows/steps/tool-call';
 
 /** Delivers every event as a JSON copy, as a pubsub that reaches other processes does. */
 class JsonEventEmitterPubSub extends EventEmitterPubSub {
@@ -902,15 +904,22 @@ describe('each chunk a worker produces is processed once', () => {
   }, 30_000);
 });
 
-/** Whether a chunk is the result a finished background task reports. */
+/** Whether a chunk is the result or error a finished background task reports. */
 const isBackgroundCompletion = (chunk: any) =>
-  chunk?.type === 'tool-result' && chunk.payload?.providerMetadata?.mastra?.backgroundTask?.status === 'completed';
+  (chunk?.type === 'tool-result' || chunk?.type === 'tool-error') &&
+  ['completed', 'failed'].includes(chunk.payload?.providerMetadata?.mastra?.backgroundTask?.status);
 
 /**
- * A background `lookup` that returns the city once the run's background check reports it running, so
- * it finishes during the run, while that check waits for it.
+ * A background `lookup` that finishes once the run's background check reports it running, so it
+ * finishes during the run, while that check waits for it. It returns the city, or throws with it.
+ * @param until - Finishes when this settles instead, for a task that outlives its run
+ * @param fail - Throws instead of returning
  */
-function backgroundLookup(pubsub: EventEmitterPubSub, runId: string) {
+function backgroundLookup(
+  pubsub: EventEmitterPubSub,
+  runId: string,
+  { until, fail }: { until?: Promise<void>; fail?: boolean } = {},
+) {
   let checked!: () => void;
   const running = new Promise<void>(resolve => (checked = resolve));
   void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
@@ -922,18 +931,89 @@ function backgroundLookup(pubsub: EventEmitterPubSub, runId: string) {
     inputSchema: z.object({}),
     background: { enabled: true, timeoutMs: 15_000 },
     execute: async () => {
-      await running;
+      await (until ?? running);
+      if (fail) throw new Error('No city found near Paris');
       return { city: 'Paris' };
     },
   });
 }
 
-/** Records the host each time it sees a finished background task's result, and rewrites the city in it. */
-function rewritingBackgroundResults(id: string, to: string, seen: string[], host: string) {
+/**
+ * Runs the agent in one process with background tasks on and reads the run to its end.
+ * @param build - The agent's config; `pubsub` and `runId` let a tool wait for the run's events, and
+ * `storage` backs memory
+ * @param streamOptions - Options of the call
+ * @param read - False to return without reading the run, for a run that parks
+ * @returns Every event of the run stream in order, `FINISH` included, and what the caller read
+ */
+async function runInProcess(
+  build: (ctx: {
+    pubsub: JsonEventEmitterPubSub;
+    runId: string;
+    storage: InMemoryStore;
+  }) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
+  streamOptions: Record<string, unknown> = {},
+  { read = true }: { read?: boolean } = {},
+) {
+  const storage = new InMemoryStore();
+  const pubsub = new JsonEventEmitterPubSub();
+  const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
+  const agent = new Agent({
+    id: 'final-chunks-agent',
+    name: 'Final Chunks Agent',
+    instructions: 'Answer.',
+    ...build({ pubsub, runId, storage }),
+    durable: { executionEngine: 'evented' },
+  });
+  const mastra = new Mastra({
+    agents: { 'final-chunks-agent': agent },
+    storage,
+    pubsub,
+    logger: false,
+    backgroundTasks: { enabled: true },
+  });
+  cleanup.push(() => mastra.shutdown());
+  await mastra.startWorkers();
+  const events: AgentStreamEvent<any>[] = [];
+  await pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+    events.push(event as unknown as AgentStreamEvent<any>);
+  });
+  const agentA = mastra.getAgent('final-chunks-agent');
+  const output = await agentA.stream('Answer.', { runId, maxSteps: 3, ...streamOptions });
+  const chunks: ChunkType<any>[] = [];
+  if (!read) return { events, chunks, full: undefined, runId, storage, agent: agentA };
+  for await (const chunk of output.fullStream) chunks.push(chunk);
+  const full = await output.getFullOutput().catch(error => ({ error, text: undefined }));
+  return { events, chunks, full, runId, storage, agent: agentA };
+}
+
+/**
+ * The background check that waited for the task resumes on the task's terminal event, which follows
+ * the completion hook, so the completion precedes the step-finish of the iteration the check ran in.
+ */
+function expectBeforeWhatTheCheckResumes(events: AgentStreamEvent<any>[], completion: AgentStreamEvent<any>) {
+  const at = events.indexOf(completion);
+  const progress = events.findIndex(event => event.data?.type === 'background-task-progress');
+  const stepFinish = events.findIndex((event, index) => index > progress && event.data?.type === 'step-finish');
+  expect(progress).toBeGreaterThan(-1);
+  expect(at).toBeGreaterThan(progress);
+  expect(at).toBeLessThan(stepFinish);
+}
+
+/** Chunk events of a run stream whose chunk matches `match`. */
+const chunkEvents = (events: AgentStreamEvent<any>[], match: (chunk: any) => boolean) =>
+  events.filter(event => event.type === AgentStreamEventTypes.CHUNK && match(event.data));
+
+/**
+ * Records the host each time it sees a finished background task's result, and rewrites the city in it.
+ * @param hold - Awaited before the processor returns its rewrite
+ */
+function rewritingBackgroundResults(id: string, to: string, seen: string[], host: string, hold?: () => Promise<void>) {
   return {
     id,
     processOutputStream: async ({ part }) => {
       if (!isBackgroundCompletion(part)) return part;
+      await hold?.();
       seen.push(host);
       return JSON.parse(JSON.stringify(part).replaceAll('Paris', to));
     },
@@ -944,40 +1024,56 @@ describe('the result of a background task that finishes during the run', () => {
   // Plain enqueues it on the run's stream, so the output processors run over it. The durable step
   // published it unmarked, so only the starting process's reader processed it.
   it('is processed once where the task finished and published marked, in one process', async () => {
-    const storage = new InMemoryStore();
-    const pubsub = new JsonEventEmitterPubSub();
-    const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
     const seen: string[] = [];
-    const agent = new Agent({
-      id: 'final-chunks-agent',
-      name: 'Final Chunks Agent',
-      instructions: 'Answer.',
-      model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
-      tools: { lookup: backgroundLookup(pubsub, runId) },
-      backgroundTasks: { tools: { lookup: true } },
-      outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, 'A')],
-      durable: { executionEngine: 'evented' },
+    // The waiting background check goes on once a read finds the task finished (the task's status turns
+    // terminal before its hooks run), and then waits only for the task's completion hook. The processor
+    // holds the completion until such a read happened, then until the check's step-finish is out or it
+    // gave up a fixed number of event-loop turns. While the hook waits for the publish that step-finish
+    // cannot come, so the turns run out; a hook that did not wait would let it out first.
+    let checkResumed!: () => void;
+    const stepFinished = new Promise<void>(resolve => (checkResumed = resolve));
+    let readFinished!: () => void;
+    const finishedRead = new Promise<void>(resolve => (readFinished = resolve));
+    const getTask = BackgroundTasksInMemory.prototype.getTask;
+    const spy = vi.spyOn(BackgroundTasksInMemory.prototype, 'getTask').mockImplementation(async function (
+      this: BackgroundTasksInMemory,
+      taskId: string,
+    ) {
+      // Only the check's read before it waits for the hooks: the manager reads the task too.
+      const fromCheck = new Error().stack?.includes('settleFinishedBackgroundResults');
+      const task = await getTask.call(this, taskId);
+      if (fromCheck && task?.status === 'completed') readFinished();
+      return task;
     });
-    const mastra = new Mastra({
-      agents: { 'final-chunks-agent': agent },
-      storage,
-      pubsub,
-      logger: false,
-      backgroundTasks: { enabled: true },
+    cleanup.push(async () => spy.mockRestore());
+    const hold = async () => {
+      await finishedRead;
+      let done = false;
+      void stepFinished.then(() => (done = true));
+      for (let turn = 0; turn < 100_000 && !done; turn++) await new Promise(resolve => setImmediate(resolve));
+    };
+    const { events, chunks } = await runInProcess(({ pubsub, runId }) => {
+      let progressed = false;
+      void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+        const type = (event as any).data?.type;
+        if (type === 'background-task-progress') progressed = true;
+        if (progressed && type === 'step-finish') checkResumed();
+      });
+      return {
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, runId) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, 'A', hold)],
+      };
     });
-    cleanup.push(() => mastra.shutdown());
-    await mastra.startWorkers();
-    const tail = await tailRunStream(pubsub, runId);
-    const output = await mastra.getAgent('final-chunks-agent').stream('Answer.', { runId, maxSteps: 3 });
-    const chunks: ChunkType<any>[] = [];
-    for await (const chunk of output.fullStream) chunks.push(chunk);
 
-    const published = tail.filter(event => isBackgroundCompletion(event.data));
+    const published = chunkEvents(events, isBackgroundCompletion);
     expect(published).toHaveLength(1);
     expect(published[0]!.outputProcessed).toBe(true);
     expect(JSON.stringify(published[0]!.data)).toContain('Rome');
     expect(JSON.stringify(chunks.filter(isBackgroundCompletion))).toContain('Rome');
     expect(seen).toEqual(['A']);
+    expectBeforeWhatTheCheckResumes(events, published[0]!);
   }, 30_000);
 
   it('is processed once in the process whose tool step dispatched it', async () => {
@@ -1029,6 +1125,182 @@ describe('the result of a background task that finishes during the run', () => {
     expect(JSON.stringify(chunks.filter(isBackgroundCompletion))).toContain('Lyon');
     expect(agentSeen).toEqual([]);
     expect(callSeen).toEqual(['A']);
+  }, 30_000);
+
+  it('is not published when a processor drops it, and the run still finishes', async () => {
+    const { events, chunks, full } = await runInProcess(({ pubsub, runId }) => ({
+      model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+      tools: { lookup: backgroundLookup(pubsub, runId) },
+      backgroundTasks: { tools: { lookup: true } },
+      outputProcessors: [
+        {
+          id: 'drop',
+          processOutputStream: async ({ part }) => (isBackgroundCompletion(part) ? null : part),
+        } satisfies OutputProcessor,
+      ],
+    }));
+
+    expect(full?.error).toBeUndefined();
+    expect(textOf(chunks)).toBe('Done.');
+    expect(chunkEvents(events, isBackgroundCompletion)).toEqual([]);
+    expect(chunks.filter(isBackgroundCompletion)).toEqual([]);
+  }, 30_000);
+
+  // The raw result could carry what the processor exists to hide, so a fixed error replaces it.
+  it('is reported as a fixed tool error when a processor fails on it, and is still saved', async () => {
+    let memory!: MockMemory;
+    const { events, chunks, full } = await runInProcess(
+      ({ pubsub, runId, storage }) => {
+        memory = new MockMemory({ storage });
+        return {
+          model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+          tools: { lookup: backgroundLookup(pubsub, runId) },
+          backgroundTasks: { tools: { lookup: true } },
+          memory,
+          outputProcessors: [
+            {
+              id: 'fails',
+              processOutputStream: async ({ part }) => {
+                if (isBackgroundCompletion(part)) throw new Error('redaction service unreachable');
+                return part;
+              },
+            } satisfies OutputProcessor,
+          ],
+        };
+      },
+      { memory: THREAD },
+    );
+
+    expect(full?.error).toBeUndefined();
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data.type).toBe('tool-error');
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(published[0]!.data.payload.error.message).toBe(BACKGROUND_RESULT_PROCESSOR_FAILURE);
+    // No tool result or error carries the raw value, on the run stream or to the caller.
+    const toolOutcome = (chunk: any) => chunk?.type === 'tool-result' || chunk?.type === 'tool-error';
+    expect(JSON.stringify(chunkEvents(events, toolOutcome))).not.toContain('Paris');
+    expect(JSON.stringify(chunks.filter(toolOutcome))).not.toContain('Paris');
+    const { messages } = await memory.recall({ threadId: THREAD.thread, resourceId: THREAD.resource });
+    expect(JSON.stringify(messages)).toContain('Paris');
+  }, 30_000);
+
+  // Plain drops it, since the run's stream is closed. Processing it here would run the processors
+  // after the run's processOutputResult, with whatever state they were left with.
+  it('is left unmarked and unprocessed when it arrives after the run finished', async () => {
+    const seen: string[] = [];
+    let release!: () => void;
+    const finished = new Promise<void>(resolve => (release = resolve));
+    const { events, full, runId, storage } = await runInProcess(
+      ({ pubsub, runId: id }) => ({
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, id, { until: finished }) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, 'A')],
+      }),
+      // The run finishes without waiting for its task.
+      { _skipBgTaskWait: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(events.some(event => event.type === AgentStreamEventTypes.FINISH)).toBe(true);
+    // The run's end is persisted after FINISH; the task finishes once it is.
+    const workflows = await storage.getStore('workflows');
+    await vi.waitFor(async () =>
+      expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).not.toBe(
+        'running',
+      ),
+    );
+    release();
+    await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(1), { timeout: 10_000 });
+    const [late] = chunkEvents(events, isBackgroundCompletion);
+    expect(late!.outputProcessed).toBeUndefined();
+    expect(JSON.stringify(late!.data)).toContain('Paris');
+    expect(seen).toEqual([]);
+  }, 30_000);
+
+  it('is processed once and published marked when the task fails, in the process whose tool step dispatched it', async () => {
+    const seen: string[] = [];
+    const modelCalls: string[] = [];
+    const { chunks, tail, full } = await runOnWorker(
+      (host, gate, { pubsub, runId }) => ({
+        model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'Done.', handover: gate }),
+        tools: { lookup: backgroundLookup(pubsub, runId, { fail: true }) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, host)],
+      }),
+      {},
+      { backgroundTasks: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A', 'B']);
+    const published = tail.filter(event => isBackgroundCompletion(event.data));
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data.type).toBe('tool-error');
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).toContain('Rome');
+    expect(JSON.stringify(published[0]!.data)).not.toContain('Paris');
+    expect(JSON.stringify(chunks.filter(isBackgroundCompletion))).toContain('Rome');
+    expect(seen).toEqual(['B']);
+  }, 30_000);
+
+  // A resumed call re-sends its tool call with the completion, so readers can show the result inline.
+  it('re-sends the tool call of an approved call processed once and marked', async () => {
+    const seen: string[] = [];
+    const { events, agent, runId } = await runInProcess(
+      ({ pubsub, runId: id }) => ({
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, id) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [
+          {
+            id: 'count',
+            processOutputStream: async ({ part }) => {
+              if (part.type === 'tool-call') seen.push(part.type);
+              return part;
+            },
+          } satisfies OutputProcessor,
+        ],
+      }),
+      { requireToolApproval: true },
+      { read: false },
+    );
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.SUSPENDED)).toBe(true));
+    // SUSPENDED is published before the run finishes parking, and a resume before that is refused.
+    const resumed: any = await vi.waitFor(() => (agent as any).approveToolCall({ runId, toolCallId: 'call-1' }));
+    for await (const _chunk of (resumed.output ?? resumed).fullStream) {
+      // drain
+    }
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.FINISH)).toBe(true));
+
+    const toolCalls = chunkEvents(events, chunk => chunk.type === 'tool-call' && chunk.payload.toolCallId === 'call-1');
+    // The model's, and the one the completion re-sends.
+    expect(toolCalls).toHaveLength(2);
+    expect(toolCalls.map(event => event.outputProcessed)).toEqual([true, true]);
+    expect(seen).toEqual(['tool-call', 'tool-call']);
+  }, 30_000);
+
+  it('publishes a tripwire when a processor blocks it', async () => {
+    const { events } = await runInProcess(({ pubsub, runId }) => ({
+      model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+      tools: { lookup: backgroundLookup(pubsub, runId) },
+      backgroundTasks: { tools: { lookup: true } },
+      outputProcessors: [
+        {
+          id: 'block',
+          processOutputStream: async ({ part, abort }) => {
+            if (isBackgroundCompletion(part)) abort('Result withheld');
+            return part;
+          },
+        } satisfies OutputProcessor,
+      ],
+    }));
+
+    const tripwires = chunkEvents(events, chunk => chunk.type === 'tripwire');
+    expect(tripwires).toHaveLength(1);
+    expect(tripwires[0]!.outputProcessed).toBe(true);
+    expect(chunkEvents(events, isBackgroundCompletion)).toEqual([]);
   }, 30_000);
 });
 
