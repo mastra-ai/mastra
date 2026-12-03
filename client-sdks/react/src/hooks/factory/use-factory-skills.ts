@@ -1,16 +1,20 @@
-import type { FactorySkillInfo, FactorySkillsResponse } from '@mastra/client-js';
-import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { Factory, FactorySkillInfo, FactorySkillsResponse } from '@mastra/client-js';
+import { queryOptions, skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
 
-/** The skills catalog with the project's edits, and whether the caller may edit them. */
-export function useFactorySkillsQuery(factoryProjectId: string | undefined) {
-  const factory = useFactory(factoryProjectId);
-  return useQuery<FactorySkillsResponse>({
-    queryKey: factoryKeys.skills(factoryProjectId),
+/** The read behind `useFactorySkillsQuery`, also used to load the skills ahead of a page. */
+export function factorySkillsQueryOptions(factory: Factory | undefined) {
+  return queryOptions<FactorySkillsResponse>({
+    queryKey: factoryKeys.skills(factory?.factoryProjectId),
     queryFn: factory ? ({ signal }) => factory.skills({ signal }) : skipToken,
   });
+}
+
+/** The skills catalog with the project's edits, and whether the caller may edit them. */
+export function useFactorySkillsQuery(factoryProjectId: string | undefined) {
+  return useQuery(factorySkillsQueryOptions(useFactory(factoryProjectId)));
 }
 
 function upsertSkill(skills: FactorySkillInfo[], skill: FactorySkillInfo): FactorySkillInfo[] {

@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router';
 import { RouterBoardSettingsHost } from '../../../pages/board/RouterBoardSettingsHost';
+import { usePhaseRunners } from '../../../pages/board/usePhaseRunners';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { listedRepository } from '../../../../../e2e/ui/factory-projects';
@@ -63,6 +64,7 @@ function Board({
   draft.phases = phases;
   const [unfinished, setUnfinished] = useState<Partial<Record<RuleField, boolean>>>({});
   draft.unfinished = unfinished;
+  const runners = usePhaseRunners(FACTORY_ID, true);
   const phase = phases.find(candidate => candidate.key === phaseKey);
   if (!phase) return null;
 
@@ -74,7 +76,7 @@ function Board({
       kindLocked={kindLocked}
       skills={SKILLS}
       skillsEditable={skillsEditable}
-      factoryId={FACTORY_ID}
+      runners={runners}
       boardId="work"
       disabled={disabled}
       total={111}

@@ -14,3 +14,4 @@ export * from './web-keys';
 export * from './use-factory-web';
 export * from './use-factory-skills';
 export * from './use-custom-providers';
+export * from './prefetch-board-settings';

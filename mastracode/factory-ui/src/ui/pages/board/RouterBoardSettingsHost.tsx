@@ -1,10 +1,10 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import {
   BoardSettingsHostContext,
   isIntakeProvider,
   MODEL_DEFAULTS_ANCHORS,
 } from '@mastra/playground-ui/domains/factory';
-import type { BoardSettingsHost, BoardSettingsLeaveGuard, IntakeProvider } from '@mastra/playground-ui/domains/factory';
+import type { BoardLeaveRequest, BoardSettingsHost, IntakeProvider } from '@mastra/playground-ui/domains/factory';
 import type { ReactNode } from 'react';
 import { useBeforeUnload, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router';
 
@@ -24,9 +24,24 @@ import { SettingsHrefLink } from '../../domains/settings/components/SettingsHref
 import { newSkillPath, settingsSectionPath, skillPath } from '../../domains/settings/settingsSections';
 import { HrefLink } from '../../ui/HrefLink';
 
-function useRouterLeaveGuard(boardId: string, changed: () => boolean): BoardSettingsLeaveGuard {
+/** What `useBoardSettingsLeaveGuard` hands the board's canvas. */
+export interface BoardSettingsLeaveGuard {
+  /** The canvas's report of whether leaving now would lose edits. */
+  onDirtyChange: (dirty: boolean) => void;
+  /** Lets the next navigation through: a deleted board's page moves on with nothing left to save. */
+  release: () => void;
+  /** Set while a navigation away from unsaved edits is held. */
+  leaveRequest: BoardLeaveRequest | undefined;
+}
+
+/**
+ * Holds navigation away from a board's settings while its canvas reports unsaved edits. Moving between the board's
+ * phases, rules and tests stays; leaving for routing counts as leaving.
+ */
+export function useBoardSettingsLeaveGuard(boardId: string): BoardSettingsLeaveGuard {
+  const dirty = useRef(false);
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    if (!changed()) return false;
+    if (!dirty.current) return false;
     const factoryId = parseBoardConfigPath(currentLocation.pathname)?.factoryId;
     const next = parseBoardConfigPath(nextLocation.pathname);
     if (!next) return true;
@@ -35,12 +50,18 @@ function useRouterLeaveGuard(boardId: string, changed: () => boolean): BoardSett
   });
   // Reloading or closing the tab would drop the edits too.
   useBeforeUnload(event => {
-    if (changed()) event.preventDefault();
+    if (dirty.current) event.preventDefault();
   });
+  const onDirtyChange = useCallback((next: boolean) => {
+    dirty.current = next;
+  }, []);
   return {
-    blocked: blocker.state === 'blocked',
-    stay: () => blocker.reset?.(),
-    leave: () => blocker.proceed?.(),
+    onDirtyChange,
+    release: () => {
+      dirty.current = false;
+    },
+    leaveRequest:
+      blocker.state === 'blocked' ? { onStay: () => blocker.reset(), onLeave: () => blocker.proceed() } : undefined,
   };
 }
 
@@ -111,7 +132,6 @@ export function RouterBoardSettingsHost({
       SettingsLinkComponent: SettingsHrefLink,
       skills,
       sourceSuggestions,
-      useLeaveGuard: useRouterLeaveGuard,
     }),
     [factoryId, navigate, searchParams, skills, sourceSuggestions, hash, intakeProviders, intakeProvidersFailed],
   );

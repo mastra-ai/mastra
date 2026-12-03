@@ -13,6 +13,8 @@ import {
   factoryDecisionHistoryQueryOptions,
   intakeRoutesQueryOptions,
   prefetchBoardContent,
+  prefetchBoardRouting,
+  prefetchBoardSettings,
   sessionActivityQueryOptions,
   sessionWorkItemsQueryOptions,
   workItemActivityQueryOptions,
@@ -34,7 +36,12 @@ import { sessionRowsQueryOptions } from '../hooks/useSessionRows';
 import { threadMessagesQueryOptions } from '../hooks/useAgentControllerThreadMessages';
 import { userSessionQueryOptions } from '../hooks/useWorkspaces';
 import { AGENT_CONTROLLER_ID } from './domains/chat/services/constants';
-import { boardPhasesRequestFromSearch } from '@mastra/playground-ui/domains/factory';
+import {
+  boardCanvasPhasesRequest,
+  boardPhasesRequestFromSearch,
+  readCanvasFocus,
+} from '@mastra/playground-ui/domains/factory';
+import { parseBoardConfigPath } from './domains/boardConfig/boardConfigPaths';
 import { linkedSessionRepository } from './domains/factory/hooks/useSessionRepository';
 import { activityDepth, DEFAULT_ACTIVITY_PERIOD } from './domains/factory/periodActivity';
 import { ruleDecisionGroup } from './domains/factory/ruleDecisionGroups';
@@ -154,6 +161,36 @@ export const prefetchBoard: Prefetch = (services, { params, request }) => {
     // The source filter offers Vanta while a Vanta connection is active.
     void queryClient.query(activePlatformConnectionQueryOptions(api.baseUrl, 'vanta')).catch(noop);
   });
+};
+
+/** The item an open test names, from the page's URL: the canvas lights it up and a rule opened from it retests it. */
+function openTest(url: URL): string | undefined {
+  const focus = readCanvasFocus(url.searchParams);
+  return focus && 'test' in focus ? focus.test : undefined;
+}
+
+/** A board's settings: the board, the rules around it, its cards per phase, the skills and the open test's item. */
+export const prefetchBoardConfig: Prefetch = ({ queryClient, api }, { params, request }) => {
+  const { factoryId } = params;
+  if (!factoryId) return;
+  const url = new URL(request.url);
+  const board = parseBoardConfigPath(url.pathname)?.boardId ?? DEFAULT_BOARD_ID;
+  prefetchBoardSettings(queryClient, api.mastra.getFactory(factoryId), {
+    board,
+    phases: boardCanvasPhasesRequest(board),
+    test: openTest(url),
+  });
+  // The rules' source conditions offer the trackers bound to the project.
+  void queryClient.query(intakeBindingsQueryOptions(api.baseUrl)).catch(noop);
+};
+
+/** A board's routing: the intake order, the rules, what they would move, Not routed and the open test's item. */
+export const prefetchBoardIntake: Prefetch = ({ queryClient, api }, { params, request }) => {
+  const { factoryId } = params;
+  if (!factoryId) return;
+  prefetchBoardRouting(queryClient, api.mastra.getFactory(factoryId), { test: openTest(new URL(request.url)) });
+  // The sources column lists the trackers bound to the project.
+  void queryClient.query(intakeBindingsQueryOptions(api.baseUrl)).catch(noop);
 };
 
 /** Where a link to the retired Review board lands on Work: the link's query, with pull requests alone. */

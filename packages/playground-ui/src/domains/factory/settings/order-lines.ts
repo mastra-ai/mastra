@@ -1,18 +1,25 @@
-import { useIntakeRoutesQuery, useIntakeDryRunQuery, useSkippedRulesQuery } from '@mastra/react/hooks/factory';
+import type { IntakeDryRunResponse, IntakeRouteInfo, IntakeSkippedResponse } from '@mastra/client-js';
+
 import { isOpenedLane, boardRulesOf, ruleLines } from '..';
 import type { RuleEvent, RuleLine } from '..';
 
 /**
  * Each board's rules on the arrival triggers, with what they filed in the last 30 days, and those counts summed per
- * trigger. `lines` is undefined while the rules load, `filedByEvent` while the counts do.
+ * trigger. `lines` is undefined without the rules, `filedByEvent` without the dry run.
  */
-export function useOrderLines(factoryId: string, boardKeys: readonly string[]) {
-  const rules = useIntakeRoutesQuery(factoryId).data?.intakeRoutes;
-  const dryRun = useIntakeDryRunQuery(factoryId).data;
-  const skipped = useSkippedRulesQuery(factoryId).data?.skipped;
-
+export function orderLines({
+  rules,
+  dryRun,
+  skipped,
+  boardKeys,
+}: {
+  rules: readonly IntakeRouteInfo[] | undefined;
+  dryRun: IntakeDryRunResponse | undefined;
+  skipped: IntakeSkippedResponse | undefined;
+  boardKeys: readonly string[];
+}) {
   const filed = dryRun && new Map(dryRun.boards.flatMap(board => board.rules.map(rule => [rule.routeId, rule.filed])));
-  const skips = new Map((skipped ?? []).map(entry => [entry.routeId, entry]));
+  const skips = new Map((skipped?.skipped ?? []).map(entry => [entry.routeId, entry]));
   const lines =
     rules &&
     new Map(

@@ -1,6 +1,7 @@
 import type {
   BoardCatalogResponse,
   CreateBoardBody,
+  Factory,
   FactoryRequestError,
   IntakeDryRunBody,
   IntakeDryRunResponse,
@@ -11,13 +12,22 @@ import type {
   IntakeRouteAgainResponse,
   IntakeRouteInfo,
   IntakeRouteInput,
+  IntakeRouteListResponse,
   IntakeRoutePatch,
   IntakeSkippedResponse,
   IntakeTestBody,
   IntakeTestResponse,
   StoredBoardResponse,
 } from '@mastra/client-js';
-import { skipToken, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  skipToken,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import type { InfiniteData, UseInfiniteQueryResult, UseMutationResult, UseQueryResult } from '@tanstack/react-query';
 
 import { useFactory } from './context';
@@ -127,15 +137,42 @@ export function useIntakeRouteWrites(
   });
 }
 
+/** What a batch of rule writes left: the project's rules as they are now, and the rules it created. */
+export interface IntakeRouteWriteResult {
+  created: IntakeRouteInfo[];
+  rules: IntakeRouteInfo[];
+}
+
+/**
+ * Sends a batch of rule writes with `useIntakeRouteWrites` and answers with the rules as they are once reloaded. A
+ * failed batch rejects with the server's error, after the rules reload too.
+ */
+export function useIntakeRouteWriter(
+  factoryProjectId: string | undefined,
+): (writes: RouteWrite[]) => Promise<IntakeRouteWriteResult> {
+  const { mutateAsync } = useIntakeRouteWrites(factoryProjectId);
+  const queryClient = useQueryClient();
+  return async writes => {
+    const created = await mutateAsync(writes);
+    const rules =
+      queryClient.getQueryData<IntakeRouteListResponse>(factoryKeys.intakeRoutes(factoryProjectId))?.intakeRoutes ?? [];
+    return { created, rules };
+  };
+}
+
+/** The read behind `useReroutePreview`, also used to load it ahead of a page. */
+export function reroutePreviewQueryOptions(factory: Factory | undefined) {
+  return queryOptions<IntakeRerouteResponse, FactoryRequestError>({
+    queryKey: factoryKeys.intakeReroute(factory?.factoryProjectId),
+    queryFn: factory ? ({ signal }) => factory.reroutePreview({ signal }) : skipToken,
+  });
+}
+
 /** Untouched cards the current rules would now file on a different board. */
 export function useReroutePreview(
   factoryProjectId: string | undefined,
 ): UseQueryResult<IntakeRerouteResponse, FactoryRequestError> {
-  const factory = useFactory(factoryProjectId);
-  return useQuery<IntakeRerouteResponse, FactoryRequestError>({
-    queryKey: factoryKeys.intakeReroute(factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.reroutePreview({ signal }) : skipToken,
-  });
+  return useQuery(reroutePreviewQueryOptions(useFactory(factoryProjectId)));
 }
 
 /** Moves the untouched cards `useReroutePreview` lists to the start of the board they now belong on. */
@@ -150,15 +187,19 @@ export function useApplyReroute(
   });
 }
 
+/** The read behind `useIntakeOrderQuery`, also used to load it ahead of a page. */
+export function intakeOrderQueryOptions(factory: Factory | undefined) {
+  return queryOptions<IntakeOrderResponse, FactoryRequestError>({
+    queryKey: factoryKeys.intakeOrder(factory?.factoryProjectId),
+    queryFn: factory ? ({ signal }) => factory.intakeOrder({ signal }) : skipToken,
+  });
+}
+
 /** The order intake asks the project's boards to take a new item. */
 export function useIntakeOrderQuery(
   factoryProjectId: string | undefined,
 ): UseQueryResult<IntakeOrderResponse, FactoryRequestError> {
-  const factory = useFactory(factoryProjectId);
-  return useQuery<IntakeOrderResponse, FactoryRequestError>({
-    queryKey: factoryKeys.intakeOrder(factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.intakeOrder({ signal }) : skipToken,
-  });
+  return useQuery(intakeOrderQueryOptions(useFactory(factoryProjectId)));
 }
 
 /** Sets the intake order: every board of the project, once each. */
@@ -173,25 +214,29 @@ export function useSaveIntakeOrder(
   });
 }
 
-/** Items no board's intake rules took, a page at a time. */
-export function useNotRoutedQuery(
-  factoryProjectId: string | undefined,
-): UseInfiniteQueryResult<InfiniteData<IntakeNotRoutedResponse, string | undefined>, FactoryRequestError> {
-  const factory = useFactory(factoryProjectId);
-  return useInfiniteQuery<
+/** The read behind `useNotRoutedQuery`, also used to load its first page ahead of a page. */
+export function notRoutedQueryOptions(factory: Factory | undefined) {
+  return infiniteQueryOptions<
     IntakeNotRoutedResponse,
     FactoryRequestError,
     InfiniteData<IntakeNotRoutedResponse, string | undefined>,
     readonly unknown[],
     string | undefined
   >({
-    queryKey: factoryKeys.intakeNotRouted(factoryProjectId),
+    queryKey: factoryKeys.intakeNotRouted(factory?.factoryProjectId),
     queryFn: factory
       ? ({ pageParam, signal }) => factory.notRouted({ limit: NOT_ROUTED_PAGE, cursor: pageParam }, { signal })
       : skipToken,
     initialPageParam: undefined,
     getNextPageParam: page => page.nextCursor ?? undefined,
   });
+}
+
+/** Items no board's intake rules took, a page at a time. */
+export function useNotRoutedQuery(
+  factoryProjectId: string | undefined,
+): UseInfiniteQueryResult<InfiniteData<IntakeNotRoutedResponse, string | undefined>, FactoryRequestError> {
+  return useInfiniteQuery(notRoutedQueryOptions(useFactory(factoryProjectId)));
 }
 
 /** Runs intake again for a Not routed item; it is filed once the dispatcher picks it up. */
@@ -220,15 +265,19 @@ export function useRouteAgain(
   });
 }
 
+/** The read behind `useSkippedRulesQuery`, also used to load it ahead of a page. */
+export function skippedRulesQueryOptions(factory: Factory | undefined) {
+  return queryOptions<IntakeSkippedResponse, FactoryRequestError>({
+    queryKey: factoryKeys.intakeSkipped(factory?.factoryProjectId),
+    queryFn: factory ? ({ signal }) => factory.skipped({ signal }) : skipToken,
+  });
+}
+
 /** How often each card-move rule was skipped in the last 30 days, because its target couldn't take the card. */
 export function useSkippedRulesQuery(
   factoryProjectId: string | undefined,
 ): UseQueryResult<IntakeSkippedResponse, FactoryRequestError> {
-  const factory = useFactory(factoryProjectId);
-  return useQuery<IntakeSkippedResponse, FactoryRequestError>({
-    queryKey: factoryKeys.intakeSkipped(factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.skipped({ signal }) : skipToken,
-  });
+  return useQuery(skippedRulesQueryOptions(useFactory(factoryProjectId)));
 }
 
 /** What to test: a pasted issue or pull request URL, or a card's or Not routed decision's id. */
@@ -236,15 +285,19 @@ export function intakeTestBody(subject: string): { url: string } | { itemId: str
   return subject.startsWith('http') ? { url: subject } : { itemId: subject };
 }
 
+/** The read behind `useIntakeDryRunQuery`, also used to load it ahead of a page. */
+export function intakeDryRunQueryOptions(factory: Factory | undefined) {
+  return queryOptions<IntakeDryRunResponse, FactoryRequestError>({
+    queryKey: factoryKeys.intakeDryRun(factory?.factoryProjectId),
+    queryFn: factory ? ({ signal }) => factory.intakeDryRun({}, { signal }) : skipToken,
+  });
+}
+
 /** The saved intake rules run over the project's newest items. Nothing is filed. */
 export function useIntakeDryRunQuery(
   factoryProjectId: string | undefined,
 ): UseQueryResult<IntakeDryRunResponse, FactoryRequestError> {
-  const factory = useFactory(factoryProjectId);
-  return useQuery<IntakeDryRunResponse, FactoryRequestError>({
-    queryKey: factoryKeys.intakeDryRun(factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.intakeDryRun({}, { signal }) : skipToken,
-  });
+  return useQuery(intakeDryRunQueryOptions(useFactory(factoryProjectId)));
 }
 
 /** Runs unsaved rules or an unsaved intake order over the same items, against the saved ones. Admins only. */
@@ -257,17 +310,21 @@ export function useIntakeDryRunPreview(
   });
 }
 
+/** The read behind `useIntakeTestQuery`, also used to load a test ahead of a page; a blank subject tests nothing. */
+export function intakeTestQueryOptions(factory: Factory | undefined, subject: string | undefined) {
+  const trimmed = subject?.trim() || undefined;
+  return queryOptions<IntakeTestResponse, FactoryRequestError>({
+    queryKey: factoryKeys.intakeTest(factory?.factoryProjectId, trimmed ?? ''),
+    queryFn: factory && trimmed ? ({ signal }) => factory.intakeTest(intakeTestBody(trimmed), { signal }) : skipToken,
+  });
+}
+
 /** "Where would this go?" for one item against the saved rules; a blank subject tests nothing. */
 export function useIntakeTestQuery(
   factoryProjectId: string | undefined,
   subject: string | undefined,
 ): UseQueryResult<IntakeTestResponse, FactoryRequestError> {
-  const factory = useFactory(factoryProjectId);
-  const trimmed = subject?.trim() || undefined;
-  return useQuery<IntakeTestResponse, FactoryRequestError>({
-    queryKey: factoryKeys.intakeTest(factoryProjectId, trimmed ?? ''),
-    queryFn: factory && trimmed ? ({ signal }) => factory.intakeTest(intakeTestBody(trimmed), { signal }) : skipToken,
-  });
+  return useQuery(intakeTestQueryOptions(useFactory(factoryProjectId), subject));
 }
 
 /** "Where would this go?": one item by URL or id, with what every rule answered. Nothing is filed. */
