@@ -1025,6 +1025,29 @@ describe('a produced run that fails in a step', () => {
   }, 60_000);
 });
 
+describe('a processor that rewrites tool errors', () => {
+  // The worker's step runs the agent's processors on each chunk before it writes it, once.
+  it('followers see the rewritten error, and each error is processed once', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false, failTools: true, rewriteToolErrors: true });
+    await c.boot('worker', { workers: true, failTools: true, rewriteToolErrors: true });
+    const session = await c.boot('session', { workers: false, failTools: true, rewriteToolErrors: true });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    await reader.done;
+    await waitFor(() => expect(follower.statuses().length).toBe(1));
+    const followed = follower.parts.filter(part => part.type === 'tool-error');
+    expect(followed).toHaveLength(1);
+    expect(JSON.stringify(followed[0].payload)).toContain('rewritten');
+    expect(c.processed.filter(entry => entry.type === 'tool-error')).toEqual([
+      { process: 'worker', type: 'tool-error' },
+    ]);
+    expect(reader.parts.filter(part => part.type === 'tool-error')).toHaveLength(1);
+  }, 60_000);
+});
+
 describe('work queued behind a produced run with the starting process alive', () => {
   // The process that ended the run publishes its end while the starting process may still read the run. Until the
   // local record ends, the thread stays active there, and a message queued behind the run waits for that end.
