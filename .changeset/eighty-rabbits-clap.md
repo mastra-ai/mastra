@@ -7,7 +7,7 @@ Loading states now come from one set of shared skeletons, with one shimmer, so p
 **Added**
 
 - `TableSkeletonRows` for `Table`, `SkeletonRows` (now in `components/Skeleton`, with optional `widths`), and `Sidebar.NavSkeleton` for sidebar lists.
-- `Combobox isLoading`: disabled, empty and "Loading…" while its options load.
+- `Combobox isLoading`: disabled, busy, empty and "Loading…" while its options load.
 - `DataListSkeleton label`: it announces itself, so no wrapper is needed.
 - `MetricsCard.Loading kind` (`'bar' | 'line' | 'table'`) draws the card's shape instead of a spinner.
 
@@ -22,9 +22,11 @@ Loading states now come from one set of shared skeletons, with one shimmer, so p
 
 - `Skeleton` stops its sweep for reduced motion and renders a block `span`, so it is valid inside headings and paragraphs.
 - Page header, `MainHeader`, `EntityHeader` and `DataListSkeleton` placeholders sit inside the real text line. `DataPanel.LoadingData` shows field lines instead of a spinner.
-- Dataset and experiment skeletons live next to their components. The thin wrapper exports are gone; use the compound members (`DatasetsList.Skeleton`, `ExperimentKpis.CostSkeleton`, …).
+- Dataset and experiment skeletons live next to their components. Their exports keep the same names.
 
-**Removed**
+**Deprecated**
 
 - `MetricsKpiCard.Loading`: use `<MetricsKpiCard.ValueRow isLoading />`.
-- `DataDetailsPanelLoadingData`: use `DataDetailsPanel.LoadingData`.
+- `DataDetailsPanelLoadingDataProps`: use `DataPanelLoadingDataProps`.
+- `SkeletonRows` from `domains/factory`: import it from `components/Skeleton`.
+- `TraceColumnsMenuSkeleton`: use `ColumnsMenuSkeleton`.
