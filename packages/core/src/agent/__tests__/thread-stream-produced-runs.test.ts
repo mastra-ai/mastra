@@ -1333,6 +1333,24 @@ describe('graceful shutdown during a produced run', () => {
     await expectFinishedWithoutInterrupted(c, follower);
   }, 60_000);
 
+  // Without run fencing the starting process holds the run's only claim, and shutdown abandons it: the run stops, as
+  // the unfenced-setup warning says. Its followers get the interrupted end from the hand-back, once.
+  it('of the starting process, on a store without run fencing, interrupts the run once', async () => {
+    const c = await cluster({ toolCalls: 1 }, { fencing: false });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    await api.mastra.shutdown();
+    c.openTools();
+    await waitFor(() => expect(follower.statuses()).toEqual(['interrupted']));
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed');
+    expect(ends.map(event => [event.process, event.data.status])).toEqual([['api', 'interrupted']]);
+    expect(follower.texts()).toEqual([]);
+  }, 60_000);
+
   it('of a process that resumed the run', async () => {
     const c = await cluster({ toolCalls: 1, approval: true });
     const api = await c.boot('api', { workers: false });
