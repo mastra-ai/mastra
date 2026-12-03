@@ -518,11 +518,12 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
  * Each title is trimmed. Before writing anything it refuses a path the importer would refuse, a
  * parent without a key path, a key over {@link MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters, a returned
  * ref whose {@link knowledgeLinkRefKey} is over {@link MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} UTF-16 units
- * (so a `[[link]]` to it would be skipped), a page already at the path, and a page the store would refuse for its key or description. On a store with
- * transactions the parents and the page are written in one transaction, so a failure writes nothing.
- * On a store without them, a store error after some parents are made leaves those parents. A parent
- * another write creates at the same moment is reused, not duplicated; a page another write creates at
- * the same path is refused as already existing.
+ * (so a `[[link]]` to it would be skipped), a page already at the path, and a page the store would
+ * refuse for its key or description. On a store with transactions the parents and the page are
+ * written in one transaction, so a failure writes nothing. On a store without them, a store error
+ * after some parents are made leaves those parents. A parent another write creates at the same
+ * moment is reused, not duplicated; a page another write creates at the same path is refused as
+ * already existing.
  */
 async function createKnowledgePageAtPath(
   run: KnowledgeRun,
