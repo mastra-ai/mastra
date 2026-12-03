@@ -656,6 +656,120 @@ describe('durable preparation', () => {
       expect(await memory.getThreadById({ threadId: memoryOptions.thread })).toBeNull();
     });
 
+    describe('on an existing thread that keeps its signals in storage', () => {
+      async function createSignalAgent({ modelFails }: { modelFails: boolean }) {
+        const memory = new MockMemory();
+        await memory.createThread({ threadId: memoryOptions.thread, resourceId: memoryOptions.resource });
+        const threadRead = deferred();
+        const readThread = memory.getThreadById.bind(memory);
+        memory.getThreadById = async args => {
+          const thread = await readThread(args);
+          threadRead.resolve();
+          return thread;
+        };
+        const agent = new Agent({
+          id: 'signal-agent',
+          name: 'Signal Agent',
+          instructions: 'You are a helpful assistant.',
+          // Settles only after the memory branch read the thread.
+          model: async () => {
+            await threadRead.promise;
+            await drainPendingPromises();
+            if (modelFails) throw new Error('model unavailable');
+            return createTextModel() as LanguageModelV2;
+          },
+          memory,
+        });
+        const signalRunOf = async () =>
+          (await memory.storage.getStore('memory'))!.getSignalRun({ threadId: memoryOptions.thread });
+        return { agent, signalRunOf };
+      }
+
+      it('names the run on the thread when preparation succeeds', async () => {
+        const { agent, signalRunOf } = await createSignalAgent({ modelFails: false });
+
+        const { runId } = await prepareForDurableExecution({
+          agent,
+          messages: 'Hello',
+          options: { memory: memoryOptions },
+          signalsStored: true,
+        });
+
+        expect(await signalRunOf()).toBe(runId);
+      });
+
+      it('names no run on the thread when the model fails to resolve', async () => {
+        const { agent, signalRunOf } = await createSignalAgent({ modelFails: true });
+
+        await expect(
+          prepareForDurableExecution({
+            agent,
+            messages: 'Hello',
+            options: { memory: memoryOptions },
+            signalsStored: true,
+          }),
+        ).rejects.toThrow('model unavailable');
+
+        expect(await signalRunOf()).toBeNull();
+      });
+    });
+
+    it('fails only after the slowest resolver returned', async () => {
+      const memory = new MockMemory();
+      const memoryEntered = deferred();
+      const memoryReturned = deferred();
+      let preparationSettled = false;
+      let settledBeforeMemoryReturned: boolean | undefined;
+      const agent = new Agent({
+        id: 'slow-memory-agent',
+        name: 'Slow Memory Agent',
+        instructions: 'You are a helpful assistant.',
+        model: async () => {
+          await memoryEntered.promise;
+          throw new Error('model unavailable');
+        },
+        // Still running when the model fails; a preparation that throws without waiting has
+        // settled by the time it returns.
+        memory: async () => {
+          memoryEntered.resolve();
+          await drainPendingPromises();
+          settledBeforeMemoryReturned = preparationSettled;
+          memoryReturned.resolve();
+          return memory;
+        },
+      });
+
+      await expect(
+        prepareForDurableExecution({ agent, messages: 'Hello', options: { memory: memoryOptions } }).finally(
+          () => (preparationSettled = true),
+        ),
+      ).rejects.toThrow('model unavailable');
+      await memoryReturned.promise;
+
+      expect(settledBeforeMemoryReturned).toBe(false);
+    });
+
+    it("uses call-time output processors without resolving the agent's", async () => {
+      const callTime: Processor = { id: 'call-time', processOutputResult: async ({ messages }) => messages };
+      const agent = new Agent({
+        id: 'call-time-output-agent',
+        name: 'Call-time Output Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        outputProcessors: () => {
+          throw new Error('agent output processors unavailable');
+        },
+      });
+
+      const { registryEntry } = await prepareForDurableExecution({
+        agent,
+        messages: 'Hello',
+        options: { outputProcessors: [callTime] },
+      });
+
+      expect(registryEntry.outputProcessors).toEqual([callTime]);
+    });
+
     it('throws the error of the resolver that runs first when two resolvers fail', async () => {
       const workspaceFailed = deferred();
       const agent = new Agent({
