@@ -243,7 +243,7 @@ The OpenAIRealtimeVoice class provides real-time voice interaction capabilities 
 
 ```typescript
 import { OpenAIRealtimeVoice } from '@mastra/voice-openai-realtime'
-import { playAudio, getMicrophoneStream } from '@mastra/node-audio'
+import { playAudio, getMicrophone } from '@mastra/node-audio'
 
 // Initialize with default configuration using environment variables
 const voice = new OpenAIRealtimeVoice()
@@ -284,13 +284,14 @@ await voice.speak('Hello, how can I help you today?', {
 })
 
 // Process audio input. send() starts relaying and returns immediately.
-const microphoneStream = getMicrophoneStream()
+const { mic, stream: microphoneStream } = getMicrophone()
 await voice.send(microphoneStream)
 
 // send() does not wait for replies, so close the session from your own
 // conversation logic, for example when the user hangs up. Stop the microphone
 // first: send() keeps relaying its chunks until the stream ends.
 function endConversation() {
+  mic.stop()
   microphoneStream.destroy()
   voice.disconnect()
 }
