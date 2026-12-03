@@ -102,6 +102,20 @@ function beginStatement(options?: TxOptions): string {
   return options?.isolationLevel ? `BEGIN ISOLATION LEVEL ${ISOLATION_LEVELS[options.isolationLevel]}` : 'BEGIN';
 }
 
+/**
+ * Whether `tx` may send the statements behind `BEGIN` before its reply came back. Statements behind
+ * a failed `BEGIN` run and commit one by one, so only a `BEGIN` that cannot fail on a live session
+ * qualifies: `BEGIN ISOLATION LEVEL SERIALIZABLE` fails on a hot standby. A deadline keeps every
+ * round trip of its transaction sequential.
+ */
+function beginsEarly(client: PoolClient, options?: TxOptions): boolean {
+  return (
+    isPipelined(client) &&
+    options?.deadlineAt === undefined &&
+    (options?.isolationLevel === undefined || options.isolationLevel === 'read committed')
+  );
+}
+
 /** @experimental */
 export interface TransactionTimeoutOptions {
   /**
@@ -307,17 +321,24 @@ export class PoolAdapter implements DbClient {
     const client = await connectBy(this.$pool, deadlineAt);
     let destroyClient = false;
     try {
-      try {
-        await client.query(beginStatement(options));
-      } catch (error) {
-        destroyClient = true;
-        throw error;
+      let begin: Promise<unknown> | undefined;
+      if (beginsEarly(client, options)) {
+        begin = client.query(beginStatement(options));
+        begin.catch(() => undefined);
+      } else {
+        try {
+          await client.query(beginStatement(options));
+        } catch (error) {
+          destroyClient = true;
+          throw error;
+        }
       }
-      const txClient = new TransactionClient(client, deadlineAt, this.timeouts?.timeoutHeadroomMs);
+      const txClient = new TransactionClient(client, deadlineAt, this.timeouts?.timeoutHeadroomMs, { begin });
       try {
         const result = await callback(txClient);
         // Drain before COMMIT so fire-and-forget / batch tails can't race it.
         await txClient.drain();
+        await begin;
         txClient.assertWithinDeadline();
         assertCommitted(await client.query('COMMIT'));
         return result;
@@ -326,6 +347,15 @@ export class PoolAdapter implements DbClient {
         // failure while later enqueued queries may still be running. Preserve
         // the callback/drain error that caused this catch.
         await txClient.drain().catch(() => undefined);
+        const beginFailure = await begin?.then(
+          () => undefined,
+          (beginError: unknown) => ({ beginError }),
+        );
+        if (beginFailure) {
+          // No transaction was open, so there is nothing to roll back.
+          destroyClient = true;
+          throw beginFailure.beginError;
+        }
         try {
           await client.query('ROLLBACK');
         } catch (rollbackError) {
@@ -386,13 +416,30 @@ export class TransactionClient implements TxClient {
   #flight: Flight | undefined;
   /** Settles with the open flight, so `drain()` also covers statements a flight has not issued yet. */
   #flightSettled: Promise<void> = Promise.resolve();
+  /** `BEGIN` while its reply has not been checked. */
+  #begin: Promise<unknown> | undefined;
 
+  /**
+   * `options.begin` is a `BEGIN` sent without waiting for its reply; every result of a statement sent
+   * before that reply was checked waits for it and fails with its error. `options.sequential` keeps
+   * flights one statement at a time even on a pipelined connection.
+   */
   constructor(
     private readonly client: PoolClient,
     private readonly deadlineAt?: number,
     private readonly timeoutHeadroomMs = 0,
-    options: { sequential?: boolean } = {},
+    options: { sequential?: boolean; begin?: Promise<unknown> } = {},
   ) {
+    const begin = options.begin;
+    if (begin) {
+      this.#begin = begin;
+      void begin.then(
+        () => {
+          if (this.#begin === begin) this.#begin = undefined;
+        },
+        () => undefined,
+      );
+    }
     // A deadline sets the timeouts before each statement, so its statements stay one at a time.
     this.#direct = !options.sequential && deadlineAt === undefined && isPipelined(client);
     const statement =
@@ -419,7 +466,7 @@ export class TransactionClient implements TxClient {
 
   /** One statement, bounded by what is left of the deadline (statement time and lock waits). */
   async #run(query: string, values?: QueryValues, trusted = false): Promise<QueryResult> {
-    if (this.deadlineAt === undefined) return this.client.query(query, values);
+    if (this.deadlineAt === undefined) return this.#send(query, values);
     if (!this.#timeoutsReusable()) await this.#setTimeouts(this.deadlineAt);
     // Setting the timeouts is itself a round trip; don't send the statement if it used up the rest.
     this.assertWithinDeadline();
@@ -435,6 +482,19 @@ export class TransactionClient implements TxClient {
       // so only this package's own SQL reuses them, and not after its own rollback or reset.
       if (!trusted || MAY_CHANGE_TIMEOUTS.test(query)) this.#timeoutsReadAt = undefined;
     }
+  }
+
+  /**
+   * Sends a statement now. Behind a `BEGIN` sent without waiting, statements run in autocommit when
+   * `BEGIN` failed, so no result may reach the caller before its reply was checked. That reply
+   * arrives first, so the wait costs nothing.
+   */
+  #send(query: string, values?: QueryValues): Promise<QueryResult> {
+    const sent = this.client.query(query, values);
+    const begin = this.#begin;
+    if (!begin) return sent;
+    sent.catch(() => undefined);
+    return begin.then(() => sent);
   }
 
   #timeoutsReusable(): boolean {
@@ -525,7 +585,7 @@ export class TransactionClient implements TxClient {
       );
     }
     const result = flight?.direct
-      ? this.client.query(query, values).then(queryResult => read(queryResult, query))
+      ? this.#send(query, values).then(queryResult => read(queryResult, query))
       : this.#enqueue(async () => read(await this.#run(query, values, trusted), query));
     flight?.statements.push(result);
     return result;
