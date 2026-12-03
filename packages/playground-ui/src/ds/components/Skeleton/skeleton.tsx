@@ -2,12 +2,13 @@ import type { CSSProperties } from 'react';
 import { useShimmerDelay } from '@/ds/primitives/shimmer';
 import { cn } from '@/lib/utils';
 
-function Skeleton({ className, style, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+/** A loading placeholder block. A `span` (styled as a block), so it is valid inside text like headings and paragraphs. */
+function Skeleton({ className, style, ...props }: React.HTMLAttributes<HTMLSpanElement>) {
   const delay = useShimmerDelay();
   return (
-    <div
+    <span
       className={cn(
-        'relative overflow-hidden rounded-md bg-muted',
+        'relative block overflow-hidden rounded-md bg-muted',
         // Shimmer: a light band sweeping across, in step with every other skeleton on the page.
         'before:absolute before:inset-0',
         'before:-translate-x-full',
