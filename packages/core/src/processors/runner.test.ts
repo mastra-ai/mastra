@@ -4113,6 +4113,61 @@ describe('ProcessorRunner', () => {
     );
 
     it.each(['in its storage', 'behind its own API'] as const)(
+      'a thread moved to another resource during the step keeps its new owner and gets the tracking (threads %s)',
+      async threadHome => {
+        const storage = new InMemoryStore();
+        const memory = threadHome === 'in its storage' ? new MockMemory({ storage }) : new ThreadApiMemory();
+        const createdAt = new Date();
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt,
+            updatedAt: createdAt,
+          },
+        });
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+        const lanes = ['knowledge', 'environment', 'sessions', 'phase', 'work-item'];
+        const r = new ProcessorRunner({
+          inputProcessors: lanes.map((id, index) => ({
+            id,
+            computeStateSignal: async () => {
+              // Another client moves the thread to another resource after the step read it.
+              if (index === 1) {
+                const current = (await memory.getThreadById({ threadId: 'thread-1' }))!;
+                await memory.saveThread({ thread: { ...current, resourceId: 'resource-2' } });
+              }
+              return { cacheKey: `${id}:v1`, contents: `${id} state` };
+            },
+          })),
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+
+        await r.runProcessInputStep({
+          messageList: new MessageList({ threadId: 'thread-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+
+        const thread = await memory.getThreadById({ threadId: 'thread-1' });
+        expect(thread?.resourceId).toBe('resource-2');
+        expect(Object.keys((thread?.metadata?.mastra as any)?.stateSignals ?? {}).sort()).toEqual([...lanes].sort());
+      },
+    );
+
+    it.each(['in its storage', 'behind its own API'] as const)(
       'a thread deleted during the step is created again with its tracking (threads %s)',
       async threadHome => {
         const storage = new InMemoryStore();

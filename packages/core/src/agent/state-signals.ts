@@ -506,9 +506,10 @@ export class StateSignalStepBatch {
 
     // The memory decides where its threads live and how to update them: its storage's atomic
     // update for `Memory`, a read and a whole save for any other memory.
+    // No resourceId: a thread moved to another resource during the step keeps its new owner and
+    // still gets the tracking. `null` then only means the thread does not exist.
     const updated = await this.#memory.updateThreadMetadata({
       threadId: thread.id,
-      resourceId: thread.resourceId,
       memoryConfig: this.#memoryConfig,
       update: latest => {
         const mastra = isPlainObject(latest.metadata?.mastra) ? latest.metadata.mastra : {};
