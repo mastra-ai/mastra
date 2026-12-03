@@ -41,12 +41,13 @@ export function MetricsCardHeadline({
             value
           )}
         </span>
-        {!isLoading && change && (
-          // Trimmed like the value, so its line box doesn't make the row taller than while loading.
-          <span className="text-body-sm text-muted-foreground tabular-nums [text-box:trim-both_cap_alphabetic]">
-            {change} vs previous
-          </span>
-        )}
+        {!isLoading &&
+          change && (
+            // Trimmed like the value, so its line box doesn't make the row taller than while loading.
+            <span className="text-body-sm text-muted-foreground tabular-nums [text-box:trim-both_cap_alphabetic]">
+              {change} vs previous
+            </span>
+          )}
       </span>
     </div>
   );
