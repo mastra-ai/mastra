@@ -7,7 +7,7 @@ import {
 } from '@mastra/core/agent';
 import type { AgentSignalType, MastraDBMessage } from '@mastra/core/agent';
 import { filterSystemReminderMessages } from '@mastra/core/memory';
-import type { MemoryConfig } from '@mastra/core/memory';
+import type { MemoryConfig, StorageThreadType } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import type { MastraVector } from '@mastra/core/vector';
@@ -3959,6 +3959,40 @@ describe('Memory', () => {
         kept: 'yes',
         mastra: { seen: 'yes' },
       });
+    });
+
+    it('writes through a subclass that keeps its threads elsewhere and leaves the local row alone', async () => {
+      class ExternalThreadsMemory extends Memory {
+        readonly external = new Map<string, StorageThreadType>();
+
+        override async getThreadById({ threadId }: { threadId: string }) {
+          const thread = this.external.get(threadId);
+          return thread ? { ...thread, metadata: { ...thread.metadata } } : null;
+        }
+
+        override async saveThread({ thread }: { thread: StorageThreadType }) {
+          this.external.set(thread.id, thread);
+          return thread;
+        }
+      }
+      const storage = new InMemoryStore();
+      const store = (await storage.getStore('memory'))!;
+      const memory = new ExternalThreadsMemory({ storage, options: { lastMessages: 10, generateTitle: false } });
+      const createdAt = new Date();
+      const thread = {
+        id: 'external-thread',
+        resourceId: 'resource-a',
+        title: 'Thread',
+        createdAt,
+        updatedAt: createdAt,
+      };
+      await store.saveThread({ thread: { ...thread, metadata: { local: 'row' } } });
+      await memory.saveThread({ thread: { ...thread, metadata: {} } });
+
+      await memory.updateThreadMetadata({ threadId: 'external-thread', update: () => ({ tracked: true }) });
+
+      expect(memory.external.get('external-thread')?.metadata).toEqual({ tracked: true });
+      expect((await store.getThreadById({ threadId: 'external-thread' }))?.metadata).toEqual({ local: 'row' });
     });
 
     it('resolves null for a thread that does not exist', async () => {

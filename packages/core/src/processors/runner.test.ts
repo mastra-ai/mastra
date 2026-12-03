@@ -6,6 +6,7 @@ import { createSignal } from '../agent/signals';
 import { TripWire } from '../agent/trip-wire';
 import type { IMastraLogger } from '../logger';
 import { MockMemory } from '../memory/mock';
+import type { StorageThreadType } from '../memory/types';
 import { RequestContext } from '../request-context';
 import { InMemoryStore } from '../storage';
 import type { ChunkType } from '../stream';
@@ -54,10 +55,14 @@ class ThreadApiMemory extends MockMemory {
     return (await this.#threads.getStore('memory'))!;
   }
 
-  // Like PlatformMemory: the default read and whole-thread save, not MockMemory's storage update.
-  override updateThreadMetadata(args: Parameters<MockMemory['updateThreadMetadata']>[0]) {
-    // MastraMemory's default, which MockMemory overrides.
-    return Object.getPrototypeOf(MockMemory.prototype).updateThreadMetadata.call(this, args);
+  // Its own thread methods, as an API client has; they make updateThreadMetadata take the default
+  // read and whole-thread save, as PlatformMemory does.
+  override async getThreadById({ threadId }: { threadId: string }) {
+    return (await this.getMemoryStore()).getThreadById({ threadId });
+  }
+
+  override async saveThread({ thread }: { thread: StorageThreadType }) {
+    return (await this.getMemoryStore()).saveThread({ thread });
   }
 }
 

@@ -130,12 +130,6 @@ class RemoteThreadsMemory extends MockMemory {
     return thread;
   }
 
-  // Like PlatformMemory: the default read and whole-thread save, not MockMemory's storage update.
-  override updateThreadMetadata(args: Parameters<MockMemory['updateThreadMetadata']>[0]) {
-    // MastraMemory's default, which MockMemory overrides.
-    return Object.getPrototypeOf(MockMemory.prototype).updateThreadMetadata.call(this, args);
-  }
-
   override async updateThread({
     id,
     title,

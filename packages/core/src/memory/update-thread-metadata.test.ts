@@ -76,3 +76,35 @@ describe('MastraMemory.updateThreadMetadata default', () => {
     expect(save).not.toHaveBeenCalled();
   });
 });
+
+/** A MockMemory subclass that keeps its threads outside its storage, behind its own thread methods. */
+class ExternalThreadsMemory extends MockMemory {
+  readonly external = new Map<string, StorageThreadType>();
+
+  override async getThreadById({ threadId }: { threadId: string }) {
+    const thread = this.external.get(threadId);
+    return thread ? { ...thread, metadata: { ...thread.metadata } } : null;
+  }
+
+  override async saveThread({ thread }: { thread: StorageThreadType }) {
+    this.external.set(thread.id, thread);
+    return thread;
+  }
+}
+
+describe('MockMemory.updateThreadMetadata', () => {
+  // The method must write where this memory's own getThreadById and saveThread read and write.
+  it('writes through a subclass that keeps its threads elsewhere and leaves the local row alone', async () => {
+    const memory = new ExternalThreadsMemory();
+    const store = (await memory.storage.getStore('memory'))!;
+    const createdAt = new Date();
+    const thread = { id: 'thread-1', resourceId: 'resource-1', title: 'Thread', createdAt, updatedAt: createdAt };
+    await store.saveThread({ thread: { ...thread, metadata: { local: 'row' } } });
+    await memory.saveThread({ thread: { ...thread, metadata: {} } });
+
+    await memory.updateThreadMetadata({ threadId: 'thread-1', update: () => ({ tracked: true }) });
+
+    expect(memory.external.get('thread-1')?.metadata).toEqual({ tracked: true });
+    expect((await store.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({ local: 'row' });
+  });
+});

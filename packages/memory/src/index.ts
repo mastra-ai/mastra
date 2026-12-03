@@ -1108,6 +1108,8 @@ export class Memory extends MastraMemory {
    * Updates a thread's metadata from its latest stored state through the storage's
    * `updateThreadMetadata`, which is atomic on adapters that lock the row (such as `@mastra/pg`).
    * `update` receives the latest thread and returns the metadata patch, or `undefined` to skip.
+   * A subclass that overrides `getThreadById` or `saveThread` gets a read and a whole-thread save
+   * through those methods instead, which is not atomic.
    *
    * @returns The saved thread, the unchanged thread when `update` skipped, or `null` when the thread
    * does not exist or belongs to another `resourceId`.
@@ -1119,12 +1121,30 @@ export class Memory extends MastraMemory {
     threadId,
     resourceId,
     update,
+    memoryConfig,
   }: {
     threadId: string;
     resourceId?: string;
     update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
     memoryConfig?: MemoryConfigInternal;
   }): Promise<StorageThreadType | null> {
+    // The update must land where this memory's own thread methods read and write. A subclass that
+    // replaces either may keep or save its threads elsewhere, so it goes through them instead, as
+    // MastraMemory's default does (not called through `super`, which older cores lack).
+    const ownMethods = Object.getPrototypeOf(this);
+    if (
+      ownMethods.getThreadById !== Memory.prototype.getThreadById ||
+      ownMethods.saveThread !== Memory.prototype.saveThread
+    ) {
+      const thread = await this.getThreadById({ threadId });
+      if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
+      const patch = update(thread);
+      if (!patch) return thread;
+      return this.saveThread({
+        thread: { ...thread, metadata: { ...thread.metadata, ...patch }, updatedAt: new Date() },
+        memoryConfig,
+      });
+    }
     const memoryStore = await this.getMemoryStore();
     return memoryStore.updateThreadMetadata({ id: threadId, resourceId, update });
   }
