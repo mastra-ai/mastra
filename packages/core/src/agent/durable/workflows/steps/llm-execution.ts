@@ -473,20 +473,19 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
       let request: any = {};
 
-      // Emit error + step-finish chunks and return a bail response. This
-      // mirrors the regular agent which sets stepResult.reason = 'error' and
-      // emits a deferred error chunk rather than crashing the loop. Used by
-      // the exhausted-models path and by run-level timeout expiry (#21724).
       /**
        * Runs the step's terminal error or its step-finish through the output processors, as plain does
        * once nothing recovered the failure. A processor may observe or rewrite either one, but a
        * reader must still learn that the step failed, so a processor that drops or blocks the chunk,
        * or throws, leaves the original chunk to publish. Plain falls back the same way and enqueues
-       * the result past the processors, so it is published marked processed.
+       * the result past the processors, so it is published marked processed. A rewrite that is no
+       * longer the same kind of chunk (an error chunk without an Error) falls back too, since readers
+       * fail the step from that error.
        * @returns The chunk to publish, and whether it is final here
        */
       const processTerminalChunk = async <T extends { type: string; payload: any }>(
         chunk: T,
+        isValid: (processed: T) => boolean = () => true,
       ): Promise<{ chunk: T; final: boolean }> => {
         if (leavesOutputToCaller) return { chunk, final: false };
         const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
@@ -503,8 +502,19 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             agentName: typedInput.agentName ?? typedInput.agentId,
             agent: entry.agent,
             processorStates: entry.processorStates,
-          }).processPart(chunk as unknown as ChunkType, entry.processorStates, undefined, requestContext);
-          return { chunk: (part as unknown as T | null) ?? chunk, final: true };
+          }).processPart(
+            chunk as unknown as ChunkType,
+            entry.processorStates,
+            // Plain hands processors the message list and the step's tracing context here too.
+            createObservabilityContext(tracingContext),
+            requestContext,
+            messageList,
+          );
+          const processed = part as unknown as T | null | undefined;
+          return {
+            chunk: processed && processed.type === chunk.type && isValid(processed) ? processed : chunk,
+            final: true,
+          };
         } catch (processorError) {
           ownership?.throwIfLost();
           logger?.debug?.(`Output processor failed on the terminal ${chunk.type} chunk: ${processorError}`, { runId });
@@ -519,6 +529,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         const registry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
         if (registry) registry.tracingTermination = termination;
       };
+      // Emit error + step-finish chunks and return a bail response. This
+      // mirrors the regular agent which sets stepResult.reason = 'error' and
+      // emits a deferred error chunk rather than crashing the loop. Used by
+      // the exhausted-models path and by run-level timeout expiry (#21724).
       const emitFatalErrorBail = async (
         fatalError: Error,
         modelId: string,
@@ -557,12 +571,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
         // Emit the deferred error chunk so consumers see it
         if (pubsub) {
-          const errorChunk = await processTerminalChunk({
-            type: 'error',
-            runId,
-            from: ChunkFrom.AGENT,
-            payload: { error: fatalError },
-          });
+          const errorChunk = await processTerminalChunk(
+            { type: 'error', runId, from: ChunkFrom.AGENT, payload: { error: fatalError } },
+            processed => processed.payload?.error instanceof Error,
+          );
           await emitChunkEvent(
             pubsub,
             runId,

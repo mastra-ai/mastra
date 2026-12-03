@@ -382,50 +382,70 @@ describe('signal parts', () => {
   }, 30_000);
 });
 
-describe('a processor that drops the error a failed step ends with', () => {
+describe('a processor on the error a failed step ends with', () => {
   // Plain falls back to the original error chunk when a processor drops or blocks it, so the caller
   // always learns that the step failed. The durable step publishes the same chunk, processed and marked.
-  it('cannot hide the failure from readers', async () => {
-    const pubsub = new JsonEventEmitterPubSub();
-    const model = new MockLanguageModelV2({
-      doStream: async () => {
-        throw new Error('provider is down');
+  // A rewrite that carries no Error used to make serializing it throw, so the run failed with a
+  // TypeError instead of the model's error; it falls back to the original too.
+  it.each([
+    {
+      behavior: 'drops it',
+      processOutputStream: async ({ part }: { part: any }) => (part.type === 'error' ? null : part),
+    },
+    {
+      behavior: 'blocks it',
+      processOutputStream: async ({ part, abort }: { part: any; abort: any }) => {
+        if (part.type === 'error') abort('No errors allowed');
+        return part;
       },
-    }) as LanguageModelV2;
-    const agent = new Agent({
-      id: 'fatal-error-agent',
-      name: 'Fatal Error Agent',
-      instructions: 'Answer.',
-      model,
-      outputProcessors: [
-        {
-          id: 'drop-errors',
-          processOutputStream: async ({ part }) => (part.type === 'error' ? null : part),
-        } satisfies OutputProcessor,
-      ],
-      durable: { executionEngine: 'evented' },
-    });
-    const mastra = new Mastra({
-      agents: { 'fatal-error-agent': agent },
-      storage: new InMemoryStore(),
-      pubsub,
-      logger: false,
-    });
-    cleanup.push(() => mastra.shutdown());
+    },
+    {
+      behavior: 'rewrites it without an Error',
+      processOutputStream: async ({ part }: { part: any }) =>
+        part.type === 'error' ? { ...part, payload: { message: 'redacted' } } : part,
+    },
+  ])(
+    'cannot hide the failure from readers when it $behavior',
+    async ({ processOutputStream }) => {
+      const pubsub = new JsonEventEmitterPubSub();
+      const model = new MockLanguageModelV2({
+        doStream: async () => {
+          throw new Error('provider is down');
+        },
+      }) as LanguageModelV2;
+      const agent = new Agent({
+        id: 'fatal-error-agent',
+        name: 'Fatal Error Agent',
+        instructions: 'Answer.',
+        model,
+        outputProcessors: [{ id: 'on-errors', processOutputStream } as OutputProcessor],
+        durable: { executionEngine: 'evented' },
+      });
+      const mastra = new Mastra({
+        agents: { 'fatal-error-agent': agent },
+        storage: new InMemoryStore(),
+        pubsub,
+        logger: false,
+      });
+      cleanup.push(() => mastra.shutdown());
 
-    const runId = `fatal-error-run-${Math.random().toString(36).slice(2)}`;
-    const tail = await tailRunStream(pubsub, runId);
-    const output = await mastra.getAgent('fatal-error-agent').stream('Answer.', { runId });
-    const chunks: ChunkType<any>[] = [];
-    for await (const chunk of output.fullStream) chunks.push(chunk);
+      const runId = `fatal-error-run-${Math.random().toString(36).slice(2)}`;
+      const tail = await tailRunStream(pubsub, runId);
+      const output = await mastra.getAgent('fatal-error-agent').stream('Answer.', { runId });
+      const chunks: ChunkType<any>[] = [];
+      for await (const chunk of output.fullStream) chunks.push(chunk);
 
-    const errors = chunks.filter(chunk => chunk.type === 'error');
-    expect(errors).toHaveLength(1);
-    expect(JSON.stringify(errors[0])).toContain('provider is down');
-    const published = tail.filter(event => event.data?.type === 'error');
-    expect(published).toHaveLength(1);
-    expect(published[0]!.outputProcessed).toBe(true);
-  }, 30_000);
+      const errors = chunks.filter(chunk => chunk.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(JSON.stringify(errors[0])).toContain('provider is down');
+      expect(chunks.filter(chunk => chunk.type === 'tripwire')).toEqual([]);
+      const published = tail.filter(event => event.data?.type === 'error');
+      expect(published).toHaveLength(1);
+      expect(published[0]!.outputProcessed).toBe(true);
+      expect(tail.filter(event => event.data?.type === 'tripwire')).toEqual([]);
+    },
+    30_000,
+  );
 });
 
 /** A model both instances share that answers with `answer`, its first call held at `gate`. */
