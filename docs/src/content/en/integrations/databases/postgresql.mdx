@@ -374,14 +374,19 @@ const storage = new PostgresStore({
 })
 ```
 
-With the option on, a transaction saves one round trip, and statements that the store groups together reach the server at once. Transactions that set an isolation level above read committed, or that run against a deadline, keep their round trips. The server still runs them in order, so results don't change. Pipelining works directly against PostgreSQL and through PgBouncer in transaction mode.
+With the option on, a transaction sends `BEGIN` together with its first statement, which saves one round trip, and statements grouped in a flight reach the server at once. The server still runs every statement in the order it was sent. A transaction that sets an isolation level above read committed waits for the reply to `BEGIN`, and still sends its flights together. A transaction with a deadline sends every statement on its own. Pipelining works directly against PostgreSQL and through PgBouncer in transaction mode.
 
 A pool you pass yourself gets the same behavior when you create it with `new Pool({ pipeline: true })`.
 
-:::warning
-Don't set `query_timeout` on a pipelined pool. When a query times out, `pg` closes the connection, which fails every other query in flight on it.
+The transaction client that `store.db.tx()` passes to its callback has a `flight()` method. `t.flight(fn)` sends the statements `fn` issues together, and `t.flight(fn, { commit: true })` also sends `COMMIT` with them. An error that PostgreSQL reports for one of the statements still means nothing was written. In four cases a transaction can end committed while the caller gets an error:
 
-A timeout or a lost connection can also hit a transaction whose last statements were sent together with `COMMIT`. The server may still commit them, so the outcome of that transaction is unknown, as it is when a connection is lost after `COMMIT` was sent.
+- A statement in a commit flight succeeds on the server, and a check in the client then fails, for example `t.one()` finding no row. Without pipelining the same check stops `COMMIT`. When a check in the client must decide whether the transaction commits, run that statement in a flight without `commit`.
+- The callback throws after a commit flight succeeded. The transaction stays committed.
+- A timeout or a lost connection hits the transaction after a commit flight was sent. The server may still commit it, so the outcome is unknown, the same as when a connection is lost after `COMMIT` was sent.
+- A cancel request lands exactly on `BEGIN`. The statements sent behind it then run and commit one by one, outside any transaction, and the caller gets the error of `BEGIN`. A plain `BEGIN` doesn't fail otherwise, and Mastra sends no cancel requests.
+
+:::warning
+Don't set `query_timeout` on a pipelined pool. When a query times out, `pg` closes the connection, which fails every other query in flight on it, and leaves the outcome of a commit flight on that connection unknown.
 :::
 
 ### Using an existing pool
