@@ -9,7 +9,8 @@ import { KnowledgePG } from '.';
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const connectionString = process.env.KNOWLEDGE_PG_URL ?? defaultConnectionString;
-const schemaName = 'knowledge_sequence_batch_test';
+// Each run gets its own schema, so two runs against one database never drop each other's tables.
+const schemaName = `knowledge_sequence_batch_${process.pid}_${Date.now().toString(36)}`;
 const pool = new Pool({ connectionString });
 const store = new KnowledgePG({ pool, schemaName });
 const provenance = { author: 'alex' };
@@ -29,9 +30,15 @@ beforeAll(async () => {
   scopeId = scope.id;
 });
 afterAll(async () => {
-  await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
-  await pool.end();
-  Client.prototype.query = query;
+  try {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+  } finally {
+    try {
+      await pool.end();
+    } finally {
+      Client.prototype.query = query;
+    }
+  }
 });
 
 /** Statements sent to the database, BEGIN and COMMIT excluded. */
@@ -100,6 +107,25 @@ describe('PostgreSQL bulk sequence item writes', () => {
       for (const item of items(200, 's')) await store.sequences!.upsertItem({ sequenceId, ...item });
     });
     expect(single).toBeGreaterThan(formula(200) * 10);
+  });
+
+  it('refuses a batch whose earlier mutation PostgreSQL could not store, even when a later one replaces it', async () => {
+    const sequenceId = await sequence('nul-then-valid');
+    const [first] = items(1, 'n');
+    await expect(store.sequences!.upsertItem({ sequenceId, ...first!, body: 'a\u0000b' })).rejects.toThrow();
+    for (const bad of [{ body: 'a\u0000b' }, { title: 'a\u0000b' }, { properties: { note: 'a\u0000b' } }]) {
+      await expect(
+        store.sequences!.upsertItems({
+          sequenceId,
+          items: [
+            { ...first!, ...bad },
+            { ...first!, body: 'fine' },
+          ],
+        }),
+      ).rejects.toThrow();
+    }
+    const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(read.items).toEqual([]);
   });
 
   it('removes 200 items in the formula', async () => {

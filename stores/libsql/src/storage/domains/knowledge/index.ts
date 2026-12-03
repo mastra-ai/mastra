@@ -130,11 +130,6 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       this.#sequences = new LibSQLKnowledgeSequences({
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
-        readable: async (id, read) => {
-          // getPage returns a deleted page too; a sequence reads only through a live one.
-          const page = await this.#pages.getPage({ id, read });
-          return !!page && !page.deletedAt;
-        },
       });
     }
   }
@@ -165,8 +160,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   }
 
   override async dangerouslyClearAll(): Promise<void> {
-    await this.#sequences?.clearAll();
-    await this.#pages.clearAll();
+    await this.#pages.clearAll(this.#sequences?.clearTables);
   }
 
   /**
