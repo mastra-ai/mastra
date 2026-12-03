@@ -126,7 +126,20 @@ jobs:
         working-directory: ./e2e-tests/experiment-worker
         run: pnpm install --frozen-lockfile
 
+      # The ~115 MB download usually takes ~20s but can stall with no output until the job times out.
+      # Cap each attempt and retry once; a retry re-extracts every file over a partial download.
       - name: Download E2E registry artifact
+        id: registry_first
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-verdaccio-registry
+          path: ${{ runner.temp }}/mastra-e2e-registry
+
+      - name: Download E2E registry artifact (retry)
+        if: ${{ steps.registry_first.outcome != 'success' }}
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: e2e-verdaccio-registry
@@ -208,7 +221,20 @@ jobs:
         working-directory: ./e2e-tests/monorepo
         run: pnpm install
 
+      # The ~115 MB download usually takes ~20s but can stall with no output until the job times out.
+      # Cap each attempt and retry once; a retry re-extracts every file over a partial download.
       - name: Download E2E registry artifact
+        id: registry_first
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-verdaccio-registry
+          path: ${{ runner.temp }}/mastra-e2e-registry
+
+      - name: Download E2E registry artifact (retry)
+        if: ${{ steps.registry_first.outcome != 'success' }}
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: e2e-verdaccio-registry
@@ -262,14 +288,37 @@ jobs:
         uses: ./.github/actions/setup-pnpm-node
 
       # npm import needs only the registry, not the build, so it runs first.
+      # The ~115 MB download usually takes ~20s but can stall with no output until the job times out.
+      # Cap each attempt and retry once; a retry re-extracts every file over a partial download.
       - name: Download E2E registry artifact
-        id: registry
+        id: registry_first
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: e2e-verdaccio-registry
           path: ${{ runner.temp }}/mastra-e2e-registry
+
+      - name: Download E2E registry artifact (retry)
+        id: registry_retry
+        if: ${{ !cancelled() && steps.registry_first.outcome != 'success' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-verdaccio-registry
+          path: ${{ runner.temp }}/mastra-e2e-registry
+
+      # Later steps read steps.registry.outcome: success when either attempt succeeded.
+      - name: Check E2E registry artifact
+        id: registry
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: '[ "$FIRST" = success ] || [ "$RETRY" = success ]'
+        env:
+          FIRST: ${{ steps.registry_first.outcome }}
+          RETRY: ${{ steps.registry_retry.outcome }}
 
       - name: 'E2E npm import: install e2e test dependencies'
         id: npm_import_install
@@ -490,7 +539,20 @@ jobs:
         working-directory: ./e2e-tests/_local-registry-setup
         run: pnpm install --frozen-lockfile
 
+      # The ~115 MB download usually takes ~20s but can stall with no output until the job times out.
+      # Cap each attempt and retry once; a retry re-extracts every file over a partial download.
       - name: Download E2E registry artifact
+        id: registry_first
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-verdaccio-registry
+          path: ${{ runner.temp }}/mastra-e2e-registry
+
+      - name: Download E2E registry artifact (retry)
+        if: ${{ steps.registry_first.outcome != 'success' }}
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: e2e-verdaccio-registry
