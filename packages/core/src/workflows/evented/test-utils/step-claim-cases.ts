@@ -8,6 +8,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import type { MastraStorage } from '../../../storage';
+import { WorkflowsStorage } from '../../../storage/domains/workflows/base';
 import type { WorkflowRunHeader } from '../../../storage/domains/workflows/journal';
 import { createStep, createWorkflow } from '..';
 
@@ -148,6 +149,55 @@ async function endRunBeforeClaim(storage: MastraStorage, endedStatus: 'success' 
   }
 }
 
+/**
+ * Runs `first` then `second` on storage v2 and returns the store's reads of `first`'s stored result
+ * (`loadWorkflowRunSteps` calls naming it), and how `second`'s start marked `first`. With
+ * `via: 'default'`, `appendWorkflowRunEntriesContinuing` runs the base class default on the same
+ * store, as on a store that doesn't override it.
+ */
+async function predecessorReadsFor(storage: MastraStorage, via: 'store' | 'default') {
+  const step = (id: string) =>
+    createStep({ id, inputSchema: Num, outputSchema: Num, execute: async ({ inputData }) => inputData });
+  const workflow = createWorkflow({
+    id: `step-claim-predecessor-${via}`,
+    inputSchema: Num,
+    outputSchema: Num,
+    options: { storageVersion: 2 },
+  })
+    .then(step('first'))
+    .then(step('second'))
+    .commit();
+
+  const store = (await storage.getStore('workflows'))!;
+  const reads = vi.spyOn(store, 'loadWorkflowRunSteps');
+  const continuing = vi.spyOn(store, 'appendWorkflowRunEntriesContinuing');
+  if (via === 'default') {
+    continuing.mockImplementation(args =>
+      WorkflowsStorage.prototype.appendWorkflowRunEntriesContinuing.call(store, args),
+    );
+  }
+  const mastra = new Mastra({ logger: false, storage, workflows: { wf: workflow }, pubsub: new EventEmitterPubSub() });
+  await mastra.startWorkers();
+  try {
+    const run = await workflow.createRun();
+    expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'success' });
+    const stored = await store.loadWorkflowRun({
+      workflowName: workflow.id,
+      runId: run.runId,
+      successfulSteps: 'full',
+    });
+    return {
+      predecessorReads: reads.mock.calls.filter(([args]) => args.stepIds.includes('first')).length,
+      continued: continuing.mock.calls.map(([args]) => args.continued),
+      first: stored!.steps.first,
+    };
+  } finally {
+    await mastra.stopWorkers();
+    reads.mockRestore();
+    continuing.mockRestore();
+  }
+}
+
 export function describeStepClaimCases({
   getStorage,
   stepGuards,
@@ -192,5 +242,23 @@ export function describeStepClaimCases({
         expect(stored.status).toBe(endedStatus);
       },
     );
+
+    // A step's start marks its predecessor continued. The dispatch holds the predecessor as a stub,
+    // and its stored result used to be loaded only to be written back marked.
+    describe.skipIf(!stepGuards)('marking the predecessor when a step starts', () => {
+      it('does not read the predecessor stored result on a store that marks it itself', async () => {
+        const { predecessorReads, continued, first } = await predecessorReadsFor(getStorage(), 'store');
+        expect(predecessorReads).toBe(0);
+        expect(continued).toEqual([{ stepId: 'first', eventId: first!.metadata!.startedBy }]);
+        expect(first).toMatchObject({ status: 'success', output: { n: 0 }, metadata: { __continuationStarted: true } });
+      });
+
+      it('reads it once through the default of a store that does not', async () => {
+        const { predecessorReads, continued, first } = await predecessorReadsFor(getStorage(), 'default');
+        expect(continued).toEqual([{ stepId: 'first', eventId: first!.metadata!.startedBy }]);
+        expect(predecessorReads).toBe(1);
+        expect(first).toMatchObject({ status: 'success', output: { n: 0 }, metadata: { __continuationStarted: true } });
+      });
+    });
   });
 }
