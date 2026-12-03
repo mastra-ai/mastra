@@ -19,6 +19,7 @@ import {
 import { getRequestContextInputSource } from '../request-context/input-source';
 import type { MastraModelOutput } from '../stream/base/output';
 import { getChunkProducedAt } from '../stream/base/produced-at';
+import { ToolCallRepeats } from '../stream/base/tool-call-repeats';
 import { isSignalChunkExcluded } from '../stream/signal-exclusions';
 import { stripModelSnapshots } from '../stream/strip-model-snapshots';
 import { ChunkFrom } from '../stream/types';
@@ -2723,6 +2724,9 @@ export class AgentThreadStreamRuntime {
           return;
         }
         this.#retireRunEndedElsewhere(state, resolvedPubSub, key, data.runId, data.streamId);
+        // The process that ended a produced run ends its stream while this process may still read it. Its queued
+        // work starts when the local record ends, from the local completion handler, as for a relayed run.
+        if (data.type === 'run-completed' && this.#isLiveLocalProducedStream(state, data.streamId)) return;
         const lostStreamId = subscription.successorRunIds.get(data.runId);
         // The lost segment ended but the run goes on elsewhere: its forwards stay held so its admission settles them.
         if (lostStreamId !== undefined && data.streamId === lostStreamId) return;
@@ -2867,6 +2871,17 @@ export class AgentThreadStreamRuntime {
   }
 
   /** The thread's active run, when it is one this runtime is running. */
+  /**
+   * Whether `streamId` is a produced stream this process registered and still reads. Its end comes from the process
+   * that ended the run, possibly before this process read the rest of it, so process-wide thread state (the active
+   * run, the suspension, queued work) waits for the local record to end.
+   */
+  #isLiveLocalProducedStream(state: AgentThreadRuntimeState, streamId: string | undefined): boolean {
+    if (streamId === undefined) return false;
+    const record = state.threadRunsByStreamId.get(streamId);
+    return record?.produced === true && record.lifecycle !== 'completed';
+  }
+
   #localActiveRunId(state: AgentThreadRuntimeState, key: string): string | undefined {
     const runId = state.activeThreadRunIds.get(key);
     return runId !== undefined && state.threadKeysByRunId.get(runId) === key && state.threadRunsById.has(runId)
@@ -8859,6 +8874,10 @@ export class AgentThreadStreamRuntime {
 
     const localStreamIds = new Set<string>();
     const replayedStreamIds = new Set<string>();
+    /** Streams that ended (completed, aborted, failed, discarded) or that a tripwire part closed. */
+    const endedStreamIds = new Set<string>();
+    /** Per remote stream, which tool calls a reader shows (see {@link ToolCallRepeats}). */
+    const toolCallRepeatsByStreamId = new Map<string, ToolCallRepeats>();
     // Replayed runs whose origin no longer holds the thread lease (the run is
     // terminal or its process died). Their parts are buffered instead of being
     // yielded live: a retained backend replays every run's chunks to a fresh
@@ -9296,6 +9315,12 @@ export class AgentThreadStreamRuntime {
         return;
       }
       if (data.type === 'stream-part') {
+        // A stream this process registered reaches its subscribers here through the local buffer. A produced stream's
+        // parts also come back from the processes that produced them, named by their execution, not this runtime.
+        if (localStreamIds.has(data.streamId) || state.threadRunsByStreamId.has(data.streamId)) return;
+        // A stream that ended, or that a tripwire part closed, takes nothing more: a late part would start the run
+        // again for this subscriber, and a reader shows nothing of a stream after its tripwire.
+        if (endedStreamIds.has(data.streamId)) return;
         if (supersededStreamIds.has(data.streamId)) return;
         if (
           data.sourceId === this.#id &&
@@ -9334,6 +9359,12 @@ export class AgentThreadStreamRuntime {
           remoteRun = remoteRuns.get(data.streamId);
           if (!remoteRun) return;
         }
+        // A produced stream reaches followers as each step published it, without the reader in between that shows a
+        // tool call once: a redelivered or retried step repeats its calls. The reader's own rule drops them here. A
+        // relayed stream is already filtered by it, and the rule changes nothing a second time.
+        let repeats = toolCallRepeatsByStreamId.get(data.streamId);
+        if (!repeats) toolCallRepeatsByStreamId.set(data.streamId, (repeats = new ToolCallRepeats()));
+        if (!repeats.accept(data.part)) return;
         stampPartProducedAt(data.part, data.producedAt ?? new Date(event.createdAt ?? Date.now()).getTime());
         const typedPart = data.part as { type?: string } | undefined;
         if (typedPart?.type === 'tool-call-approval' || typedPart?.type === 'tool-call-suspended') {
@@ -9341,12 +9372,14 @@ export class AgentThreadStreamRuntime {
         } else {
           remoteRunSuspensionPrompts.delete(data.streamId);
         }
+        if (typedPart?.type === 'tripwire') endedStreamIds.add(data.streamId);
         remoteRun.parts.push(data.part);
         while (remoteRun.waiters.length) remoteRun.waiters.shift()?.();
         return;
       }
       if (data.type === 'run-failed') {
         const eventStreamId = resolveTerminalEventStreamId(data.runId, data.type, data.streamId);
+        endedStreamIds.add(eventStreamId);
         stopRemoteRunLeaseWatch(eventStreamId);
         remoteRunSuspensionPrompts.delete(eventStreamId);
         clearActiveIfCurrent(data.runId, data.streamId);
@@ -9380,6 +9413,7 @@ export class AgentThreadStreamRuntime {
         return;
       }
       if (data.type === 'run-discarded') {
+        endedStreamIds.add(data.streamId);
         discardStream(data.runId, data.streamId);
         // The control-channel drain ran before discardStream released the run, so it found the thread busy.
         await this.#drainPendingIdleSignals(state, resolvedPubSub, key, data.runId);
@@ -9387,6 +9421,11 @@ export class AgentThreadStreamRuntime {
       }
       if (data.type === 'run-completed' || data.type === 'run-aborted' || data.type === 'run-suspended') {
         const eventStreamId = resolveTerminalEventStreamId(data.runId, data.type, data.streamId);
+        if (data.type !== 'run-suspended') endedStreamIds.add(eventStreamId);
+        // The run's producers end or park a produced stream this process registered while it may still be reading it.
+        // Only the outcome is kept, and yielded after the stream's parts; the thread's active run, its suspension and
+        // queued work change when the local record ends or parks, as for a relayed run.
+        const localLive = data.type !== 'run-aborted' && this.#isLiveLocalProducedStream(state, eventStreamId);
         stopRemoteRunLeaseWatch(eventStreamId);
         remoteRunSuspensionPrompts.delete(eventStreamId);
         const deferredRecord = deferredRunsByStreamId.get(eventStreamId);
@@ -9449,15 +9488,17 @@ export class AgentThreadStreamRuntime {
         if (data.type === 'run-suspended' && !suspendedRunEnded) {
           suspendedStreamIdsByRunId.set(data.runId, eventStreamId);
           noteRunHalf(data.runId);
-          state.suspendedRunIds.add(data.runId);
-          const record = state.threadRunsByStreamId.get(eventStreamId) ?? state.threadRunsById.get(data.runId);
-          if (record) record.lifecycle = 'suspended';
-          // Queued work held here for a run parked in another process may be what that run waits for. (#30190, #32093)
-          this.#requestParkedRunReleaseElsewhere(state, resolvedPubSub, key);
-        } else {
+          if (!localLive) {
+            state.suspendedRunIds.add(data.runId);
+            const record = state.threadRunsByStreamId.get(eventStreamId) ?? state.threadRunsById.get(data.runId);
+            if (record) record.lifecycle = 'suspended';
+            // Queued work held here for a run parked in another process may be what that run waits for. (#30190, #32093)
+            this.#requestParkedRunReleaseElsewhere(state, resolvedPubSub, key);
+          }
+        } else if (!localLive) {
           clearActiveIfCurrent(data.runId, data.streamId);
         }
-        if (data.type !== 'run-suspended' || suspendedRunEnded) {
+        if ((data.type !== 'run-suspended' || suspendedRunEnded) && !localLive) {
           this.#clearSuspendedRun(state, data.runId);
         }
         const remoteRun = remoteRuns.get(eventStreamId);
@@ -9497,7 +9538,7 @@ export class AgentThreadStreamRuntime {
         if (data.type !== 'run-suspended') parkedPromptRunIds.delete(data.runId);
         // An abort is not completion: the owner still needs to finish and drain
         // pending signals before idle messages can start.
-        if (data.type === 'run-completed') {
+        if (data.type === 'run-completed' && !localLive) {
           await this.#drainPendingIdleSignals(state, resolvedPubSub, key, data.runId);
         }
         if (data.type !== 'run-suspended' || !suspendedRunEnded) {
