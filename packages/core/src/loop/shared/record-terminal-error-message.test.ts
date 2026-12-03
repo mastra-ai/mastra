@@ -259,6 +259,20 @@ describe('the public form of an error, shared by history, subscribers and the wi
     expect(JSON.stringify(sentAgain)).toBe(JSON.stringify(saved));
   });
 
+  it("keeps the body's explanation when the error's own reason only repeats the fallback message", () => {
+    const error = Object.assign(new Error(''), {
+      reason: 'Unknown error',
+      statusCode: 503,
+      responseBody: '{"error":{"message":"Service overloaded"}}',
+    });
+
+    const saved = toPersistedErrorIdentity(error);
+    const sentAgain = toPersistedErrorIdentity(JSON.parse(JSON.stringify(saved)));
+
+    expect(saved.reason).toBe('Service overloaded');
+    expect(JSON.stringify(sentAgain)).toBe(JSON.stringify(saved));
+  });
+
   it("keeps a Mastra error's id, domain and category, but not its details or the model call it wraps", () => {
     const error = new MastraError(
       {

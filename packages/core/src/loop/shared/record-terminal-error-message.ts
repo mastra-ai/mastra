@@ -102,17 +102,19 @@ export function toPersistedErrorIdentity(error: unknown): MastraErrorPart['error
     return { name: FALLBACK_ERROR_NAME, message: FALLBACK_ERROR_MESSAGE };
   }
 
+  const message = readErrorField(error, 'message') ?? FALLBACK_ERROR_MESSAGE;
   const fields: MastraErrorPart['error'] = {
     name: readErrorField(error, 'name') ?? FALLBACK_ERROR_NAME,
-    message: readErrorField(error, 'message') ?? FALLBACK_ERROR_MESSAGE,
+    message,
     ...readPublicCodes(error),
     ...readSavedFacts(error),
     ...readProviderErrorDetails(error),
-    ...providerErrorFacts(error),
+    ...providerErrorFacts(error, message),
   };
   // Written in one fixed order: the same failure is reduced more than once (history saves it from the raw error, a
   // server reduces the broadcast copy again), and clients compare the parts by their JSON. A reason that repeats the
-  // final message, the fallback included, is left out: the second pass can't tell it from the message.
+  // final message, the fallback included, is left out, and a provider's next reason takes its place: the second pass
+  // can't tell it from the message.
   return {
     name: fields.name,
     message: fields.message,

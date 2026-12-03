@@ -206,23 +206,26 @@ function transientKindFromWording(evidence: string): ProviderFailureKind | undef
   return undefined;
 }
 
-/** The JSON-safe facts worth carrying next to a failure's name and message, on the wire and in history. */
-export function providerErrorFacts(error: unknown): ProviderErrorFacts {
+/**
+ * The JSON-safe facts worth carrying next to a failure's name and message, on the wire and in history. A reason that
+ * repeats `savedMessage`, the message saved beside the facts, gives way to the next one the failure holds.
+ */
+export function providerErrorFacts(error: unknown, savedMessage?: string): ProviderErrorFacts {
   const facts = collectFacts(error);
   const result: ProviderErrorFacts = {};
   if (facts.statusCode !== undefined) result.statusCode = facts.statusCode;
   const codes = [...new Set(facts.codes)];
   if (codes.length > 0) result.codes = codes;
-  const reason = reasonToPersist(error);
+  const reason = reasonToPersist(error, savedMessage);
   if (reason !== undefined) result.reason = capPersistedText(reason);
   return result;
 }
 
-function reasonToPersist(error: unknown): string | undefined {
+function reasonToPersist(error: unknown, savedMessage: string | undefined): string | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
   const reason = producedByProvider(error)
-    ? innermostReason(error, 0)
-    : reasonBehindCause(readField(error, 'cause'), 1);
+    ? innermostReason(error, 0, savedMessage)
+    : reasonBehindCause(readField(error, 'cause'), 1, savedMessage);
   const alreadySaved = ['message', 'responseBody'].some(field => {
     const saved = readField(error, field);
     return typeof saved === 'string' && saved.trim() === reason;
@@ -265,44 +268,45 @@ function nonBlank(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-function innermostReason(error: unknown, depth: number): string | undefined {
+/** Every candidate ends as a string, where one that repeats `except` is passed over for the next. */
+function innermostReason(error: unknown, depth: number, except?: string): string | undefined {
   if (depth > MAX_OBJECT_DEPTH || error === null || error === undefined) return undefined;
   if (typeof error === 'string') {
     const trimmed = error.trim();
     const parsed = parseJsonObject(trimmed);
-    if (parsed !== undefined) return innermostReason(parsed, depth);
-    return !trimmed || HTTP_REASON_PHRASE.test(trimmed) ? undefined : trimmed;
+    if (parsed !== undefined) return innermostReason(parsed, depth, except);
+    return !trimmed || HTTP_REASON_PHRASE.test(trimmed) || trimmed === except ? undefined : trimmed;
   }
   if (typeof error !== 'object') return undefined;
   for (const key of ['reason', 'detail']) {
     const own = readField(error, key);
-    const ownReason = typeof own === 'string' ? innermostReason(own, depth) : undefined;
+    const ownReason = typeof own === 'string' ? innermostReason(own, depth, except) : undefined;
     if (ownReason && ownReason !== readField(error, 'message')) return ownReason;
   }
   for (const key of ['error', 'response', 'data']) {
-    const nested = innermostReason(readField(error, key), depth + 1);
+    const nested = innermostReason(readField(error, key), depth + 1, except);
     if (nested) return nested;
   }
   const body = readField(error, 'responseBody');
-  const bodyReason = typeof body === 'string' ? bodyExplanation(body, depth) : undefined;
+  const bodyReason = typeof body === 'string' ? bodyExplanation(body, depth, except) : undefined;
   if (bodyReason) return bodyReason;
-  const causeReason = reasonBehindCause(readField(error, 'cause'), depth + 1);
+  const causeReason = reasonBehindCause(readField(error, 'cause'), depth + 1, except);
   if (causeReason) return causeReason;
   const message = readField(error, 'message');
-  return typeof message === 'string' ? innermostReason(message, depth) : undefined;
+  return typeof message === 'string' ? innermostReason(message, depth, except) : undefined;
 }
 
-function bodyExplanation(body: string, depth: number): string | undefined {
+function bodyExplanation(body: string, depth: number, except: string | undefined): string | undefined {
   const parsed = parseJsonObject(body);
-  if (parsed !== undefined) return innermostReason(parsed, depth);
-  return MARKUP_OR_JSON.test(body) ? undefined : innermostReason(body, depth);
+  if (parsed !== undefined) return innermostReason(parsed, depth, except);
+  return MARKUP_OR_JSON.test(body) ? undefined : innermostReason(body, depth, except);
 }
 
 // Walks wrapping causes to the first the provider produced, an HTTP response or a stream error frame; any other cause stays out of history.
-function reasonBehindCause(cause: unknown, depth: number): string | undefined {
+function reasonBehindCause(cause: unknown, depth: number, except: string | undefined): string | undefined {
   if (depth > MAX_OBJECT_DEPTH || typeof cause !== 'object' || cause === null) return undefined;
-  if (producedByProvider(cause)) return innermostReason(cause, depth);
-  return reasonBehindCause(readField(cause, 'cause'), depth + 1);
+  if (producedByProvider(cause)) return innermostReason(cause, depth, except);
+  return reasonBehindCause(readField(cause, 'cause'), depth + 1, except);
 }
 
 function producedByProvider(value: object): boolean {
