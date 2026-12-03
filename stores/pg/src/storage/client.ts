@@ -958,15 +958,16 @@ export class PinnedClientAdapter implements DbClient {
         this.#rollbackError = error;
         throw error;
       }
-      const txClient = new TransactionClient(this.pinnedClient, options?.deadlineAt);
+      // init() runs through this adapter, off the hot path: its flights stay one statement at a time.
+      const txClient = new TransactionClient(this.pinnedClient, options?.deadlineAt, undefined, { sequential: true });
       try {
         const result = await callback(txClient);
         await txClient.drain();
-        txClient.assertWithinDeadline();
-        assertCommitted(await this.pinnedClient.query('COMMIT'));
+        await commit(this.pinnedClient, txClient);
         return result;
       } catch (error) {
         await txClient.drain().catch(() => undefined);
+        if (await endedByFlight(txClient)) throw error;
         try {
           await this.pinnedClient.query('ROLLBACK');
         } catch (rollbackError) {
