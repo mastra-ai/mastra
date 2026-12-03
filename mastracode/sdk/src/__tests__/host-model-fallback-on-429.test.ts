@@ -83,12 +83,13 @@ async function startSession(initialRoute?: readonly ModelFallback[]) {
       models: { activeModelPackId: null, modeDefaults: { build: PRIMARY, plan: PRIMARY } },
     }),
   );
+  const storage = new LibSQLStore({ id: 'host-fallback', url: `file:${path.join(directory, 'mastra.db')}` });
   const code = await createMastraCode({
     cwd: directory,
     homeDir: directory,
     configDir: '.mastracode-test',
     settingsPath,
-    storage: new LibSQLStore({ id: 'host-fallback', url: `file:${path.join(directory, 'mastra.db')}` }),
+    storage,
     storageBackend: 'libsql',
     pubsub: new EventEmitterPubSub(),
     disableMcp: true,
@@ -139,7 +140,7 @@ async function startSession(initialRoute?: readonly ModelFallback[]) {
   const setRoute = (next: readonly ModelFallback[]) => {
     route = next;
   };
-  return { session, send, savedHops, lastReply, errors, infos, pendingMarkers, setRoute };
+  return { session, send, savedHops, lastReply, errors, infos, pendingMarkers, setRoute, storage };
 }
 
 describe('a Factory session whose model is rate-limited, with a host fallback configured', () => {
@@ -178,6 +179,38 @@ describe('a Factory session whose model is rate-limited, with a host fallback co
     expect(errors).toEqual([]);
     expect(await lastReply()).toBe('Still on the fallback');
     expect(turnCalls()).toEqual(['/v1/responses 200']);
+  });
+
+  it('still records the hop and finishes on the fallback when the thread refuses the fallback record', async () => {
+    mock.on({ model: /claude/ }, ANTHROPIC_RATE_LIMIT);
+    mock.on({ model: /gpt/ }, { content: 'Reviewed on the fallback' });
+    const { send, savedHops, lastReply, errors, storage } = await startSession([
+      { modelId: PRIMARY },
+      { modelId: FALLBACK },
+    ]);
+    const memory = (await storage.getStore('memory'))!;
+    const saveThread = memory.saveThread.bind(memory);
+    const refusedWrites: unknown[] = [];
+    vi.spyOn(memory, 'saveThread').mockImplementation(async args => {
+      const record = args.thread.metadata?.[MODEL_FALLBACK_STATE_KEY];
+      if (!record) return saveThread(args);
+      refusedWrites.push(record);
+      throw new Error('Storage is unavailable');
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await send('Review the diff.');
+
+    expect(errors).toEqual([]);
+    expect(await lastReply()).toBe('Reviewed on the fallback');
+    expect(turnCalls()).toEqual(['/v1/messages 429', '/v1/responses 200']);
+    expect(refusedWrites).toEqual([expect.objectContaining({ toEntryId: FALLBACK })]);
+    expect(await savedHops()).toEqual([
+      expect.objectContaining({
+        from: { entryId: PRIMARY, label: PRIMARY },
+        to: { entryId: FALLBACK, label: FALLBACK },
+      }),
+    ]);
   });
 
   it('goes back to the route primary when the fallback fails on the next turn', async () => {

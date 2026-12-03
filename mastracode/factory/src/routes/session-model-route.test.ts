@@ -13,7 +13,11 @@ import {
 import type { SessionModelApp } from './__tests__/session-model-test-fixture.js';
 import type { ModelCatalog } from './config.js';
 
-function liveSession({ threadId = 'chat-thread', failSwitch = false } = {}) {
+function liveSession({
+  threadId = 'chat-thread',
+  failSwitch = false,
+  failingSettings = [],
+}: { threadId?: string; failSwitch?: boolean; failingSettings?: string[] } = {}) {
   const settings = new Map<string, unknown>();
   const switches: unknown[] = [];
   const session = {
@@ -29,6 +33,7 @@ function liveSession({ threadId = 'chat-thread', failSwitch = false } = {}) {
       getById: async (input: { threadId: string }) =>
         input.threadId === threadId ? { metadata: Object.fromEntries(settings) } : null,
       setSettingOn: async ({ key, value }: { threadId: string; key: string; value: unknown }) => {
+        if (failingSettings.includes(key)) throw new Error('Storage is unavailable');
         settings.set(key, value);
       },
     },
@@ -143,6 +148,18 @@ describe('PUT /web/config/session-model', () => {
     const failed = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
     expect(failed.status).toBe(500);
     expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'model' });
+  });
+
+  it('keeps the previous pick when the fallback record cannot be cleared', async () => {
+    const live = liveSession({ failingSettings: [MODEL_FALLBACK_STATE_KEY] });
+    live.settings.set('factoryModelSelection', { kind: 'model' });
+    const { app } = await setupSessionModelRoutes('user', 'org', live.getSession);
+
+    const failed = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
+
+    expect(failed.status).toBe(500);
+    expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'model' });
+    expect(live.switches).toEqual([]);
   });
 
   it('refuses a session that is not running or runs another thread', async () => {
