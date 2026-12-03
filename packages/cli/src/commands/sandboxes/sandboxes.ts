@@ -82,9 +82,8 @@ export function registerSandboxesCommand(program: Command) {
             return [pair.slice(0, at), pair.slice(at + 1)];
           }),
         );
-        const [executable, ...args] = argv;
-        // Arguments after the first are quoted, so `-- sh -c 'echo $HOME'` runs what was typed.
-        const shellCommand = [executable!, ...args.map(shellQuote)].join(' ');
+        // Every word is quoted, so it runs as typed. Pipes and other shell syntax go through `-- sh -c '…'`.
+        const shellCommand = argv.map(shellQuote).join(' ');
         const platform = await projectClient(opts);
         const result = await platform.sandboxes.exec(sandboxId, shellCommand, {
           ...(opts.cwd ? { cwd: opts.cwd } : {}),

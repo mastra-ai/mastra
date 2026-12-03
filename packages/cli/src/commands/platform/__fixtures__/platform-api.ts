@@ -1,4 +1,4 @@
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -113,8 +113,8 @@ export async function startPlatformApi() {
         // Endless output: the Platform keeps the start and reports the rest was cut, with the command's own exit code.
         else if (program === 'yes') Object.assign(result, { exitCode: 3, stdout: 'y\n'.repeat(4), truncated: true });
         else if (program === 'sleep') {
-          // Never finishes on its own: it's stopped at its timeout, which the CLI must pass.
-          if (!body.timeoutSec) return;
+          // Never finishes on its own, so it needs the timeout the CLI must pass.
+          if (!body.timeoutSec) return send(400, { error: 'sleep needs timeoutSec in this stand-in' });
           await new Promise(resolve => setTimeout(resolve, body.timeoutSec * 1000));
           Object.assign(result, { exitCode: null, timedOut: true });
         } else Object.assign(result, { exitCode: 127, stderr: `${program}: command not found\n` });
@@ -545,7 +545,8 @@ export async function startPlatformApi() {
       }
       const reply = [`${agent.name} here. `, `You asked: ${body.messages}`];
       if (earlier) reply.push(` (earlier you said: ${earlier})`);
-      history?.replies.push(reply.join(''));
+      // Stored at its turn's index, so a failed turn leaves a gap instead of shifting later replies.
+      if (history) history.replies[history.messages.length - 1] = reply.join('');
       for (const text of reply) {
         const chunk = { type: 'text-delta', runId: 'run_1', from: 'AGENT', payload: { id: 't', text } };
         res.write(`data: ${JSON.stringify(chunk)}\n\n`);
@@ -608,7 +609,7 @@ export async function startPlatformApi() {
       }
       if ((m = rest.match(new RegExp(`^/${segment}/([^/]+)$`)))) {
         const row = resources.get(m[1]!);
-        if (!row || row.projectId !== projectId) return send(404, { error: 'Not found' });
+        if (!row || row.projectId !== projectId || row.type !== type) return send(404, { error: 'Not found' });
         if (method === 'DELETE') {
           resources.delete(row.id);
           return send(200, { ok: true });
@@ -684,7 +685,10 @@ const TSX = fileURLToPath(new URL('../../../../node_modules/.bin/tsx', import.me
 /** Runs the real `mastra` entry point the way a user's shell would, signed in to the stand-in Platform. */
 export async function mastraCli(platformUrl: string) {
   const home = await mkdtemp(join(tmpdir(), 'mastra-cli-home-'));
-  const cwd = await mkdtemp(join(tmpdir(), 'mastra-cli-cwd-'));
+  const cwd = await mkdtemp(join(tmpdir(), 'mastra-cli-cwd-')).catch(async error => {
+    await rm(home, { recursive: true, force: true });
+    throw error;
+  });
   const env: Record<string, string> = {
     HOME: home,
     PATH: process.env.PATH ?? '',
@@ -710,6 +714,10 @@ export async function mastraCli(platformUrl: string) {
   return {
     env,
     run,
+    /** Removes the CLI's home and working directories. */
+    async cleanup() {
+      await Promise.all([home, cwd].map(dir => rm(dir, { recursive: true, force: true })));
+    },
     /** Runs with `--json`, expects success, and parses the output. */
     async json<T>(args: string[], extraEnv?: Record<string, string>): Promise<T> {
       const result = await run([...args, '--json'], extraEnv);

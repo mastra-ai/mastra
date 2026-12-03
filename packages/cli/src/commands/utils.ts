@@ -62,7 +62,7 @@ export function wrapAction(fn: (...args: any[]) => Promise<void>): (...args: any
 function errorText(err: Error & { status?: number; body?: unknown }): string {
   if (err.name !== 'MastraClientError' || !err.body || typeof err.body !== 'object') return err.message;
   const { detail, message, error } = err.body as Record<string, unknown>;
-  const reason = [detail, message, error].find(value => typeof value === 'string');
+  const reason = [detail, message, error].find(value => typeof value === 'string' && value.trim() !== '');
   return reason ? `${reason} (HTTP ${err.status})` : err.message;
 }
 

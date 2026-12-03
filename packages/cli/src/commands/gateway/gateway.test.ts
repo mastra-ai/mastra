@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mastraCli, startPlatformApi } from '../platform/__fixtures__/platform-api.js';
 
 let platform: Awaited<ReturnType<typeof startPlatformApi>>;
@@ -9,6 +9,7 @@ beforeAll(async () => {
   platform = await startPlatformApi();
 });
 afterAll(() => platform.close());
+afterEach(() => cli?.cleanup());
 
 beforeEach(async () => {
   cli = await mastraCli(platform.url);

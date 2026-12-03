@@ -18,4 +18,4 @@ mastra sandboxes exec <sandboxId> -- ls -la
 mastra projects delete <projectId> --yes
 ```
 
-Every option is available as a flag, so they run unattended in CI. Deleting a project, Memory instance, or Knowledge instance asks you to confirm unless you pass `--yes`. `mastra agents chat` is an interactive conversation that also reads messages from stdin. Provisioning commands wait until the resource is ready; `memory create`, `knowledge create`, and `filesystems create` take `--no-wait` to return right away. Pass `--json` for machine-readable output (except from `agents chat`).
+Every option is available as a flag, so they run unattended in CI. Deleting a project, Memory instance, or Knowledge instance can't be undone: at a terminal it asks you to confirm, and without a terminal it exits with an error and deletes nothing unless you pass `--yes`. `mastra agents chat` is an interactive conversation that also reads messages from stdin. Provisioning commands wait until the resource is ready; `memory create`, `knowledge create`, and `filesystems create` take `--no-wait` to return right away. Pass `--json` for machine-readable output (except from `agents chat`).

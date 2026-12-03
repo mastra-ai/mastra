@@ -1,5 +1,5 @@
 import { stripVTControlCharacters as plain } from 'node:util';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mastraCli, startPlatformApi } from '../platform/__fixtures__/platform-api.js';
 
 let platform: Awaited<ReturnType<typeof startPlatformApi>>;
@@ -9,6 +9,7 @@ beforeAll(async () => {
   platform = await startPlatformApi();
 });
 afterAll(() => platform.close());
+afterEach(() => cli?.cleanup());
 
 beforeEach(async () => {
   cli = await mastraCli(platform.url);
@@ -192,6 +193,14 @@ describe('mastra agents', () => {
     expect(result.stdout).toContain('Let me ');
     // Just the reason, once: not the agent's own log of the failure as well.
     expect(result.stderr.trim()).toBe('Error: Model provider overloaded');
+
+    // The failed turn has no reply, and the next turn's reply stays with its own question.
+    await cli.run(['agents', 'run', agent.id, 'Are you overloaded?', '--resource', 'user-1', '--thread', 't-1']);
+    await cli.run(['agents', 'run', agent.id, 'Hello again', '--resource', 'user-1', '--thread', 't-1']);
+    const messages = await cli.run(['agents', 'messages', agent.id, 't-1', '--resource', 'user-1']);
+    expect(plain(messages.stdout)).toBe(
+      'user: Are you overloaded?\n\nuser: Hello again\n\nassistant: Support here. You asked: Hello again (earlier you said: Are you overloaded?)',
+    );
   }, 120_000);
 
   it('asks for a project when none is given, set or linked', async () => {

@@ -141,7 +141,17 @@ export function registerDatasetsCommand(program: Command) {
       wrapAction(async (datasetId: string, itemIds: string[], _opts, command: Command) => {
         const opts = options(command);
         const dataset = await (await projectClient(opts)).datasets.get({ id: datasetId });
-        for (const itemId of itemIds) await dataset.deleteItem({ itemId });
+        const deleted: string[] = [];
+        for (const itemId of itemIds) {
+          try {
+            await dataset.deleteItem({ itemId });
+          } catch (error) {
+            // Deletes aren't rolled back, so say which went through before the error is printed.
+            if (deleted.length) console.error(`Deleted ${deleted.join(', ')} before ${itemId} failed.`);
+            throw error;
+          }
+          deleted.push(itemId);
+        }
         print(
           opts,
           { datasetId, deleted: itemIds },

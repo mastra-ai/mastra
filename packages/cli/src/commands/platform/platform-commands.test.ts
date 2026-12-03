@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mastraCli, startPlatformApi } from './__fixtures__/platform-api.js';
 
 let platform: Awaited<ReturnType<typeof startPlatformApi>>;
@@ -9,6 +9,7 @@ beforeAll(async () => {
   platform = await startPlatformApi();
 });
 afterAll(() => platform.close());
+afterEach(() => cli?.cleanup());
 
 beforeEach(async () => {
   cli = await mastraCli(platform.url);
@@ -70,13 +71,14 @@ describe('provisioning commands', () => {
   }, 60_000);
 
   it('scopes a Memory instance to the environment named by --env', async () => {
-    const production = platform.environments.find(e => e.projectId === projectId && e.slug === 'production')!;
-    const memory = await cli.json<{ id: string }>(['memory', 'create', 'notes', '--env', 'production']);
-    expect(platform.resources.get(memory.id)?.environmentId).toBe(production.id);
+    const staging = { id: 'env_staging', projectId, name: 'Staging', slug: 'staging', type: 'staging' };
+    platform.environments.push(staging);
+    const memory = await cli.json<{ id: string }>(['memory', 'create', 'notes', '--env', 'staging']);
+    expect(platform.resources.get(memory.id)?.environmentId).toBe(staging.id);
 
-    const missing = await cli.run(['memory', 'create', 'notes', '--env', 'staging']);
+    const missing = await cli.run(['memory', 'create', 'notes', '--env', 'qa']);
     expect(missing.exitCode).toBe(1);
-    expect(missing.stderr.trim()).toBe('Error: Environment staging not found');
+    expect(missing.stderr.trim()).toBe('Error: Environment qa not found');
   }, 120_000);
 
   // Deleting an instance deletes its database too, and neither can be restored.
@@ -117,6 +119,9 @@ describe('mastra sandboxes', () => {
     // Arguments reach the sandbox's shell quoted, as they were typed.
     await cli.run(['sandboxes', 'exec', sandbox.id, '--', 'echo', "it's $HOME"]);
     expect(platform.commands.at(-1)?.command).toBe(`echo 'it'\\''s $HOME'`);
+    // The program is quoted too, so a path with a space stays one word.
+    await cli.run(['sandboxes', 'exec', sandbox.id, '--', '/opt/my tools/run', '--fast']);
+    expect(platform.commands.at(-1)?.command).toBe(`'/opt/my tools/run' --fast`);
 
     await cli.json(['sandboxes', 'destroy', sandbox.id]);
     expect(platform.sandboxes.get(sandbox.id)?.status).toBe('destroyed');

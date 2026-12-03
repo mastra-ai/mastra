@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mastraCli, startPlatformApi } from '../platform/__fixtures__/platform-api.js';
 
 let platform: Awaited<ReturnType<typeof startPlatformApi>>;
@@ -14,6 +14,7 @@ beforeAll(async () => {
   platform = await startPlatformApi();
 });
 afterAll(() => platform.close());
+afterEach(() => cli?.cleanup());
 
 beforeEach(async () => {
   cli = await mastraCli(platform.url);
@@ -129,6 +130,12 @@ describe('mastra datasets', () => {
       String(before),
     ]);
     expect(earlier.items.map(item => item.id)).toEqual(stored.map(item => item.id));
+
+    // Deletes already made stay made, so a later failure says which went through.
+    const partial = await cli.run(['datasets', 'items', 'delete', id, stored[1]!.id, 'item_nope']);
+    expect(partial.exitCode).toBe(1);
+    expect(partial.stderr).toContain(`Deleted ${stored[1]!.id} before item_nope failed.`);
+    expect((await cli.json<{ items: unknown[] }>(['datasets', 'items', 'list', id])).items).toEqual([]);
 
     expect(await cli.json(['datasets', 'show', id])).toMatchObject({
       id,

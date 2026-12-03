@@ -355,7 +355,7 @@ async function restoreEnvironmentAction(envId: string, options?: { project?: str
   const project = await resolveProject(token, orgId, options?.project);
   const environment = await restoreEnvironment(token, orgId, project.id, envId);
   if (options?.json) {
-    console.info(JSON.stringify(environment, null, 2));
+    console.info(JSON.stringify(toPublicEnvironment(environment), null, 2));
     return;
   }
   console.info(`Environment ${environment.name} (${environment.slug}) restored.`);

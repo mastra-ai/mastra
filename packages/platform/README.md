@@ -115,7 +115,7 @@ const { envVars } = await project.databases.connection(database.id);
 const files = await project.filesystems.create({ environmentId: production.id, name: 'uploads' });
 ```
 
-Creating Memory instances, Knowledge instances, and databases requires the `admin` role. The `mastra projects`, `mastra agents`, `mastra memory`, `mastra knowledge`, `mastra filesystems`, and `mastra sandboxes` [CLI commands](https://mastra.ai/reference/cli/mastra#mastra-platform-commands) expose the same operations from the terminal.
+Creating Memory instances, Knowledge instances, and databases requires the `admin` role. The `mastra projects`, `mastra agents`, `mastra memory`, `mastra knowledge`, `mastra filesystems`, and `mastra sandboxes` [CLI commands](https://mastra.ai/reference/cli/mastra#mastra-platform-commands) manage those resources from the terminal, and [`mastra env db`](https://mastra.ai/reference/cli/mastra#mastra-env-db) manages databases.
 
 ### Environments
 
