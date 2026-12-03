@@ -160,8 +160,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
   }
 
   override async dangerouslyClearAll(): Promise<void> {
-    await this.#sequences?.clearAll();
-    await this.#pages.clearAll();
+    await this.#pages.clearAll(this.#sequences?.clearTables);
   }
 
   /**

@@ -466,9 +466,20 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   }
 
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity, links). */
-  async clearAll(): Promise<void> {
+  /** `alsoClear` empties in the same transaction, so either every table clears or none does. */
+  async clearAll(alsoClear: string[] = []): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.links, T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.pages]) {
+      for (const table of [
+        ...alsoClear,
+        T.links,
+        T.activity,
+        T.pinAudiences,
+        T.pins,
+        T.mentions,
+        T.stamps,
+        T.notes,
+        T.pages,
+      ]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
       // seq starts again at 1, so positions held from before must be refused, not resumed.

@@ -2556,11 +2556,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   /** Deletes every row but keeps the tables and the schema-version marker. */
-  async clearAll(): Promise<void> {
+  /** `alsoClear` (qualified names) go in the same `TRUNCATE`, so either every table clears or none does. */
+  async clearAll(alsoClear: string[] = []): Promise<void> {
     const t = PG_KNOWLEDGE_PAGES_TABLES;
-    const tables = [t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages]
-      .map(name => this.#q(name))
-      .join(', ');
+    const tables = [
+      ...alsoClear,
+      ...[t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages].map(name => this.#q(name)),
+    ].join(', ');
     await this.#client.query(`TRUNCATE ${tables}`);
   }
 

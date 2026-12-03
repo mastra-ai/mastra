@@ -156,8 +156,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     await this.#client.query(`DROP TABLE IF EXISTS ${this.#t.items}, ${this.#t.sequences}`);
   }
 
-  async clearAll(): Promise<void> {
-    await this.#client.query(`TRUNCATE ${this.#t.items}, ${this.#t.sequences}`);
+  /** Qualified table names a clear-all truncates together with the page tables. */
+  get clearTables(): string[] {
+    return [this.#t.items, this.#t.sequences];
   }
 
   /** Locks the sequence row, refusing when it isn't a live sequence; returns what it was marked with. */
@@ -297,6 +298,10 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     from: string | null,
     options: { reposition?: boolean; actor?: string } = {},
   ) {
+    // A database provisioned from an export older than sequences has no sequence tables. Its pages
+    // hold no sequence, so ordinary page writes go on without them.
+    const provisioned = await tx.oneOrNone(`SELECT to_regclass($1) IS NOT NULL AS "ok"`, [this.#t.sequences]);
+    if (!provisioned?.ok) return;
     const page = await tx.oneOrNone(
       `SELECT "parentId", "isScope", "deletedAt", "updatedBy" FROM ${this.#t.pages} WHERE "id" = $1`,
       [pageId],

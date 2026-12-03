@@ -151,12 +151,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return [`DROP TABLE IF EXISTS "${T.items}"`, `DROP TABLE IF EXISTS "${T.sequences}"`];
   }
 
-  async clearAll(): Promise<void> {
-    await this.#transaction(async tx => {
-      await tx.execute(`DELETE FROM "${T.items}"`);
-      await tx.execute(`DELETE FROM "${T.sequences}"`);
-    });
-  }
+  /** Tables a clear-all empties in the same transaction as the page tables. */
+  readonly clearTables: string[] = [`"${T.items}"`, `"${T.sequences}"`];
 
   async #page(tx: Executor, pageId: string): Promise<{ deletedAt: number | null } | undefined> {
     const row = (await tx.execute({ sql: `SELECT deletedAt FROM "${PAGES}" WHERE id = ?`, args: [pageId] })).rows[0];
