@@ -34,7 +34,7 @@ const voice = new DeepgramVoice({
 const audioStream = await voice.speak('Hello, world!')
 
 // Speech-to-Text
-const transcript = await voice.listen(audioStream)
+const { transcript } = await voice.listen(audioStream)
 ```
 
 ## Constructor parameters
@@ -186,7 +186,7 @@ Converts speech to text using the configured listening model.
 ]}
 />
 
-Returns: `Promise<string>`
+Returns: `Promise<object>` with `transcript` (the transcribed text), `words` (word-level results from Deepgram), and `raw` (the full Deepgram response). When `diarize` is `true`, the object also includes `speakerSegments`, a list of `{ word, speaker, start, end }` entries.
 
 ### `getSpeakers()`
 
