@@ -588,11 +588,15 @@ export function createLocalKnowledgeImporterHost(
         if (replayed.digest !== digest) throw conflict('digest_mismatch', 'This seq was committed with other content.');
         return storedReceipt(replayed.receipt);
       }
-      // Sequence items have no store here yet, so the whole flush is refused before anything applies.
+      // Sequences have no store here yet, so a flush with a sequence item or a page op declaring a
+      // sequence is refused whole, before anything applies.
       const pageOps: KnowledgeImporterPageOp[] = [];
       for (const op of body.ops) {
         if (isKnowledgeImporterSequenceOp(op)) {
           throw conflict('unsupported', 'This host takes no sequence items; nothing in the flush was applied.');
+        }
+        if (op.op !== 'remove' && op.item.sequence) {
+          throw conflict('unsupported', 'This host takes no sequence pages; nothing in the flush was applied.');
         }
         pageOps.push(op);
       }
