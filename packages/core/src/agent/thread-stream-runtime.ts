@@ -378,6 +378,14 @@ function sanitizeBroadcastPart(part: unknown, nested = false): unknown {
     return { ...typed, payload: { ...payload, error: toPersistedErrorIdentity(error) } };
   }
 
+  if (typed.type === 'tripwire') {
+    const metadata = payload.metadata as { error?: unknown } | null | undefined;
+    const error = metadata?.error;
+    // A processor can reject with the failure behind it; the rest of its metadata is its own.
+    if (!error || typeof error !== 'object' || (nested && !(error instanceof Error))) return part;
+    return { ...typed, payload: { ...payload, metadata: { ...metadata, error: toPersistedErrorIdentity(error) } } };
+  }
+
   return stripModelSnapshots(part);
 }
 

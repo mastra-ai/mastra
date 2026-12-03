@@ -24,6 +24,19 @@ describe('a forwarded chunk', () => {
     });
   });
 
+  it("rewrites a rejected step's tripwire error in a finish chunk's step summary, keeping its other metadata", () => {
+    const rejectedStep = {
+      content: [],
+      tripwire: { reason: 'Structuring failed', metadata: { error: failedStep.content[0]!.error, attempt: 1 } },
+    };
+    const chunk = { type: 'step-finish', payload: { output: { usage: {}, steps: [rejectedStep] } } };
+
+    expect(toPublicForwardedChunk(chunk).payload.output.steps[0].tripwire).toEqual({
+      reason: 'Structuring failed',
+      metadata: { error: { name: 'AI_APICallError', message: 'Service Unavailable', statusCode: 503 }, attempt: 1 },
+    });
+  });
+
   it("keeps a tool's own value shaped like a step summary as written", () => {
     const report = { steps: [{ content: [{ type: 'tool-error', error: { remaining: 0 } }] }] };
     const chunk = { type: 'tool-output', payload: { toolCallId: 'call-2', output: report } };
