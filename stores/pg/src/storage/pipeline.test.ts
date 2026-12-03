@@ -676,6 +676,79 @@ describe.each([
       expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toEqual([]);
     });
 
+    // The caller catches the refusal and returns: the statements the flight already issued must not commit.
+    it.each([
+      {
+        refusal: 'a value pg would serialize itself',
+        message: /Serialize objects before the flight/,
+        run: (t: TxClient) =>
+          t.flight!(() => [t.none(insert, [1]), t.none(`SELECT $1::jsonb`, [{ not: 'serialized' }])], {
+            commit: true,
+          }),
+      },
+      {
+        refusal: 'a check wrapped around a statement',
+        message: /exactly the promises of the statements/,
+        run: (t: TxClient) =>
+          t.flight!(() => [t.none(insert, [1]), t.one('SELECT 1 AS n').then(() => null)], { commit: true }),
+      },
+      {
+        refusal: 'a nested flight',
+        message: /another flight on the same transaction is open/,
+        run: (t: TxClient) => t.flight!(() => [t.flight!(() => []), t.none(insert, [1])]),
+      },
+      {
+        refusal: 'a statement issued after the flight function returned',
+        message: /A flight is open/,
+        run: (t: TxClient) =>
+          t.flight!(() => [
+            t.none(insert, [1]),
+            (async () => {
+              await t.one('SELECT 1 AS n');
+              await t.none(insert, [2]);
+            })(),
+          ]),
+      },
+      {
+        refusal: 'a flight function that throws after issuing a statement',
+        message: /flight function failed/,
+        run: (t: TxClient) =>
+          t.flight!(() => {
+            void t.none(insert, [1]);
+            throw new Error('flight function failed');
+          }),
+      },
+    ])('rolls back when the caller catches a refusal of $refusal', async ({ message, run }) => {
+      const error = await failure(
+        db.tx(async t => {
+          await run(t).catch(() => undefined);
+          return 'returned normally';
+        }),
+      );
+      expect((error as Error).message).toMatch(message);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent)).not.toContain('COMMIT');
+      expect(sqlOf(sent).at(-1)).toBe('ROLLBACK');
+    });
+
+    it('leaves no unhandled rejection when it refuses a member that rejects later', async () => {
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown) => unhandled.push(reason);
+      process.on('unhandledRejection', listener);
+      try {
+        await failure(
+          db.tx(t =>
+            t.flight!(() => [t.none(insert, [1]), t.one('SELECT 1 WHERE false').then(() => null)], { commit: true }),
+          ),
+        );
+        // Node reports an unhandled rejection after the microtasks that follow it ran.
+        await new Promise(resolve => setImmediate(resolve));
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', listener);
+      }
+    });
+
     it('reports a failure the caller swallowed before it instead of committing', async () => {
       const error = await failure(
         db.tx(async t => {

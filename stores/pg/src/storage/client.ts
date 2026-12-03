@@ -706,14 +706,18 @@ export class TransactionClient implements TxClient {
     if (this.#flightCommit) throw new Error('A commit flight ended this transaction; it takes no more statements.');
     const flight = this.#flight;
     if (flight && !flight.accepting) {
-      throw new Error(
-        'A flight is open on this transaction: until it settles, only the statements its function issues synchronously can run.',
+      throw this.#refuse(
+        new Error(
+          'A flight is open on this transaction: until it settles, only the statements its function issues synchronously can run.',
+        ),
       );
     }
     // pg refuses values that are not an array on the client side, without telling the server.
     if (flight?.commit && ((values !== undefined && !Array.isArray(values)) || !isSerialized(values))) {
-      throw new Error(
-        'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
+      throw this.#refuse(
+        new Error(
+          'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
+        ),
       );
     }
     const result = flight?.direct
@@ -762,7 +766,9 @@ export class TransactionClient implements TxClient {
       return Promise.reject(new Error('A commit flight ended this transaction; it takes no more flights.'));
     }
     if (this.#flight) {
-      return Promise.reject(new Error('A flight cannot start while another flight on the same transaction is open.'));
+      return Promise.reject(
+        this.#refuse(new Error('A flight cannot start while another flight on the same transaction is open.')),
+      );
     }
     if (options?.commit && this.#openSavepoints > 0) {
       return Promise.reject(
@@ -788,7 +794,7 @@ export class TransactionClient implements TxClient {
     // A failure kept from before the flight refuses the commit, and stays kept: a caller that catches
     // this too still gets the rollback from tx's drain(), as without flights.
     if (flight.commit && this.#error) throw this.#error.value;
-    let members: T;
+    let members: T | undefined;
     let committing: Promise<CommitReply> | undefined;
     flight.accepting = true;
     try {
@@ -798,6 +804,13 @@ export class TransactionClient implements TxClient {
         // With pipelining, COMMIT goes with the statements; the server answers it with ROLLBACK when one failed.
         if (flight.direct) committing = this.#sendCommit();
       }
+    } catch (error) {
+      // The statements fn issued stay in the transaction. Keep the error, so a caller that catches it
+      // still gets tx's rollback, as for a failed statement, instead of a commit of half a flight.
+      if (flight.statements.length) this.#error ??= { value: error };
+      // Nothing awaits the members once the flight throws here; a rejecting one would go unhandled.
+      for (const member of members ?? []) Promise.resolve(member).catch(() => undefined);
+      throw error;
     } finally {
       flight.accepting = false;
       if (flight.direct && (flight.statements.length || committing)) {
@@ -813,7 +826,7 @@ export class TransactionClient implements TxClient {
         });
       }
     }
-    const outcomes = await Promise.allSettled(members);
+    const outcomes = await Promise.allSettled(members!);
     const failed = outcomes.find(outcome => outcome.status === 'rejected');
     // Without pipelining, COMMIT waits for the statements and is not sent when one failed.
     if (flight.commit && !flight.direct && !failed) {
@@ -827,6 +840,16 @@ export class TransactionClient implements TxClient {
       assertCommitted(reply.result);
     }
     return outcomes.map(outcome => (outcome as PromiseFulfilledResult<unknown>).value) as FlightResults<T>;
+  }
+
+  /**
+   * An error refusing something while a flight is open, kept so `drain()` rethrows it: the open
+   * flight's statements may already be sent, and a caller that catches the refusal must not get a
+   * commit of part of the flight.
+   */
+  #refuse(error: Error): Error {
+    if (this.#flight) this.#error ??= { value: error };
+    return error;
   }
 
   /** Sends a commit flight's `COMMIT` behind its statements; from then on the transaction takes no statement. */
