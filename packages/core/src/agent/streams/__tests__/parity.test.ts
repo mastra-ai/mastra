@@ -10,6 +10,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { runLoopScenario, useLoopScenarioAimock } from '../../../loop/test-utils/aimock/aimock-scenario';
+import { MockMemory } from '../../../memory/mock';
 import type { RunLoopScenarioOptions } from '../../../loop/test-utils/aimock/types';
 import { createTool } from '../../../tools';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
@@ -18,12 +19,15 @@ type Published = Omit<Event, 'id' | 'createdAt'>;
 
 class RecordingPubSub extends EventEmitterPubSub {
   readonly published = new Map<string, Published[]>();
+  /** Called with each run stream event as it is published, so a test can wait for one. */
+  onPublish?: (event: Published) => void;
 
   override async publish(topic: string, event: Published, options?: { localOnly?: boolean }): Promise<void> {
     if (topic.startsWith('agent.stream.')) {
       const events = this.published.get(topic) ?? [];
       events.push(event);
       this.published.set(topic, events);
+      this.onPublish?.(event);
     }
     return super.publish(topic, event, options);
   }
@@ -311,6 +315,12 @@ describe('durable steps publish every chunk of their run final', () => {
     getMock().clearFixtures();
     getMock().resetMatchCounts();
     const pubsub = new RecordingPubSub();
+    // The background tool runs until the background check reports it running, so that check publishes.
+    let releaseBackground!: () => void;
+    const backgroundChecked = new Promise<void>(resolve => (releaseBackground = resolve));
+    pubsub.onPublish = event => {
+      if ((event.data as any)?.type === 'background-task-progress') releaseBackground();
+    };
     let rejected = false;
     const seen: string[] = [];
     const passThrough = {
@@ -319,6 +329,10 @@ describe('durable steps publish every chunk of their run final', () => {
       processOutputStream: async ({ part }: { part: any }) => {
         seen.push(part.type);
         return part;
+      },
+      // Data this hook writes goes out through the tool-call step's processToolResult writer.
+      processToolResult: async ({ toolName, writer }: { toolName: string; writer?: any }) => {
+        if (toolName === 'lookup') await writer?.custom({ type: 'data-tool-result-note', data: { toolName } });
       },
       // Rejects the first answer once, so the retried attempt starts with a feedback signal.
       processOutputStep: async ({ abort, messageList }: { abort: any; messageList: any }) => {
@@ -338,6 +352,7 @@ describe('durable steps publish every chunk of their run final', () => {
         // A tool the agent does not have: its error is published by the step that never ran it.
         { id: 'call_missing', name: 'missing', arguments: {} },
         { id: approveCallId, name: 'approve', arguments: { q: 'x' } },
+        { id: `call_background_${engine}_${processors}`, name: 'slow', arguments: {} },
       ],
     };
     const { output, agent } = await runLoopScenario({
@@ -350,7 +365,23 @@ describe('durable steps publish every chunk of their run final', () => {
       structuredOutput: { schema: z.object({ answer: z.string() }) },
       requireToolApproval: ({ toolName }) => toolName === 'approve',
       ...(processors ? { agentOutputProcessors: [passThrough], maxProcessorRetries: 1 } : {}),
+      // The finish publishes the thread title.
+      memory: new MockMemory({ options: { generateTitle: { emitEvent: true } } }),
+      threadId: `parity-final-${engine}-${processors}`,
+      resourceId: 'parity-user',
+      backgroundTasks: { enabled: true },
+      agentBackgroundTasks: { tools: { slow: true } },
       tools: {
+        slow: createTool({
+          id: 'slow',
+          description: 'Slow work',
+          inputSchema: z.object({}),
+          background: { enabled: true, timeoutMs: 15_000 },
+          execute: async () => {
+            await backgroundChecked;
+            return { done: true };
+          },
+        }),
         lookup: createTool({
           id: 'lookup',
           description: 'Look something up',
@@ -368,6 +399,8 @@ describe('durable steps publish every chunk of their run final', () => {
         if (processors) llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: '{"answer":"draft"}' });
         llm.on({ endpoint: 'chat', sequenceIndex: first }, toolCalls);
         llm.on({ endpoint: 'chat', sequenceIndex: first + 1 }, { content: '{"answer":"FOUND"}' });
+        // The title request, and a turn the background result may start.
+        llm.on({ endpoint: 'chat' }, { content: '{"answer":"FOUND"}' });
       },
     });
 
@@ -396,16 +429,70 @@ describe('durable steps publish every chunk of their run final', () => {
         'tool-call-resumed',
         'data-lookup-progress',
         'object-result',
-        ...(processors ? ['data-signal'] : []),
+        'background-task-progress',
+        'data-thread-title',
+        ...(processors ? ['data-signal', 'data-tool-result-note'] : []),
       ]),
     );
+    // The step that wrote it ran the processor on it, and no reader ran it again.
+    if (processors) expect(seen.filter(type => type === 'data-tool-result-note')).toHaveLength(1);
+    // Not yet final at the source: what a finished background task reports (the tool-call step's
+    // background onChunk publishes its result unmarked). Its in-flight chunks above are covered.
+    const finishedBackgroundTask = (e: Published) =>
+      ['completed', 'failed'].includes((e.data as any)?.payload?.providerMetadata?.mastra?.backgroundTask?.status);
     const unmarked = chunks
-      .filter(e => !e.outputProcessed)
+      .filter(e => !e.outputProcessed && !finishedBackgroundTask(e))
       .map(e => (e.data as any)?.type)
       .filter(type => type !== 'start' && type !== 'step-finish');
     expect(unmarked).toEqual([]);
     // Plain enqueues these past the processors, so no reader or producer runs them.
     for (const type of ['tool-call-resumed', 'data-signal']) expect(seen, type).not.toContain(type);
+    pubsub.close();
+  });
+
+  // A processor's tripwire from a tool result ends the run in the tool-call step, and one from the
+  // run's result in the finish, so the run above, which completes, reaches neither.
+  it.each([
+    { engine: 'durable' as const, hook: 'processToolResult' as const },
+    { engine: 'evented' as const, hook: 'processToolResult' as const },
+    { engine: 'durable' as const, hook: 'processOutputResult' as const },
+    { engine: 'evented' as const, hook: 'processOutputResult' as const },
+  ])('$engine, with a tripwire from $hook', async ({ engine, hook }) => {
+    getMock().clearFixtures();
+    getMock().resetMatchCounts();
+    const pubsub = new RecordingPubSub();
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      pubsub,
+      prompt: 'Look it up, then answer.',
+      errorProcessors: [],
+      maxSteps: 3,
+      agentOutputProcessors: [{ id: 'blocker', [hook]: async ({ abort }: { abort: any }) => abort('Blocked') }],
+      tools: { lookup: lookup() },
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', sequenceIndex: 0 },
+          { toolCalls: [{ id: 'call_lookup', name: 'lookup', arguments: { q: 'x' } }] },
+        );
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'Done.' });
+      },
+    });
+
+    const topic = AGENT_STREAM_TOPIC(output.runId);
+    const published = () => pubsub.published.get(topic) ?? [];
+    await vi.waitFor(() => expect(published().some(e => TERMINAL.has(e.type))).toBe(true));
+    await pubsub.flush();
+
+    const chunks = published().filter(
+      e => e.type === AgentStreamEventTypes.CHUNK || e.type === AgentStreamEventTypes.STEP_START,
+    );
+    expect(chunks.map(e => (e.data as any)?.type)).toContain('tripwire');
+    const unmarked = chunks
+      .filter(e => !e.outputProcessed)
+      .map(e => (e.data as any)?.type)
+      .filter(type => type !== 'start' && type !== 'step-finish');
+    expect(unmarked).toEqual([]);
     pubsub.close();
   });
 });
