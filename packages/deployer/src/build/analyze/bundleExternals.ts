@@ -21,6 +21,7 @@ import { nodeGypDetector } from '../plugins/node-gyp-detector';
 import { protocolExternalResolver } from '../plugins/protocol-external-resolver';
 import { subpathExternalsResolver } from '../plugins/subpath-externals-resolver';
 import { tsConfigPaths } from '../plugins/tsconfig-paths';
+import { aliasValidationRuntime } from '../plugins/validation-runtime-alias';
 import type { DependencyMetadata } from '../types';
 import {
   getCompiledDepCachePath,
@@ -252,6 +253,7 @@ async function getInputPlugins(
     bundlerOptions.noBundling ? esmShim() : null,
     // hono is imported from deployer, so we need to resolve from here instead of the project root
     aliasHono(),
+    aliasValidationRuntime(),
     json(),
     nodeGypDetector(),
     moduleResolveMap(externals, rootDir),

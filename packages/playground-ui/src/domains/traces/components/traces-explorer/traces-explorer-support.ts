@@ -1,4 +1,4 @@
-import type { AggregateTracesArgs } from '@mastra/client-js';
+import type { AggregateTracesArgs, GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { EntityType } from '@mastra/core/observability';
 import type { TraceQueryArgs } from '@mastra/react/hooks/traces';
 import { hasTraceColumn, hasTraceUsageColumn, isTraceUsageColumn } from '../../trace-list-columns';
@@ -10,7 +10,6 @@ import {
   sanitizeTracesFilters,
 } from './traces-explorer-actions';
 import type { TracesFilters, TracesSort } from './traces-explorer-actions';
-import type { TracesExplorerCapabilities } from './traces-explorer-data';
 import {
   exceedsAggregateWindow,
   HISTOGRAM_MEASURES,
@@ -19,7 +18,8 @@ import {
 
 export type TracesExplorerScope = { entityId: string; entityType?: EntityType };
 
-export type TracesMetricsSupport = { supported: boolean; isLoading: boolean };
+/** Whether the store reports token and cost metrics, behind the usage columns. */
+export type TracesMetricsSupport = { supported: boolean };
 
 /**
  * Host switches (e.g. feature flags), combined with what the server supports.
@@ -60,19 +60,19 @@ export type TracesSupport = {
   withDiscovery: boolean;
   /** The server aggregates traces, so the histogram can count them. */
   withTraceAggregate: boolean;
-  isCapabilitiesLoading: boolean;
 };
 
 /**
  * The explorer's support from the store's capabilities and the host's switches. Every flag stays off
- * while the capabilities load; once loaded, a flag the server omits takes an older server's default.
+ * without capabilities (the host has not loaded them yet); with them, a flag the server omits takes an
+ * older server's default.
  */
 export function resolveTracesSupport(
-  { data, isLoading }: TracesExplorerCapabilities,
+  storeCapabilities: GetObservabilityCapabilitiesResponse | undefined,
   features?: TracesExplorerFeatures,
 ): TracesSupport {
-  const capabilities = data?.capabilities;
-  const loaded = !isLoading;
+  const capabilities = storeCapabilities?.capabilities;
+  const loaded = !!storeCapabilities;
   // Servers without the trace-query API list through `listTracesLight` and don't expose feedback.
   const withQueryTrace = loaded && (capabilities?.traceQuery ?? true) && features?.traceQuery !== false;
   const withTimeToFirstChunk = withQueryTrace && (capabilities?.traceQueryTimeToFirstChunk ?? false);
@@ -94,7 +94,6 @@ export function resolveTracesSupport(
     withDeltaPolling: loaded && (capabilities?.deltaPolling ?? false),
     withDiscovery: withQueryTrace && loaded && (capabilities?.traceQueryDiscovery ?? true),
     withTraceAggregate: loaded && capabilities?.traceAggregate === true,
-    isCapabilitiesLoading: isLoading,
   };
 }
 
@@ -108,7 +107,6 @@ export const sanitizeTracesFiltersFor = (filters: TracesFilters, support: Traces
     withOutcomeFields: support.withOutcomeFields,
   });
 
-export const CHECKING_USAGE_REASON = 'Checking whether this storage supports usage data.';
 export const UNSUPPORTED_USAGE_REASON = 'This observability store does not support token and cost metrics.';
 
 export type TraceUsageColumns = {
@@ -123,11 +121,11 @@ export type TraceUsageColumns = {
 export function resolveTraceUsageColumns(
   preferences: TraceColumnPreferences,
   metricsSupport: TracesMetricsSupport,
-  support: Pick<TracesSupport, 'withTimeToFirstChunk' | 'withTimeToFirstToken' | 'isCapabilitiesLoading'>,
+  support: Pick<TracesSupport, 'withTimeToFirstChunk' | 'withTimeToFirstToken'>,
 ): TraceUsageColumns {
-  const unavailable = !metricsSupport.isLoading && !metricsSupport.supported;
-  const timeToFirstChunkUnavailable = !support.isCapabilitiesLoading && !support.withTimeToFirstChunk;
-  const timeToFirstTokenUnavailable = !support.isCapabilitiesLoading && !support.withTimeToFirstToken;
+  const unavailable = !metricsSupport.supported;
+  const timeToFirstChunkUnavailable = !support.withTimeToFirstChunk;
+  const timeToFirstTokenUnavailable = !support.withTimeToFirstToken;
   const displayedPreferences =
     unavailable || timeToFirstChunkUnavailable || timeToFirstTokenUnavailable
       ? {
@@ -142,12 +140,8 @@ export function resolveTraceUsageColumns(
       : preferences;
   return {
     displayedPreferences,
-    usageEnabled: !unavailable && !metricsSupport.isLoading && hasTraceUsageColumn(displayedPreferences),
-    usageDisabledReason: metricsSupport.isLoading
-      ? CHECKING_USAGE_REASON
-      : !metricsSupport.supported
-        ? UNSUPPORTED_USAGE_REASON
-        : undefined,
+    usageEnabled: !unavailable && hasTraceUsageColumn(displayedPreferences),
+    usageDisabledReason: unavailable ? UNSUPPORTED_USAGE_REASON : undefined,
   };
 }
 

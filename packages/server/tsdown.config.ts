@@ -31,8 +31,10 @@ export default defineConfig({
   },
   // The `@mastra/agent-builder` package has `typescript` as a peer dependency and we don't want to bundle it
   deps: {
-    neverBundle: ['typescript'],
-    alwaysBundle: ['@internal/core', '@internal/voice', '@mastra/schema-compat'],
+    // `@mastra/schema-compat/validation-runtime` stays an import so export conditions can pick the Workers
+    // implementation when the app is bundled. Every other schema-compat entry is bundled.
+    neverBundle: ['typescript', '@mastra/schema-compat/validation-runtime'],
+    alwaysBundle: ['@internal/core', '@internal/voice', /^@mastra\/schema-compat(?:$|\/(?!validation-runtime$))/],
   },
   onSuccess: async () => {
     assertLatin1Dist(`${process.cwd()}/dist`);

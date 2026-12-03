@@ -13,12 +13,16 @@ import type { JSONSchema7, StandardSchemaWithJSON } from '@mastra/schema-compat'
 import {
   Client,
   LOG_LEVEL_META_KEY,
+  SdkError,
+  SdkErrorCode,
   StreamableHTTPClientTransport,
   DEFAULT_REQUEST_TIMEOUT_MSEC,
 } from '@modelcontextprotocol/client';
 import type {
   Transport,
   CallToolResult,
+  CompleteRequestParams,
+  CompleteResult,
   GetPromptResult,
   ListPromptsResult,
   ListResourcesResult,
@@ -31,6 +35,7 @@ import type {
   PriorDiscovery,
   SubscriptionFilter,
   VersionNegotiationMode,
+  JsonSchemaValidator,
   jsonSchemaValidator,
 } from '@modelcontextprotocol/client';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
@@ -547,8 +552,10 @@ export class InternalMastraMCPClient extends MastraBase {
   private readonly onToolError: 'throw' | 'return';
   private readonly taskOptions: MCPClientTasksOptions | undefined;
   private readonly taskRequester: TaskRequester;
-  private jsonSchemaValidator?: jsonSchemaValidator;
-  private jsonSchemaValidatorPromise?: Promise<jsonSchemaValidator>;
+  private readonly jsonSchemaValidator?: jsonSchemaValidator;
+  // Per client: the SDK's Ajv provider reuses compiled validators by `$id`, so sharing one across
+  // clients would let one server's schema shadow another's.
+  private defaultValidatorLoad?: Promise<jsonSchemaValidator>;
 
   /** Provides access to resource operations (list, read, notifications) */
   public readonly resources: ResourceClientActions;
@@ -1415,6 +1422,25 @@ export class InternalMastraMCPClient extends MastraBase {
     return await this.client.getPrompt({ name, arguments: args, _meta: this.requestMeta() }, { timeout: this.timeout });
   }
 
+  /**
+   * Ask the server for completions of a prompt argument or resource template variable.
+   * Throws an `SdkError` with code `CapabilityNotSupported` when the server doesn't declare `completions`.
+   */
+  async complete(params: Omit<CompleteRequestParams, '_meta'>): Promise<CompleteResult['completion']> {
+    if (!this.client.getServerCapabilities()?.completions) {
+      throw new SdkError(
+        SdkErrorCode.CapabilityNotSupported,
+        `Server ${this.name} does not support completions (required for completion/complete)`,
+      );
+    }
+    this.log('debug', `Requesting completions from MCP server`, { ref: params.ref, argument: params.argument.name });
+    const { completion } = await this.client.complete(
+      { ...params, _meta: this.requestMeta() },
+      { timeout: this.timeout },
+    );
+    return completion;
+  }
+
   private hasSubscriptionInterest(): boolean {
     const interest = this.subscriptionInterest;
     return (
@@ -1685,14 +1711,18 @@ export class InternalMastraMCPClient extends MastraBase {
     log: (level, message, details) => this.log(level, message, details),
   };
 
-  private async getJsonSchemaValidator(): Promise<jsonSchemaValidator> {
-    if (this.jsonSchemaValidator) return this.jsonSchemaValidator;
-
-    this.jsonSchemaValidatorPromise ??= import('@modelcontextprotocol/client/validators/ajv').then(
-      ({ AjvJsonSchemaValidator }) => new AjvJsonSchemaValidator(),
+  /**
+   * Builds the structuredContent validator for a tool's output schema. A caller-supplied validator always
+   * wins. Otherwise the SDK's default for the runtime is used: its `_shims` entry resolves through export
+   * conditions to Ajv in Node and to the cf-worker validator on Cloudflare Workers (`workerd`), where the
+   * code generation Ajv compiles with is forbidden.
+   */
+  private async getOutputValidator(schema: JSONSchema7): Promise<JsonSchemaValidator<unknown>> {
+    if (this.jsonSchemaValidator) return this.jsonSchemaValidator.getValidator(schema);
+    this.defaultValidatorLoad ??= import('@modelcontextprotocol/client/_shims').then(
+      ({ DefaultJsonSchemaValidator }) => new DefaultJsonSchemaValidator(),
     );
-    this.jsonSchemaValidator = await this.jsonSchemaValidatorPromise;
-    return this.jsonSchemaValidator;
+    return (await this.defaultValidatorLoad).getValidator(schema);
   }
 
   private convertInputSchema(inputSchema: MCPToolListEntry['inputSchema']): StandardSchemaWithJSON {
@@ -1907,7 +1937,7 @@ export class InternalMastraMCPClient extends MastraBase {
           });
         }
         if (!outputValidationSchema) {
-          const validator = (await this.getJsonSchemaValidator()).getValidator(outputSchema);
+          const validator = await this.getOutputValidator(outputSchema);
           const standardSchema = toStandardSchema(outputSchema)['~standard'];
           outputValidationSchema = {
             '~standard': {
