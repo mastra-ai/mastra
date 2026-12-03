@@ -289,7 +289,7 @@ async function cluster({ approval = false, hangIn = [] as string[], retainThread
       };
     },
   });
-  const instances: Array<{ mastra: { shutdown: () => Promise<void> }; revive: () => void }> = [];
+  const instances: Array<{ name: string; mastra: { shutdown: () => Promise<void> }; revive: () => void }> = [];
 
   /**
    * Boot a process: a fresh module registry sharing only storage and the broker. Its agent runs on the evented engine,
@@ -341,7 +341,7 @@ async function cluster({ approval = false, hangIn = [] as string[], retainThread
       ...(workers ? {} : { workers: false }),
       logger: false,
     });
-    instances.push({ mastra, revive: process.revive });
+    instances.push({ name, mastra, revive: process.revive });
     if (workers) await mastra.startWorkers();
     const { agentThreadStreamRuntime } = await import('../thread-stream-runtime');
     const processAgent = mastra.getAgent('agent') as any;
@@ -359,13 +359,20 @@ async function cluster({ approval = false, hangIn = [] as string[], retainThread
     };
   }
 
+  // Each shutdown can wait seconds for in-flight workflow events, so the processes shut down side by side, under a hook
+  // timeout above that, and one that takes long is named.
   onTestFinished(async () => {
     toolGate.resolve();
-    for (const { mastra, revive } of instances) {
-      revive();
-      await mastra.shutdown().catch(() => {});
-    }
-  });
+    await Promise.all(
+      instances.map(async ({ name, mastra, revive }) => {
+        revive();
+        const startedAt = Date.now();
+        await mastra.shutdown().catch(() => {});
+        const tookMs = Date.now() - startedAt;
+        if (tookMs > 2_000) console.warn(`[thread-stream-resume-claim] shutdown of ${name} took ${tookMs} ms`);
+      }),
+    );
+  }, 30_000);
 
   const threadId = `thread-${crypto.randomUUID()}`;
   const threadKey = agentThreadStreamKey(RESOURCE, threadId);
