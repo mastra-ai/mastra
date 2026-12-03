@@ -100,7 +100,7 @@ async function embed(
 
 /** The embed-failure warning for a sequence item. */
 function itemEmbedFailed(item: KnowledgeSequenceItemRecord): string {
-  return knowledgeEmbedFailedWarning(`sequence item ${item.id}`);
+  return `Knowledge couldn't embed sequence item ${item.id} after retrying; it is saved, but meaning matches may be missing or stale until it is rewritten`;
 }
 
 /** The embed-failure warning for `page`, naming its ref; only looked up when every try failed. */
@@ -439,6 +439,9 @@ function fuse(lists: SearchHit[][], max: number): SearchHit[] {
     list.forEach((hit, rank) => {
       const key = hitKey(hit);
       const item = fused.get(key) ?? { hit, score: 0 };
+      if (hit.type === 'item' && item.hit.type === 'item' && hit.item.version > item.hit.item.version) {
+        item.hit = hit;
+      }
       item.score += 1 / (RRF_K + rank + 1);
       fused.set(key, item);
     });

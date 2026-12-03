@@ -437,11 +437,13 @@ export function createLocalKnowledgeImporterHost(
         for (let repairs = 0; items.size; repairs++) {
           const batch = [...items.values()];
           await semantic.indexItems(job.sequenceId, batch).catch(error => {
-            // Every live item stored and only the cleanup of gone ones failed: warn and keep repairing.
-            if ((error as { knowledgeStoredItems?: number }).knowledgeStoredItems !== batch.length) throw error;
+            const stored = (error as { knowledgeStoredItems?: number }).knowledgeStoredItems;
+            if (stored === undefined) throw error;
             writer.warn(
-              `Knowledge importer: removing vectors of removed items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+              `Knowledge importer: indexing items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
             );
+            // A later batch can fail after earlier vectors publish; reconcile that prefix anyway.
+            items = new Map([...items].slice(0, stored));
           });
           const latest = await sequences.getItemsByExternalId({
             sequenceId: job.sequenceId,

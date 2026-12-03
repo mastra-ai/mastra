@@ -73,6 +73,40 @@ describe('Knowledge semantic search over sequence items', () => {
     );
   });
 
+  it('returns the newer item when it changes between keyword and semantic reads', async () => {
+    const support = await log('Support log');
+    const item = (await append(acme(), support.ref, 'Refund issued yesterday')).item;
+    const query = vector.query.bind(vector);
+    vector.query = async input => {
+      vector.query = query;
+      await acme()('knowledge_sequence', {
+        op: 'edit',
+        item: item.ref,
+        version: item.version,
+        body: 'Refund issued today',
+      });
+      return query(input);
+    };
+    expect(itemTexts(await acme()('knowledge_search', { query: 'refund', in: support.ref }))).toEqual([
+      'Refund issued today',
+    ]);
+  });
+
+  it('warns about stale meaning matches when embedding a committed edit fails', async () => {
+    const support = await log('Support log');
+    const item = (await append(acme(), support.ref, 'Customer wants money back')).item;
+    embedder.fail = true;
+    const edited = await acme()('knowledge_sequence', {
+      op: 'edit',
+      item: item.ref,
+      version: item.version,
+      body: 'Holiday rota posted',
+    });
+    expect(edited.item.body).toBe('Holiday rota posted');
+    expect(warnings.some(warning => warning.includes('missing or stale'))).toBe(true);
+    expect(warnings.some(warning => warning.includes('keyword-only'))).toBe(false);
+  });
+
   it("never returns another scope's items, and they take no result slots", async () => {
     const theirs = await log('Globex log', 'org:globex', globex());
     for (let i = 0; i < 25; i++) await append(globex(), theirs.ref, `refund refund money back ${i}`);
@@ -469,6 +503,61 @@ describe('Knowledge semantic search over sequence items', () => {
         expect(warnings.some(w => w.includes('deleteVectors is not supported'))).toBe(true);
       },
     );
+
+    it('repairs the published prefix when a later embedding batch fails after an overlapping edit', async () => {
+      const base = conceptEmbedder(embedder);
+      let overlap: (() => Promise<void>) | undefined;
+      knowledge = new Knowledge({
+        storage,
+        scopes: { ...knowledgeMemoryScopes(), 'docs:$orgId': {} },
+        tools: true,
+        vector,
+        embedder: {
+          ...base,
+          maxEmbeddingsPerCall: 1,
+          supportsParallelCalls: false,
+          doEmbed: async (input: { values: string[] }) => {
+            if (input.values.some(text => text.toLowerCase().includes('courier'))) {
+              const hook = overlap;
+              overlap = undefined;
+              await hook?.();
+              throw new Error('later batch failed');
+            }
+            return (base as any).doEmbed(input);
+          },
+        } as never,
+        importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
+      });
+      (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+      const host = knowledge.importers!.host;
+      const started = await host.startRun('b1');
+      if (started.status === 'skipped') throw new Error('skipped');
+      const flush = async (seq: number, ops: Parameters<typeof knowledgeImporterFlushDigest>[0]['ops']) =>
+        host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+      await flush(1, [{ op: 'upsert', item: { sourceId: 'general', title: 'General', body: '', sequence: {} } }]);
+      overlap = async () => {
+        await flush(3, [message('m1', 'Holiday rota posted')]);
+      };
+      await flush(2, [message('m1', 'Customer wants money back'), message('m2', 'Courier lost the parcel')]);
+      const [scope] = await store.getScopesByAddress(['docs:acme']);
+      const page = await store.getPageByPath({ scopeId: scope!.id, path: ['feed', 'general'], read: 'all' });
+      const item = (await store.sequences!.getItemsByExternalId({ sequenceId: page!.id, externalIds: ['m1'] })).get(
+        'm1',
+      )!;
+      const row = [...vector.indexes.values()]
+        .map(index => index.rows.get(`item:${page!.id}/${item.id}`))
+        .find(Boolean)!;
+      expect(row.indexOf(Math.max(...row))).toBe(2);
+      expect(item.body).toBe('Holiday rota posted');
+      expect(item.version).toBe(2);
+      expect(warnings.some(warning => warning.includes('later batch failed'))).toBe(true);
+    });
 
     it('embeds a flush of items in one batch after commit, and searches them by meaning', async () => {
       const batches: number[] = [];
