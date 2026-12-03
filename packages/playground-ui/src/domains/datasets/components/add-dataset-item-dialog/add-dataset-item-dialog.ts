@@ -1,6 +1,7 @@
 import { DatasetPickerLoadError } from '../dataset-picker-load-error';
-import { AddDatasetItemDialogRoot } from './add-dataset-item-dialog-parts';
-import { DatasetPicker, DatasetPickerSkeleton } from './dataset-picker';
+import { AddDatasetItemDialogRoot } from './add-dataset-item-dialog-root';
+import { DatasetPicker } from './dataset-picker';
+import { DatasetPickerSkeleton } from './dataset-picker-skeleton';
 
 /**
  * Add an item to a dataset in three steps: the input and its expected answer, tool mocks, then the request
@@ -17,4 +18,4 @@ export type {
   AddDatasetItemInitialValues,
   AddDatasetItemTarget,
   AddDatasetItemDialogProps,
-} from './add-dataset-item-dialog-parts';
+} from './add-dataset-item-dialog-types';

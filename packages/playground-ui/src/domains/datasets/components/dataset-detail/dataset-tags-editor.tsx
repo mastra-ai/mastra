@@ -1,9 +1,8 @@
 import { useState } from 'react';
-import { ComputedTag } from '@/domains/observability';
+import { DatasetTagBadges } from './dataset-tag-badges';
 import { Combobox } from '@/ds/components/Combobox';
 import type { ComboboxOption } from '@/ds/components/Combobox';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
-import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { usePendingAction } from '@/hooks/use-pending-action';
 import { toast } from '@/utils/toast';
 
@@ -16,33 +15,6 @@ export interface DatasetTagsEditorProps {
   knownTags: string[];
   /** Saves the dataset's new tags; the editor stays disabled until it settles. */
   onTagsChange: (tags: string[]) => Promise<void>;
-}
-
-function TagBadges({
-  tags,
-  onRemove,
-  disabled,
-}: {
-  tags: string[];
-  onRemove?: (tag: string) => void;
-  disabled?: boolean;
-}) {
-  return tags.map(tag => (
-    <ComputedTag key={tag} value={tag} size="md" className="gap-1 pr-1">
-      {tag}
-      {onRemove && (
-        <button
-          type="button"
-          aria-label={`Remove tag ${tag}`}
-          disabled={disabled}
-          onClick={() => onRemove(tag)}
-          className="cursor-pointer rounded-sm hover:opacity-70 disabled:opacity-50"
-        >
-          <IconCrossMedium className="size-icon-xs" />
-        </button>
-      )}
-    </ComputedTag>
-  ));
 }
 
 /**
@@ -73,7 +45,7 @@ export function DatasetTagsEditor({ tags, knownTags, onTagsChange }: DatasetTags
 
   return (
     <div data-testid="dataset-tags-editor" className="flex flex-wrap items-center gap-2">
-      <TagBadges
+      <DatasetTagBadges
         tags={tags}
         disabled={saving.isRunning}
         onRemove={tag => void saving.run(tags.filter(current => current !== tag))}
@@ -90,24 +62,6 @@ export function DatasetTagsEditor({ tags, knownTags, onTagsChange }: DatasetTags
         size="sm"
         className="w-auto min-w-0"
         disabled={saving.isRunning}
-      />
-    </div>
-  );
-}
-
-/** The tag editor while the host loads the known tags: the dataset's tags, with the picker disabled. */
-export function DatasetTagsEditorSkeleton({ tags }: Pick<DatasetTagsEditorProps, 'tags'>) {
-  return (
-    <div data-testid="dataset-tags-editor" className="flex flex-wrap items-center gap-2">
-      <TagBadges tags={tags} />
-      <Combobox
-        options={[]}
-        value={undefined}
-        placeholder="Add tag"
-        variant="ghost"
-        size="sm"
-        className="w-auto min-w-0"
-        disabled
       />
     </div>
   );

@@ -1,12 +1,10 @@
-import {
-  DatasetItemFieldsRoot,
-  DatasetItemGroundTruthField,
-  DatasetItemInputField,
-  DatasetItemMetadataField,
-  DatasetItemRequestContextField,
-  DatasetItemToolMocksField,
-  DatasetItemTrajectoryField,
-} from './dataset-item-fields';
+import { DatasetItemFieldsRoot } from './dataset-item-fields-root';
+import { DatasetItemGroundTruthField } from './dataset-item-ground-truth-field';
+import { DatasetItemInputField } from './dataset-item-input-field';
+import { DatasetItemMetadataField } from './dataset-item-metadata-field';
+import { DatasetItemRequestContextField } from './dataset-item-request-context-field';
+import { DatasetItemToolMocksField } from './dataset-item-tool-mocks-field';
+import { DatasetItemTrajectoryField } from './dataset-item-trajectory-field';
 
 /**
  * The JSON fields of a dataset item, shared by the add, save-as and edit forms. The root hands each field the

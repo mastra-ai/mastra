@@ -18,17 +18,13 @@ export type {
 } from './components/experiments-list';
 export { ExperimentRowCells } from './components/experiment-row-cells';
 export type { ExperimentRowCellsProps, ExperimentSelectionRole } from './components/experiment-row-cells';
-export {
-  ExperimentReviewCell,
-  ExperimentReviewCellError,
-  ExperimentReviewCellSkeleton,
-} from './components/experiment-review-cell';
+export { ExperimentReviewCell } from './components/experiment-review-cell';
+export { ExperimentReviewCellError } from './components/experiment-review-cell-error';
+export { ExperimentReviewCellSkeleton } from './components/experiment-review-cell-skeleton';
 export type { ExperimentReviewSummary } from './components/experiment-review-cell';
-export {
-  ExperimentUsageCells,
-  ExperimentUsageCellsError,
-  ExperimentUsageCellsSkeleton,
-} from './components/experiment-usage-cells';
+export { ExperimentUsageCells } from './components/experiment-usage-cells';
+export { ExperimentUsageCellsError } from './components/experiment-usage-cells-error';
+export { ExperimentUsageCellsSkeleton } from './components/experiment-usage-cells-skeleton';
 export type { ExperimentUsageCellsProps } from './components/experiment-usage-cells';
 export { ExperimentDescriptionLabel, ExperimentNameLabel } from './components/experiment-name-label';
 export { ExperimentsPageError, ExperimentsPageLayout } from './components/experiments-page';
@@ -52,13 +48,13 @@ export { STATUS_LABEL, STATUS_VARIANT, experimentColumnLabels } from './componen
 // Experiment page
 export { ExperimentPageLayout } from './components/experiment-page-layout';
 export type { ExperimentPageLayoutProps } from './components/experiment-page-layout';
-export { ExperimentNotFound, ExperimentPageError } from './components/experiment-page-error';
+export { ExperimentNotFound } from './components/experiment-not-found';
+export { ExperimentPageError } from './components/experiment-page-error';
 export type { ExperimentNotFoundProps, ExperimentPageErrorProps } from './components/experiment-page-error';
-export { ExperimentBreadcrumbs, ExperimentBreadcrumbsSkeleton } from './components/experiment-breadcrumbs';
-export type {
-  ExperimentBreadcrumbsProps,
-  ExperimentBreadcrumbsSkeletonProps,
-} from './components/experiment-breadcrumbs';
+export { ExperimentBreadcrumbs } from './components/experiment-breadcrumbs';
+export { ExperimentBreadcrumbsSkeleton } from './components/experiment-breadcrumbs-skeleton';
+export type { ExperimentBreadcrumbsProps } from './components/experiment-breadcrumbs';
+export type { ExperimentBreadcrumbsSkeletonProps } from './components/experiment-breadcrumbs-skeleton';
 export { ExperimentItemPanelProvider, useExperimentItemPanel } from './context/experiment-item-panel-context';
 export type {
   ExperimentItemPanelContextValue,
@@ -156,7 +152,8 @@ export {
   formatTokenCount,
   totalTokens,
 } from './components/comparison/comparison-metric-format';
-export { ComparisonMetricList, ScorerLabel } from './components/comparison/comparison-metric-list';
+export { ComparisonMetricList } from './components/comparison/comparison-metric-list';
+export { ScorerLabel } from './components/comparison/scorer-label';
 export type { ComparisonMetric } from './components/comparison/comparison-metric-list';
 export { ComparisonPayload } from './components/comparison/comparison-payload';
 export type { ComparisonPayloadProps } from './components/comparison/comparison-payload';
@@ -181,7 +178,8 @@ export { ComparisonDatasetVersion } from './components/comparison/comparison-dat
 export type { ComparisonDatasetVersionProps } from './components/comparison/comparison-dataset-version';
 export { ComparisonItemPayload } from './components/comparison/comparison-item-payload';
 export type { ComparisonItemPayloadProps } from './components/comparison/comparison-item-payload';
-export { ComparisonSideCell, ComparisonSideCellSkeleton } from './components/comparison/comparison-side-cell';
+export { ComparisonSideCell } from './components/comparison/comparison-side-cell';
+export { ComparisonSideCellSkeleton } from './components/comparison/comparison-side-cell-skeleton';
 export type { ComparisonSideCellProps } from './components/comparison/comparison-side-cell';
 export { useCompareMetricPreferences } from './components/comparison/use-compare-metric-preferences';
 export type { CompareMetricKey } from './components/comparison/use-compare-metric-preferences';
@@ -194,12 +192,10 @@ export type {
   ExperimentsComparisonSummaryProps,
   ExperimentsComparisonTitlesProps,
 } from './components/comparison/experiments-comparison';
-export { ComparisonSideSummary, ComparisonSideTitle } from './components/comparison/comparison-side-header';
-export type {
-  ComparisonSideMetrics,
-  ComparisonSideSummaryProps,
-  ComparisonSideTitleProps,
-  ScorerSummary,
-} from './components/comparison/comparison-side-header';
+export { ComparisonSideSummary } from './components/comparison/comparison-side-summary';
+export { ComparisonSideTitle } from './components/comparison/comparison-side-title';
+export type { ComparisonSideMetrics, ScorerSummary } from './components/comparison/comparison-side-metrics';
+export type { ComparisonSideSummaryProps } from './components/comparison/comparison-side-summary';
+export type { ComparisonSideTitleProps } from './components/comparison/comparison-side-title';
 export { CompareMetricsMenu } from './components/comparison/compare-metrics-menu';
 export type { CompareMetricsMenuProps } from './components/comparison/compare-metrics-menu';

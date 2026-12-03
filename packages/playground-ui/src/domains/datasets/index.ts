@@ -39,7 +39,8 @@ export type { SetURLSearchParamsLike, UseDatasetItemsUrlStateResult } from './ho
 // Dataset detail
 export { DatasetItemPanelProvider, useDatasetItemPanel } from './context/dataset-item-panel-context';
 export type { DatasetItemPanelContextValue, DatasetItemPanelProviderProps } from './context/dataset-item-panel-context';
-export { DatasetTagsEditor, DatasetTagsEditorSkeleton } from './components/dataset-detail/dataset-tags-editor';
+export { DatasetTagsEditor } from './components/dataset-detail/dataset-tags-editor';
+export { DatasetTagsEditorSkeleton } from './components/dataset-detail/dataset-tags-editor-skeleton';
 export type { DatasetTagsEditorProps } from './components/dataset-detail/dataset-tags-editor';
 export { DatasetItems, DatasetItemsLayout, useDatasetItemsContext } from './components/items';
 export type {
@@ -76,11 +77,9 @@ export type {
 } from './components/dataset-detail/dataset-breadcrumbs';
 export { CreateDatasetFromItemsDialog } from './components/create-dataset-from-items-dialog';
 export type { CreateDatasetFromItemsDialogProps } from './components/create-dataset-from-items-dialog';
-export {
-  AddItemsToDatasetDialog,
-  AddItemsToDatasetDialogError,
-  AddItemsToDatasetDialogSkeleton,
-} from './components/add-items-to-dataset-dialog';
+export { AddItemsToDatasetDialog } from './components/add-items-to-dataset-dialog';
+export { AddItemsToDatasetDialogError } from './components/add-items-to-dataset-dialog-error';
+export { AddItemsToDatasetDialogSkeleton } from './components/add-items-to-dataset-dialog-skeleton';
 export type { AddItemsToDatasetDialogProps } from './components/add-items-to-dataset-dialog';
 export { DeleteDatasetDialog } from './components/delete-dataset-dialog';
 export type { DeleteDatasetDialogProps } from './components/delete-dataset-dialog';
@@ -91,9 +90,8 @@ export type { DuplicateDatasetDialogProps } from './components/duplicate-dataset
 export { DatasetSchemaDialog } from './components/schema-settings';
 export { EditDatasetForm } from './components/edit-dataset-form';
 export type { EditDatasetChanges, EditDatasetFormProps } from './components/edit-dataset-form';
-export {
-  ScorerSelector,
-  ScorerSelectorError,
-  ScorerSelectorSkeleton,
-} from './components/experiment-trigger/scorer-selector';
-export type { ScorerSelectorErrorProps, ScorerSelectorProps } from './components/experiment-trigger/scorer-selector';
+export { ScorerSelector } from './components/experiment-trigger/scorer-selector';
+export { ScorerSelectorError } from './components/experiment-trigger/scorer-selector-error';
+export { ScorerSelectorSkeleton } from './components/experiment-trigger/scorer-selector-skeleton';
+export type { ScorerSelectorErrorProps } from './components/experiment-trigger/scorer-selector-error';
+export type { ScorerSelectorProps } from './components/experiment-trigger/scorer-selector';

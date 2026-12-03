@@ -1,8 +1,10 @@
 import { DatasetsListExperimentsSummary } from './datasets-list-experiments-summary';
 import { DatasetsListExperimentsSummaryError } from './datasets-list-experiments-summary-error';
 import { DatasetsListExperimentsSummarySkeleton } from './datasets-list-experiments-summary-skeleton';
-import { DatasetsListLoadingMore, DatasetsListNextPage, DatasetsListNoMatch } from './datasets-list-footer';
 import { DatasetsListHeader } from './datasets-list-header';
+import { DatasetsListLoadingMore } from './datasets-list-loading-more';
+import { DatasetsListNextPage } from './datasets-list-next-page';
+import { DatasetsListNoMatch } from './datasets-list-no-match';
 import { DatasetsListRoot } from './datasets-list-root';
 import { DatasetsListRows } from './datasets-list-rows';
 import { DatasetsListSkeleton } from './datasets-list-skeleton';
@@ -41,4 +43,4 @@ export type { DatasetsListContextValue, DatasetsSortKey } from './datasets-list-
 export type { DatasetsListProps } from './datasets-list-root';
 export type { DatasetsListRowsProps } from './datasets-list-rows';
 export type { DatasetsListExperimentsSummaryProps } from './datasets-list-experiments-summary';
-export type { DatasetsListNextPageProps } from './datasets-list-footer';
+export type { DatasetsListNextPageProps } from './datasets-list-next-page';

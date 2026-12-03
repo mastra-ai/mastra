@@ -1,21 +1,17 @@
 'use client';
 import type { GetWorkflowResponse } from '@mastra/client-js';
 import { useState } from 'react';
-import type { ReactNode } from 'react';
-import { LoadRetryNotice } from '../load-retry-notice';
 import { SchemaField } from '../schema-settings/schema-field';
-import { ScorerSource, SourceRow, WorkflowSource } from './schema-sources';
+import { SchemaConfigSectionTrigger } from './schema-config-section-trigger';
+import { SchemaSourcePicker } from './schema-source-picker';
 import { AGENT_SCHEMAS, scorerSchemas } from './source-schemas';
 import type { ImportSchemas, SourceSchemas } from './source-schemas';
-import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/ds/components/Collapsible';
-import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { Collapsible, CollapsibleContent } from '@/ds/components/Collapsible';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Notice } from '@/ds/components/Notice';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
-import { quietTextHover } from '@/ds/primitives/typography';
-import { cn } from '@/utils/cn';
 
-type SourceType = 'custom' | 'agent' | 'workflow' | 'scorer';
+export type SourceType = 'custom' | 'agent' | 'workflow' | 'scorer';
 type SchemaValue = Record<string, unknown> | null;
 
 /** A dataset's schemas; `null` turns a schema off (the API clears it). */
@@ -42,8 +38,6 @@ export interface SchemaConfigSectionProps {
   defaultOpen?: boolean;
 }
 
-const SECTION_TITLE = 'Schema Configuration (Optional)';
-
 const isEmptyObjectSchema = (schema: SchemaValue) =>
   schema !== null && schema.type === 'object' && Object.keys(schema.properties ?? {}).length === 0;
 
@@ -67,42 +61,6 @@ function withImportedSchemas(current: DatasetSchemas, imported: SourceSchemas, o
     inputSchema: fillInput ? toSchemaValue(imported.inputSchema) : current.inputSchema,
     outputSchema: fillOutput ? toSchemaValue(imported.outputSchema) : current.outputSchema,
   };
-}
-
-function SectionTrigger({ disabled }: { disabled?: boolean }) {
-  return (
-    <CollapsibleTrigger
-      disabled={disabled}
-      className={cn(quietTextHover, 'flex w-full items-center gap-2 py-2', 'text-subheading')}
-    >
-      <DisclosureChevron direction="right" className="size-4" />
-      {SECTION_TITLE}
-    </CollapsibleTrigger>
-  );
-}
-
-interface SourcePickerProps extends Pick<SchemaConfigSectionProps, 'workflows' | 'onLoadWorkflowSchema'> {
-  source: SourceType;
-  importFrom: ReactNode;
-  onImport: ImportSchemas;
-  disabled: boolean;
-}
-
-/** The controls of the picked source: a workflow to load, a scorer target, or none. */
-function SourcePicker({ source, importFrom, workflows, onLoadWorkflowSchema, onImport, disabled }: SourcePickerProps) {
-  if (source === 'workflow') {
-    return (
-      <WorkflowSource
-        importFrom={importFrom}
-        workflows={workflows}
-        onLoadWorkflowSchema={onLoadWorkflowSchema}
-        onImport={onImport}
-        disabled={disabled}
-      />
-    );
-  }
-  if (source === 'scorer') return <ScorerSource importFrom={importFrom} onImport={onImport} disabled={disabled} />;
-  return <SourceRow importFrom={importFrom} />;
 }
 
 /**
@@ -159,7 +117,7 @@ export function SchemaConfigSection({
 
   return (
     <Collapsible open={isOpen} onOpenChange={setIsOpen}>
-      <SectionTrigger />
+      <SchemaConfigSectionTrigger />
 
       <CollapsibleContent className="space-y-4 pt-4">
         <Notice variant="info" title="JSON Schema Format">
@@ -177,7 +135,7 @@ export function SchemaConfigSection({
           </Notice.Message>
         </Notice>
 
-        <SourcePicker
+        <SchemaSourcePicker
           source={source}
           importFrom={importFrom}
           workflows={workflows}
@@ -210,31 +168,5 @@ export function SchemaConfigSection({
         />
       </CollapsibleContent>
     </Collapsible>
-  );
-}
-
-/** The schema section while the host loads the workflows it can import from: collapsed and disabled. */
-export function SchemaConfigSectionSkeleton() {
-  return (
-    <Collapsible open={false}>
-      <SectionTrigger disabled />
-    </Collapsible>
-  );
-}
-
-export interface SchemaConfigSectionErrorProps {
-  /** Loads the workflows again (e.g. the workflows query's `refetch`). */
-  onRetry: () => void;
-}
-
-/** The schema section when the host could not load the workflows it can import from: collapsed, why, and a retry. */
-export function SchemaConfigSectionError({ onRetry }: SchemaConfigSectionErrorProps) {
-  return (
-    <div className="space-y-2">
-      <Collapsible open={false}>
-        <SectionTrigger disabled />
-      </Collapsible>
-      <LoadRetryNotice message="Could not load the workflows to import schemas from." onRetry={onRetry} />
-    </div>
   );
 }

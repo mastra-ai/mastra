@@ -65,13 +65,3 @@ export function DatasetVersions({
     />
   );
 }
-
-/** The version picker while the host loads the versions. */
-export function DatasetVersionsSkeleton({ size = 'md', ...trigger }: PickerTriggerProps) {
-  return <Combobox {...trigger} size={size} options={[]} placeholder="Loading versions..." disabled />;
-}
-
-/** The version picker when the versions failed to load. */
-export function DatasetVersionsError({ size = 'md', ...trigger }: PickerTriggerProps) {
-  return <Combobox {...trigger} size={size} options={[]} placeholder="Versions unavailable" disabled />;
-}

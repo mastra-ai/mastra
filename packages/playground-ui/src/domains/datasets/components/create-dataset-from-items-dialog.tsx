@@ -1,23 +1,10 @@
 'use client';
 
-import { useState } from 'react';
 import type { NewDatasetFields, OnDatasetCopyProgress } from '../utils/dataset-item-copy';
-import { DatasetCopyProgress } from './dataset-copy-progress';
+import { NewDatasetForm } from './new-dataset-form';
 import { useDatasetCopyAction } from './use-dataset-copy-action';
-import {
-  Dialog,
-  DialogAction,
-  DialogBody,
-  DialogCancel,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/ds/components/Dialog';
-import { Field, FieldLabel } from '@/ds/components/Field';
-import { Form } from '@/ds/components/Form';
-import { Input } from '@/ds/components/Input';
-import { Txt } from '@/ds/components/Txt';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
+import { pluralize } from '@/lib/string';
 import { toast } from '@/utils/toast';
 
 export interface CreateDatasetFromItemsDialogProps {
@@ -34,54 +21,6 @@ export interface CreateDatasetFromItemsDialogProps {
 }
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : 'Unknown error');
-const items = (count: number) => `${count} item${count === 1 ? '' : 's'}`;
-
-type CreationAction = ReturnType<typeof useDatasetCopyAction<[NewDatasetFields]>>;
-
-function NewDatasetForm({ itemCount, creation }: { itemCount: number; creation: CreationAction }) {
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-
-  return (
-    <Form
-      onSubmit={event => {
-        event.preventDefault();
-        void creation.run({ name: name.trim(), description: description.trim() || undefined });
-      }}
-    >
-      <DialogBody>
-        <Field>
-          <FieldLabel required>Name</FieldLabel>
-          <Input
-            required
-            value={name}
-            onChange={e => setName(e.target.value)}
-            placeholder="Enter dataset name"
-            autoFocus
-            disabled={creation.isRunning}
-          />
-        </Field>
-        <Field>
-          <FieldLabel>Description</FieldLabel>
-          <Input
-            value={description}
-            onChange={e => setDescription(e.target.value)}
-            placeholder="Enter dataset description (optional)"
-            disabled={creation.isRunning}
-          />
-        </Field>
-        <Txt tone="muted">{items(itemCount)} will be copied to the new dataset</Txt>
-        {creation.progress && <DatasetCopyProgress progress={creation.progress} />}
-      </DialogBody>
-      <DialogFooter>
-        <DialogCancel>Cancel</DialogCancel>
-        <DialogAction type="submit" disabled={!name.trim()}>
-          Create dataset
-        </DialogAction>
-      </DialogFooter>
-    </Form>
-  );
-}
 
 /** Creates a dataset from items, through the host's `onCreate`. */
 export function CreateDatasetFromItemsDialog({
@@ -94,7 +33,7 @@ export function CreateDatasetFromItemsDialog({
   const creation = useDatasetCopyAction(
     async (fields: NewDatasetFields, onProgress: OnDatasetCopyProgress) => {
       const dataset = await onCreate(fields, onProgress);
-      toast.success(`Dataset created with ${items(itemCount)}`);
+      toast.success(`Dataset created with ${pluralize(itemCount, 'item')}`);
       onOpenChange(false);
       onSuccess?.(dataset.id);
     },

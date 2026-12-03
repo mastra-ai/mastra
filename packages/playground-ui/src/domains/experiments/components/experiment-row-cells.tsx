@@ -2,10 +2,10 @@ import type { DatasetExperiment } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 import type { sideVariant } from './comparison/constants';
 import { STATUS_LABEL, STATUS_VARIANT } from './experiment-columns';
+import { ExperimentMetricCell } from './experiment-metric-cell';
 import { ExperimentDescriptionLabel, ExperimentNameLabel } from './experiment-name-label';
 import { ExperimentReviewCell } from './experiment-review-cell';
-import { MetricCell } from './experiment-usage-cells';
-import { resolveTargetName, TARGET_ICON, TARGET_LABEL } from '@/domains/experiments/utils/target-name';
+import { ExperimentTargetCell } from './experiment-target-cell';
 import type { TargetRegistries } from '@/domains/experiments/utils/target-name';
 import { Badge } from '@/ds/components/Badge';
 import { DataList } from '@/ds/components/DataList';
@@ -79,7 +79,7 @@ export function ExperimentRowCells({
       <DataList.TextCell className="text-center">
         <span className={failed > 0 ? 'text-destructive-foreground' : ''}>{failed}</span>
       </DataList.TextCell>
-      <MetricCell value={runDurationMs(exp)} format={formatDuration} />
+      <ExperimentMetricCell value={runDurationMs(exp)} format={formatDuration} />
       {usage}
       {review}
       <DataList.TextCell>{formatDate(exp.createdAt, 'date') ?? '—'}</DataList.TextCell>
@@ -90,27 +90,4 @@ export function ExperimentRowCells({
 function runDurationMs(experiment: DatasetExperiment): number | undefined {
   if (!experiment.startedAt || !experiment.completedAt) return undefined;
   return new Date(experiment.completedAt).getTime() - new Date(experiment.startedAt).getTime();
-}
-
-function ExperimentTargetCell({
-  experiment,
-  targetRegistries,
-}: {
-  experiment: DatasetExperiment;
-  targetRegistries: TargetRegistries;
-}) {
-  const name = resolveTargetName(experiment, targetRegistries);
-  const targetType = experiment.targetId ? (experiment.targetType ?? undefined) : undefined;
-  const TargetIcon = targetType ? TARGET_ICON[targetType] : undefined;
-
-  return (
-    <span className="flex min-w-0 items-center gap-1.5 [&_svg]:size-icon-sm [&_svg]:shrink-0">
-      {targetType && TargetIcon && (
-        <span className="flex text-muted-foreground" role="img" aria-label={TARGET_LABEL[targetType]}>
-          <TargetIcon />
-        </span>
-      )}
-      <span className={targetType ? 'truncate' : 'truncate text-subtle-foreground'}>{name}</span>
-    </span>
-  );
 }

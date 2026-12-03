@@ -1,8 +1,8 @@
 import type { ExperimentItemUsage } from '@mastra/react/hooks/experiments';
 import type { ReactNode } from 'react';
-import { ScorerLabel } from './comparison-metric-list';
 import type { ComparisonMetric } from './comparison-metric-list';
 import { ScoreReasonHoverCard } from './score-reason-hover-card';
+import { ScorerLabel } from './scorer-label';
 import {
   costDeltaFormatter,
   formatCostValue,

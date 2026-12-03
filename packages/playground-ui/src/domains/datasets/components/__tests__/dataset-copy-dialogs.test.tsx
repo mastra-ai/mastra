@@ -2,7 +2,8 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { OnDatasetCopyProgress } from '../../utils/dataset-item-copy';
-import { AddItemsToDatasetDialog, AddItemsToDatasetDialogSkeleton } from '../add-items-to-dataset-dialog';
+import { AddItemsToDatasetDialog } from '../add-items-to-dataset-dialog';
+import { AddItemsToDatasetDialogSkeleton } from '../add-items-to-dataset-dialog-skeleton';
 import { CreateDatasetFromItemsDialog } from '../create-dataset-from-items-dialog';
 import { DuplicateDatasetDialog } from '../duplicate-dataset-dialog';
 import { buildDataset } from './fixtures/datasets';

@@ -1,9 +1,7 @@
-import {
-  DatasetPicker,
-  DatasetPickerError,
-  DatasetPickerSkeleton,
-  SaveAsDatasetItemDialogRoot,
-} from './save-as-dataset-item-dialog-parts';
+import { DatasetPicker } from './dataset-picker';
+import { DatasetPickerError } from './dataset-picker-error';
+import { DatasetPickerSkeleton } from './dataset-picker-skeleton';
+import { SaveAsDatasetItemDialogRoot } from './save-as-dataset-item-dialog-root';
 
 export const SaveAsDatasetItemDialog = Object.assign(SaveAsDatasetItemDialogRoot, {
   DatasetPicker,
@@ -15,4 +13,4 @@ export type {
   SaveAsDatasetItemInitialValues,
   SaveAsDatasetItemDialogProps,
   SaveAsDatasetPickerProps,
-} from './save-as-dataset-item-dialog-parts';
+} from './save-as-dataset-item-dialog-types';

@@ -1,11 +1,10 @@
-import {
-  EditDatasetFormRoot,
-  EditDatasetFormSchemas,
-  EditDatasetFormScorers,
-  EditDatasetFormScorersError,
-  EditDatasetFormScorersSkeleton,
-} from './edit-dataset-form-parts';
-import { SchemaConfigSectionError, SchemaConfigSectionSkeleton } from './schema-config/schema-config-section';
+import { EditDatasetFormRoot } from './edit-dataset-form-root';
+import { EditDatasetFormSchemas } from './edit-dataset-form-schemas';
+import { EditDatasetFormScorers } from './edit-dataset-form-scorers';
+import { EditDatasetFormScorersError } from './edit-dataset-form-scorers-error';
+import { EditDatasetFormScorersSkeleton } from './edit-dataset-form-scorers-skeleton';
+import { SchemaConfigSectionError } from './schema-config/schema-config-section-error';
+import { SchemaConfigSectionSkeleton } from './schema-config/schema-config-section-skeleton';
 
 /**
  * The dataset edit form as a compound component that never fetches.
@@ -24,4 +23,4 @@ export const EditDatasetForm = Object.assign(EditDatasetFormRoot, {
   SchemasSkeleton: SchemaConfigSectionSkeleton,
   SchemasError: SchemaConfigSectionError,
 });
-export type { EditDatasetChanges, EditDatasetFormProps } from './edit-dataset-form-parts';
+export type { EditDatasetChanges, EditDatasetFormProps } from './edit-dataset-form-context';

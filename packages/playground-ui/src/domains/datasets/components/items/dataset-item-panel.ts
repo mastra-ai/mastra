@@ -1,10 +1,8 @@
-import {
-  DatasetItemPanelError,
-  DatasetItemPanelItem,
-  DatasetItemPanelLoading,
-  DatasetItemPanelNotFound,
-  DatasetItemPanelRoot,
-} from './dataset-item-panel-parts';
+import { DatasetItemPanelError } from './dataset-item-panel-error';
+import { DatasetItemPanelItem } from './dataset-item-panel-item';
+import { DatasetItemPanelLoading } from './dataset-item-panel-loading';
+import { DatasetItemPanelNotFound } from './dataset-item-panel-not-found';
+import { DatasetItemPanelRoot } from './dataset-item-panel-root';
 
 /**
  * A dataset item's panel as a compound component that never fetches.
@@ -20,4 +18,5 @@ export const DatasetItemPanel = Object.assign(DatasetItemPanelRoot, {
   NotFound: DatasetItemPanelNotFound,
   Error: DatasetItemPanelError,
 });
-export type { DatasetItemPanelProps, DatasetItemPanelItemProps } from './dataset-item-panel-parts';
+export type { DatasetItemPanelProps } from './dataset-item-panel-context';
+export type { DatasetItemPanelItemProps } from './dataset-item-panel-item';

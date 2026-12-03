@@ -2,7 +2,8 @@
 import { fireEvent, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { ExperimentBreadcrumbs, ExperimentBreadcrumbsSkeleton } from '../experiment-breadcrumbs';
+import { ExperimentBreadcrumbs } from '../experiment-breadcrumbs';
+import { ExperimentBreadcrumbsSkeleton } from '../experiment-breadcrumbs-skeleton';
 import { ExperimentHeaderActions } from '../experiment-header-actions';
 import { ExperimentPageLayout } from '../experiment-page-layout';
 import {
@@ -27,6 +28,7 @@ const renderLayout = ({ breadcrumbs, headerActions }: { breadcrumbs: ReactNode; 
 const crumbsOf = (experiment = completedExperiment) => (
   <ExperimentBreadcrumbs experimentsHref="/experiments" experiment={experiment} />
 );
+
 const breadcrumb = () => screen.getByRole('navigation', { name: 'Breadcrumb' });
 
 describe('ExperimentPageLayout', () => {

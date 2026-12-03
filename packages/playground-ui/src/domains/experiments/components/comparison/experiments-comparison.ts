@@ -1,14 +1,13 @@
-import { ComparisonSideCell, ComparisonSideCellSkeleton } from './comparison-side-cell';
-import {
-  ExperimentsComparisonEmpty,
-  ExperimentsComparisonError,
-  ExperimentsComparisonRows,
-  ExperimentsComparisonSkeleton,
-  ExperimentsComparisonSummary,
-  ExperimentsComparisonSummarySkeleton,
-  ExperimentsComparisonTitles,
-} from './experiments-comparison-parts';
+import { ComparisonSideCell } from './comparison-side-cell';
+import { ComparisonSideCellSkeleton } from './comparison-side-cell-skeleton';
+import { ExperimentsComparisonEmpty } from './experiments-comparison-empty';
+import { ExperimentsComparisonError } from './experiments-comparison-error';
 import { ExperimentsComparisonRoot } from './experiments-comparison-root';
+import { ExperimentsComparisonRows } from './experiments-comparison-rows';
+import { ExperimentsComparisonSkeleton } from './experiments-comparison-skeleton';
+import { ExperimentsComparisonSummary } from './experiments-comparison-summary';
+import { ExperimentsComparisonSummarySkeleton } from './experiments-comparison-summary-skeleton';
+import { ExperimentsComparisonTitles } from './experiments-comparison-titles';
 
 /**
  * The experiments comparison as a compound component that never fetches and takes no loading flag. The host
@@ -45,9 +44,6 @@ export const ExperimentsComparison = Object.assign(ExperimentsComparisonRoot, {
 export { useExperimentsComparison } from './experiments-comparison-context';
 export type { ExperimentsComparisonContextValue } from './experiments-comparison-context';
 export type { ExperimentsComparisonProps } from './experiments-comparison-root';
-export type {
-  ExperimentsComparisonRowsProps,
-  ExperimentsComparisonSideControls,
-  ExperimentsComparisonSummaryProps,
-  ExperimentsComparisonTitlesProps,
-} from './experiments-comparison-parts';
+export type { ExperimentsComparisonRowsProps, ExperimentsComparisonSideControls } from './experiments-comparison-rows';
+export type { ExperimentsComparisonSummaryProps } from './experiments-comparison-summary';
+export type { ExperimentsComparisonTitlesProps } from './experiments-comparison-titles';

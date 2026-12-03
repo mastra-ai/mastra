@@ -1,14 +1,12 @@
 import { DatasetItemsEmpty } from './dataset-items-empty';
 import { DatasetItemsError } from './dataset-items-error';
-import {
-  DatasetItemsLoadingMore,
-  DatasetItemsLoadMoreError,
-  DatasetItemsNextPage,
-  DatasetItemsNoMatch,
-} from './dataset-items-footer';
 import { DatasetItemsList } from './dataset-items-list';
 import { DatasetItemsListSkeleton } from './dataset-items-list-skeleton';
+import { DatasetItemsLoadMoreError } from './dataset-items-load-more-error';
+import { DatasetItemsLoadingMore } from './dataset-items-loading-more';
 import { DatasetItemsNewItemMenu } from './dataset-items-new-item-menu';
+import { DatasetItemsNextPage } from './dataset-items-next-page';
+import { DatasetItemsNoMatch } from './dataset-items-no-match';
 import { DatasetItemsOldVersionNotice } from './dataset-items-old-version-notice';
 import { DatasetItemsRoot } from './dataset-items-root';
 import { DatasetItemsSearch } from './dataset-items-search';
@@ -61,4 +59,5 @@ export type { DatasetItemsAddActions } from './dataset-items-new-item-menu';
 export type { DatasetItemsToolbarProps } from './dataset-items-toolbar';
 export type { DatasetItemsSearchProps } from './dataset-items-search';
 export type { DatasetItemsOldVersionNoticeProps } from './dataset-items-old-version-notice';
-export type { DatasetItemsLoadMoreErrorProps, DatasetItemsNextPageProps } from './dataset-items-footer';
+export type { DatasetItemsLoadMoreErrorProps } from './dataset-items-load-more-error';
+export type { DatasetItemsNextPageProps } from './dataset-items-next-page';

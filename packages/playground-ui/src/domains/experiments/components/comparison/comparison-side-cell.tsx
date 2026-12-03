@@ -1,7 +1,8 @@
 'use client';
 
 import { formatPayload } from '../../utils/format-payload';
-import { ResultOutputSection, ResultToolCallsSection } from '../result-sections';
+import { ResultOutputSection } from '../result-output-section';
+import { ResultToolCallsSection } from '../result-tool-calls-section';
 import { sideAverageScore, sideDurationMs } from './build-comparison-rows';
 import type { ComparisonColumn } from './build-comparison-rows';
 import { ComparisonMetricList } from './comparison-metric-list';
@@ -12,7 +13,6 @@ import { itemMetrics } from './item-metrics';
 import { useCompareMetricPreferences } from './use-compare-metric-preferences';
 import { Button } from '@/ds/components/Button';
 import { CopyButton } from '@/ds/components/CopyButton';
-import { Spinner } from '@/ds/components/Spinner';
 import { Txt } from '@/ds/components/Txt';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
 
@@ -44,15 +44,6 @@ function sideMetrics(side: ComparisonColumn, showUsage: boolean): ComparisonMetr
       delta: side.deltas?.[score.scorerId] ?? null,
     })),
   });
-}
-
-/** One experiment's side of an item row while the host loads the experiments' results. */
-export function ComparisonSideCellSkeleton() {
-  return (
-    <div className="flex h-32 items-center justify-center">
-      <Spinner aria-label="Loading result" />
-    </div>
-  );
 }
 
 /**

@@ -1,19 +1,17 @@
 import type { DatasetExperiment } from '@mastra/client-js';
-import { useRef, useState } from 'react';
-import type { MouseEvent, ReactNode, SyntheticEvent } from 'react';
+import { useState } from 'react';
+import type { ReactNode } from 'react';
 import { columnLabel, sideVariant } from '../comparison/constants';
 import { DeleteExperimentDialog } from '../delete-experiment-dialog';
 import { ExperimentRowCells } from '../experiment-row-cells';
 import type { ExperimentSelectionRole } from '../experiment-row-cells';
 import { ExperimentUsageCells } from '../experiment-usage-cells';
 import { useExperimentsList } from './experiments-list-context';
-import type { ExperimentsListRowProps, ExperimentsListSelection } from './experiments-list-context';
+import { ExperimentsListDeleteButton } from './experiments-list-delete-button';
+import { ExperimentsListRow } from './experiments-list-row';
+import { ExperimentsListSelectCell } from './experiments-list-select-cell';
 import { datasetLabel } from './helpers';
 import type { TargetRegistries } from '@/domains/experiments/utils/target-name';
-import { Button } from '@/ds/components/Button';
-import { DataList } from '@/ds/components/DataList';
-import { TrashIcon } from '@/ds/icons/TrashIcon';
-import { useLinkComponent } from '@/lib/framework';
 
 const NO_DATASET_NAMES: ReadonlyMap<string, string> = new Map();
 
@@ -40,104 +38,9 @@ export interface ExperimentsListRowsProps {
   selectedExperimentId?: string;
 }
 
-const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
-
 function selectionRoleOf(index: number): ExperimentSelectionRole | undefined {
   if (index === -1) return undefined;
   return { label: columnLabel(index), variant: index === 0 ? sideVariant.baseline : sideVariant.contender };
-}
-
-function SelectCell({ experiment, selection }: { experiment: DatasetExperiment; selection: ExperimentsListSelection }) {
-  const isSelected = selection.selectedExperimentIds.includes(experiment.id);
-  const isOutsideComparableDataset =
-    selection.comparableDatasetId !== undefined && experiment.datasetId !== selection.comparableDatasetId;
-  return (
-    <DataList.SelectCell
-      checked={isSelected}
-      disabled={!isSelected && isOutsideComparableDataset}
-      onToggle={() => selection.onToggleSelection(experiment.id)}
-      aria-label={`Select experiment ${experiment.id}`}
-    />
-  );
-}
-
-function DeleteButton({ experiment, onClick }: { experiment: DatasetExperiment; onClick: () => void }) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-sm"
-      tooltip="Delete experiment"
-      aria-label={`Delete experiment ${experiment.name ?? experiment.id}`}
-      onClick={(event: MouseEvent) => {
-        event.stopPropagation();
-        onClick();
-      }}
-    >
-      <TrashIcon />
-    </Button>
-  );
-}
-
-/**
- * The wrapper owns focus, roving and activation so the whole row activates; the link or button and the
- * delete button stop propagation to avoid a double activation.
- */
-function ExperimentRow({
-  experiment,
-  rowProps,
-  onSelect,
-  featured,
-  leadingCell,
-  actions,
-  children,
-}: {
-  experiment: DatasetExperiment;
-  rowProps: ExperimentsListRowProps;
-  onSelect?: () => void;
-  featured: boolean;
-  /** Rendered in the first column (the selection checkbox); shifts the row content one column right. */
-  leadingCell?: ReactNode;
-  actions?: ReactNode;
-  children: ReactNode;
-}) {
-  const colStart = leadingCell ? 2 : undefined;
-  const { paths, Link } = useLinkComponent();
-  const linkRef = useRef<HTMLAnchorElement>(null);
-
-  return (
-    <DataList.RowWrapper {...rowProps} onSelectRow={onSelect ?? (() => linkRef.current?.click())}>
-      {leadingCell}
-      {onSelect ? (
-        <DataList.RowButton
-          colStart={colStart}
-          colEnd={-2}
-          featured={featured}
-          tabIndex={-1}
-          onClick={(event: MouseEvent) => {
-            event.stopPropagation();
-            onSelect();
-          }}
-        >
-          {children}
-        </DataList.RowButton>
-      ) : (
-        <DataList.RowLink
-          ref={linkRef}
-          colStart={colStart}
-          colEnd={-2}
-          featured={featured}
-          to={paths.experimentLink(experiment.id)}
-          LinkComponent={Link}
-          tabIndex={-1}
-          onClick={stopPropagation}
-        >
-          {children}
-        </DataList.RowLink>
-      )}
-      <DataList.ActionsCell className="pl-2">{actions}</DataList.ActionsCell>
-    </DataList.RowWrapper>
-  );
 }
 
 /** The listed experiments, one row each. */
@@ -159,16 +62,19 @@ export function ExperimentsListRows({
       {experiments.map((experiment, index) => {
         const selectionIndex = selection?.selectedExperimentIds.indexOf(experiment.id) ?? -1;
         return (
-          <ExperimentRow
+          <ExperimentsListRow
             key={experiment.id}
             experiment={experiment}
             rowProps={getRowProps(index)}
             onSelect={onSelectExperiment ? () => onSelectExperiment(experiment) : undefined}
             featured={selectionIndex !== -1 || selectedExperimentId === experiment.id}
-            leadingCell={selection && <SelectCell experiment={experiment} selection={selection} />}
+            leadingCell={selection && <ExperimentsListSelectCell experiment={experiment} selection={selection} />}
             actions={
               onDeleteExperiment && (
-                <DeleteButton experiment={experiment} onClick={() => setExperimentToDelete(experiment)} />
+                <ExperimentsListDeleteButton
+                  experiment={experiment}
+                  onClick={() => setExperimentToDelete(experiment)}
+                />
               )
             }
           >
@@ -180,7 +86,7 @@ export function ExperimentsListRows({
               usage={showUsage && usageOf(experiment)}
               review={review?.(experiment)}
             />
-          </ExperimentRow>
+          </ExperimentsListRow>
         );
       })}
 

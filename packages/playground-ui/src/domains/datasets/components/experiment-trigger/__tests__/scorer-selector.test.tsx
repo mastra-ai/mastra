@@ -2,7 +2,8 @@
 import type { GetScorersResponse } from '@mastra/client-js';
 import { screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { ScorerSelector, ScorerSelectorSkeleton } from '../scorer-selector';
+import { ScorerSelector } from '../scorer-selector';
+import { ScorerSelectorSkeleton } from '../scorer-selector-skeleton';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';
 

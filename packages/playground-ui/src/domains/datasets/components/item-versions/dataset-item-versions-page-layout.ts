@@ -1,13 +1,11 @@
-import {
-  DatasetItemVersionLoading,
-  DatasetItemVersionNotPicked,
-  DatasetItemVersionNote,
-  DatasetItemVersionSelect,
-  DatasetItemVersionSelectSkeleton,
-  DatasetItemVersionsDiffToggle,
-  DatasetItemVersionsPageLayoutRoot,
-  DatasetItemVersionsSide,
-} from './dataset-item-versions-page-layout-parts';
+import { DatasetItemVersionLoading } from './dataset-item-version-loading';
+import { DatasetItemVersionNotPicked } from './dataset-item-version-not-picked';
+import { DatasetItemVersionNote } from './dataset-item-version-note';
+import { DatasetItemVersionSelect } from './dataset-item-version-select';
+import { DatasetItemVersionSelectSkeleton } from './dataset-item-version-select-skeleton';
+import { DatasetItemVersionsDiffToggle } from './dataset-item-versions-diff-toggle';
+import { DatasetItemVersionsPageLayoutRoot } from './dataset-item-versions-page-layout-root';
+import { DatasetItemVersionsSide } from './dataset-item-versions-side';
 
 export const DatasetItemVersionsPageLayout = Object.assign(DatasetItemVersionsPageLayoutRoot, {
   Side: DatasetItemVersionsSide,
@@ -20,8 +18,6 @@ export const DatasetItemVersionsPageLayout = Object.assign(DatasetItemVersionsPa
 });
 
 export { itemVersionAsItem } from './item-version-as-item';
-export type {
-  DatasetItemVersionsPageLayoutProps,
-  DatasetItemVersionsSideProps,
-  DatasetItemVersionSelectProps,
-} from './dataset-item-versions-page-layout-parts';
+export type { DatasetItemVersionsPageLayoutProps } from './dataset-item-versions-page-layout-root';
+export type { DatasetItemVersionsSideProps } from './dataset-item-versions-side';
+export type { DatasetItemVersionSelectProps } from './dataset-item-version-select';

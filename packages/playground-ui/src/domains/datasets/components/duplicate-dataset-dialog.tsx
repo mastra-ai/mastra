@@ -1,23 +1,9 @@
 'use client';
 import type { DatasetRecord } from '@mastra/client-js';
-import { useState } from 'react';
 import type { NewDatasetFields, OnDatasetCopyProgress } from '../utils/dataset-item-copy';
-import { DatasetCopyProgress } from './dataset-copy-progress';
+import { DuplicateDatasetForm } from './duplicate-dataset-form';
 import { useDatasetCopyAction } from './use-dataset-copy-action';
-import {
-  Dialog,
-  DialogAction,
-  DialogBody,
-  DialogCancel,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/ds/components/Dialog';
-import { Field, FieldLabel } from '@/ds/components/Field';
-import { Form } from '@/ds/components/Form';
-import { Input } from '@/ds/components/Input';
-import { Txt } from '@/ds/components/Txt';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
 import { toast } from '@/utils/toast';
 
 export interface DuplicateDatasetDialogProps {
@@ -34,59 +20,6 @@ export interface DuplicateDatasetDialogProps {
 }
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : 'Unknown error');
-
-type DuplicationAction = ReturnType<typeof useDatasetCopyAction<[NewDatasetFields]>>;
-
-function DuplicateDatasetForm({
-  source,
-  duplication,
-}: {
-  source: DuplicateDatasetDialogProps['source'];
-  duplication: DuplicationAction;
-}) {
-  const [name, setName] = useState(`${source.name} (Copy)`);
-  const [description, setDescription] = useState(source.description ?? '');
-
-  return (
-    <Form
-      onSubmit={event => {
-        event.preventDefault();
-        void duplication.run({ name: name.trim(), description: description.trim() || undefined });
-      }}
-    >
-      <DialogBody>
-        <Field>
-          <FieldLabel required>Name</FieldLabel>
-          <Input
-            required
-            value={name}
-            onChange={e => setName(e.target.value)}
-            placeholder="Enter dataset name"
-            autoFocus
-            disabled={duplication.isRunning}
-          />
-        </Field>
-        <Field>
-          <FieldLabel>Description</FieldLabel>
-          <Input
-            value={description}
-            onChange={e => setDescription(e.target.value)}
-            placeholder="Enter dataset description (optional)"
-            disabled={duplication.isRunning}
-          />
-        </Field>
-        <Txt tone="muted">All items from &quot;{source.name}&quot; will be copied to the new dataset</Txt>
-        {duplication.progress && <DatasetCopyProgress progress={duplication.progress} />}
-      </DialogBody>
-      <DialogFooter>
-        <DialogCancel>Cancel</DialogCancel>
-        <DialogAction type="submit" disabled={!name.trim()}>
-          Duplicate dataset
-        </DialogAction>
-      </DialogFooter>
-    </Form>
-  );
-}
 
 /** Copies a dataset and its items into a new dataset, through the host's `onDuplicate`. */
 export function DuplicateDatasetDialog({

@@ -5,16 +5,14 @@ import { useState } from 'react';
 import { exportItemsToCSV } from '../../utils/csv-export';
 import { exportItemsToJSON } from '../../utils/json-export';
 import { checkedItems, useDatasetItemsContext } from './dataset-items-context';
-import { AlertDialog } from '@/ds/components/AlertDialog';
+import { DeleteItemsDialog } from './delete-items-dialog';
 import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
-import { Notice } from '@/ds/components/Notice';
 import { IconArrowInbox } from '@/ds/icons/central/IconArrowInbox';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconFolderAddRight } from '@/ds/icons/central/IconFolderAddRight';
 import { IconMoveFolder } from '@/ds/icons/central/IconMoveFolder';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
-import { usePendingAction } from '@/hooks/use-pending-action';
 import { toast } from '@/utils/toast';
 
 export interface DatasetItemsSelectionMenuProps {
@@ -27,59 +25,6 @@ export interface DatasetItemsSelectionMenuProps {
    * selection after. Hidden without it.
    */
   onDeleteItems?: (itemIds: string[]) => Promise<void>;
-}
-
-const plural = (count: number) => `${count} item${count === 1 ? '' : 's'}`;
-
-function DeleteItemsDialog({
-  count,
-  onDelete,
-  onClose,
-}: {
-  count: number;
-  onDelete: () => Promise<void>;
-  onClose: () => void;
-}) {
-  const [failure, setFailure] = useState<string>();
-  const deletion = usePendingAction(onDelete, {
-    onError: error => setFailure(error instanceof Error ? error.message : 'Unknown error'),
-  });
-
-  return (
-    <AlertDialog
-      open
-      onOpenChange={open => {
-        if (!open && !deletion.isRunning) onClose();
-      }}
-    >
-      <AlertDialog.Content>
-        <AlertDialog.Header>
-          <AlertDialog.Title>Delete Items</AlertDialog.Title>
-          <AlertDialog.Description>
-            Are you sure you want to delete {plural(count)}? This action cannot be undone.
-          </AlertDialog.Description>
-        </AlertDialog.Header>
-        {deletion.failed && failure && (
-          <Notice variant="destructive" role="alert">
-            <Notice.Message>Could not delete the items: {failure}</Notice.Message>
-          </Notice>
-        )}
-        <AlertDialog.Footer>
-          <AlertDialog.Cancel disabled={deletion.isRunning}>Cancel</AlertDialog.Cancel>
-          <Button
-            icon={<TrashIcon />}
-            variant="primary"
-            loading={deletion.isRunning}
-            onClick={async () => {
-              if (await deletion.run()) onClose();
-            }}
-          >
-            Delete
-          </Button>
-        </AlertDialog.Footer>
-      </AlertDialog.Content>
-    </AlertDialog>
-  );
 }
 
 /** "{n} selected": the actions on the checked items. Renders nothing until an item is checked. */

@@ -51,13 +51,3 @@ export function DatasetCombobox({
     />
   );
 }
-
-/** The dataset picker while the host loads the datasets. */
-export function DatasetComboboxSkeleton(trigger: PickerTriggerProps) {
-  return <Combobox {...trigger} options={[]} placeholder="Loading datasets..." disabled />;
-}
-
-/** The dataset picker when the datasets failed to load. */
-export function DatasetComboboxError(trigger: PickerTriggerProps) {
-  return <Combobox {...trigger} options={[]} placeholder="Datasets unavailable" disabled />;
-}

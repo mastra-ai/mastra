@@ -1,49 +1,17 @@
 import type { CsvValidationResult } from '../../utils/csv-validation';
+import { AllRowsValidNotice } from './all-rows-valid-notice';
 import { CsvImportStepFrame } from './csv-import-step-frame';
+import { SkippedRowsNotice } from './skipped-rows-notice';
 import { ValidationReport } from './validation-report';
 import { Button } from '@/ds/components/Button';
 import { DialogAction } from '@/ds/components/Dialog';
 import { Txt } from '@/ds/components/Txt';
-
-const rows = (count: number) => `${count} row${count === 1 ? '' : 's'}`;
-
-function SkippedRowsNotice({ validation }: { validation: CsvValidationResult }) {
-  return (
-    <div className="rounded-md border border-warning-edge bg-warning-subtle p-3">
-      <div className="flex items-center gap-2 text-warning-subtle-foreground">
-        <Txt as="span" variant="heading">
-          ⚠
-        </Txt>
-        <Txt as="span" variant="label" className="block">
-          {rows(validation.invalidCount)} will be skipped
-        </Txt>
-      </div>
-      <Txt tone="muted" className="mt-1">
-        {validation.validCount} of {validation.totalRows} rows will be imported
-      </Txt>
-    </div>
-  );
-}
-
-function AllRowsValidNotice({ totalRows }: { totalRows: number }) {
-  return (
-    <div className="rounded-md border border-success-edge bg-success-subtle p-3">
-      <div className="flex items-center gap-2 text-success-subtle-foreground">
-        <Txt as="span" variant="heading">
-          ✓
-        </Txt>
-        <Txt as="span" variant="label" className="block">
-          All {totalRows} row{totalRows === 1 ? ' is' : 's are'} valid
-        </Txt>
-      </div>
-    </div>
-  );
-}
+import { pluralize } from '@/lib/string';
 
 /** What the import button adds: every row, or only the valid ones when some fail the schemas. */
 function importLabel({ invalidCount, validCount, totalRows }: CsvValidationResult): string {
   if (invalidCount > 0) return `Import ${validCount} valid ${validCount === 1 ? 'row' : 'rows'}`;
-  return `Import ${rows(totalRows)}`;
+  return `Import ${pluralize(totalRows, 'row')}`;
 }
 
 export interface CsvImportReviewProps {

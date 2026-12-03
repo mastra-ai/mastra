@@ -1,21 +1,7 @@
 'use client';
 
-import { useForm } from 'react-hook-form';
-import { createNameSuffix } from '../utils/default-names';
-import {
-  Dialog,
-  DialogAction,
-  DialogBody,
-  DialogCancel,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/ds/components/Dialog';
-import { Field, FieldLabel } from '@/ds/components/Field';
-import { Form } from '@/ds/components/Form';
-import { Input } from '@/ds/components/Input';
+import { CreateDatasetDialogForm } from './create-dataset-dialog-form';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
 import { usePendingAction } from '@/hooks/use-pending-action';
 import { useLinkComponent } from '@/lib/framework';
 import { toast } from '@/utils/toast';
@@ -30,10 +16,6 @@ export interface CreateDatasetDialogProps {
   onCreate: (name: string) => Promise<{ id: string }>;
   /** Called with the new dataset id. When omitted, the dialog navigates to the new dataset. */
   onSuccess?: (datasetId: string) => void;
-}
-
-interface CreateDatasetFormValues {
-  name: string;
 }
 
 export function CreateDatasetDialog({ open, onOpenChange, onCreate, onSuccess }: CreateDatasetDialogProps) {
@@ -64,37 +46,5 @@ export function CreateDatasetDialog({ open, onOpenChange, onCreate, onSuccess }:
         <CreateDatasetDialogForm onSubmit={creation.run} />
       </DialogContent>
     </Dialog>
-  );
-}
-
-function CreateDatasetDialogForm({ onSubmit }: { onSubmit: (name: string) => Promise<unknown> }) {
-  const { register, handleSubmit, watch } = useForm<CreateDatasetFormValues>({
-    defaultValues: { name: `Dataset ${createNameSuffix()}` },
-  });
-  const name = watch('name');
-
-  const submit = handleSubmit(async values => {
-    if (!values.name.trim()) {
-      toast.error('Dataset name is required');
-      return;
-    }
-    await onSubmit(values.name.trim());
-  });
-
-  return (
-    <Form onSubmit={submit} className="min-h-0 flex-1">
-      <DialogBody>
-        <Field>
-          <FieldLabel required>Name</FieldLabel>
-          <Input required {...register('name')} placeholder="Enter dataset name" autoFocus />
-        </Field>
-      </DialogBody>
-      <DialogFooter>
-        <DialogCancel>Cancel</DialogCancel>
-        <DialogAction type="submit" disabled={!name.trim()}>
-          Create dataset
-        </DialogAction>
-      </DialogFooter>
-    </Form>
   );
 }

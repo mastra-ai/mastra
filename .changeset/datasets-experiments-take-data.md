@@ -78,3 +78,7 @@ const shown = filterExperiments(newestFirst(experiments.data), filters, datasetN
   {shown.length === 0 && !experiments.hasNextPage && <ExperimentsList.NoMatch />}
 </ExperimentsList>;
 ```
+
+**Module paths**
+
+Each datasets and experiments component now has a module of its own. Imports from `@mastra/playground-ui` are unchanged. If you import a file directly (`@mastra/playground-ui/domains/…`), import from the package instead: `ScorerLabel` left `comparison/comparison-metric-list`, `ComparisonSideTitle` and `ComparisonSideSummary` left `comparison/comparison-side-header`, and the `DatasetItemsSortKey`, `DatasetItemsColumn` and `ExperimentReviewSummary` types left `items/dataset-items-list` and `experiment-row-cells`.

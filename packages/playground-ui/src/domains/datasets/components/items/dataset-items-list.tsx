@@ -1,13 +1,10 @@
-import type { DatasetItem } from '@mastra/client-js';
 import type { ReactNode } from 'react';
-import { z } from 'zod';
+import { DatasetItemCells } from './dataset-item-cells';
 import { COLUMNS, datasetItemsGridColumns } from './dataset-items-columns';
 import type { DatasetItemsSortKey } from './dataset-items-columns';
 import { useDatasetItemsContext } from './dataset-items-context';
 import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
-import { Txt } from '@/ds/components/Txt';
 import type { ListSort } from '@/lib/sort/sort-by';
-import { formatDate } from '@/utils/date-format';
 
 export interface DatasetItemsListProps {
   /** Older versions are read-only: their rows get no checkbox. */
@@ -22,45 +19,6 @@ export interface DatasetItemsListProps {
   onSortChange?: (direction: 'asc' | 'desc', key: DatasetItemsSortKey) => void;
   /** Under the rows: `DatasetItems.NoMatch`, `DatasetItems.NextPage` or `DatasetItems.LoadingMore`. */
   children?: ReactNode;
-}
-
-function truncateValue(value: DatasetItem['input'] | DatasetItem['groundTruth'], maxLength = 100): string {
-  if (value === undefined || value === null) return '-';
-  const parsedString = z.string().safeParse(value);
-  const str = parsedString.success ? parsedString.data : JSON.stringify(value);
-  if (!str || str.length <= maxLength) return str || '-';
-  return str.slice(0, maxLength) + '...';
-}
-
-const expectedTrajectorySchema = z.object({ steps: z.array(z.unknown()) });
-
-function formatExpectedTrajectory(value: DatasetItem['expectedTrajectory']): string {
-  const result = expectedTrajectorySchema.safeParse(value);
-  return result.success ? `${result.data.steps.length} steps` : 'Yes';
-}
-
-function ItemCells({ item }: { item: DatasetItem }) {
-  return (
-    <>
-      <DataList.IdCell id={item.id} />
-      <DataList.TextCell font="mono">{truncateValue(item.input, 150)}</DataList.TextCell>
-      <DataList.TextCell font="mono">{item.groundTruth ? truncateValue(item.groundTruth, 150) : '-'}</DataList.TextCell>
-      <DataList.Cell className="min-w-0">
-        {item.expectedTrajectory ? (
-          <Txt as="span" variant="body-sm" tone="muted">
-            {formatExpectedTrajectory(item.expectedTrajectory)}
-          </Txt>
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
-      </DataList.Cell>
-      <DataList.Cell className="min-w-0">
-        <Txt as="span" variant="body-sm" tone="faint" className="block truncate">
-          {formatDate(new Date(item.createdAt), 'date-time')}
-        </Txt>
-      </DataList.Cell>
-    </>
-  );
 }
 
 /** The listed items. On the current version each row gets a checkbox feeding the selection menu. */
@@ -133,7 +91,7 @@ export function DatasetItemsList({
             onClick={() => onItemClick(item.id)}
             {...getRowProps(index)}
           >
-            <ItemCells item={item} />
+            <DatasetItemCells item={item} />
           </DataList.RowButton>
         );
         if (!selectable) return row;

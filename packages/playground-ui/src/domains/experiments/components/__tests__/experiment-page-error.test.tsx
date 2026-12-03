@@ -2,7 +2,8 @@
 import { MastraClientError } from '@mastra/client-js';
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { ExperimentNotFound, ExperimentPageError } from '../experiment-page-error';
+import { ExperimentNotFound } from '../experiment-not-found';
+import { ExperimentPageError } from '../experiment-page-error';
 import { TestLinkProvider } from '@/test/link-provider';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';

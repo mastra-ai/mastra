@@ -41,10 +41,14 @@ export {
   type DatasetExperimentsSummary,
 } from './datasets-list/helpers';
 export { DATASET_TARGET_TYPES, isDatasetTargetType, type DatasetTargetType } from './target-type-options';
-export { DatasetCombobox, DatasetComboboxError, DatasetComboboxSkeleton } from './dataset-combobox';
+export { DatasetCombobox } from './dataset-combobox';
+export { DatasetComboboxError } from './dataset-combobox-error';
+export { DatasetComboboxSkeleton } from './dataset-combobox-skeleton';
 export type { DatasetComboboxProps } from './dataset-combobox';
 export type { DatasetVersionsProps } from './dataset-versions';
-export { DatasetVersions, DatasetVersionsError, DatasetVersionsSkeleton } from './dataset-versions';
+export { DatasetVersions } from './dataset-versions';
+export { DatasetVersionsError } from './dataset-versions-error';
+export { DatasetVersionsSkeleton } from './dataset-versions-skeleton';
 export type { PickerTriggerProps } from './picker-trigger-props';
 export { EditDatasetPageLayout } from './edit-dataset-page-layout';
 export type { EditDatasetPageLayoutProps } from './edit-dataset-page-layout';
