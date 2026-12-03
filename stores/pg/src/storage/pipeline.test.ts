@@ -152,6 +152,8 @@ describe.each([
   const insert = `INSERT INTO ${table} (id) VALUES ($1)`;
   // A user-supplied pool: the store detects pipelining on the clients it checks out.
   const pool = new Pool({ connectionString, pipeline });
+  // A backend terminated during a checked-out transaction emits `error` on its client; without a listener it crashes the worker.
+  pool.on('connect', client => client.on('error', () => undefined));
   const sent = recordSent(pool);
   const store = new PostgresStore({ id: `pipeline-tx-${mode}`, pool });
   const db: DbClient = store.db;
@@ -195,11 +197,21 @@ describe.each([
     expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
   });
 
-  it('waits for the reply to a BEGIN that sets an isolation level other than read committed', async () => {
+  // BEGIN ISOLATION LEVEL SERIALIZABLE fails on a hot standby, and statements behind a failed BEGIN would autocommit.
+  it.each(['repeatable read', 'serializable'] as const)(
+    'waits for the reply to a BEGIN that sets the isolation level %s',
+    async isolationLevel => {
+      await db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])]), { isolationLevel });
+      expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 0, 1, 0] : [0, 0, 0, 0]);
+      expect(await storedIds()).toEqual([1, 2]);
+    },
+  );
+
+  it('sends a BEGIN that sets read committed without waiting for its reply', async () => {
     await db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])]), {
-      isolationLevel: 'repeatable read',
+      isolationLevel: 'read committed',
     });
-    expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 0, 1, 0] : [0, 0, 0, 0]);
+    expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
     expect(await storedIds()).toEqual([1, 2]);
   });
 
@@ -280,6 +292,75 @@ describe.each([
     expect(await storedIds()).toEqual([]);
   });
 
+  it('rejects a flight inside a flight', async () => {
+    const error = await failure(
+      db.tx(t => t.flight!(() => [t.none(insert, [1]), t.flight!(() => [t.none(insert, [2])])])),
+    );
+    expect((error as Error).message).toMatch(/another flight on the same transaction is open/);
+    expect(await storedIds()).toEqual([]);
+  });
+
+  describe('a flight still open when the callback throws', () => {
+    // The flight waits behind a statement still running, so tx reaches its ROLLBACK or COMMIT decision first.
+    it('lets a commit flight commit and sends no ROLLBACK', async () => {
+      const error = await failure(
+        db.tx(async t => {
+          void t.none('SELECT pg_sleep(0.2)').catch(() => undefined);
+          void t.flight!(() => [t.none(insert, [4])], { commit: true }).catch(() => undefined);
+          throw new Error('thrown');
+        }),
+      );
+      expect((error as Error).message).toBe('thrown');
+      expect(await storedIds()).toEqual([4]);
+      expect(sqlOf(sent)).not.toContain('ROLLBACK');
+    });
+
+    it('rolls a plain flight back after it settled', async () => {
+      const error = await failure(
+        db.tx(async t => {
+          void t.none('SELECT pg_sleep(0.2)').catch(() => undefined);
+          void t.flight!(() => [t.none(insert, [4])]).catch(() => undefined);
+          throw new Error('thrown');
+        }),
+      );
+      expect((error as Error).message).toBe('thrown');
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent).at(-1)).toBe('ROLLBACK');
+    });
+  });
+
+  it('settles every member and replaces the connection when the backend dies during a flight', async () => {
+    let pid = 0;
+    let members: Promise<unknown>[] = [];
+    const error = await failure(
+      db.tx(async t => {
+        pid = (await t.one<{ pid: number }>('SELECT pg_backend_pid() AS pid')).pid;
+        const flight = t.flight!(
+          () => (members = [t.none(insert, [1]), t.none('SELECT pg_sleep(5)'), t.none(insert, [2])]),
+        );
+        const deadline = Date.now() + 5_000;
+        while (
+          !(
+            await admin.query(
+              `SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND state = 'active' AND query LIKE '%pg_sleep(5)%'`,
+              [pid],
+            )
+          ).rowCount
+        ) {
+          if (Date.now() > deadline) throw new Error('the sleep never started');
+        }
+        await admin.query('SELECT pg_terminate_backend($1)', [pid]);
+        await flight;
+      }),
+    );
+    expect(code(error)).toBe('57P01');
+    const outcomes = await Promise.allSettled(members);
+    expect(outcomes.map(outcome => outcome.status)).toEqual(['fulfilled', 'rejected', 'rejected']);
+    expect(await storedIds()).toEqual([]);
+    const next = await db.tx(t => t.one<{ pid: number }>('SELECT pg_backend_pid() AS pid'));
+    expect(next.pid).not.toBe(pid);
+  });
+
   describe('runFlight', () => {
     it("uses the transaction's own flight", async () => {
       const results = await db.tx(t => runFlight(t, () => [t.one('SELECT 1 AS n'), t.none(insert, [1])]));
@@ -346,9 +427,11 @@ describe.each([
     });
 
     it("throws a failed statement's error and writes nothing", async () => {
+      let pid = 0;
       const error = await failure(
         db.tx(async t => {
           await t.none(insert, [1]);
+          pid = (await t.one<{ pid: number }>('SELECT pg_backend_pid() AS pid')).pid;
           await t.flight!(() => [t.none(insert, [2]), t.none(insert, [1]), t.none(insert, [3])], { commit: true });
         }),
       );
@@ -358,8 +441,12 @@ describe.each([
       // The server answered the pipelined COMMIT with ROLLBACK; without pipelining COMMIT was never sent.
       expect(sqlOf(sent).slice(-1)).toEqual([pipeline ? 'COMMIT' : 'ROLLBACK']);
       expect(sqlOf(sent)).not.toContain(pipeline ? 'ROLLBACK' : 'COMMIT');
-      // The connection went back to the pool usable.
-      await db.tx(t => t.none(insert, [4]));
+      // The same connection went back to the pool (which hands out the last one released) and works.
+      const next = await db.tx(async t => {
+        await t.none(insert, [4]);
+        return t.one<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      });
+      expect(next.pid).toBe(pid);
       expect(await storedIds()).toEqual([4]);
     });
 
