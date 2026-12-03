@@ -324,6 +324,7 @@ import {
   applyResolvedAgentScopes,
   incomingAgentScopes,
   parseAgentScope,
+  readPersistedRunScopes,
   resolveAgentScopes,
   setRunAgentScopes,
   withoutIdentityAgentScopes,
@@ -8721,20 +8722,10 @@ export class Agent<
     const workflowsStore = await this.#mastra?.getStorage()?.getStore('workflows');
     const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName: 'agent-loop-main-workflow', runId });
     if (!snapshot) return undefined;
-    const scopes = snapshot.requestContext?.[MASTRA_SCOPES_KEY];
-    if (scopes !== undefined && (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== 'string'))) {
-      // A malformed persisted set must not be coerced to "no scopes": that would both
-      // drop the run's scopes and falsely reject re-supplied ones as additions.
-      throw new MastraError({
-        id: 'AGENT_SCOPES_INVALID',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.SYSTEM,
-        // Corrupted persisted state is a system fault, not a caller error: no
-        // `details.status`, so server handlers surface it as HTTP 500.
-        text: `Agent "${this.name}" resume(${runId}): persisted network run scopes are malformed; expected an array of strings.`,
-        details: { agentName: this.name, runId },
-      });
-    }
+    const scopes = readPersistedRunScopes(snapshot.requestContext?.[MASTRA_SCOPES_KEY], {
+      text: `Agent "${this.name}" resume(${runId}): persisted network run scopes are malformed; expected an array of strings.`,
+      details: { agentName: this.name, runId },
+    });
     const input = snapshot.context?.input as { threadId?: string; threadResourceId?: string } | undefined;
     return {
       resourceId: input?.threadResourceId,
@@ -8743,7 +8734,7 @@ export class Agent<
       // empty set is authoritative: a resume may not add scopes. An ABSENT key marks a run
       // suspended before the scopes upgrade — it adopts the supplied scopes, the same trust
       // posture as a fresh run (identity stays pinned by the snapshot's resource/thread above).
-      scopes: Array.isArray(scopes) ? scopes : undefined,
+      scopes,
     };
   }
 
@@ -14436,26 +14427,12 @@ export class Agent<
         ? new RequestContext<unknown>(Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries)))
         : undefined;
       if (snapshotRequestContext) restoreRunAgentScopes(snapshotRequestContext);
-      const persistedScopes = workflowInput.requestContextEntries?.[MASTRA_SCOPES_KEY];
-      if (
-        persistedScopes !== undefined &&
-        (!Array.isArray(persistedScopes) || persistedScopes.some(scope => typeof scope !== 'string'))
-      ) {
-        // A malformed persisted set must not be coerced to "no scopes": that would both
-        // drop the run's scopes and falsely reject re-supplied ones as additions.
-        throw new MastraError({
-          id: 'AGENT_SCOPES_INVALID',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.SYSTEM,
-          // Corrupted persisted state is a system fault, not a caller error: no
-          // `details.status`, so server handlers surface it as HTTP 500.
-          text: `DurableAgent "${this.name}" resume(${runId}): persisted run scopes are malformed; expected an array of strings.`,
-          details: { agentName: this.name, runId },
-        });
-      }
       // Absent (vs recorded []) marks a run suspended before the scopes upgrade; the resume
       // adopts the supplied scopes with the same trust posture as a fresh run.
-      rehydratedScopes = persistedScopes;
+      rehydratedScopes = readPersistedRunScopes(workflowInput.requestContextEntries?.[MASTRA_SCOPES_KEY], {
+        text: `DurableAgent "${this.name}" resume(${runId}): persisted run scopes are malformed; expected an array of strings.`,
+        details: { agentName: this.name, runId },
+      });
       // A resume can override the value the run started with, so the one persisted with its latest suspension comes first.
       coldRunAutoResume = findLatestSuspendedAutoResume(snapshot) ?? workflowInput.options?.autoResumeSuspendedTools;
       const memory = threadId
