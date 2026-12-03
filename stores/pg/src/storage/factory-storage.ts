@@ -1,8 +1,10 @@
 import { FactoryStorage, UniqueViolationError } from '@mastra/core/storage';
 import type {
   CollectionColumnSpec,
+  CollectionIndexSpec,
   CollectionListOptions,
   CollectionSchema,
+  CollectionUniqueIndexSpec,
   CollectionValue,
   CollectionWhere,
   FactoryAuthDatabase,
@@ -58,12 +60,37 @@ const COLUMN_DDL: Record<CollectionColumnSpec['type'], string> = {
   'uuid-pk': 'UUID',
 };
 
-function deepFreeze<T>(value: T): T {
-  if (value && typeof value === 'object') {
-    for (const child of Object.values(value)) deepFreeze(child);
-    Object.freeze(value);
+/**
+ * Copies a declared schema by reading each field, so getter-backed schemas copy too
+ * (structuredClone skips prototype getters), and freezes the copy.
+ */
+function snapshotSchema(declared: CollectionSchema): CollectionSchema {
+  const columns: Record<string, CollectionColumnSpec> = {};
+  for (const [name, spec] of Object.entries(declared.columns)) {
+    columns[name] = Object.freeze({
+      type: spec.type,
+      nullable: spec.nullable,
+      primaryKey: spec.primaryKey,
+      default: spec.default,
+    });
   }
-  return value;
+  const uniqueIndexes = declared.uniqueIndexes?.map(index =>
+    Object.freeze({
+      name: index.name,
+      columns: Object.freeze([...index.columns]) as string[],
+      whereNotNull: index.whereNotNull,
+      whereNull: index.whereNull,
+    }),
+  );
+  const indexes = declared.indexes?.map(index =>
+    Object.freeze({ name: index.name, columns: Object.freeze([...index.columns]) as string[] }),
+  );
+  return Object.freeze({
+    name: declared.name,
+    columns: Object.freeze(columns),
+    uniqueIndexes: uniqueIndexes && (Object.freeze(uniqueIndexes) as CollectionUniqueIndexSpec[]),
+    indexes: indexes && (Object.freeze(indexes) as CollectionIndexSpec[]),
+  });
 }
 
 function assertIdentifier(kind: string, name: string): void {
@@ -579,7 +606,7 @@ export class PgFactoryStorage extends FactoryStorage {
     for (const declared of schemas) {
       // Identifiers are interpolated into SQL here and in every later query, so validate and use
       // one private copy the caller cannot change once validated.
-      const schema = deepFreeze(structuredClone(declared));
+      const schema = snapshotSchema(declared);
       this.#validateCollection(schema);
       if (!this.#config.disableInit) await this.#ensureCollection(schema);
       this.#schemas.set(schema.name, schema);

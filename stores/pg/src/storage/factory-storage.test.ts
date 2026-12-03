@@ -285,6 +285,45 @@ describe('PgFactoryStorage capabilities', () => {
   it.each([
     ['init is disabled', true],
     ['init runs', false],
+  ])('registers a schema whose fields are class getters when %s', async (_, disableInit) => {
+    const table = 'getter_backed_schema';
+    class GetterSchema implements CollectionSchema {
+      get name() {
+        return table;
+      }
+      get columns(): CollectionSchema['columns'] {
+        return { id: { type: 'uuid-pk' }, label: { type: 'text' } };
+      }
+      get indexes() {
+        return [{ name: 'getter_backed_schema_label', columns: ['label'] }];
+      }
+    }
+    const pool = new Pool({ connectionString });
+    const storage = new PgFactoryStorage({ connectionString, disableInit });
+
+    try {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+      if (disableInit) {
+        const migrator = new PgFactoryStorage({ connectionString });
+        await migrator.ensureCollections([new GetterSchema()]);
+        await migrator.close();
+      }
+      await storage.ensureCollections([new GetterSchema()]);
+
+      const { rows } = await pool.query(`SELECT indexname FROM pg_indexes WHERE tablename = $1`, [table]);
+      expect(rows.map(row => row.indexname)).toContain('getter_backed_schema_label');
+      const inserted = await storage.ops.insertOne<{ id: string; label: string }>(table, { label: 'kept' });
+      expect(await storage.ops.findOne(table, { id: inserted.id })).toEqual({ id: inserted.id, label: 'kept' });
+    } finally {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`).catch(() => {});
+      await pool.end();
+      await storage.close();
+    }
+  });
+
+  it.each([
+    ['init is disabled', true],
+    ['init runs', false],
   ])('rejects invalid identifiers before issuing any SQL when %s', async (_, disableInit) => {
     const storage = new PgFactoryStorage({ connectionString, disableInit });
     const id = { type: 'uuid-pk' as const };
