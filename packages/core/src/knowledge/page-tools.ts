@@ -13,7 +13,9 @@ import {
   assertKnowledgePageDescriptionWithinBound,
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
+  knowledgeLinkRefKey,
   KnowledgeUnsupportedCapabilityError,
+  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
 } from '../storage/domains/knowledge';
 import type { ToolAction } from '../tools';
@@ -376,8 +378,9 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
  * key is `key` when given, else the last title's key.
  *
  * Each title is trimmed. Before writing anything it refuses a path the importer would refuse, a
- * parent without a key path, a key over {@link MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters, a page
- * already at the path, and a page the store would refuse for its key or description. On a store with
+ * parent without a key path, a key over {@link MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters, a returned
+ * ref whose {@link knowledgeLinkRefKey} is over {@link MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} UTF-16 units
+ * (so a `[[link]]` to it would be skipped), a page already at the path, and a page the store would refuse for its key or description. On a store with
  * transactions the parents and the page are written in one transaction, so a failure writes nothing.
  * On a store without them, a store error after some parents are made leaves those parents. A parent
  * another write creates at the same moment is reused, not duplicated; a page another write creates at
@@ -414,8 +417,15 @@ async function createKnowledgePageAtPath(
       `Page name "${name}" is a path, but page keys must be at most ${MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters ("${[...long].slice(0, 20).join('')}…" is ${[...long].length}).`,
     );
   }
-  assertKnowledgePageDescriptionWithinBound(args.description || undefined);
   const from = parentKeys as string[];
+  // The ref this returns, checked as body links check theirs, so linking to it can't be skipped.
+  const ref = `${scope.address}#${[...from, ...keys.slice(0, -1), leafKey].join('/')}`;
+  if (scope.address && knowledgeLinkRefKey(ref).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+    throw new Error(
+      `Page name "${name}" is a path, but its ref "${[...ref].slice(0, 40).join('')}…" would be ${knowledgeLinkRefKey(ref).length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach; use shorter titles or key.`,
+    );
+  }
+  assertKnowledgePageDescriptionWithinBound(args.description || undefined);
   const paths = [
     ...titles.slice(0, -1).map((_, i) => [...from, ...keys.slice(0, i + 1)]),
     [...from, ...keys.slice(0, -1), leafKey],
