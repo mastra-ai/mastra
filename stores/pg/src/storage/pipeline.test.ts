@@ -383,6 +383,41 @@ describe.each([
       }
     });
 
+    const lockSeven = `SELECT id FROM ${table} WHERE id = $1 FOR UPDATE`;
+
+    /** The callback issues a write behind its first read without awaiting the read. */
+    async function writeBehindUnawaitedRead(t: TxClient): Promise<void> {
+      const read = t.oneOrNone(lockSeven, [7]);
+      const write = t.none(insert, [8]);
+      await Promise.allSettled([read, write]);
+    }
+
+    /** The callback catches its first read's error and goes on with a write. */
+    async function writeAfterCaughtRead(t: TxClient): Promise<void> {
+      await t.oneOrNone(lockSeven, [7]).catch(() => undefined);
+      await t.none(insert, [8]);
+    }
+
+    it.each([
+      { shape: 'issued without awaiting the first read', callback: writeBehindUnawaitedRead },
+      { shape: 'issued after catching the first read', callback: writeAfterCaughtRead },
+    ])('never sends a write $shape once it failed', async ({ callback }) => {
+      await admin.query(`INSERT INTO ${table} (id) VALUES (7)`);
+      const failing = failingPool();
+      try {
+        const error = await failure(
+          new PostgresStore({ id: `failed-begin-write-${mode}`, pool: failing }).db.tx(callback, {
+            readOnlyUntilBegin: true,
+          }),
+        );
+        expect(code(error)).toBe(beginErrorCode);
+        expect(failing.sent).not.toContain(insert);
+        expect(await storedIds()).toEqual([7]);
+      } finally {
+        await failing.end();
+      }
+    });
+
     it('lets only reads and locks run behind it when the transaction promised so, and destroys the connection', async () => {
       await admin.query(`INSERT INTO ${table} (id) VALUES (7)`);
       const failing = failingPool();

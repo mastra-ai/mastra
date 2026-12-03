@@ -583,6 +583,8 @@ export class TransactionClient implements TxClient {
   #flightSettled: Promise<void> = Promise.resolve();
   /** `BEGIN` while its reply has not been checked. */
   #begin: Promise<unknown> | undefined;
+  /** A `BEGIN` sent without waiting that failed: nothing more may be sent, it would run outside any transaction. */
+  #beginFailure: { error: unknown } | undefined;
   /** The reply to the `COMMIT` a commit flight sent; after it the transaction takes no statement. */
   #flightCommit: Promise<CommitReply> | undefined;
   /** Savepoints open now; a commit flight would end the whole transaction under them. */
@@ -606,7 +608,9 @@ export class TransactionClient implements TxClient {
         () => {
           if (this.#begin === begin) this.#begin = undefined;
         },
-        () => undefined,
+        (error: unknown) => {
+          this.#beginFailure = { error };
+        },
       );
     }
     // A deadline sets the timeouts before each statement, so its statements stay one at a time.
@@ -666,9 +670,11 @@ export class TransactionClient implements TxClient {
   /**
    * Sends a statement now. Behind a `BEGIN` sent without waiting, statements run in autocommit when
    * `BEGIN` failed, so no result may reach the caller before its reply was checked. That reply
-   * arrives first, so the wait costs nothing.
+   * arrives first, so the wait costs nothing. Once `BEGIN` failed, nothing more is sent: a statement
+   * queued behind the first ones would run, and commit, outside any transaction.
    */
   #send(query: string, values?: QueryValues): Promise<QueryResult> {
+    if (this.#beginFailure) return Promise.reject(this.#beginFailure.error);
     const sent = this.client.query(query, values);
     const begin = this.#begin;
     if (!begin) return sent;
