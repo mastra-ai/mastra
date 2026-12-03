@@ -25,6 +25,29 @@ const RATE_LIMITED = {
   status: 429,
 } as const;
 
+/**
+ * HTTP 200, part of a reply, then a failure inside the stream, with no `[DONE]`. Shape
+ * of the Mastra Gateway's chat-stream failure after output has started (seen with
+ * `thinking_origin_unavailable`); OpenRouter, Azure and Anthropic `overloaded_error`
+ * report failures the same way.
+ */
+const FAILS_INSIDE_THE_STREAM = {
+  raw: {
+    wire: 'openai-chat' as const,
+    done: false,
+    events: [
+      {
+        id: 'chatcmpl-primary',
+        object: 'chat.completion.chunk',
+        created: 0,
+        model: 'primary-model',
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'Partial answer ' }, finish_reason: null }],
+      },
+      { error: { type: 'gateway_error', code: 'thinking_origin_unavailable', message: 'thinking_origin_unavailable' } },
+    ],
+  },
+};
+
 const SHORT_TIMEOUT_MS = 200;
 const LONG_TIMEOUT_MS = 30_000;
 const FIRST_CHUNK_DELAY_MS = 800;
@@ -46,6 +69,8 @@ function calledModels(requests: Array<{ body?: any }>) {
 
 describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
   const getMock = useLoopScenarioAimock();
+  // `normal` and `fs` run the in-process loop, whose fallback runner only advances on a throw.
+  const itFailsOnNormalLoop = engine === 'normal' || engine === 'fs' ? it.fails : it;
 
   it('falls back to the second model when the primary fails and persists only the fallback answer', async () => {
     const memory = new MockMemory();
@@ -75,6 +100,50 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
     const assistantParts = messages.filter(m => m.role === 'assistant').flatMap(m => m.content.parts);
     expect(assistantParts.map(p => p.type)).toEqual(['text']);
     expect(assistantParts[0]).toMatchObject({ type: 'text', text: 'Fallback response' });
+  });
+
+  // Known bug on the in-process loop (#21280), deterministic: the provider answers 200
+  // and fails inside the stream, so the AI SDK reports an `error` part instead of
+  // throwing. `executeStreamWithFallbackModels` only advances on a throw, so the run
+  // ends on the primary's error and the fallback is never called. Durable, evented and
+  // native engines already fall back. Drop `itFailsOnNormalLoop` with the fix.
+  itFailsOnNormalLoop('falls back to the second model when the primary fails inside the stream (#21280)', async () => {
+    const memory = new MockMemory();
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Hello fallback',
+      memory,
+      threadId: 'in-band-fallback-thread',
+      resourceId: 'in-band-fallback-user',
+      model: modelList(
+        getMock(),
+        [
+          { id: 'primary-model', maxRetries: 0 },
+          { id: 'fallback-model', maxRetries: 0 },
+        ],
+        'chat',
+      ),
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, FAILS_INSIDE_THE_STREAM);
+        llm.on({ endpoint: 'chat', model: 'fallback-model' }, { content: 'Fallback response' });
+      },
+    });
+
+    expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
+    expect(await output.text).toBe('Fallback response');
+    // The failed attempt's partial text is not part of the answer the fallback gives.
+    const { messages } = await memory.recall({
+      threadId: 'in-band-fallback-thread',
+      resourceId: 'in-band-fallback-user',
+    });
+    const assistantText = messages
+      .filter(m => m.role === 'assistant')
+      .flatMap(m => m.content.parts)
+      .flatMap(p => (p.type === 'text' ? [p.text] : []))
+      .join('');
+    expect(assistantText).toBe('Fallback response');
   });
 
   it('retries the primary model before falling back and stops once it succeeds', async () => {
