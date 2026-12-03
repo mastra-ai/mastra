@@ -13,6 +13,7 @@ import {
   isStaleKnowledgeSequenceEdit,
   knowledgeSequenceItemContent,
   knowledgeSequenceItemPosition,
+  knowledgeSequencePlacementIdentity,
   knowledgeSequenceItemSearchText,
   knowledgeSequenceTypeFilter,
   knowledgeSequenceTypeMatches,
@@ -197,6 +198,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       externalParentId: null,
       ...fields,
       pageId: page.id,
+      placementIdentity: null,
       deletedAt: null,
       writtenBy: actor ?? page.updatedBy.author,
       version: (stored?.version ?? 0) + 1,
@@ -331,6 +333,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       ...copy(knowledgeSequenceItemContent(input)),
       writtenBy: input.writtenBy,
       pageId: null,
+      placementIdentity: knowledgeSequencePlacementIdentity(input, stored),
     };
     if (!stored) {
       this.#checkParent(input.sequenceId, input.externalId, fields.externalParentId);
@@ -382,6 +385,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       body: null,
       links: [],
       properties: null,
+      placementIdentity: null,
       deletedAt: input.deletedAt ? new Date(input.deletedAt) : new Date(),
       writtenBy: input.writtenBy,
       version: stored.version + 1,

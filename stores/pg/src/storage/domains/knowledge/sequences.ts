@@ -73,6 +73,7 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "version" integer NOT NULL,
       "writtenBy" text NOT NULL,
       "pageId" text,
+      "placementIdentity" text,
       UNIQUE ("sequenceId", "externalId")
     )`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_order ON ${t.items} ("sequenceId", "occurredAt", "id")`,
@@ -116,6 +117,7 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   version: Number(row.version),
   writtenBy: row.writtenBy,
   pageId: row.pageId ?? null,
+  placementIdentity: row.placementIdentity ?? null,
 });
 
 /** The `types`/`untyped` filter as a predicate on `type`; `arg` binds a value and returns its placeholder. */
@@ -419,6 +421,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       isStaleKnowledgeSequenceEdit,
       knowledgeSequenceItemContent,
       knowledgeSequenceItemSearchText,
+      knowledgeSequencePlacementIdentity,
       sameKnowledgeSequenceItem,
     } = await loadCore();
     return this.#client.tx(async tx => {
@@ -450,12 +453,13 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         knowledgeSequenceItemSearchText(content),
         input.writtenBy,
         position,
+        knowledgeSequencePlacementIdentity(input, stored),
       ];
       if (!stored) {
         await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
         await tx.none(
-          `INSERT INTO ${this.#t.items} ("occurredAt", "editedAt", "authorSourceId", "authorName", "externalParentId", "type", "title", "body", "links", "properties", "searchText", "writtenBy", "position", "id", "sequenceId", "externalId", "writtenAt", "version")
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16, now(), 1)`,
+          `INSERT INTO ${this.#t.items} ("occurredAt", "editedAt", "authorSourceId", "authorName", "externalParentId", "type", "title", "body", "links", "properties", "searchText", "writtenBy", "position", "placementIdentity", "id", "sequenceId", "externalId", "writtenAt", "version")
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16, $17, now(), 1)`,
           [...fields, createKnowledgeUlid(), input.sequenceId, input.externalId],
         );
         return { status: 'created' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
@@ -465,7 +469,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       }
       await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
       await tx.none(
-        `UPDATE ${this.#t.items} SET "occurredAt" = $1, "editedAt" = $2, "authorSourceId" = $3, "authorName" = $4, "externalParentId" = $5, "type" = $6, "title" = $7, "body" = $8, "links" = $9::jsonb, "properties" = $10::jsonb, "searchText" = $11, "writtenBy" = $12, "position" = $13, "deletedAt" = NULL, "version" = "version" + 1 WHERE "id" = $14`,
+        `UPDATE ${this.#t.items} SET "occurredAt" = $1, "editedAt" = $2, "authorSourceId" = $3, "authorName" = $4, "externalParentId" = $5, "type" = $6, "title" = $7, "body" = $8, "links" = $9::jsonb, "properties" = $10::jsonb, "searchText" = $11, "writtenBy" = $12, "position" = $13, "placementIdentity" = $14, "deletedAt" = NULL, "version" = "version" + 1 WHERE "id" = $15`,
         [...fields, stored.id],
       );
       return { status: 'updated' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
@@ -486,7 +490,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       if (!stored) return { status: 'missing' as const };
       if (stored.deletedAt) return { status: 'unchanged' as const, item: stored };
       await tx.none(
-        `UPDATE ${this.#t.items} SET "title" = NULL, "body" = NULL, "links" = NULL, "properties" = NULL, "searchText" = '', "deletedAt" = $1, "writtenBy" = $2, "version" = "version" + 1 WHERE "id" = $3`,
+        `UPDATE ${this.#t.items} SET "title" = NULL, "body" = NULL, "links" = NULL, "properties" = NULL, "searchText" = '', "placementIdentity" = NULL, "deletedAt" = $1, "writtenBy" = $2, "version" = "version" + 1 WHERE "id" = $3`,
         [input.deletedAt ?? new Date(), input.writtenBy, stored.id],
       );
       return { status: 'removed' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };

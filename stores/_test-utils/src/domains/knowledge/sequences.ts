@@ -819,6 +819,54 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         });
       });
 
+      it('moves an item to a new anchor even when content and editedAt are unchanged', async () => {
+        const { put, ids } = await positioned();
+        await put('a', { editedAt: at(1) });
+        await put('b', { editedAt: at(1) });
+        const placed = await put('x', { after: 'b', editedAt: at(1) });
+        expect(await ids()).toEqual(['a', 'b', 'x']);
+        const moved = await put('x', { before: 'a', editedAt: at(1) });
+        expect(moved).toMatchObject({ status: 'updated' });
+        expect(await ids()).toEqual(['x', 'a', 'b']);
+        expect(moved.status === 'updated' && placed.status === 'created' && moved.item.version).toBe(
+          placed.status === 'created' ? placed.item.version + 1 : -1,
+        );
+        // The same request again is a retry, even after another item lands beside the anchor.
+        await put('c', { before: 'a' });
+        expect(await put('x', { before: 'a', editedAt: at(1) })).toMatchObject({ status: 'unchanged' });
+        expect(await ids()).toEqual(['x', 'c', 'a', 'b']);
+      });
+
+      it('treats a changed placement kind as a move, and keeps the last placement across content-only edits', async () => {
+        const { put, ids } = await positioned();
+        await put('a', { position: 'm' });
+        await put('x', { after: 'a', editedAt: at(1) });
+        expect(await put('x', { position: 'c', editedAt: at(1) })).toMatchObject({
+          status: 'updated',
+          item: { position: 'c' },
+        });
+        expect(await ids()).toEqual(['x', 'a']);
+        expect(await put('x', { after: 'a', editedAt: at(1) })).toMatchObject({ status: 'updated' });
+        expect(await ids()).toEqual(['a', 'x']);
+        // A content edit with no placement keeps the item and its last placement.
+        expect(await put('x', { body: 'b2', editedAt: at(2) })).toMatchObject({ status: 'updated' });
+        await put('y', { after: 'a' });
+        expect(await ids()).toEqual(['a', 'y', 'x']);
+        expect(await put('x', { body: 'b2', after: 'a', editedAt: at(2) })).toMatchObject({ status: 'unchanged' });
+        expect(await ids()).toEqual(['a', 'y', 'x']);
+      });
+
+      it('resolves placement afresh after a removal and restore', async () => {
+        const { put, ids, sequences, list } = await positioned();
+        await put('a');
+        await put('b');
+        await put('x', { after: 'a', editedAt: at(1) });
+        await sequences.removeItem({ sequenceId: list.id, externalId: 'x', writtenBy: 'agent:a' });
+        expect(await ids()).toEqual(['a', 'b']);
+        expect(await put('x', { after: 'b', editedAt: at(1), restore: true })).toMatchObject({ status: 'updated' });
+        expect(await ids()).toEqual(['a', 'b', 'x']);
+      });
+
       it('takes an explicit position key, and refuses a bad key, two placements, or an unknown anchor', async () => {
         const { put, ids } = await positioned();
         await put('x', { position: 'm' });

@@ -128,6 +128,12 @@ export interface KnowledgeSequenceItemRecord {
    * `position` is the page's. Null on a light item.
    */
   pageId: string | null;
+  /**
+   * Storage metadata: the last explicit placement request (`position`, `after` or `before`) as a
+   * JSON `[kind, value]` tuple, so a retry of it keeps the item's key and a new one moves it. Null
+   * when none was given since the item was created or restored, and on page items.
+   */
+  placementIdentity: string | null;
 }
 
 /**
@@ -485,8 +491,23 @@ export function sameKnowledgeSequenceItem(
     stored.title === next.title &&
     stored.body === next.body &&
     canonicalJson(stored.links) === canonicalJson(next.links) &&
-    canonicalJson(stored.properties) === canonicalJson(next.properties)
+    canonicalJson(stored.properties) === canonicalJson(next.properties) &&
+    stored.placementIdentity === knowledgeSequencePlacementIdentity(input, stored)
   );
+}
+
+/**
+ * The placement request an upsert records: its explicit `position`, `after` or `before`, else the
+ * live stored one, so a content-only edit keeps it.
+ */
+export function knowledgeSequencePlacementIdentity(
+  input: Pick<UpsertKnowledgeSequenceItemInput, 'position' | 'after' | 'before'>,
+  stored: Pick<KnowledgeSequenceItemRecord, 'placementIdentity' | 'deletedAt'> | undefined,
+): string | null {
+  if (input.position !== undefined) return JSON.stringify(['position', input.position]);
+  if (input.after !== undefined) return JSON.stringify(['after', input.after]);
+  if (input.before !== undefined) return JSON.stringify(['before', input.before]);
+  return stored && !stored.deletedAt ? stored.placementIdentity : null;
 }
 
 /** Older than what's stored: an edit time before the stored one, or none when one is stored. */
@@ -729,7 +750,8 @@ export async function knowledgeSequenceItemPosition(
     }
     return input.position;
   }
-  // A replay of a relative placement (same edit time, same item) keeps its key, even if items arrived around it since.
+  // A replay of a relative placement (same edit time, same item, same anchor) keeps its key, even if items arrived
+  // around it since. A different anchor at the same edit time is a move.
   if (
     (input.after !== undefined || input.before !== undefined) &&
     stored?.position &&

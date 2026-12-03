@@ -64,6 +64,7 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     version INTEGER NOT NULL,
     writtenBy TEXT NOT NULL,
     pageId TEXT,
+    placementIdentity TEXT,
     UNIQUE (sequenceId, externalId)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
@@ -103,6 +104,8 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   version: Number(row.version),
   writtenBy: String(row.writtenBy),
   pageId: row.pageId === null || row.pageId === undefined ? null : String(row.pageId),
+  placementIdentity:
+    row.placementIdentity === null || row.placementIdentity === undefined ? null : String(row.placementIdentity),
 });
 
 const toSequence = (row: Row): KnowledgeSequenceRecord => ({
@@ -442,6 +445,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       isStaleKnowledgeSequenceEdit,
       knowledgeSequenceItemContent,
       knowledgeSequenceItemSearchText,
+      knowledgeSequencePlacementIdentity,
       sameKnowledgeSequenceItem,
     } = await loadCore();
     return this.#transaction(async tx => {
@@ -473,12 +477,13 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         content.properties ? JSON.stringify(content.properties) : null,
         knowledgeSequenceItemSearchText(content),
         input.writtenBy,
+        knowledgeSequencePlacementIdentity(input, stored),
       ];
       if (!stored) {
         await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
         await tx.execute({
-          sql: `INSERT INTO "${T.items}" (id, sequenceId, externalId, writtenAt, deletedAt, version, occurredAt, position, editedAt, authorSourceId, authorName, externalParentId, type, title, body, links, properties, searchText, writtenBy)
-            VALUES (?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO "${T.items}" (id, sequenceId, externalId, writtenAt, deletedAt, version, occurredAt, position, editedAt, authorSourceId, authorName, externalParentId, type, title, body, links, properties, searchText, writtenBy, placementIdentity)
+            VALUES (?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [createKnowledgeUlid(), input.sequenceId, input.externalId, Date.now(), ...fields],
         });
         return { status: 'created' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
@@ -488,7 +493,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       }
       await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
       await tx.execute({
-        sql: `UPDATE "${T.items}" SET occurredAt = ?, position = ?, editedAt = ?, authorSourceId = ?, authorName = ?, externalParentId = ?, type = ?, title = ?, body = ?, links = ?, properties = ?, searchText = ?, writtenBy = ?, deletedAt = NULL, version = version + 1 WHERE id = ?`,
+        sql: `UPDATE "${T.items}" SET occurredAt = ?, position = ?, editedAt = ?, authorSourceId = ?, authorName = ?, externalParentId = ?, type = ?, title = ?, body = ?, links = ?, properties = ?, searchText = ?, writtenBy = ?, placementIdentity = ?, deletedAt = NULL, version = version + 1 WHERE id = ?`,
         args: [...fields, stored.id],
       });
       return { status: 'updated' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
@@ -509,7 +514,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       if (!stored) return { status: 'missing' as const };
       if (stored.deletedAt) return { status: 'unchanged' as const, item: stored };
       await tx.execute({
-        sql: `UPDATE "${T.items}" SET title = NULL, body = NULL, links = NULL, properties = NULL, searchText = '', deletedAt = ?, writtenBy = ?, version = version + 1 WHERE id = ?`,
+        sql: `UPDATE "${T.items}" SET title = NULL, body = NULL, links = NULL, properties = NULL, searchText = '', placementIdentity = NULL, deletedAt = ?, writtenBy = ?, version = version + 1 WHERE id = ?`,
         args: [(input.deletedAt ?? new Date()).getTime(), input.writtenBy, stored.id],
       });
       return { status: 'removed' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
