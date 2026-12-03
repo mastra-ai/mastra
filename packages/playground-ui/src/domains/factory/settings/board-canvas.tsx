@@ -8,10 +8,13 @@ import type {
   ReplaceBoardBody,
   StoredBoardResponse,
 } from '@mastra/client-js';
+import { EmptyState } from '@/ds/components/EmptyState';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
+  BoardHeaderSkeleton,
   CanvasFrame,
+  PhaseFlowSkeleton,
   CanvasToolbar,
   DraftBar,
   LeaveDialog,
@@ -51,6 +54,19 @@ function saveHold(draft: BoardDraft, toFix: readonly StoredPhaseInfo[]): string 
 export interface BoardLeaveRequest {
   onStay: () => void;
   onLeave: () => void;
+}
+
+/**
+ * The leave dialog's request from a router's navigation blocker, held while it is `blocked`. Takes the blocker's shape
+ * rather than a router's type, so each host passes its own router's blocker.
+ */
+export function boardLeaveRequest(blocker: {
+  state: string;
+  reset?: () => void;
+  proceed?: () => void;
+}): BoardLeaveRequest | undefined {
+  const { state, reset, proceed } = blocker;
+  return state === 'blocked' && reset && proceed ? { onStay: reset, onLeave: proceed } : undefined;
 }
 
 export interface BoardCanvasProps {
@@ -93,7 +109,7 @@ export interface BoardCanvasProps {
  * each, and a side panel for a phase, or the host's panel for a rule or a test. The board's edits share one draft and
  * save together; rules save from their panel.
  */
-export function BoardCanvas({
+function BoardCanvasRoot({
   factoryId,
   boardId,
   phaseKey,
@@ -338,3 +354,55 @@ export function BoardCanvas({
     </>
   );
 }
+
+/** The canvas while the board, the catalog and the rules load: its tabs, header and phases as placeholders. */
+function BoardCanvasSkeleton({ boardId }: { boardId: string }) {
+  return (
+    <CanvasFrame
+      label="Board settings"
+      tabs={<BoardSettingsTabs boardId={boardId} active="settings" />}
+      header={<BoardHeaderSkeleton />}
+    >
+      <PhaseFlowSkeleton />
+    </CanvasFrame>
+  );
+}
+
+/** The canvas for a board the project doesn't have installed, keeping its tabs in place. */
+function BoardCanvasUnavailable({ boardId }: { boardId: string }) {
+  return (
+    <BoardCanvasStatus boardId={boardId}>
+      <EmptyState
+        variant="fill"
+        titleSlot={<span role="alert">Board unavailable: this board is not installed.</span>}
+      />
+    </BoardCanvasStatus>
+  );
+}
+
+export interface BoardCanvasErrorProps {
+  boardId: string;
+  /** The host's error view for the failed read, with its retry. */
+  children: ReactNode;
+}
+
+/** The canvas when the board can't load, keeping its tabs in place so switching views never drops them. */
+function BoardCanvasError({ boardId, children }: BoardCanvasErrorProps) {
+  return <BoardCanvasStatus boardId={boardId}>{children}</BoardCanvasStatus>;
+}
+
+function BoardCanvasStatus({ boardId, children }: { boardId: string; children: ReactNode }) {
+  return (
+    <CanvasFrame
+      label="Board settings"
+      tabs={<BoardSettingsTabs boardId={boardId} active="settings" />}
+      status={children}
+    />
+  );
+}
+
+export const BoardCanvas = Object.assign(BoardCanvasRoot, {
+  Skeleton: BoardCanvasSkeleton,
+  Unavailable: BoardCanvasUnavailable,
+  Error: BoardCanvasError,
+});

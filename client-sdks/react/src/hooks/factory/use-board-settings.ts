@@ -174,7 +174,9 @@ export function reroutePreviewQueryOptions(
 ): UseQueryOptions<IntakeRerouteResponse, FactoryRequestError, IntakeRerouteResponse, QueryKey> {
   return queryOptions<IntakeRerouteResponse, FactoryRequestError>({
     queryKey: factoryKeys.intakeReroute(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.reroutePreview({ signal }) : skipToken,
+    // Without the abort signal: a route loader's read outlives the page that started it.
+    queryFn: factory ? () => factory.reroutePreview() : skipToken,
+    staleTime: 15_000,
   });
 }
 
@@ -203,7 +205,9 @@ export function intakeOrderQueryOptions(
 ): UseQueryOptions<IntakeOrderResponse, FactoryRequestError, IntakeOrderResponse, QueryKey> {
   return queryOptions<IntakeOrderResponse, FactoryRequestError>({
     queryKey: factoryKeys.intakeOrder(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.intakeOrder({ signal }) : skipToken,
+    // Without the abort signal: a route loader's read outlives the page that started it.
+    queryFn: factory ? () => factory.intakeOrder() : skipToken,
+    staleTime: 30_000,
   });
 }
 
@@ -244,11 +248,11 @@ export function notRoutedQueryOptions(
     string | undefined
   >({
     queryKey: factoryKeys.intakeNotRouted(factory?.factoryProjectId),
-    queryFn: factory
-      ? ({ pageParam, signal }) => factory.notRouted({ limit: NOT_ROUTED_PAGE, cursor: pageParam }, { signal })
-      : skipToken,
+    // Without the abort signal: a route loader's read outlives the page that started it.
+    queryFn: factory ? ({ pageParam }) => factory.notRouted({ limit: NOT_ROUTED_PAGE, cursor: pageParam }) : skipToken,
     initialPageParam: undefined,
     getNextPageParam: page => page.nextCursor ?? undefined,
+    staleTime: 15_000,
   });
 }
 
@@ -291,7 +295,9 @@ export function skippedRulesQueryOptions(
 ): UseQueryOptions<IntakeSkippedResponse, FactoryRequestError, IntakeSkippedResponse, QueryKey> {
   return queryOptions<IntakeSkippedResponse, FactoryRequestError>({
     queryKey: factoryKeys.intakeSkipped(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.skipped({ signal }) : skipToken,
+    // Without the abort signal: a route loader's read outlives the page that started it.
+    queryFn: factory ? () => factory.skipped() : skipToken,
+    staleTime: 30_000,
   });
 }
 
@@ -313,7 +319,9 @@ export function intakeDryRunQueryOptions(
 ): UseQueryOptions<IntakeDryRunResponse, FactoryRequestError, IntakeDryRunResponse, QueryKey> {
   return queryOptions<IntakeDryRunResponse, FactoryRequestError>({
     queryKey: factoryKeys.intakeDryRun(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.intakeDryRun({}, { signal }) : skipToken,
+    // Without the abort signal: a route loader's read outlives the page that started it.
+    queryFn: factory ? () => factory.intakeDryRun({}) : skipToken,
+    staleTime: 30_000,
   });
 }
 
@@ -342,7 +350,9 @@ export function intakeTestQueryOptions(
   const trimmed = subject?.trim() || undefined;
   return queryOptions<IntakeTestResponse, FactoryRequestError>({
     queryKey: factoryKeys.intakeTest(factory?.factoryProjectId, trimmed ?? ''),
-    queryFn: factory && trimmed ? ({ signal }) => factory.intakeTest(intakeTestBody(trimmed), { signal }) : skipToken,
+    // Without the abort signal: a route loader's read outlives the page that started it.
+    queryFn: factory && trimmed ? () => factory.intakeTest(intakeTestBody(trimmed)) : skipToken,
+    staleTime: 30_000,
   });
 }
 

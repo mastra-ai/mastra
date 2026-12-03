@@ -1,10 +1,6 @@
 import { useBoardSettingsScreen } from '@mastra/react/hooks/factory';
 import {
-  BoardHeaderSkeleton,
-  CanvasFrame,
-  PhaseFlowSkeleton,
   BoardCanvas,
-  BoardSettingsTabs,
   BoardDraftProvider,
   boardAfterDelete,
   boardCanvasPhasesRequest,
@@ -12,11 +8,8 @@ import {
   useBoardSettingsHost,
 } from '@mastra/playground-ui/domains/factory';
 import type { CanvasFocus } from '@mastra/playground-ui/domains/factory';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import type { ReactNode } from 'react';
 
-import { FactoryRequestError } from '@mastra/client-js';
 import { BoardSettingsFocusPanel } from './board/BoardSettingsFocusPanel';
 import { RouterBoardSettingsHost, useBoardSettingsLeaveGuard } from './board/RouterBoardSettingsHost';
 import type { BoardSettingsLeaveGuard } from './board/RouterBoardSettingsHost';
@@ -40,7 +33,7 @@ function BoardConfigBody() {
   const factory = useActiveFactory();
   const route = useBoardConfigRoute();
   const boardId = route?.boardId ?? '';
-  const guard = useBoardSettingsLeaveGuard(boardId);
+  const guard = useBoardSettingsLeaveGuard();
 
   return (
     <RouterBoardSettingsHost factoryId={factory.id} repositories={factory.repositories}>
@@ -77,41 +70,18 @@ function BoardConfigState({
   });
   const open = (next?: CanvasFocus) => host.navigate(host.configHref(boardId, undefined, next));
 
-  if (screen.status === 'pending') {
-    return (
-      <CanvasFrame
-        label="Board settings"
-        tabs={<BoardSettingsTabs boardId={boardId} active="settings" />}
-        header={<BoardHeaderSkeleton />}
-      >
-        <PhaseFlowSkeleton />
-      </CanvasFrame>
-    );
-  }
-  if (
-    screen.status === 'error' &&
-    screen.error instanceof FactoryRequestError &&
-    screen.error.code === 'board_not_found'
-  ) {
-    return (
-      <StatusFrame boardId={boardId}>
-        <EmptyState
-          variant="fill"
-          titleSlot={<span role="alert">Board unavailable: this board is not installed.</span>}
-        />
-      </StatusFrame>
-    );
-  }
+  if (screen.status === 'pending') return <BoardCanvas.Skeleton boardId={boardId} />;
+  if (screen.status === 'missing') return <BoardCanvas.Unavailable boardId={boardId} />;
   if (screen.status === 'error') {
     return (
-      <StatusFrame boardId={boardId}>
+      <BoardCanvas.Error boardId={boardId}>
         <LoadErrorState
           title="Couldn’t load this board"
           error={screen.error}
           onRetry={screen.actions.onReload}
           retrying={screen.retrying}
         />
-      </StatusFrame>
+      </BoardCanvas.Error>
     );
   }
   const { data, actions } = screen;
@@ -137,17 +107,6 @@ function BoardConfigState({
       leaveRequest={guard.leaveRequest}
       onDirtyChange={guard.onDirtyChange}
       {...actions}
-    />
-  );
-}
-
-/** When the board can't show, the canvas keeps its tabs and controls in place, so switching views never drops them. */
-function StatusFrame({ boardId, children }: { boardId: string; children: ReactNode }) {
-  return (
-    <CanvasFrame
-      label="Board settings"
-      tabs={<BoardSettingsTabs boardId={boardId} active="settings" />}
-      status={children}
     />
   );
 }

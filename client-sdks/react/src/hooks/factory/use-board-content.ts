@@ -76,7 +76,7 @@ export interface BoardCardTransition {
 export interface BoardContentWrites {
   transition: (move: BoardCardTransition) => Promise<TransitionOutcome>;
   createItem: (input: { title: string; board: string }) => Promise<WorkItem>;
-  updateItem: (id: string, patch: { title: string }) => Promise<unknown>;
+  updateItem: (id: string, patch: { title: string }) => Promise<WorkItem>;
   removeItem: (id: string) => Promise<unknown>;
   approveDecision: (decisionId: string) => Promise<unknown>;
   dismissDecision: (decisionId: string) => Promise<unknown>;
