@@ -150,17 +150,20 @@ export async function resolveOutputPipeline(options: {
   return outputPipelineFromEntry(entry, agentName, logger);
 }
 
+/** Persisted statuses a durable agent run never leaves. */
+const ENDED_RUN_STATUSES = new Set(['success', 'failed', 'canceled', 'tripwire', 'bailed']);
+
 /**
- * Whether the run's persisted snapshot says it is still executing. A background task can finish after
- * the run that dispatched it ended or parked; plain then drops its chunks (the run's stream is closed),
- * so only a running run's completion chunks are processed at the source.
- * @returns False without storage, without a snapshot, or when the snapshot cannot be read
+ * Whether the run's persisted status shows it ended. Only a terminal status counts: whether `running`
+ * (or anything at all) is persisted between steps depends on the snapshot policy and the engine, so a
+ * missing row or any other status says nothing about a live run.
+ * @returns False without storage, without a row, or when the status cannot be read
  */
-export async function isRunExecuting(mastra: Mastra | undefined, runId: string): Promise<boolean> {
+export async function hasRunEndedInStorage(mastra: Mastra | undefined, runId: string): Promise<boolean> {
   try {
     const store = await mastra?.getStorage()?.getStore('workflows');
     const status = await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
-    return status === 'running';
+    return !!status && ENDED_RUN_STATUSES.has(status);
   } catch {
     return false;
   }

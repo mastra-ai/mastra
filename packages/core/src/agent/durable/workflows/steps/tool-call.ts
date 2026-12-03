@@ -119,7 +119,7 @@ import type {
   RunRegistryEntry,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
-import { isRunExecuting, pipelineRequestContext, resolveOutputPipeline } from '../../utils/output-pipeline';
+import { hasRunEndedInStorage, pipelineRequestContext, resolveOutputPipeline } from '../../utils/output-pipeline';
 import type { DurableOutputPipeline } from '../../utils/output-pipeline';
 import {
   rebuildRunToolsFromMastra,
@@ -129,7 +129,7 @@ import {
 } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
-import { recordBackgroundResult, trackCompletionPublish } from '../shared/background-results';
+import { hasRunEnded, recordBackgroundResult, trackCompletionPublish } from '../shared/background-results';
 import { calculateAccumulatedUsage, carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState } from '../shared/message-list-state';
 import { responseRecordSchema } from '../shared/schemas';
@@ -2090,11 +2090,12 @@ export function createDurableToolCallStep() {
        * the call it belongs to when that call is replayed. Plain enqueues these on the run's stream, so
        * the output processors run over them, and drops them once the run's stream has closed. Here they
        * go through the run's output processors while the run executes, as the step's own results do: a
-       * processor may drop one, a block publishes a tripwire. A run that finished or parked, a run whose
-       * call replaced the processors, and a process that cannot learn them publish unmarked for readers,
-       * as before. The run's status is read from storage, and the engine persists the end of a run
-       * after it publishes FINISH, so a completion just after the end can still run the processors,
-       * whose output then goes out after FINISH, where no reader takes it.
+       * processor may drop one, a block publishes a tripwire. They are processed unless the run is known
+       * to have ended: this process finished it or dropped its entry, or its stored status is terminal.
+       * A parked run, and one whose status is not stored, count as live. A run known to have ended, a run
+       * whose call replaced the processors, and a process that cannot learn them publish unmarked for
+       * readers. A run another process finished may not show as ended yet, so a completion just after
+       * its end can still run the processors, whose output then goes out after FINISH, unread.
        *
        * When the processors fail, or cannot be listed, before anything for the call went out, the raw
        * chunk could leak what a redaction processor exists to hide, so a fixed tool-error for the call
@@ -2154,7 +2155,14 @@ export function createDurableToolCallStep() {
           if (entry?.outputProcessors?.length === 0) {
             // No output processors here: the chunks are final as they are, whatever the run's status.
             pipeline = { final: true };
-          } else if (await isRunExecuting(mastra as Mastra | undefined, runId)) {
+          } else if (
+            // Processed unless the run is known to have ended. Whether a live run's status is persisted
+            // depends on the snapshot policy and the engine, so only a positive signal counts as the end:
+            // this process finished the run or dropped its entry, or its stored status is terminal. A run
+            // in any other state gets its processors rather than a raw result.
+            !hasRunEnded(entry) &&
+            !(await hasRunEndedInStorage(mastra as Mastra | undefined, runId))
+          ) {
             try {
               pipeline = await resolveOutputPipeline({
                 mastra: mastra as Mastra | undefined,

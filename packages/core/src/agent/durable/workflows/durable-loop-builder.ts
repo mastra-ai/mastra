@@ -94,7 +94,7 @@ import {
   expandDurableSteps,
   carriedSpanClocks,
 } from './shared';
-import { awaitCompletionPublishes } from './shared/background-results';
+import { awaitCompletionPublishes, markRunEnded } from './shared/background-results';
 import {
   createDurableBackgroundTaskCheckStep,
   createDurableGoalStep,
@@ -1399,6 +1399,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
                 runId: state.runId,
               });
             }
+
+            // A background result that finishes from here on goes out unprocessed: no reader takes it.
+            markRunEnded(getRunRegistryEntry(state.runId, mastra as Mastra | undefined));
 
             if (pubsub) {
               await emitFinishEvent(pubsub, state.runId, {

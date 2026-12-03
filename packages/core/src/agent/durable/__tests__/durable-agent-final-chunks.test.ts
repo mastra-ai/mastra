@@ -20,6 +20,7 @@ import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { OutputProcessor } from '../../../processors';
 import { REPROCESS_PART_KEY } from '../../../processors/stream-reprocess';
+import { WorkflowsInMemory } from '../../../storage/domains/workflows/inmemory';
 import { InMemoryStore } from '../../../storage/mock';
 import type { ChunkType } from '../../../stream/types';
 import { createTool } from '../../../tools';
@@ -1453,6 +1454,27 @@ describe('the result of a background task that finishes during the run', () => {
     expect(late!.outputProcessed).toBeUndefined();
     expect(JSON.stringify(late!.data)).toContain('Paris');
     expect(seen).toEqual([]);
+  }, 30_000);
+
+  // Whether a live run's status is persisted depends on the snapshot policy and the engine, so a run
+  // without a stored status is not taken for an ended one.
+  it('is processed and published marked for a live run whose status is not stored', async () => {
+    const spy = vi.spyOn(WorkflowsInMemory.prototype, 'loadWorkflowRunStatus').mockResolvedValue(null);
+    cleanup.push(async () => spy.mockRestore());
+    const seen: string[] = [];
+    const { events } = await runInProcess(({ pubsub, runId }) => ({
+      model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+      tools: { lookup: backgroundLookup(pubsub, runId) },
+      backgroundTasks: { tools: { lookup: true } },
+      outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, 'A')],
+    }));
+
+    expect(spy).toHaveBeenCalled();
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).toContain('Rome');
+    expect(seen).toEqual(['A']);
   }, 30_000);
 
   // With no output processors the chunks are final as they are, so the run's status is not read.

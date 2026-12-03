@@ -22,6 +22,21 @@ const BACKGROUND_RESULTS = createRunScopeKey<Map<string, BackgroundResultRecord>
 
 const COMPLETION_PUBLISHES = createRunScopeKey<Set<Promise<void>>>('durable-background-completion-publishes');
 
+const RUN_ENDED = createRunScopeKey<true>('durable-run-ended');
+
+/** Records that this process is ending the run: it publishes FINISH next, after which no reader listens. */
+export function markRunEnded(entry: RunRegistryEntry | undefined): void {
+  if (entry) (entry.runScope ??= createRunScope()).set(RUN_ENDED, true);
+}
+
+/**
+ * Whether this process knows the run ended: it finished the run, or no longer holds the run's entry
+ * (the run's cleanup removed it). Another process ending the run is not seen here.
+ */
+export function hasRunEnded(entry: RunRegistryEntry | undefined): boolean {
+  return !entry || entry.runScope?.get(RUN_ENDED) === true;
+}
+
 /**
  * How long the run waits for a background completion's chunks before it moves past them (the next
  * step after a background check, or FINISH).
