@@ -7,6 +7,8 @@ import type { Agent } from '../agent';
 import { AGENT_STREAM_TOPIC } from '../streams/constants';
 import type { AgentStreamProducer, AgentStreamPublisher } from '../streams/publisher';
 import { durableReplayOwnerKey, readAgentRunRecord } from '../streams/run-records';
+import type { AgentStreamEvent } from '../streams/types';
+import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
   assertExecutionGenerationCurrent,
   assertExecutionNotSuperseded,
@@ -14,15 +16,18 @@ import {
   EXECUTION_SUPERSEDED_ERROR_ID,
   EXECUTION_UNVERIFIED_ERROR_ID,
   isExecutionFenceError,
+  producedThreadStream,
   setExecutionClaim,
 } from './execution-fence';
 import type { DurableExecutionClaim } from './execution-fence';
 import { deleteRunRegistryEntry, getRunRegistryEntry, setRunRegistryEntry } from './run-registry';
 import { getRunStreamPublisher } from './run-stream-publisher';
+import { producedAtOfEvent, threadPartsOfEvent } from './stream-parts';
 import type { RunRegistryEntry } from './types';
 
-const streamOwnerKey =
-  createRunScopeKey<Pick<Agent, '__getStreamBus' | '__getRunOwner' | '__usesSharedRunLog'>>('execution-stream-owner');
+type StreamOwner = Pick<Agent, '__getStreamBus' | '__getRunOwner' | '__usesSharedRunLog' | 'getPubSub'>;
+
+const streamOwnerKey = createRunScopeKey<StreamOwner>('execution-stream-owner');
 // Proxies must forward this transport while retaining their fences, without re-entering a publisher's queue.
 export const executionTransport = Symbol('execution-stream-publisher-transport');
 
@@ -30,7 +35,7 @@ interface ExecutionPublisherOptions {
   runId: string;
   agentId: string;
   mastra?: Mastra;
-  agent?: Pick<Agent, '__getStreamBus' | '__getRunOwner' | '__usesSharedRunLog'>;
+  agent?: StreamOwner;
   claim?: DurableExecutionClaim;
   entry?: RunRegistryEntry;
 }
@@ -97,9 +102,9 @@ export function getExecutionStreamProducer(options: ExecutionPublisherOptions): 
   });
   if (!createdPlaceholder) return producer;
   return {
-    async publishEvent(event, transport, publishOptions) {
+    async publishEvent(event, transport, publishOptions, beforePublish) {
       try {
-        return await producer.publishEvent(event, transport, publishOptions);
+        return await producer.publishEvent(event, transport, publishOptions, beforePublish);
       } catch (error) {
         // This resolution registered a placeholder entry so the claim's
         // publisher had somewhere to live. A publish refused for lost
@@ -195,12 +200,88 @@ export function getExecutionStreamOwner(options: ExecutionPublisherOptions): Age
   });
 }
 
+/**
+ * Whether the thread of a produced stream takes no more parts from this writer: set once a `tripwire` part went out,
+ * since a reader stops at the first `tripwire` chunk and shows nothing of that stream after it. Seeded from the run's
+ * iteration state, which carries the fact to steps that run in other processes.
+ */
+export type ProducedThreadState = { closed: boolean };
+
+/** What a producer needs to write a produced stream's parts to its thread. */
+export interface ProducedThreadWrite {
+  runId: string;
+  claim: DurableExecutionClaim;
+  /** The owner agent's bus, which carries the thread topic; the step's bus may be a run-log cache over another. */
+  bus: PubSub;
+  state?: ProducedThreadState;
+}
+
+/**
+ * The thread write of a run-stream event, for a claim whose stream is produced: `undefined` for a relayed stream.
+ * Resolved per publish from the claim the publish carries, never from the fence's claim, which has no thread stream.
+ */
+export function producedThreadWrite(options: {
+  runId: string;
+  agentId: string;
+  mastra?: Mastra;
+  agent?: StreamOwner;
+  claim?: DurableExecutionClaim;
+  state?: ProducedThreadState;
+}): ProducedThreadWrite | undefined {
+  const { runId, agentId, mastra, claim } = options;
+  if (!claim || !producedThreadStream(claim)) return undefined;
+  const scope = getRunRegistryEntry(runId, mastra)?.runScope;
+  const owner = options.agent ?? scope?.get(streamOwnerKey) ?? mastra?.getAgentById(agentId);
+  const bus = owner?.getPubSub() ?? mastra?.pubsub;
+  if (!bus) return undefined;
+  return { runId, claim, bus, state: options.state };
+}
+
+/**
+ * Write the thread parts of `event` to its produced stream, before the event itself is published. A rejection
+ * leaves the event unpublished, so readers of the run stream and followers of the thread miss the same chunk, and the
+ * emit site handles it as it handles a failed run-stream publish.
+ */
+export async function writeProducedThreadParts(
+  write: ProducedThreadWrite,
+  event: Omit<Event, 'id' | 'createdAt'>,
+): Promise<void> {
+  const stream = producedThreadStream(write.claim);
+  if (!stream || write.state?.closed) return;
+  const streamEvent = event as unknown as AgentStreamEvent;
+  // A chunk its producer could not finish (a background completion published after the run parked or ended, or for
+  // another run) is one the plain engine drops: it never reaches the thread.
+  if (streamEvent.notForThread) return;
+  for (const part of threadPartsOfEvent({ ...streamEvent, runId: write.runId })) {
+    await agentThreadStreamRuntime.publishProducedPart(write.bus, stream, {
+      runId: write.runId,
+      streamId: stream.streamId,
+      part,
+      sourceId: `exec:${write.claim.executionId}`,
+      generation: streamEvent.generation ?? write.claim.generation,
+      producedAt: producedAtOfEvent(streamEvent),
+    });
+    if ((part as { type?: string } | null)?.type === 'tripwire' && write.state) {
+      write.state.closed = true;
+      return;
+    }
+  }
+}
+
 /** Route this run's stream events through its execution-bound producer; other topics pass through unchanged. */
 export function withExecutionStreamProducer(
   pubsub: PubSub,
-  options: { runId: string; agentId: string; mastra?: Mastra; claim?: DurableExecutionClaim },
+  options: {
+    runId: string;
+    agentId: string;
+    mastra?: Mastra;
+    claim?: DurableExecutionClaim;
+    /** Shared by the publishes of one step, so a tripwire it writes closes the thread for its later parts. */
+    threadState?: ProducedThreadState;
+  },
 ): PubSub {
   const transport: PubSub = Reflect.get(pubsub, executionTransport) ?? pubsub;
+  const threadState = options.threadState ?? { closed: false };
   return new Proxy(pubsub, {
     get(target, property) {
       if (property === executionTransport) return transport;
@@ -211,17 +292,25 @@ export function withExecutionStreamProducer(
           publishOptions?: { localOnly?: boolean },
         ) => {
           if (topic === AGENT_STREAM_TOPIC(options.runId)) {
+            const thread = producedThreadWrite({ ...options, state: threadState });
             const producer = getExecutionStreamProducer(options);
             if (producer) {
               try {
                 // Keep each step's fence and cache policy without chaining publishers or splitting their queue.
-                return await producer.publishEvent(event, transport, publishOptions);
+                return await producer.publishEvent(
+                  event,
+                  transport,
+                  publishOptions,
+                  thread && (() => writeProducedThreadParts(thread, event)),
+                );
               } catch (error) {
                 // Like fencePubSub, a worker that lost ownership stops publishing without failing the run.
                 if (isExecutionFenceError(error)) return;
                 throw error;
               }
             }
+            // No producer to queue behind: the thread part still goes first.
+            if (thread) await writeProducedThreadParts(thread, event);
           }
           return target.publish(topic, event, publishOptions);
         };

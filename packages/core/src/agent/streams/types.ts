@@ -61,6 +61,11 @@ export interface AgentStreamEvent<T = unknown> {
    * the consumer treats it as the plain engine treats its own: it drops the step's pending tool calls.
    */
   structuredOutputError?: boolean;
+  /**
+   * Set on a chunk its producer could not make final, which the plain engine would drop: a background task's result
+   * published after the run parked or ended. A produced thread stream does not take it; run-stream readers still do.
+   */
+  notForThread?: boolean;
 }
 
 /**

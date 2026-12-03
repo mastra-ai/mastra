@@ -27,12 +27,13 @@ function generationTag(runId: string, generation?: number): { generation?: numbe
 }
 
 /**
- * What the producer of a chunk tells its readers about structured output, as fields of the
- * chunk's event. Marks on the chunk object itself would not survive a pubsub that serializes.
+ * What the producer of a chunk tells its readers about structured output, and whether the chunk stays off a produced
+ * thread stream, as fields of the chunk's event. Marks on the chunk object itself would not survive a pubsub that
+ * serializes.
  */
 export type ChunkEventStructuredOutputMarks = Pick<
   AgentStreamEvent,
-  'structuredOutputBuilt' | 'objectResultRaw' | 'structuredOutputError'
+  'structuredOutputBuilt' | 'objectResultRaw' | 'structuredOutputError' | 'notForThread'
 >;
 
 /**

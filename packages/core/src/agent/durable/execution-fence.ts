@@ -1872,11 +1872,16 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
     execute: async (params: any) => {
       // The iteration workflow's init data carries the durable run's ids;
       // `params.runId` belongs to the nested workflow run and may differ.
-      const initData = params.getInitData?.() as { runId?: string; agentId?: string } | undefined;
+      const initData = params.getInitData?.() as
+        | { runId?: string; agentId?: string; threadTripwire?: boolean }
+        | undefined;
       const runId = initData?.runId;
       const agentId = initData?.agentId;
       const claim = runId && getExecutionClaim(params.requestContext, runId);
       if (!runId || !agentId || !claim) return execute(params);
+      // The iteration state says whether an earlier step already wrote a tripwire part; a step that writes one now
+      // reports it on its output, so the loop's later steps, which may run in other processes, write nothing more.
+      const threadState = { closed: initData?.threadTripwire === true };
       const guard = createOwnershipGuard({ runId, agentId, mastra: params.mastra }, claim);
       const scope = params.mastra?.__createRunScope(runId) ?? createRunScope();
       const key = createRunScopeKey<ExecutionOwnershipGuard>('durable-step-ownership');
@@ -1902,6 +1907,7 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
                     agentId,
                     mastra: params.mastra,
                     claim,
+                    threadState,
                   }),
               },
               writer: {
@@ -1948,6 +1954,9 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
           ),
         );
         await checkUnlessAborted(guard, signal());
+        if (threadState.closed && initData?.threadTripwire !== true && output && typeof output === 'object') {
+          (output as { threadTripwire?: boolean }).threadTripwire = true;
+        }
         return output;
       } catch (error) {
         guard.throwIfLost();

@@ -254,6 +254,8 @@ const durableLLMOutputSchema = z.object({
   // Deferred step-finish chunk carried until the loop predicate has resolved
   // the actual continuation decision.
   deferredStepFinishChunk: z.any().optional(),
+  // This step wrote a tripwire part to the run's produced thread stream (set by withExecutionFence)
+  threadTripwire: z.boolean().optional(),
   // When this step's inference streamed its first chunk; the loop keeps the first one
   completionStartTime: z.coerce.date().optional(),
   // Time to first token of the inference that streamed that chunk; kept with it

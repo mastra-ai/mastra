@@ -194,6 +194,8 @@ const serializedErrorSchema = z.object({
 
 const durableToolCallOutputSchema = durableToolCallInputSchema.extend({
   result: z.any().optional(),
+  // This call wrote a tripwire part to the run's produced thread stream (set by withExecutionFence)
+  threadTripwire: z.boolean().optional(),
   modelOutputComputed: z.boolean().optional(),
   mappingError: serializedErrorSchema.optional(),
   // Set when execution was interrupted by request abort (not a tool error); no result/error
@@ -2173,7 +2175,9 @@ export function createDurableToolCallStep() {
         let published = false;
         const publish = async (chunk: ChunkType, final?: true) => {
           try {
-            await emitChunkEvent(pubsub, bgRunId, chunk, final);
+            // An unfinished completion reaches run-stream readers as today, whose reader may still process it, but
+            // never a produced thread stream, which no reader processes.
+            await emitChunkEvent(pubsub, bgRunId, chunk, final, final ? undefined : { notForThread: true });
           } catch (error) {
             throw new DurableChunkPublishError(error);
           }
