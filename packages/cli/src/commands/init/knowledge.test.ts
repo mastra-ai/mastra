@@ -220,6 +220,28 @@ describe('mastra init --knowledge', () => {
     }
   });
 
+  it('reads versions as Node resolves them, and installs a @mastra/server the project does not declare', async () => {
+    const install = vi.spyOn(DepsService.prototype, 'installPackages').mockResolvedValue(undefined as never);
+    const root = path.dirname(path.dirname(await createProject()));
+    const writePackage = async (dir: string, json: object) => {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify(json));
+    };
+    // A monorepo app: Core 1.90.0 is hoisted to the root, and the CLI brought along an old, undeclared Server.
+    await writePackage(path.join(root, 'node_modules', '@mastra', 'core'), { version: '1.90.0' });
+    await writePackage(path.join(root, 'app', 'node_modules', '@mastra', 'server'), { version: '1.70.0' });
+    await writePackage(path.join(root, 'app'), { dependencies: { '@mastra/core': '^1.80.0' } });
+    const dirPath = path.join(root, 'app', 'src', 'mastra');
+    await fs.mkdir(dirPath, { recursive: true });
+    await fs.writeFile(path.join(dirPath, 'index.ts'), MASTRA_INDEX);
+    process.chdir(path.join(root, 'app'));
+
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ outcome: 'applied' });
+
+    expect(install).toHaveBeenCalledWith(['@mastra/server@1.90.0']);
+  });
+
+  const withConfig = (entry: string) => MASTRA_INDEX.replace('  agents: { agent },', `  agents: { agent },\n${entry}`);
   const LIBSQL_INDEX = `import { LibSQLStore } from '@mastra/libsql';\n${MASTRA_INDEX.replace(
     '  agents: { agent },',
     "  agents: { agent },\n  storage: new LibSQLStore({ id: 'store', url: 'file:./mastra.db' }),",
@@ -237,6 +259,13 @@ describe('mastra init --knowledge', () => {
       // A newer adapter can need a newer Core, so the suggested command upgrades them together.
       'the storage adapter predates Knowledge',
       LIBSQL_INDEX,
+      { '@mastra/core': '1.86.0', '@mastra/server': '1.86.0', '@mastra/libsql': '1.28.0' },
+      ['@mastra/libsql 1.28.0 (needs 1.29.0 or later)'],
+      'install @mastra/core@latest @mastra/server@latest @mastra/libsql@latest',
+    ],
+    [
+      'Knowledge is registered but inherits a storage adapter that predates it',
+      `${KNOWLEDGE_IMPORT}\n${LIBSQL_INDEX.replace('new Mastra({\n', `new Mastra({\n${KNOWLEDGE_ENTRY}`)}`,
       { '@mastra/core': '1.86.0', '@mastra/server': '1.86.0', '@mastra/libsql': '1.28.0' },
       ['@mastra/libsql 1.28.0 (needs 1.29.0 or later)'],
       'install @mastra/core@latest @mastra/server@latest @mastra/libsql@latest',
@@ -281,6 +310,21 @@ describe('mastra init --knowledge', () => {
       )}`,
       "// Couldn't confirm that your Mastra storage supports Knowledge.",
     ],
+    [
+      'may be one that cannot hold it',
+      `import { PostgresStore } from '@mastra/pg';\nimport { UpstashStore } from '@mastra/upstash';\n${withConfig(
+        "  storage: usePostgres ? new PostgresStore({ id: 'pg' }) : new UpstashStore({ id: 'up' }),",
+      )}`,
+      "// Couldn't confirm that your Mastra storage supports Knowledge.",
+    ],
+    [
+      'is a composite that routes Knowledge elsewhere',
+      `import { MastraCompositeStore } from '@mastra/core/storage';\n${LIBSQL_INDEX.replace(
+        "new LibSQLStore({ id: 'store', url: 'file:./mastra.db' })",
+        "new MastraCompositeStore({ id: 'c', default: new LibSQLStore({ id: 'store' }), domains: { knowledge: false } })",
+      )}`,
+      "// Couldn't confirm that your Mastra storage supports Knowledge.",
+    ],
   ])('leaves Knowledge for the user when the Mastra storage %s', async (_case, index, reason) => {
     const dirPath = await createProject(index);
 
@@ -290,7 +334,6 @@ describe('mastra init --knowledge', () => {
     expect(prompts.note).toHaveBeenCalledWith(expect.stringContaining(reason), 'Knowledge (alpha)');
   });
 
-  const withConfig = (entry: string) => MASTRA_INDEX.replace('  agents: { agent },', `  agents: { agent },\n${entry}`);
   const DEPLOYER = '  deployer: new CustomDeployer({\n    server: {\n      region: "us",\n    },\n  }),';
 
   it.each([
@@ -333,6 +376,13 @@ describe('mastra init --knowledge', () => {
       [SERVER_ENTRY],
     ],
     [
+      'sets up Knowledge on a supported store built with other objects',
+      `import { Pool } from 'pg';\nimport { PostgresStore } from '@mastra/pg';\n${withConfig(
+        "  storage: new PostgresStore({ id: 'pg', pool: new Pool() }),",
+      )}`,
+      [KNOWLEDGE_ENTRY],
+    ],
+    [
       'fills in a config-less new Mastra()',
       "import { Mastra } from '@mastra/core/mastra';\n\nexport const mastra = new Mastra();\n",
       [`new Mastra({\n${KNOWLEDGE_ENTRY}${SERVER_ENTRY}});`],
@@ -370,6 +420,26 @@ describe('mastra init --knowledge', () => {
     // Only Knowledge and its import were added; the server settings are untouched.
     expect(index.replace(`${KNOWLEDGE_IMPORT}\n`, '').replace(KNOWLEDGE_ENTRY, '')).toBe(original);
     expect(prompts.note).toHaveBeenCalledWith(expect.stringContaining(snippet), 'Knowledge (alpha)');
+  });
+
+  it('puts the routes in server.ts and checks storage.ts when mastra dev loads them', async () => {
+    const dirPath = await createProject(MASTRA_INDEX);
+    await fs.writeFile(path.join(dirPath, 'server.ts'), 'export default { apiRoutes: [] };\n');
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    const index = await readIndex(dirPath);
+    expect(index).toContain(KNOWLEDGE_ENTRY);
+    expect(index).not.toContain('server:');
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining(`server.ts yourself, keeping the ones already there:\n\n${ROUTES_IMPORT}`),
+      'Knowledge (alpha)',
+    );
+
+    const other = await createProject(MASTRA_INDEX);
+    await fs.writeFile(path.join(other, 'storage.ts'), 'export default createStore();\n');
+    await expect(enableKnowledge({ dirPath: other, yes: true })).resolves.toMatchObject({ manual: true });
+    expect(await readIndex(other)).toBe(MASTRA_INDEX);
   });
 
   it('changes nothing in a project that already has Knowledge and its routes', async () => {
@@ -436,6 +506,22 @@ describe('mastra init --knowledge', () => {
     expect(agent).toContain("knowledge: 'knowledge'");
     expect(compiles(agent)).not.toThrow();
     expect(prompts.confirm).not.toHaveBeenCalled();
+  });
+
+  it('fails a fresh mastra init whose Core predates Knowledge', async () => {
+    const dirPath = await createProject();
+    await fs.writeFile(
+      path.join(dirPath, '..', '..', 'package.json'),
+      JSON.stringify({ dependencies: { '@mastra/core': '1.80.0' } }),
+    );
+
+    try {
+      await init({ components: [], addExample: false, knowledge: true, llmApiKey: 'test-key' });
+      expect(process.exitCode).toBe(1);
+      expect(await readIndex(dirPath)).not.toContain('new Knowledge(');
+    } finally {
+      process.exitCode = undefined;
+    }
   });
 
   it('sets up Knowledge in a fresh mastra init without examples', async () => {

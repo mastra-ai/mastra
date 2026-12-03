@@ -134,13 +134,15 @@ export const init = async ({
 
     s.stop('Mastra initialized');
     if (knowledge) {
-      await enableKnowledge({
+      const { outcome } = await enableKnowledge({
         dirPath,
         versionTag,
         // init just wrote these files, so there's nothing of the user's to confirm.
         yes: true,
         agentFile: addExample && components.includes('agents') ? 'weather-agent.ts' : undefined,
       });
+      // The rest of the project is set up; rerunning `mastra init --knowledge` after upgrading adds Knowledge.
+      if (outcome === 'outdated') process.exitCode = 1;
     }
 
     // Install skills if selected

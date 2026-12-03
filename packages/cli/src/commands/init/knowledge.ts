@@ -3,10 +3,12 @@ import path from 'node:path';
 import { parse } from '@babel/parser';
 import * as t from '@babel/types';
 import * as p from '@clack/prompts';
+import { getPackageInfo } from 'local-pkg';
 import color from 'picocolors';
 import semver from 'semver';
 
 import { DepsService } from '../../services/service.deps';
+import { resolveFrom } from '../../utils/mastra-packages';
 import { isInteractive } from '../auth/credentials';
 
 const KNOWLEDGE_MODULE = '@mastra/core/knowledge';
@@ -31,6 +33,8 @@ interface MastraKnowledgePlan {
   manual: string[];
   /** Whether the config registers Knowledge under the `knowledge` key, which the starter agent refers to. */
   registered: boolean;
+  /** Whether the routes need adding to the project's server.ts by hand. */
+  routesInServerFile?: boolean;
   /** Store packages the Knowledge setup relies on, whose versions still need checking. */
   storagePackages: string[];
 }
@@ -86,16 +90,39 @@ function storageSupport(ast: t.File, storage: t.Node): { supported: boolean | un
   }
   // Follow `storage` / `storage: store` to a module-level `const store = new …`.
   const value = t.isIdentifier(storage) ? variables.get(storage.name) : storage;
-  const stores: Array<{ module: string; name: string } | undefined> = [];
-  if (value) {
-    t.traverseFast(value, node => {
-      if (t.isNewExpression(node) && t.isIdentifier(node.callee)) stores.push(sources.get(node.callee.name));
-    });
+  // A composite store serves Knowledge from its default store, unless its domains route Knowledge elsewhere.
+  const callee = t.isNewExpression(value) && t.isIdentifier(value.callee) && sources.get(value.callee.name);
+  if (callee && callee.module === '@mastra/core/storage' && callee.name === 'MastraCompositeStore') {
+    const config = (value as t.NewExpression).arguments[0];
+    const fallback = isPlainObject(config) ? property(config, 'default') : undefined;
+    const domains = isPlainObject(config) ? property(config, 'domains') : undefined;
+    const ownKnowledge = domains && !(isPlainObject(domains.value) && !property(domains.value, 'knowledge'));
+    return fallback && !ownKnowledge ? storageSupport(ast, fallback.value) : { supported: undefined, packages: [] };
   }
-  if (!stores.length) return { supported: undefined, packages: [] };
-  const packages = stores.flatMap(store => (store && store.module in KNOWLEDGE_STORE_VERSIONS ? [store.module] : []));
-  const inMemory = stores.some(store => store?.module.startsWith('@mastra/core') && store.name === 'InMemoryStore');
-  return { supported: packages.length > 0 || inMemory, packages: [...new Set(packages)] };
+  // The stores `storage` may be: the value itself, or each branch of a `? :`, `||` or `??`.
+  const stores: Array<{ module: string; name: string }> = [];
+  let unresolved = false;
+  const collect = (node: t.Node | null | undefined): void => {
+    if (t.isConditionalExpression(node)) return [node.consequent, node.alternate].forEach(collect);
+    if (t.isLogicalExpression(node)) return [node.left, node.right].forEach(collect);
+    const store = t.isNewExpression(node) && t.isIdentifier(node.callee) && sources.get(node.callee.name);
+    if (store) stores.push(store);
+    else unresolved = true;
+  };
+  collect(value);
+  const known = stores.filter(
+    store =>
+      store.module in KNOWLEDGE_STORE_VERSIONS ||
+      (store.module.startsWith('@mastra/core') && store.name === 'InMemoryStore'),
+  );
+  const packages = [
+    ...new Set(known.flatMap(store => (store.module in KNOWLEDGE_STORE_VERSIONS ? [store.module] : []))),
+  ];
+  // A wrapper or a conditional with any store we don't recognize could still route Knowledge to it.
+  if (unresolved || !stores.length || (known.length && known.length < stores.length)) {
+    return { supported: undefined, packages };
+  }
+  return { supported: known.length > 0, packages };
 }
 
 function property(object: t.ObjectExpression, name: string) {
@@ -136,8 +163,14 @@ function insertionOffset(source: string, object: t.ObjectExpression | undefined)
   return opening ? object.start + opening[0].length : undefined;
 }
 
-/** Works out what a Mastra entry file is missing for Knowledge, and adds what it safely can. */
-export function planMastraKnowledge(source: string): MastraKnowledgePlan {
+/**
+ * Works out what a Mastra entry file is missing for Knowledge, and adds what it safely can. `files` says which
+ * file-routed singletons (`server.ts`, `storage.ts` next to the entry file) the project has.
+ */
+export function planMastraKnowledge(
+  source: string,
+  files: { server?: boolean; storage?: boolean } = {},
+): MastraKnowledgePlan {
   const ast = parseSource(source);
   const knowledgeName = importedName(ast, KNOWLEDGE_MODULE, 'Knowledge');
   const scopesName = importedName(ast, KNOWLEDGE_MODULE, 'knowledgeMemoryScopes');
@@ -159,16 +192,20 @@ export function planMastraKnowledge(source: string): MastraKnowledgePlan {
       '',
       'new Mastra({',
       knowledgeEntry,
-      serverEntry,
+      ...(files.server ? [] : [serverEntry]),
       '});',
     ],
     registered: false,
+    routesInServerFile: files.server,
   });
 
   // A config-less `new Mastra()` (what `mastra init` writes without examples) gets an empty config to fill.
   const emptyCall = constructorCall(ast, 'Mastra', '@mastra/core/mastra');
   if (emptyCall?.arguments.length === 0 && emptyCall.end != null && source[emptyCall.end - 1] === ')') {
-    const plan = planMastraKnowledge(`${source.slice(0, emptyCall.end - 1)}{\n}${source.slice(emptyCall.end - 1)}`);
+    const plan = planMastraKnowledge(
+      `${source.slice(0, emptyCall.end - 1)}{\n}${source.slice(emptyCall.end - 1)}`,
+      files,
+    );
     return plan.manual.length ? manualSetup() : plan;
   }
   const config = constructorConfig(ast, 'Mastra', '@mastra/core/mastra');
@@ -177,7 +214,10 @@ export function planMastraKnowledge(source: string): MastraKnowledgePlan {
 
   const knowledge = property(config, 'knowledge');
   const storage = property(config, 'storage');
-  const support = storage ? storageSupport(ast!, storage.value) : { supported: true, packages: [] };
+  // Without a storage option, Mastra uses storage.ts if there is one, otherwise its in-memory store.
+  const support = storage
+    ? storageSupport(ast!, storage.value)
+    : { supported: files.storage ? undefined : true, packages: [] };
   // Knowledge inherits the Mastra storage, so only set it up when that storage is known to support it.
   if (!knowledge && support.supported !== true) {
     const why =
@@ -199,7 +239,7 @@ export function planMastraKnowledge(source: string): MastraKnowledgePlan {
 
   const plan: MastraKnowledgePlan = {
     content: source,
-    storagePackages: knowledge ? [] : support.packages,
+    storagePackages: support.packages,
     manual: [],
     registered: isPlainObject(knowledge?.value) && property(knowledge.value, 'knowledge') !== undefined,
   };
@@ -212,8 +252,11 @@ export function planMastraKnowledge(source: string): MastraKnowledgePlan {
   }
   if (!hasRoutes) {
     const serverOffset = insertionOffset(source, serverConfig);
-    if (!server) {
+    if (!server && !files.server) {
       entries.push(serverEntry);
+    } else if (!server) {
+      // A server config here would replace server.ts, so the routes go there instead.
+      plan.routesInServerFile = true;
     } else if (serverConfig && !apiRoutes && serverOffset !== undefined) {
       const indent = /^[ \t]*/.exec(source.slice(serverOffset))?.[0] || '    ';
       const line = `${indent}apiRoutes: [...${routes}],`;
@@ -231,7 +274,7 @@ export function planMastraKnowledge(source: string): MastraKnowledgePlan {
           : ['// In your server settings:', `apiRoutes: [...${routes}],`]),
       );
     }
-    if (!plan.manual.length && routesImport) imports.push(routesImport);
+    if (!plan.manual.length && !plan.routesInServerFile && routesImport) imports.push(routesImport);
   }
   const insertion = entries.map(entry => `${entry}\n`).join('');
   plan.content =
@@ -329,7 +372,15 @@ export async function enableKnowledge({
   const agentPath = path.join(dirPath, 'agents', agentFile);
   const relative = (filePath: string) => path.relative(process.cwd(), filePath);
   const indexSource = await fs.readFile(indexPath, 'utf8').catch(() => '');
-  const plan = planMastraKnowledge(indexSource);
+  // mastra dev loads a sibling server.ts or storage.ts that has a default export in place of a missing option.
+  const fileRouted = async (name: string) => {
+    for (const file of ['.ts', '.js', '.mts', '.mjs'].map(ext => path.join(dirPath, `${name}${ext}`))) {
+      if (/\bexport\s+default\b/.test(await fs.readFile(file, 'utf8').catch(() => ''))) return file;
+    }
+    return undefined;
+  };
+  const serverFile = await fileRouted('server');
+  const plan = planMastraKnowledge(indexSource, { server: !!serverFile, storage: !!(await fileRouted('storage')) });
   const agentSource = await fs.readFile(agentPath, 'utf8').catch(() => undefined);
   // The agent refers to Knowledge by key, so it's only attached once that key is registered.
   const agentContent = plan.registered && agentSource !== undefined ? addKnowledgeToAgent(agentSource) : undefined;
@@ -338,17 +389,21 @@ export async function enableKnowledge({
     .readFile(path.join(process.cwd(), 'package.json'), 'utf8')
     .then(content => JSON.parse(content) as Record<string, Record<string, string> | undefined>)
     .catch(() => ({}) as Record<string, undefined>);
+  const declared = (name: string) => manifest.dependencies?.[name] ?? manifest.devDependencies?.[name];
+  // Resolved like Node would, so packages hoisted to a monorepo root count too.
   const installedVersion = async (name: string) => {
-    const installed = await fs
-      .readFile(path.join(process.cwd(), 'node_modules', name, 'package.json'), 'utf8')
-      .then(content => (JSON.parse(content) as { version?: string }).version)
-      .catch(() => undefined);
-    const declared = manifest.dependencies?.[name] ?? manifest.devDependencies?.[name];
-    return installed ?? (declared && semver.validRange(declared) ? semver.minVersion(declared)?.version : declared);
+    const installed = await getPackageInfo(name, resolveFrom(process.cwd())).then(
+      info => info?.version,
+      () => undefined,
+    );
+    const range = declared(name);
+    return installed ?? (range && semver.validRange(range) ? semver.minVersion(range)?.version : range);
   };
+  // A @mastra/server the project doesn't declare (e.g. one the CLI brought along) gets installed, not checked.
+  const serverDeclared = declared('@mastra/server') !== undefined;
   const requirements: Array<[name: string, min: string]> = [
     ['@mastra/core', KNOWLEDGE_MIN_VERSION],
-    ['@mastra/server', KNOWLEDGE_MIN_VERSION],
+    ...(serverDeclared ? [['@mastra/server', KNOWLEDGE_MIN_VERSION] as [string, string]] : []),
     ...plan.storagePackages.map((name): [string, string] => [name, KNOWLEDGE_STORE_VERSIONS[name]!]),
   ];
   const versions = new Map<string, string | undefined>();
@@ -378,7 +433,7 @@ export async function enableKnowledge({
   }
   // @mastra/server is released in step with @mastra/core, so the matching version always fits the installed Core.
   const coreVersion = versions.get('@mastra/core');
-  const serverPackage = versions.get('@mastra/server')
+  const serverPackage = serverDeclared
     ? undefined
     : `@mastra/server@${coreVersion && semver.valid(coreVersion) ? coreVersion : (versionTag ?? 'latest')}`;
 
@@ -393,6 +448,12 @@ export async function enableKnowledge({
   const manual = plan.manual.length
     ? [`Add this to ${color.cyan(relative(indexPath))} yourself:\n\n${plan.manual.join('\n')}`]
     : [];
+  if (plan.routesInServerFile) {
+    manual.push(
+      `Add the routes to ${color.cyan(relative(serverFile!))} yourself, keeping the ones already there:\n\nimport { KNOWLEDGE_ROUTES } from '${ROUTES_MODULE}';\n\napiRoutes: [/* your routes */ ...KNOWLEDGE_ROUTES],`,
+    );
+  }
+  const manualSteps = plan.manual.length > 0 || !!plan.routesInServerFile;
   if (!agentContent && !(agentSource && /\bknowledge\s*:/.test(agentSource))) {
     manual.push(
       plan.registered
@@ -431,10 +492,10 @@ export async function enableKnowledge({
         false,
       );
     } else {
-      finish(manual, plan.manual.length === 0);
+      finish(manual, !manualSteps);
     }
-    const outcome = hasChanges ? (asked ? 'declined' : 'printed') : plan.manual.length ? 'manual' : 'already_set_up';
-    return { applied: false, manual: plan.manual.length > 0, agentUpdated: false, outcome } as const;
+    const outcome = hasChanges ? (asked ? 'declined' : 'printed') : manualSteps ? 'manual' : 'already_set_up';
+    return { applied: false, manual: manualSteps, agentUpdated: false, outcome } as const;
   }
 
   if (serverPackage) await depService.installPackages([serverPackage]);
@@ -448,7 +509,7 @@ export async function enableKnowledge({
   ]);
   return {
     applied: true,
-    manual: plan.manual.length > 0,
+    manual: manualSteps,
     agentUpdated: agentContent !== undefined,
     outcome: 'applied',
   } as const;
