@@ -463,12 +463,23 @@ export type VoiceModel = VoiceSettingsResponse['models'][number];
 export type VoiceKeyStatus = VoiceSettingsResponse['keys'][number];
 export type VoiceChoice = { provider: string; model: string };
 
-export function useVoiceSettings(factoryProjectId: string) {
-  const web = useFactoryWeb();
-  return useQuery({
+export function voiceSettingsQueryOptions(
+  web: FactoryWeb,
+  factoryProjectId: string,
+): UseQueryOptions<
+  VoiceSettingsResponse,
+  Error,
+  VoiceSettingsResponse,
+  ReturnType<typeof factoryWebKeys.voiceSettings>
+> {
+  return queryOptions({
     queryKey: factoryWebKeys.voiceSettings(factoryProjectId),
     queryFn: ({ signal }) => web.voiceSettings(factoryProjectId, { signal }),
   });
+}
+
+export function useVoiceSettings(factoryProjectId: string) {
+  return useQuery(voiceSettingsQueryOptions(useFactoryWeb(), factoryProjectId));
 }
 
 /**
@@ -631,21 +642,28 @@ export function useWorkspaceFile<TData = WorkspaceFile>(
  * A submitted plan's markdown. Keyed by `toolCallId` so a resubmission (same path, new tool call)
  * fetches the revised file instead of replaying the previous one from cache.
  */
+export function planFileQueryOptions(
+  web: FactoryWeb,
+  workspacePath: string | undefined,
+  path: string | undefined,
+  toolCallId: string | undefined,
+): UseQueryOptions<WorkspaceFile, Error, WorkspaceFile, ReturnType<typeof factoryWebKeys.planFile>> {
+  return queryOptions({
+    queryKey: factoryWebKeys.planFile(workspacePath, path, toolCallId),
+    queryFn:
+      workspacePath && isPlanReadablePath(path)
+        ? ({ signal }) => web.workspaceFile(workspacePath, path, { signal })
+        : skipToken,
+  });
+}
+
 export function usePlanFile(
   workspacePath: string | undefined,
   path: string | undefined,
   toolCallId: string | undefined,
   { enabled = true }: { enabled?: boolean } = {},
 ) {
-  const web = useFactoryWeb();
-  return useQuery<WorkspaceFile>({
-    queryKey: factoryWebKeys.planFile(workspacePath, path, toolCallId),
-    enabled,
-    queryFn:
-      workspacePath && isPlanReadablePath(path)
-        ? ({ signal }) => web.workspaceFile(workspacePath, path, { signal })
-        : skipToken,
-  });
+  return useQuery({ ...planFileQueryOptions(useFactoryWeb(), workspacePath, path, toolCallId), enabled });
 }
 
 export function useWorkspaceChanges<TData = WorkspaceChanges>(
