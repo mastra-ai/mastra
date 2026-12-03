@@ -1106,6 +1106,7 @@ describe('each chunk a worker produces is processed once', () => {
     let releaseTool!: () => void;
     const toolReleased = new Promise<void>(resolve => (releaseTool = resolve));
     let signalSent: Promise<void> | undefined;
+    let signalError: unknown;
     const run = runOnWorker(
       (host, gate, { storage }) => ({
         model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
@@ -1128,22 +1129,28 @@ describe('each chunk a worker produces is processed once', () => {
       { memory: THREAD },
       {
         before: async agent => {
-          // Tracked, so a failed send fails the test instead of leaving the tool held.
-          signalSent = toolStarted.then(async () => {
-            try {
-              await agent.sendSignal(
-                { type: 'user-message', contents: 'Also check Lyon' },
-                { threadId: THREAD.thread, resourceId: THREAD.resource },
-              );
-            } finally {
-              releaseTool();
-            }
-          });
+          // Tracked, so a failed send fails the test instead of leaving the tool held. The handler is
+          // attached at once, so a rejection is not reported as unhandled while the run goes on.
+          signalSent = toolStarted
+            .then(async () => {
+              try {
+                await agent.sendSignal(
+                  { type: 'user-message', contents: 'Also check Lyon' },
+                  { threadId: THREAD.thread, resourceId: THREAD.resource },
+                );
+              } finally {
+                releaseTool();
+              }
+            })
+            .catch(error => {
+              signalError = error;
+            });
         },
       },
     );
     const { full, tail } = await run;
     await signalSent;
+    if (signalError) throw signalError;
 
     expect(full?.error).toBeUndefined();
     expect(modelCalls).toEqual(['A', 'B']);
@@ -1542,6 +1549,47 @@ describe('the result of a background task that finishes during the run', () => {
     );
   }, 30_000);
 
+  // The result already went out when the limit is reached, so no still-processing error follows it.
+  it('adds no still-processing tool error when only a part stashed after its result outlasts the wait', async () => {
+    __setCompletionPublishTimeoutForTests(300);
+    cleanup.push(async () => __setCompletionPublishTimeoutForTests());
+    let finishSeen!: () => void;
+    const finished = new Promise<void>(resolve => (finishSeen = resolve));
+    const { events, full } = await runInProcess(({ pubsub, runId }) => {
+      void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+        if (event.type === AgentStreamEventTypes.FINISH) finishSeen();
+      });
+      return {
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, runId) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [
+          {
+            id: 'stashes',
+            processDataParts: true,
+            processOutputStream: async ({ part, state }) => {
+              // The stashed part's processing keeps the publish pending past the limit.
+              if (part.type === 'data-stashed') {
+                await finished;
+                return part;
+              }
+              if (!isBackgroundCompletion(part)) return part;
+              state[REPROCESS_PART_KEY] = { type: 'data-stashed', data: {} };
+              return JSON.parse(JSON.stringify(part).replaceAll('Paris', 'Rome'));
+            },
+          } satisfies OutputProcessor,
+        ],
+      };
+    });
+
+    expect(full?.error).toBeUndefined();
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data.type).toBe('tool-result');
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).toContain('Rome');
+  }, 30_000);
+
   it('is processed once in the process whose tool step dispatched it', async () => {
     const seen: string[] = [];
     const modelCalls: string[] = [];
@@ -1790,6 +1838,62 @@ describe('the result of a background task that finishes during the run', () => {
     expect(published[0]!.outputProcessed).toBe(true);
     expect(JSON.stringify(published[0]!.data)).toContain('Rome');
     expect(seen).toEqual(['A']);
+  }, 30_000);
+
+  // A parked run has not ended: its reader stays subscribed, so the result is processed and marked.
+  it('is processed and published marked while its run is parked', async () => {
+    const seen: string[] = [];
+    let openGate!: () => void;
+    const gate = new Promise<void>(resolve => (openGate = resolve));
+    let modelCalls = 0;
+    const model = new MockLanguageModelV2({
+      doStream: async () =>
+        ++modelCalls === 1
+          ? modelStream(
+              [
+                { type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' },
+                { type: 'tool-call', toolCallId: 'call-2', toolName: 'approve', input: '{}' },
+              ],
+              'tool-calls',
+            )
+          : modelStream(text('Done.')),
+    }) as LanguageModelV2;
+    const { events, agent, runId, storage } = await runInProcess(
+      ({ pubsub, runId: id }) => ({
+        model,
+        tools: {
+          lookup: backgroundLookup(pubsub, id, { until: gate }),
+          approve: createTool({
+            id: 'approve',
+            description: 'Needs approval.',
+            inputSchema: z.object({}),
+            requireApproval: true,
+            execute: async () => ({ approved: true }),
+          }),
+        },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, 'A')],
+      }),
+      {},
+      { read: false },
+    );
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.SUSPENDED)).toBe(true));
+    const workflows = await storage.getStore('workflows');
+    await vi.waitFor(async () =>
+      expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('suspended'),
+    );
+    openGate();
+    await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(1), { timeout: 10_000 });
+
+    const [published] = chunkEvents(events, isBackgroundCompletion);
+    expect(published!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published!.data)).toContain('Rome');
+    expect(seen).toEqual(['A']);
+
+    const resumed: any = await vi.waitFor(() => (agent as any).approveToolCall({ runId, toolCallId: 'call-2' }));
+    for await (const _chunk of (resumed.output ?? resumed).fullStream) {
+      // drain
+    }
   }, 30_000);
 
   // With no output processors the chunks are final as they are, so the run's status is not read.
