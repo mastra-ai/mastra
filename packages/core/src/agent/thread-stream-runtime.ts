@@ -1659,7 +1659,10 @@ export class AgentThreadStreamRuntime {
 
     const handBack = async (record: AgentThreadRunRecord<any>) => {
       const { runId, streamId } = record;
-      if (executesElsewhere(runId)) {
+      // A produced run's followers get its output and end from the processes executing it, so handing it back would
+      // put a second, false end on its stream; the record knows its mode whether this process started, resumed or
+      // recovered the run.
+      if (record.produced || executesElsewhere(runId)) {
         // Another process executes this run and keeps its thread lease alive; leave the thread to it.
         this.#stopLeaseRenewal(resolved, runId);
         return;
@@ -4339,6 +4342,8 @@ export class AgentThreadStreamRuntime {
     resumed = false,
     // Read per part: a run continued across suspension takes the resuming claim's generation.
     getGeneration?: () => number | undefined,
+    // The run's producers write this stream to the thread: the pump only feeds local subscribers and bookkeeping.
+    produced = false,
   ) {
     const runtime = this;
 
@@ -4423,13 +4428,16 @@ export class AgentThreadStreamRuntime {
       const partType = (part as { type?: string } | null | undefined)?.type;
       if (partType === 'error') failurePart = part;
       // A stream whose registration failed is unknown to followers; its parts would show them a run they never saw.
-      const unregistered = runtime.#getState(pubsub).unregisteredStreamIds.has(streamId);
+      // A produced stream's parts reach followers from the processes that produced them, ahead of this copy: the
+      // pump still reads every part, because local subscribers read this buffer and the run's local end waits for
+      // the pump, but it publishes none of them.
+      const silent = produced || runtime.#getState(pubsub).unregisteredStreamIds.has(streamId);
       const deliveredSignalId = userMessageSignalId(part);
-      if (deliveredSignalId && !unregistered) {
+      if (deliveredSignalId && !silent) {
         await runtime.#publishAndWait(pubsub, key, { type: 'user-message-delivered', signalId: deliveredSignalId });
       }
       // Shutdown already announced this run's end; a later part would make observers track the stream again.
-      if (!unregistered && runtime.#getState(pubsub).shutdownStreams.get(streamId) !== 'ended') {
+      if (!silent && runtime.#getState(pubsub).shutdownStreams.get(streamId) !== 'ended') {
         await runtime.#publishAndWait(pubsub, key, {
           type: 'stream-part',
           runId: output.runId,
@@ -4584,9 +4592,12 @@ export class AgentThreadStreamRuntime {
       }
       if (cutoffAt === undefined || cutoff <= trimmedThrough) return;
       trimmedThrough = cutoff;
-      void runtime.#getPubSub(pubsub)
-        .trimTopic(runtime.#threadTopic(key), { runId: output.runId, producedBefore: cutoffAt })
-        .catch(() => {});
+      // The topic holds a produced stream's parts as its producers wrote them, which this process does not track.
+      if (!produced) {
+        void runtime.#getPubSub(pubsub)
+          .trimTopic(runtime.#threadTopic(key), { runId: output.runId, producedBefore: cutoffAt })
+          .catch(() => {});
+      }
       let keep = cutoff + 1;
       for (const reader of readers) keep = Math.min(keep, reader.index);
       for (let i = dropped; i < keep; i++) {
@@ -6688,7 +6699,15 @@ export class AgentThreadStreamRuntime {
   ) {
     const key = this.#threadKey(resourceId, threadId);
     const { streamId, streamSeq } = this.#nextStreamIdentity(state, output.runId);
-    const broadcast = this.#withBroadcastStream(output, pubsub, key, streamId, streamSeq > 1, () => record.generation);
+    const broadcast = this.#withBroadcastStream(
+      output,
+      pubsub,
+      key,
+      streamId,
+      streamSeq > 1,
+      () => record.generation,
+      registrationOptions?.produced === true,
+    );
     if (!registrationOptions?.strict) {
       const resumedToolCallId = (streamOptions as AgentExecutionOptions<OUTPUT> & { toolCallId?: string }).toolCallId;
       if (resumedToolCallId) this.#clearSuspendedToolCall(state, output.runId, resumedToolCallId);
@@ -7266,6 +7285,10 @@ export class AgentThreadStreamRuntime {
             runId: record.runId,
             streamId: record.streamId,
           }).catch(() => {});
+        } else if (record.produced) {
+          // The process that ended the run ends a produced stream and trims it. This process ending its read is not
+          // the run's end: a late reader here can trail the run, and the run may have ended while this process kept
+          // reading. The lease hand-over below stays, and falls back to a fresh acquire when settle released it first.
         } else {
           // Suspended runs save their messages too, so their parts are backed by
           // storage; only a successful run leaves nothing actionable to trim.
