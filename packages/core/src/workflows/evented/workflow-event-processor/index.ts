@@ -3,6 +3,7 @@ import {
   carryEndedSegment,
   endFailedIteration,
   participateInDurableExecution,
+  publishProducedRunEnd,
   retrySettledDurableExecution,
   stopAbandonedDurableExecution,
   settleEventedDurableExecution,
@@ -5526,7 +5527,13 @@ export class WorkflowEventProcessor extends EventProcessor {
     if (!isStorageFencedExecution(context, event.runId, event.data?.parentWorkflow)) {
       await carryEndedSegment(this.mastra, event);
       const result = await this.#handle(event);
-      if (result.ok) endFailedIteration(this.mastra, event);
+      if (result.ok) {
+        endFailedIteration(this.mastra, event);
+        // No settle runs for a claim without run fencing, and the starting process that settles it may be gone, so a
+        // produced stream ends here, with the failure part nothing else in this process writes. The thread lease stays
+        // with the starting process, which releases it, or lets it expire.
+        await publishProducedRunEnd(this.mastra, event, { writeFailure: true });
+      }
       return result;
     }
     try {

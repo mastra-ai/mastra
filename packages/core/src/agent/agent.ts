@@ -239,7 +239,8 @@ import {
 import type { DurableAgent } from './durable/durable-agent';
 import { runDurableStreamUntilIdle, runResumeDurableStreamUntilIdle } from './durable/durable-stream-until-idle';
 import { DefaultAgentExecutionEngine, EventedAgentExecutionEngine } from './durable/execution-engine';
-import type { ExecutionFence, UntrackedRunLiveness } from './durable/execution-fence';
+import type { TerminalPublishWrapper } from './durable/execution-engine';
+import type { DurableExecutionClaim, ExecutionFence, UntrackedRunLiveness } from './durable/execution-fence';
 import {
   assertExecutionOwned,
   EXECUTION_ABANDONED_ERROR_ID,
@@ -255,7 +256,12 @@ import {
   resolveLeaseProvider,
   supportsRunFencing,
 } from './durable/execution-fence';
-import { getExecutionStreamOwner } from './durable/execution-stream-publisher';
+import {
+  getExecutionStreamOwner,
+  producedThreadWrite,
+  writeProducedThreadParts,
+} from './durable/execution-stream-publisher';
+import type { ProducedThreadWrite } from './durable/execution-stream-publisher';
 import { detachFullStreamOnEnd } from './durable/observe-full-stream';
 import { persistDurableRunInput } from './durable/persist-run-input';
 import type { PreparationOptions, PreparationResult } from './durable/preparation';
@@ -295,6 +301,7 @@ import {
   emitOwnershipClaimedEvent,
   newestLogIndex,
 } from './durable/stream-adapter';
+import { threadPartsOfEvent } from './durable/stream-parts';
 import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
 import type {
   DurableAgentRecoveredRun,
@@ -11357,7 +11364,7 @@ export class Agent<
       void this.requestRemoteAbort(runId);
       // The runtime closes only a storage-backed parked run, through `closeStoredRun`.
       if (parkedCancel ? await parkedCancel : await engine.cancelParkedRun(runId)) {
-        await engine.announceCanceledRun(runId, pubsub);
+        await engine.announceCanceledRun(runId, pubsub, this.#canceledRunTerminal(runId));
         await releaseRemoteAbortListener(runId, this.#mastra);
       }
       return true;
@@ -11367,7 +11374,7 @@ export class Agent<
       if (canceled) {
         const closing = this.#closeParkedRunSignals(runId);
         if (closing) await closing;
-        await engine.announceCanceledRun(runId, pubsub);
+        await engine.announceCanceledRun(runId, pubsub, this.#canceledRunTerminal(runId));
       }
       const acknowledged = await requestAcknowledgedAbort(pubsub, runId);
       if (canceled) await releaseRemoteAbortListener(runId, this.#mastra);
@@ -14033,14 +14040,31 @@ export class Agent<
       mastra: this.#mastra,
       endStep: !evented || !bus || !reachesOtherProcesses(bus),
     });
-    await runOutsideRunFenceScope(() =>
-      emitErrorEvent(
-        this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub,
-        runId,
-        error,
-        generation,
-        shouldRejectStream(error) ? 'reject' : undefined,
-      ),
+    const delivery = shouldRejectStream(error) ? ('reject' as const) : undefined;
+    const event = {
+      type: AgentStreamEventTypes.ERROR,
+      runId,
+      data: {
+        error: { ...(error instanceof MastraError ? { id: error.id } : {}), name: error.name, message: error.message },
+        ...(delivery ? { delivery } : {}),
+      },
+    };
+    // A failure this process reports is followed by no settle when nothing was dispatched (a recovery or dispatch that
+    // failed), so a produced stream ends with it here.
+    await this.#publishTerminal(
+      runId,
+      event,
+      () =>
+        runOutsideRunFenceScope(() =>
+          emitErrorEvent(
+            this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub,
+            runId,
+            error,
+            generation,
+            delivery,
+          ),
+        ),
+      { status: 'failed' },
     );
   }
 
@@ -14656,11 +14680,14 @@ export class Agent<
               // it ended the run's spans with, so the recovered pair ends the same way.
               recoverModelSpan?.end({ ...tracingTermination });
               recoverAgentSpan?.end({ ...tracingTermination, output: { text: finalOutput?.text } });
-              await emitFinishEvent(recoveryPubsub, runId, {
-                output: finalOutput,
-                stepResult,
-                ...(stopCause && { stopCause }),
-              });
+              const finishData = { output: finalOutput, stepResult, ...(stopCause && { stopCause }) };
+              // The run ended before the crash and nothing settles it again, so a produced stream ends here.
+              await this.#publishTerminal(
+                runId,
+                { type: AgentStreamEventTypes.FINISH, runId, data: finishData },
+                () => emitFinishEvent(recoveryPubsub, runId, finishData),
+                { status: 'success' },
+              );
             }
             if (result?.status === 'suspended' && options?.closeOnSuspend) {
               // Same contract as resume(): close on the persisted suspension,
@@ -15071,6 +15098,84 @@ export class Agent<
   }
 
   /**
+   * Where this process writes a produced run's thread stream when it publishes one of the run's terminal events itself,
+   * or `undefined` when the run's current stream is relayed or unknown here. Read from the claim the run's entry
+   * carries, then from this process's record of the stream, and only when neither knows the run, from the claim saved
+   * with its workflow snapshot: a recovery that failed or a parked run canceled elsewhere has neither.
+   */
+  async #producedRunWrite(runId: string): Promise<ProducedThreadWrite | undefined> {
+    // An agent whose runs can never be produced reads nothing, storage included.
+    if (!this.#producesThreadStream(false)) return undefined;
+    const write = (claim: DurableExecutionClaim | undefined) =>
+      producedThreadWrite({
+        runId,
+        agentId: this.id,
+        mastra: this.#mastra,
+        agent: this as unknown as Parameters<typeof producedThreadWrite>[0]['agent'],
+        claim,
+      });
+    const entry = getRunRegistryEntry(runId, this.#mastra);
+    const claim = getExecutionClaim(entry?.requestContext, runId);
+    if (claim?.threadStream) return write(claim);
+    const pubsub = this.getPubSub();
+    const streamId = agentThreadStreamRuntime.getThreadRunStreamId(runId, pubsub);
+    const thread = agentThreadStreamRuntime.getThreadRunTarget(runId, pubsub);
+    if (streamId !== undefined && thread) {
+      if (!agentThreadStreamRuntime.isThreadRunProduced(runId, pubsub)) return undefined;
+      return write({
+        executionId: entry?.executionFence?.executionId ?? runId,
+        threadStream: { streamId, mode: 'produced', ...thread },
+      });
+    }
+    const snapshot = await this.executionEngine.loadRunSnapshot(runId).catch(() => undefined);
+    const saved = snapshot?.requestContext
+      ? getExecutionClaim(new RequestContext<unknown>(Object.entries(snapshot.requestContext)), runId)
+      : undefined;
+    return write(saved);
+  }
+
+  /**
+   * Publish a terminal run-stream event that this process sends outside the run's steps and outside settle (a failure
+   * it reports, a recovered finish, the abort of a canceled parked run). For a produced stream the event's thread parts
+   * go first, as the producer queue writes them, and the stream's end follows, because no settle will end it. A second
+   * end, when settle does run, is one followers drop. A failed end only logs: the run-stream event is out by then.
+   */
+  async #publishTerminal(
+    runId: string,
+    event: { type: string; runId: string; data: unknown },
+    publish: () => Promise<void>,
+    end: { status: 'success' | 'failed' | 'canceled' },
+    resolved?: ProducedThreadWrite,
+  ): Promise<void> {
+    const write = resolved ?? (await this.#producedRunWrite(runId));
+    const stream = producedThreadStream(write?.claim);
+    if (!write || !stream) return publish();
+    await writeProducedThreadParts(write, event);
+    await publish();
+    const failure =
+      end.status === 'failed' && event.type === AgentStreamEventTypes.ERROR ? threadPartsOfEvent(event)[0] : undefined;
+    await agentThreadStreamRuntime
+      .publishProducedEnd(write.bus, stream, {
+        runId,
+        streamId: stream.streamId,
+        status: end.status,
+        ...(failure ? { failure } : {}),
+        agent: this as unknown as Agent<any, any, any, any>,
+        requestContext: getRunRegistryEntry(runId, this.#mastra)?.requestContext,
+      })
+      .catch(error => this.logger.warn('Failed to end the thread stream of a durable run', { runId, error }));
+  }
+
+  /**
+   * Publishes the abort of a parked run this process canceled, ending a produced stream as canceled: nothing settles a
+   * parked run once storage canceled it.
+   * @param write - The thread to write to when the caller read it before deleting the run's snapshot
+   */
+  #canceledRunTerminal(runId: string, write?: ProducedThreadWrite): TerminalPublishWrapper {
+    return (publish, event) => this.#publishTerminal(runId, event, publish, { status: 'canceled' }, write);
+  }
+
+  /**
    * Whether a thread stream this agent registers is written by the run's producers rather than relayed by this
    * process. Producers write their output to the thread themselves only when the run executes on the evented engine
    * and both the run's bus and the thread's reach other processes: then followers keep receiving the run after the
@@ -15265,6 +15370,7 @@ export class Agent<
         await this.executionEngine.publishCanceledRunTerminal(
           runId,
           this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub,
+          this.#canceledRunTerminal(runId),
         );
         return;
       }
@@ -15274,11 +15380,17 @@ export class Agent<
         ? this.#closeParkedRunSignals(runId)
         : undefined;
       if (closing) await closing;
+      // Read before the snapshot delete: a produced stream's thread may be known only from the claim saved with it.
+      const write = await this.#producedRunWrite(runId);
       await this.deleteRunSnapshots(runId);
-      await emitAbortEvent(this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub, runId, {
-        steps: [],
-        text: '',
-      });
+      const data = { steps: [], text: '' };
+      const publish = () =>
+        emitAbortEvent(this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub, runId, data);
+      if (write) {
+        await this.#canceledRunTerminal(runId, write)(publish, { type: AgentStreamEventTypes.ABORT, runId, data });
+      } else {
+        await publish();
+      }
     } catch (error) {
       this.#mastra?.getLogger?.()?.warn?.(`Failed to delete snapshot of aborted suspended run ${runId}`, {
         runId,

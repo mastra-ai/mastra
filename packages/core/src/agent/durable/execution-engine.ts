@@ -66,6 +66,15 @@ export type ExecutionOutcome =
     }
   | { owner: 'workers'; error?: Error };
 
+/**
+ * Runs a terminal run-stream publish that happens outside the run's steps, given the event it publishes. The agent
+ * passes one so a produced thread stream gets the event's parts before it and the stream's end after it.
+ */
+export type TerminalPublishWrapper = (
+  publish: () => Promise<void>,
+  event: { type: string; runId: string; data: unknown },
+) => Promise<void>;
+
 /** Recoveries in progress in this process, keyed by agent and run. */
 const localRecoveryClaims = new Map<string, string>();
 
@@ -457,9 +466,9 @@ export class DefaultAgentExecutionEngine {
    * not undo the abort: the cancel is already stored, and a refused resume on this
    * server retries the publish.
    */
-  async announceCanceledRun(runId: string, pubsub: PubSub): Promise<void> {
+  async announceCanceledRun(runId: string, pubsub: PubSub, aroundPublish?: TerminalPublishWrapper): Promise<void> {
     try {
-      await this.publishCanceledRunTerminal(runId, pubsub);
+      await this.publishCanceledRunTerminal(runId, pubsub, aroundPublish);
     } catch (error) {
       this.mastra?.getLogger?.()?.warn?.(`Failed to publish the abort of canceled run ${runId}`, { runId, error });
     }
@@ -469,15 +478,22 @@ export class DefaultAgentExecutionEngine {
    * Publish the abort terminal of a canceled run once per process. Reserved before the
    * publish, so concurrent callers publish once; released if the publish fails, so the
    * next caller retries it.
+   * @param aroundPublish - Runs the publish, so a produced thread stream gets the abort before it and its end after it
    */
-  async publishCanceledRunTerminal(runId: string, pubsub: PubSub): Promise<void> {
+  async publishCanceledRunTerminal(
+    runId: string,
+    pubsub: PubSub,
+    aroundPublish?: TerminalPublishWrapper,
+  ): Promise<void> {
     if (this.#canceledRunTerminals.has(runId)) return;
     this.#canceledRunTerminals.add(runId);
     if (this.#canceledRunTerminals.size > 1000) {
       this.#canceledRunTerminals.delete(this.#canceledRunTerminals.values().next().value!);
     }
     try {
-      await emitAbortEvent(pubsub, runId, { steps: [], text: '' });
+      const data = { steps: [], text: '' };
+      const publish = () => emitAbortEvent(pubsub, runId, data);
+      await (aroundPublish ? aroundPublish(publish, { type: AgentStreamEventTypes.ABORT, runId, data }) : publish());
     } catch (error) {
       this.#canceledRunTerminals.delete(runId);
       throw error;

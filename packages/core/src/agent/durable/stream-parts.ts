@@ -59,7 +59,7 @@ export function errorOfEvent(data: AgentErrorEventData): Error & { id?: string }
  * from the reader-side differences the produced mode declares (no log index, no reshaped usage, no synthesized calls).
  * Events that carry no part of their own (iteration and step bookkeeping, suspension, ownership) map to nothing.
  */
-export function threadPartsOfEvent(event: Pick<AgentStreamEvent, 'type' | 'runId' | 'data'>): unknown[] {
+export function threadPartsOfEvent(event: { type: string; runId: string; data: unknown }): unknown[] {
   switch (event.type) {
     case AgentStreamEventTypes.CHUNK:
       return [withoutResponseMessagesDiff(event.data)];

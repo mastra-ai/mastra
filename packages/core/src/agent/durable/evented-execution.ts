@@ -1,4 +1,4 @@
-import { getErrorFromUnknown } from '../../error';
+import { getErrorFromUnknown, MastraError } from '../../error';
 import type { Event } from '../../events/types';
 import type { Mastra } from '../../mastra';
 import { createRunScopeKey } from '../../mastra/run-scope';
@@ -6,6 +6,8 @@ import { unwrapMastraTracingProxy } from '../../observability/context';
 import { RequestContext } from '../../request-context';
 import { matchesRunFence } from '../../storage/run-fencing';
 import { isWorkflowStepConflictError } from '../../storage/workflow-step-guard';
+import type { Agent } from '../agent';
+import { AgentStreamEventTypes } from '../streams/constants';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds } from './constants';
 import {
@@ -15,7 +17,9 @@ import {
   getExecutionClaim,
   isExecutionFenceError,
   getExecutionClaimScope,
+  producedThreadStream,
 } from './execution-fence';
+import { producedThreadWrite, writeProducedThreadParts } from './execution-stream-publisher';
 import { runInRunFenceScope } from './run-fence-scope';
 import { getRunRegistryEntry } from './run-registry';
 import {
@@ -27,6 +31,7 @@ import {
 } from './segment-spans';
 import { closeStoredSignalRun } from './stored-signal-drain';
 import { emitErrorEvent } from './stream-adapter';
+import { threadPartsOfEvent } from './stream-parts';
 
 type Participant = { fence: Promise<ExecutionFence | undefined>; stop: (interrupt?: boolean) => Promise<void> };
 const PARTICIPANTS = createRunScopeKey<Map<string, Participant>>('durable-evented-execution-participants');
@@ -159,6 +164,9 @@ export async function stopAbandonedDurableExecution(mastra: Mastra, event: Event
   if (!claim) return;
   await mastra.__getRunScope(event.runId)?.get(PARTICIPANTS)?.get(claim.executionId)?.stop();
   if (published) return;
+  // Nothing is left to settle the run, and no run-stream terminal goes out for it: followers of a produced stream get
+  // the run's end from here, as failed, since its outcome never reached storage.
+  await publishProducedRunEnd(mastra, event, { status: 'failed' });
   // Nothing is left to settle the run. Release the captured claim and thread lease so the coordinator sees the
   // loss and the thread can take a new run. Both releases are fenced to this execution, never a successor's.
   await ExecutionFence.releaseSharedClaim(mastra, event.runId, claim, 'abandoned');
@@ -244,6 +252,119 @@ export function endFailedIteration(mastra: Mastra, event: Event): void {
   endFailedSpans(mastra, event);
 }
 
+/**
+ * How long the end of a produced stream may take to publish before the thread lease is released anyway. A broker that
+ * accepts the write and never answers must not hold the release: followers that miss the end still have their lease
+ * check once the lease is gone.
+ */
+const PRODUCED_END_PUBLISH_TIMEOUT_MS = 5_000;
+
+/** How a run ended, as its thread stream's `run-completed` reports it. */
+export type DurableRunExecutionEndStatus = 'success' | 'failed' | 'canceled' | 'tripwire';
+
+/**
+ * How the run a root terminal event ends finished. A model error, an abort, a total timeout and a tripwire end the loop
+ * like an answer does, as `workflow.end`, and only the final step result tells them apart. A cancel also arrives as
+ * `workflow.end`, marked by the workflow's status, with whatever result came in, so that status is read first.
+ */
+export function executionEndStatus(event: Event): DurableRunExecutionEndStatus {
+  const data = event.data ?? {};
+  const result = data.prevResult;
+  const reason = result?.output?.stepResult?.reason;
+  if (data.workflowStatus === 'canceled') return 'canceled';
+  if (event.type === 'workflow.fail' || data.workflowStatus === 'failed' || result?.status === 'failed')
+    return 'failed';
+  if (reason === 'error') return 'failed';
+  if (result?.status === 'canceled' || reason === 'abort') return 'canceled';
+  return reason === 'tripwire' ? 'tripwire' : 'success';
+}
+
+/**
+ * End a produced stream for its followers once the worker handled the run's root terminal event, so they learn how the
+ * run ended whether or not the process that started it is alive. Called from both branches of the workflow event
+ * processor that execute a run elsewhere: from settle on a store with run fencing, before it releases the thread lease,
+ * and right after the event was handled on one without, where no settle runs. Takes the thread from the event's claim,
+ * never from the fence, so it does not depend on the run execution lease.
+ *
+ * Without settle nothing in the worker publishes the run's failure, so `writeFailure` writes its error part first.
+ * The publish waits at most {@link PRODUCED_END_PUBLISH_TIMEOUT_MS}; past that, and on a failed publish, it only logs,
+ * and the caller goes on to release the lease. A redelivered terminal event can end the stream twice; followers keep
+ * the first status.
+ */
+export async function publishProducedRunEnd(
+  mastra: Mastra,
+  event: Event,
+  options: { writeFailure?: boolean; status?: DurableRunExecutionEndStatus } = {},
+): Promise<void> {
+  if (!isRootTerminal(event) || event.type === 'workflow.suspend') return;
+  const context = new RequestContext<unknown>(Object.entries(event.data?.requestContext ?? {}));
+  const claim = getExecutionClaim(context, event.runId);
+  const stream = producedThreadStream(claim);
+  if (!claim || !stream) return;
+  const failure = event.data?.prevResult?.error;
+  // An execution that lost the run ends nothing; the one that took it over does.
+  if (isExecutionFenceError(failure)) return;
+  const write = claim.agentId
+    ? producedThreadWrite({ runId: event.runId, agentId: claim.agentId, mastra, claim })
+    : undefined;
+  if (!write) return;
+  const status = options.status ?? executionEndStatus(event);
+  const publishing = (async () => {
+    const errorPart =
+      event.type === 'workflow.fail' ? failurePartOf(event.runId, failure, claim.generation) : undefined;
+    if (options.writeFailure && errorPart) await writeProducedThreadParts(write, errorPart);
+    let agent: Pick<Agent<any, any, any, any>, 'getMemory'> | undefined;
+    try {
+      agent = mastra.getAgentById(claim.agentId!);
+    } catch {
+      // Without the agent the trim waits for the unsaved-run delay instead of reading its memory.
+    }
+    await agentThreadStreamRuntime.publishProducedEnd(write.bus, stream, {
+      runId: event.runId,
+      streamId: stream.streamId,
+      status,
+      ...(errorPart ? { failure: threadPartsOfEvent(errorPart)[0] } : {}),
+      agent,
+      requestContext: context,
+    });
+  })();
+  publishing.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(`Ending the thread stream of run ${event.runId} took over ${PRODUCED_END_PUBLISH_TIMEOUT_MS}ms`),
+        ),
+      PRODUCED_END_PUBLISH_TIMEOUT_MS,
+    );
+  });
+  try {
+    await Promise.race([publishing, timedOut]);
+  } catch (error) {
+    mastra.getLogger()?.warn('Failed to end the thread stream of a durable run', { runId: event.runId, error });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The `ERROR` event settle publishes for a failed run, or `undefined` when its delivery rejects the caller's stream. */
+function failurePartOf(runId: string, failure: unknown, generation: number | undefined) {
+  const error = getErrorFromUnknown(failure ?? 'Workflow execution failed');
+  const reject =
+    (failure as { code?: string; id?: string } | undefined)?.code === DURABLE_STOP_WHEN_ERROR_ID ||
+    (failure as { code?: string; id?: string } | undefined)?.id === DURABLE_STOP_WHEN_ERROR_ID;
+  return {
+    type: AgentStreamEventTypes.ERROR,
+    runId,
+    data: {
+      error: { ...(error instanceof MastraError ? { id: error.id } : {}), name: error.name, message: error.message },
+      ...(reject ? { delivery: 'reject' as const } : {}),
+    },
+    ...(generation === undefined ? {} : { generation }),
+  };
+}
+
 /** Called only after the root terminal handler has persisted and published its outcome. */
 export async function settleEventedDurableExecution(mastra: Mastra, event: Event): Promise<void> {
   if (!isRootTerminal(event)) return;
@@ -290,6 +411,11 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
     const error = getErrorFromUnknown(failure ?? 'Workflow execution failed');
     const delivery =
       failure?.code === DURABLE_STOP_WHEN_ERROR_ID || failure?.id === DURABLE_STOP_WHEN_ERROR_ID ? 'reject' : undefined;
+    // Published outside any producer queue, so its thread part is written here, first, as the queue would.
+    const thread = claim.agentId
+      ? producedThreadWrite({ runId: event.runId, agentId: claim.agentId, mastra, claim })
+      : undefined;
+    if (thread) await writeProducedThreadParts(thread, failurePartOf(event.runId, failure, claim.generation));
     await emitErrorEvent(mastra.pubsub, event.runId, error, claim.generation, delivery);
   }
   // Storage-backed deletes are fenced; lease-only stores retain their existing best-effort write guarantees.
@@ -302,6 +428,9 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
   await ExecutionFence.releaseSharedClaim(mastra, event.runId, claim, 'settled');
   // After that barrier, so a retry of this delivery cannot end the run's spans twice.
   if (event.type === 'workflow.fail' && !released) endFailedSpans(mastra, event);
+  // After the run's last run-stream event (finalize's FINISH went out inside its step, a failure's ERROR above) and
+  // before the lease release, so a follower never sees the thread free while the run still looks live.
+  await publishProducedRunEnd(mastra, event);
   if (claim.threadId && event.type !== 'workflow.suspend') {
     await agentThreadStreamRuntime.releaseDurableThreadLease(
       mastra.pubsub,

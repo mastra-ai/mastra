@@ -22,6 +22,7 @@ import { AgentThreadLeaseConflictError, agentThreadStreamRuntime } from '../thre
 import { DurableStepIds } from './constants';
 import { createEventedAgent } from './create-evented-agent';
 import {
+  executionEndStatus,
   participateInDurableExecution,
   retrySettledDurableExecution,
   settleEventedDurableExecution,
@@ -2669,3 +2670,50 @@ it.each(['released', 'taken over', 'released while unsubscribe fails'] as const)
   },
   40_000,
 );
+
+// Followers of a produced run learn its outcome only from the status this reads off the root terminal event. A model
+// error, an abort and a tripwire all end the loop as `workflow.end`; a cancel does too, marked by the workflow status
+// while its result may still be the one that came in.
+it.each([
+  [
+    'an answer',
+    { type: 'workflow.end', data: { prevResult: { status: 'success', output: { stepResult: { reason: 'stop' } } } } },
+    'success',
+  ],
+  [
+    'a model error',
+    { type: 'workflow.end', data: { prevResult: { status: 'success', output: { stepResult: { reason: 'error' } } } } },
+    'failed',
+  ],
+  [
+    'an abort',
+    { type: 'workflow.end', data: { prevResult: { status: 'success', output: { stepResult: { reason: 'abort' } } } } },
+    'canceled',
+  ],
+  [
+    'a tripwire',
+    {
+      type: 'workflow.end',
+      data: { prevResult: { status: 'success', output: { stepResult: { reason: 'tripwire' } } } },
+    },
+    'tripwire',
+  ],
+  [
+    'a step that threw',
+    { type: 'workflow.fail', data: { prevResult: { status: 'failed', error: { message: 'boom' } } } },
+    'failed',
+  ],
+  [
+    'a cancel whose incoming result was an answer',
+    {
+      type: 'workflow.end',
+      data: {
+        workflowStatus: 'canceled',
+        prevResult: { status: 'success', output: { stepResult: { reason: 'stop' } } },
+      },
+    },
+    'canceled',
+  ],
+])('reports the outcome of %s', (_, event, status) => {
+  expect(executionEndStatus(event as unknown as Event)).toBe(status);
+});
