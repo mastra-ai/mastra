@@ -211,7 +211,7 @@ class WaitUntilDeployer extends Deployer {
               'export const mastra = new Mastra({',
               'export const mastra = new Mastra({\n  deployer: new WaitUntilDeployer(),',
             )
-            .replace('agents: { innerAgent,', "agents: { 'title-agent': titleAgent, innerAgent,")
+            .replace('agents: {', "agents: {\n    'title-agent': titleAgent,")
             .replace(/externals:\s*\[[^\]]*\]/, 'externals: true')}`;
           expect(patchedConfig).toContain('deployer: new WaitUntilDeployer(),');
           expect(patchedConfig).toContain("'title-agent': titleAgent");
