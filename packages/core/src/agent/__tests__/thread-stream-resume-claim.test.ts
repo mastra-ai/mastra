@@ -791,6 +791,44 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
+  // A slow transfer answers after the lease it committed may already have run out. The resume times its renewal from
+  // when it asked for the lease, so it notices the lapse at once and takes the lease back, instead of finding it gone
+  // at its first renewal and aborting the run as having lost its lease.
+  it('a resume whose lease transfer answers after the moved lease expired keeps the lease and finishes', async () => {
+    const c = await cluster({ approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const { runId, parkedOwner } = await parkRun(c, api);
+    let slowed = false;
+    api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
+      if (slowed || !isResumeMove(fromOwner, toOwner, parkedOwner)) return transfer();
+      slowed = true;
+      const transferred = await transfer();
+      // The reply arrives once the lease the transfer committed has expired.
+      await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), {
+        timeout: 5 * LEASE_TTL_MS,
+        interval: 5,
+      });
+      return transferred;
+    };
+
+    c.closeTools();
+    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+    await vi.waitFor(() => expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']), {
+      timeout: 10_000,
+    });
+    expect(slowed).toBe(true);
+    await vi.waitFor(async () =>
+      expect(ownerGeneration(await c.leaseOwner())).toBe(c.executions[1]!.claim!.generation),
+    );
+
+    c.openTools();
+    await resumed.done;
+    expect(resumed.text()).toEqual([ANSWER]);
+    expect(resumed.parts.filter(part => part.type === 'error' || part.type === 'abort')).toEqual([]);
+    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+  }, 30_000);
+
   it('a run recovered in another process carries its new stream on the claim and holds the lease under it', async () => {
     const c = await cluster({ hangIn: ['crashed'] });
     const crashed = await c.boot('crashed', { workers: true });

@@ -6463,11 +6463,16 @@ export class AgentThreadStreamRuntime {
       );
     };
     let lease: { acquired: boolean; owner?: string };
+    let askedAt = Date.now();
     try {
       // A retake of a lapsed lease may still hold it under its temporary token, which the transfer below would read
       // as another holder and refuse. With its renewal stopped the retake gives up within one renewal interval and
       // gives the token back, so wait for that first.
       await state.leaseRetakes.get(runId)?.catch(() => false);
+      // The backend may commit the lease at any point of the call, so its TTL counts from when it was asked for. Renewal
+      // is timed from then: a slow call that answers after the lease ran out is noticed at once and the lease taken
+      // back, instead of the first renewal finding it gone and aborting the resumed run.
+      askedAt = Date.now();
       // Same run, newer generation: the lease is transferred from the parked owner without the key going empty.
       lease = await this.#acquireThreadLease(resolvedPubSub, key, runId, owner);
     } catch (error) {
@@ -6507,7 +6512,7 @@ export class AgentThreadStreamRuntime {
       }
       return;
     }
-    this.#startLeaseRenewal(resolvedPubSub, key, runId, owner);
+    this.#startLeaseRenewal(resolvedPubSub, key, runId, owner, false, askedAt);
     record.leaseOwner = owner;
   }
 
