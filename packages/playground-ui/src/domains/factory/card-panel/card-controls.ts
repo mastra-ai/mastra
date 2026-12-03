@@ -1,4 +1,9 @@
-import type { FactoryDecisionSummary, InstalledBoardInfo, RunQueueResponse, TransitionOutcome } from '@mastra/client-js';
+import type {
+  FactoryDecisionSummary,
+  InstalledBoardInfo,
+  RunQueueResponse,
+  TransitionOutcome,
+} from '@mastra/client-js';
 
 import type { CardTransition } from '../board-page/use-card-moves';
 

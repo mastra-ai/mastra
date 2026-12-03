@@ -1,4 +1,9 @@
-import type { FactoryDecisionSummary, InstalledBoardInfo, RunQueueResponse, TransitionOutcome } from '@mastra/client-js';
+import type {
+  FactoryDecisionSummary,
+  InstalledBoardInfo,
+  RunQueueResponse,
+  TransitionOutcome,
+} from '@mastra/client-js';
 import { useMemo } from 'react';
 
 import { useCardSessions } from './use-board-activity';
