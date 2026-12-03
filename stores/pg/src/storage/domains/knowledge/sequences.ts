@@ -147,14 +147,26 @@ export const PG_SEQUENCE_ITEM_CHUNK = Math.min(100, Math.floor(65_535 / PG_SEQUE
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** A NUL, or in JSON a lone surrogate: what PostgreSQL refuses to store. `JSON.stringify` escapes both. */
+const UNSTORABLE = /\\u0000|\\ud[89a-f]/i;
+
+/** Whether `value` may hold something PostgreSQL refuses; false for input too deep to serialize, which planning refuses itself. */
+function mayBeUnstorable(value: unknown): boolean {
+  try {
+    return UNSTORABLE.test(JSON.stringify(value));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A batch writes only each item's final row, so a mutation PostgreSQL can't store (a NUL in text
- * or JSON) could be replaced before SQL sees it. Casting the fields of each such mutation raises the
- * error a write of it alone would, and the batch rolls back.
+ * or JSON, a lone surrogate in JSON) could be replaced before SQL sees it. Casting the fields of each
+ * such mutation raises the error a write of it alone would, and the batch rolls back.
  */
 async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemUpsertResult[]): Promise<void> {
   for (const { status, item } of results) {
-    if ((status !== 'created' && status !== 'updated') || !JSON.stringify(item).includes('\\u0000')) continue;
+    if ((status !== 'created' && status !== 'updated') || !mayBeUnstorable(item)) continue;
     const text = [
       item.externalId,
       item.externalParentId,
@@ -518,7 +530,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const { sequenceId } = input;
     return this.#client.tx(async tx => {
       const sequence = await this.#lockLive(tx, sequenceId);
-      const { results, writes } = await planKnowledgeSequenceItemUpserts(sequence, input.items, {
+      const reads: Parameters<typeof planKnowledgeSequenceItemUpserts>[2] = {
         items: externalIds => this.#items(tx, sequenceId, externalIds),
         children: async externalIds =>
           (
@@ -573,7 +585,20 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           );
           return nearest;
         },
-      });
+      };
+      const plan = (items: typeof input.items) => planKnowledgeSequenceItemUpserts(sequence, items, reads);
+      let planned: Awaited<ReturnType<typeof plan>>;
+      try {
+        planned = await plan(input.items);
+      } catch (error) {
+        // A refusal at its turn must not hide an earlier mutation PostgreSQL can't store: replan up to
+        // each input that might hold one. Only a refused batch pays for this.
+        for (const [i, item] of input.items.entries()) {
+          if (mayBeUnstorable(item)) await refuseUnstorable(tx, (await plan(input.items.slice(0, i + 1))).results);
+        }
+        throw error;
+      }
+      const { results, writes } = planned;
       await refuseUnstorable(tx, results);
       const stored = await this.#write(
         tx,
