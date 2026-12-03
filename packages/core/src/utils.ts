@@ -29,6 +29,7 @@ export type { FetchWithRetryOptions } from './utils/fetchWithRetry';
 
 export { boundedStringify, ensureSerializable, isBoundedSerializable, safeStringify } from './utils/safe-stringify';
 export { deepEqual } from './utils/deep-equal';
+export { canSharePendingPromises, keepSetupPromise } from './utils/setup-cache';
 export { getRequestUser, resolveDynamicArgument } from './utils/dynamic-argument';
 
 /** Resolves after `ms`, or as soon as `signal` aborts. */

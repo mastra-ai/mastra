@@ -1,5 +1,6 @@
 import { MastraBase } from '../base';
 import type { IMastraLogger } from '../logger';
+import { keepSetupPromise } from '../utils/setup-cache';
 
 import type {
   AgentsStorage,
@@ -598,7 +599,9 @@ export class MastraCompositeStore extends MastraBase {
           knowledgeInitializations.delete(knowledge);
           throw error;
         });
-      knowledgeInitializations.set(knowledge, initialization);
+      initialization = keepSetupPromise(initialization, promise => {
+        knowledgeInitializations.set(knowledge, promise);
+      });
     }
     await initialization;
   }
@@ -686,8 +689,9 @@ export class MastraCompositeStore extends MastraBase {
       }
       throw error;
     });
-    this.hasInitialized = initPromise;
-    await initPromise;
+    await keepSetupPromise(initPromise, promise => {
+      this.hasInitialized = promise;
+    });
   }
 
   async #runInit(): Promise<boolean> {

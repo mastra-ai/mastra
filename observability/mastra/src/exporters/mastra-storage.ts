@@ -24,6 +24,7 @@ import {
   buildScoreRecord,
   buildFeedbackRecord,
 } from '@mastra/core/storage';
+import { canSharePendingPromises } from '@mastra/core/utils';
 import type { BaseExporterConfig } from './base';
 import { BaseExporter } from './base';
 import { EventBuffer } from './event-buffer';
@@ -232,6 +233,12 @@ export class MastraStorageExporter extends BaseExporter {
 
   private async ensureInitialized(): Promise<void> {
     if (this.#observabilityStorage || !this.#storage) return;
+
+    // The promise is only kept while setup is pending, which Workers can't share across requests, so each caller runs its own.
+    if (!canSharePendingPromises()) {
+      await this.initializeStorage();
+      return;
+    }
 
     this.#initializationPromise ??= this.initializeStorage().finally(() => {
       this.#initializationPromise = undefined;
