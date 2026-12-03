@@ -42,6 +42,8 @@ class ProcessConnection extends LeasingBrokerConnection {
   failPublish: ((topic: string, event: Omit<Event, 'id' | 'createdAt'>) => boolean) | undefined;
   /** Holds the delivery of an event to this process until the returned promise settles. */
   holdDelivery: ((topic: string, event: Event) => Promise<void> | undefined) | undefined;
+  /** Delivers an event to this process a second time, as an at-least-once broker may, when it returns true. */
+  redeliver: ((topic: string, event: Event) => boolean) | undefined;
   readonly #delivering = new Map<unknown, (event: Event, ack?: () => Promise<void>) => unknown>();
 
   constructor(
@@ -64,9 +66,11 @@ class ProcessConnection extends LeasingBrokerConnection {
 
   /** Deliver through `holdDelivery` when the test set it. */
   override subscribe(topic: string, cb: any, options?: any) {
-    const deliver = (event: Event, ack?: () => Promise<void>) => {
+    const deliver = async (event: Event, ack?: () => Promise<void>) => {
       const held = this.holdDelivery?.(topic, event);
-      return held ? held.then(() => cb(event, ack)) : cb(event, ack);
+      if (held) await held;
+      await cb(event, ack);
+      if (this.redeliver?.(topic, event)) await cb(event, ack);
     };
     this.#delivering.set(cb, deliver);
     return super.subscribe(topic, deliver, options);
@@ -963,6 +967,56 @@ describe('followers of a produced run with the starting process alive', () => {
     await waitFor(() => expect(follower.statuses()).toEqual(['success', 'success', 'success']));
     expect(c.runsStarted.filter(text => text === 'from the starting process')).toHaveLength(1);
     expect(c.runsStarted.filter(text => text === 'from a third process')).toHaveLength(1);
+  }, 60_000);
+});
+
+describe("a follower that reads a produced stream's registration out of order", () => {
+  /** The follower's process gets `run-registered` only after the stream's next part. */
+  function registrationAfterNextPart(connection: { holdDelivery: unknown }) {
+    const nextPart = Promise.withResolvers<void>();
+    let parts = 0;
+    (connection as { holdDelivery: (topic: string, event: Event) => Promise<void> | undefined }).holdDelivery = (
+      topic,
+      event,
+    ) => {
+      if (!topic.startsWith('agent.thread-stream.')) return undefined;
+      const type = (event.data as { type?: string })?.type;
+      if (type === 'run-registered') return nextPart.promise;
+      if (type === 'stream-part' && ++parts === 2) setImmediate(() => nextPart.resolve());
+      return undefined;
+    };
+  }
+
+  // The registering process publishes run-registered before any part, so this order takes a delivery that lags,
+  // as a held or redelivered one does. The part that came first already opened the stream for the follower.
+  it('a registration delivered after the first parts', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    registrationAfterNextPart(session.connection);
+    c.openTools();
+
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(follower.types()).toEqual(wholeRun(1));
+  }, 60_000);
+
+  // An at-least-once broker can deliver a registration again while its stream runs.
+  it('a registration delivered twice', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    session.connection.redeliver = (topic, event) =>
+      topic.startsWith('agent.thread-stream.') && (event.data as { type?: string })?.type === 'run-registered';
+    c.openTools();
+
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(follower.types()).toEqual(wholeRun(1));
   }, 60_000);
 });
 
