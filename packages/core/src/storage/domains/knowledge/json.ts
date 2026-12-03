@@ -46,6 +46,9 @@ export function isJsonValue(root: unknown, maxDepth = Infinity): boolean | 'too-
 
 const ISO_PARTS = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
 
+/** The shape {@link parseKnowledgeSequenceTime} takes, for a tool's input schema; the calendar check stays in the parser. */
+export const KNOWLEDGE_SEQUENCE_TIME_PATTERN = ISO_PARTS.source;
+
 /**
  * Reads an ISO 8601 date-time with a zone into a Date, refusing a calendar-impossible one
  * (`2026-02-30`, `25:00`) that `Date.parse` would roll over into another day.

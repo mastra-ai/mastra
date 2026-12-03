@@ -18,6 +18,7 @@ import {
   MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
   parseKnowledgeSequenceTime,
 } from '../storage/domains/knowledge';
+import { KNOWLEDGE_SEQUENCE_TIME_PATTERN } from '../storage/domains/knowledge/json';
 import type { ToolAction } from '../tools';
 import { createTool } from '../tools';
 import { knowledgeRoleOn } from './access';
@@ -414,13 +415,15 @@ function searchTool(host: KnowledgePageToolHost) {
         in: { type: 'string', minLength: 1, description: 'Only items of this sequence page (a page ref).' },
         since: {
           type: 'string',
-          minLength: 1,
-          description: 'Only items that happened at or after this ISO 8601 date-time.',
+          pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
+          description:
+            'Only items that happened at or after this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
         },
         until: {
           type: 'string',
-          minLength: 1,
-          description: 'Only items that happened before this ISO 8601 date-time.',
+          pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
+          description:
+            'Only items that happened before this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
         },
         types: typesSchema,
         untyped: untypedSchema,
@@ -812,13 +815,14 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           properties: {
             since: {
               type: 'string',
-              minLength: 1,
-              description: 'Items that happened at or after this ISO 8601 date-time.',
+              pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
+              description:
+                'Items that happened at or after this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
             },
             until: {
               type: 'string',
-              minLength: 1,
-              description: 'Items that happened before this ISO 8601 date-time.',
+              pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
+              description: 'Items that happened before this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
             },
             order: {
               type: 'string',
