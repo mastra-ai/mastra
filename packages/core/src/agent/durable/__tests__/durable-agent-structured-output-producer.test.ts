@@ -366,6 +366,8 @@ async function runOnTwoInstances({
 }) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
+  // One run log for both instances: each in-memory cache would number the log on its own (COR-1630).
+  const cache = new InMemoryServerCache();
   let release!: () => void;
   let entered!: () => void;
   const firstModelCall = new Promise<void>(resolve => (entered = resolve));
@@ -404,7 +406,7 @@ async function runOnTwoInstances({
       },
       durable: { executionEngine: 'evented' },
     });
-    const mastra = new Mastra({ agents: { 'so-split-agent': agent }, storage, pubsub, logger: false });
+    const mastra = new Mastra({ agents: { 'so-split-agent': agent }, storage, pubsub, cache, logger: false });
     cleanup.push(() => mastra.shutdown());
     return mastra;
   };
