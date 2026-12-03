@@ -65,15 +65,18 @@ const COLUMN_DDL: Record<CollectionColumnSpec['type'], string> = {
  * (structuredClone skips prototype getters), and freezes the copy.
  */
 function snapshotSchema(declared: CollectionSchema): CollectionSchema {
-  const columns: Record<string, CollectionColumnSpec> = {};
-  for (const [name, spec] of Object.entries(declared.columns)) {
-    columns[name] = Object.freeze({
-      type: spec.type,
-      nullable: spec.nullable,
-      primaryKey: spec.primaryKey,
-      default: spec.default,
-    });
-  }
+  // Built from entries, not by assignment, so a column named `__proto__` stays an own key.
+  const columns: Record<string, CollectionColumnSpec> = Object.fromEntries(
+    Object.entries(declared.columns).map(([name, spec]) => [
+      name,
+      Object.freeze({
+        type: spec.type,
+        nullable: spec.nullable,
+        primaryKey: spec.primaryKey,
+        default: spec.default,
+      }),
+    ]),
+  );
   const uniqueIndexes = declared.uniqueIndexes?.map(index =>
     Object.freeze({
       name: index.name,

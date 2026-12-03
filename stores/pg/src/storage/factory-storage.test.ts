@@ -321,6 +321,29 @@ describe('PgFactoryStorage capabilities', () => {
     }
   });
 
+  it('creates a declared column whose name is __proto__', async () => {
+    const table = 'proto_column_schema';
+    // JSON.parse makes `__proto__` an own key, as a schema loaded from JSON would have it.
+    const columns = JSON.parse('{"id":{"type":"uuid-pk"},"__proto__":{"type":"text","nullable":true}}');
+    const pool = new Pool({ connectionString });
+    const storage = new PgFactoryStorage({ connectionString });
+
+    try {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+      await storage.ensureCollections([{ name: table, columns }]);
+
+      const { rows } = await pool.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_name = $1 ORDER BY column_name`,
+        [table],
+      );
+      expect(rows.map(row => row.column_name)).toEqual(['__proto__', 'id']);
+    } finally {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`).catch(() => {});
+      await pool.end();
+      await storage.close();
+    }
+  });
+
   it.each([
     ['init is disabled', true],
     ['init runs', false],
