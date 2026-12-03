@@ -171,7 +171,7 @@ describe('knowledge_sequence: agents write their own items', () => {
     expect(items.filter(one => one.externalParentId !== null)).toEqual([]);
   });
 
-  it('returns an item ref that reads back after the page moves within its scope during the call', async () => {
+  it.each(['append', 'remove'] as const)('returns a current item ref after a same-scope move during %s', async op => {
     const written = await sam()('knowledge_page', {
       op: 'write',
       scope: 'org:acme',
@@ -207,10 +207,19 @@ describe('knowledge_sequence: agents write their own items', () => {
       }
       return found;
     };
-    const { item } = await sam()('knowledge_sequence', { op: 'append', in: list.ref, body: 'two', after: first.ref });
+    const result = await sam()(
+      'knowledge_sequence',
+      op === 'append'
+        ? { op, in: list.ref, body: 'two', after: first.ref }
+        : { op, item: first.ref, version: first.version },
+    );
     sequences.getItem = getItem;
-    expect(item.ref.startsWith(`${list.ref}@`)).toBe(false);
-    expect((await sam()('knowledge_read', { page: item.ref })).item).toMatchObject({ body: 'two' });
+    const returnedRef = op === 'append' ? result.item.ref : result.removed;
+    expect(returnedRef).toBe(
+      `org:acme#ops/runbook@${(op === 'append' ? result.item.ref : first.ref).split('@').at(-1)}`,
+    );
+    if (op === 'append')
+      expect((await sam()('knowledge_read', { page: returnedRef })).item).toMatchObject({ body: 'two' });
   });
 
   it('writes nothing when the page ref for the response cannot be read', async () => {

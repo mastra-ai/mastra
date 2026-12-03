@@ -2533,7 +2533,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       };
 
       if (args.op === 'remove') {
-        await bound(page, async tx => {
+        const { ref } = await bound(page, async tx => {
           await stillYours(tx);
           return tx.removeItems({
             sequenceId: page.id,
@@ -2541,7 +2541,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
             activity,
           });
         });
-        return { removed: itemRef };
+        return { removed: `${ref}@${item.id}` };
       }
       const resolvedSchema = await itemWriteSchema(host, sequence);
       const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
