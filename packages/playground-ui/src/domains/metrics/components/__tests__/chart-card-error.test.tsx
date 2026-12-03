@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
+import { useMetricsTraceAggregate } from '@mastra/react/hooks/metrics';
 import { fireEvent, screen } from '@testing-library/react';
 import { HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import { useMetricsTraceAggregate } from '../../hooks/use-metrics-trace-aggregate';
 import { ChartCardError } from '../chart-card-error';
 import {
   emptyTraceAggregateFixture,

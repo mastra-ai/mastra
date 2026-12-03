@@ -18,7 +18,7 @@ import {
   useTracesHistogram,
   useTracesListSource,
 } from '@mastra/react/hooks/traces';
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useStudioTraceNavigation } from '../../../hooks/use-studio-trace-navigation';
 import { useTraceColumnPreferences } from '../../../hooks/use-trace-column-preferences';
@@ -60,7 +60,7 @@ import { useObservabilitySavedViews } from '@/domains/observability/saved-views'
 import type { UseObservabilitySavedViewsArgs } from '@/domains/observability/saved-views';
 import { useHostSavedViewRecords } from '@/domains/observability/saved-views/__tests__/fixtures/use-host-saved-view-records';
 import { StudioScoreAsItemDialog } from '@/domains/scores/components/__tests__/studio-score-as-item-dialog';
-import { TraceScoresList } from '@/domains/scores/components/trace-scores-list';
+import { TraceScoresListView } from '@/domains/scores/components/trace-scores-list-view';
 import { downloadJson } from '@/lib/file';
 import { useLinkComponent } from '@/lib/framework';
 
@@ -412,11 +412,28 @@ function StudioSide({ withFeedback }: { withFeedback: boolean }) {
       )}
       {rootSpan && (
         <TracePanel.SideView value="scores">
-          <TraceScoresList traceId={traceId} spanId={rootSpan.spanId} onScoreSelect={selectScore} />
+          <StudioScores traceId={traceId} spanId={rootSpan.spanId} onScoreSelect={selectScore} />
         </TracePanel.SideView>
       )}
     </TracePanel.Side>
   );
+}
+
+/** The root span's scores, a page at a time: Studio owns the query and the page index. */
+function StudioScores({
+  traceId,
+  spanId,
+  onScoreSelect,
+}: {
+  traceId: string;
+  spanId: string;
+  onScoreSelect: (scoreId: string) => void;
+}) {
+  const [page, setPage] = useState(0);
+  const scores = useTraceSpanScores({ traceId, spanId, page, queryOptions: { enabled: !!traceId && !!spanId } });
+  if (scores.isLoading) return <TraceScoresListView.Skeleton />;
+  if (!scores.data) return <TraceScoresListView.Empty />;
+  return <TraceScoresListView scores={scores.data} onScoreSelect={onScoreSelect} onPageChange={setPage} />;
 }
 
 function StudioFeedback() {

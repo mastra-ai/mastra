@@ -21,12 +21,15 @@ function refusalReason(error: unknown): string | undefined {
   return typeof message === 'string' && message.trim() ? message : undefined;
 }
 
-/**
- * Fills a chart card's body when its data failed to load. Pass `error` and `onRetry` to explain
- * an expired session, missing permission or a query the server refuses, and to let the user try a
- * failed request again.
- */
-export function ChartCardError({ error, onRetry }: { error?: unknown; onRetry?: () => void }) {
+export type ChartCardErrorProps = {
+  /** Explains an expired session, a missing permission or a query the server refuses. */
+  error?: unknown;
+  /** Lets the user try a failed request again. */
+  onRetry?: () => void;
+};
+
+/** Fills a chart card's body when its data failed to load. */
+export function ChartCardError({ error, onRetry }: ChartCardErrorProps) {
   if (is401UnauthorizedError(error)) return <SessionExpired />;
   if (is403ForbiddenError(error)) return <PermissionDenied resource="traces" />;
   const refused = refusalReason(error);

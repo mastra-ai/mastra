@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Spinner } from '@/ds/components/Spinner';
 
 const PREFETCH_MARGIN = '100% 0px';
@@ -11,12 +12,12 @@ function scrollParent(node: HTMLElement) {
 }
 
 export interface LogViewPageEdgeProps {
-  label: string;
-  isFetching?: boolean;
+  /** `LogViewPageLoading` while the next page loads; the edge keeps its place and height either way. */
+  children?: ReactNode;
   onVisible: () => void;
 }
 
-export function LogViewPageEdge({ label, isFetching, onVisible }: LogViewPageEdgeProps) {
+export function LogViewPageEdge({ children, onVisible }: LogViewPageEdgeProps) {
   const observe = (node: HTMLDivElement | null) => {
     if (!node) return;
     const observer = new IntersectionObserver(
@@ -31,12 +32,22 @@ export function LogViewPageEdge({ label, isFetching, onVisible }: LogViewPageEdg
 
   return (
     <div ref={observe} role="status" className="col-span-full flex min-h-6 items-center justify-center px-3">
-      {isFetching && (
-        <>
-          <Spinner size="sm" aria-hidden className="text-muted-foreground" />
-          <span className="sr-only">{label}</span>
-        </>
-      )}
+      {children}
     </div>
+  );
+}
+
+export interface LogViewPageLoadingProps {
+  /** Announced to assistive tech, e.g. `Loading older logs`. */
+  label: string;
+}
+
+/** The spinner in the page edge while the next page loads. */
+export function LogViewPageLoading({ label }: LogViewPageLoadingProps) {
+  return (
+    <>
+      <Spinner size="sm" aria-hidden className="text-muted-foreground" />
+      <span className="sr-only">{label}</span>
+    </>
   );
 }

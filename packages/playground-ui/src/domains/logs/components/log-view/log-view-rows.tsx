@@ -1,8 +1,8 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useImperativeHandle, useRef } from 'react';
+import { useImperativeHandle, useRef, useState } from 'react';
 import type { LogViewLine } from '../../types';
 import type { LogViewListProps } from '../log-view-list';
-import { LogViewPageEdge } from './log-view-page-edge';
+import { LogViewPageEdge, LogViewPageLoading } from './log-view-page-edge';
 import { LogViewRow } from './log-view-row';
 import { useDataListKeyboard } from '@/ds/components/DataList';
 import { LogStream } from '@/ds/components/LogStream';
@@ -11,11 +11,10 @@ import { Txt } from '@/ds/components/Txt';
 const ROW_HEIGHT = 24;
 const OVERSCAN = 8;
 
-export type LogViewRowsProps<T extends LogViewLine> = Omit<LogViewListProps<T>, 'isLoading'>;
+export type LogViewRowsProps<T extends LogViewLine> = LogViewListProps<T>;
 
 export function LogViewRows<T extends LogViewLine>({
   logs,
-  isFetchingNextPage,
   hasNextPage,
   nextPage = 'older',
   logIdMap,
@@ -59,19 +58,28 @@ export function LogViewRows<T extends LogViewLine>({
     },
   }));
 
-  const loadNextPage = () => {
-    if (hasNextPage && !isFetchingNextPage) onFetchNextPage?.();
+  const [isFetchingNextPage, setFetchingNextPage] = useState(false);
+  const loadNextPage = async () => {
+    if (!hasNextPage || isFetchingNextPage || !onFetchNextPage) return;
+    setFetchingNextPage(true);
+    try {
+      await onFetchNextPage();
+    } catch {
+      // A failed page is the host's to report; the edge is ready to ask again.
+    } finally {
+      setFetchingNextPage(false);
+    }
   };
 
   const virtualItems = virtualizer.getVirtualItems();
   const paddingTop = virtualItems[0]?.start ?? 0;
   const paddingBottom = Math.max(0, virtualizer.getTotalSize() - (virtualItems.at(-1)?.end ?? 0));
   const pageEdge = hasNextPage && (
-    <LogViewPageEdge
-      label={nextPage === 'older' ? 'Loading older logs' : 'Loading newer logs'}
-      isFetching={isFetchingNextPage}
-      onVisible={loadNextPage}
-    />
+    <LogViewPageEdge onVisible={() => void loadNextPage()}>
+      {isFetchingNextPage && (
+        <LogViewPageLoading label={nextPage === 'older' ? 'Loading older logs' : 'Loading newer logs'} />
+      )}
+    </LogViewPageEdge>
   );
 
   return (

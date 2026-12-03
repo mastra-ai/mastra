@@ -35,6 +35,7 @@ import type {
   DashboardExpand,
 } from '../widget-kind';
 import { metricsWidget, modelsWidget as models, pickIn } from './equality-harness';
+import { DashboardHostWidget } from './fixtures/dashboard-host-widget';
 import { kpisWidget, scoresWidget } from './fixtures/metrics-widgets';
 import { MetricsCard, onCardHover } from '@/ds/components/MetricsCard';
 import { IconPin } from '@/ds/icons/central/IconPin';
@@ -169,6 +170,7 @@ function renderDashboard(
   return renderWithProviders(
     wrap(
       <DashboardRenderer
+        renderWidget={widget => <DashboardHostWidget {...widget} />}
         definition={definition}
         kinds={kinds}
         scope={scope?.dashboard ?? 'project'}
@@ -336,6 +338,7 @@ describe('DashboardRenderer', () => {
           onFilterTokensChange={() => {}}
         >
           <DashboardRenderer
+            renderWidget={widget => <DashboardHostWidget {...widget} />}
             definition={definition({
               ...note('a', ''),
               kind: 'unfilteredFails',
@@ -604,6 +607,7 @@ describe('DashboardRenderer', () => {
       return (
         <MetricsProvider preset="24h" filterTokens={[]} onPresetChange={() => {}} onFilterTokensChange={() => {}}>
           <DashboardRenderer
+            renderWidget={widget => <DashboardHostWidget {...widget} />}
             definition={definition(...widgets)}
             kinds={[noteKind, brokenKind]}
             scope="project"

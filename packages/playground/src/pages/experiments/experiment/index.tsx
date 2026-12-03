@@ -1,7 +1,6 @@
 import type { DatasetExperiment } from '@mastra/client-js';
 import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { useTraceQueryAvailable } from '@mastra/playground-ui/domains/capabilities';
 import {
   DeleteExperimentDialog,
   ExperimentHeaderActions,
@@ -11,6 +10,7 @@ import {
   ExperimentResultsBulkActions,
   ExperimentRunProgress,
 } from '@mastra/playground-ui/domains/experiments';
+import { useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
 import {
   useDatasetExperiment,
   useDatasetExperimentResults,

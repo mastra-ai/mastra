@@ -1,9 +1,13 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
-import { useTraceColumnsSupport } from '@mastra/react/hooks/traces';
+import {
+  useEntityNames,
+  useEnvironments,
+  useThreadsListSource,
+  useTraceColumnsSupport,
+} from '@mastra/react/hooks/traces';
 import { useThreadsFilterBarFields } from '../../hooks/use-threads-filter-bar-fields';
 import { useThreadsListRequest } from '../../hooks/use-threads-list-request';
-import { useThreadsListSource } from '../../hooks/use-threads-list-source';
 import { ThreadsExplorer } from '../threads-explorer';
 import { ObservabilityCapabilityGateSkeleton } from '@/domains/observability/components/observability-capability-gate';
 import { useObservabilityListFilters } from '@/domains/observability/hooks/use-observability-list-filters';
@@ -46,7 +50,9 @@ function LoadedThreadsExplorer({
   const columns = useTraceColumnPreferences({ scope: 'threads' });
   const { query } = useThreadsListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useThreadsListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
-  const fields = useThreadsFilterBarFields();
+  const { data: entityNames } = useEntityNames();
+  const { data: environments } = useEnvironments();
+  const fields = useThreadsFilterBarFields({ capabilities, entityNames, environments });
   const columnsMenu = useTraceColumnsSupport({ scope: 'threads' });
 
   const canLoadMore = list.hasNextPage && !list.isFetchNextPageError && !list.isFetching;

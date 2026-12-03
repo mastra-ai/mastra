@@ -17,10 +17,8 @@ const NO_LOADING_PROPS_MESSAGE =
 const FETCHING_HOOK_MODULES = [
   '^@mastra\\/react(\\/|$)',
   '^@tanstack\\/react-query$',
-  '^@\\/domains\\/capabilities(\\/|$)',
-  '^@\\/domains\\/scores\\/hooks(\\/|$)',
   '(^|\\/)use-[a-z-]+-(query|list-source|data)$',
-  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|columns-menu-support|live-tool-calls|download-trace-json|list-head-poll|spans-filter-bar-fields|threads-filter-bar-fields|target-filter-fields|target-agent-tools)$',
+  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|columns-menu-support|live-tool-calls|download-trace-json|list-head-poll|target-filter-fields|target-agent-tools)$',
 ];
 const LOADING_PROP_NAMES =
   '^(is(Loading|Fetching|Pending|Error|Updating|Refetching|Submitting|Deleting|Downloading|Saving|PlaceholderData|Flagging|Tagging|Requesting|Importing|Creating|Duplicating|Renaming)\\w*|is[A-Z]\\w*Loading|loading)$';
@@ -94,18 +92,22 @@ export default defineConfig({
       rules: { 'playground-ui/font-mono': 'off' },
     },
     {
-      files: ['src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{ts,tsx}'],
+      files: [
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/*.{ts,tsx}',
+      ],
       rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors] },
     },
     {
       // Hooks are what the host calls to fetch; tests and stories play the host.
       files: [
-        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/hooks/**',
-        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/use-*.{ts,tsx}',
-        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/__tests__/**',
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/hooks/**',
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/use-*.{ts,tsx}',
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/__tests__/**',
         // Pure helpers over records: a record's own `isError` field is data, not a loading flag.
         'src/domains/{datasets,experiments}/**/utils/**',
-        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{test,stories}.{ts,tsx}',
+        // A pure field builder: `loading` turns on a filter field's suggestion spinner, a design-system state.
+        'src/domains/{logs/log-filters,metrics/metrics-filters}.ts',
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/*.{test,stories}.{ts,tsx}',
       ],
       rules: { 'mastra/restricted-syntax': 'off' },
     },
