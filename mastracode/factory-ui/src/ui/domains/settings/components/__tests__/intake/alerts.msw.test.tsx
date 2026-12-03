@@ -49,6 +49,33 @@ describe('IntakeSection Mastra Alerts', () => {
     });
   });
 
+  describe('given the status request fails', () => {
+    it('keeps Mastra Alerts listed with a Retry that recovers it', async () => {
+      seedFactories();
+      useIntakeHandlers({ config: { ...baseConfig(), 'mastra-alerts': { enabled: false, sourceIds: null } } });
+      let fail = true;
+      server.use(
+        http.get(STATUS_URL, () =>
+          fail
+            ? new HttpResponse(null, { status: 500 })
+            : HttpResponse.json({ enabled: true, configured: true, reason: 'ready', connected: false }),
+        ),
+      );
+
+      renderIntakeSection();
+      await openSource('Mastra Alerts');
+
+      const section = await screen.findByRole('region', { name: 'Mastra Alerts' });
+      expect(within(section).getByText("Couldn't load Mastra Alerts status.")).toBeInTheDocument();
+      fail = false;
+      await userEvent.click(within(section).getByRole('button', { name: 'Retry' }));
+
+      // Once the status loads, an unconnected organization is offered Mastra Alerts like any other source.
+      expect(await screen.findByRole('button', { name: 'Connect' })).toBeInTheDocument();
+      expect(screen.queryByText("Couldn't load Mastra Alerts status.")).not.toBeInTheDocument();
+    });
+  });
+
   describe('given the organization has not connected alerts', () => {
     it('connects, then brings organization alerts in once the source is selected', async () => {
       seedFactories();
@@ -153,6 +180,38 @@ describe('IntakeSection Mastra Alerts', () => {
         factoryProjectId: FACTORY_A,
         labels: ['severity:warning'],
       });
+    });
+
+    it('tells the admin when approving fails and keeps the binding waiting', async () => {
+      seedFactories();
+      useIntakeHandlers({ config: { ...baseConfig(), 'mastra-alerts': { enabled: true, sourceIds: ['alerts'] } } });
+      useAlertsStatus(true);
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+          HttpResponse.json({ providers: [], orgKeyAdmin: true }),
+        ),
+      );
+      useAlertBindings([{ ...binding(FACTORY_A, null), approvedAt: null }]);
+      server.use(
+        http.put(BINDINGS_URL, () =>
+          HttpResponse.json(
+            { error: 'organization_admin_required', message: 'Organization administrator access is required.' },
+            { status: 403 },
+          ),
+        ),
+      );
+
+      renderIntakeSection();
+      await openSource('Mastra Alerts');
+
+      const section = await screen.findByRole('region', { name: 'Mastra Alerts' });
+      await userEvent.click(await within(section).findByRole('button', { name: 'Approve' }));
+
+      expect(
+        await within(section).findByText("Couldn't approve: Organization administrator access is required."),
+      ).toBeInTheDocument();
+      expect(within(section).getByText('Waiting for an organization admin')).toBeInTheDocument();
+      expect(within(section).getByRole('button', { name: 'Approve' })).toBeEnabled();
     });
 
     it("shows a member the wait without an Approve they can't use", async () => {

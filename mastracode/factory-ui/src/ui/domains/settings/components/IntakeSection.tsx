@@ -109,9 +109,10 @@ function useFactoryIntakeSources(): IntakeSettingsSources {
     Boolean(vantaConnections.data?.length),
     vantaConnections.isError && isPlatformConnectUnavailableError(vantaConnections.error),
   );
+  // A failed status read stays listed, with its Retry; only a confirmed 404 (null) hides the source.
   const alertsListing = sourceListing(
     Boolean(alerts.data?.connected || props.config[MASTRA_ALERTS_INTEGRATION_ID]?.enabled),
-    false,
+    alerts.isError,
   );
   // Pass gated queries down: a new observer on an errored query refetches on mount and loops the gate.
   const sources = [
@@ -163,7 +164,7 @@ function useFactoryIntakeSources(): IntakeSettingsSources {
           },
         ]
       : []),
-    ...(alerts.data
+    ...(alerts.data || alerts.isError
       ? [
           {
             id: 'mastra-alerts',
