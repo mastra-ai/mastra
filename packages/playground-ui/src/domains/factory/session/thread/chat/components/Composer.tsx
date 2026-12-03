@@ -52,7 +52,7 @@ function sendTitleFor(state: {
 
 export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   const { sessionId, sessionEnabled, baseUrl, factorySessionState } = useChatSessionContext();
-  const { factoryProjectId: factoryId, routeKind, navigate, links } = useSessionHost();
+  const { factoryProjectId: factoryId, routeKind, navigate, links, composerPlaceholder } = useSessionHost();
   const onDraftComposer = routeKind === 'draft';
   const onUserDraft = routeKind === 'user-draft';
   const draftStart = useContext(DraftSessionStartContext);
@@ -118,7 +118,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     ? 'Give feedback on this plan'
     : liveRun
       ? 'Steer the agent'
-      : 'Ask Mastra Code';
+      : (composerPlaceholder ?? 'Ask Mastra Code');
   const placeholder = initializingPlaceholder ?? normalPlaceholder;
   const sendTitle = sendTitleFor({
     waitsOnConnection: connectionLost && !onDraft && blocked,

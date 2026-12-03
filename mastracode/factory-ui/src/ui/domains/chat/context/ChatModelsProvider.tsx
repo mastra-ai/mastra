@@ -12,6 +12,7 @@ import {
 import { routedModelDefaults } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/chatDefaultModel';
 import { ChatModelsContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
 import type { ChatModelsApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+import { useChatModelFallback } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelFallback';
 import { useChatConnection } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatConnection';
 import { useChatModelScope } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelScope';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
@@ -98,8 +99,15 @@ function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 's
   const phaseModel = !pending && stored?.kind === 'model' ? stored : undefined;
   const activeModelId =
     selectedPack?.models[0]?.modelId ?? pendingModel?.modelId ?? phaseModel?.modelId ?? state?.modelId ?? draftModelId;
+  const { fallbackModelId, select } = useChatModelFallback({
+    selectedPack,
+    activeModelId,
+    pending: pending !== undefined,
+    select: setSessionModel,
+  });
   return {
     activeModelId,
+    fallbackModelId,
     modelPacks: packSet.modelPacks,
     defaultModelPack: defaultModelPack(packSet),
     selectedPack,
@@ -108,8 +116,6 @@ function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 's
     switching: pending !== undefined,
     isLoading: sessionModelsQuery.isPending,
     error: sessionModelsQuery.error ?? undefined,
-    select: async next => {
-      await setSessionModel(next);
-    },
+    select,
   };
 }

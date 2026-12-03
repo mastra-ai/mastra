@@ -402,23 +402,21 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     expect(rows.map(read => read.length)).toEqual([CARD_HISTORY + 1]);
   });
 
-  it("replays an outsider's push past a rule stored before rules decided, as dispatch skips it, in a saved run and a draft echoing it", async () => {
-    const { send, docsCard, workAll, domains, scope, storage } = await setup();
+  it("replays an outsider's push past a rule that only takes trusted pushes, as dispatch does, in a saved run and a draft", async () => {
+    const { send, docsCard, workAll, domains, scope } = await setup();
+    const trustedPushes = {
+      operator: 'AND' as const,
+      conditions: [{ field: 'actor.trusted', operator: 'equals' as const, value: true }],
+    };
     const review = await domains.boards.createIntakeRoute(
       scope,
       {
-        name: 'Pushes go back to Triage',
-        when: null,
+        name: 'Trusted pushes go back to Triage',
+        when: trustedPushes,
         on: ['pull_request.synchronized'],
         target: { boardKey: 'work', phaseKey: 'triage' },
       },
       ADMIN,
-    );
-    // As stored before the column existed: NULL, never backfilled, so the old gate holds.
-    await storage.ops.updateMany(
-      'factory_intake_routes',
-      { org_id: scope.orgId, factory_project_id: scope.factoryProjectId, id: review.id },
-      { outsider_pull_requests_gated: null },
     );
     const { revision } = (await domains.workItems.get({ orgId: scope.orgId, id: docsCard.id }))!;
     await domains.workItems.commitRuleEvaluation({
@@ -433,24 +431,20 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
         {
           type: 'routeEvent',
           idempotencyKey: 'outsider-push',
-          event: { type: 'pull_request.synchronized', pullRequestTrusted: false },
+          event: { type: 'pull_request.synchronized', pullRequestTrusted: false, actorTrusted: false },
         },
       ],
       causalChain: [],
       now: new Date(Date.UTC(2030, 0, 1)),
     });
-    const gatedSkip = {
-      routeId: review.id,
-      outcome: 'skipped',
-      reason: "the pull request's author is an outsider, and this older rule skips outside authors' pull requests",
-    };
+    const untrusted = { routeId: review.id, outcome: 'no_match' };
 
+    // No rule takes the push, so the card stays: a push moves a card only where a rule says.
     const saved = await send('/intake/test', { itemId: docsCard.id }, MEMBER);
     expect(saved.status).toBe(200);
     expect(saved.body.moves[0]).toMatchObject({ outcome: 'stays', to: null });
-    expect(saved.body.moves[0].rules).toContainEqual(expect.objectContaining(gatedSkip));
+    expect(saved.body.moves[0].rules).toContainEqual(expect.objectContaining(untrusted));
 
-    // A draft sending the saved rules back unchanged answers the same: the preview never widens the rule.
     const asDraft = (route: typeof review) => ({
       id: route.id,
       name: route.name,
@@ -464,20 +458,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     });
     expect(echoed.status).toBe(200);
     expect(echoed.body.moves[0]).toMatchObject({ outcome: 'stays', to: null });
-    expect(echoed.body.moves[0].rules).toContainEqual(expect.objectContaining(gatedSkip));
+    expect(echoed.body.moves[0].rules).toContainEqual(expect.objectContaining(untrusted));
 
-    // A new draft rule decides for itself: with no gate and no trust condition it takes the outsider's push.
+    // The same rule without the condition takes the outsider's push: nothing else holds it back.
     const fresh = await send('/intake/test', {
       itemId: docsCard.id,
-      boards: [
-        {
-          boardKey: 'work',
-          routes: [
-            { name: 'Pushes go back to Triage', on: review.on, target: { phaseKey: 'triage' } },
-            asDraft(workAll),
-          ],
-        },
-      ],
+      boards: [{ boardKey: 'work', routes: [{ ...asDraft(review), when: null }, asDraft(workAll)] }],
     });
     expect(fresh.status).toBe(200);
     expect(fresh.body.moves[0]).toMatchObject({

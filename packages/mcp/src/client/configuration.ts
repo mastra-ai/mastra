@@ -539,6 +539,43 @@ To fix this you have three different options:
         }
       },
       /**
+       * Asks a server to suggest values for a variable of one of its resource templates.
+       *
+       * @param params.serverName - Name of the server
+       * @param params.uri - The template's `uriTemplate` or a concrete URI matching it
+       * @param params.argument - The variable being completed and what has been typed so far
+       * @param params.context - Values of the template's other, already-chosen variables
+       * @throws {MastraError} If the server doesn't support completions or the request fails
+       *
+       * @example
+       * ```typescript
+       * const { values } = await mcp.resources.complete({
+       *   serverName: 'files',
+       *   uri: 'file:///{path}',
+       *   argument: { name: 'path', value: 'src/' },
+       * });
+       * ```
+       */
+      complete: async ({
+        serverName,
+        ...params
+      }: { serverName: string } & Parameters<InternalMastraMCPClient['resources']['complete']>[0]) => {
+        try {
+          const internalClient = await this.getConnectedClientForServer(serverName);
+          return await internalClient.resources.complete(params);
+        } catch (error) {
+          throw new MastraError(
+            {
+              id: 'MCP_CLIENT_COMPLETE_RESOURCE_FAILED',
+              domain: ErrorDomain.MCP,
+              category: ErrorCategory.THIRD_PARTY,
+              details: { serverName, uri: params.uri, argument: params.argument.name },
+            },
+            error,
+          );
+        }
+      },
+      /**
        * Subscribes to update notifications for a resource on a server. Subscriptions ride
        * the client's single `subscriptions/listen` stream and are restored after reconnects.
        *
@@ -814,6 +851,43 @@ To fix this you have three different options:
                 serverName,
                 name,
               },
+            },
+            error,
+          );
+        }
+      },
+      /**
+       * Asks a server to suggest values for an argument of one of its prompts.
+       *
+       * @param params.serverName - Name of the server
+       * @param params.name - Name of the prompt
+       * @param params.argument - The argument being completed and what has been typed so far
+       * @param params.context - Values of the prompt's other, already-chosen arguments
+       * @throws {MastraError} If the server doesn't support completions or the request fails
+       *
+       * @example
+       * ```typescript
+       * const { values } = await mcp.prompts.complete({
+       *   serverName: 'weatherServer',
+       *   name: 'forecast',
+       *   argument: { name: 'city', value: 'Lon' },
+       * });
+       * ```
+       */
+      complete: async ({
+        serverName,
+        ...params
+      }: { serverName: string } & Parameters<InternalMastraMCPClient['prompts']['complete']>[0]) => {
+        try {
+          const internalClient = await this.getConnectedClientForServer(serverName);
+          return await internalClient.prompts.complete(params);
+        } catch (error) {
+          throw new MastraError(
+            {
+              id: 'MCP_CLIENT_COMPLETE_PROMPT_FAILED',
+              domain: ErrorDomain.MCP,
+              category: ErrorCategory.THIRD_PARTY,
+              details: { serverName, name: params.name, argument: params.argument.name },
             },
             error,
           );

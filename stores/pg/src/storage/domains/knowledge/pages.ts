@@ -446,6 +446,69 @@ function escapeLike(term: string): string {
   return term.replace(/[\\%_]/g, match => `\\${match}`);
 }
 
+let capitalsByLower: Map<string, string> | undefined;
+
+/**
+ * For each lowercase letter, the non-ASCII characters JavaScript lowercases to it (á ← Á,
+ * в ← В, k ← the Kelvin sign…). Cased scripts all sit below U+20000. İ lowercases to two
+ * characters and is handled in {@link knowledgeSearchRegex}.
+ */
+function nonAsciiCapitalsByLower(): Map<string, string> {
+  if (!capitalsByLower) {
+    capitalsByLower = new Map();
+    for (let cp = 0x80; cp < 0x20000; cp++) {
+      const char = String.fromCodePoint(cp);
+      const lower = char.toLowerCase();
+      if (lower !== char && [...lower].length === 1)
+        capitalsByLower.set(lower, (capitalsByLower.get(lower) ?? '') + char);
+    }
+    // JavaScript lowercases Σ to ς at the end of a word, so a query's ς can match a stored Σ too.
+    capitalsByLower.set('ς', 'Σ');
+  }
+  return capitalsByLower;
+}
+
+const DOTTED_CAPITAL_I = '\u0130';
+const COMBINING_DOT = '\u0307';
+
+/** One regular-expression piece matching `char`, or any stored character that lowercases to it. */
+function regexChar(char: string, extra = ''): string {
+  const set = (nonAsciiCapitalsByLower().get(char) ?? '') + extra;
+  if (set) return `[${char}${set}]`;
+  return /[\\^$.|?*+()[\]{}]/.test(char) ? `\\${char}` : char;
+}
+
+/**
+ * A regular expression, to test against `lower(column COLLATE "C")`, that matches where
+ * JavaScript's `column.toLowerCase().includes(word)` does (#31774), for a word already lowercased
+ * in JavaScript. Under `"C"`, `lower()` folds ASCII only, and other locales miss capitals such as
+ * the Kelvin sign; each word letter that a non-ASCII capital lowercases to becomes a class such as
+ * `[áÁ]`. The expression is bound as a parameter, so the SQL stays the same size whatever the
+ * query's script. İ lowercases to i plus a combining dot, so a word holding that pair, starting
+ * with the dot or ending in i gets alternatives where the stored İ stands for it. Each pair uses
+ * its own group, so all combinations fit in one expression whose size grows linearly with the word.
+ */
+export function knowledgeSearchRegex(word: string): string {
+  const chars = [...word];
+  let pattern = '';
+  for (let at = 0; at < chars.length; at++) {
+    const char = chars[at]!;
+    if (char === 'i' && chars[at + 1] === COMBINING_DOT) {
+      pattern += `(?:${DOTTED_CAPITAL_I}|${regexChar('i')}${COMBINING_DOT})`;
+      at++;
+      continue;
+    }
+    const takesDottedI = (char === COMBINING_DOT && at === 0) || (char === 'i' && at === chars.length - 1);
+    pattern += regexChar(char, takesDottedI ? DOTTED_CAPITAL_I : '');
+  }
+  return pattern;
+}
+
+/** `column`, lowercased for a {@link knowledgeSearchRegex} test. */
+function foldedColumn(column: string): string {
+  return `lower(COALESCE(${column}, '') COLLATE "C")`;
+}
+
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: string }).code === PG_UNIQUE_VIOLATION;
 }
@@ -1938,6 +2001,19 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    const refs = [...new Set(input.refs)];
+    const targets = [...new Set(input.toPageIds)];
+    if (!refs.length || !targets.length) return [];
+    const params = new Params();
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT DISTINCT "fromPageId" FROM ${this.#links} WHERE "toPageId" = ANY(${params.add(targets)}::text[]) AND "ref" = ANY(${params.add(refs)}::text[])`,
+      params.values,
+    );
+    return rows.map(row => String(row.fromPageId));
+  }
+
   /**
    * Every resolved link touching `ids` whose both ends are live and readable, one row per
    * (from, to, kind); no self-links. Note links go through the same visible-note rule as listNotes.
@@ -2246,11 +2322,12 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const pageSource = () => {
       const params = new Params();
       const filter = new ReadFilter(input.read, params, this.#pages);
-      const patterns = words.map(word => params.add(`%${escapeLike(word)}%`));
+      const patterns = words.map(word => params.add(knowledgeSearchRegex(word)));
       const where = [`p."deletedAt" IS NULL`, `NOT p."isScope"`, filter.readable('s')];
       if (input.scopeIds?.length) where.push(`p."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
       const has = patterns.map(
-        pattern => `(p."name" ILIKE ${pattern} OR p."description" ILIKE ${pattern} OR p."body" ILIKE ${pattern})`,
+        pattern =>
+          `(${foldedColumn('p."name"')} ~ ${pattern} OR ${foldedColumn('p."description"')} ~ ${pattern} OR ${foldedColumn('p."body"')} ~ ${pattern})`,
       );
       return {
         params,
@@ -2264,7 +2341,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const filter = new ReadFilter(input.read, params, this.#pages);
       const extra = [`n."deletedAt" IS NULL`, `np."deletedAt" IS NULL`];
       if (input.scopeIds?.length) extra.push(`np."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
-      const has = words.map(word => `n."text" ILIKE ${params.add(`%${escapeLike(word)}%`)}`);
+      const has = words.map(word => `${foldedColumn('n."text"')} ~ ${params.add(knowledgeSearchRegex(word))}`);
       return { params, has, from: `${this.#visibleNotes(filter)} AND ${extra.join(' AND ')}` };
     };
 
@@ -2298,7 +2375,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const points = patterns
         .map(
           pattern =>
-            `(CASE WHEN p."name" ILIKE ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN p."description" ILIKE ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN p."body" ILIKE ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
+            `(CASE WHEN ${foldedColumn('p."name"')} ~ ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${foldedColumn('p."description"')} ~ ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${foldedColumn('p."body"')} ~ ${pattern} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
         )
         .join(' + ');
       const rows = await this.#rows(
