@@ -1,5 +1,8 @@
 import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/model-fallback';
-import { describe, expect, it } from 'vitest';
+import { Agent } from '@mastra/core/agent';
+import { AgentController } from '@mastra/core/agent-controller';
+import { InMemoryStore } from '@mastra/core/storage';
+import { describe, expect, it, vi } from 'vitest';
 
 import { defineBoard } from '../boards/define-board.js';
 import { boardRegistryOf } from '../boards/registry.js';
@@ -16,11 +19,8 @@ import type { ModelCatalog } from './config.js';
 function liveSession({
   threadId = 'chat-thread',
   failSwitch = false,
-  failingSettings = [],
-  failingRewrites = [],
-}: { threadId?: string; failSwitch?: boolean; failingSettings?: string[]; failingRewrites?: string[] } = {}) {
+}: { threadId?: string; failSwitch?: boolean } = {}) {
   const settings = new Map<string, unknown>();
-  const written = new Set<string>();
   const switches: unknown[] = [];
   const session = {
     model: {
@@ -34,18 +34,42 @@ function liveSession({
       getId: () => threadId,
       getById: async (input: { threadId: string }) =>
         input.threadId === threadId ? { metadata: Object.fromEntries(settings) } : null,
-      setSettingOn: async ({ key, value }: { threadId: string; key: string; value: unknown }) => {
-        if (failingSettings.includes(key)) throw new Error('Storage is unavailable');
-        // The first write of the key goes through; the next ones fail.
-        if (failingRewrites.includes(key) && written.has(key)) throw new Error('Storage is unavailable');
-        written.add(key);
-        settings.set(key, value);
+      setSettingsOn: async ({ settings: values }: { threadId: string; settings: Record<string, unknown> }) => {
+        for (const [key, value] of Object.entries(values)) {
+          if (value === undefined) settings.delete(key);
+          else settings.set(key, value);
+        }
       },
     },
   };
   const getSession: NonNullable<ModelCatalog['getSession']> = async sessionId =>
     sessionId === SESSION_ID ? session : undefined;
   return { settings, switches, getSession };
+}
+
+/** A real controller session on an in-memory store, so a refused write goes through the controller's own write path. */
+async function controllerSession() {
+  const threadId = 'chat-thread';
+  const storage = new InMemoryStore();
+  const controller = new AgentController({
+    id: 'code',
+    storage,
+    modes: [
+      {
+        id: 'build',
+        name: 'Build',
+        default: true,
+        agent: new Agent({ id: 'agent', name: 'agent', instructions: 'test', model: 'openai/gpt-5-mini' }),
+      },
+    ],
+  });
+  const session = await controller.createSession({ id: SESSION_ID, resourceId: 'resource', threadId });
+  const memory = await storage.getStore('memory');
+  if (!memory) throw new Error('The in-memory store has no memory domain');
+  const getSession: NonNullable<ModelCatalog['getSession']> = async sessionId =>
+    sessionId === SESSION_ID ? session : undefined;
+  const metadata = async () => (await session.thread.getById({ threadId }))?.metadata ?? {};
+  return { session, memory, getSession, metadata };
 }
 
 const reviewPack = {
@@ -157,39 +181,29 @@ describe('PUT /web/config/session-model', () => {
     expect(live.settings.get(MODEL_FALLBACK_STATE_KEY)).toEqual({ toModelId: 'openai/gpt-5.6-sol' });
   });
 
-  it('restores the fallback when the pick cannot be saved', async () => {
-    const live = liveSession({ failingSettings: ['factoryModelSelection'] });
-    live.settings.set(MODEL_FALLBACK_STATE_KEY, { toModelId: 'openai/gpt-5.6-sol' });
+  it('fails the pick and keeps the previous pick and fallback when storage refuses the write', async () => {
+    const live = await controllerSession();
+    await live.session.thread.setSettingsOn({
+      threadId: 'chat-thread',
+      settings: {
+        factoryModelSelection: { kind: 'model' },
+        [MODEL_FALLBACK_STATE_KEY]: { toModelId: 'openai/gpt-5.6-sol' },
+      },
+    });
+    const modelBefore = live.session.model.get();
     const { app } = await setupSessionModelRoutes('user', 'org', live.getSession);
+    // Only the first write fails: storage recovers before the model switch saves.
+    const refuse = vi.spyOn(live.memory, 'saveThread').mockRejectedValueOnce(new Error('Storage is unavailable'));
 
     const failed = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
+    refuse.mockRestore();
 
     expect(failed.status).toBe(500);
-    expect(live.settings.get(MODEL_FALLBACK_STATE_KEY)).toEqual({ toModelId: 'openai/gpt-5.6-sol' });
-    expect(live.switches).toEqual([]);
-  });
-
-  it('restores the previous selection when the switch fails and the fallback cannot be put back', async () => {
-    const live = liveSession({ failSwitch: true, failingRewrites: [MODEL_FALLBACK_STATE_KEY] });
-    live.settings.set('factoryModelSelection', { kind: 'model' });
-    const { app } = await setupSessionModelRoutes('user', 'org', live.getSession);
-
-    const failed = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
-
-    expect(failed.status).toBe(500);
-    expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'model' });
-  });
-
-  it('keeps the previous pick when the fallback record cannot be cleared', async () => {
-    const live = liveSession({ failingSettings: [MODEL_FALLBACK_STATE_KEY] });
-    live.settings.set('factoryModelSelection', { kind: 'model' });
-    const { app } = await setupSessionModelRoutes('user', 'org', live.getSession);
-
-    const failed = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
-
-    expect(failed.status).toBe(500);
-    expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'model' });
-    expect(live.switches).toEqual([]);
+    expect(await live.metadata()).toMatchObject({
+      factoryModelSelection: { kind: 'model' },
+      [MODEL_FALLBACK_STATE_KEY]: { toModelId: 'openai/gpt-5.6-sol' },
+    });
+    expect(live.session.model.get()).toBe(modelBefore);
   });
 
   it('refuses a session that is not running or runs another thread', async () => {

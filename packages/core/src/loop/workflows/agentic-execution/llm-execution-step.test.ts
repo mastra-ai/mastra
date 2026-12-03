@@ -45,6 +45,7 @@ type IterationData = {
   processorRetryCount?: number;
   fallbackModelIndex?: number;
   fallbackModelId?: string;
+  fallbackModelTriesEarlierEntries?: boolean;
   processorRetryFeedback?: string;
   backgroundTaskPending?: boolean;
 };
@@ -1923,6 +1924,78 @@ describe('createLLMExecutionStep gateway provider tools', () => {
 
     expect(secondModelStream).toHaveBeenCalledTimes(2);
     expect(firstModelStream).toHaveBeenCalledTimes(1);
+  });
+
+  it('still reaches the healthy model ahead after a processor retry on a resume that found its model in another order', async () => {
+    const unavailable = (message: string, statusCode: number) =>
+      new APICallError({ message, url: 'https://provider.example.com/v1/messages', requestBodyValues: {}, statusCode });
+    const restoredStream = vi
+      .fn()
+      .mockRejectedValueOnce(unavailable('restored model needs processor retry', 400))
+      .mockRejectedValue(unavailable('restored model is down', 503));
+    const healthyStream = vi.fn().mockResolvedValue({
+      stream: convertArrayToReadableStream([
+        { type: 'text-delta', textDelta: 'Completed on the model ahead' },
+        { type: 'finish', finishReason: 'stop', usage: testUsage },
+      ]),
+      request: {},
+      response: { headers: undefined },
+      warnings: [],
+    });
+    const modelConfig = (id: string, doStream: unknown) => ({
+      id,
+      maxRetries: 0,
+      model: {
+        specificationVersion: 'v2' as const,
+        provider: 'mock-provider',
+        modelId: id,
+        supportedUrls: {},
+        doGenerate: vi.fn(),
+        doStream,
+      } as any,
+    });
+    // The run saved `restored-model` at position 0; it now resolves behind `healthy-model`.
+    const step = createLLMExecutionStep({
+      agentId: 'test-agent',
+      messageId: 'msg-0',
+      runId: 'test-run',
+      startTimestamp: Date.now(),
+      methodType: 'stream',
+      controller,
+      outputWriter: vi.fn(),
+      messageList,
+      maxProcessorRetries: 1,
+      errorProcessors: [
+        {
+          id: 'retry-restored-model',
+          processAPIError: vi.fn(async ({ error }) => ({
+            retry: error.message === 'restored model needs processor retry',
+          })),
+        },
+      ],
+      models: [modelConfig('healthy-model', healthyStream), modelConfig('restored-model', restoredStream)],
+      tools: {},
+      streamState: { serialize: vi.fn(), deserialize: vi.fn() },
+      _internal: { generateId: () => 'generated-id', threadId: 'thread-123', resourceId: 'resource-456' },
+      logger: { error: vi.fn(), warn: vi.fn(), debug: vi.fn() } as any,
+    } as unknown as OuterLLMRun<{}>);
+    const resumedInput = createIterationInput();
+    resumedInput.fallbackModelId = 'restored-model';
+
+    const retryResult = await step.execute(createExecuteParams(resumedInput));
+    expect(retryResult.stepResult.reason).toBe('retry');
+    expect(healthyStream).not.toHaveBeenCalled();
+
+    const retryInput = createIterationInput();
+    retryInput.processorRetryCount = retryResult.processorRetryCount;
+    retryInput.fallbackModelIndex = retryResult.fallbackModelIndex;
+    retryInput.fallbackModelId = retryResult.fallbackModelId;
+    retryInput.fallbackModelTriesEarlierEntries = retryResult.fallbackModelTriesEarlierEntries;
+    const retried = await step.execute(createExecuteParams(retryInput));
+
+    expect(restoredStream).toHaveBeenCalledTimes(2);
+    expect(healthyStream).toHaveBeenCalledTimes(1);
+    expect(retried.stepResult.reason).toBe('stop');
   });
 
   it('preserves fallback model index when a successful fallback continues after a tool call', async () => {

@@ -334,7 +334,7 @@ function liveSessionModelWriter(controller: ModelCatalog): SessionModelWriter {
   return async ({ c, address, target }) => {
     const session = await controller.getSession?.(address.sessionId);
     const thread = session?.thread;
-    if (!session?.model.switch || !thread?.setSettingOn) {
+    if (!session?.model.switch || !thread?.setSettingsOn) {
       return {
         response: c.json(
           { error: 'session_not_running', message: 'This session is not running yet. Try again once it has started.' },
@@ -355,21 +355,24 @@ function liveSessionModelWriter(controller: ModelCatalog): SessionModelWriter {
       };
     }
     const metadata = (await thread.getById?.({ threadId }))?.metadata;
-    const previous = metadata?.[FACTORY_MODEL_SELECTION_SETTING];
     // A pick is a fresh start: the route runs from its first model, whatever fell back before.
-    // Cleared before the pick is saved, so a failed clear leaves the previous pick in place.
-    await thread.setSettingOn({ threadId, key: MODEL_FALLBACK_STATE_KEY, value: undefined });
+    // One write, so the pick and the reset land together or not at all, and a rejected write fails the pick.
+    await thread.setSettingsOn({
+      threadId,
+      settings: { [FACTORY_MODEL_SELECTION_SETTING]: target.stored, [MODEL_FALLBACK_STATE_KEY]: undefined },
+    });
     try {
-      await thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: target.stored });
       await (target.thinkingLevel
         ? session.model.switch(target.modelId, { thinkingLevel: target.thinkingLevel })
         : session.model.switch(target.modelId));
     } catch (error) {
-      // Each restore on its own: one failing must not keep the other from running.
-      await Promise.allSettled([
-        thread.setSettingOn({ threadId, key: MODEL_FALLBACK_STATE_KEY, value: metadata?.[MODEL_FALLBACK_STATE_KEY] }),
-        thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: previous }),
-      ]);
+      await thread.setSettingsOn({
+        threadId,
+        settings: {
+          [FACTORY_MODEL_SELECTION_SETTING]: metadata?.[FACTORY_MODEL_SELECTION_SETTING],
+          [MODEL_FALLBACK_STATE_KEY]: metadata?.[MODEL_FALLBACK_STATE_KEY],
+        },
+      });
       throw error;
     }
   };
