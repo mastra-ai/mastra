@@ -67,7 +67,7 @@ import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSqua
 import { Sizes } from '@/ds/tokens/sizes';
 
 const meta: Meta<typeof Icon> = {
-  title: 'Icons/All Icons',
+  title: 'Design System/Icons/All Icons',
   component: Icon,
   parameters: {
     layout: 'centered',

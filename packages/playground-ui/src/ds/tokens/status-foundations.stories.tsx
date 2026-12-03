@@ -7,7 +7,7 @@ import { Txt } from '../components/Txt/Txt';
 import { FoundationPage, FoundationSection, Specimen, SpecimenGroup } from './foundations-layout';
 
 const meta: Meta = {
-  title: 'Foundations/Status',
+  title: 'Design System/Foundations/Status',
   parameters: {
     layout: 'fullscreen',
     docs: {

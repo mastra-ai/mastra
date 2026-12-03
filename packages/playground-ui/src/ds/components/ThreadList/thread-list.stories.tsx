@@ -21,7 +21,7 @@ const initialThreads = [
 ];
 
 const meta: Meta<typeof ThreadList> = {
-  title: 'Navigation/ThreadList',
+  title: 'Design System/Navigation/ThreadList',
   component: ThreadList,
   parameters: { layout: 'centered' },
 };
