@@ -682,7 +682,7 @@ export class DurableRunRuntime {
     const runInputEntry =
       runInput && (getRunRegistryEntry(runId, this.#mastra) ?? (fence && this.#recoveredEntries.get(fence)));
     let wrote = false;
-    let deadlineSave: Promise<void> | undefined;
+    let deadlineSave: Promise<unknown> | undefined;
     const writeTerminalState = async () => {
       wrote = true;
       if (totalTimeout && fence) fence.deadlineError = error;

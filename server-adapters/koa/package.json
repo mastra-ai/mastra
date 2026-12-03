@@ -1,6 +1,6 @@
 {
   "name": "@mastra/koa",
-  "version": "1.7.31-alpha.20",
+  "version": "1.7.32-alpha.0",
   "description": "Mastra Koa adapter for the server",
   "type": "module",
   "main": "dist/index.js",
@@ -36,6 +36,7 @@
     "@internal/lint": "workspace:*",
     "@internal/storage-test-utils": "workspace:*",
     "@internal/types-builder": "workspace:*",
+    "@koa/cors": "^5.0.0",
     "@mastra/core": "workspace:*",
     "@mastra/evals": "workspace:*",
     "@mastra/libsql": "workspace:*",
@@ -44,6 +45,7 @@
     "@mastra/server-adapters-test-suite": "workspace:*",
     "@types/koa": "^2.15.2",
     "@types/koa-bodyparser": "^4.3.13",
+    "@types/koa__cors": "^5.0.1",
     "@types/node": "22.19.15",
     "koa": "^3.2.1",
     "koa-bodyparser": "^4.4.1",

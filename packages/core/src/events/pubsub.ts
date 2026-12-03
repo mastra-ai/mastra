@@ -27,7 +27,8 @@ export type PubSubDeliveryMode = 'pull' | 'push';
  *
  * Evented workflows and evented agents can run on any implementation inside one
  * process. Running them on several processes needs a pubsub that redelivers
- * unacknowledged events and a workflows store with step guards.
+ * unacknowledged events and a workflows store with step guards. Evented agents
+ * also need a server cache that every process shares.
  *
  * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
  */

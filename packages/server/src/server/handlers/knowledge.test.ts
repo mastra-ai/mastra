@@ -367,6 +367,16 @@ describe('Knowledge read routes', () => {
     ]);
   });
 
+  it('400s a search word over 128 characters', async () => {
+    const { mastra } = await setup();
+    await expect(
+      call(SEARCH_KNOWLEDGE_ROUTE, { mastra, knowledgeKey: 'main', q: `roadmap ${'x'.repeat(129)}` }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Knowledge search words can be at most 128 characters; one word has 129',
+    });
+  });
+
   it('400s a cursor the store cannot decode', async () => {
     const { mastra, acme } = await setup();
     const args = { mastra, knowledgeKey: 'main', cursor: 'not-a-cursor' };

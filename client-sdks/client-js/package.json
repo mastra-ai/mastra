@@ -1,6 +1,6 @@
 {
   "name": "@mastra/client-js",
-  "version": "1.63.0-alpha.20",
+  "version": "1.64.0-alpha.0",
   "description": "The official TypeScript library for the Mastra Client API",
   "author": "",
   "type": "module",

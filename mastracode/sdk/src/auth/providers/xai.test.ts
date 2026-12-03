@@ -275,5 +275,6 @@ describe('xaiOAuthProvider.getAccountLabel', () => {
 
     expect(creds.idToken).toBe(idTokenWithEmail('dev@x.ai'));
     await expect(xaiOAuthProvider.getAccountLabel?.(creds)).resolves.toBe('dev@x.ai');
+    expect(xaiOAuthProvider.getAccountOwner?.(creds)).toBe('dev@x.ai');
   });
 });
