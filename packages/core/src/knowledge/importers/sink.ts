@@ -1342,6 +1342,16 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         ...(await input.storage.getPages({ ids: now.slice(i, i + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES), read: 'all' })),
       );
     }
+    // A waiting page that's gone since keeps no links, as in the repair itself.
+    const found = new Set(pages.map(page => page.id));
+    const gone = now.filter(id => !found.has(id));
+    for (let i = 0; i < gone.length; i += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
+      await input.storage.applyPageWrites!({
+        writes: gone
+          .slice(i, i + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES)
+          .map(pageId => ({ op: 'replace-links' as const, pageId, links: [] })),
+      });
+    }
     const repaired = await repairKnowledgeLinks(input.storage, { synced: pages, refreshed: [] }, { limit: linkBudget });
     linkBudget -= now.length;
     // The batch is within the budget, so nothing comes back deferred today; keep any that would.

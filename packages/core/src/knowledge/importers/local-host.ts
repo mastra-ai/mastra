@@ -63,7 +63,8 @@ export interface LocalKnowledgeImporterHostOptions {
   /**
    * Wall-clock budget for one flush's settle slice; it stops before the next node once this has
    * passed. Default 10 seconds, well inside `flushBudgetMs`. Settle work is also capped at 200
-   * nodes examined and 50 moves per flush.
+   * nodes examined and 50 moves per flush. At 0 or less nothing settles, and a run doesn't chain
+   * for linking pages a flush left to re-resolve.
    */
   settleBudgetMs?: number;
   /**
@@ -322,6 +323,7 @@ export function createLocalKnowledgeImporterHost(
 ): KnowledgeImporterServiceHost {
   const author = options.author ?? (binding => `importer:${binding.id}`);
   const leaseMs = options.leaseMs;
+  const settleBudgetMs = options.settleBudgetMs ?? DEFAULT_SETTLE_BUDGET_MS;
   /** The clock leases are judged by: the store's under `leaseMs`, else this process's. */
   const clock = async (importers: KnowledgeImportersStorage) => (leaseMs !== undefined ? importers.now() : new Date());
   /** Why a running run is no longer live at `now`, or null while it is. */
@@ -683,7 +685,7 @@ export function createLocalKnowledgeImporterHost(
                         after: restarting ? null : hostState[SETTLE_CURSOR_KEY] || null,
                         candidates: Math.max(1, SETTLE_CANDIDATES >> timeouts),
                         moves: SETTLE_MOVES,
-                        until: Math.min(Date.now() + (options.settleBudgetMs ?? DEFAULT_SETTLE_BUDGET_MS), deadlineAt),
+                        until: Math.min(Date.now() + settleBudgetMs, deadlineAt),
                         onStart: () => {
                           settling = true;
                         },
@@ -907,7 +909,8 @@ export function createLocalKnowledgeImporterHost(
           }
           // Chain on settle work left only when this run's settling made progress and didn't give up,
           // so a parent that never arrives can't chain runs forever (O3 §C′). Linking pages left to
-          // re-resolve always chain: each run's slice re-resolves up to 1,000 of them, so it ends.
+          // re-resolve chain while settling can run: each run's slice re-resolves up to 1,000 of
+          // them, so it ends. With no settle time, no slice ever re-resolves one, so they don't.
           const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
           const lastReceipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
           const pending = lastReceipt?.pending === true;
@@ -920,7 +923,7 @@ export function createLocalKnowledgeImporterHost(
             (normalized.outcome === 'succeeded' &&
               pending &&
               !gaveUp &&
-              ((run.counts.settled ?? 0) > 0 || linksPending));
+              ((run.counts.settled ?? 0) > 0 || (linksPending && settleBudgetMs > 0)));
           const finished = await importers.finishRun({
             runId: run.id,
             generation: request.generation,

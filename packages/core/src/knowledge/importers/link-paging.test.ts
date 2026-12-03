@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage';
-import { Knowledge } from '../index';
+import { Knowledge, createKnowledgeImporterHost } from '../index';
 import { syncKnowledgePageBodyLinks } from '../links';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
@@ -182,5 +182,82 @@ describe('importer link repair past one flush', () => {
     expect(settled).not.toHaveProperty('linksPending');
     expect(await stillChild()).toBe(0);
     expect(await second.finish()).toMatchObject({ chain: false });
+  });
+
+  /** "Home" imported, then renamed after 1,050 people's pages link it by name: 50 left waiting. */
+  async function renamedWithLinkers(options: { settleBudgetMs?: number } = {}) {
+    const knowledge = new Knowledge({ storage: new InMemoryStore(), scopes: { 'docs:$orgId': {} } });
+    const host = createKnowledgeImporterHost(knowledge, {
+      bindings: [{ id: 'b1', importer: 'notes', target: 'docs:acme#notion', settings: {}, credentials: {} }],
+      ...options,
+    });
+    const start = async () => {
+      const started = await host.startRun('b1');
+      if (started.status !== 'started') throw new Error('not started');
+      let seq = started.lastSeq;
+      const flush = async (ops: KnowledgeImporterOp[]) =>
+        host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+      const finish = () =>
+        host.finishRun({
+          runId: started.runId,
+          generation: started.generation,
+          outcome: 'succeeded',
+          backlog: false,
+          lastSeq: seq,
+        });
+      return { flush, finish };
+    };
+    const home = (title: string): KnowledgeImporterOp => ({
+      op: 'upsert',
+      item: { sourceId: 'home', title, body: 'home' },
+    });
+    const first = await start();
+    await first.flush([home('Home')]);
+    const storage = await knowledge.getStorage();
+    const [scope] = await storage.getScopesByAddress(['docs:acme']);
+    const imported = await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'home'], read: 'all' });
+    for (let i = 0; i < 1_050; i++) {
+      const page = await storage.createPage({
+        parentId: scope!.id,
+        key: `h${String(i).padStart(4, '0')}`,
+        name: `Human ${i}`,
+        body: 'See [[Home]].',
+        provenance: { author: 'user:alex' },
+      });
+      await syncKnowledgePageBodyLinks(storage, page);
+    }
+    // Pages whose link rows still point at the imported page.
+    const stillHome = async () => (await storage.listPageBodyLinkSources({ toPageIds: [imported!.id] })).length;
+    expect(await first.flush([home('House')])).toMatchObject({ pending: true, linksPending: 50 });
+    expect(await stillHome()).toBe(50);
+    return { storage, start, first, stillHome };
+  }
+
+  it('does not chain for linking pages left waiting when settling has no time to re-resolve them', async () => {
+    const { start, first, stillHome } = await renamedWithLinkers({ settleBudgetMs: 0 });
+    expect(await first.finish()).toMatchObject({ chain: false });
+    // A run started anyway re-resolves none of them, and doesn't chain either.
+    const second = await start();
+    expect(await second.flush([])).toMatchObject({ pending: true, linksPending: 50 });
+    expect(await stillHome()).toBe(50);
+    expect(await second.finish()).toMatchObject({ chain: false });
+  });
+
+  it('clears the links of a waiting linking page that was deleted before its turn', async () => {
+    const { storage, start, first, stillHome } = await renamedWithLinkers();
+    const binding = await storage.importers!.getState('b1');
+    const [waiting] = JSON.parse(binding['mastra:links:pending']!) as string[];
+    const page = (await storage.getPages({ ids: [waiting!], read: 'all' }))[0]!;
+    await storage.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'user:alex' });
+    expect(await first.finish()).toMatchObject({ chain: true });
+    const second = await start();
+    expect(await second.flush([])).toMatchObject({ pending: false });
+    expect(await stillHome()).toBe(0);
   });
 });

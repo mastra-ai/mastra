@@ -103,7 +103,7 @@ describe('a renamed page with more linkers than one refresh takes', () => {
     });
     expect(repaired.deferred).toEqual([]);
     for (const id of ids) expect(await target({ id })).toBeNull();
-    expect(Math.max(...chunks)).toBeLessThanOrEqual(MAX_KNOWLEDGE_LINK_REFRESH_SOURCES + 1);
+    expect(Math.max(...chunks)).toBeLessThanOrEqual(MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
     expect(chunks.reduce((a, b) => a + b, 0)).toBe(ids.length + 1);
   });
 
