@@ -3959,7 +3959,7 @@ describe('ProcessorRunner', () => {
               id: 'progress',
               computeStateSignal: ({ sendStateSignal }) => {
                 keptSend = sendStateSignal;
-                return undefined;
+                return { cacheKey: 'progress:A', contents: 'progress A' };
               },
             },
           ],
@@ -3967,9 +3967,15 @@ describe('ProcessorRunner', () => {
           logger: mockLogger,
           agentName: 'test-agent',
         });
+        const messageList = new MessageList({ threadId: 'thread-1' });
+        const publishedProgress = (cacheKey: string) =>
+          messageList.get.all
+            .db()
+            .map(message => (message.content.metadata?.signal as any)?.metadata?.state)
+            .filter(state => state?.id === 'progress' && state.cacheKey === cacheKey);
 
         const step = r.runProcessInputStep({
-          messageList: new MessageList({ threadId: 'thread-1' }),
+          messageList,
           stepNumber: 0,
           steps: [],
           model: {} as any,
@@ -3981,20 +3987,34 @@ describe('ProcessorRunner', () => {
           resourceId: 'resource-1',
         });
 
-        await stepWriteStarted.promise;
-        stepWriting = true;
-        const late = keptSend!({ cacheKey: 'progress:v1', contents: 'progress' });
-        // Gives a late send that does not wait for the step's write the chance to read first. The
-        // order assertion below, not this turn, is what tells the two apart.
-        await new Promise(resolve => setImmediate(resolve));
-        releaseStepWrite.resolve();
+        let late: Promise<unknown> | undefined;
+        try {
+          // A step that fails before its write reports its own error instead of hanging here.
+          await Promise.race([
+            stepWriteStarted.promise,
+            step.then(() => {
+              throw new Error('the step finished without writing its tracking');
+            }),
+          ]);
+          stepWriting = true;
+          late = keptSend!({ cacheKey: 'progress:B', contents: 'progress B' });
+          // Gives a late send that does not wait for the step's write the chance to publish or read
+          // first; the assertions below are what tell the two apart.
+          await new Promise(resolve => setImmediate(resolve));
+          // Nothing of the late send is published while the step's tracking is still being written.
+          expect(publishedProgress('progress:B')).toEqual([]);
+        } finally {
+          releaseStepWrite.resolve();
+        }
         await Promise.all([step, late]);
 
-        // The late send reads the thread only once the step's tracking is stored.
+        // The late send reads the thread only once the step's tracking is stored, and versions from it.
         expect(order[0]).toBe('step write landed');
         expect(order).toContain('late read');
+        expect(publishedProgress('progress:B')).toEqual([expect.objectContaining({ version: 2 })]);
         const stored = (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any;
         expect(Object.keys(stored?.stateSignals ?? {}).sort()).toEqual([...lanes, 'progress'].sort());
+        expect(stored.stateSignals.progress).toMatchObject({ currentCacheKey: 'progress:B', version: 2 });
       },
     );
 
@@ -4114,6 +4134,65 @@ describe('ProcessorRunner', () => {
           expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:C' });
           expect(Object.keys(stored).sort()).toEqual([...lanes, 'progress'].sort());
         });
+      },
+    );
+
+    // The unbatched send path reads the thread on every call; the batch must not keep an empty read.
+    it.each(['in its storage', 'behind its own API'] as const)(
+      'a thread created during the step after an empty read gets the tracking (threads %s)',
+      async threadHome => {
+        const memory =
+          threadHome === 'in its storage' ? new MockMemory({ storage: new InMemoryStore() }) : new ThreadApiMemory();
+        // No thread in the request context either, so the first read finds nothing.
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { resourceId: 'resource-1' });
+        const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
+        let earlySend: unknown;
+        const r = new ProcessorRunner({
+          inputProcessors: [
+            {
+              id: 'thread-creator',
+              processInputStep: async ({ sendStateSignal }) => {
+                earlySend = await sendStateSignal!({ cacheKey: 'early', contents: 'early' }).catch(error => error);
+                const createdAt = new Date();
+                await memory.saveThread({
+                  thread: {
+                    id: 'thread-1',
+                    resourceId: 'resource-1',
+                    title: 'Thread',
+                    metadata: {},
+                    createdAt,
+                    updatedAt: createdAt,
+                  },
+                });
+              },
+            },
+            ...lanes.map(id => ({
+              id,
+              computeStateSignal: () => ({ cacheKey: `${id}:v1`, contents: `${id} state` }),
+            })),
+          ],
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+
+        await r.runProcessInputStep({
+          messageList: new MessageList({ threadId: 'thread-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+
+        expect(String(earlySend)).toContain('could not load thread thread-1');
+        const thread = await memory.getThreadById({ threadId: 'thread-1' });
+        expect(Object.keys((thread?.metadata?.mastra as any)?.stateSignals ?? {}).sort()).toEqual([...lanes].sort());
       },
     );
 

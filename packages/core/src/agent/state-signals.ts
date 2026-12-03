@@ -397,14 +397,21 @@ export class StateSignalStepBatch {
   }
 
   /**
-   * The step's thread, read once. Resolves `null` when neither storage nor the request context
-   * has it. A failed read is not cached, so the next caller reads again.
+   * The step's thread, read once and shared by the step's processors. Resolves `null` when neither
+   * storage nor the request context has it. A failed or empty read is not cached, so the next
+   * caller reads again and finds a thread created later in the step.
    */
   getThread(): Promise<StorageThreadType | null> {
-    this.#load ??= this.#read().catch(error => {
-      this.#load = undefined;
-      throw error;
-    });
+    this.#load ??= this.#read().then(
+      thread => {
+        if (!thread) this.#load = undefined;
+        return thread;
+      },
+      error => {
+        this.#load = undefined;
+        throw error;
+      },
+    );
     return this.#load;
   }
 
