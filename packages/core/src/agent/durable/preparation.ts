@@ -45,7 +45,7 @@ import { modelSpanAttributes } from '../model-span-attributes';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { throwAgentRequestContextValidationError } from '../request-context-validation';
 import { SaveQueueManager } from '../save-queue';
-import { applyResolvedAgentScopes, incomingAgentScopes, resolveAgentScopes } from '../scopes';
+import { applyResolvedAgentScopes, getRunAgentScopes, incomingAgentScopes, resolveAgentScopes } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
 import { signalSpanAttributes } from '../signals';
 import { pendingSignalsStoreOf } from '../stored-signals';
@@ -710,10 +710,12 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // "held no scopes" (recorded [], re-supplied scopes are rejected) from a pre-upgrade
   // snapshot (key absent, supplied scopes are adopted). The live run context deliberately
   // omits the key when the run has no non-identity scopes, so only the persisted entries
-  // carry the empty marker.
-  if (!Array.isArray(requestContextEntriesSnapshot?.[MASTRA_SCOPES_KEY])) {
-    requestContextEntriesSnapshot = { ...requestContextEntriesSnapshot, [MASTRA_SCOPES_KEY]: [] };
-  }
+  // carry the empty marker. Persist the scopes Core trusts, not the raw key: every restore
+  // marks the persisted copy, so an input processor's write must not land in it.
+  requestContextEntriesSnapshot = {
+    ...requestContextEntriesSnapshot,
+    [MASTRA_SCOPES_KEY]: getRunAgentScopes(requestContext),
+  };
   if (requestVersions !== undefined) {
     const requestVersionsJson = boundedStringify(requestVersions);
     if (requestVersionsJson !== undefined) {
