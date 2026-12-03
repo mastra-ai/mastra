@@ -324,6 +324,10 @@ export async function publishStateSignal({
   return { skipped: false, signal: updatedSignal, stateId, version, tracking: nextTracking };
 }
 
+/**
+ * Publishes a state signal with {@link publishStateSignal}, then saves the whole thread with the
+ * signal's tracking through `memory.saveThread`. Skipped signals write nothing.
+ */
 export async function applyStateSignal({
   memory,
   resourceId,
@@ -367,7 +371,8 @@ async function getMemoryStore(memory: MastraMemory): Promise<MemoryStorage | und
   } catch {
     return undefined;
   }
-  return storage.getStore('memory');
+  // Optional calls: memory-like objects in tests and integrations may carry a partial storage.
+  return storage?.getStore?.('memory');
 }
 
 /**
@@ -499,8 +504,15 @@ export class StateSignalStepBatch {
       if (updated && !otherRow) return;
     }
 
+    // Read again so metadata another writer saved since the step's read is not overwritten.
+    const latest = await this.#memory.getThreadById({ threadId: thread.id });
+    const base = latest ? { ...thread, ...latest } : thread;
+    let metadata = base.metadata;
+    for (const [stateId, tracking] of Object.entries(changed)) {
+      metadata = setStateSignalMetadata(metadata, stateId, tracking);
+    }
     await this.#memory.saveThread({
-      thread: { ...thread, updatedAt: new Date() },
+      thread: { ...base, metadata, updatedAt: new Date() },
       memoryConfig: this.#memoryConfig,
     });
   }
