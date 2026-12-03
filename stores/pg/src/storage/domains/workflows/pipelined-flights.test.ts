@@ -379,4 +379,111 @@ describe.each([
       expect(steps?.first).toMatchObject({ output: 'kept' });
     });
   });
+
+  describe('a checkpoint', () => {
+    const checkpoint = (runId: string, extra: Partial<Parameters<WorkflowsStorage['writeWorkflowRunCheckpoint']>[0]>) =>
+      workflows.writeWorkflowRunCheckpoint({
+        workflowName,
+        runId,
+        header: header(runId),
+        steps: { first: succeeded('e1', 'new') },
+        state: { n: 2 },
+        ...extra,
+      });
+    const stateShared = async (runId: string) =>
+      (
+        await store.db.one<{ stateShared: boolean }>(
+          `SELECT "stateShared" FROM "${schemaName}".mastra_workflow_runs WHERE workflow_name = $1 AND run_id = $2`,
+          [workflowName, runId],
+        )
+      ).stateShared;
+
+    it('writes in two round trips: fence and upsert, then the entries with COMMIT', async () => {
+      const runId = await storedRun({ first: succeeded('e1', 'old') });
+      const { current } = await takenOver(runId);
+
+      expect(await tripsOf(() => checkpoint(runId, { fence: current }))).toEqual(expected([3, 3]));
+      const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
+      expect(steps?.first).toMatchObject({ output: 'new' });
+      expect(await workflows.loadWorkflowRunState({ workflowName, runId })).toEqual({ n: 2 });
+    });
+
+    it('writes nothing when expectedStatus rejects it, and sends no entries', async () => {
+      const runId = await storedRun({ first: succeeded('e1', 'old') }, 'success');
+
+      let result: unknown = 'not returned';
+      const trips = await tripsOf(async () => {
+        result = await checkpoint(runId, { expectedStatus: 'running' });
+      });
+
+      expect(result).toBeNull();
+      // BEGIN and the upsert, then COMMIT: no DELETE or INSERT of entries.
+      expect(trips).toEqual(expected([2, 1]));
+      expect(roundTrips(sent).at(-1)).toEqual(['COMMIT']);
+      expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('success');
+      const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
+      expect(steps?.first).toMatchObject({ output: 'old' });
+    });
+
+    describe('that builds on the state of another run', () => {
+      const baseRun = async () => {
+        const runId = `base-${randomUUID()}`;
+        const { lastSeq } = (await checkpoint(runId, { steps: {}, state: { n: 1 } }))!;
+        return { runId, stateBase: { workflowName, runId, seq: lastSeq } };
+      };
+
+      it('writes in three round trips: base lock and upsert, base update and check, then the entries', async () => {
+        const base = await baseRun();
+        const runId = `run-${randomUUID()}`;
+
+        const trips = await tripsOf(() => checkpoint(runId, { state: undefined, stateBase: base.stateBase }));
+
+        expect(trips).toEqual(expected([3, 2, 3]));
+        expect(await stateShared(base.runId)).toBe(true);
+        expect(await workflows.loadWorkflowRunState({ workflowName, runId })).toEqual({ n: 1 });
+      });
+
+      it('sends neither the base update nor the entries when expectedStatus rejects it', async () => {
+        const base = await baseRun();
+        const runId = await storedRun({}, 'success');
+
+        let result: unknown = 'not returned';
+        const trips = await tripsOf(async () => {
+          result = await checkpoint(runId, { state: undefined, stateBase: base.stateBase, expectedStatus: 'running' });
+        });
+
+        expect(result).toBeNull();
+        expect(trips).toEqual(expected([3, 1]));
+        expect(await stateShared(base.runId)).toBe(false);
+      });
+
+      it('rolls back when the version it builds on is not stored', async () => {
+        const base = await baseRun();
+        const runId = `run-${randomUUID()}`;
+
+        sent.length = 0;
+        const error = await rejection(
+          checkpoint(runId, { state: undefined, stateBase: { ...base.stateBase, seq: base.stateBase.seq + 5 } }),
+        );
+
+        expect(String((error as { cause?: unknown }).cause ?? error)).toMatch(/which is not stored/);
+        expect(sizes(roundTrips(sent))).toEqual(expected([3, 2, 1]));
+        expect(roundTrips(sent).at(-1)).toEqual(['ROLLBACK']);
+        expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
+        expect(await stateShared(base.runId)).toBe(false);
+      });
+    });
+
+    it("rejects a stale writer's checkpoint with one conflict and leaves the run unwritten", async () => {
+      const { stale } = await takenOver(`run-${randomUUID()}`);
+
+      sent.length = 0;
+      const { error, conflicts } = await inFenceScope(stale, () => checkpoint(stale.runId, {}));
+
+      expect(isRunFenceConflictError(error)).toBe(true);
+      expect(conflicts).toEqual([stale]);
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1]));
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId: stale.runId })).toBeNull();
+    });
+  });
 });
