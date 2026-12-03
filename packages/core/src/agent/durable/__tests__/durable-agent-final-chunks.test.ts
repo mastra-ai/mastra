@@ -180,7 +180,9 @@ async function runOnWorker(
   };
   const a = instance('A');
   await a.startWorkers();
-  await instance('B').startWorkers();
+  const b = instance('B');
+  await b.startWorkers();
+  const agentB = b.getAgent('final-chunks-agent');
 
   const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
   const tail = await tailRunStream(pubsub, runId);
@@ -201,11 +203,11 @@ async function runOnWorker(
   await stopped;
   if (until) {
     await vi.waitFor(() => expect(until(tail, chunks)).toBe(true), { timeout: 15_000 });
-    return { chunks, full: undefined, tail, agentA, runId };
+    return { chunks, full: undefined, tail, agentA, agentB, runId };
   }
   await read;
   const full = await output.getFullOutput().catch(error => ({ error, text: undefined }));
-  return { chunks, full, tail, agentA, runId };
+  return { chunks, full, tail, agentA, agentB, runId };
 }
 
 const lookup = createTool({
@@ -541,6 +543,255 @@ describe('the goal step on a worker that executed no other step of the run', () 
     const errors = chunks.filter(chunk => chunk.type === 'error');
     expect(errors).toHaveLength(1);
     expect(JSON.stringify(errors[0])).toContain('Failed to rebuild processor pipeline');
+  }, 30_000);
+});
+
+/** An output processor that records every chunk it sees, per instance, data parts included. */
+function counting(seen: Array<{ host: string; type: string }>, host: string, hooks: Partial<OutputProcessor> = {}) {
+  return {
+    id: 'counting',
+    processDataParts: true,
+    processOutputStream: async ({ part }) => {
+      seen.push({ host, type: part.type });
+      return part;
+    },
+    ...hooks,
+  } satisfies OutputProcessor;
+}
+
+/**
+ * Each of `types` reached the caller, passed the output processors exactly as often as the caller read
+ * it, whichever instance produced it, and crossed the run stream marked.
+ */
+function expectProcessedOnce(
+  types: string[],
+  { seen, chunks, tail }: { seen: Array<{ type: string }>; chunks: ChunkType<any>[]; tail: AgentStreamEvent<any>[] },
+) {
+  for (const type of types) {
+    const read = chunks.filter(chunk => chunk.type === type).length;
+    expect(read, `${type} read`).toBeGreaterThan(0);
+    expect(seen.filter(entry => entry.type === type).length, `${type} processed`).toBe(read);
+    const published = tail.filter(event => event.data?.type === type);
+    expect(published.length, `${type} published`).toBeGreaterThan(0);
+    expect(
+      published.every(event => event.outputProcessed),
+      `${type} marked`,
+    ).toBe(true);
+  }
+}
+
+/** Each of `types` crossed the run stream marked and passed no output processor, as on plain. */
+function expectFinalUnprocessed(
+  types: string[],
+  { seen, tail }: { seen: Array<{ type: string }>; tail: AgentStreamEvent<any>[] },
+) {
+  for (const type of types) {
+    const published = tail.filter(event => event.data?.type === type);
+    expect(published.length, `${type} published`).toBeGreaterThan(0);
+    expect(
+      published.every(event => event.outputProcessed),
+      `${type} marked`,
+    ).toBe(true);
+    expect(
+      seen.filter(entry => entry.type === type),
+      `${type} processed`,
+    ).toEqual([]);
+  }
+}
+
+describe('each chunk a worker produces is processed once', () => {
+  // Data a processor hook writes and what a tool writes go through plain's outputWriter, which runs the
+  // output processors. On B they must be processed there, once, and not again by A's reader.
+  it('data written by processor hooks and by a tool on the worker', async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    const { chunks, full, tail } = await runOnWorker((host, gate) => ({
+      model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+      tools: {
+        lookup: createTool({
+          id: 'lookup',
+          description: 'Look up the city.',
+          inputSchema: z.object({}),
+          execute: async (_input, context) => {
+            await context?.writer?.custom({ type: 'data-tool-note', data: { host } });
+            return { city: 'Paris' };
+          },
+        }),
+      },
+      // processToolResult needs a live message list, which a cold tool step lacks, so its writer is not
+      // reached on B; processOutputStep runs in B's model step.
+      outputProcessors: [
+        counting(seen, host, {
+          processOutputStep: async ({ writer, messageList }) => {
+            if (host === 'B') await writer?.custom({ type: 'data-step-note', data: { host } });
+            return messageList;
+          },
+        }),
+      ],
+    }));
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A', 'B']);
+    expectProcessedOnce(['data-tool-note', 'data-step-note'], { seen, chunks, tail });
+    for (const type of ['data-tool-note', 'data-step-note']) {
+      expect(
+        seen.filter(entry => entry.type === type).every(entry => entry.host === 'B'),
+        type,
+      ).toBe(true);
+    }
+  }, 30_000);
+
+  // Plain sends an approval prompt through outputWriter: a processor may rewrite or drop it.
+  it.each([{ drop: false }, { drop: true }])(
+    'an approval prompt the worker produces, dropped by a processor: $drop',
+    async ({ drop }) => {
+      const modelCalls: string[] = [];
+      const seen: Array<{ host: string; type: string }> = [];
+      const { chunks, tail, agentB, runId } = await runOnWorker(
+        (host, gate, { storage }) => ({
+          model: scriptedModel(modelCalls, host, { toolName: 'approve', answer: 'Done.', handover: gate }),
+          // The resume finds the parked call in memory and acknowledges it with tool-call-resumed.
+          memory: new MockMemory({ storage }),
+          tools: {
+            approve: createTool({
+              id: 'approve',
+              description: 'Needs approval.',
+              inputSchema: z.object({}),
+              requireApproval: true,
+              execute: async () => ({ approved: true }),
+            }),
+          },
+          outputProcessors: [
+            {
+              ...counting(seen, host),
+              processOutputStream: async ({ part }) => {
+                seen.push({ host, type: part.type });
+                return drop && part.type === 'tool-call-approval' ? null : part;
+              },
+            } satisfies OutputProcessor,
+          ],
+        }),
+        { memory: THREAD, requireToolApproval: true },
+        { until: tail => tail.some(event => event.type === AgentStreamEventTypes.SUSPENDED) },
+      );
+
+      // B produced the prompt and ran the processor on it once; A's reader did not run it again.
+      expect(seen.filter(entry => entry.type === 'tool-call-approval')).toEqual([
+        { host: 'B', type: 'tool-call-approval' },
+      ]);
+      if (drop) {
+        expect(tail.filter(event => event.data?.type === 'tool-call-approval')).toEqual([]);
+        expect(chunks.filter(chunk => chunk.type === 'tool-call-approval')).toEqual([]);
+        return;
+      }
+      await vi.waitFor(() => expect(chunks.some(chunk => chunk.type === 'tool-call-approval')).toBe(true));
+      expectProcessedOnce(['tool-call-approval'], { seen, chunks, tail });
+
+      // A resume of a call another process parked publishes no tool-call-resumed (a gap that predates
+      // this change); agent-stream parity covers that chunk in one process.
+      const resumed = await vi.waitFor(() => agentB.approveToolCall({ runId, toolCallId: 'call-1', memory: THREAD }));
+      const resumedChunks: ChunkType<any>[] = [];
+      for await (const chunk of (resumed.output ?? resumed).fullStream) resumedChunks.push(chunk);
+      expectProcessedOnce(['tool-result'], { seen, chunks: resumedChunks, tail });
+    },
+    30_000,
+  );
+
+  // A processor's tripwire goes out past the processors on plain, so readers must not process it again.
+  it('a tripwire a processor raises on the worker', async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    const { chunks, tail } = await runOnWorker((host, gate) => ({
+      model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'Unreachable.', handover: gate }),
+      tools: { lookup },
+      // Rejects B's model step before its model call.
+      inputProcessors: [
+        {
+          id: 'reject-on-worker',
+          processInputStep: async ({ abort }) => {
+            if (host === 'B') abort('This step is not allowed');
+          },
+        },
+      ],
+      outputProcessors: [counting(seen, host)],
+    }));
+
+    expect(modelCalls).toEqual(['A']);
+    expect(chunks.filter(chunk => chunk.type === 'tripwire')).toHaveLength(1);
+    expectFinalUnprocessed(['tripwire'], { seen, tail });
+  }, 30_000);
+
+  // Signals the loop drains between steps go out past the processors on plain.
+  it('a signal the loop drains on the worker', async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    let toolEntered!: () => void;
+    const toolStarted = new Promise<void>(resolve => (toolEntered = resolve));
+    let releaseTool!: () => void;
+    const toolReleased = new Promise<void>(resolve => (releaseTool = resolve));
+    const run = runOnWorker(
+      (host, gate, { storage }) => ({
+        model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+        memory: new MockMemory({ storage }),
+        tools: {
+          lookup: createTool({
+            id: 'lookup',
+            description: 'Look up the city.',
+            inputSchema: z.object({}),
+            // Held on B until the test has sent a signal, so the loop drains it after this step.
+            execute: async () => {
+              toolEntered();
+              await toolReleased;
+              return { city: 'Paris' };
+            },
+          }),
+        },
+        outputProcessors: [counting(seen, host)],
+      }),
+      { memory: THREAD },
+      {
+        before: async agent => {
+          void toolStarted.then(async () => {
+            await agent.sendSignal(
+              { type: 'user-message', contents: 'Also check Lyon' },
+              { threadId: THREAD.thread, resourceId: THREAD.resource },
+            );
+            releaseTool();
+          });
+        },
+      },
+    );
+    const { full, tail } = await run;
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A', 'B']);
+    expectFinalUnprocessed(['data-user-message'], { seen, tail });
+  }, 30_000);
+
+  // Goal and completion-check status chunks go out past the processors on plain.
+  it('the goal and completion check on the worker', async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    const { full, tail } = await runOnWorker(
+      (host, gate, { storage }) => ({
+        model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+        memory: new MockMemory({ storage }),
+        goal: passingGoal(),
+        // Agent defaults, so a worker that did not prepare the run restores the policy.
+        defaultOptions: {
+          isTaskComplete: {
+            scorers: [{ id: 'complete', name: 'Complete', run: async () => ({ score: 1, reason: 'Done' }) } as any],
+          },
+        },
+        outputProcessors: [counting(seen, host)],
+      }),
+      { memory: THREAD },
+      { before: setObjective },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A']);
+    expectFinalUnprocessed(['goal', 'is-task-complete'], { seen, tail });
   }, 30_000);
 });
 

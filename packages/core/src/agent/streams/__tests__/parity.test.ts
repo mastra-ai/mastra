@@ -312,10 +312,14 @@ describe('durable steps publish every chunk of their run final', () => {
     getMock().resetMatchCounts();
     const pubsub = new RecordingPubSub();
     let rejected = false;
+    const seen: string[] = [];
     const passThrough = {
       id: 'pass-through',
       processDataParts: true,
-      processOutputStream: async ({ part }: { part: any }) => part,
+      processOutputStream: async ({ part }: { part: any }) => {
+        seen.push(part.type);
+        return part;
+      },
       // Rejects the first answer once, so the retried attempt starts with a feedback signal.
       processOutputStep: async ({ abort, messageList }: { abort: any; messageList: any }) => {
         if (!rejected) {
@@ -400,6 +404,8 @@ describe('durable steps publish every chunk of their run final', () => {
       .map(e => (e.data as any)?.type)
       .filter(type => type !== 'start' && type !== 'step-finish');
     expect(unmarked).toEqual([]);
+    // Plain enqueues these past the processors, so no reader or producer runs them.
+    for (const type of ['tool-call-resumed', 'data-signal']) expect(seen, type).not.toContain(type);
     pubsub.close();
   });
 });
