@@ -8036,7 +8036,8 @@ export class Mastra<
   /**
    * @internal Registers what a workflow event may need on this instance: the durable loop
    * workflow of every agent added so far, and the experiment workflow for experiment events.
-   * Workers that process this instance's events with their own processor call it before each event.
+   * Workers that process this instance's events with their own processor call it before each event;
+   * it does the same setup handleWorkflowEvent does.
    */
   async __prepareWorkflowEvent(event: Event): Promise<void> {
     this.#initializeDurableAgents();
@@ -8067,10 +8068,15 @@ export class Mastra<
    */
   public async handleWorkflowEvent(event: Event): Promise<{ ok: true } | { ok: false; retry: boolean }> {
     try {
-      await this.__prepareWorkflowEvent(event);
+      this.#initializeDurableAgents();
     } catch (error) {
-      this.#logger.error('Failed to prepare workflow event', { error });
+      this.#logger.error('Failed to initialize durable agents for workflow event', { error });
       return { ok: false, retry: true };
+    }
+    // A process that never started the experiment (e.g. one handling a pushed
+    // event per request) still has to resolve the experiment workflow.
+    if (event.data?.workflowId === EXPERIMENT_WORKFLOW_ID) {
+      await this.__ensureExperimentWorkflow();
     }
     if (!this.#workflowEventProcessor) {
       this.#workflowEventProcessor = new WorkflowEventProcessor({ mastra: this });
