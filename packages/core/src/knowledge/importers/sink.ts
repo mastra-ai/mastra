@@ -1338,33 +1338,36 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     if (!waiting.length) return { left: 0, settled: 0 };
     if (linkBudget <= 0 || Date.now() >= budget.until) return { left: waiting.length, settled: 0 };
     budget.onStart?.();
-    // A batch at a time, while the slice has time: the rest keep waiting for a later flush.
-    const now: string[] = [];
-    const pages: KnowledgePage[] = [];
-    for (let i = 0; i < Math.min(waiting.length, linkBudget); i += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
-      if (i > 0 && Date.now() >= budget.until) break;
-      const batch = waiting.slice(i, Math.min(i + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES, linkBudget));
-      pages.push(...(await input.storage.getPages({ ids: batch, read: 'all' })));
-      now.push(...batch);
+    // A batch at a time, read and re-resolved, while the slice has time: the rest keep waiting.
+    let done = 0;
+    const deferred: string[] = [];
+    while (done < Math.min(waiting.length, linkBudget)) {
+      if (done > 0 && Date.now() >= budget.until) break;
+      const batch = waiting.slice(done, Math.min(done + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES, linkBudget));
+      const pages = await input.storage.getPages({ ids: batch, read: 'all' });
+      // A waiting page that's gone since keeps no links, as in the repair itself.
+      const found = new Set(pages.map(page => page.id));
+      const gone = batch.filter(id => !found.has(id));
+      if (gone.length) {
+        await input.storage.applyPageWrites!({
+          writes: gone.map(pageId => ({ op: 'replace-links' as const, pageId, links: [] })),
+        });
+      }
+      const repaired = await repairKnowledgeLinks(
+        input.storage,
+        { synced: pages, refreshed: [] },
+        { limit: linkBudget - done },
+      );
+      // The batch is within the budget, so nothing comes back deferred today; keep any that would.
+      deferred.push(...repaired.deferred);
+      done += batch.length;
     }
-    // A waiting page that's gone since keeps no links, as in the repair itself.
-    const found = new Set(pages.map(page => page.id));
-    const gone = now.filter(id => !found.has(id));
-    for (let i = 0; i < gone.length; i += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
-      await input.storage.applyPageWrites!({
-        writes: gone
-          .slice(i, i + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES)
-          .map(pageId => ({ op: 'replace-links' as const, pageId, links: [] })),
-      });
-    }
-    const repaired = await repairKnowledgeLinks(input.storage, { synced: pages, refreshed: [] }, { limit: linkBudget });
-    linkBudget -= now.length;
-    // The batch is within the budget, so nothing comes back deferred today; keep any that would.
-    const left = [...repaired.deferred, ...waiting.slice(now.length)];
+    linkBudget -= done;
+    const left = [...deferred, ...waiting.slice(done)];
     await input.importers.setState(binding.id, {
       [KNOWLEDGE_IMPORT_LINKS_PENDING_KEY]: left.length ? JSON.stringify(left) : '',
     });
-    return { left: left.length, settled: now.length };
+    return { left: left.length, settled: done };
   }
 
   /**

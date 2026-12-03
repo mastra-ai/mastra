@@ -331,4 +331,25 @@ describe('importer link repair past one flush', () => {
     expect(settled).toMatchObject({ pending: true, linksPending: 150 });
     expect(await stillHome()).toBe(150);
   });
+
+  it('starts no new batch of waiting linking pages once the settle slice runs out of time re-resolving one', async () => {
+    const { storage, start, first, stillHome } = await renamedWithLinkers({}, 1_250);
+    expect(await first.finish()).toMatchObject({ chain: true });
+    const second = await start();
+    // The settle window runs out while the slice rewrites the links of its first batch.
+    const realNow = Date.now.bind(Date);
+    let late = false;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + (late ? 11_000 : 0));
+    const applyPageWrites = storage.applyPageWrites!.bind(storage);
+    const writes = vi.spyOn(storage, 'applyPageWrites').mockImplementation(async input => {
+      const result = await applyPageWrites(input);
+      if (input.writes.some(write => write.op === 'replace-links')) late = true;
+      return result;
+    });
+    const settled = await second.flush([]);
+    clock.mockRestore();
+    writes.mockRestore();
+    expect(settled).toMatchObject({ pending: true, linksPending: 150 });
+    expect(await stillHome()).toBe(150);
+  });
 });
