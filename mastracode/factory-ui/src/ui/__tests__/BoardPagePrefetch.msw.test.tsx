@@ -41,7 +41,9 @@ function recordBoardReads() {
     if (request.method === 'GET' && pathname.startsWith(API)) paths.push(pathname.slice(API.length));
   };
   server.events.on('request:start', record);
-  onTestFinished(() => void server.events.removeListener('request:start', record));
+  onTestFinished(() => {
+    server.events.removeListener('request:start', record);
+  });
   return paths;
 }
 

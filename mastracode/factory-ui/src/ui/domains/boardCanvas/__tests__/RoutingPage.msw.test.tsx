@@ -651,6 +651,26 @@ describe('Routing page: Not routed', () => {
     expect(screen.getByRole('button', { name: 'Load more' })).toBeVisible();
   });
 
+  it('when Load more fails, then the card says the items didn’t load', async () => {
+    serveRules({ rules: [] });
+    server.use(
+      http.get(`${PROJECT_URL}/intake/not-routed`, ({ request }) =>
+        new URL(request.url).searchParams.get('cursor')
+          ? HttpResponse.json({ error: 'internal', message: 'Boom' }, { status: 500 })
+          : HttpResponse.json({
+              notRouted: [decision({ id: 'd-1', title: 'Crash on start' })],
+              nextCursor: 'c-1',
+              canEdit: true,
+            } satisfies IntakeNotRoutedResponse),
+      ),
+    );
+    const user = userEvent.setup();
+    renderRouting(`${ROUTING}#not-routed`);
+
+    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('Items not routed didn’t load.')).toBeVisible();
+  });
+
   it('when routing again fails, then it says why', async () => {
     serveRules({ rules: [] });
     serveNotRouted([

@@ -5,10 +5,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { releaseBoard } from '../../e2e/ui/board-catalog';
 import { server } from '../../e2e/ui/msw-server';
 import { renderHookWithProviders, waitForMutationsIdle } from '../../e2e/ui/render';
-import { useBoardComposer, useCardMoves } from '@mastra/playground-ui/domains/factory';
+import { boardPhasesRequestFromSearch, useBoardComposer, useCardMoves } from '@mastra/playground-ui/domains/factory';
 import type { BoardKind } from '@mastra/playground-ui/domains/factory';
+import { useBoardContent } from '@mastra/react/hooks/factory';
+import type { BoardContentWrites } from '@mastra/react/hooks/factory';
 import { MemoryRouter } from 'react-router';
-import { useBoardWrites } from '../ui/pages/board/useBoardWrites';
 import { useRouterBoardNavigation } from '../ui/pages/board/useRouterBoardNavigation';
 import type { WorkItem } from '@internal/factory-contract';
 
@@ -36,10 +37,16 @@ const item: WorkItem = {
 };
 const wireItem = { ...item, factoryProjectId: 'fp-1', externalSource: null };
 
+/** The writes a host passes the release board. */
+function useReleaseWrites(): BoardContentWrites {
+  const request = { phases: boardPhasesRequestFromSearch('release', new URLSearchParams())!, deepen: () => false };
+  return useBoardContent('fp-1', 'release', request, undefined).actions;
+}
+
 /** A board's moves on `item`, sent through the host's writes. */
 function useMoves(kind: BoardKind) {
-  const { writes } = useBoardWrites('fp-1', undefined);
-  return useCardMoves({ boards: [releaseBoard], kind, items: [item], transition: writes.transition });
+  const { transition } = useReleaseWrites();
+  return useCardMoves({ boards: [releaseBoard], kind, items: [item], transition });
 }
 
 describe('custom board operations', () => {
@@ -95,9 +102,7 @@ describe('custom board operations', () => {
         return HttpResponse.json({ workItem: wireItem });
       }),
     );
-    const { result } = renderHookWithProviders(() =>
-      useBoardComposer(releaseBoard, useBoardWrites('fp-1', undefined).writes),
-    );
+    const { result } = renderHookWithProviders(() => useBoardComposer(releaseBoard, useReleaseWrites()));
     await act(() => result.current.submit('queued', item.title));
     expect(body).toEqual({ board: 'release', title: item.title });
   });

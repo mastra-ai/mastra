@@ -61,7 +61,11 @@ const INCLUDED_STATUS: ProviderConnection['status'] = {
 /** Mastra Gateway, connected by the host for every agent: no actions, nothing to configure. */
 export function IncludedGatewayRow() {
   return (
-    <ConnectedRow icon={<ProviderIcon provider="mastra" />} title={providerDisplayName('mastra')} status={INCLUDED_STATUS} />
+    <ConnectedRow
+      icon={<ProviderIcon provider="mastra" />}
+      title={providerDisplayName('mastra')}
+      status={INCLUDED_STATUS}
+    />
   );
 }
 
@@ -135,7 +139,13 @@ export function ProviderListRoot({
   return (
     <div className="flex flex-col gap-1">
       <ListHeading label="Providers" description={audience}>
-        <Button size="icon-sm" variant="ghost" tooltip="Add provider" disabled={readOnly} onClick={() => setAddOpen(true)}>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          tooltip="Add provider"
+          disabled={readOnly}
+          onClick={() => setAddOpen(true)}
+        >
           <IconPlusMedium />
         </Button>
       </ListHeading>

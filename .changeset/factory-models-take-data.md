@@ -39,7 +39,15 @@ if (!list.data) return <ProviderList.Error error={list.error} onRetry={list.retr
 
 - `ModelPackList` no longer takes `saving` or `error`. It shows its own saving state while `onSave` runs, and the message of the error `onSave` rejects with. To word a failure differently, reject with your own `Error`.
 - `ModelRoutingView` takes the saved `scope` and `onChangeScope(scope) => Promise`, plus a `confirmChange` slot to ask before saving. `loading`, `pending`, `error`, `onPickScope`, `providersSkeleton` and `children` are gone. Render `ModelRoutingView.Skeleton` (with a `providers` slot) while the routing loads, and `ModelRoutingView.Error` when it failed. `ModelRoutingSwitch` no longer takes `pending`.
-- In the settings host, `models.routing` is now a slot: render `ModelRoutingView` or one of its parts there.
+- In the settings host, `models.routing` is now a `ReactNode` slot instead of the view's props object: wrap what you passed in `<ModelRoutingView scope="user" personal={…} factory={…} />`.
+
+```tsx
+// Before
+<FactorySettingsModels routing={{ personal, factory }} voice={voice} />;
+
+// After
+<FactorySettingsModels routing={<ModelRoutingView scope="user" personal={personal} factory={factory} />} voice={voice} />;
+```
 
 ```tsx
 // Before
@@ -54,5 +62,5 @@ if (!list.data) return <ProviderList.Error error={list.error} onRetry={list.retr
 - New `queryOptions` factories: `customProvidersQueryOptions(web)` and `mastraGatewayCreditsQueryOptions(web)`, beside `providersQueryOptions(web)`. These reads no longer pass the query's abort signal, so a route loader's prefetch is never cancelled under the page that reuses it.
 - `prefetchProviderSettings(queryClient, web)` prefetches the providers and the custom endpoints together.
 - `useProviderList()` and `useProviderListWithCustomEndpoints()` return what a provider list shows and does: `isPending`, `error`, `retry` (reads again what failed), `data` (`providers`, `orgKeyAdmin`, and `customProviders` for the second) and the write `actions`.
-- `useProviderCredentialActions()` and `useCustomProviderActions()` return the writes as promise actions for the components above Their types are exported as `ProviderCredentialActions` and `CustomProviderActions`, and the list hooks' as `ProviderListState` and `ProviderListWithCustomEndpointsState`.
+- `useProviderCredentialActions()` and `useCustomProviderActions()` return the writes as promise actions for the components above. Their types are exported as `ProviderCredentialActions` and `CustomProviderActions`, and the list hooks' as `ProviderListState` and `ProviderListWithCustomEndpointsState`.
 - `useCustomProviderSavePending` is removed. Track a custom endpoint save with `CustomProviderForm`'s `onSavingChange`.

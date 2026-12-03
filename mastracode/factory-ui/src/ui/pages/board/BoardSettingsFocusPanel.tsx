@@ -1,21 +1,8 @@
-import {
-  useBoardCatalog,
-  useIntakeDryRunPreview,
-  useIntakeDryRunQuery,
-  useIntakeOrderQuery,
-  useIntakeRoutesQuery,
-  useIntakeRouteWriter,
-  useIntakeTest,
-  useIntakeTestQuery,
-  useSkippedRulesQuery,
-} from '@mastra/react/hooks/factory';
-import { RulePanel, TestPanel } from '@mastra/playground-ui/domains/factory';
-import type { CanvasFocus } from '@mastra/playground-ui/domains/factory';
+import { useIntakeRuleFocus, useIntakeTestFocus } from '@mastra/react/hooks/factory';
+import { CanvasFocusPanel, RulePanel, TestPanel } from '@mastra/playground-ui/domains/factory';
+import type { CanvasFocus, RuleFocusTarget, TestFocusTarget } from '@mastra/playground-ui/domains/factory';
 
-/**
- * The side panel for what a board's settings or routing focuses: a rule, a new rule, or an item tested against the
- * rules. Reads what each panel draws and picks its loading, failed or loaded part.
- */
+/** The side panel for what a board's settings or routing focuses, each panel's part picked from its reads. */
 export function BoardSettingsFocusPanel({
   factoryId,
   boardId,
@@ -29,40 +16,14 @@ export function BoardSettingsFocusPanel({
   onFocus: (focus: CanvasFocus) => void;
   onClose: () => void;
 }) {
-  if ('rule' in focus) {
-    return (
-      <RuleFocusPanel
-        key={focus.rule}
-        factoryId={factoryId}
-        boardId={boardId}
-        focus={{ rule: focus.rule }}
-        backTo={focus.test}
-        onFocus={onFocus}
-        onClose={onClose}
-      />
-    );
-  }
-  if ('newRule' in focus) {
-    const { on, into, board } = focus.newRule;
-    return (
-      <RuleFocusPanel
-        key={`new:${on ?? ''}:${into ?? ''}:${board ?? ''}`}
-        factoryId={factoryId}
-        boardId={boardId}
-        focus={focus}
-        onFocus={onFocus}
-        onClose={onClose}
-      />
-    );
-  }
   return (
-    <TestFocusPanel
-      key={focus.test}
-      factoryId={factoryId}
-      boardId={boardId}
-      subject={focus.test}
-      onEditRule={rule => onFocus({ rule, test: focus.test })}
-      onClose={onClose}
+    <CanvasFocusPanel
+      focus={focus}
+      onFocus={onFocus}
+      rule={target => (
+        <RuleFocusPanel factoryId={factoryId} boardId={boardId} target={target} onFocus={onFocus} onClose={onClose} />
+      )}
+      test={target => <TestFocusPanel factoryId={factoryId} boardId={boardId} target={target} onClose={onClose} />}
     />
   );
 }
@@ -70,74 +31,39 @@ export function BoardSettingsFocusPanel({
 function RuleFocusPanel({
   factoryId,
   boardId,
-  focus,
-  backTo,
+  target,
   onFocus,
   onClose,
 }: {
   factoryId: string;
   boardId: string;
-  focus: { rule: string } | { newRule: { on?: string; into?: string; board?: string } };
-  backTo?: string;
+  target: RuleFocusTarget;
   onFocus: (focus: CanvasFocus) => void;
   onClose: () => void;
 }) {
-  const routes = useIntakeRoutesQuery(factoryId);
-  const boards = useBoardCatalog(factoryId);
-  const order = useIntakeOrderQuery(factoryId).data;
-  const skipped = useSkippedRulesQuery(factoryId).data;
-  const dryRun = useIntakeDryRunQuery(factoryId).data;
-  const retestWas = useIntakeTestQuery(factoryId, backTo).data;
-  const onWrite = useIntakeRouteWriter(factoryId);
-  const preview = useIntakeDryRunPreview(factoryId);
-  const retest = useIntakeTest(factoryId);
+  const rule = useIntakeRuleFocus(factoryId, target.backTo);
 
-  const failed = routes.error ?? boards.error;
-  if (failed) return <RulePanel.Error error={failed} onClose={onClose} />;
-  if (!routes.data || !boards.data) return <RulePanel.Skeleton onClose={onClose} />;
+  if (rule.status === 'error') return <RulePanel.Error error={rule.error} onClose={onClose} />;
+  if (rule.status === 'pending') return <RulePanel.Skeleton onClose={onClose} />;
   return (
-    <RulePanel
-      boardId={boardId}
-      focus={focus}
-      backTo={backTo}
-      rules={routes.data}
-      boards={boards.data}
-      surroundings={{ order, skipped, dryRun, retestWas }}
-      onWrite={onWrite}
-      onPreview={preview.mutateAsync}
-      onRetest={retest.mutateAsync}
-      onFocus={onFocus}
-      onClose={onClose}
-    />
+    <RulePanel boardId={boardId} {...target} {...rule.data} {...rule.actions} onFocus={onFocus} onClose={onClose} />
   );
 }
 
 function TestFocusPanel({
   factoryId,
   boardId,
-  subject,
-  onEditRule,
+  target,
   onClose,
 }: {
   factoryId: string;
   boardId: string;
-  subject: string;
-  onEditRule: (routeId: string) => void;
+  target: TestFocusTarget;
   onClose: () => void;
 }) {
-  const test = useIntakeTestQuery(factoryId, subject);
-  const boards = useBoardCatalog(factoryId).data;
+  const test = useIntakeTestFocus(factoryId, target.subject);
 
-  if (test.error) return <TestPanel.Error subject={subject} error={test.error} onClose={onClose} />;
-  if (!test.data) return <TestPanel.Skeleton subject={subject} onClose={onClose} />;
-  return (
-    <TestPanel
-      boardId={boardId}
-      subject={subject}
-      result={test.data}
-      boards={boards ?? []}
-      onEditRule={onEditRule}
-      onClose={onClose}
-    />
-  );
+  if (test.status === 'error') return <TestPanel.Error subject={target.subject} error={test.error} onClose={onClose} />;
+  if (test.status === 'pending') return <TestPanel.Skeleton subject={target.subject} onClose={onClose} />;
+  return <TestPanel boardId={boardId} {...target} {...test.data} onClose={onClose} />;
 }

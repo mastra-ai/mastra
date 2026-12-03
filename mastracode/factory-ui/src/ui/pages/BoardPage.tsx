@@ -66,27 +66,21 @@ function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) 
       />
     );
   }
-  return <InstalledBoard factory={factory} definition={definition} boards={catalog.data} />;
+  return <InstalledBoard factory={factory} definition={definition} />;
 }
 
-interface InstalledBoardProps {
-  factory: FactoryProject;
-  definition: InstalledBoardInfo;
-  boards: readonly InstalledBoardInfo[];
-}
-
-function InstalledBoard(props: InstalledBoardProps) {
+function InstalledBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
   // Before the host's hooks: a board without a repository reads none of its sources.
-  if (props.factory.repositories.length === 0) return <ConnectRepositoryEmptyState factoryId={props.factory.id} />;
-  return <LinkedBoard {...props} />;
+  if (factory.repositories.length === 0) return <ConnectRepositoryEmptyState factoryId={factory.id} />;
+  return <LinkedBoard factory={factory} definition={definition} />;
 }
 
-function LinkedBoard({ factory, definition, boards }: InstalledBoardProps) {
+function LinkedBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
   const kind = definition.id;
   const navigation = useRouterBoardNavigation(factory.id, kind);
   return (
     <BoardNavigationProvider value={navigation}>
-      <HostedBoard key={`${factory.id}:${kind}`} factory={factory} definition={definition} boards={boards} />
+      <HostedBoard key={`${factory.id}:${kind}`} factory={factory} definition={definition} />
     </BoardNavigationProvider>
   );
 }

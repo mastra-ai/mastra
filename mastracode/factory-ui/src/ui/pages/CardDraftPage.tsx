@@ -3,6 +3,7 @@ import { Notice } from '@mastra/playground-ui/components/Notice';
 import { CardDraftView } from '@mastra/playground-ui/domains/factory/card-session';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { useDraftCard, useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
+import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { ConfigurationErrorNotice, DraftStart } from '../domains/chat/components/DraftStart';
 import { EmptyThreadState } from '../domains/chat/components/EmptyThreadState';
@@ -28,6 +29,10 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
     sessionRepository.error || sessionRepository.isPlaceholderData ? undefined : sessionRepository.data,
   );
   const viewerId = useFactoryAuth().data?.user?.userId;
+  // The card this page last drew. Once the started thread owns the route, the conversation stays
+  // mounted on it, even when a later read finds the card gone.
+  const [shownItem, setShownItem] = useState(item);
+  if (item && item !== shownItem) setShownItem(item);
 
   // While the route is the card's draft, this page picks what shows; once the started thread owns
   // the route, the view stays mounted on the card it already has, so the transcript does too.
@@ -48,11 +53,12 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
     }
     if (!factory) return <CardDraftView.Skeleton />;
   }
-  if (!item) return <CardDraftView.Skeleton />;
+  const viewItem = routedWorkItemId ? item : (item ?? shownItem);
+  if (!viewItem) return <CardDraftView.Skeleton />;
 
   return (
     <CardDraftView
-      item={item}
+      item={viewItem}
       board={board}
       start={draftStart}
       viewerId={viewerId}
