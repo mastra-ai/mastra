@@ -196,25 +196,18 @@ jobs:
     name: New packages exist on npm
     runs-on: starsling-ubuntu-24.04-2
     timeout-minutes: 10
+    # No id-token: write (so no StarSling git mirror): with it, npm in the publish tests tries a
+    # trusted-publishing token exchange against the fake registry. This runner has no Disks anyway.
     permissions:
       contents: read
-      # Mounts the StarSling git mirror.
-      id-token: write
 
     steps:
-      # The PR merge commit and its parents: enough to diff a PR into main or 0.x. Keep the
-      # inputs plain so the StarSling git mirror below applies.
+      # The PR merge commit and its parents: enough to diff a PR into main or 0.x.
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         with:
           fetch-depth: 2
           persist-credentials: false
-
-      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
-      - name: Speed up checkout with the StarSling git mirror
-        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
-        with:
-          git-mirror: true
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
