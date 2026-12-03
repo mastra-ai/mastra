@@ -4,6 +4,7 @@ import type { KnowledgeStorage, KnowledgeSequencesStorage } from '../../storage/
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
+import { KnowledgeSchemaRuntime } from '../schema-runtime';
 import { agentRunContext } from './agent-run-context';
 
 type Result = Record<string, any>;
@@ -114,6 +115,90 @@ describe('knowledge_sequence: agents write their own items', () => {
     );
     sequences.getSequence = getSequence;
     expect((await sequences.listItems({ sequenceId: mine.id, read: 'all' as never, limit: 10 })).items).toEqual([]);
+  });
+
+  it('refuses an edit when the item stops being the agent’s between the ownership check and the write', async () => {
+    const log = await sequence('Deploys');
+    const { item } = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'mine' });
+    const getItem = sequences.getItem.bind(sequences);
+    let taken = false;
+    // An importer rewrites the record right after the tool read it and checked who wrote it.
+    sequences.getItem = async input => {
+      const found = await getItem(input);
+      if (!taken && found) {
+        taken = true;
+        await sequences.upsertItem({
+          sequenceId: log.id,
+          externalId: item.externalId,
+          occurredAt: new Date(item.occurredAt),
+          editedAt: new Date(Date.now() + 1000),
+          body: 'imported',
+          writtenBy: 'importer:slack',
+          resolvedSchema: null,
+        });
+      }
+      return found;
+    };
+    await expect(
+      sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: 2, body: 'hijack' }),
+    ).rejects.toThrow(/not found/i);
+    sequences.getItem = getItem;
+    const [stored] = (await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items;
+    expect(stored).toMatchObject({ writtenBy: 'importer:slack', body: 'imported', version: 2 });
+  });
+
+  it('refuses a reply when its root is removed between the check and the write', async () => {
+    const log = await sequence('Deploys');
+    const root = (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'root' })).item;
+    const getItem = sequences.getItem.bind(sequences);
+    let removed = false;
+    sequences.getItem = async input => {
+      const found = await getItem(input);
+      if (!removed && found) {
+        removed = true;
+        await sequences.removeItems({
+          sequenceId: log.id,
+          items: [{ externalId: root.externalId, writtenBy: 'agent:sam' }],
+        });
+      }
+      return found;
+    };
+    await expect(
+      sam()('knowledge_sequence', { op: 'append', in: log.ref, parent: root.ref, body: 'reply' }),
+    ).rejects.toThrow(/deleted/);
+    sequences.getItem = getItem;
+    const items = (await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items;
+    expect(items.filter(one => one.externalParentId !== null)).toEqual([]);
+  });
+
+  it('returns an item ref that reads back after the page moves within its scope during the call', async () => {
+    const written = await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', key: 'runbook', body: 'x' });
+    await sequences.markSequence({ pageId: written.page.id, orderBy: 'position' });
+    const list = { id: written.page.id as string, ref: written.page.ref as string };
+    expect(list.ref).toBe('org:acme#runbook');
+    const folder = await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Ops', key: 'ops', body: 'x' });
+    const first = (await sam()('knowledge_sequence', { op: 'append', in: list.ref, body: 'one' })).item;
+    const getItem = sequences.getItem.bind(sequences);
+    let moved = false;
+    // The anchor lookup runs after the tool first resolved the page's path.
+    sequences.getItem = async input => {
+      const found = await getItem(input);
+      if (!moved && found) {
+        moved = true;
+        const page = (await store.getPage({ id: list.id, read: 'all' as never }))!;
+        await store.movePage({
+          id: page.id,
+          expectedVersion: page.version,
+          parentId: folder.page.id,
+          provenance: { author: 'x' },
+        });
+      }
+      return found;
+    };
+    const { item } = await sam()('knowledge_sequence', { op: 'append', in: list.ref, body: 'two', after: first.ref });
+    sequences.getItem = getItem;
+    expect(item.ref.startsWith(`${list.ref}@`)).toBe(false);
+    expect((await sam()('knowledge_read', { page: item.ref })).item).toMatchObject({ body: 'two' });
   });
 
   it('writes nothing when the page ref for the response cannot be read', async () => {
@@ -287,6 +372,9 @@ describe('knowledge_sequence: agents write their own items', () => {
       fresh('knowledge_sequence', { op: 'edit', item: `${log.ref}@01ARZ3NDEKTSV4RRFFQ69G5FAV` }),
     ).rejects.toThrow(/needs item and version/);
     await expect(fresh('knowledge_sequence', { op: 'append', body: 'x' })).rejects.toThrow(/needs in/);
+    await expect(
+      fresh('knowledge_sequence', { op: 'append', in: log.ref, body: 'x', occurredAt: 'yesterday' }),
+    ).rejects.toThrow(/occurredAt must be an ISO 8601 date-time/);
     expect(await store.getScopesByAddress(['resource:u-new'])).toEqual([]);
 
     await expect(
@@ -509,6 +597,80 @@ describe('knowledge_sequence: agents write their own items', () => {
       await expect(plain('knowledge_sequence', { op: 'append', in: ref, body: 'x' })).rejects.toThrow(
         /schema "deploys".*no longer/i,
       );
+    });
+
+    it('refuses a write when the sequence is redeclared to another schema during the call', async () => {
+      const both = new Knowledge({
+        storage,
+        scopes: knowledgeMemoryScopes(),
+        tools: true,
+        propertySchemas: { deploys, loose: { description: 'Anything.' } },
+      });
+      (both as any).logger = { warn() {}, debug() {}, info() {}, error() {} };
+      const write = as('sam', ['org:acme', 'resource:u-acme'], both);
+      const created = await write('knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Deploys',
+        sequence: { orderBy: 'timeline', itemSchema: 'loose' },
+      });
+      const schema = KnowledgeSchemaRuntime.prototype.schema;
+      let redeclared = false;
+      // Another writer points the sequence at the stricter schema once the tool has resolved the old one.
+      KnowledgeSchemaRuntime.prototype.schema = async function (name) {
+        const resolved = await schema.call(this, name);
+        if (!redeclared) {
+          redeclared = true;
+          await sequences.markSequence({ pageId: created.page.id, orderBy: 'timeline', itemSchema: 'deploys' });
+        }
+        return resolved;
+      };
+      try {
+        await expect(
+          write('knowledge_sequence', {
+            op: 'append',
+            in: created.page.ref,
+            type: 'deploy',
+            title: 'v1',
+            properties: {},
+          }),
+        ).rejects.toThrow(/schema changed/);
+      } finally {
+        KnowledgeSchemaRuntime.prototype.schema = schema;
+      }
+      expect(
+        (await sequences.listItems({ sequenceId: created.page.id, read: 'all' as never, limit: 10 })).items,
+      ).toEqual([]);
+    });
+
+    it('keeps items readable when the schema lookup fails, and keeps refusing writes', async () => {
+      const created = await samS()('knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Deploys',
+        sequence: { orderBy: 'timeline', itemSchema: 'deploys' },
+      });
+      const ref = created.page.ref as string;
+      await samS()('knowledge_sequence', { op: 'append', in: ref, type: 'deploy', properties: { env: 'prod' } });
+      const schema = KnowledgeSchemaRuntime.prototype.schema;
+      KnowledgeSchemaRuntime.prototype.schema = async () => {
+        throw new Error('schema store down');
+      };
+      try {
+        const read = await samS()('knowledge_read', { page: ref });
+        expect(read.sequence.itemSchema).toEqual({
+          name: 'deploys',
+          resolved: null,
+          schemaMissing: false,
+          schemaUnavailable: true,
+        });
+        expect(read.sequence.items).toHaveLength(1);
+        await expect(
+          samS()('knowledge_sequence', { op: 'append', in: ref, type: 'deploy', properties: { env: 'prod' } }),
+        ).rejects.toThrow(/schema store down/);
+      } finally {
+        KnowledgeSchemaRuntime.prototype.schema = schema;
+      }
     });
   });
 });

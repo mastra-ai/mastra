@@ -192,9 +192,9 @@ export function emitKnowledgeChanges(
           return result;
         };
       }
-      const describe = typeof property === 'string' ? WRITES[property] : undefined;
+      const describe = typeof property === 'string' && Object.hasOwn(WRITES, property) ? WRITES[property] : undefined;
       if (!describe) return value.bind(target);
-      const moved = typeof property === 'string' ? MOVED_PAGE[property] : undefined;
+      const moved = typeof property === 'string' && Object.hasOwn(MOVED_PAGE, property) ? MOVED_PAGE[property] : undefined;
       return async (input: unknown, ...rest: unknown[]) => {
         let fromScopeId: string | undefined;
         if (moved && listening()) {
@@ -242,7 +242,7 @@ function emitWrites<T extends object>(
     get(object, property) {
       const value = Reflect.get(object, property, object);
       if (typeof value !== 'function') return value;
-      const describe = typeof property === 'string' ? writes[property] : undefined;
+      const describe = typeof property === 'string' && Object.hasOwn(writes, property) ? writes[property] : undefined;
       if (!describe) return value.bind(object);
       return async (input: unknown, ...rest: unknown[]) => {
         const result = await value.call(object, input, ...rest);

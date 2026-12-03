@@ -2,7 +2,7 @@
 '@mastra/core': patch
 ---
 
-Agents can write sequence items with the new `knowledge_sequence` tool: `append` adds an item to a sequence the agent can contribute to, and `edit`/`remove` change only items the agent wrote, at the version it last read. Scope owners can remove another writer's ordinary item. Replies to a reply attach to the root item, timestamps are bounded to a minute ahead and a day back, and on ordered lists agents can place items with one of `position`, `after` or `before`. `knowledge_page` can now create a page as a sequence with `sequence: { orderBy, itemSchema? }`, where `itemSchema` names a property schema from Knowledge config or the store; an unknown name refuses the call. Appends and edits are checked against that schema, and a sequence whose schema is no longer declared refuses appends and edits. Authorized removals still work. `knowledge_read` shows a sequence's `orderBy`, its resolved `itemSchema`, and each item's `ref` and `version`.
+Agents can write sequence items with the new `knowledge_sequence` tool: `append` adds an item to a sequence the agent can contribute to, and `edit`/`remove` change only items the agent wrote, at the version it last read. Scope owners can remove another writer's ordinary item. Replies to a reply attach to the root item, timestamps are bounded to a minute ahead and a day back, and on ordered lists agents can place items with one of `position`, `after` or `before`. `knowledge_page` can now create a page as a sequence with `sequence: { orderBy, itemSchema? }`, where `itemSchema` names a property schema from Knowledge config or the store; an unknown name refuses the call. Appends and edits are checked against that schema, and a sequence whose schema is no longer declared refuses appends and edits. Authorized removals still work. `knowledge_read` shows a sequence's `orderBy`, its resolved `itemSchema` (with `schemaUnavailable: true` when the lookup fails, and the items still listed), and each item's `ref` and `version`.
 
 ```ts
 const tools = knowledge.createTools();
@@ -17,6 +17,6 @@ const { item } = await tools.knowledge_sequence.execute(
 await tools.knowledge_sequence.execute({ op: 'edit', item: item.ref, version: item.version, body: 'Rolled back.' }, context);
 ```
 
-An item write is refused, with nothing written, if the sequence page moves to another scope or is deleted while the call runs. A version-checked write is stored even when an earlier edit carries a later `editedAt`. `Knowledge.onChange` listeners receive `{ kind: 'item', op: 'create' | 'update' | 'remove', pageId, itemId }` for each item a write created, changed or removed.
+The item write is refused, and no item changes, if any of these change while the call runs: the sequence page moves to another scope or is deleted, the sequence names another item schema, the item to edit or remove stops being the agent's, or a reply's parent is removed. Scope pages the run created when it started stay. A version-checked write is stored even when an earlier edit carries a later `editedAt`. `Knowledge.onChange` listeners receive `{ kind: 'item', op: 'create' | 'update' | 'remove', pageId, itemId }` for each item a write created, changed or removed.
 
 `knowledge_sequence` needs storage that supports transactions. The in-memory, LibSQL and PostgreSQL stores, which are the stores with sequences, support them.
