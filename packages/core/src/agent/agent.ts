@@ -14709,13 +14709,21 @@ export class Agent<
       cleanupOutput = output;
       // The recovery's strict registration has resolved, so the claim can name its stream before restartRun
       // dispatches the workflow.
-      this.#setClaimThreadStream(
-        requestContext,
-        runId,
-        executionFence,
-        threadRegistration?.streamId,
-        threadRegistration !== undefined && agentThreadStreamRuntime.isThreadRunProduced(runId, this.getPubSub()),
-      );
+      // The same decision #setupRecoveredStream registered the stream with: the run's own marker alone.
+      const producedRecovery =
+        threadRegistration !== undefined &&
+        this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true);
+      this.#setClaimThreadStream(requestContext, runId, executionFence, threadRegistration, producedRecovery);
+      if (producedRecovery) {
+        // A recovered stream is new to followers and has no `start` of its own; the relay used to open a resumed
+        // stream with a synthetic one, and a produced one gets it from here, before any worker writes to it.
+        await this.#publishProducedStart(requestContext, runId, executionFence, {
+          type: 'start',
+          runId,
+          from: ChunkFrom.AGENT,
+          payload: { messageId: output.messageId },
+        } as ChunkType<any>);
+      }
       const recoveryPubsub = this.fenceRunPubSub(executionFence, abortController);
 
       // 5. Re-drive the workflow from the persisted snapshot in the background
@@ -15105,20 +15113,26 @@ export class Agent<
    * Record on this execution's claim the thread stream its process registered. Call it before the workflow is
    * dispatched: the claim travels on every workflow event of the run, so a process that never saw the registration
    * learns the stream from it. A claim another execution of the run put on the context is left alone.
+   *
+   * A produced stream also names its thread and mode on the claim, so workers write it and the end helpers find it;
+   * a fenced one names its thread on the claim itself as well, so workers renew the thread lease under the claim.
+   * @param stream - The stream the registration (or the continued record) names, with the thread it resolved
+   * @param produced - The stream's producers write it to the thread
    */
   #setClaimThreadStream(
     requestContext: RequestContext | undefined,
     runId: string,
     executionFence: ExecutionFence,
-    streamId: string | undefined,
+    stream: { streamId: string; threadId: string; resourceId?: string } | undefined,
     produced = false,
   ): void {
-    if (!requestContext || streamId === undefined) return;
+    if (!requestContext || stream === undefined) return;
+    const { streamId } = stream;
     const current = getExecutionClaim(requestContext, runId);
     if (current && current.executionId !== executionFence.executionId) return;
     const claim = current ?? executionFence.claim;
-    // Read right after registration: a later registration of the run replaces the record this names.
-    const thread = produced ? agentThreadStreamRuntime.getThreadRunTarget(runId, this.getPubSub()) : undefined;
+    // From the registration itself: a lookup by run id could find a record a later registration put there.
+    const thread = produced ? stream : undefined;
     setExecutionClaim(requestContext, runId, {
       ...claim,
       threadStream: {
@@ -15801,13 +15815,7 @@ export class Agent<
       const workflowExecution = executionFence.run(() =>
         Promise.all([ready, threadRegistration])
           .then(async ([, registered]) => {
-            this.#setClaimThreadStream(
-              requestContext,
-              runId,
-              executionFence,
-              registered?.streamId,
-              producedThreadStream,
-            );
+            this.#setClaimThreadStream(requestContext, runId, executionFence, registered, producedThreadStream);
             if (await this.redeliverDeadlineError(registryEntry, executionFence)) return;
             // Emit 'start' chunk before the workflow begins (matches regular agent's stream.ts).
             // Only initial generate()/stream() emits 'start'; resume() does not.
@@ -16794,7 +16802,7 @@ export class Agent<
     // claim has to name the stream that output belongs to. Resolves with that stream's id and mode, or `undefined`
     // when the run has no thread.
     const threadRegistration = (async (): Promise<
-      { streamId: string; produced: boolean; continued: boolean } | undefined
+      { streamId: string; threadId: string; resourceId?: string; produced: boolean; continued: boolean } | undefined
     > => {
       const continued = agentThreadStreamRuntime.continueRun(
         this as unknown as Agent<any, any, any, any>,
@@ -16804,12 +16812,15 @@ export class Agent<
         { generation: executionFence.generation, ownershipLost: () => executionFence.isLost() },
       );
       if (continued) {
-        // A continued stream keeps the mode it was registered with.
+        // A continued stream keeps the mode and thread it was registered with, read right after it continued.
         const streamId = agentThreadStreamRuntime.getThreadRunStreamId(runId, this.getPubSub());
-        return streamId === undefined
+        const thread = agentThreadStreamRuntime.getThreadRunTarget(runId, this.getPubSub());
+        return streamId === undefined || !thread
           ? undefined
           : {
               streamId,
+              threadId: thread.threadId,
+              ...(thread.resourceId ? { resourceId: thread.resourceId } : {}),
               produced: agentThreadStreamRuntime.isThreadRunProduced(runId, this.getPubSub()),
               continued: true,
             };
@@ -16841,7 +16852,7 @@ export class Agent<
           produced,
         },
       );
-      return registered && { streamId: registered.streamId, produced, continued: false };
+      return registered && { ...registered, produced, continued: false };
     })().catch(error => {
       registrationFailure = { error };
       throw error;
@@ -16851,13 +16862,7 @@ export class Agent<
       Promise.all([ready, threadRegistration])
         .then(async ([, threadStream]) => {
           // The claim was set before the stream existed; it now names the stream, still ahead of the dispatch.
-          this.#setClaimThreadStream(
-            resumeRequestContext,
-            runId,
-            executionFence,
-            threadStream?.streamId,
-            threadStream?.produced,
-          );
+          this.#setClaimThreadStream(resumeRequestContext, runId, executionFence, threadStream, threadStream?.produced);
           if (threadStream?.produced && !threadStream.continued) {
             // A resume emits no `start` of its own. The relay opens a resumed stream with a synthetic one so followers
             // see the run running again; a produced stream gets it from here, before any worker writes to it.

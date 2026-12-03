@@ -1037,6 +1037,9 @@ type AgentThreadStreamRegistrationOptions = AgentThreadRunClaim & {
 export type AgentThreadRunRegistered = {
   /** The thread stream this registration opened, which a durable execution records on its claim. */
   streamId: string;
+  /** The thread the stream is on, as the registration resolved it, so the claim names the same one. */
+  threadId: string;
+  resourceId?: string;
 };
 
 export type AgentThreadRunRegistration = AgentThreadRunRegistered & {
@@ -7027,7 +7030,7 @@ export class AgentThreadStreamRuntime {
       // Registered: the resume answers the run's suspension now (see #attachInvocationOutput).
       if (registrationOptions?.discardIfUnregistered) this.#clearResumedSuspension(state, output.runId, runOptions);
       record.replacedParkedRecord = undefined;
-      return { streamId };
+      return { streamId, threadId, ...(resourceId ? { resourceId } : {}) };
     })().catch(error => {
       // Any failure of the registration counts, the thread subscription's as much as the publish's. Marked before the
       // broadcast starts (it starts once this settles), so none of the stream's parts go out.
@@ -7197,7 +7200,7 @@ export class AgentThreadStreamRuntime {
     }
     this.#watchThreadRunCompletion(state, pubsub, key, record, undefined, () => completionWatcherDisabled);
     startBroadcast();
-    return { rollback, streamId };
+    return { rollback, streamId, threadId, ...(resourceId ? { resourceId } : {}) };
   }
 
   /**

@@ -125,7 +125,15 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       engine = 'evented',
       tripwireOn,
       failToolResults = false,
-    }: { workers: boolean; engine?: 'evented' | 'default' | 'plain'; tripwireOn?: string; failToolResults?: boolean },
+      hang = false,
+    }: {
+      workers: boolean;
+      engine?: 'evented' | 'default' | 'plain';
+      tripwireOn?: string;
+      failToolResults?: boolean;
+      /** A tool call this process runs never returns, as in a process that froze or crashed mid-call. */
+      hang?: boolean;
+    },
   ) {
     vi.resetModules();
     const { Mastra } = await import('../../mastra');
@@ -142,6 +150,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
         requireApproval,
         execute: async () => {
           executions.push({ tool: id, process: name });
+          if (hang) await new Promise<never>(() => {});
           await toolGate.promise;
           returned.push({ tool: id, process: name });
           return { done: true };
@@ -490,6 +499,37 @@ describe('the end of a produced run with the starting process alive', () => {
     const ends = c.threadEvents().filter(event => event.type === 'run-completed');
     expect(ends.map(event => event.process)).toEqual(['worker']);
     expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
+  }, 60_000);
+});
+
+describe('a produced run recovered in another process', () => {
+  // A recovered stream is new to followers and emits no `start` of its own. The relay opened a resumed stream with a
+  // synthetic one; the recovering process does it for a produced stream.
+  it('opens its new stream with a start part, and the rest arrives', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const crashed = await c.boot('crashed', { workers: true, hang: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    const { runId } = await startRun(crashed.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    crashed.kill();
+    const recoverer = await c.boot('recoverer', { workers: true });
+    c.openTools();
+    // The crashed process's claim on the run must lapse before another process can take the run.
+    const recovered = await vi.waitFor(() => recoverer.agent.recover(runId), { timeout: 20_000, interval: 50 });
+    drain(recovered as { fullStream: AsyncIterable<any> });
+
+    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    const registration = c
+      .threadEvents()
+      .find(event => event.type === 'run-registered' && event.process === 'recoverer')!;
+    expect(registration.data.mode).toBe('produced');
+    const starts = streamParts(c).filter(
+      event => event.data.streamId === registration.data.streamId && event.data.part.type === 'start',
+    );
+    expect(starts.map(event => event.process)).toEqual(['recoverer']);
+    expect(follower.texts()).toEqual([ANSWER]);
   }, 60_000);
 });
 
