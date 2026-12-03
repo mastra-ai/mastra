@@ -1,5 +1,65 @@
 # @mastra/core
 
+## 1.88.0
+
+### Minor Changes
+
+- Added `drain: 'step'` to `mastra.shutdown()` for rolling deploys. The instance that shuts down stops taking workflow events and finishes the steps it is executing, up to `drainTimeout`. Another instance on the same pubsub continues its evented workflow and agent runs from the next step. ([#32215](https://github.com/mastra-ai/mastra/pull/32215))
+
+  Before, the instance kept starting new steps until the drain window ended, and the step still running at that point ran again on another instance.
+
+  ```ts
+  await mastra.shutdown({ drainTimeout: 60_000, drain: 'step' });
+  ```
+
+  It is supported on Redis Streams and Valkey Streams, and needs another instance running during the shutdown. The instance still waits, up to `drainTimeout`, for the runs it started to finish on the other instance. With a pubsub that doesn't redeliver unacknowledged events, Mastra logs a warning and drains runs as before.
+
+### Patch Changes
+
+- Run scheduled workflow starts on the Mastra instance that claimed the fire when it has active workflow workers, even when multiple instances share a pubsub. Scheduler-only instances still publish to the shared workflow topic for another worker to execute. ([#31644](https://github.com/mastra-ai/mastra/pull/31644))
+
+- Fixed chat replies from evented agents when a run's steps run on more than one server, for example during a deploy or with several replicas. When a `reply_in_thread` call fails, the reply text streamed into the thread while the model was writing it is now removed, instead of staying in the thread while the call is recorded as failed. When the reply is posted by a different server than the one that streamed it, the streamed preview is removed so the reply appears once. On a single server, a call that fails validation now also has its streamed text removed; the model's answer is posted instead. ([#32189](https://github.com/mastra-ai/mastra/pull/32189))
+
+- Fixed parked tool approval reconciliation so failed automatic decisions can be retried without blocking later approvals and results from a previously active thread are ignored. ([#32157](https://github.com/mastra-ai/mastra/pull/32157))
+
+- Fixed `webSearchTool` failing on Mastra Gateway chat-endpoint models from providers without a native web search tool, such as DeepSeek. These models threw "The built-in webSearchTool supports OpenAI, Anthropic, Google, and xAI models" when the agent prepared its tools; durable agents logged it and ran the turn without any tools. Models returned by `MastraGateway.resolveLanguageModel()` for the chat endpoint and passed to an agent directly hit the same error for every provider. All of these now use the gateway's own web search, which works for any tool-calling model on that endpoint. Anthropic models on a gateway OAuth connection keep the native Anthropic web search. Models called directly through a provider without native web search still raise the same error. ([#32241](https://github.com/mastra-ai/mastra/pull/32241))
+
+- `queueSignal` and `queueMessage` now wait for the thread's run to finish when that run is in another process. Before, the queued input was handed to the other process's run and joined the turn in flight. The handoff now marks the input as queued, and the process holding the thread runs it after the current run ends. Each queued input gets its own turn, except input handed to a run that keeps its signals in storage: everything handed to that run is answered together in one turn (#29521). ([#32093](https://github.com/mastra-ai/mastra/pull/32093))
+
+- Fixed follow-up messages getting stuck after a tool suspends on an agent with `autoResumeSuspendedTools` enabled. A message sent with `agent.sendMessage()` (as Studio does once a chat exists) now starts the next turn, so the suspended tool or workflow resumes with the user's answer and the agent replies. Before, the message was accepted but never ran. Fixes [#30190](https://github.com/mastra-ai/mastra/issues/30190). ([#30549](https://github.com/mastra-ai/mastra/pull/30549))
+
+  A message queued with `agent.queueMessage()` resumes the tool the same way. A run paused on a tool's `suspend()` with `autoResumeSuspendedTools` enabled counts as finished for queued messages, because the next message is what it waits for. A message queued from another server process that shares the thread works the same way. A run that is still working, paused without auto-resume, or waiting for a tool approval keeps queued messages waiting until it finishes.
+
+  If another server process that shares the thread resumed the run, the process running the run answers the message once, whichever process it was sent to. On Inngest agents, approving a tool with only `runId` and `toolCallId` now lets a message queued behind the approval run once a tool that waits for input suspends afterwards.
+
+- Added a startup warning for evented agents whose pubsub reaches other processes while the server cache is the default `InMemoryServerCache`. In that setup, a step that runs on another process, such as a dedicated worker, publishes its stream events without an index. A client that resumes with `observe(runId, { offset })` then receives most of the run again, and the observe and abort routes only find a run on the process that started it. ([#32231](https://github.com/mastra-ai/mastra/pull/32231))
+
+  Every process that can run an evented agent's steps now logs this once when it starts:
+
+  ```
+  Evented agents aren't supported on several processes with this setup: the server cache is an InMemoryServerCache, which only this process reads. Set `cache` on Mastra to a server cache every process shares, such as RedisServerCache. See https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
+  ```
+
+  Set the pubsub and the server cache together:
+
+  ```ts
+  import { Mastra } from '@mastra/core';
+  import { RedisServerCache } from '@mastra/redis';
+  import { RedisStreamsPubSub } from '@mastra/redis-streams';
+  import { Redis } from 'ioredis';
+
+  export const mastra = new Mastra({
+    pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL! }),
+    cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
+  });
+  ```
+
+  When `pubsub` is a `CachingPubSub` you configured, evented steps use its cache, so the warning asks you to give that `CachingPubSub` a shared cache instead. Any cache other than `InMemoryServerCache` is treated as shared. Set `MASTRA_DISABLE_EVENTED_SETUP_WARNING=true` to disable the warning. It replaces the warning a worker logged the first time it published unnumbered events.
+
+- A resume that leaves out `autoResumeSuspendedTools` now keeps the setting the run last paused with, also when another server process or a restarted one resumes it. A run that turned auto-resume off keeps holding a later message for an explicit resume. Part of the fix for [#30190](https://github.com/mastra-ai/mastra/issues/30190). ([#30549](https://github.com/mastra-ai/mastra/pull/30549))
+
+  A resume on a run's open stream that names no thread now continues on the run's own thread and keeps the memory settings it does not pass.
+
 ## 1.87.0
 
 ### Minor Changes
