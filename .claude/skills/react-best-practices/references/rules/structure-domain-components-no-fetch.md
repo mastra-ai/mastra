@@ -55,10 +55,12 @@ interface AgentOverviewLayoutProps {
 }
 
 export function AgentOverviewLayout({ header, tools }: AgentOverviewLayoutProps) {
+  const hasTools = tools !== undefined;
+
   return (
-    <div className="grid grid-cols-[1fr_300px] gap-6">
+    <div className={cn('grid gap-6', hasTools && 'grid-cols-[1fr_300px]')}>
       {header}
-      {tools ? <aside className="sticky top-0">{tools}</aside> : undefined}
+      {hasTools ? <aside className="sticky top-0">{tools}</aside> : undefined}
     </div>
   );
 }
