@@ -79,6 +79,11 @@ export interface SaveAsDatasetPickerProps {
 /** Whether the form is saving: the pick holds still meanwhile. */
 const SavingContext = createContext(false);
 
+/** Holds a dataset picker still while the item it picks for saves. */
+export function DatasetPickerSaving({ saving, children }: { saving: boolean; children: ReactNode }) {
+  return <SavingContext.Provider value={saving}>{children}</SavingContext.Provider>;
+}
+
 /**
  * The dataset field over the datasets the host loaded. The host keeps the pick: a pick that is not listed
  * shows no selection, and the field stays open to pick again.
@@ -199,7 +204,7 @@ function SaveAsForm({ initialValues, source, picker, onClose, datasetId, onAdd }
 
   return (
     <Form onSubmit={handleSubmit}>
-      <SavingContext.Provider value={saving.isRunning}>{picker}</SavingContext.Provider>
+      <DatasetPickerSaving saving={saving.isRunning}>{picker}</DatasetPickerSaving>
 
       <DatasetItemFields errors={errors}>
         <DatasetItemFields.Input value={draft.input} onChange={edit('input')} className="min-h-30" />
