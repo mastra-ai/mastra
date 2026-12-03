@@ -2889,6 +2889,14 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       ownership?.throwIfLost();
                       logger?.debug?.(`processAPIError handler failed: ${processorError}`, { runId });
                     }
+                    // A cancellation that arrived while the error processors ran ends the step as an
+                    // abort, through the catch below, instead of starting another attempt or
+                    // reporting a validation error for a run the caller cancelled.
+                    if (executionAbortSignal?.aborted) {
+                      const abortError = new Error('The run was cancelled while error processors ran');
+                      abortError.name = 'AbortError';
+                      throw abortError;
+                    }
                     if (retry && maxProcessorRetries !== undefined && processorRetryCount < maxProcessorRetries) {
                       // The retry starts a new attempt with its own step-start, which drops this
                       // attempt's text on the reader side. It does not consume a model retry.
@@ -3337,7 +3345,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // or asked for a retry (plain readers get the rejected attempt's result followed by the
             // retry's step-finish, so the frames stay the same). A terminal rejection publishes none.
             // Either way it precedes the deferred step-finish, which the loop predicate publishes later.
-            if (heldObjectResult && (!processOutputStepTripwire || shouldRetry)) {
+            // The run may have been cancelled, or its claim lost, while the answer was judged; a final
+            // result published now would reach readers after the cancellation.
+            ownership?.throwIfLost();
+            if (heldObjectResult && !executionAbortSignal?.aborted && (!processOutputStepTripwire || shouldRetry)) {
               await heldObjectResult();
             }
 

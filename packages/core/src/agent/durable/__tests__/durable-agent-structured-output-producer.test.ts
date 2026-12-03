@@ -127,6 +127,7 @@ async function runTurn(
     outputProcessors,
     inputProcessors,
     callOutputProcessors,
+    abortSignal,
     cache,
   }: {
     model: LanguageModelV2;
@@ -135,6 +136,8 @@ async function runTurn(
     inputProcessors?: Processor[];
     /** Output processors passed with the call, which replace the agent's own. */
     callOutputProcessors?: OutputProcessor[];
+    /** Cancels the run when aborted. */
+    abortSignal?: AbortSignal;
     cache?: InMemoryServerCache;
   },
 ) {
@@ -155,6 +158,7 @@ async function runTurn(
     runId,
     structuredOutput,
     ...(callOutputProcessors ? { outputProcessors: callOutputProcessors } : {}),
+    ...(abortSignal ? { abortSignal } : {}),
   });
   const chunks: ChunkType<any>[] = [];
   for await (const chunk of result.output.fullStream) chunks.push(chunk);
@@ -247,6 +251,30 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     const stepFinish = tail.ofType('step-finish').at(-1)!.data.payload;
     expect(stepFinish.stepResult.reason).toBe('tripwire');
     expect(stepFinish.output.steps.at(-1).tripwire.reason).toBe('Answer rejected');
+  });
+
+  // The final result waits for processOutputStep. A caller that cancels while a processor judges
+  // the answer must not see that result published after the cancellation.
+  it('publishes no final object when the run is cancelled during processOutputStep', async () => {
+    const controller = new AbortController();
+    const { tail, chunks } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ city: 'Paris' })),
+      structuredOutput: { schema: z.object({ city: z.string() }) },
+      abortSignal: controller.signal,
+      outputProcessors: [
+        {
+          id: 'cancel-while-judging',
+          processOutputStep: async ({ messageList }) => {
+            controller.abort();
+            return messageList;
+          },
+        },
+      ],
+    });
+
+    expect(tail.ofType('object-result')).toEqual([]);
+    expect(chunks.filter(chunk => chunk.type === 'object-result')).toEqual([]);
+    expect(chunks.map(chunk => chunk.type)).toContain('abort');
   });
 
   // A processToolResult tripwire on a provider-executed result stops the step before an answer
