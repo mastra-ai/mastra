@@ -1097,6 +1097,40 @@ describe('which streams of a resumed run are produced', () => {
   );
 });
 
+describe('a redelivered root terminal of a produced run', () => {
+  // A broker can deliver the run's root terminal to the worker twice. Followers get one end and one status.
+  it('followers report one status', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    const worker = await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    let redelivered = 0;
+    worker.connection.redeliver = (topic, event) => {
+      const root =
+        topic === 'workflows' &&
+        event.type === 'workflow.end' &&
+        (event.data as { workflowId?: string; parentWorkflow?: unknown })?.workflowId === 'durable-agentic-loop' &&
+        !(event.data as { parentWorkflow?: unknown })?.parentWorkflow;
+      if (root) redelivered++;
+      return root;
+    };
+    c.openTools();
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    await waitFor(() => expect(redelivered).toBeGreaterThan(0));
+    // Settle runs again for the second delivery (retrySettledDurableExecution) and ends the stream again, with the
+    // same status: accepted, since followers keep the first.
+    await expectEnds(c, [
+      ['worker', 'success'],
+      ['worker', 'success'],
+    ]);
+    expect(follower.types()).toEqual(wholeRun(1));
+  }, 60_000);
+});
+
 describe('work queued behind a produced run with the starting process alive', () => {
   // The process that ended the run publishes its end while the starting process may still read the run. Until the
   // local record ends, the thread stays active there, and a message queued behind the run waits for that end.
