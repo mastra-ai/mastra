@@ -552,10 +552,11 @@ describe('thread identity on durable execution claims', () => {
     await c.boot('worker', { workers: true });
     const observer = await c.boot('observer', { workers: false });
     const follower = await follow(observer.agent, c.threadId);
-    const { runId } = await parkRun(c, api);
+    const { runId, parkedOwner } = await parkRun(c, api);
     await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended']), { timeout: 5_000 });
 
     const resumer = await c.boot('resumer', { workers: false });
+    const refusedBefore = api.connection.renewAnswers.filter(answer => !answer.renewed).length;
     const refused = new Error('the broker refused the registration');
     resumer.connection.failThreadEvent = { type: 'run-registered', error: refused };
     await expect(resumer.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toThrow(refused.message);
@@ -573,14 +574,24 @@ describe('thread identity on durable execution claims', () => {
     ).toEqual([]);
     expect(follower.statuses()).toEqual(['suspended']);
     expect(follower.errors()).toEqual([]);
+    // The failed registration had already moved the thread lease away from the parked run, so the parked run's next
+    // renewal is refused, which drops the continuation it would resume its stream with. Wait for that refusal: the
+    // next resume continues the parked stream if it comes first, and registers a new one after it.
+    await vi.waitFor(() =>
+      expect(
+        api.connection.renewAnswers.filter(answer => answer.owner === parkedOwner && !answer.renewed).length,
+      ).toBeGreaterThan(refusedBefore),
+    );
+    // The refusal's handler drops the continuation once the answer is in; let it run.
+    await new Promise(resolve => setImmediate(resolve));
 
     const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
     await resumed.done;
     expect(resumed.text()).toEqual([ANSWER]);
     await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']), { timeout: 5_000 });
-    // Not yet exactly once: the parked stream lost its continuation (see below) but its reader still relays the run, so
-    // the resumed segment reaches followers on that stream and on the one this resume registered.
-    expect(follower.texts()).toContain(ANSWER);
+    // Known limitation of COR-1707: the parked stream lost its continuation but its reader still relays the run, so
+    // the resumed segment reaches followers twice, on that stream and on the one this resume registered.
+    await vi.waitFor(() => expect(follower.texts()).toEqual([ANSWER, ANSWER]));
     expect(follower.errors()).toEqual([]);
     // `step` ran once, under the resume that succeeded. The failed registration had already taken the thread lease, so
     // the parked run lost it and this resume registered a new stream instead of continuing the parked one.
