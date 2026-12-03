@@ -253,6 +253,26 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(stepFinish.output.steps.at(-1).tripwire.reason).toBe('Answer rejected');
   });
 
+  // The producer and the caller's reader both validate the answer with the live schema. A schema
+  // step that mutates its input must run once on the reader's side, on the value as parsed.
+  it('applies a mutating preprocess once in the reader across a serializing pubsub', async () => {
+    const exclaim = z.preprocess(
+      value => {
+        const record = value as { city: string };
+        record.city += '!';
+        return record;
+      },
+      z.object({ city: z.string() }),
+    );
+    const { tail, full } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ city: 'Paris' })),
+      structuredOutput: { schema: exclaim },
+    });
+
+    expect(full.object).toEqual({ city: 'Paris!' });
+    expect(tail.ofType('object-result')[0]!.objectResultRaw).toEqual({ value: { city: 'Paris' } });
+  });
+
   // The final result waits for processOutputStep. A caller that cancels while a processor judges
   // the answer must not see that result published after the cancellation.
   it('publishes no final object when the run is cancelled during processOutputStep', async () => {
