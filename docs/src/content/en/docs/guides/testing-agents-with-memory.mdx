@@ -294,12 +294,15 @@ test('recalls a seeded working memory profile', async () => {
 
 ### Clone a fixture thread
 
-Keep a long, realistic conversation in storage and fork it per test with [`cloneThread()`](/reference/memory/cloneThread). Every test case starts from the same history without sharing state with any other case:
+Keep a long, realistic conversation in storage and fork it per test with [`cloneThread()`](/reference/memory/cloneThread). Every test case starts from the same history without sharing state with any other case.
+
+Pass a new `resourceId` to each clone. Without one, the clone keeps the fixture's resource, and every clone shares that resource's working memory. With a new resource, Mastra copies the fixture's working memory into it:
 
 ```typescript title="tests/memory.test.ts"
 test('recalls an agreement from a fixture thread', async () => {
   const { thread } = await memory!.cloneThread({
     sourceThreadId: 'fixture-refund-chat',
+    resourceId: `user-${crypto.randomUUID()}`,
   })
 
   await expectEvals({
