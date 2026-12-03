@@ -17,8 +17,10 @@ function liveSession({
   threadId = 'chat-thread',
   failSwitch = false,
   failingSettings = [],
-}: { threadId?: string; failSwitch?: boolean; failingSettings?: string[] } = {}) {
+  failingRewrites = [],
+}: { threadId?: string; failSwitch?: boolean; failingSettings?: string[]; failingRewrites?: string[] } = {}) {
   const settings = new Map<string, unknown>();
+  const written = new Set<string>();
   const switches: unknown[] = [];
   const session = {
     model: {
@@ -34,6 +36,9 @@ function liveSession({
         input.threadId === threadId ? { metadata: Object.fromEntries(settings) } : null,
       setSettingOn: async ({ key, value }: { threadId: string; key: string; value: unknown }) => {
         if (failingSettings.includes(key)) throw new Error('Storage is unavailable');
+        // The first write of the key goes through; the next ones fail.
+        if (failingRewrites.includes(key) && written.has(key)) throw new Error('Storage is unavailable');
+        written.add(key);
         settings.set(key, value);
       },
     },
@@ -162,6 +167,17 @@ describe('PUT /web/config/session-model', () => {
     expect(failed.status).toBe(500);
     expect(live.settings.get(MODEL_FALLBACK_STATE_KEY)).toEqual({ toModelId: 'openai/gpt-5.6-sol' });
     expect(live.switches).toEqual([]);
+  });
+
+  it('restores the previous selection when the switch fails and the fallback cannot be put back', async () => {
+    const live = liveSession({ failSwitch: true, failingRewrites: [MODEL_FALLBACK_STATE_KEY] });
+    live.settings.set('factoryModelSelection', { kind: 'model' });
+    const { app } = await setupSessionModelRoutes('user', 'org', live.getSession);
+
+    const failed = await putSelection(app, { kind: 'pack', packId: 'owner-pack' });
+
+    expect(failed.status).toBe(500);
+    expect(live.settings.get('factoryModelSelection')).toEqual({ kind: 'model' });
   });
 
   it('keeps the previous pick when the fallback record cannot be cleared', async () => {
