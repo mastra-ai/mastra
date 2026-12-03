@@ -5,7 +5,10 @@ import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
+import { factoryWebKeys } from '@mastra/react/hooks/factory';
+import type { AvailableModelOption } from '@mastra/react/hooks/factory';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChatCommandsProvider } from '../chat/context/ChatCommandsProvider';
@@ -56,6 +59,21 @@ function readThreadModel(metadata: Record<string, unknown> | undefined): ThreadM
   const modelId = 'modelId' in value && typeof value.modelId === 'string' ? value.modelId : undefined;
   const level = 'thinkingLevel' in value ? value.thinkingLevel : undefined;
   return { modelId, thinkingLevel: isThinkingLevelSetting(level) ? level : undefined };
+}
+
+/**
+ * The reasoning options the model catalog lists for `modelId`, from the catalog the session's thinking picker loaded.
+ * The gateway is asked to reason only for a model its entry says can; without an entry, only native options go out.
+ */
+function cachedReasoningOptions(queryClient: QueryClient, modelId: string) {
+  const catalogs = queryClient.getQueriesData<{ models?: AvailableModelOption[] }>({
+    queryKey: factoryWebKeys.availableModels(),
+  });
+  for (const [, catalog] of catalogs) {
+    const model = catalog?.models?.find(entry => entry.id === modelId);
+    if (model) return model.reasoningOptions;
+  }
+  return undefined;
 }
 
 const managedAgentThreadsKey = (agentId: string, resourceId: string) =>
@@ -191,7 +209,13 @@ export function ManagedAgentSessionProvider({
         onChunk,
         ...(sendModel.modelId ? { model: sendModel.modelId } : {}),
         modelSettings: {
-          providerOptions: sendModelId ? thinkingProviderOptions(sendModelId, sendModel.thinkingLevel) : undefined,
+          providerOptions: sendModelId
+            ? thinkingProviderOptions(
+                sendModelId,
+                sendModel.thinkingLevel,
+                cachedReasoningOptions(queryClient, sendModelId),
+              )
+            : undefined,
         },
         coreUserMessages: outgoing.files?.length
           ? [
