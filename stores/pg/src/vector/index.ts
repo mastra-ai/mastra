@@ -183,10 +183,8 @@ export class PgVector extends MastraVector<PGVectorFilter> {
           ...config.pgPoolOptions,
         };
       } else if (isCloudSqlConfig(config)) {
-        // A `PostgresStore` config spread in here would carry its `pipeline` option; `pgPoolOptions` can still set it.
-        const { pipeline: _pipeline, ...clientConfig } = config;
         poolConfig = {
-          ...clientConfig,
+          ...config,
           max: config.pgPoolOptions?.max ?? 20,
           idleTimeoutMillis: config.pgPoolOptions?.idleTimeoutMillis ?? 30000,
           connectionTimeoutMillis: 2000,

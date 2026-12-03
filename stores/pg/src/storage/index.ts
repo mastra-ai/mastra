@@ -3,7 +3,6 @@ import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { createStorageErrorId, MastraCompositeStore } from '@mastra/core/storage';
 import type { StorageDomains } from '@mastra/core/storage';
 import { Pool } from 'pg';
-import type { ClientConfig } from 'pg';
 import {
   validateConfig,
   isCloudSqlConfig,
@@ -670,10 +669,8 @@ export class PostgresStoreVNext extends PostgresStore {
       const pool = createHostPool(cfg);
       return { client: new PoolAdapter(pool), pool, owned: true };
     }
-    // Cloud SQL connector / pg ClientConfig style — pass through to pg.Pool, without the store's
-    // `pipeline` option, which a spread primary config would carry here.
-    const { pipeline: _pipeline, ...clientConfig } = cfg as ClientConfig;
-    const pool = new Pool(clientConfig);
+    // Cloud SQL connector / pg ClientConfig style — pass through to pg.Pool.
+    const pool = new Pool(cfg as never);
     return { client: new PoolAdapter(pool), pool, owned: true };
   }
 

@@ -81,47 +81,53 @@ describe('the pipeline option of PostgresStore', () => {
     ...extra,
   });
 
-  // The plan keeps pipelining off every pool but the store's own; a spread config must not carry it elsewhere.
+  // The observability pool is built from its own config. For connection-string and host configs the store's
+  // option must not reach it through a spread; a Cloud SQL style config goes to pg as it is, as on main.
   it.each([
-    { shape: 'connection string', config: { connectionString, pipeline: true } },
-    { shape: 'Cloud SQL connector', config: connectorOf({ pipeline: true }) },
-  ])('keeps the observability pool unpipelined when its $shape config carries pipeline', async ({ config }) => {
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const connect = vi.spyOn(Pool.prototype, 'connect');
-    const store = new PostgresStoreVNext({
-      id: 'pipeline-observability',
-      connectionString,
-      pipeline: true,
-      observability: config as never,
-    });
-    try {
-      // Any read reaches the observability pool; the tables need not exist.
-      await (store.stores.observability as ObservabilityStoragePostgresVNext)
-        .getSpan({ traceId: 'trace', spanId: 'span' })
-        .catch(() => undefined);
-      const observabilityPools = new Set(connect.mock.contexts as Pool[]);
-      observabilityPools.delete(store.pool);
-      expect(observabilityPools.size).toBe(1);
-      connect.mockRestore();
-      for (const pool of observabilityPools) {
-        const client = await pool.connect();
-        client.release();
-        expect(client.pipeline).toBe(false);
+    { shape: 'connection string', config: { connectionString, pipeline: true }, pipelined: false },
+    { shape: 'host', config: { ...host, pipeline: true }, pipelined: false },
+    { shape: 'Cloud SQL connector', config: connectorOf({ pipeline: true }), pipelined: true },
+  ])(
+    'builds the observability pool from a $shape config that carries pipeline as on main',
+    async ({ config, pipelined }) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const connect = vi.spyOn(Pool.prototype, 'connect');
+      const store = new PostgresStoreVNext({
+        id: 'pipeline-observability',
+        connectionString,
+        pipeline: true,
+        observability: config as never,
+      });
+      try {
+        // Any read reaches the observability pool; the tables need not exist.
+        await (store.stores.observability as ObservabilityStoragePostgresVNext)
+          .getSpan({ traceId: 'trace', spanId: 'span' })
+          .catch(() => undefined);
+        const observabilityPools = new Set(connect.mock.contexts as Pool[]);
+        observabilityPools.delete(store.pool);
+        expect(observabilityPools.size).toBe(1);
+        connect.mockRestore();
+        for (const pool of observabilityPools) {
+          const client = await pool.connect();
+          client.release();
+          expect(client.pipeline).toBe(pipelined);
+        }
+        expect(await checkedOutPipeline({ id: 'pipeline-primary', connectionString, pipeline: true })).toBe(true);
+      } finally {
+        connect.mockRestore();
+        vi.restoreAllMocks();
+        await store.close();
       }
-      expect(await checkedOutPipeline({ id: 'pipeline-primary', connectionString, pipeline: true })).toBe(true);
-    } finally {
-      connect.mockRestore();
-      vi.restoreAllMocks();
-      await store.close();
-    }
-  });
+    },
+  );
 
-  it('keeps a PgVector pool unpipelined when its Cloud SQL connector config carries pipeline', async () => {
+  // pg's own `pipeline` field of a Cloud SQL style config reaches pg, as on main (D6 keeps only the store option away).
+  it('passes a Cloud SQL connector config with pipeline to the PgVector pool as it is', async () => {
     const vector = new PgVector({ id: 'pipeline-vector', ...connectorOf({ pipeline: true }) } as never);
     try {
       const client = await vector.pool.connect();
       client.release();
-      expect(client.pipeline).toBe(false);
+      expect(client.pipeline).toBe(true);
     } finally {
       await vector.disconnect();
     }
