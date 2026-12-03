@@ -293,7 +293,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // 1. Generate IDs
   const runId = providedRunId ?? crypto.randomUUID();
   // A caller may start a new run under the id of one that ended here; that end is not this run's.
-  clearRunEnded(runId);
+  clearRunEnded(runId, mastra);
   const messageId = crypto.randomUUID();
 
   // 2. Get request context
