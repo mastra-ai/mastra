@@ -543,6 +543,9 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines 
       className={cn(
         fieldClass(),
         'h-auto min-h-control-md items-start data-multiline:rounded-xl',
+        // 100px at least: room for a compact "+N" and a few characters of search on one row. A narrower column
+        // overflows instead of squeezing the field.
+        'min-w-25',
         // The chips field keeps its resting look: no open tint, no placeholder color. InputGroup sets those
         // attributes, which the trigger recipe styles.
         'data-[placeholder]:text-foreground [&[data-popup-open]:where(:not([aria-expanded=false]))]:[--surface-tint:transparent]',
