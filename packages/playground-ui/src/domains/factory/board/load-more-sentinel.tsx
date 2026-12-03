@@ -48,18 +48,18 @@ export function LoadMoreSentinel({ hasNextPage, onLoadMore, loaded, label, loadi
       });
   };
   const loadMoreWhileInView = useEffectEvent(() => {
-    if (!inView) {
-      // Scrolled away and back, the end asks again.
+    if (!inView || !hasNextPage) {
+      // Scrolled away and back, or showing another list once this one ended, the end asks again.
       askedAt.current = undefined;
       return;
     }
-    if (hasNextPage && askedAt.current !== loaded) loadMore();
+    if (askedAt.current !== loaded) loadMore();
   });
 
   // Runs again once a page settles: the rows it added may have landed while it was still being read.
   useEffect(() => {
     loadMoreWhileInView();
-  }, [inView, loaded, reading]);
+  }, [inView, loaded, reading, hasNextPage]);
 
   if (!hasNextPage) return null;
 
