@@ -31,7 +31,8 @@ function gate() {
 async function waitForLockWaiters(sessions: number): Promise<void> {
   for (let i = 0; i < 500; i++) {
     const { rows } = await observerPool.query(
-      `SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      `SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE $1`,
+      [`%${schemaName}%`],
     );
     if (Number(rows[0].n) >= sessions) return;
     await new Promise(resolve => setTimeout(resolve, 10));
@@ -48,7 +49,8 @@ async function holdPage(pageId: string) {
     locked.open();
     await release.opened;
   });
-  await locked.opened;
+  // A holder that fails to lock rejects here instead of leaving the test waiting.
+  await Promise.race([locked.opened, done]);
   return { release: release.open, done };
 }
 
@@ -63,6 +65,38 @@ describe('PG sequence page lock order', () => {
     await Promise.all([pool.end(), holderPool.end(), observerPool.end()]);
   });
 
+  it('moves a page under another while a merge of the two runs, without a deadlock', async () => {
+    const scope = (
+      await store.materializeScope({ address: 'team:merge', declaration: 'team:$t', name: 'T', provenance })
+    ).scope;
+    const a = await store.createPage({ parentId: scope.id, name: 'A', provenance });
+    const b = await store.createPage({ parentId: scope.id, name: 'B', provenance });
+    // The move goes under the page with the higher id; the merge locks the lower id first.
+    const [low, high] = [a, b].sort((x, y) => (x.id < y.id ? -1 : 1));
+
+    const held = await holdPage(high!.id);
+    const writers: Promise<unknown>[] = [];
+    try {
+      writers.push(store.movePage({ id: low!.id, parentId: high!.id, expectedVersion: low!.version, provenance }));
+      await waitForLockWaiters(1);
+      writers.push(
+        store.mergePages({ sourceId: low!.id, sourceVersion: low!.version, targetId: high!.id, provenance }),
+      );
+      await waitForLockWaiters(2);
+    } finally {
+      // Released on a failed wait too, so the writers settle and the holder's transaction ends.
+      held.release();
+      await held.done;
+    }
+    const results = await Promise.allSettled(writers);
+
+    // One of them may find the other's change and refuse it, but neither dies as a deadlock.
+    for (const result of results) {
+      if (result.status === 'rejected') expect(String(result.reason)).not.toMatch(/deadlock/i);
+    }
+    expect(results.some(result => result.status === 'fulfilled')).toBe(true);
+  });
+
   for (const orderBy of ['timeline', 'position'] as const) {
     it(`marks a ${orderBy} sequence while one of its pages is reordered, without a deadlock`, async () => {
       const scope = (
@@ -73,19 +107,25 @@ describe('PG sequence page lock order', () => {
       const second = await store.createPage({ parentId: list.id, name: 'Second', provenance });
 
       const held = await holdPage(list.id);
-      const mark = store.sequences!.markSequence({ pageId: list.id, orderBy });
-      await waitForLockWaiters(1);
-      const move = store.movePage({
-        id: second.id,
-        parentId: list.id,
-        position: `${first.position}0`,
-        expectedVersion: second.version,
-        provenance,
-      });
-      await waitForLockWaiters(2);
-      held.release();
-      await held.done;
-      const [marked, moved] = await Promise.allSettled([mark, move]);
+      const writers: Promise<unknown>[] = [];
+      try {
+        writers.push(store.sequences!.markSequence({ pageId: list.id, orderBy }));
+        await waitForLockWaiters(1);
+        writers.push(
+          store.movePage({
+            id: second.id,
+            parentId: list.id,
+            position: `${first.position}i`,
+            expectedVersion: second.version,
+            provenance,
+          }),
+        );
+        await waitForLockWaiters(2);
+      } finally {
+        held.release();
+        await held.done;
+      }
+      const [marked, moved] = await Promise.allSettled(writers);
 
       expect(marked).toMatchObject({ status: 'fulfilled', value: { status: 'created' } });
       expect(moved).toMatchObject({ status: 'fulfilled' });

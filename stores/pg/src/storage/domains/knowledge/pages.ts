@@ -566,11 +566,6 @@ export class PgKnowledgePages implements KnowledgePageStore {
     );
   }
 
-  async #lockPage(db: Queryable, id: string): Promise<KnowledgePage | null> {
-    const rows = await this.#rows(db, `SELECT * FROM ${this.#pages} WHERE "id" = $1 FOR UPDATE`, [id]);
-    return rows[0] ? toPage(rows[0]) : null;
-  }
-
   async #requireLivePage(db: Queryable, id: string, lock = true): Promise<KnowledgePage> {
     const rows = await this.#rows(db, `SELECT * FROM ${this.#pages} WHERE "id" = $1${lock ? ' FOR UPDATE' : ''}`, [id]);
     const page = rows[0] ? toPage(rows[0]) : null;
@@ -677,6 +672,20 @@ export class PgKnowledgePages implements KnowledgePageStore {
       [arriving.rootId ?? arriving.childrenOf, parentId, exceptId ?? null],
     );
     if (rows[0]) throw new core.KnowledgePageKeyConflictError(String(rows[0].key), parentId);
+  }
+
+  /**
+   * Locks two live pages in the one order every structural writer uses: an ancestor before its
+   * descendant (as marking a sequence and locking a subtree do), and otherwise the lower id first.
+   * `maybeAncestor` is the page that may sit above `other`; the pair comes back in argument order.
+   */
+  async #lockPair(db: Queryable, maybeAncestor: string, other: string): Promise<[KnowledgePage, KnowledgePage]> {
+    if (maybeAncestor < other || (await this.#isInSubtree(db, maybeAncestor, other))) {
+      const first = await this.#requireLivePage(db, maybeAncestor);
+      return [first, await this.#requireLivePage(db, other)];
+    }
+    const second = await this.#requireLivePage(db, other);
+    return [await this.#requireLivePage(db, maybeAncestor), second];
   }
 
   async #isInSubtree(db: Queryable, rootId: string, candidateId: string): Promise<boolean> {
@@ -1392,10 +1401,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (input.parentId === input.id) {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
-      // The parent before the page, as marking a sequence, merging and locking a subtree do, so a
-      // move can't hold its page while waiting on a parent that a writer of its children holds.
-      const parent = await this.#requireLivePage(tx, input.parentId);
-      const page = await this.#requireLivePage(tx, input.id);
+      const [parent, page] = await this.#lockPair(tx, input.parentId, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be moved`);
       if (input.key !== undefined) {
@@ -1480,12 +1486,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#tx(async tx => {
       if (input.sourceId === input.targetId)
         throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
-      // Lock in id order so two opposing merges can't deadlock.
-      const [firstId, secondId] = [input.sourceId, input.targetId].sort();
-      await this.#lockPage(tx, firstId!);
-      await this.#lockPage(tx, secondId!);
-      const source = await this.#requireLivePage(tx, input.sourceId, false);
-      const target = await this.#requireLivePage(tx, input.targetId, false);
+      const [target, source] = await this.#lockPair(tx, input.targetId, input.sourceId);
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
       if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
       if (await this.#isInSubtree(tx, source.id, target.id)) {

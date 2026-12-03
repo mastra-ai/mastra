@@ -299,14 +299,13 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     options: { reposition?: boolean; actor?: string } = {},
   ) {
     // A database provisioned from an export older than sequences has no sequence tables. Its pages
-    // hold no sequence, so ordinary page writes go on without them.
-    const provisioned = await tx.oneOrNone(`SELECT to_regclass($1) IS NOT NULL AS "ok"`, [this.#t.sequences]);
-    if (!provisioned?.ok) return;
+    // hold no sequence, so ordinary page writes go on without them. Asked in the page read, so a
+    // placement costs no extra statement.
     const page = await tx.oneOrNone(
-      `SELECT "parentId", "isScope", "deletedAt", "updatedBy" FROM ${this.#t.pages} WHERE "id" = $1`,
-      [pageId],
+      `SELECT "parentId", "isScope", "deletedAt", "updatedBy", to_regclass($2) IS NOT NULL AS "provisioned" FROM ${this.#t.pages} WHERE "id" = $1`,
+      [pageId, this.#t.sequences],
     );
-    if (!page) return;
+    if (!page?.provisioned) return;
     const { knowledgeSequencePageItemId } = await loadCore();
     const externalId = knowledgeSequencePageItemId(pageId);
     const parentId: string | null = page.parentId ?? null;
