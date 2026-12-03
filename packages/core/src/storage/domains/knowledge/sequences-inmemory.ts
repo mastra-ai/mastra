@@ -193,6 +193,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       externalParentId: null,
       ...fields,
       pageId: page.id,
+      placementIdentity: null,
       deletedAt: null,
       writtenBy: actor ?? page.updatedBy.author,
       version: (stored?.version ?? 0) + 1,

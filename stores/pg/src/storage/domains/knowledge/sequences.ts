@@ -73,6 +73,7 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "searchText" text NOT NULL,
       "version" integer NOT NULL,
       "writtenBy" text NOT NULL,
+      "placementIdentity" text,
       "pageId" text,
       UNIQUE ("sequenceId", "externalId")
     )`,
@@ -116,6 +117,7 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   properties: row.properties ?? null,
   version: Number(row.version),
   writtenBy: row.writtenBy,
+  placementIdentity: row.placementIdentity ?? null,
   pageId: row.pageId ?? null,
 });
 
@@ -140,6 +142,7 @@ const PG_SEQUENCE_ITEM_COLUMNS = [
   'searchText',
   'version',
   'writtenBy',
+  'placementIdentity',
 ] as const;
 
 /** PostgreSQL binds up to 65,535 parameters a statement; chunks stay at 100 rows, far under it. */
@@ -176,6 +179,7 @@ async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemUps
       item.author?.sourceId,
       item.author?.name,
       item.writtenBy,
+      item.placementIdentity,
     ].join('');
     await tx.one('SELECT $1::text, $2::jsonb, $3::jsonb', [
       text,
@@ -313,6 +317,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           knowledgeSequenceItemSearchText(item),
           item.version,
           item.writtenBy,
+          item.placementIdentity,
         ];
         const at = values.length;
         values.push(...row);

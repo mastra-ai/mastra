@@ -39,6 +39,7 @@ export const MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS = 10;
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE = 300;
 /** At most this many bytes of an item's properties, serialized as JSON. */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES = 16 * 1024;
+const MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH = 2500;
 /** At most this many types in one `types` read filter. */
 export const MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER = 20;
 
@@ -128,6 +129,12 @@ export interface KnowledgeSequenceItemRecord {
    * `position` is the page's. Null on a light item.
    */
   pageId: string | null;
+  /**
+   * Storage metadata: the last explicit placement request (`position`, `after` or `before`) as a
+   * JSON `[kind, value]` tuple, so a retry of it keeps the item's key and a new one moves it. Null
+   * when none was given since the item was created or restored, and on page items.
+   */
+  placementIdentity: string | null;
 }
 
 /**
@@ -523,8 +530,23 @@ export function sameKnowledgeSequenceItem(
     stored.title === next.title &&
     stored.body === next.body &&
     canonicalJson(stored.links) === canonicalJson(next.links) &&
-    canonicalJson(stored.properties) === canonicalJson(next.properties)
+    canonicalJson(stored.properties) === canonicalJson(next.properties) &&
+    stored.placementIdentity === knowledgeSequencePlacementIdentity(input, stored)
   );
+}
+
+/**
+ * The placement request an upsert records: its explicit `position`, `after` or `before`, else the
+ * live stored one, so a content-only edit keeps it.
+ */
+export function knowledgeSequencePlacementIdentity(
+  input: Pick<UpsertKnowledgeSequenceItemInput, 'position' | 'after' | 'before'>,
+  stored: Pick<KnowledgeSequenceItemRecord, 'placementIdentity' | 'deletedAt'> | undefined,
+): string | null {
+  if (input.position !== undefined) return JSON.stringify(['position', input.position]);
+  if (input.after !== undefined) return JSON.stringify(['after', input.after]);
+  if (input.before !== undefined) return JSON.stringify(['before', input.before]);
+  return stored && !stored.deletedAt ? stored.placementIdentity : null;
 }
 
 /** Older than what's stored: an edit time before the stored one, or none when one is stored. */
@@ -666,20 +688,17 @@ export function checkKnowledgeSequenceItemInput(
   }
   if (properties != null) {
     if (typeof properties !== 'object' || Array.isArray(properties)) invalid('properties', 'must be a JSON object.');
-    if (!isJsonValue(properties)) {
+    const plain = isJsonValue(properties, MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH);
+    if (plain === 'too-deep') {
+      invalid('properties', `nest at most ${MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH} levels.`);
+    }
+    if (!plain) {
       invalid(
         'properties',
         'must be plain JSON: no undefined, holes, cycles, getters, hidden or symbol keys, functions, non-finite numbers or class instances.',
       );
     }
-    let json: string;
-    try {
-      json = JSON.stringify(properties);
-    } catch {
-      // Only nesting so deep that JSON.stringify runs out of call stack gets here: such a value
-      // couldn't be stored either.
-      invalid('properties', 'nest too deeply to store as JSON.');
-    }
+    const json = JSON.stringify(properties);
     if (new TextEncoder().encode(json).length > MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES) {
       invalid('properties', `are at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes as JSON.`);
     }
@@ -770,7 +789,8 @@ export async function knowledgeSequenceItemPosition(
     }
     return input.position;
   }
-  // A replay of a relative placement (same edit time, same item) keeps its key, even if items arrived around it since.
+  // A replay of a relative placement (same edit time, same item, same anchor) keeps its key, even if items arrived
+  // around it since. A different anchor at the same edit time is a move.
   if (
     (input.after !== undefined || input.before !== undefined) &&
     stored?.position &&
@@ -1106,6 +1126,7 @@ export async function planKnowledgeSequenceItemUpserts(
       ...knowledgeSequenceItemContent(input),
       writtenBy: input.writtenBy,
       pageId: null,
+      placementIdentity: knowledgeSequencePlacementIdentity(input, stored),
     };
     let item: KnowledgeSequenceItemRecord;
     let status: 'created' | 'updated';
@@ -1160,6 +1181,7 @@ export function planKnowledgeSequenceItemRemoves(
       body: null,
       links: [],
       properties: null,
+      placementIdentity: null,
       deletedAt: input.deletedAt ? new Date(input.deletedAt) : new Date(),
       writtenBy: input.writtenBy,
       version: item.version + 1,

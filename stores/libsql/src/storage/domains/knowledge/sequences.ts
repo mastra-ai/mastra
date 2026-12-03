@@ -64,6 +64,7 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     searchText TEXT NOT NULL,
     version INTEGER NOT NULL,
     writtenBy TEXT NOT NULL,
+    placementIdentity TEXT,
     pageId TEXT,
     UNIQUE (sequenceId, externalId)
   )`,
@@ -103,6 +104,8 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   properties: row.properties === null ? null : JSON.parse(String(row.properties)),
   version: Number(row.version),
   writtenBy: String(row.writtenBy),
+  placementIdentity:
+    row.placementIdentity === null || row.placementIdentity === undefined ? null : String(row.placementIdentity),
   pageId: row.pageId === null || row.pageId === undefined ? null : String(row.pageId),
 });
 
@@ -134,6 +137,7 @@ const LIBSQL_SEQUENCE_ITEM_COLUMNS = [
   'searchText',
   'version',
   'writtenBy',
+  'placementIdentity',
 ] as const;
 
 /** Anchor lookups per grouped read: three parameters each, and well under SQLite's 500-member compound select. */
@@ -276,6 +280,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         knowledgeSequenceItemSearchText(item),
         item.version,
         item.writtenBy,
+        item.placementIdentity,
       ]);
       const { rows } = await tx.execute({
         sql: `INSERT INTO "${T.items}" (${columns.map(column => `"${column}"`).join(', ')}, pageId)
