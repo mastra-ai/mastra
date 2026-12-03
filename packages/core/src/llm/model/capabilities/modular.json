@@ -18,16 +18,6 @@
     "zai-org/glm-5.3"
   ],
   "reasoning": {
-    "google/gemma-4-31b-it": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "minimax/minimax-m3": [
-      {
-        "type": "toggle"
-      }
-    ],
     "deepseek/deepseek-v4.1-flash-1017": [
       {
         "type": "toggle"
@@ -43,10 +33,14 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "zai-org/glm-5.3": [
+    "qwen/qwen3.8-27b": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
+      }
+    ],
+    "minimax/minimax-m3": [
+      {
+        "type": "toggle"
       }
     ],
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B": [
@@ -54,9 +48,15 @@
         "type": "toggle"
       }
     ],
-    "qwen/qwen3.8-27b": [
+    "google/gemma-4-31b-it": [
       {
         "type": "toggle"
+      }
+    ],
+    "zai-org/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

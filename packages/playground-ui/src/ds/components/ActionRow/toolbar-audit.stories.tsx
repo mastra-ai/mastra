@@ -39,7 +39,7 @@ import { IconTag } from '@/ds/icons/central/IconTag';
  */
 
 const meta: Meta = {
-  title: 'Composite/Toolbar audit',
+  title: 'Design System/Composite/Toolbar audit',
   parameters: { layout: 'fullscreen' },
 };
 export default meta;

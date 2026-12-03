@@ -8,9 +8,6 @@ import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { IconFileText } from '@/ds/icons/central/IconFileText';
 import { IconPencilLine } from '@/ds/icons/central/IconPencilLine';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
-import { Icon } from '@/ds/icons/Icon';
-import { focusRing } from '@/ds/primitives/transitions';
-import { quietTextHover } from '@/ds/primitives/typography';
 import { cn } from '@/utils/cn';
 import type { JsonSchema } from '@/utils/json-schema';
 
@@ -28,50 +25,25 @@ export interface AgentCMSBlocksProps {
   canSaveAsPromptBlock?: boolean;
 }
 
-interface AddBlockButtonProps {
-  onAddInline: () => void;
-  onPickRef: () => void;
-  className?: string;
-}
-
-const AddBlockButton = ({ onAddInline, onPickRef, className }: AddBlockButtonProps) => {
-  return (
-    <div className={cn('group/add flex items-center gap-2 py-0.5', className)}>
-      <div className="h-px flex-1 bg-border opacity-0 transition-opacity duration-150 group-hover/add:opacity-100" />
-      <DropdownMenu>
-        <DropdownMenu.Trigger asChild>
-          <button
-            type="button"
-            className={cn(
-              'flex size-6 items-center justify-center rounded-full opacity-0 transition-all duration-150 group-hover/add:opacity-100 hover:bg-fill-subtle focus-visible:opacity-100',
-              focusRing,
-              quietTextHover,
-            )}
-          >
-            <Icon>
-              <IconPlusMedium />
-            </Icon>
-          </button>
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Content align="start" className="w-[240px]">
-          <DropdownMenu.Item onSelect={onAddInline}>
-            <Icon>
-              <IconPencilLine />
-            </Icon>
-            Write inline block
-          </DropdownMenu.Item>
-          <DropdownMenu.Item onSelect={onPickRef}>
-            <Icon>
-              <IconFileText />
-            </Icon>
-            Reference saved prompt block
-          </DropdownMenu.Item>
-        </DropdownMenu.Content>
-      </DropdownMenu>
-      <div className="h-px flex-1 bg-border opacity-0 transition-opacity duration-150 group-hover/add:opacity-100" />
-    </div>
-  );
-};
+/** Adds a block at the end. Blocks move by dragging, so one place to add them is enough. */
+const AddBlockMenu = ({ onAddText, onAddPrompt }: { onAddText: () => void; onAddPrompt: () => void }) => (
+  <DropdownMenu>
+    <DropdownMenu.Trigger variant="ghost" size="sm" className="self-start">
+      <IconPlusMedium />
+      Add block
+    </DropdownMenu.Trigger>
+    <DropdownMenu.Content align="start">
+      <DropdownMenu.Item onSelect={onAddText}>
+        <IconPencilLine />
+        Text
+      </DropdownMenu.Item>
+      <DropdownMenu.Item onSelect={onAddPrompt}>
+        <IconFileText />
+        Shared prompt
+      </DropdownMenu.Item>
+    </DropdownMenu.Content>
+  </DropdownMenu>
+);
 
 export const AgentCMSBlocks = ({
   items,
@@ -83,33 +55,20 @@ export const AgentCMSBlocks = ({
   canSaveAsPromptBlock = true,
 }: AgentCMSBlocksProps) => {
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [insertIndex, setInsertIndex] = useState<number | null>(null);
+  const [addedId, setAddedId] = useState<string>();
 
   const handleDelete = (index: number) => {
     const newItems = items.filter((_, idx) => idx !== index);
     onChange(newItems);
   };
 
-  const handleAddInlineAt = (index: number) => {
-    const newBlock = createInstructionBlock();
-    const newItems = [...items];
-    newItems.splice(index, 0, newBlock);
-    onChange(newItems);
+  const handleAddText = () => {
+    const added = createInstructionBlock();
+    setAddedId(added.id);
+    onChange([...items, added]);
   };
 
-  const handlePickRefAt = (index: number) => {
-    setInsertIndex(index);
-    setPickerOpen(true);
-  };
-
-  const handleAddRef = (blockId: string) => {
-    const idx = insertIndex ?? items.length;
-    const newBlock = createRefInstructionBlock(blockId);
-    const newItems = [...items];
-    newItems.splice(idx, 0, newBlock);
-    onChange(newItems);
-    setInsertIndex(null);
-  };
+  const handleAddRef = (blockId: string) => onChange([...items, createRefInstructionBlock(blockId)]);
 
   const handleBlockChange = (index: number, updatedBlock: InstructionBlock) => {
     const newItems = items.map((item, idx) => (idx === index ? updatedBlock : item));
@@ -131,19 +90,12 @@ export const AgentCMSBlocks = ({
   };
 
   return (
-    <div className={cn('flex size-full flex-col overflow-y-auto', className)}>
+    <div className={cn('flex flex-col', className)}>
       {items.length > 0 && (
-        <div className="h-full overflow-y-auto pr-2 pl-7">
+        <div className="pr-2 pl-8">
           <ContentBlocks items={items} onChange={onChange} className="flex w-full flex-col">
             {items.map((block, index) => (
               <div key={block.id}>
-                {/* Add-block handle between blocks */}
-                {!readOnly && index > 0 && (
-                  <AddBlockButton
-                    onAddInline={() => handleAddInlineAt(index)}
-                    onPickRef={() => handlePickRefAt(index)}
-                  />
-                )}
                 <AgentCMSBlock
                   index={index}
                   block={block}
@@ -154,6 +106,7 @@ export const AgentCMSBlocks = ({
                   placeholder={placeholder}
                   schema={schema}
                   readOnly={readOnly}
+                  autoFocus={block.id === addedId}
                 />
               </div>
             ))}
@@ -162,11 +115,8 @@ export const AgentCMSBlocks = ({
       )}
 
       {!readOnly && (
-        <div className="pr-2 pl-7">
-          <AddBlockButton
-            onAddInline={() => handleAddInlineAt(items.length)}
-            onPickRef={() => handlePickRefAt(items.length)}
-          />
+        <div className="flex pr-2 pl-8">
+          <AddBlockMenu onAddText={handleAddText} onAddPrompt={() => setPickerOpen(true)} />
         </div>
       )}
 

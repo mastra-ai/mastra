@@ -400,10 +400,14 @@ The client speaks the MCP `2026-07-28` revision. On connect it asks the server w
     type: 'JsonSchemaValidator',
     isOptional: true,
     description:
-      'Validator used for MCP tool schemas and structured results. The default supports JSON Schema 2020-12. Provide a compatible validator such as CfWorkerJsonSchemaValidator in runtimes that disallow dynamic code generation.',
+      'Validator used for MCP tool structured results. The default uses Ajv and supports JSON Schema 2020-12. On Cloudflare Workers, which disallow code generation from strings, the default is `CfWorkerJsonSchemaValidator`. A validator you provide is always used instead. See [validation on Cloudflare Workers](#validation-on-cloudflare-workers).',
   },
 ]}
 />
+
+## Validation on Cloudflare Workers
+
+Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile the JSON Schemas MCP tools advertise. On Workers, `MCPClient` validates tool input and structured output with the `@cfworker/json-schema` interpreter instead. Bundlers that target Workers select it through the `workerd` export condition, so you don't need to configure anything. A `jsonSchemaValidator` you pass replaces the interpreter for structured output only. Tool input is always validated by Mastra. The interpreter accepts and rejects the same tool input as Ajv, except in three known cases: it accepts `0.3` as a multiple of `0.1`, it accepts `a@b` as an `email`, and it validates schemas that declare a `$schema` other than draft-07 or 2020-12, which fail validation outside Workers.
 
 ## Tool approval
 
@@ -913,6 +917,36 @@ const content = await mcpClient.resources.read('myWeatherServer', 'weather://cur
 console.log('Current weather:', content.contents[0].text)
 ```
 
+#### `resources.complete({ serverName, uri, argument, context? })`
+
+Asks a server to suggest values for one variable of a resource template (`completion/complete`). Pass the template's `uriTemplate` as `uri`, or a concrete URI that matches it (for example `weather://paris`).
+
+```typescript oxfmt:false
+async complete({
+  serverName,
+  uri,
+  argument,
+  context,
+}: {
+  serverName: string;
+  uri: string;
+  argument: { name: string; value: string };
+  context?: { arguments?: Record<string, string> };
+}): Promise<{ values: string[]; total?: number; hasMore?: boolean }>
+```
+
+The arguments and errors match [`prompts.complete()`](#promptscomplete-servername-name-argument-context-).
+
+Example:
+
+```typescript
+const { values } = await mcpClient.resources.complete({
+  serverName: 'myWeatherServer',
+  uri: 'weather://{city}',
+  argument: { name: 'city', value: 'Par' },
+})
+```
+
 #### `resources.subscribe(serverName: string, uri: string)`
 
 Subscribes to updates for a specific resource on a server. Mastra adds the URI to a single managed `subscriptions/listen` stream per server. Subscribing to the same URI more than once has no effect while the stream is active. Mastra restores the stream after a reconnect and closes it when the client disconnects.
@@ -1071,6 +1105,40 @@ const { messages } = await mcpClient.prompts.get({
   args: { location: 'London' },
 })
 console.log(messages)
+```
+
+#### `prompts.complete({ serverName, name, argument, context? })`
+
+Asks a server to suggest values for one argument of a prompt, for example to autocomplete it while a user types (`completion/complete`).
+
+```typescript oxfmt:false
+async complete({
+  serverName,
+  name,
+  argument,
+  context,
+}: {
+  serverName: string;
+  name: string;
+  argument: { name: string; value: string };
+  context?: { arguments?: Record<string, string> };
+}): Promise<{ values: string[]; total?: number; hasMore?: boolean }>
+```
+
+- `argument.value`: What the user has typed so far.
+- `context.arguments`: Values of the prompt's other arguments the user already chose.
+
+The server returns at most 100 values. The method throws a `MastraError` when the server doesn't declare the `completions` capability or rejects the request.
+
+Example:
+
+```typescript
+const { values } = await mcpClient.prompts.complete({
+  serverName: 'myWeatherServer',
+  name: 'current',
+  argument: { name: 'location', value: 'Lon' },
+})
+console.log(values) // e.g. ['London', 'Long Beach']
 ```
 
 #### `prompts.onListChanged(serverName: string, handler: () => void)`

@@ -1,3 +1,5 @@
+import { toPublicForwardedChunk } from '../stream/public-errors';
+
 export type StreamChunkWriter = {
   write: (chunk: unknown) => Promise<void>;
 };
@@ -13,5 +15,5 @@ export async function forwardAgentStreamChunk({
     return;
   }
 
-  await writer.write(chunk);
+  await writer.write(toPublicForwardedChunk(chunk));
 }

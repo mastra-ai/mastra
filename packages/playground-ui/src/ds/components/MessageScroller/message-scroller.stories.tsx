@@ -32,7 +32,7 @@ const initialMessages: DemoMessage[] = [
 ];
 
 const meta: Meta<typeof MessageScroller> = {
-  title: 'Layout/MessageScroller',
+  title: 'Design System/Layout/MessageScroller',
   component: MessageScroller,
   parameters: { layout: 'centered' },
 };

@@ -27,6 +27,7 @@ import type {
 } from '../storage/domains/source-control/base.js';
 import { environmentSlugs, findEnvironmentRepository, resolveSessionRepositories } from './environment-repositories.js';
 import { updateSessionEnvironmentRepository } from './environment-state-processor.js';
+import { pullRequestAssigneeUserId } from './pull-request-assignees.js';
 import type { ChangeTarget } from './self-review-gate.js';
 
 type RepositorySessionState = {
@@ -421,6 +422,7 @@ export async function createSourceControlTools({
           : (target.projectRepository.branch ?? target.repository.defaultBranch);
         const created = await target.provider.versionControl.createPullRequest({
           ...(await reference(target)),
+          assigneeUserId: pullRequestAssigneeUserId(requestContext),
           title: input.title,
           ...(input.body !== undefined ? { body: input.body } : {}),
           baseBranch,

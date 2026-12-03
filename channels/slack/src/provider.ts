@@ -15,7 +15,7 @@ import type { ApiRoute, ContextWithMastra } from '@mastra/core/server';
 import { type ChannelsStorage, type ChannelInstallation } from '@mastra/core/storage';
 import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
 
-import { SlackManifestClient } from './client';
+import { SlackManifestClient, slackApiUrl } from './client';
 import { verifySlackRequest, parseSlackFormBody, encrypt, decrypt } from './crypto';
 import { buildManifest } from './manifest';
 import {
@@ -1208,7 +1208,7 @@ export class SlackProvider implements ChannelProvider {
     const scopes = manifest.oauth_config?.scopes?.bot?.join(',') ?? '';
     const slackBaseUrl =
       appCredentials.oauthAuthorizeUrl ??
-      `https://slack.com/oauth/v2/authorize?client_id=${appCredentials.clientId}&scope=${encodeURIComponent(scopes)}`;
+      `${new URL('../oauth/v2/authorize', slackApiUrl('')).toString()}?client_id=${appCredentials.clientId}&scope=${encodeURIComponent(scopes)}`;
 
     // Append our redirect_uri and state to the URL
     const authUrl = new URL(slackBaseUrl);
@@ -1462,7 +1462,7 @@ export class SlackProvider implements ChannelProvider {
 
     try {
       // Exchange code for tokens
-      const tokenResponse = await fetch('https://slack.com/api/oauth.v2.access', {
+      const tokenResponse = await fetch(slackApiUrl('oauth.v2.access'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({

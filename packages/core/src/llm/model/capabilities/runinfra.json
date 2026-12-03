@@ -28,10 +28,9 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "Inferact/Qwen3.8-2.4T-A95B-NVFP4": [
+    "ornith-ai/Ornith-1.5-35B-A3B": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
+        "type": "toggle"
       }
     ],
     "deepseek-ai/DeepSeek-V4-Pro-0813": [
@@ -51,15 +50,21 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": [
+      {
+        "type": "toggle"
+      }
+    ],
     "stepfun-ai/Step-5-Preview": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
       }
     ],
-    "ornith-ai/Ornith-1.5-35B-A3B": [
+    "Inferact/Qwen3.8-2.4T-A95B-NVFP4": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
       }
     ],
     "zai-org/GLM-5.3-Flash": [
@@ -72,11 +77,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": [
-      {
-        "type": "toggle"
       }
     ]
   }

@@ -101,7 +101,6 @@ export interface RuleEditorViewProps<Event extends string> {
   onDiscard: () => void;
   onSave: () => void;
   /** Lets outside authors' pull requests match the rule. */
-  onUngate: () => void;
   onOpenRule: (ruleId: string) => void;
   onMoveRule: (event: Event, from: number, to: number) => void;
   onAddRule: (event: Event) => void;
@@ -144,7 +143,6 @@ export function RuleEditorView<Event extends string>({
   onTarget,
   onDiscard,
   onSave,
-  onUngate,
   onOpenRule,
   onMoveRule,
   onAddRule,
@@ -202,10 +200,10 @@ export function RuleEditorView<Event extends string>({
               <Notice
                 variant="info"
                 action={
-                  !readOnly && <Notice.Button onClick={onAddTrusted}>Add: Pull request trusted is yes</Notice.Button>
+                  !readOnly && <Notice.Button onClick={onAddTrusted}>Add: Only people with write access</Notice.Button>
                 }
               >
-                Also matches pull requests from outside authors.
+                Also acts on pull request events from people without write access.
               </Notice>
             )}
             {problem && <Notice variant="warning">{problem}</Notice>}
@@ -271,7 +269,7 @@ export function RuleEditorView<Event extends string>({
       {rule && details && (
         <>
           <span className="h-px shrink-0 bg-border" aria-hidden />
-          <RuleNotes notes={details.notes} latestSkip={details.latestSkip} canEdit={canEdit} onUngate={onUngate} />
+          <RuleNotes notes={details.notes} latestSkip={details.latestSkip} />
           {details.orders.map(order => (
             <TriggerOrder
               key={order.event}

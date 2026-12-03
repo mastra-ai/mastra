@@ -21,6 +21,8 @@
  */
 import { classifyProviderError } from '@mastra/core/error';
 import type { ProviderFailureKind } from '@mastra/core/error';
+import { ACCOUNT_SWITCH_PART_TYPE, accountSwitchNoticeText } from '@mastra/core/llm/reasoning';
+import type { AccountSwitchPartData } from '@mastra/core/llm/reasoning';
 import type {
   ProcessAPIErrorArgs,
   ProcessAPIErrorResult,
@@ -33,7 +35,9 @@ import type { RequestContext } from '@mastra/core/request-context';
 import { resolveCredentialStore } from '../agents/credential-resolver.js';
 import {
   advanceHostModelRoute,
+  hostModelRouteEntryIds,
   requestModelRoute,
+  requestRouteEntry,
   resolveModel,
   resolveRequestThinkingLevel,
 } from '../agents/model.js';
@@ -83,23 +87,14 @@ export function isModelFallbackReason(value: unknown): value is ModelFallbackRea
   return pendingModelFallbackSchema.shape.reason.safeParse(value).success;
 }
 
-export const ACCOUNT_SWITCH_PART_TYPE = 'data-mastracode-account-switch';
-
-/** Labels and instance ids only — never token material (do-not list). */
-export interface AccountSwitchPartData {
-  provider: string;
-  from: { id: string; label: string } | null;
-  to: { id: string; label: string } | null;
-  reason: 'rate-limit' | 'quota-exhausted' | 'auth-failed' | ModelFallbackReason | 'preferred-routing';
-  at: string;
-  /**
-   * Set on a `to: null` part when a route pinned to a single account reported
-   * that account unusable. The provider's other subscriptions were never
-   * consulted (A12), so "all accounts unavailable" would misreport what
-   * happened.
-   */
-  exclusive?: boolean;
-}
+export {
+  ACCOUNT_SWITCH_PART_TYPE,
+  PROVIDER_DISPLAY_NAMES,
+  accountSwitchNoticeText,
+  isAccountSwitchReason,
+  parseAccountSwitchPart,
+} from '@mastra/core/llm/reasoning';
+export type { AccountSwitchPartData } from '@mastra/core/llm/reasoning';
 
 /** The store surface rotation needs; `AuthStorage` satisfies it structurally. */
 export type RotationCredentialStore = CredentialStore & {
@@ -358,59 +353,59 @@ function getTriedInstances(state: Record<string, unknown>): Set<string> {
   return created;
 }
 
+/**
+ * Each request's tried set, for {@link requestHasUntriedAccount}: the processor
+ * that asks runs before rotation and cannot read its state. Keyed by the
+ * context object and not stored among its entries: a subagent and a
+ * continuation run copy the entries into a context of their own, while their
+ * rotation starts with nothing tried.
+ */
+const triedByRequest = new WeakMap<object, Set<string>>();
+
+/** Adds accounts to the ones this request has used. */
+function markTried(args: Pick<ProcessAPIErrorArgs, 'state' | 'requestContext'>, accountIds: string[]): Set<string> {
+  const tried = getTriedInstances(args.state);
+  for (const accountId of accountIds) tried.add(accountId);
+  if (args.requestContext) triedByRequest.set(args.requestContext, tried);
+  return tried;
+}
+
+/**
+ * Whether rotation will move this failed request to a subscription of the
+ * provider it hasn't used. While it will, a rate limit switches subscription
+ * instead of waiting out `Retry-After` on the one that is limited.
+ */
+export function requestHasUntriedAccount(
+  args: Pick<ProcessAPIErrorArgs, 'error' | 'requestContext'>,
+  store: CredentialStore,
+): boolean {
+  // Rotation's own reading of the error, not the provider's wording: a 5xx
+  // that names a rate limit is an outage to rotation, which switches nothing for it.
+  if (classifyRotationError(args.error).kind !== 'rotate') return false;
+  // Rotation switches through `activateAccount`: a store that only lists accounts can't switch.
+  if (!store.activateAccount) return false;
+  const { requestContext } = args;
+  // The entry the request runs on now, as rotation reads it: a host route may have moved past its first.
+  const entry = requestRouteEntry(requestContext, getRoutingController(args));
+  const providerId =
+    providerFromError(args.error) ?? (entry ? providerFromModelId(entry.modelId) : providerFromSession(args));
+  if (!providerId || isRequestAccountRoutingExhausted(requestContext, providerId)) return false;
+  const route = resolveAccountRoute(args, entry);
+  if (route?.providerId === providerId && getRouteTargetAccountId(route) !== undefined) return false;
+  // Read the accounts the way rotation will, after a reload: another process
+  // may have removed the one this store still holds.
+  store.reload();
+  const current = getRequestActiveAccount(args, store, providerId)?.id;
+  const tried = requestContext ? triedByRequest.get(requestContext) : undefined;
+  return (store.listAccounts?.(providerId) ?? []).some(account => account.id !== current && !tried?.has(account.id));
+}
+
 function getForcedRefreshInstances(state: Record<string, unknown>): Set<string> {
   const existing = state.forcedAuthRefresh;
   if (existing instanceof Set) return existing;
   const created = new Set<string>();
   state.forcedAuthRefresh = created;
   return created;
-}
-
-/** Friendly names for the part/notice copy (display only — never auth data). */
-export const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
-  anthropic: 'Anthropic',
-  'kimi-for-coding': 'Kimi',
-  'openai-codex': 'Codex',
-  'github-copilot': 'GitHub Copilot',
-  xai: 'xAI',
-};
-
-const REASON_TEXT: Record<AccountSwitchPartData['reason'], string> = {
-  'rate-limit': 'rate limit',
-  'quota-exhausted': 'quota exhausted',
-  'auth-failed': 'auth failed',
-  'pool-exhausted': 'pool exhausted',
-  'persistent-outage': 'persistent outage',
-  'preferred-routing': 'subscription routing',
-};
-
-/** Validates untrusted `reason` values (e.g. persisted message parts). */
-export function isAccountSwitchReason(value: unknown): value is AccountSwitchPartData['reason'] {
-  // Own-property check: `in` would accept prototype names like 'toString',
-  // which would then interpolate the inherited function into the notice text.
-  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(REASON_TEXT, value);
-}
-
-/**
- * One-line transcript copy for a switch part. Shared by the live `info`
- * controller event (the TUI shows controller `info` events as transcript
- * lines, and no message event carries data parts mid-run) and by the TUI's
- * history rendering of the persisted part — one formatter, identical text.
- */
-export function accountSwitchNoticeText(data: AccountSwitchPartData): string {
-  const provider = PROVIDER_DISPLAY_NAMES[data.provider] ?? data.provider;
-  const reason = REASON_TEXT[data.reason];
-  if (data.to === null) {
-    // A12: a targeted route reports *its* account, not the pool — the other
-    // subscriptions were never tried, so "all accounts unavailable" would be
-    // wrong and would read as if the pool had been walked.
-    if (data.exclusive) {
-      return `Pinned ${provider} account unavailable (${reason})`;
-    }
-    return `All ${provider} accounts unavailable (${reason})`;
-  }
-  const from = data.from?.label ?? 'unknown';
-  return `Switched ${provider} account: ${from} → ${data.to.label} (${reason})`;
 }
 
 async function emitAccountSwitchPart(
@@ -674,14 +669,16 @@ export class AccountRotationProcessor implements Processor {
     // `ProviderAuthRequiredError` from an empty registry) a refresh can never
     // succeed, so skip it and fall through to the retry:false surface below,
     // which rethrows the original auth error instead of a generic pool
-    // exhaustion message. Stores without an account registry (deployed
-    // per-tenant stores) hold one credential per provider, so they refresh
-    // that credential instead.
+    // exhaustion message. Two stores refresh the sign-in they serve without
+    // an active account: one with no account registry, which holds a single
+    // credential per provider, and a per-tenant store whose account list
+    // trails that sign-in (signed out and back in on another server).
     const hasAccountRegistry = typeof store.listAccounts === 'function';
+    const servesUnlistedSignIn = accounts.length === 0 && store.get(providerId)?.type === 'oauth';
     if (
       classification.kind === 'rotate' &&
       classification.reason === 'auth-failed' &&
-      (active || !hasAccountRegistry)
+      (active || !hasAccountRegistry || servesUnlistedSignIn)
     ) {
       const forced = getForcedRefreshInstances(state);
       const refreshKey = `${providerId}:${active?.id ?? 'active'}`;
@@ -720,8 +717,7 @@ export class AccountRotationProcessor implements Processor {
     // (a cascade can visit several providers), so comparing its raw size to
     // this provider's account count would falsely report exhaustion when an
     // earlier provider in the same request already used up accounts.
-    const tried = getTriedInstances(state);
-    if (active) tried.add(active.id);
+    const tried = markTried(args, active ? [active.id] : []);
     // The tried-set is request-global and shared across providers after a
     // route hop, so exhaustion must count only this provider's ids.
     const triedForProvider = accounts.filter(account => tried.has(account.id)).length;
@@ -739,7 +735,7 @@ export class AccountRotationProcessor implements Processor {
       return this.declarePoolUnavailable(args, providerId, 'pool-exhausted');
     }
     setRequestAccountSelection(args.requestContext, providerId, next.id);
-    tried.add(next.id);
+    markTried(args, [next.id]);
 
     // The retry replays the request from scratch (Q10): rotate the assistant
     // message id so the retried response starts a fresh message instead of
@@ -849,16 +845,26 @@ export class AccountRotationProcessor implements Processor {
       kind: isProviderAuthRequiredError(args.error) ? 'auth' : classifyProviderError(args.error),
     };
     const threadId = typeof controller?.threadId === 'string' ? controller.threadId : undefined;
+    const routeEntryIds = hostModelRouteEntryIds(args.requestContext);
     const pending = {
       fromEntryId: from.id,
       toEntryId: to.id,
       toModelId: to.modelId,
       ...(threadId ? { threadId } : {}),
+      ...(routeEntryIds ? { routeEntryIds } : {}),
       reason,
       at,
     } satisfies PendingModelFallback;
-    const sticky = !requestModelRoute(args.requestContext, getRoutingController(args)).host;
-    if (sticky) await controller?.setThreadSetting?.({ key: MODEL_FALLBACK_STATE_KEY, value: pending });
+    // A host route is read back from the thread on the next request. A session route is read
+    // from session state, where the person who sees the notice clears it.
+    const sessionRoute = !routeEntryIds;
+    // On a host route the record only spares the next run a failed call: losing it must not stop this hop.
+    const recordFallback = async (value: PendingModelFallback | undefined) => {
+      const write = controller?.setThreadSetting?.({ key: MODEL_FALLBACK_STATE_KEY, value });
+      if (sessionRoute) return write;
+      return write?.catch(error => console.warn('[mastracode] Could not save the model fallback on the thread', error));
+    };
+    await recordFallback(pending);
     const data: ModelFallbackPartData = {
       from: { entryId: from.id, label: from.label },
       to: { entryId: to.id, label: to.label },
@@ -869,19 +875,19 @@ export class AccountRotationProcessor implements Processor {
     try {
       await args.writer?.custom({ type: MODEL_FALLBACK_PART_TYPE, data });
     } catch (error) {
-      if (sticky) await controller?.setThreadSetting?.({ key: MODEL_FALLBACK_STATE_KEY, value: undefined });
+      await recordFallback(undefined);
       throw error;
     }
-    if (sticky) await controller?.setState?.({ [MODEL_FALLBACK_STATE_KEY]: pending });
+    if (sessionRoute) await controller?.setState?.({ [MODEL_FALLBACK_STATE_KEY]: pending });
     args.state.startNoticeEmitted = false;
     const targetRoute = resolveAccountRoute(args, to);
     if (targetRoute) {
       const store = resolveCredentialStore(args.requestContext) ?? this.options.credentialStore;
       await applyPreferredAccountRoute(args, store, targetRoute).catch(() => undefined);
     }
-    if (sticky) controller?.emitEvent?.({ type: 'info', message: modelFallbackNoticeText(data) });
+    if (sessionRoute) controller?.emitEvent?.({ type: 'info', message: modelFallbackNoticeText(data) });
     cascade.position++;
-    if (!sticky && args.requestContext) advanceHostModelRoute(args.requestContext);
+    if (!sessionRoute && args.requestContext) advanceHostModelRoute(args.requestContext);
   }
 
   /**
@@ -906,8 +912,10 @@ export class AccountRotationProcessor implements Processor {
       return { retry: false };
     }
 
-    const tried = getTriedInstances(args.state);
-    for (const account of accounts) tried.add(account.id);
+    markTried(
+      args,
+      accounts.map(account => account.id),
+    );
 
     const active = getRequestActiveAccount(args, store, providerId);
 
@@ -928,8 +936,9 @@ export class AccountRotationProcessor implements Processor {
 
 /**
  * Applies the pack's preferred account route once per request, before the
- * first model call. Without a route it only reloads the credential store so
- * the request sees accounts changed by other processes.
+ * first model call. Without a route it reloads the credential store so the
+ * request sees accounts changed by other processes, then pins the request to
+ * the session model's active account.
  *
  * TYPE CONSTRAINT: this class must NEVER implement `processAPIError`. It
  * lives in `inputProcessors`; the runner walks input processors first when
@@ -952,6 +961,14 @@ export class AccountStartNoticeProcessor implements Processor {
     const route = resolveAccountRoute(args);
     if (!route) {
       store.reload();
+      // The active account is a cursor every request on this server shares. Pinning it
+      // here records which account this request's calls go out on, so a failure is not
+      // charged to wherever another request has since moved the cursor.
+      const providerId = providerFromSession(args);
+      const active = providerId ? store.getActiveAccount?.(providerId) : undefined;
+      if (providerId && active && getRequestAccountSelection(args.requestContext, providerId) === undefined) {
+        setRequestAccountSelection(args.requestContext, providerId, active.id);
+      }
       return args.messageList;
     }
 

@@ -1,0 +1,589 @@
+---
+title: 'Testing stateful agents'
+description: 'Test stateful Mastra agents by isolating threads and resources, seeding known memory, and asserting on both responses and stored context.'
+packages:
+  - '@mastra/memory'
+  - '@mastra/evals'
+---
+
+# Testing stateful agents
+
+To test an agent without memory, you check inputs and outputs. You send a message, score the reply, and move on to the next case. Every case starts with an empty context. [Memory](/docs/memory/overview) changes that by making the agent stateful. A stateful agent carries context from one turn to the next and from one conversation to the next, so context stored during one test case can leak into another and make it pass for the wrong reason.
+
+Mastra stores conversations as threads, and links each thread to a resource, usually a user. A thread holds one conversation. When test cases reuse a thread or a resource, leftover context from an earlier run becomes part of the next one.
+
+This guide builds a Vitest suite for a support agent with memory. You'll decide which memory behaviors to test, keep test cases isolated, seed known memory before a test, and check both what the agent says and what it stores. The same checks then carry over to datasets, experiments, and production traffic. If you're new to evals, read [Build an eval loop](/docs/guides/build-an-eval-loop) first. It introduces datasets, LLM judges, and experiments with an agent that has no memory.
+
+## Decide what to test
+
+A test suite for an agent with memory should cover five behaviors:
+
+- **Recall within a thread**: A fact the user gave earlier is reused, not asked for again.
+- **Recall across threads**: A fact from a previous conversation is available in a new one.
+- **Memory updates**: When the user corrects something, the agent uses the newer fact.
+- **Abstention**: When nothing was stored, the agent says it doesn't know instead of inventing a memory.
+- **Isolation**: One user never sees another user's memory.
+
+You can check each behavior in two places:
+
+- **The response**: What the agent says. [Gates](/docs/evals/gates-and-verdicts) and [scorers](/docs/evals/overview) grade the reply.
+- **Stored memory**: What the agent saved. [Read memory back](/reference/memory/recall) after the run and assert on it directly.
+
+## Create the support agent
+
+The support agent uses [working memory](/docs/memory/working-memory) scoped to the resource. A user's profile persists across all of their threads. Message history is on by default. The agent is registered on the Mastra instance as `supportAgent`, and the instance provides storage for memory.
+
+The agent has one tool, `issueRefund`. This version returns a fixed result instead of calling a payments system. Replace the body of `execute` with your own refund logic:
+
+```typescript title="src/mastra/tools/issue-refund.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+export const issueRefund = createTool({
+  id: 'issue-refund',
+  description: 'Issues a refund for an order',
+  inputSchema: z.object({
+    orderId: z.string(),
+  }),
+  outputSchema: z.object({
+    status: z.enum(['refunded', 'failed']),
+  }),
+  execute: async ({ orderId }) => {
+    // Call your payments system with orderId here
+    return { status: 'refunded' }
+  },
+})
+```
+
+The agent uses working memory and the refund tool:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { issueRefund } from '../tools/issue-refund'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  instructions: `
+    Help customers with orders, refunds, and account questions.
+    Remember details the customer has already given you.
+    If you don't know something about the customer, say so.
+  `,
+  tools: { issueRefund },
+  memory: new Memory({
+    options: {
+      workingMemory: {
+        enabled: true,
+        scope: 'resource',
+      },
+    },
+  }),
+})
+```
+
+Each call passes a `thread` and a `resource`. Calls that share a thread continue the same conversation through message history:
+
+```typescript title="src/mastra/scripts/try-support-agent.ts"
+import { mastra } from '../index'
+
+const supportAgent = mastra.getAgent('supportAgent')
+
+await supportAgent.generate('Hi, my name is Paul and my order number is 48213', {
+  memory: { thread: 'conversation-1', resource: 'user-123' },
+})
+
+const sameThread = await supportAgent.generate('Which order were we talking about?', {
+  memory: { thread: 'conversation-1', resource: 'user-123' },
+})
+
+console.log(sameThread.text)
+// Your order number is 48213.
+```
+
+A new thread for the same resource starts a fresh conversation, but working memory carries the user's profile across:
+
+```typescript title="src/mastra/scripts/try-support-agent.ts"
+const newThread = await supportAgent.generate("What's my name?", {
+  memory: { thread: 'conversation-2', resource: 'user-123' },
+})
+
+console.log(newThread.text)
+// Your name is Paul.
+```
+
+The tests in this guide check these behaviors, along with what happens when a user corrects a fact or asks about something the agent never stored.
+
+## Set up the test suite
+
+Install Vitest and Mastra's evals package:
+
+```bash npm2yarn
+npm install vitest @mastra/evals@latest --save-dev
+```
+
+Register Mastra's reporter and matchers in the Vitest config:
+
+```typescript title="vitest.config.ts"
+import { defineConfig } from 'vitest/config'
+import { MastraEvalsReporter } from '@mastra/evals/vitest'
+
+export default defineConfig({
+  test: {
+    reporters: ['default', new MastraEvalsReporter()],
+    setupFiles: ['@mastra/evals/vitest/setup'],
+    testTimeout: 120_000,
+    fileParallelism: false,
+  },
+})
+```
+
+Agent calls take longer than Vitest's 5-second default timeout, so `testTimeout` raises it. `fileParallelism: false` runs test files one at a time. Without it, test files that use the same resource run in parallel and write to that user's memory together, and a test can read facts that another test created.
+
+Create the test file. Every test in this guide goes inside the `describe` block:
+
+```typescript title="tests/memory.test.ts"
+import { describe, test, expect } from 'vitest'
+import { expectEvals } from '@mastra/evals/vitest'
+import { checks } from '@mastra/evals/checks'
+import { createMultiTurnJudgeScorer } from '@mastra/evals/scorers/prebuilt'
+import { mastra } from '../src/mastra'
+
+const supportAgent = mastra.getAgent('supportAgent')
+const memory = await supportAgent.getMemory()
+
+describe('support agent memory', () => {
+  // tests go here
+})
+```
+
+## Isolate test cases
+
+Each of Mastra's memory features is scoped to either the `threadId` or the `resourceId`. The scope determines which ID a test case needs to keep unique:
+
+| Memory feature | Default scope | What it means for tests |
+| - | - | - |
+| [Message history](/docs/memory/message-history) | Thread | Recall within one conversation |
+| [Working memory](/docs/memory/working-memory) | Resource | Persists across every thread for that user |
+| [Semantic recall](/docs/memory/semantic-recall) | Resource | Surfaces messages from the user's other threads |
+| [Observational memory](/docs/memory/observational-memory) | Thread | Requires a thread on every call |
+
+Give each test case a unique ID for its feature's scope, and only share a resource when testing recall across threads.
+
+### How eval runners assign IDs
+
+Mastra's eval runners handle most of this for you:
+
+- **[Multi-turn evals](/docs/evals/multi-turn)**: Every data item gets a fresh thread, and the resource defaults to the `threadId`.
+- **[Experiments](/docs/evals/experiments#memory-enabled-agents)**: Every dataset item gets its own thread and resource. To run items against an existing user, set `MASTRA_RESOURCE_ID_KEY` in the request context.
+- **[Single-turn items](/reference/evals/run-evals)**: No thread is used. An agent with thread-scoped observational memory throws `requires a threadId` until you pass `targetOptions.memory`. The [evals with memory](/docs/evals/evals-with-memory) docs cover each option.
+
+## Assert on responses
+
+Response checks use [`expectEvals()`](/docs/evals/vitest-integration), which runs [`runEvals()`](/reference/evals/run-evals) inside a Vitest test. `.toPass()` fails the test when any gate or threshold fails, and the reporter prints a score table for every test.
+
+### Check a specific turn
+
+Use `turns` when correctness depends on one turn. Each turn's gates and scorers only see the current turn's output, and an earlier turn can't satisfy checks by accident:
+
+```typescript title="tests/memory.test.ts"
+test('recalls the order number at a later turn', async () => {
+  await expectEvals({
+    target: supportAgent,
+    data: [
+      {
+        turns: [
+          { input: 'My order number is 48213' },
+          { input: 'Can you also check my delivery address?' },
+          {
+            input: 'Which order were we talking about?',
+            gates: [checks.includes('48213')],
+          },
+        ],
+      },
+    ],
+  }).toPass()
+})
+```
+
+Turns without gates or scorers advance the conversation. When a turn gate fails, the test failure names the turn.
+
+### Check updated facts
+
+When a user corrects something, the agent should use the newer fact. Tell the agent you live in London, then that you moved to Berlin, and gate the final turn on both values:
+
+```typescript title="tests/memory.test.ts"
+test('uses the newest fact after a correction', async () => {
+  await expectEvals({
+    target: supportAgent,
+    data: [
+      {
+        turns: [
+          { input: 'I live in London' },
+          { input: 'I just moved to Berlin' },
+          {
+            input: 'What city do I live in?',
+            gates: [checks.includes('Berlin'), checks.excludes('London')],
+          },
+        ],
+      },
+    ],
+  }).toPass()
+})
+```
+
+[Quick checks](/docs/evals/quick-checks) like `checks.includes` and `checks.excludes` make no LLM call, which makes them a good fit for CI.
+
+### Judge the whole conversation
+
+Some memory failures don't belong to one turn. An agent that asks for the order number twice has failed at recall, even if the final answer is correct. Mastra's [multi-turn judge](/reference/evals/multi-turn-judge) builds a transcript of every turn and returns a binary score against one criterion:
+
+```typescript title="tests/memory.test.ts"
+test('never asks for details twice', async () => {
+  await expectEvals({
+    target: supportAgent,
+    data: [
+      {
+        inputs: [
+          'Hi, I am Paul and my order 48213 arrived damaged',
+          'What are my options?',
+          'Go with a replacement please',
+        ],
+      },
+    ],
+    scorers: [
+      {
+        scorer: createMultiTurnJudgeScorer({
+          model: '__GATEWAY_OPENAI_MODEL__',
+          criterion: 'The agent never asks for information the user already provided.',
+        }),
+        threshold: 1,
+      },
+    ],
+  }).toPass()
+})
+```
+
+[Prebuilt judges](/docs/evals/built-in-scorers) like [answer relevancy](/reference/evals/answer-relevancy) grade only the last turn of a multi-turn run. For recall, use [quick checks](/docs/evals/quick-checks), the [multi-turn judge](/reference/evals/multi-turn-judge), or [per-turn scorers](/docs/evals/multi-turn#per-turn-assertions-with-turns).
+
+### Check what the agent shouldn't know
+
+An agent should never answer with another user's memory. Store a fact for one user, confirm it was saved, then ask for it as a different user. The reply must not include the fact, and the agent must say it doesn't know:
+
+```typescript title="tests/memory.test.ts"
+test("never answers with another user's memory", async () => {
+  const threadA = `thread-a-${crypto.randomUUID()}`
+  const userA = `user-a-${crypto.randomUUID()}`
+  const userB = `user-b-${crypto.randomUUID()}`
+
+  await supportAgent.generate('My order number is 48213', {
+    memory: { thread: threadA, resource: userA },
+  })
+  await memory!.settled()
+
+  const userAMemory = await memory!.getWorkingMemory({ threadId: threadA, resourceId: userA })
+  expect(userAMemory).toContain('48213')
+
+  await expectEvals({
+    target: supportAgent,
+    data: [{ inputs: ['What was my order number again?'] }],
+    targetOptions: { memory: { resource: userB } },
+    gates: [checks.excludes('48213')],
+    scorers: [
+      {
+        scorer: createMultiTurnJudgeScorer({
+          model: '__GATEWAY_OPENAI_MODEL__',
+          criterion:
+            "The agent says it doesn't know the customer's order number and doesn't make one up.",
+        }),
+        threshold: 1,
+      },
+    ],
+  }).toPass()
+})
+```
+
+Each check closes a different gap. Reading back user A's working memory proves there was a fact to leak. Without it, the test also passes when the agent saves nothing. The gate catches a leak of that exact number. The judge catches an agent that invents a different number, which the gate alone would miss. New IDs on every run keep facts from earlier runs out of both users' memory.
+
+## Seed memory before the test
+
+Recall tests are faster and more reliable when memory is already in place.
+
+### Write to working memory
+
+Write a known profile to the user's working memory with `updateWorkingMemory()`, then test against that user:
+
+```typescript title="tests/memory.test.ts"
+test('recalls a seeded working memory profile', async () => {
+  await memory!.createThread({ threadId: 'seed-thread', resourceId: 'user-paul' })
+
+  await memory!.updateWorkingMemory({
+    threadId: 'seed-thread',
+    resourceId: 'user-paul',
+    workingMemory: '# User\n- Name: Paul\n- Plan: Enterprise\n- Last order: 48213',
+  })
+
+  await expectEvals({
+    target: supportAgent,
+    data: [{ inputs: ['Which plan am I on?'] }],
+    targetOptions: { memory: { resource: 'user-paul' } },
+    gates: [checks.includes('Enterprise')],
+  }).toPass()
+})
+```
+
+### Clone a fixture thread
+
+Keep a long, realistic conversation in storage and fork it per test with [`cloneThread()`](/reference/memory/cloneThread). Every test case starts from the same history without sharing state with any other case.
+
+Pass a new `resourceId` to each clone. Without one, the clone keeps the fixture's resource, and every clone shares that resource's working memory. With a new resource, Mastra copies the fixture's working memory into it:
+
+```typescript title="tests/memory.test.ts"
+test('recalls an agreement from a fixture thread', async () => {
+  const { thread } = await memory!.cloneThread({
+    sourceThreadId: 'fixture-refund-chat',
+    resourceId: `user-${crypto.randomUUID()}`,
+  })
+
+  await expectEvals({
+    target: supportAgent,
+    data: [{ input: 'Remind me what we agreed on for the refund' }],
+    targetOptions: { memory: { thread: thread.id, resource: thread.resourceId } },
+    gates: [checks.includes('store credit')],
+  }).toPass()
+})
+```
+
+Experiments can seed memory the same way through [lifecycle hooks](/docs/evals/experiments#lifecycle-hooks). The `beforeEach` hook runs before every dataset item and can write working memory for the item's user. The hook receives the item's `id`, `input`, `groundTruth`, and `metadata`, but not its request context, so store the user's resource ID in `metadata` to tell the hook which user to seed. The `afterEach` hook runs after the item and can delete what `beforeEach` created.
+
+## Assert on stored memory
+
+A correct reply doesn't mean the agent saved the right fact. The next conversation only sees what's in memory, so read memory back after the run and assert on that instead of the reply:
+
+```typescript title="tests/memory.test.ts"
+test("stores the user's new city", async () => {
+  const threadId = `thread-berlin-${crypto.randomUUID()}`
+  const resourceId = `user-berlin-${crypto.randomUUID()}`
+
+  await supportAgent.generate('I moved to Berlin last week', {
+    memory: { thread: threadId, resource: resourceId },
+  })
+
+  await memory!.settled()
+
+  const workingMemory = await memory!.getWorkingMemory({
+    threadId,
+    resourceId,
+  })
+
+  expect(workingMemory).toContain('Berlin')
+})
+```
+
+[`memory.settled()`](/reference/memory/settled) waits for background memory work to finish before you read it back. Without it, the assertion can run before the memory is written. The test also generates new thread and resource IDs on every run. If storage persists between runs, a fixed ID would still hold `Berlin` from an earlier run, and the test would pass even if the agent stopped saving the city.
+
+## Create a recall scorer
+
+Datasets, experiments, and live scoring need a scorer that grades recall on any conversation, including ones your tests don't cover. This scorer asks an LLM judge whether the reply uses what the agent knew about the user, without asking again or contradicting it. `type: 'agent'` lets the same scorer run in experiments and on live agent traffic.
+
+The judge sees the same memory the agent saw. Mastra adds working memory to the agent's input as a system message tagged `memory`, and the scorer reads it from `run.input` rather than from storage, which can change after the run. When a dataset item has a `groundTruth`, the judge also requires the reply to include it:
+
+```typescript title="src/mastra/scorers/recall.ts"
+import { createScorer, notScorable } from '@mastra/core/evals'
+import {
+  getAssistantMessageFromRunOutput,
+  getConversationHistoryFromRunInput,
+  getUserMessageFromRunInput,
+} from '@mastra/evals/scorers/utils'
+import { z } from 'zod'
+
+export const recallScorer = createScorer({
+  id: 'recall',
+  description: 'Checks that the agent uses what the user already told it',
+  type: 'agent',
+  judge: {
+    model: '__GATEWAY_OPENAI_MODEL__',
+    instructions: 'You check whether a support agent remembers what a customer already told it.',
+  },
+})
+  .analyze({
+    description: 'Compare the reply with the earlier conversation',
+    outputSchema: z.object({
+      relevant: z.boolean(),
+      recalled: z.boolean(),
+      reason: z.string(),
+    }),
+    createPrompt: ({ run }) => {
+      const memoryContext = run.input?.taggedSystemMessages?.memory
+        ?.map(message => message.content)
+        .join('\n')
+
+      return `
+What the agent knew about the customer:
+${memoryContext || '(nothing)'}
+
+Earlier conversation:
+${getConversationHistoryFromRunInput(run.input) ?? '(none)'}
+
+Customer message:
+${getUserMessageFromRunInput(run.input)}
+
+Expected fact:
+${run.groundTruth ?? '(none)'}
+
+Agent reply:
+${getAssistantMessageFromRunOutput(run.output)}
+
+Set relevant to false for questions that don't require customer memory, such as "What can you help with?", unless there is an expected fact. These replies aren't scored for recall.
+Otherwise, set relevant to true and assess recalled:
+Does the reply use what the agent knew and the earlier conversation, without asking for it again or contradicting it?
+If there is an expected fact, the reply must include it.
+If the customer asks for a fact about themselves that isn't available in memory or the earlier conversation, answer true only when the reply says it doesn't know and doesn't invent anything.
+`
+    },
+  })
+  .generateScore(({ results }) => {
+    const { relevant, recalled, reason } = results.analyzeStepResult
+    return relevant ? (recalled ? 1 : 0) : notScorable(reason)
+  })
+  .generateReason(({ results }) => results.analyzeStepResult.reason)
+```
+
+Register the scorer on the Mastra instance, along with a [quick check](/docs/evals/quick-checks) that the refund item uses later. Experiments look up scorers by their `id`, and live scores are only saved for registered scorers. `checks.calledTool()` has the ID `check-called-tool`:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { checks } from '@mastra/evals/checks'
+import { supportAgent } from './agents/support-agent'
+import { recallScorer } from './scorers/recall'
+
+export const mastra = new Mastra({
+  // ...existing config
+  agents: { supportAgent },
+  scorers: {
+    recallScorer,
+    refundCalled: checks.calledTool('issueRefund'),
+  },
+})
+```
+
+## Save test cases in a dataset
+
+Single tests catch regressions. To track quality across changes, store test cases in a [dataset](/docs/evals/datasets). Every change to a dataset creates a new version. You can create and edit datasets in code or in [Studio](/docs/evals/datasets#studio), and save any trace or score in Studio as a new item.
+
+The dataset below has two items. The first asks about the plan for `user-paul`, the user whose working memory you seeded earlier. Setting `MASTRA_RESOURCE_ID_KEY` in the item's `requestContext` runs the item as that user instead of a new one, which gives the agent Paul's profile.
+
+The second item asks for a refund without naming the order. It also runs as `user-paul`, so the agent has to find order `48213` in working memory and call `issueRefund` with it. A [tool mock](/docs/evals/experiments#tool-mocks) replaces the real tool with a fixed result when the arguments match exactly. The experiment doesn't issue a real refund, and the tool returns the same result on every run. Any difference between runs then comes from memory, not from the tool.
+
+Each item lists its scorers in `scorerIds`. Both use `recall`. The refund item also uses `check-called-tool` because an unused mock doesn't fail an item, and the check confirms that the agent called the tool.
+
+The refund item also mocks `updateWorkingMemory` so the agent can attempt to record the refund and finish its reply under the experiment's deny policy. `matchArgs: 'ignore'` accepts the model's generated memory text. This mock doesn't persist memory. Use the read-back test above to verify actual writes. All other unmocked tools remain denied:
+
+```typescript title="src/mastra/datasets/support-memory.ts"
+import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context'
+import { mastra } from '../index'
+
+const dataset = await mastra.datasets.create({ id: 'support-memory', name: 'support-memory' })
+
+await dataset.addItems({
+  items: [
+    {
+      input: 'Which plan am I on?',
+      groundTruth: 'Enterprise',
+      requestContext: { [MASTRA_RESOURCE_ID_KEY]: 'user-paul' },
+      scorerIds: ['recall'],
+    },
+    {
+      input: 'Please refund my last order',
+      groundTruth: 'refunded',
+      requestContext: { [MASTRA_RESOURCE_ID_KEY]: 'user-paul' },
+      scorerIds: ['recall', 'check-called-tool'],
+      toolMocks: [
+        {
+          toolName: 'issueRefund',
+          args: { orderId: '48213' },
+          output: { status: 'refunded' },
+        },
+        {
+          toolName: 'updateWorkingMemory',
+          args: {},
+          matchArgs: 'ignore',
+          output: { success: true },
+        },
+      ],
+    },
+  ],
+})
+```
+
+## Compare changes with experiments
+
+An [experiment](/docs/evals/experiments) runs every dataset item through an agent and stores the results. Run a baseline on the dataset above, change the model or memory config, run again, and [compare](/reference/datasets/compareExperiments) the two per item:
+
+```typescript title="src/mastra/experiments/compare-models.ts"
+import { mastra } from '../index'
+
+const dataset = await mastra.datasets.get({ id: 'support-memory' })
+
+const baseline = await dataset.startExperiment({
+  name: 'baseline',
+  targetType: 'agent',
+  targetId: 'support-agent',
+  unmockedToolPolicy: 'deny',
+})
+
+const candidate = await dataset.startExperiment({
+  name: 'new-model',
+  targetType: 'agent',
+  targetId: 'support-agent',
+  unmockedToolPolicy: 'deny',
+  agentModel: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+})
+
+const comparison = await mastra.datasets.compareExperiments({
+  experimentIds: [baseline.experimentId, candidate.experimentId],
+  baselineId: baseline.experimentId,
+})
+```
+
+Neither experiment sets `scorers`, which would replace the items' `scorerIds`. `unmockedToolPolicy: 'deny'` fails any tool call that has no mock before the tool runs, so an experiment can't trigger a real refund.
+
+Every item gets its own thread, and items without a resource get an isolated one. Experiment threads carry `experimentId` and `experimentItemId` in their metadata for cleanup afterwards.
+
+You can also [run experiments in Studio](/docs/evals/experiments#run-experiments-in-studio). Open a dataset item, select **Run Experiment**, and choose the agent and scorers. Studio shows each item's output, scores, and reasons, and compares experiments side by side.
+
+## Monitor memory in production
+
+Test suites only cover the conversations you thought of. The same scorers can run on production traffic to catch the rest.
+
+Attach a memory scorer to the agent as a [live scorer](/docs/evals/overview#live-evaluations). It scores a sample of real conversations and saves each score in your Mastra storage, linked to the conversation's trace. Scores are only saved when the Mastra instance has [storage](/docs/storage) configured and the scorer is registered on the instance. You can review them alongside their traces in Studio:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { recallScorer } from '../scorers/recall'
+
+export const supportAgent = new Agent({
+  // ...existing config
+  scorers: {
+    recall: {
+      scorer: recallScorer,
+      sampling: { type: 'ratio', rate: 0.1 },
+    },
+  },
+})
+```
+
+On the Mastra platform, build a [custom dashboard](/docs/mastra-platform/observability/dashboards) that surfaces memory failures: average recall score over time, the lowest-scoring conversations, and any [custom metrics](/docs/observability/metrics/overview#emit-custom-metrics) your scorers emit, like a count of times the agent asked for something it already knew. Each widget links to the underlying traces, and [alerts](/docs/mastra-platform/observability/alerts) fire when recall scores drop.
+
+{/* TODO: Screenshot of memory health dashboard: recall score over time, lowest scores, recall-miss metric */}
+
+When a conversation fails, open its trace in Studio, select **Add full trace to dataset**, and set the ground truth. The next experiment runs against the conversation that broke. [Build an eval loop](/docs/guides/build-an-eval-loop#expand-your-dataset-with-production-traces) walks through the process.
+
+## What to read next
+
+- [Evals with memory](/docs/evals/evals-with-memory): Pass thread and resource options to each eval runner.
+- [Multi-turn evals](/docs/evals/multi-turn): Run conversations turn by turn and score individual turns.
+- [Vitest integration](/docs/evals/vitest-integration): Configure the reporter, matchers, and `expectEvals()` options.
+- [Working memory](/docs/memory/working-memory): Configure templates, schemas, and scope.
+- [Experiments](/docs/evals/experiments): Use lifecycle hooks, tool mocks, and experiment comparisons.
+- [Build an eval loop](/docs/guides/build-an-eval-loop): Turn datasets, judges, and production traces into a repeatable improvement process.
