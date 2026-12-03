@@ -228,15 +228,18 @@ describe.each([false, true])('session.abort() during approval / suspension (#205
     expect(ds.isRunning).toBe(false);
     expect(events.some(e => e.type === 'tool_suspension_cancelled')).toBe(true);
 
-    const messages = await session.thread.listMessages({ threadId: session.thread.requireId() });
-    const persistedToolParts = messages
-      .filter(message => message.role === 'assistant')
-      .flatMap(message => message.content.parts)
-      .filter(part => part.type === 'tool-invocation');
-    expect(persistedToolParts).toHaveLength(1);
-    expect(persistedToolParts[0]?.toolInvocation).toMatchObject({
-      state: 'output-denied',
-      approval: { approved: false, reason: 'Aborted by the user' },
+    // abort() settles the parked call in storage asynchronously, and nothing above waits for that write.
+    await vi.waitFor(async () => {
+      const messages = await session.thread.listMessages({ threadId: session.thread.requireId() });
+      const persistedToolParts = messages
+        .filter(message => message.role === 'assistant')
+        .flatMap(message => message.content.parts)
+        .filter(part => part.type === 'tool-invocation');
+      expect(persistedToolParts).toHaveLength(1);
+      expect(persistedToolParts[0]?.toolInvocation).toMatchObject({
+        state: 'output-denied',
+        approval: { approved: false, reason: 'Aborted by the user' },
+      });
     });
   });
 
