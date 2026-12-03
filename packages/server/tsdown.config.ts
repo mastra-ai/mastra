@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { generateTypes } from '@internal/types-builder';
 import { assertLatin1Dist } from '@internal/types-builder/check-ascii-output';
 import { defineConfig } from 'tsdown';
@@ -11,11 +14,22 @@ const EAGER_REQUIRE = 'var __require = /* #__PURE__ */ (() => createRequire(impo
 const LAZY_REQUIRE = `var __createdRequire;
 var __require = (id) => (__createdRequire ??= createRequire(import.meta.url || 'file:///'))(id);`;
 
+// The replacement above matches Rolldown's helper as text. If a Rolldown update changes that text, the build
+// must fail instead of shipping the eager helper again.
+function assertNoEagerRequire(dir: string) {
+  for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
+    if (!/\.(js|mjs)$/.test(file)) continue;
+    if (readFileSync(join(dir, file), 'utf8').includes('createRequire(import.meta.url)')) {
+      throw new Error(`${file} calls createRequire(import.meta.url) when it loads. Update lazy-require-helper.`);
+    }
+  }
+}
+
 export default defineConfig({
   plugins: [
     {
       name: 'lazy-require-helper',
-      renderChunk: code => (code.includes(EAGER_REQUIRE) ? code.replace(EAGER_REQUIRE, LAZY_REQUIRE) : null),
+      renderChunk: code => (code.includes(EAGER_REQUIRE) ? code.replaceAll(EAGER_REQUIRE, LAZY_REQUIRE) : null),
     },
   ],
   entry: [
@@ -53,6 +67,7 @@ export default defineConfig({
   },
   onSuccess: async () => {
     assertLatin1Dist(`${process.cwd()}/dist`);
+    assertNoEagerRequire(`${process.cwd()}/dist`);
     await generateTypes(process.cwd(), new Set(['@internal/core', '@mastra/schema-compat', '@internal/voice']));
   },
 });
