@@ -30,7 +30,7 @@ afterEach(() => cleanup());
 describe('PromptBlockPickerDialog', () => {
   describe('when the prompt block list is loading', () => {
     it('shows a loading state', async () => {
-      // Gate the handler so the query stays pending and the spinner state is observable.
+      // Gate the handler so the query stays pending and the loading state is observable.
       let resolveList: () => void = () => {};
       const listReady = new Promise<void>(resolve => {
         resolveList = resolve;
@@ -44,10 +44,10 @@ describe('PromptBlockPickerDialog', () => {
 
       renderDialog();
 
-      expect(await screen.findByText('Loading prompt blocks...')).not.toBeNull();
+      expect(await screen.findByRole('status', { name: 'Loading prompt blocks' })).not.toBeNull();
 
       resolveList();
-      await waitFor(() => expect(screen.queryByText('Loading prompt blocks...')).toBeNull());
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading prompt blocks' })).toBeNull());
     });
   });
 
