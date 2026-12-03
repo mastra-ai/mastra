@@ -464,6 +464,30 @@ const goalSignals = (tail: AgentStreamEvent<any>[]) =>
 const goalSignalChunks = (chunks: ChunkType<any>[]) =>
   chunks.filter(chunk => chunk.type === 'data-signal' && JSON.stringify(chunk).includes('goal-judge'));
 
+describe('a worker that finishes a run it cannot rebuild the processors of', () => {
+  // Review Q1, path 3: finalize swallowed a failed rebuild and finished without processOutputResult,
+  // sending its chunks unprocessed. A answers in its only model step, so finalize on B is the first
+  // step there that needs the processors.
+  it('fails the run with DurableProcessorRebuildError', async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    const { chunks } = await runOnWorker((host, gate) => ({
+      model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+      outputProcessors: () => {
+        if (host === 'B') throw new Error('processor config store unreachable');
+        return [counting(seen, host)];
+      },
+    }));
+
+    expect(modelCalls).toEqual(['A']);
+    const errors = chunks.filter(chunk => chunk.type === 'error');
+    expect(errors).toHaveLength(1);
+    // DurableProcessorRebuildError's message; its name does not survive the workflow failure's transport.
+    expect(JSON.stringify(errors[0])).toContain('Failed to rebuild processor pipeline');
+    expect(chunks.at(-1)?.type).not.toBe('finish');
+  }, 30_000);
+});
+
 describe('the goal step on a worker that executed no other step of the run', () => {
   // Review A, B1: the goal step rebuilt the agent's whole toolset to process one feedback signal, so a
   // tool that failed to build there (an MCP server briefly down) cost the signal for an agent whose
