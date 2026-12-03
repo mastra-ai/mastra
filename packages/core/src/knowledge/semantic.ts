@@ -162,23 +162,78 @@ export class KnowledgeSemanticIndex {
   }
 
   /**
-   * Indexes a sequence's items in one embed call, and drops the vectors of deleted ones, child-page
-   * items and items left with no text.
+   * Indexes a sequence's items, one embed call per provider batch, and drops the vectors of deleted
+   * ones, child-page items and items left with no text. Returns how many item vectors it wrote.
+   *
+   * On an embed failure it stores the batches before the failed one and throws, with the number of
+   * leading `items` handled (`knowledgeStoredItems`) and of vectors written (`knowledgeEmbeddedItems`)
+   * on the error, so a caller resuming after a rate limit doesn't embed them again. A failed cleanup
+   * doesn't hold back live items: it throws once they are stored, naming the items it couldn't drop
+   * (`knowledgeCleanupFailed`).
    */
-  async indexItems(sequenceId: string, items: KnowledgeSequenceItemRecord[]): Promise<void> {
+  async indexItems(sequenceId: string, items: KnowledgeSequenceItemRecord[]): Promise<number> {
     const texts = items.map(itemText);
-    const gone = items.filter((_, i) => !texts[i]).map(item => itemVectorId(sequenceId, item.id));
-    const live = items.flatMap((item, i) => (texts[i] ? [{ item, text: texts[i]! }] : []));
-    if (gone.length) await this.#retry(() => this.remove(gone));
-    if (!live.length) return;
-    const embeddings = await this.#retry(() => this.#embedMany(live.map(entry => entry.text)));
-    await this.#retry(() =>
-      this.#store(
-        live.map(entry => itemVectorId(sequenceId, entry.item.id)),
-        embeddings,
-        live.map(entry => ({ kind: 'item', sequenceId, itemId: entry.item.id })),
-      ),
+    const gone = items.filter((_, i) => !texts[i]);
+    const live = items.flatMap((item, i) => (texts[i] ? [{ item, at: i, text: texts[i]! }] : []));
+    let cleanup: unknown;
+    if (gone.length) {
+      try {
+        await this.#retry(() => this.remove(gone.map(item => itemVectorId(sequenceId, item.id))));
+      } catch (error) {
+        cleanup = error;
+      }
+    }
+    const perCall = 'maxEmbeddingsPerCall' in this.embedder ? await this.embedder.maxEmbeddingsPerCall : undefined;
+    const size = perCall && Number.isFinite(perCall) ? perCall : live.length || 1;
+    const batches: (typeof live)[] = [];
+    for (let at = 0; at < live.length; at += size) batches.push(live.slice(at, at + size));
+    const pMap = (await import('p-map')).default;
+    const parallel = 'supportsParallelCalls' in this.embedder ? await this.embedder.supportsParallelCalls : true;
+    // The earliest batch whose embed failed; batches not yet started after a failure are skipped.
+    const failed: { at?: number; error?: unknown } = {};
+    const embeddings = await pMap(
+      batches,
+      async (batch, i) => {
+        if (failed.at !== undefined) return undefined;
+        try {
+          return await this.#retry(() => this.#embedMany(batch.map(entry => entry.text)));
+        } catch (error) {
+          if (failed.at === undefined || i < failed.at) Object.assign(failed, { at: i, error });
+          return undefined;
+        }
+      },
+      { concurrency: parallel ? EMBED_CONCURRENCY : 1 },
     );
+    const done = failed.at === undefined ? batches.length : embeddings.findIndex(e => !e);
+    const stored = batches.slice(0, done).flat();
+    if (stored.length) {
+      await this.#retry(() =>
+        this.#store(
+          stored.map(entry => itemVectorId(sequenceId, entry.item.id)),
+          embeddings.slice(0, done).flat() as number[][],
+          stored.map(entry => ({ kind: 'item', sequenceId, itemId: entry.item.id })),
+        ),
+      );
+    }
+    if (failed.at !== undefined) {
+      const error = failed.error;
+      if (error && typeof error === 'object') {
+        Object.assign(error, {
+          knowledgeStoredItems: live[stored.length]!.at,
+          knowledgeEmbeddedItems: stored.length,
+        });
+      }
+      throw error;
+    }
+    if (cleanup !== undefined) {
+      throw Object.assign(new Error(`Knowledge semantic index: dropping item vectors failed: ${String(cleanup)}`), {
+        cause: cleanup,
+        knowledgeStoredItems: items.length,
+        knowledgeEmbeddedItems: stored.length,
+        knowledgeCleanupFailed: gone.map(item => item.id),
+      });
+    }
+    return stored.length;
   }
 
   /** Drops item vectors by item id, e.g. after a purge. */

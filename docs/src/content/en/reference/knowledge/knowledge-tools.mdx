@@ -75,7 +75,7 @@ Sequence items match by keyword, and by meaning when the Knowledge instance has 
     name: 'query',
     type: 'string',
     description:
-      'Words to look for. A result contains at least one of them, case-insensitively. An empty query returns nothing.',
+      'Words to look for. A keyword match contains at least one of them, case-insensitively; a match by meaning may contain none of them. An empty query returns nothing.',
   },
   { name: 'scope', type: 'string[]', description: 'Only search pages in these scope addresses.', isOptional: true },
   { name: 'limit', type: 'number', description: 'Maximum results, 1 to 50.', isOptional: true, defaultValue: '10' },

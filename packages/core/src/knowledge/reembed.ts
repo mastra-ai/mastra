@@ -21,7 +21,7 @@ export interface KnowledgeReembedOptions {
 export interface KnowledgeReembedResult {
   /** What this call embedded. */
   embedded: { pages: number; notes: number; items: number };
-  /** Pages, notes and sequence items whose embed still failed after Knowledge's own retries (other than rate limiting); the rest of the batch went on. A later run retries them. Items embed in batches of up to 100, so one failure lists every item of its batch. */
+  /** Pages, notes and sequence items whose embed still failed after Knowledge's own retries (other than rate limiting); the rest of the batch went on. A later run retries them. Items embed in batches of the embedder's per-call size, so one failure lists the items of its batch and of the batches after it in that listing; a failed cleanup of a child-page or deleted item lists only those items. */
   failed: Array<{ kind: 'page' | 'note' | 'item'; id: string; error: string }>;
   /** Pages longer than the chunk cap: embedded up to it, the rest is found by keyword search only. */
   overChunkCap: Array<{ pageId: string; chunks: number }>;
@@ -43,9 +43,10 @@ type ScopePath = Array<{ p: string | null; c?: string }>;
  * Progress inside the page (or scope page) the position points at, kept when a 429 stops a call
  * part way through it: `bc` body chunks already stored, `body` once the whole page is embedded, then
  * notes from listing cursor `nc` with `ns` of that listing already handled, then, on a sequence page,
- * `notes` once its notes are done and items from listing cursor `ic`.
+ * `notes` once its notes are done and items from listing cursor `ic` with `is` of that listing
+ * already handled.
  */
-type Progress = { body: boolean; bc?: number; nc?: string; ns: number; notes?: true; ic?: string };
+type Progress = { body: boolean; bc?: number; nc?: string; ns: number; notes?: true; ic?: string; is?: number };
 
 type Position = (
   | { scope?: string; phase: 'scope-notes' }
@@ -149,15 +150,26 @@ export async function reembedKnowledge(
     if (!sequences || !(await sequences.getSequence({ pageId }))) return;
     do {
       const listing = await sequences.listItems({ sequenceId: pageId, read: 'all', limit: ITEM_PAGE, cursor: item.ic });
+      const items = listing.items.slice(item.is ?? 0);
       try {
-        await index.indexItems(pageId, listing.items);
-        result.embedded.items += listing.items.length;
+        result.embedded.items += await index.indexItems(pageId, items);
       } catch (error) {
-        if (isRateLimit(error)) throw new RateLimited();
-        for (const failed of listing.items) result.failed.push({ kind: 'item', id: failed.id, error: message(error) });
+        const e = error as {
+          knowledgeStoredItems?: number;
+          knowledgeEmbeddedItems?: number;
+          knowledgeCleanupFailed?: string[];
+        };
+        result.embedded.items += e?.knowledgeEmbeddedItems ?? 0;
+        if (isRateLimit(error)) {
+          // Keep the items already stored, so a quota window smaller than one listing still moves on.
+          item = { ...item, is: (item.is ?? 0) + (e?.knowledgeStoredItems ?? 0) };
+          throw new RateLimited();
+        }
+        const failedIds = e?.knowledgeCleanupFailed ?? items.slice(e?.knowledgeStoredItems ?? 0).map(entry => entry.id);
+        for (const id of failedIds) result.failed.push({ kind: 'item', id, error: message(error) });
       }
       if (!listing.nextCursor) break;
-      item = { ...item, ic: listing.nextCursor };
+      item = { ...item, ic: listing.nextCursor, is: undefined };
     } while (true);
   };
 

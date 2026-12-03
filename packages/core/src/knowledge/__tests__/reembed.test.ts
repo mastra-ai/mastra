@@ -539,14 +539,60 @@ describe('Knowledge reembed()', () => {
       expect(itemVectors()).toEqual(ids);
     });
 
-    it('lists the items of a batch whose embed fails and carries on', async () => {
+    it('lists the items from the batch whose embed fails, keeps the batches before it, and carries on', async () => {
+      // Latest first: m1 lists before m0, and the fixture embeds one value per call.
       await seedSequence(2, n => (n === 0 ? 'refuse me' : `Message ${n}`));
       state.reject = 'refuse';
       const result = await knowledge.reembed({ scope: 'org:acme' });
-      expect(result.failed.filter(f => f.kind === 'item')).toHaveLength(2);
-      expect(result.embedded.items).toBe(0);
+      expect(result.failed.filter(f => f.kind === 'item')).toHaveLength(1);
+      expect(result.embedded.items).toBe(1);
       // The pages were still embedded.
       expect(result.embedded.pages).toBe(6);
+    });
+
+    it('finishes a listing longer than one rate-limit window: each call keeps the items it stored', async () => {
+      const { ids } = await seedSequence(100);
+      // Every call gets a quota window of 30 embed calls, less than one 100-item listing.
+      let cursor: string | undefined;
+      let calls = 0;
+      do {
+        state.rateLimitAfter = state.calls + 30;
+        cursor = (await knowledge.reembed({ scope: 'org:acme', cursor })).nextCursor;
+        calls++;
+      } while (cursor && calls < 20);
+      expect(cursor).toBeUndefined();
+      expect(itemVectors()).toEqual(ids);
+    });
+
+    it('counts only the item vectors it wrote, not child-page items', async () => {
+      const { page, ids } = await seedSequence(3);
+      await plain.upsertPage({ scope: 'org:acme', path: 'feed/child', name: 'Child', body: 'A child page' });
+      const store = (await storage.getStore('knowledge'))!;
+      const listing = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 100 });
+      expect(listing.items.some(entry => entry.externalId.startsWith('page:'))).toBe(true);
+
+      const result = await knowledge.reembed({ scope: 'org:acme' });
+
+      expect(result.embedded.items).toBe(3);
+      expect(itemVectors()).toEqual(ids);
+    });
+
+    it('stores live items when dropping a child-page vector fails, and lists only that item', async () => {
+      const { page, ids } = await seedSequence(2);
+      await plain.upsertPage({ scope: 'org:acme', path: 'feed/child', name: 'Child', body: 'A child page' });
+      const store = (await storage.getStore('knowledge'))!;
+      const listing = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 100 });
+      const child = listing.items.find(entry => entry.externalId.startsWith('page:'))!;
+      // Like Astra: a store that can't delete by id.
+      vector.deleteVectors = async () => {
+        throw new Error('delete by id unsupported');
+      };
+
+      const result = await knowledge.reembed({ scope: 'org:acme' });
+
+      expect(itemVectors()).toEqual(ids);
+      expect(result.embedded.items).toBe(2);
+      expect(result.failed).toEqual([expect.objectContaining({ kind: 'item', id: child.id })]);
     });
   });
 
