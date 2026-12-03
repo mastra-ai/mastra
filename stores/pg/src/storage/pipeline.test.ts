@@ -349,6 +349,46 @@ describe.each([
     expect(await storedIds()).toEqual([]);
   });
 
+  it('runs a savepoint and batch() after a flight', async () => {
+    await db.tx(async t => {
+      await t.flight!(() => [t.none(insert, [1])]);
+      await savepointOf(t)('after_flight', () => t.none(insert, [2]));
+      await savepointOf(t)('failing', () => t.none(insert, [1])).catch(() => undefined);
+      await t.flight!(() => [t.none(insert, [3])]);
+      await t.batch([t.none(insert, [4]), t.none(insert, [5])]);
+    });
+    expect(await storedIds()).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('refuses a savepoint inside a flight function', async () => {
+    const error = await failure(db.tx(t => t.flight!(() => [savepointOf(t)('inside', () => t.none(insert, [1]))])));
+    expect((error as Error).message).toMatch(/savepoint cannot run while a flight is open/);
+    expect(await storedIds()).toEqual([]);
+  });
+
+  it('keeps the results of concurrent transactions with flights apart on a small pool', async () => {
+    const small = new Pool({ connectionString, pipeline, max: 2 });
+    const smallDb = new PostgresStore({ id: `pipeline-small-${mode}`, pool: small }).db;
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 40 }, (_, i) =>
+          smallDb.tx(async t => {
+            const [a, b] = await t.flight!(() => [
+              t.one<{ n: number }>('SELECT $1::int AS n', [i]),
+              t.one<{ n: number }>('SELECT $1::int * 10 AS n', [i]),
+            ]);
+            await t.flight!(() => [t.none(insert, [100 + a.n])], { commit: true });
+            return [a.n, b.n];
+          }),
+        ),
+      );
+      expect(results).toEqual(Array.from({ length: 40 }, (_, i) => [i, i * 10]));
+      expect(await storedIds()).toEqual(Array.from({ length: 40 }, (_, i) => 100 + i));
+    } finally {
+      await small.end();
+    }
+  });
+
   it('rejects a flight inside a flight', async () => {
     const error = await failure(
       db.tx(t => t.flight!(() => [t.none(insert, [1]), t.flight!(() => [t.none(insert, [2])])])),
@@ -555,6 +595,17 @@ describe.each([
       expect(sqlOf(sent)).toContain('ROLLBACK TO SAVEPOINT sp');
       expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toHaveLength(1);
       expect(sqlOf(sent).at(-1)).toBe('COMMIT');
+    });
+
+    it('ends the transaction: a later flight throws', async () => {
+      const error = await failure(
+        db.tx(async t => {
+          await t.flight!(() => [t.none(insert, [1])], { commit: true });
+          await t.flight!(() => []);
+        }),
+      );
+      expect((error as Error).message).toMatch(/takes no more flights/);
+      expect(await storedIds()).toEqual([1]);
     });
 
     it('refuses a check wrapped around a statement, before COMMIT is sent', async () => {
