@@ -8,7 +8,11 @@ import { getLiveRunRequestContext, getRunRegistryEntry, globalRunRegistry } from
 import { emitChunkEvent } from '../../stream-adapter';
 import type { DurableAgenticWorkflowInput } from '../../types';
 import { pipelineRequestContext, publishProcessedChunk, resolveOutputPipeline } from '../../utils/output-pipeline';
-import { restoreCustomContext, restoreRequestContext } from '../../utils/resolve-runtime';
+import {
+  leavesOutputProcessorsToCaller,
+  restoreCustomContext,
+  restoreRequestContext,
+} from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
@@ -134,10 +138,15 @@ export function createDurableGoalStep() {
               });
             }
           : undefined,
-        // Marked processed: plain enqueues the goal's status chunks past the output processors.
+        // Marked processed: plain enqueues the goal's status chunks past the output processors. A process
+        // without the call's own outputProcessors leaves every chunk to the reader, unmarked.
         emitChunk: chunk => {
           if (!pubsub) return;
-          return emitChunkEvent(pubsub, state.runId, chunk as any, true);
+          const leaves = leavesOutputProcessorsToCaller(
+            (getInitData() as DurableAgenticWorkflowInput).options,
+            getRunRegistryEntry(state.runId, mastra),
+          );
+          return emitChunkEvent(pubsub, state.runId, chunk as any, leaves ? undefined : true);
         },
       });
 

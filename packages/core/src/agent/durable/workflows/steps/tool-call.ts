@@ -118,6 +118,7 @@ import type {
   RunRegistryEntry,
 } from '../../types';
 import {
+  leavesOutputProcessorsToCaller,
   rebuildRunToolsFromMastra,
   resolveTool,
   restoreRequestContext,
@@ -731,6 +732,14 @@ export function createDurableToolCallStep() {
       // back to the Mastra-wide tool registry (exact name, provider-tool
       // name, then by id). Mirrors the non-durable tool-call step.
       let registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+      // A call that passed its own outputProcessors holds them only in the process that prepared the run.
+      // Anywhere else this step runs no output processors, not even the agent's own, which the call
+      // replaced, and publishes every chunk unmarked, so the starting process's reader applies them.
+      const leavesOutputToCaller = leavesOutputProcessorsToCaller(agentOptions, registryEntry);
+      /** The mark for chunks that are final where they are produced, unless the reader still processes them. */
+      const finalMark = leavesOutputToCaller ? undefined : true;
+      /** The entry whose output processors this step runs; none when they are left to the caller's reader. */
+      const outputEntry = () => (leavesOutputToCaller ? undefined : registryEntry);
       const registryModel = registryEntry?.model as { __metadataOnly?: boolean } | undefined;
       const hasAuthoritativeToolSnapshot =
         !!registryEntry &&
@@ -884,7 +893,7 @@ export function createDurableToolCallStep() {
         if (!pubsub) return;
         await processChunkThroughOutputProcessors(
           { type: 'tool-error', runId, from: ChunkFrom.AGENT, payload: { toolCallId, toolName, args, error } },
-          registryEntry,
+          outputEntry(),
           requestContext,
           pubsub,
           runId,
@@ -970,7 +979,7 @@ export function createDurableToolCallStep() {
         try {
           await processChunkThroughOutputProcessors(
             approvalChunk,
-            registryEntry,
+            outputEntry(),
             requestContext,
             pubsub,
             runId,
@@ -986,7 +995,7 @@ export function createDurableToolCallStep() {
             runId,
             error,
           });
-          await emitChunkEvent(pubsub, runId, approvalChunk, true);
+          await emitChunkEvent(pubsub, runId, approvalChunk, finalMark);
         }
       };
       // Hold suspension chunks/events until the engine has saved the suspended
@@ -1364,7 +1373,7 @@ export function createDurableToolCallStep() {
               },
               ...(displayed.metadata ? { metadata: displayed.metadata } : {}),
             },
-            true,
+            finalMark,
           );
         }
       };
@@ -1428,7 +1437,7 @@ export function createDurableToolCallStep() {
               );
               await processChunkThroughOutputProcessors(
                 resultChunk,
-                registryEntry,
+                outputEntry(),
                 requestContext,
                 pubsub,
                 runId,
@@ -1597,7 +1606,7 @@ export function createDurableToolCallStep() {
               // Processes through output processors and emits (or emits a tripwire when blocked).
               await processChunkThroughOutputProcessors(
                 deniedChunk as ChunkType,
-                registryEntry,
+                outputEntry(),
                 requestContext,
                 pubsub,
                 runId,
@@ -1792,7 +1801,7 @@ export function createDurableToolCallStep() {
             // Plain sends what a tool writes through outputWriter, which runs the output processors.
             await processChunkThroughOutputProcessors(
               chunk as ChunkType,
-              registryEntry,
+              outputEntry(),
               requestContext,
               pubsub,
               runId,
@@ -2009,7 +2018,7 @@ export function createDurableToolCallStep() {
             },
           );
           // Marked processed: plain enqueues the suspension prompt past the output processors.
-          await publishAfterPersist(() => emitChunkEvent(pubsub, runId, suspensionChunk, true));
+          await publishAfterPersist(() => emitChunkEvent(pubsub, runId, suspensionChunk, finalMark));
           await publishAfterPersist(() => emitSuspendedEvent(pubsub, runId, suspendedEventData));
         }
 
@@ -2110,7 +2119,7 @@ export function createDurableToolCallStep() {
                   toolCallId,
                 },
               },
-              true,
+              finalMark,
             );
           }
         },
@@ -2732,7 +2741,13 @@ export function createDurableToolCallStep() {
         // through the returned `result` field. Requires a live messageList,
         // so a cross-process resume skips this hook; the chunk pipeline below
         // still runs with the rebuilt output processors.
-        if (!wasSuspended && registryEntry?.outputProcessors?.length && registryEntry.processorStates && messageList) {
+        if (
+          !wasSuspended &&
+          !leavesOutputToCaller &&
+          registryEntry?.outputProcessors?.length &&
+          registryEntry.processorStates &&
+          messageList
+        ) {
           const resultProcessorRunner = new ProcessorRunner({
             inputProcessors: [],
             outputProcessors: registryEntry.outputProcessors,
@@ -2773,7 +2788,7 @@ export function createDurableToolCallStep() {
                       // Plain routes this hook's data through outputWriter, which runs the output processors.
                       await processChunkThroughOutputProcessors(
                         data as ChunkType,
-                        registryEntry,
+                        outputEntry(),
                         requestContext,
                         pubsub,
                         runId,
@@ -2918,7 +2933,7 @@ export function createDurableToolCallStep() {
             // Runs through output processors (tripwire/blocking/redaction) and emits
             await processChunkThroughOutputProcessors(
               resultChunk,
-              registryEntry,
+              outputEntry(),
               requestContext,
               pubsub,
               runId,
@@ -3036,7 +3051,7 @@ export function createDurableToolCallStep() {
             // Runs through output processors (tripwire/blocking/redaction) and emits
             await processChunkThroughOutputProcessors(
               errorChunk,
-              registryEntry,
+              outputEntry(),
               requestContext,
               pubsub,
               runId,

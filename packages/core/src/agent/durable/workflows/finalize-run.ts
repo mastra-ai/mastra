@@ -40,7 +40,11 @@ import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
 import { toLiveStructuredOutputSchema } from '../structured-output-null-transform';
 import type { AgentFinishEventData, DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
-import { DurableProcessorRebuildError, resolveRuntimeDependencies } from '../utils/resolve-runtime';
+import {
+  DurableProcessorRebuildError,
+  leavesOutputProcessorsToCaller,
+  resolveRuntimeDependencies,
+} from '../utils/resolve-runtime';
 import { foldBackgroundResults } from './shared/background-results';
 import { hydrateMessageListState } from './shared/message-list-state';
 
@@ -168,7 +172,10 @@ export async function runDurableFinishSideEffects({
   // queue would still be missing one afterwards. Keep what it returns and prefer that.
   let rebuiltSaveQueueManager: RunRegistryEntry['saveQueueManager'] | undefined;
   let rebuiltMemory: MastraMemory | undefined;
-  const needsProcessorRebuild = registryEntry?.outputProcessors === undefined;
+  // A call that passed its own outputProcessors holds them only in the process that prepared the run.
+  // Elsewhere finalize runs no output processors, not even the agent's own, which the call replaced.
+  const leavesOutputToCaller = leavesOutputProcessorsToCaller(initData.options, registryEntry);
+  const needsProcessorRebuild = !leavesOutputToCaller && registryEntry?.outputProcessors === undefined;
   const needsMemoryRebuild = !!durableState?.threadId && !registryEntry?.saveQueueManager;
   if ((needsProcessorRebuild || needsMemoryRebuild) && mastra) {
     try {
@@ -339,7 +346,7 @@ export async function runDurableFinishSideEffects({
   let rewrittenStepTexts: string[] | undefined;
   // Keep this MessageList for every later phase. ProcessorRunner applies
   // returned message arrays back onto it, including removals and replacements.
-  if (registryEntry?.outputProcessors?.length) {
+  if (!leavesOutputToCaller && registryEntry?.outputProcessors?.length) {
     try {
       let agent: AnyAgent | undefined = registryEntry.agent;
       if (!agent && mastra) {
@@ -728,7 +735,8 @@ export async function runDurableDeadlineOutputPass({
     inFlightMessageId = messageList.get.response.db().at(-1)!.id;
   }
 
-  if (entry.outputProcessors?.length) {
+  // A call that replaced the output processors keeps them in the preparing process only; none run elsewhere.
+  if (!leavesOutputProcessorsToCaller(initData.options, entry) && entry.outputProcessors?.length) {
     const runner = new ProcessorRunner({
       inputProcessors: entry.inputProcessors ?? [],
       outputProcessors: entry.outputProcessors,

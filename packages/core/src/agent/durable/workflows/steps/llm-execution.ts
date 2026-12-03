@@ -103,7 +103,11 @@ import {
 } from '../../stream-adapter';
 import { toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
 import type { DurableAgenticWorkflowInput, DurableLLMStepOutput, DurableToolCallInput } from '../../types';
-import { resolveRuntimeDependencies, resolveModelFromListEntry } from '../../utils/resolve-runtime';
+import {
+  leavesOutputProcessorsToCaller,
+  resolveRuntimeDependencies,
+  resolveModelFromListEntry,
+} from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { carriedSpanClocks } from '../shared/iteration-state';
@@ -369,6 +373,12 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         return storeMessageListState(params, messageList.serialize(), consumedSignalsState);
       };
       const signalOwner = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+      // A call that passed its own outputProcessors holds them only in the process that prepared the run.
+      // Anywhere else this step runs no output processors, not even the agent's own, which the call
+      // replaced, and publishes every chunk unmarked, so the starting process's reader applies them.
+      const leavesOutputToCaller = leavesOutputProcessorsToCaller(execOptions, signalOwner);
+      /** The mark for chunks that are final where they are produced, unless the reader still processes them. */
+      const finalMark = leavesOutputToCaller ? undefined : true;
       // A run that keeps its signals in storage stores them itself, from whichever process runs this step. The ids
       // depend only on this step's input, so a redelivered step that sends the same signals finds their rows
       // instead of adding new ones. A redelivered step whose processors send different signals keeps the rows of
@@ -481,6 +491,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       const processTerminalChunk = async <T extends { type: string; payload: any }>(
         chunk: T,
       ): Promise<{ chunk: T; final: boolean }> => {
+        if (leavesOutputToCaller) return { chunk, final: false };
         const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
         const outputProcessors = entry?.outputProcessors ?? resolvedOutputProcessors ?? [];
         if (outputProcessors.length === 0) return { chunk, final: true };
@@ -679,7 +690,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 processorId: registryTripwire.processorId,
               },
             },
-            true,
+            finalMark,
           );
         }
 
@@ -823,7 +834,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               pubsub,
               runId,
               { type: 'reasoning-end', runId, from: ChunkFrom.AGENT, payload: { id } },
-              true,
+              finalMark,
             );
           }
         }
@@ -872,7 +883,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         );
         if (pubsub) {
           // Marked processed: plain enqueues signal parts past the output processors.
-          await emitChunkEvent(pubsub, runId, feedbackSignal.toDataPart(), true);
+          await emitChunkEvent(pubsub, runId, feedbackSignal.toDataPart(), finalMark);
         }
       }
       const initialEchoes = signalRegistry?.initialSignalEchoes?.splice(0) ?? [];
@@ -934,7 +945,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       if (pubsub) {
         for (const signal of [...initialEchoes, ...admittedSignals]) {
           // Marked processed: plain enqueues signal parts past the output processors.
-          await emitChunkEvent(pubsub, runId, signal.toDataPart(), true);
+          await emitChunkEvent(pubsub, runId, signal.toDataPart(), finalMark);
         }
       }
       // Mirror Agent: later iterations continue the same assistant message behind a step-start
@@ -1207,13 +1218,16 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               [];
             // Output processors likewise fall back to the rebuilt list when the
             // per-process registry is empty (cross-process worker).
-            const effectiveOutputProcessors = registryEntry?.outputProcessors ?? resolvedOutputProcessors ?? [];
+            const effectiveOutputProcessors = leavesOutputToCaller
+              ? []
+              : (registryEntry?.outputProcessors ?? resolvedOutputProcessors ?? []);
             const stepInputProcessors = registryEntry?.prepareStep
               ? [...baseInputProcessors, new PrepareStepProcessor({ prepareStep: registryEntry.prepareStep })]
               : baseInputProcessors;
             // Whether this step can make its chunks final. Processors without their states happen only
             // when the entry was evicted mid-step; the reader then runs them on unmarked chunks.
-            const publishesFinal = effectiveOutputProcessors.length === 0 || !!registryEntry?.processorStates;
+            const publishesFinal =
+              !leavesOutputToCaller && (effectiveOutputProcessors.length === 0 || !!registryEntry?.processorStates);
             let toolResultRunner: ProcessorRunner | undefined;
             const getToolResultRunner = (): ProcessorRunner => {
               toolResultRunner ??= new ProcessorRunner({
@@ -1443,7 +1457,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           metadata: error.options?.metadata,
                         },
                       },
-                      true,
+                      finalMark,
                     );
                   }
                   // Return a bail response instead of throwing — the dowhile
@@ -1609,7 +1623,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           metadata: error.options?.metadata,
                         },
                       },
-                      true,
+                      finalMark,
                     );
                   }
                   return {
@@ -2131,8 +2145,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // A call that passed its own outputProcessors runs them only where the run was prepared.
             // Elsewhere this process publishes text those processors still rewrite in the reader, so
             // the reader builds the object from the processed text, as before.
-            const lacksCallOutputProcessors =
-              execOptions.callOutputProcessors === true && !registryEntry?.holdsCallOutputProcessors;
+            const lacksCallOutputProcessors = leavesOutputToCaller;
             const objectAccumulator =
               pubsub &&
               structuredOutputConfig?.schema &&
@@ -2280,7 +2293,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       pubsub,
                       runId,
                       stepStartChunk,
-                      effectiveOutputProcessors.length === 0 || undefined,
+                      publishesFinal || undefined,
                       inputData.stepIndex ?? 0,
                     );
                   }
@@ -2892,7 +2905,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           processorId: r.processorId,
                         },
                       },
-                      true,
+                      finalMark,
                     );
                     break;
                   }
@@ -3199,7 +3212,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       metadata: toolResultTripwire.options?.metadata,
                     },
                   },
-                  true,
+                  finalMark,
                 );
               }
               return {
@@ -3273,7 +3286,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           metadata: error.options?.metadata,
                         },
                       },
-                      true,
+                      finalMark,
                     );
                   }
                   return {

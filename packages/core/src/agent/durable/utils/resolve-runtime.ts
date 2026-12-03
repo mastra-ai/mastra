@@ -361,6 +361,21 @@ function resolveBackgroundTasks(
 }
 
 /**
+ * Whether this process must leave a run's output processing to the starting process's reader.
+ * Call-time `outputProcessors` replace the agent's own and are closures held only by the process that
+ * prepared the run. Any other process runs no output processors for that run, not even the agent's,
+ * and publishes every chunk unmarked, so the reader applies the caller's processors to all of them.
+ * @param options - The run's serialized options, which record that the call replaced the processors
+ * @param entry - The run's entry in this process; only the preparing process's entry holds them
+ */
+export function leavesOutputProcessorsToCaller(
+  options: Pick<SerializableDurableOptions, 'callOutputProcessors'> | undefined,
+  entry: Pick<RunRegistryEntry, 'holdsCallOutputProcessors'> | undefined,
+): boolean {
+  return options?.callOutputProcessors === true && !entry?.holdsCallOutputProcessors;
+}
+
+/**
  * Called when a cold rebuild failed after the agent resolved. With a model list the step would still
  * resolve a real model and run, but with no output processors, publishing model output a redaction
  * processor exists to hide. So for an agent that has output processors the failure fails the step and
@@ -545,7 +560,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
     } catch (error) {
       if (error instanceof DurableProcessorRebuildError || error instanceof DurableAgentNotFoundError) throw error;
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
-      if (rebuiltAgent) await assertNoOutputProcessorsLost(rebuiltAgent, agentId, input, options.requestContext, error);
+      // A run whose call replaced the output processors runs none here, so losing the agent's own costs nothing.
+      if (rebuiltAgent && !leavesOutputProcessorsToCaller(input.options, globalEntry))
+        await assertNoOutputProcessorsLost(rebuiltAgent, agentId, input, options.requestContext, error);
       logger?.debug?.(`[DurableAgent:${agentId}] Failed to get agent from Mastra: ${error}`);
       model = resolveModel(input.modelConfig, mastra);
     }

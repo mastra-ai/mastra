@@ -6,6 +6,8 @@ import { createStep } from '../../../../workflows/workflow';
 import { DurableStepIds } from '../../constants';
 import { getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
 import { emitChunkEvent } from '../../stream-adapter';
+import type { SerializableDurableOptions } from '../../types';
+import { leavesOutputProcessorsToCaller } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import {
   foldBackgroundResults,
@@ -55,7 +57,7 @@ export function createDurableBackgroundTaskCheckStep() {
       const initData = getInitData<{
         runId: string;
         agentId: string;
-        options?: { skipBgTaskWait?: boolean };
+        options?: Pick<SerializableDurableOptions, 'skipBgTaskWait' | 'callOutputProcessors'>;
         state?: { threadId?: string; resourceId?: string };
       }>();
       const { runId, agentId } = initData;
@@ -73,10 +75,12 @@ export function createDurableBackgroundTaskCheckStep() {
         skipWait: initData.options?.skipBgTaskWait,
         retryCount,
         resolveWaitMs: rc => (rc === 0 && waitTimeoutMs ? undefined : (waitTimeoutMs ?? 1000)),
-        // Marked processed: plain enqueues the background check's chunks past the output processors.
+        // Marked processed: plain enqueues the background check's chunks past the output processors. A
+        // process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
         emitChunk: chunk => {
           if (!pubsub) return;
-          return emitChunkEvent(pubsub, runId, chunk as any, true);
+          const leaves = leavesOutputProcessorsToCaller(initData.options, registryEntry);
+          return emitChunkEvent(pubsub, runId, chunk as any, leaves ? undefined : true);
         },
       });
 

@@ -66,6 +66,7 @@ import type {
   DurableToolCallOutput,
   RunRegistryEntry,
 } from '../types';
+import { leavesOutputProcessorsToCaller } from '../utils/resolve-runtime';
 import { createRunMessageList } from '../utils/run-message-list';
 import { runDurableFinishSideEffects } from './finalize-run';
 import {
@@ -425,9 +426,15 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
    * Publish a signal part the loop drained into the transcript. Plain enqueues signal parts past the
    * output processors, so they are final as produced and go out marked processed.
    */
-  #emitSignalPart(runtime: DurableLoopRuntime, chunk: unknown): void | Promise<void> {
+  #emitSignalPart(
+    runtime: DurableLoopRuntime,
+    options: DurableAgenticWorkflowInput['options'] | undefined,
+    chunk: unknown,
+  ): void | Promise<void> {
     if (!runtime.pubsub) return;
-    return emitChunkEvent(runtime.pubsub, runtime.runId, chunk as any, true);
+    // A process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
+    const leaves = leavesOutputProcessorsToCaller(options, getRunRegistryEntry(runtime.runId, runtime.mastra));
+    return emitChunkEvent(runtime.pubsub, runtime.runId, chunk as any, leaves ? undefined : true);
   }
 
   // ── Step factories ─────────────────────────────────────────────────────
@@ -482,7 +489,8 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             drainPendingSignals,
             rotateResponseMessageId: sealMessageId => list().rotateResponseMessageId(sealMessageId),
             addSignal: signal => list().addSignal(signal),
-            emitChunk: chunk => this.#emitSignalPart(rt, chunk),
+            emitChunk: chunk =>
+              this.#emitSignalPart(rt, (stepParams.getInitData() as DurableAgenticWorkflowInput).options, chunk),
             sealMessageId: execOutput.messageId,
             // Durable's shipped contract: drain is best-effort — redelivery
             // re-runs this site and signals stay queued on failure.
@@ -920,7 +928,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             drainPendingSignals,
             rotateResponseMessageId: () => list().rotateResponseMessageId(),
             addSignal: signal => list().addSignal(signal),
-            emitChunk: chunk => this.#emitSignalPart(rt, chunk),
+            emitChunk: chunk => this.#emitSignalPart(rt, initData.options, chunk),
             // Durable's shipped contract: drain is best-effort — redelivery
             // re-runs this site and signals stay queued on failure.
             errorPolicy: 'best-effort',
@@ -1289,6 +1297,13 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             }
 
             const tripwire = finishResult.tripwire;
+            // A process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
+            const finalMark = leavesOutputProcessorsToCaller(
+              initData.options,
+              getRunRegistryEntry(state.runId, mastra as Mastra | undefined),
+            )
+              ? undefined
+              : true;
             if (pubsub && !tripwire) {
               // The structuring model's chunks are final: plain's StructuredOutputProcessor enqueues them
               // past the output processors, so readers must not run processors over them again. They
@@ -1310,7 +1325,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
                 pubsub,
                 state.runId,
                 { type: 'tripwire', runId: state.runId, from: ChunkFrom.AGENT, payload: tripwire },
-                true,
+                finalMark,
               );
             }
 
@@ -1324,7 +1339,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
                   pubsub,
                   state.runId,
                   { type: 'data-thread-title', data: { threadId: initData.state.threadId, title }, transient: true },
-                  true,
+                  finalMark,
                 );
               }
             }
