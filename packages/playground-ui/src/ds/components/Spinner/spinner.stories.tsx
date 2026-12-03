@@ -3,7 +3,7 @@ import { Button } from '../Button';
 import { Spinner } from './spinner';
 
 const meta: Meta<typeof Spinner> = {
-  title: 'Elements/Spinner',
+  title: 'Design System/Elements/Spinner',
   component: Spinner,
   parameters: {
     layout: 'centered',
