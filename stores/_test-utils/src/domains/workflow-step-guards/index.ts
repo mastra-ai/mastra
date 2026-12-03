@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { WorkflowsStorage } from '@mastra/core/storage';
 import type {
   MastraStorage,
+  StatePatchOp,
   WorkflowRunContinuingAppend,
   WorkflowStepCompletionGuard,
   WorkflowStepStartGuard,
@@ -403,7 +404,7 @@ export function createWorkflowStepGuardTests({
             steps: {},
             requestContext: { n: 999 },
             statePatch: [{ op: 'set', path: ['n'], value: 999 }],
-            continued: { stepId: 'step', eventId: 'first' },
+            continued: { stepId: 'step' },
             completionGuard: { eventId: 'first', pruneOnly: true },
           });
         return { ...context, claim, prune };
@@ -447,7 +448,11 @@ export function createWorkflowStepGuardTests({
         const { a, runId, prune, load } = await setupFinished();
         await writeStep(a, runId, { stepId: 'step', requestContext: {}, result: runningUnderFirst });
         const before = await load();
-        await expect(prune()).rejects.toMatchObject({ code: 'WORKFLOW_STEP_CONFLICT', reason: 'stale' });
+        await expect(prune()).rejects.toMatchObject({
+          code: 'WORKFLOW_STEP_CONFLICT',
+          reason: 'stale',
+          storedResult: before!.context.step,
+        });
         expect(await load()).toEqual(before);
       });
 
@@ -516,7 +521,8 @@ export function createWorkflowStepGuardTests({
         await expect(finish('first', 999)).rejects.toMatchObject({ reason: 'stale' });
         await write(a, 'second', 'first');
         const newer = await load();
-        await expect(prune()).rejects.toMatchObject({ reason: 'stale' });
+        // The rejection reports the stored result in full, as for any guarded write.
+        await expect(prune()).rejects.toMatchObject({ reason: 'stale', storedResult: newer!.context.step });
         expect(await load()).toEqual(newer);
       });
 
@@ -554,11 +560,86 @@ export function createWorkflowStepGuardTests({
             workflowName,
             runId,
             steps: {},
-            continued: { stepId: 'absent', eventId: 'first' },
+            continued: { stepId: 'absent' },
             completionGuard: { eventId: 'first', pruneOnly: true },
           }),
         ).rejects.toMatchObject({ code: 'WORKFLOW_STEP_CONFLICT', reason: 'stale' });
         expect(await load()).toEqual(before);
+      });
+
+      it('takes the occurrence of a prune by name from its completion guard alone', async () => {
+        const { b, runId, load } = await setupFinished();
+        const stored = (await load())!.context.step;
+        const prune = {
+          workflowName,
+          runId,
+          steps: {},
+          continued: { stepId: 'step', eventId: 'other' },
+          completionGuard: { eventId: 'first', pruneOnly: true as const },
+        };
+        // @ts-expect-error A prune names one occurrence, its completion guard's: a second one could disagree.
+        await continuing(b, prune);
+        // Passed anyway from untyped code, the extra id is ignored.
+        expect((await load())!.context.step).toEqual(marked(stored));
+      });
+
+      // A step's stored result is its latest entry with the step patches after it applied, so a
+      // patch can change the occurrence or the status the mark is decided on.
+      const patches: Record<'occurrence' | 'status', StatePatchOp> = {
+        occurrence: { op: 'set', path: ['metadata', 'startedBy'], value: 'second' },
+        status: { op: 'set', path: ['status'], value: 'running' },
+      };
+
+      it.each(['occurrence', 'status'] as const)(
+        'does not mark a predecessor whose step patch changed its %s',
+        async patch => {
+          const { a, runId, claim, load } = await setupFinished();
+          await a!.appendWorkflowRunEntries({
+            workflowName,
+            runId,
+            steps: {},
+            stepPatches: { step: [patches[patch]] },
+          });
+          const patched = (await load())!.context.step;
+          await claim('next-first');
+          expect((await load())!.context.step).toEqual(patched);
+        },
+      );
+
+      it.each(['occurrence', 'status'] as const)(
+        'rejects a prune by name of a step whose step patch changed its %s',
+        async patch => {
+          const { a, runId, prune, load } = await setupFinished();
+          await a!.appendWorkflowRunEntries({
+            workflowName,
+            runId,
+            steps: {},
+            stepPatches: { step: [patches[patch]] },
+          });
+          const before = await load();
+          await expect(prune()).rejects.toMatchObject({ reason: 'stale', storedResult: before!.context.step });
+          expect(await load()).toEqual(before);
+        },
+      );
+
+      // A step id is any string, so the guarded append keeps it as an own key, not a prototype.
+      it('starts a step named `__proto__` that marks its predecessor', async () => {
+        const { b, runId, load } = await setupFinished();
+        const stored = (await load())!.context.step;
+        await continuing(b, {
+          workflowName,
+          runId,
+          steps: { ['__proto__']: { status: 'running', startedAt: 3, payload: 1, metadata: { startedBy: 'proto' } } },
+          continued: { stepId: 'step', eventId: 'first' },
+          startGuard: { eventId: 'proto' },
+        });
+        const after = (await load())!.context;
+        expect(Object.keys(after)).toEqual(['step', 'later', '__proto__']);
+        expect(Object.getOwnPropertyDescriptor(after, '__proto__')?.value).toMatchObject({
+          status: 'running',
+          payload: 1,
+        });
+        expect(after.step).toEqual(marked(stored));
       });
 
       it('still loads the marked predecessor as a summary', async () => {

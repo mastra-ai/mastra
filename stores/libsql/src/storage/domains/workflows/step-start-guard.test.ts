@@ -3,8 +3,19 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkflowStepGuardTests } from '@internal/storage-test-utils';
+import type { WorkflowRunContinuingAppend } from '@mastra/core/storage';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { LibSQLStore } from '../..';
+import type { WorkflowsLibSQL } from '.';
+
+// The adapter declares the argument type itself, so its declarations don't need a newer core; it
+// must stay the type core declares. Checked by `tsc`, not at run time.
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const continuingArgsMatchCore: Same<
+  Parameters<WorkflowsLibSQL['appendWorkflowRunEntriesContinuing']>[0],
+  WorkflowRunContinuingAppend
+> = true;
+void continuingArgsMatchCore;
 
 // COR-1596: independent workers must not replace a committed occurrence with a stale delivery.
 // Two stores on one database file, as workers share one database: each holds its own

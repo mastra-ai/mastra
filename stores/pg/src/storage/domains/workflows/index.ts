@@ -48,7 +48,6 @@ import type {
   StoredWorkflowRunHeader,
   WorkflowRun,
   WorkflowRunAppendHeader,
-  WorkflowRunContinuingAppend,
   WorkflowRunEntry,
   WorkflowRunHeader,
   WorkflowRuns,
@@ -353,6 +352,33 @@ function objectOrEmpty(value: unknown): Record<string, any> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, any>) : {};
 }
 
+/**
+ * The arguments of `appendWorkflowRunEntriesContinuing`, as `WorkflowRunContinuingAppend` in
+ * `@mastra/core` declares them. Declared here from types every core in the peer range exports, so
+ * the emitted declarations still type-check against a core older than that type.
+ * `step-start-guard.test.ts` checks that the two stay the same.
+ */
+type ContinuingAppendArgs = {
+  workflowName: string;
+  runId: string;
+  steps: Record<string, StepResult<any, any, any, any>>;
+  statePatch?: StatePatchOp[];
+  requestContext?: Record<string, any>;
+  headerPatch?: UpdateWorkflowStateOptions;
+  fence?: RunFence;
+} & (
+  | {
+      continued: { stepId: string; eventId: string };
+      startGuard: Omit<WorkflowStepStartGuard, 'previousStep'>;
+      completionGuard?: undefined;
+    }
+  | {
+      continued: { stepId: string; eventId?: never };
+      completionGuard: WorkflowStepCompletionGuard & { pruneOnly: true };
+      startGuard?: undefined;
+    }
+);
+
 /** What `#readGuardedSteps` reads under the run's lock. */
 type GuardedRead = {
   entries: EntryRow[];
@@ -369,6 +395,14 @@ function isRetiredBy(
   previous: { stepId: string; eventId: string },
 ): boolean {
   return previous.stepId !== stepId && stored?.status === 'success' && stored.metadata?.startedBy === previous.eventId;
+}
+
+/**
+ * Sets `key` as an own property, so a step id such as `__proto__` stays a key of the record
+ * rather than setting its prototype.
+ */
+function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
 /** A stored step result marked continued, as the append statement marks a copied entry. */
@@ -1492,7 +1526,7 @@ export class WorkflowsPG extends WorkflowsStorage {
    * the append statement, so its result is never read here.
    */
   async appendWorkflowRunEntriesContinuing(
-    args: WorkflowRunContinuingAppend,
+    args: ContinuingAppendArgs,
   ): Promise<{ lastSeq: number; runToken: string; headerApplied?: boolean; header?: WorkflowRunHeader } | null> {
     const { workflowName, runId } = args;
     const fence = resolveRunFence(this, args.fence, runId);
@@ -1548,7 +1582,7 @@ export class WorkflowsPG extends WorkflowsStorage {
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
       headerPatch?: UpdateWorkflowStateOptions;
-      continued?: { stepId: string; eventId: string };
+      continued?: { stepId: string; eventId?: string };
     },
   ): Promise<LockedAppendRow | null> {
     const guarded = !!(startGuard || completionGuard);
@@ -1634,9 +1668,11 @@ export class WorkflowsPG extends WorkflowsStorage {
    *
    * With `continued` (`appendWorkflowRunEntriesContinuing`), the step it names is written as its
    * stored result marked continued: under `startGuard` the predecessor, on the same condition as
-   * `previousStep`; under a prune, the guarded step itself. Without a later step patch it is
-   * `copied`, which the append statement copies from the stored entry; with one, the patched
-   * result is read and written marked.
+   * `previousStep`; under a prune, the guarded step itself. That step is read as `status` and
+   * `metadata` only, which is what the condition and the prune's guard look at, unless step
+   * patches follow its latest entry: then its patched result is read, decides, and is written
+   * marked. Otherwise it is `copied`, which the append statement copies from the stored entry. A
+   * prune rejected as `stale` reads the step in full, for the result the rejection reports.
    */
   async #checkStepGuards(
     t: Queryable,
@@ -1661,32 +1697,54 @@ export class WorkflowsPG extends WorkflowsStorage {
       statePatch?: StatePatchOp[];
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
-      continued?: { stepId: string; eventId: string };
+      continued?: { stepId: string; eventId?: string };
     },
   ): Promise<{
     written: Record<string, StepResult<any, any, any, any>>;
     stateWrite: { state?: Record<string, any>; statePatch?: StatePatchOp[] };
     copied?: string;
   } | null> {
+    const pruneOnly = completionGuard?.pruneOnly;
+    // A prune by name guards the step it marks, so that step is the one read as `continued`.
+    const pruneByName = !!(pruneOnly && continued);
     let snapshot: WorkflowRunState | null = null;
-    let read: GuardedRead | undefined;
+    // The stored step `continued` names: its `status` and `metadata` only, or its full result
+    // when step patches follow its latest entry, since a patch can change either.
+    let continuedStored: StepResult<any, any, any, any> | undefined;
+    let continuedPatched = false;
     if (run) {
       // The run's lock is held, so this read sees every append committed before it. The guard and
       // the write below only read the guarded step and its predecessor, so the snapshot holds just
       // those, and the read under the lock doesn't grow with the run.
-      read = await this.#readGuardedSteps(t, {
+      const read = await this.#readGuardedSteps(t, {
         workflowName,
         runId,
-        stepIds: [stepId, ...(startGuard?.previousStep ? [startGuard.previousStep.stepId] : [])],
-        continuedStepId: startGuard && continued?.stepId,
+        stepIds: pruneByName ? [] : [stepId, ...(startGuard?.previousStep ? [startGuard.previousStep.stepId] : [])],
+        continuedStepId: (startGuard || pruneByName) && continued ? continued.stepId : undefined,
       });
       snapshot = materializeWorkflowRun(run.header, toEntries(read.entries));
+      continuedPatched = !!read.continued?.patched;
+      if (continuedPatched) {
+        const full = await this.#readGuardedSteps(t, { workflowName, runId, stepIds: [continued!.stepId] });
+        continuedStored = materializeWorkflowRun(run.header, toEntries(full.entries)).context[continued!.stepId];
+      } else if (read.continued) {
+        const { status, metadata } = read.continued;
+        continuedStored = { status, metadata } as StepResult<any, any, any, any>;
+      }
+      if (pruneByName && continuedStored) setOwn(snapshot.context, stepId, continuedStored);
     }
     try {
       // Throws when the run isn't stored.
       assertWorkflowStepGuard({ snapshot, stepId, startGuard, completionGuard });
     } catch (error) {
-      if (!run || !isWorkflowStepConflictError(error) || error.reason !== 'completed') throw error;
+      if (!run || !isWorkflowStepConflictError(error)) throw error;
+      if (pruneByName && error.reason === 'stale' && continuedStored && !continuedPatched) {
+        // The rejection reports the stored result, which the read above left out.
+        const full = await this.#readGuardedSteps(t, { workflowName, runId, stepIds: [stepId] });
+        const stored = materializeWorkflowRun(run.header, toEntries(full.entries)).context[stepId];
+        throw new WorkflowStepConflictError('stale', stored);
+      }
+      if (error.reason !== 'completed') throw error;
       // Recovering from a completed delivery takes the whole run as stored.
       const { entries } = await t.one<{ entries: EntryRow[] }>(
         `SELECT ${this.#entriesSql('r')} AS entries FROM ${this.#runsTable()} r
@@ -1698,39 +1756,43 @@ export class WorkflowsPG extends WorkflowsStorage {
     }
     if (!snapshot) return null;
 
-    const pruneOnly = completionGuard?.pruneOnly;
     const written: Record<string, StepResult<any, any, any, any>> = {};
+    // The step whose entry the append statement copies from its stored one.
     let copied: string | undefined;
-    if (!(pruneOnly && continued)) {
-      const result = steps[stepId]!;
-      written[stepId] = pruneOnly
-        ? {
-            ...result,
-            metadata: { ...snapshot.context[stepId]?.metadata, ...result.metadata, __continuationStarted: true },
-          }
-        : result;
-    } else if (read!.entries.some(entry => entry.kind === 'step-patch')) {
-      written[stepId] = markedContinued(snapshot.context[stepId]!);
+    // Copying the `step` entry alone would drop the patches after it, so a patched result is written.
+    const markContinued = (id: string) => {
+      if (continuedPatched) setOwn(written, id, markedContinued(continuedStored!));
+      else copied = id;
+    };
+    if (pruneByName) {
+      markContinued(stepId);
     } else {
-      copied = stepId;
+      const result = steps[stepId]!;
+      setOwn(
+        written,
+        stepId,
+        pruneOnly
+          ? {
+              ...result,
+              metadata: { ...snapshot.context[stepId]?.metadata, ...result.metadata, __continuationStarted: true },
+            }
+          : result,
+      );
     }
     const previous = startGuard?.previousStep;
     const previousResult = previous && snapshot.context[previous.stepId];
     if (previous && isRetiredBy(previousResult, stepId, previous)) {
-      written[previous.stepId] = {
+      setOwn(written, previous.stepId, {
         ...previous.result,
         metadata: { ...previousResult!.metadata, ...previous.result.metadata, __continuationStarted: true },
-      };
+      });
     }
-    if (startGuard && continued && isRetiredBy(read!.continued, stepId, continued)) {
-      if (!read!.continued!.patched) {
-        copied = continued.stepId;
-      } else {
-        // Copying the `step` entry alone would drop the patches after it, so the patched result is read.
-        const full = await this.#readGuardedSteps(t, { workflowName, runId, stepIds: [continued.stepId] });
-        const stored = materializeWorkflowRun(run!.header, toEntries(full.entries)).context[continued.stepId]!;
-        written[continued.stepId] = markedContinued(stored);
-      }
+    if (
+      startGuard &&
+      continued?.eventId !== undefined &&
+      isRetiredBy(continuedStored, stepId, { stepId: continued.stepId, eventId: continued.eventId })
+    ) {
+      markContinued(continued.stepId);
     }
     return { written, stateWrite: pruneOnly ? {} : { state, statePatch }, copied };
   }
@@ -1739,7 +1801,8 @@ export class WorkflowsPG extends WorkflowsStorage {
    * The guard read of `#checkStepGuards`, in one statement: the entries of `stepIds` (each one's
    * latest entry and the step patches after it). With `continuedStepId`, `continued` holds only
    * that step's latest entry's `status` and `metadata`, and whether step patches follow it (null
-   * when it has no entry): what deciding whether to mark it takes, without its result.
+   * when it has no entry): what deciding whether to mark it, or the guard of a prune by name,
+   * takes without its result.
    */
   async #readGuardedSteps(
     t: Queryable,
