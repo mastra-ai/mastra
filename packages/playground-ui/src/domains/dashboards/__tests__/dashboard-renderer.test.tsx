@@ -182,6 +182,15 @@ function renderDashboard(
   );
 }
 
+/** Points at `element` and focuses it, as opening its tooltip takes. */
+const hover = (element: HTMLElement) => {
+  fireEvent.pointerEnter(element);
+  fireEvent.mouseEnter(element);
+  fireEvent.pointerMove(element);
+  fireEvent.mouseMove(element);
+  element.focus();
+};
+
 /** The tabs under a card's title, folded or not: jsdom lays nothing out, so all but the open one fold into "+N". */
 /** Opens a view from a card's tabs once they show. */
 const pickTab = async (root: HTMLElement, view: string) => {
@@ -488,6 +497,12 @@ describe('DashboardRenderer', () => {
       expect(within(card).getByRole('heading', { name: 'Token usage' })).toBeDefined();
     });
 
+    it('keeps its tooltip to the action, beside the title it names', async () => {
+      const { container } = renderDashboard(definition(metricsWidget('token-usage')), { expand });
+      hover(await within(cell(container, 'token-usage')).findByRole('link', { name: 'Expand Token usage' }));
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Expand');
+    });
+
     it('gives a scores card the same action', async () => {
       const { container } = renderDashboard(definition(scoresWidget), { expand });
       const link = await within(cell(container, 'scores')).findByRole(
@@ -762,7 +777,8 @@ describe('DashboardRenderer', () => {
 
     it.each([
       ['a timeseries card', metricsWidget('agent-runs'), 'Create alert from Agent runs'],
-      ['a table card', models(), `Create alert from ${models().views[0].label}`],
+      // One view: its tab, and so its label, isn't shown, so the card's title names it.
+      ['a table card', models(), `Create alert from ${models().title}`],
       ['a scores card', scoresWidget, `Create alert from ${scoresWidget.views[0].label ?? scoresWidget.title}`],
       ['a KPI group', kpisWidget, 'Create alert'],
     ])("links %s to the host's alert editor for its open view", async (_, widget, name) => {
@@ -772,6 +788,49 @@ describe('DashboardRenderer', () => {
       expect(link.getAttribute('href')).toBe('/app/alerts/new');
       expect(lastTarget(spy).widget.id).toBe(widget.id);
       expect(lastTarget(spy).view).toMatchObject({ queries: widget.views[0].queries });
+    });
+
+    it('names a card that expands elsewhere after its title, its view tabs being dropped', async () => {
+      const { alert } = hosting();
+      const expand: DashboardExpand = { href: () => '/query', LinkComponent: props => <a {...props} /> };
+      const widget = { ...metricsWidget('token-usage'), title: 'Spend' };
+      const { container } = renderDashboard(definition(widget), { alert, expand });
+      const card = cell(container, widget.id);
+      expect(await within(card).findByRole('link', { name: 'Create alert from Spend' })).toBeDefined();
+      expect(tabNames(card)).toEqual([]);
+    });
+
+    it('names the alert after an unlabelled open tab as the tab shows it', async () => {
+      const { alert } = hosting();
+      const { label: _label, ...unlabelled } = agentRunsWidget.views[0];
+      const widget = { ...agentRunsWidget, views: [unlabelled, ...agentRunsWidget.views.slice(1)] };
+      const { container } = renderDashboard(definition(widget), { alert });
+      const card = cell(container, widget.id);
+      expect(await within(card).findByRole('link', { name: 'Create alert from View 1' })).toBeDefined();
+      expect(within(card).getByRole('tab', { name: 'View 1', hidden: true })).toBeDefined();
+    });
+
+    it("names the alert after the open tab's full label, not the words the tabs keep", async () => {
+      const { alert } = hosting();
+      const [runs, failures] = agentRunsWidget.views;
+      const widget = {
+        ...agentRunsWidget,
+        views: [
+          { ...runs, label: 'Agent runs' },
+          { ...failures, label: 'Agent failures' },
+        ],
+      };
+      const { container } = renderDashboard(definition(widget), { alert });
+      const card = cell(container, widget.id);
+      expect(await within(card).findByRole('link', { name: 'Create alert from Agent runs' })).toBeDefined();
+      expect(within(card).getByRole('tab', { name: 'Runs', hidden: true })).toBeDefined();
+    });
+
+    it("keeps its tooltip to the action, the card's heading naming what it alerts on", async () => {
+      const { alert } = hosting();
+      const { container } = renderDashboard(definition(agentRunsWidget), { alert });
+      hover(await within(cell(container, 'agent-runs')).findByRole('link', { name: 'Create alert from Agent runs' }));
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Create alert');
     });
 
     it('follows the view picked from the tabs', async () => {
@@ -1112,6 +1171,13 @@ describe('DashboardRenderer', () => {
         const link = await within(cell(container, 'kpis')).findByRole('link', { name: 'Create alert from Threads' });
         expect(link.getAttribute('href')).toBe('/app/alerts/threads');
         expect(screen.queryByRole('menu')).toBeNull();
+      });
+
+      it('says which source the link to the only one the host can alert on opens, in its tooltip too', async () => {
+        const { alert } = perSource((_, i) => (i === 4 ? { href: '/alerts/threads' } : { disabled: 'No.' }));
+        const { container } = renderDashboard(definition(kpisWidget), { alert });
+        hover(await within(cell(container, 'kpis')).findByRole('link', { name: 'Create alert from Threads' }));
+        expect((await screen.findByRole('tooltip')).textContent).toBe('Create alert from Threads');
       });
 
       it("links a single source's card as a plain button, named for the card", async () => {
