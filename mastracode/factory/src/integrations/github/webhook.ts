@@ -441,25 +441,32 @@ function isIgnoredFactoryAppComment(
 }
 
 /**
- * Who sent feedback that already cleared the sender gate: Factory's own app, an
- * allowlisted review bot, or (the only way anyone else clears it) a person with
- * write access.
+ * Who sent author-gated feedback, as far as the sender check tells them apart
+ * without asking GitHub: Factory's own app, a bot, or anyone else (a person,
+ * who needs write access). The check and the note a wake carries both read it,
+ * so they cannot disagree.
  */
+function senderKind(
+  sender: string,
+  senderType: string | undefined,
+  github: Pick<GithubWebhookDispatchIntegration, 'slug' | 'identity' | 'authorizedBots'> | undefined,
+): 'factory' | 'allowed-bot' | 'bot' | 'person' {
+  if (github?.identity?.matches(sender) || isFactoryAppSender(sender, github?.slug)) return 'factory';
+  const normalized = sender.toLowerCase();
+  // Deployments can allow a login that GitHub does not type as a bot.
+  if (resolveAuthorizedBots(github?.authorizedBots).has(normalized)) return 'allowed-bot';
+  return senderType?.toLowerCase() === 'bot' || normalized.endsWith('[bot]') ? 'bot' : 'person';
+}
+
+/** Who wrote feedback that already cleared the sender check. */
 function gatedSender(
   notification: GithubWebhookNotification,
   github: Pick<GithubWebhookDispatchIntegration, 'slug' | 'identity' | 'authorizedBots'> | undefined,
 ): FeedbackSender {
-  const sender = notification.metadata.sender ?? '';
-  if (github?.identity?.matches(sender) || isFactoryAppSender(sender, github?.slug)) return 'factory';
-  const normalized = sender.toLowerCase();
-  if (
-    notification.metadata.senderType?.toLowerCase() === 'bot' ||
-    normalized.endsWith('[bot]') ||
-    resolveAuthorizedBots(github?.authorizedBots).has(normalized)
-  ) {
-    return 'allowed-bot';
-  }
-  return 'write-access';
+  const kind = senderKind(notification.metadata.sender ?? '', notification.metadata.senderType, github);
+  if (kind === 'factory' || kind === 'allowed-bot') return kind;
+  // A bot only clears the check by being allowed; anyone else, by write access.
+  return kind === 'bot' ? 'allowed-bot' : 'write-access';
 }
 
 async function isAuthorizedGithubSender(
@@ -475,12 +482,9 @@ async function isAuthorizedGithubSender(
   const sender = notification.metadata.sender;
   const repository = notification.metadata.repository;
   if (!sender || !repository) return false;
-  if (github?.identity?.matches(sender)) return true;
-  if (isFactoryAppSender(sender, github?.slug)) return true;
-  const normalizedSender = sender.toLowerCase();
-  if (notification.metadata.senderType?.toLowerCase() === 'bot' || normalizedSender.endsWith('[bot]')) {
-    return resolveAuthorizedBots(github?.authorizedBots).has(normalizedSender);
-  }
+  const kind = senderKind(sender, notification.metadata.senderType, github);
+  if (kind === 'factory' || kind === 'allowed-bot') return true;
+  if (kind === 'bot') return false;
   if (!github) return false;
   const abortController = new AbortController();
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -597,7 +601,8 @@ export async function dispatchGithubWebhook(
         throw new Error(`GitHub subscription ${subscription.id} has no resolvable tenant identity; not delivered.`);
       }
       const summary = overrides?.summary ?? notification.summary;
-      const note = AUTHOR_GATED_KINDS.has(notification.kind)
+      // The managed inline-review signal already says how far to trust the reviewer.
+      const note = !overrides && AUTHOR_GATED_KINDS.has(notification.kind)
         ? feedbackSenderNote(`@${notification.metadata.sender}`, gatedSender(notification, dependencies.github))
         : '';
       const result = await session.sendNotificationSignal(

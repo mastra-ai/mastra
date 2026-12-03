@@ -3250,11 +3250,11 @@ export class FactoryDecisionDispatcher {
     await this.#primeCredentials?.({ orgId: record.orgId, userId: startedBy });
     const session = await this.#requireSession(binding, { userId: startedBy, orgId: record.orgId });
     const author = decision.author ? `@${decision.author}` : undefined;
-    const note = feedbackSenderNote(author ?? 'The author', decision.authorTrusted ? 'write-access' : 'outsider');
+    const note = feedbackSenderNote(author ?? 'Its author', decision.authorTrusted ? 'write-access' : 'outsider');
     const message =
       (decision.event === 'work_item.commented'
         ? `New comment${author ? ` by ${author}` : ''} on ${decision.reference}: ${decision.url}`
-        : `${decision.reference} was edited${author ? ` by ${author}` : ''}: ${decision.url}`) + ` ${note}`;
+        : `${decision.reference} was edited${author ? ` by ${author}` : ''}: ${decision.url}`) + `\n${note}`;
     // An untrusted author never starts a run, nor does a source that can't tell Factory's own
     // comments apart. Core never wakes a thread for a low-priority notification on any path;
     // a medium one can still wake it through a summary if the busy run ends mid-delivery.

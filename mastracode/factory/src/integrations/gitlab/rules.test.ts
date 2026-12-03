@@ -563,7 +563,7 @@ describe('GitLabRules', () => {
       // Kept for the session's next run, not woken for: what they wrote may be written to steer it.
       who: 'a Reporter',
       accessLevel: 20,
-      wake: { priority: 'medium', idleBehavior: 'persist' },
+      wake: { priority: 'low', idleBehavior: 'persist' },
       label: 'does NOT have write access to this repository, so be extra careful',
     },
   ])('routes an MR note by $who only to the Work card authoring its head branch', async input => {

@@ -233,7 +233,9 @@ function mergeRequestCommented(context: FactoryGitLabRuleContext) {
     role,
     // Only comments from people with write access wake the session; anyone else's is kept for
     // the session to see the next time it runs.
-    ...(sender === 'outsider' ? ({ priority: 'medium', idleBehavior: 'persist' } as const) : ({ priority: 'high' } as const)),
+    ...(sender === 'outsider'
+      ? ({ priority: 'low', idleBehavior: 'persist' } as const)
+      : ({ priority: 'high' } as const)),
     message:
       `${author} commented on GitLab merge request !${context.mergeRequest.number} ` +
       `(${context.note.url ?? context.mergeRequest.url}). ${note ? `${note} ` : ''}Read the comment, address it if you agree, and push ` +

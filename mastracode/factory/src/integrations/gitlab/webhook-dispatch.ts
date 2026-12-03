@@ -335,7 +335,7 @@ export async function dispatchGitLabWebhook(
           kind: notification.kind,
           summary: AUTHOR_GATED_KINDS.has(notification.kind)
             ? // Only a project member with write access clears the sender gate.
-              `${notification.summary}. ${feedbackSenderNote(`@${notification.metadata.sender}`, 'write-access')}`
+              `${notification.summary}${notification.summary.endsWith('.') ? '' : '.'} ${feedbackSenderNote(`@${notification.metadata.sender}`, 'write-access')}`
             : notification.summary,
           priority: notification.priority,
           payload: notification.payload,
