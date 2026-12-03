@@ -1,4 +1,5 @@
 import type { PlanResume } from '@mastra/client-js';
+import { useState } from 'react';
 
 import { isPlanReadablePath } from '@mastra/react/hooks/factory';
 import { parsePlanMarkdown, resolveInlinePlan } from '../components/submit-plan-source';
@@ -21,6 +22,8 @@ export function usePendingPlanFeedback() {
   const { data } = useSessionHost();
   const prompt = pendingSubmitPlan(transcript.entries);
   const { respondToSuspension, replying } = useChatSessionActions();
+  // Reading the plan file comes before the reply starts, so it holds the composer too.
+  const [readingPlan, setReadingPlan] = useState(false);
 
   /** The plan the feedback answers: inline on the call, else read from the file it points at. */
   const rejectedPlan = async (toolCallId: string) => {
@@ -35,8 +38,9 @@ export function usePendingPlanFeedback() {
   };
 
   const submitFeedback = async (feedback: string) => {
-    if (!prompt || !feedback.trim()) return;
-    const { path, title, plan } = await rejectedPlan(prompt.toolCallId);
+    if (!prompt || !feedback.trim() || readingPlan || replying) return;
+    setReadingPlan(true);
+    const { path, title, plan } = await rejectedPlan(prompt.toolCallId).finally(() => setReadingPlan(false));
     const resumeData: PlanResume = {
       action: 'rejected',
       feedback: feedback.trim(),
@@ -57,7 +61,7 @@ export function usePendingPlanFeedback() {
 
   return {
     pending: Boolean(prompt),
-    isSubmitting: replying,
+    isSubmitting: replying || readingPlan,
     submitFeedback,
   };
 }
