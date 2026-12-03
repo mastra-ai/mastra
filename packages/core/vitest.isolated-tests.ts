@@ -44,6 +44,7 @@ export const isolatedTestFiles = [
   'src/agent/__tests__/thread-stream-initial-history.test.ts', // timers
   'src/agent/__tests__/thread-stream-late-generation.test.ts', // env
   'src/agent/__tests__/thread-stream-save-listener.test.ts', // vi.mock
+  'src/agent/__tests__/thread-stream-stale-forward-lease-expiry.test.ts', // env
   'src/agent/__tests__/workflow-tool-background-marker.test.ts', // vi.mock
   'src/agent/durable/__tests__/agreement-memory.test.ts', // reset-modules
   'src/agent/durable/__tests__/durable-agent-background-tasks.test.ts', // lease
@@ -121,6 +122,7 @@ export const isolatedTestFiles = [
   'src/llm/model/router-custom-provider.test.ts', // vi.mock
   'src/llm/model/router-deepseek.test.ts', // env,global
   'src/llm/model/router-openai-websocket.test.ts', // vi.mock,env
+  'src/llm/model/router-opencode-session.test.ts', // global
   'src/llm/model/router-openrouter-headers.test.ts', // vi.mock,env
   'src/loop/loop.test.ts', // vi.mock
   'src/loop/network/run-command-tool.test.ts', // global

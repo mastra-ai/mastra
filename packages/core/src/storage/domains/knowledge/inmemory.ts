@@ -112,6 +112,11 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
     return this.#pageStore.findPagesByNames(input);
   }
+  override listPageBodyLinkSourcesByRef(
+    input: Parameters<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>> {
+    return this.#pageStore.listPageBodyLinkSourcesByRef(input);
+  }
 
   override findPagesByName(
     input: Parameters<KnowledgePageStore['findPagesByName']>[0],

@@ -42,6 +42,14 @@ afterEach(() => {
 });
 
 describe('LinearIntegration capability surface', () => {
+  it('requests issue updates and comments without broad write access when authorizing Linear', () => {
+    const url = new URL(integration().buildAuthorizeUrl('state', 'https://factory.example/oauth/callback'));
+    expect(new Set(url.searchParams.get('scope')?.split(','))).toEqual(
+      new Set(['read', 'comments:create', 'issues:create']),
+    );
+    expect(url.searchParams.get('prompt')).toBe('consent');
+  });
+
   it('owns isolated immutable rules with defaults and constructor overrides', () => {
     const handler = vi.fn();
     const rules = { issueObserved: handler, issueClosed: null };
