@@ -80,7 +80,8 @@ describe('TestPanel', () => {
     const bodies = serveTest(routed);
     renderPanel(URL);
 
-    expect(await screen.findByText('Goes to Work › intake')).toBeInTheDocument();
+    // The phase is named from the catalog, read alongside the test.
+    expect(await screen.findByText('Goes to Work › Intake')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Crash on start' })).toHaveAttribute('href', URL);
     expect(screen.getByText('mastra-ai/mastra #12')).toBeInTheDocument();
     expect(bodies).toEqual([{ url: URL }]);
@@ -96,7 +97,7 @@ describe('TestPanel', () => {
     const bodies = serveTest(routed);
     renderPanel(ITEM_ID);
 
-    await screen.findByText('Goes to Work › intake');
+    await screen.findByText('Goes to Work › Intake');
     expect(bodies).toEqual([{ itemId: ITEM_ID }]);
   });
 

@@ -84,6 +84,7 @@ export interface BoardContentActions extends BoardComposerWrites {
 
 /** What `BoardContent.Skeleton` shows while the board's first view loads: everything but the cards. */
 export interface BoardContentSkeletonProps {
+  factoryProjectId: string;
   definition: InstalledBoardInfo;
   /** The board's request (`useBoardRequest`), which the host reads the board with. */
   request: BoardRequest;
@@ -94,7 +95,6 @@ export interface BoardContentSkeletonProps {
 }
 
 export interface BoardContentProps extends Omit<BoardContentSkeletonProps, 'data'> {
-  factoryProjectId: string;
   data: BoardContentData;
   actions: BoardContentActions;
   /**
