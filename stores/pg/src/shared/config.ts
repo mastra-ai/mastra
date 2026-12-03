@@ -83,12 +83,14 @@ export interface PostgresBaseConfig {
 
 type PipelineOption = {
   /**
-   * `PostgresStore` creates its pool with `pg` query pipelining (`new Pool({ pipeline: true })`). A
-   * transaction then sends `BEGIN` without waiting for its reply (unless it sets an isolation level
-   * above read committed or has a deadline), and statements grouped in a flight go to the server
-   * together, so a transaction takes fewer round trips. A pool you pass yourself gets the same
-   * behavior when it was created with `pipeline: true`. `PgVector` does not take it for
-   * connection-string or host configs; a Cloud SQL style config is passed to `pg` as it is.
+   * `PostgresStore` creates its pool with `pg` query pipelining (`new Pool({ pipeline: true })`). Store
+   * code that groups a transaction's statements in flights then sends each group to the server at
+   * once, and a transaction whose first statements only read and lock sends `BEGIN` with them, so it
+   * takes fewer round trips. Every other transaction waits for `BEGIN`'s reply as without the option;
+   * with nothing in this package using flights yet, transactions take the same round trips as
+   * before. A pool you pass yourself gets the same behavior when it was created with
+   * `pipeline: true`. `PgVector` does not take it for connection-string or host configs; a Cloud SQL
+   * style config is passed to `pg` as it is.
    *
    * Do not combine it with a pool-level `query_timeout`: on a pipelined connection a timeout
    * destroys the connection, which fails every query in flight on it. When that connection had sent
