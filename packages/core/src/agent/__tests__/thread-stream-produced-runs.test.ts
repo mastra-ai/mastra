@@ -1131,6 +1131,38 @@ describe('which streams of a resumed run are produced', () => {
   );
 });
 
+describe('a resume in the starting process that passes its own output processors', () => {
+  // The run's entry here was prepared without them, and a stream closed at the suspension is not continued: only the
+  // resume's own options say the new stream holds closures this process alone has.
+  it('opens a relayed stream', async () => {
+    const c = await cluster({ toolCalls: 0, approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+    const shout = {
+      id: 'shout',
+      processOutputStream: async ({ part }: any) =>
+        part.type === 'text-delta'
+          ? { ...part, payload: { ...part.payload, text: part.payload.text.toUpperCase() } }
+          : part,
+    };
+
+    const { runId } = await startRun(api.agent, c.threadId, { closeOnSuspend: true });
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+    await drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step-0', outputProcessors: [shout] })).done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']));
+    const registrations = c.threadEvents().filter(event => event.type === 'run-registered');
+    expect(registrations.map(event => [event.process, event.data.mode])).toEqual([
+      ['api', 'produced'],
+      ['api', undefined],
+    ]);
+    // Which processors a warm resume's reader applies is phase 1's behavior and not pinned here; the answer arrives once.
+    expect(follower.texts()).toHaveLength(1);
+  }, 60_000);
+});
+
 describe('a redelivered root terminal of a produced run', () => {
   // A broker can deliver the run's root terminal to the worker twice. Followers get one end and one status.
   it('followers report one status', async () => {
