@@ -73,14 +73,56 @@ describe('knowledge_page create with a path in name', () => {
     expect(nested.page.ref).toBe('org:acme#runbooks/deploy/rollback');
   });
 
-  it('keys segments as the importer does, untrimmed', async () => {
-    const { page, storage } = withStore();
-    const created = await page({ name: 'CI / CD' });
-    expect(created.page.name).toBe(' CD');
+  it('trims each segment, so the returned ref reads back and links', async () => {
+    const { page, call, storage } = withStore();
+    const created = await page({ name: ' CI / CD ' });
+    expect(created.page.name).toBe('CD');
+    expect(created.page.ref).toBe('org:acme#CI/CD');
     expect((await pages(storage)).map(p => [p.name, p.key])).toEqual([
-      ['CI ', 'CI '],
-      [' CD', ' CD'],
+      ['CI', 'CI'],
+      ['CD', 'CD'],
     ]);
+    const read = await call('knowledge_read', { page: created.page.ref });
+    expect(JSON.stringify(read)).toContain('"name":"CD"');
+    const linking = await page({ name: 'Linker', key: 'linker', body: `See [[${created.page.ref}]].` });
+    expect(linking.unresolvedLinks).toBeUndefined();
+    expect(linking.uncheckedLinks).toBeUndefined();
+  });
+
+  it('reuses an existing parent for a padded segment', async () => {
+    const { page, storage } = withStore();
+    const ci = await page({ name: 'CI', key: 'CI' });
+    const created = await page({ name: 'CI / Deploy' });
+    expect(created.page.ref).toBe('org:acme#CI/Deploy');
+    const all = await pages(storage);
+    expect(all.map(p => p.name)).toEqual(['CI', 'Deploy']);
+    expect(all.find(p => p.name === 'Deploy')!.parentId).toBe(ci.page.id);
+  });
+
+  it.each(['a/ /b', 'a/   '])('refuses the whitespace-only segment in %j, writing nothing', async name => {
+    const { page, storage } = withStore();
+    await expect(page({ name })).rejects.toThrow('empty or blank');
+    expect(await pages(storage)).toEqual([]);
+  });
+
+  it.each([
+    ['a derived parent key', { name: `${'p'.repeat(256)}/q` }],
+    ['a derived leaf key', { name: `p/${'q'.repeat(256)}` }],
+    ['an explicit leaf key', { name: 'p/q', key: 'k'.repeat(256) }],
+    ['an encoded key', { name: `${'#'.repeat(86)}/q` }],
+  ])('refuses %s over 255 characters before writing any parent, without transactions', async (_, input) => {
+    const { page, storage } = withStore();
+    const store = (await storage.getStore('knowledge'))!;
+    const capabilities = store.getCapabilities();
+    vi.spyOn(store, 'getCapabilities').mockReturnValue({ ...capabilities, supportsTransactions: false });
+    await expect(page(input)).rejects.toThrow('at most 255 characters');
+    expect(await pages(storage)).toEqual([]);
+  });
+
+  it('accepts keys of exactly 255 characters', async () => {
+    const { page } = withStore();
+    const created = await page({ name: `${'p'.repeat(255)}/q`, key: 'k'.repeat(255) });
+    expect(created.page.ref).toBe(`org:acme#${'p'.repeat(255)}/${'k'.repeat(255)}`);
   });
 
   describe.each([
@@ -125,19 +167,6 @@ describe('knowledge_page create with a path in name', () => {
     });
     await expect(page({ name: 'p/q' })).rejects.toThrow('store down');
     expect((await pages(storage)).map(p => p.name)).toEqual(['p']);
-  });
-
-  it('refuses a path through a page the run cannot read as not found, writing nothing', async () => {
-    const { page, storage } = withStore();
-    await page({ name: 'Hidden', key: 'p' });
-    const store = (await storage.getStore('knowledge'))!;
-    const realLookup = store.getPageByPath.bind(store);
-    // Stands in for a page outside the run's read view: visible to read:'all' only.
-    vi.spyOn(store, 'getPageByPath').mockImplementation(async input =>
-      input.read !== 'all' && input.path[0] === 'p' ? null : realLookup(input),
-    );
-    await expect(page({ name: 'p/q' })).rejects.toThrow('Knowledge page "org:acme#p" not found.');
-    expect((await pages(storage)).map(p => p.name)).toEqual(['Hidden']);
   });
 
   it('refuses a page another write creates at the same path at the same moment as already existing', async () => {

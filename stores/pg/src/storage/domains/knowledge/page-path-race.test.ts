@@ -114,4 +114,34 @@ describe('knowledge_page create with a path in name, on Postgres', () => {
     await expect(create({ name: 'p/r/leaf' })).rejects.toThrow('store refused the page');
     expect(await tree('p')).toEqual([]);
   });
+
+  it('trims each segment, reuses an existing parent, and returns a ref that reads back and links', async () => {
+    const create = tools();
+    const ci = await create({ name: 'Trim', key: 'trim' });
+    const made = await create({ name: ' trim / CD ' });
+    expect(made.page.ref).toBe('org:acme#trim/CD');
+    expect(made.page.name).toBe('CD');
+    const [scope] = await store.getScopesByAddress(['org:acme']);
+    const kids = (await store.listChildPages({ parentId: ci.page.id, read: 'all' })).pages;
+    expect(kids.map(page => [page.name, page.key])).toEqual([['CD', 'CD']]);
+    expect(await store.getPageByPath({ scopeId: scope!.id, path: ['trim', 'CD'], read: 'all' })).toMatchObject({
+      name: 'CD',
+    });
+    const linking = await create({ name: 'Trim linker', key: 'trim-linker', body: `See [[${made.page.ref}]].` });
+    expect(linking.unresolvedLinks).toBeUndefined();
+    expect(linking.uncheckedLinks).toBeUndefined();
+  });
+
+  it('refuses a whitespace-only segment, writing nothing', async () => {
+    const create = tools();
+    await expect(create({ name: 'blank/ /x' })).rejects.toThrow('empty or blank');
+    expect(await tree('blank')).toEqual([]);
+  });
+
+  it('refuses a key over 255 characters before writing any parent', async () => {
+    const create = tools();
+    await expect(create({ name: `long/${'q'.repeat(256)}` })).rejects.toThrow('at most 255 characters');
+    await expect(create({ name: 'long/q', key: 'k'.repeat(256) })).rejects.toThrow('at most 255 characters');
+    expect(await tree('long')).toEqual([]);
+  });
 });

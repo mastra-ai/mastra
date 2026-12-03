@@ -501,14 +501,21 @@ async function bestEffort<T>(
 }
 
 /**
+ * Longest key, in characters, a path create makes: MySQL's `key` column is `VARCHAR(255)`, the
+ * tightest store, and core declares no key length. Checked before writing, since MySQL writes the
+ * parents without a transaction.
+ */
+const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
+
+/**
  * Creates a page named with a path like "a/b/c": titles split on "/" as the importer splits a path,
  * the last one the page's title, each earlier one a page under `parent` found by key path or created
  * empty, keyed {@link knowledgeImportKey} of its title as the importer keys its folders. The page's
  * key is `key` when given, else the last title's key.
  *
- * Before writing anything it refuses a path the importer would refuse, a parent without a key path,
- * a page already at the path, a path through a page this run can't read (as not found), and a page
- * the store would refuse for its key or description. On a store with transactions the parents and
+ * Each title is trimmed. Before writing anything it refuses a path the importer would refuse, a
+ * parent without a key path, a key over {@link MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters, a page
+ * already at the path, and a page the store would refuse for its key or description. On a store with transactions the parents and
  * the page are written in one transaction, so a failure writes nothing. On a store without them, a
  * store error after some parents are made leaves those parents. A parent another write creates at the
  * same moment is reused, not duplicated; a page another write creates at the same path is refused as
@@ -522,7 +529,7 @@ async function createKnowledgePageAtPath(
 ): Promise<{ created: KnowledgePage; made: KnowledgePage[] }> {
   const { provenance } = run;
   const { name } = args;
-  const titles = name.split('/');
+  const titles = name.split('/').map(title => title.trim());
   const chain = await run.storage.getPageParents({ parentId: parent.id, read: 'all' });
   const scope = chain.at(-1)!;
   const parentKeys = chain
@@ -540,6 +547,12 @@ async function createKnowledgePageAtPath(
   const leafKey = args.key ?? keys.at(-1)!;
   const keyProblem = knowledgePageKeyProblem(leafKey);
   if (keyProblem) throw new Error(keyProblem);
+  const long = [...keys.slice(0, -1), leafKey].find(pageKey => pageKey.length > MAX_KNOWLEDGE_PAGE_KEY_LENGTH);
+  if (long !== undefined) {
+    throw new Error(
+      `Page name "${name}" is a path, but page keys must be at most ${MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters ("${long.slice(0, 20)}…" is ${long.length}).`,
+    );
+  }
   assertKnowledgePageDescriptionWithinBound(args.description || undefined);
   const from = parentKeys as string[];
   const paths = [
@@ -547,11 +560,7 @@ async function createKnowledgePageAtPath(
     [...from, ...keys.slice(0, -1), leafKey],
   ];
   for (const path of paths) {
-    const [any, readable] = await Promise.all(
-      (['all', run.read] as const).map(read => run.storage.getPageByPath({ scopeId: scope.id, path, read })),
-    );
-    if (any && !readable) throw new KnowledgeNotFoundError(`${scope.address}#${path.join('/')}`);
-    if (!any) break;
+    if (!(await run.storage.getPageByPath({ scopeId: scope.id, path, read: run.read }))) break;
     // A page under an existing parent with the leaf's key: only possible when every parent exists.
     if (path === paths.at(-1)) {
       throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
