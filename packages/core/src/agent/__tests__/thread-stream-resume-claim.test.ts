@@ -579,29 +579,38 @@ describe('thread identity on durable execution claims', () => {
     expect(follower.statuses()).toEqual(['suspended']);
     expect(follower.errors()).toEqual([]);
     // The failed registration had already moved the thread lease away from the parked run, so the parked run's next
-    // renewal is refused, which drops the continuation it would resume its stream with. Wait for that refusal: the
-    // next resume continues the parked stream if it comes first, and registers a new one after it.
+    // renewal is refused. Wait for that refusal before resuming again, so the parked run has settled what it does
+    // about it.
     await vi.waitFor(() =>
       expect(
         api.connection.renewAnswers.filter(answer => answer.owner === parkedOwner && !answer.renewed).length,
       ).toBeGreaterThan(refusedBefore),
     );
-    // The refusal's handler drops the continuation once the answer is in; let it run.
+    // The refusal's handler runs once the answer is in; let it run.
     await new Promise(resolve => setImmediate(resolve));
 
     const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
     await resumed.done;
     expect(resumed.text()).toEqual([ANSWER]);
     await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']), { timeout: 5_000 });
-    // Known limitation of COR-1707: the parked stream lost its continuation but its reader still relays the run, so
-    // the resumed segment reaches followers twice, on that stream and on the one this resume registered.
-    await vi.waitFor(() => expect(follower.texts()).toEqual([ANSWER, ANSWER]));
     expect(follower.errors()).toEqual([]);
-    // `step` ran once, under the resume that succeeded. The failed registration had already taken the thread lease, so
-    // the parked run lost it and this resume registered a new stream instead of continuing the parked one.
+    // `step` ran once, under the resume that succeeded.
     expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
-    expect(c.registrations().map(registered => registered.process)).toEqual(['api', 'api']);
-    expect(c.executions[1]!.claim!.threadStream).toEqual({ streamId: c.registrations()[1]!.streamId });
+    // What the refusal did depends on when it was answered. Answered while the parked lease was still live by the
+    // parked run's clock, it drops the continuation, and this resume registers a new stream. Answered after that (seen
+    // under CPU load), the parked run takes the lapsed lease back and keeps its continuation, and this resume continues
+    // the parked stream. Either way the resumed claim names the stream the run went on in.
+    const registrations = c.registrations();
+    expect([['api'], ['api', 'api']]).toContainEqual(registrations.map(registered => registered.process));
+    expect(c.executions[1]!.claim!.threadStream).toEqual({ streamId: registrations.at(-1)!.streamId });
+    if (registrations.length === 1) {
+      expect(follower.texts()).toEqual([ANSWER]);
+    } else {
+      // Known limitation of COR-1707: the parked stream lost its continuation but its reader can still relay the run,
+      // so the resumed segment can reach followers twice, on that stream and on the new one. Whether the second copy
+      // goes out also depends on timing (it did not in some runs under load), so either count is accepted.
+      expect([[ANSWER], [ANSWER, ANSWER]]).toContainEqual(follower.texts());
+    }
     await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
   }, 30_000);
 
