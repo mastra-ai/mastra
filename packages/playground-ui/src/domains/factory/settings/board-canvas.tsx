@@ -61,7 +61,7 @@ export interface BoardCanvasProps {
   boardId: string;
   phaseKey: string | undefined;
   response: StoredBoardResponse;
-  /** The project's boards, from the catalog. */
+  /** The project's boards, from the catalog; empty until it loads. */
   boards: readonly InstalledBoardInfo[];
   /** The project's rules; absent when they couldn't be read, so the canvas draws none and says so. */
   rules: IntakeRouteListResponse | undefined;

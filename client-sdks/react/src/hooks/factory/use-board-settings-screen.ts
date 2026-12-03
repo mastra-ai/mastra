@@ -142,8 +142,9 @@ export type BoardSettingsScreen = (
 };
 
 /**
- * Everything a board's settings canvas reads and writes. It shows once the board, the catalog and the rules settle;
- * a catalog or rules that can't be read leave the canvas without them, and only the board failing is an error.
+ * Everything a board's settings canvas reads and writes. It shows once the board and the rules settle; the catalog
+ * fills in the other boards, agents and model packs when it answers. Rules that can't be read leave the canvas without
+ * them, and only the board failing is an error.
  */
 export function useBoardSettingsScreen(
   factoryProjectId: string | undefined,
@@ -195,7 +196,8 @@ export function useBoardSettingsScreen(
       ? { ...common, status: 'missing' }
       : { ...common, status: 'error', error: board.error };
   }
-  if (!board.data || catalog.isPending || routes.isPending) return { ...common, status: 'pending' };
+  // The catalog doesn't hold the canvas back: the runners say what is still loading.
+  if (!board.data || routes.isPending) return { ...common, status: 'pending' };
   return {
     ...common,
     status: 'success',
