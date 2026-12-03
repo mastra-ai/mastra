@@ -125,10 +125,9 @@ const renderPart = (
       // persisted in message history for replay, but is not user-facing.
       return null;
     case 'error':
-      // Terminal errors are stored for history. An app that draws them gets the part through `Error` or `fallback`; one
-      // that draws only text still sees why the run failed, as the error's message.
-      if (renderers.Error || fallback) return renderers.Error?.(part) ?? fallback?.(part) ?? null;
-      return renderers.Text?.({ type: 'text', text: part.error.message }) ?? null;
+      // Terminal errors are stored for history but have no built-in visual
+      // treatment. Let consumers opt into rendering them through `fallback`.
+      return renderers.Error?.(part) ?? fallback?.(part) ?? null;
     case 'tool-invocation':
       return renderers.ToolInvocation?.(part) ?? fallback?.(part) ?? null;
     case 'source':

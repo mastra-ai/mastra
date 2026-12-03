@@ -88,8 +88,8 @@ describe('reconnecting mid-run', () => {
   });
 });
 
-// A failed reply streamed under one id may be saved under another. The saved failure takes the streamed one's place
-// rather than landing after replies that came later.
+// A failed reply streamed under one id may be saved under another. The saved reply takes the streamed one's place
+// rather than landing after replies that came later, and the message saying why the run failed stays right after it.
 describe('reconnecting after a failed run saved under another id', () => {
   const msg = (id: string, role: 'user' | 'assistant', parts: any[], meta: Record<string, unknown> = {}) =>
     ({
@@ -98,22 +98,30 @@ describe('reconnecting after a failed run saved under another id', () => {
       createdAt: new Date('2026-11-28T00:00:00Z'),
       content: { format: 2, parts, metadata: meta },
     }) as MastraDBMessage;
-  const failure = { type: 'error', error: { name: 'Error', message: 'boom' } };
   const user1 = msg('user-1', 'user', [{ type: 'text', text: 'first' }]);
   const user2 = msg('user-2', 'user', [{ type: 'text', text: 'second' }]);
   const replyB = msg('b', 'assistant', [{ type: 'text', text: 'done' }], { runId: 'run-b' });
+  const saved = msg(
+    'saved-a',
+    'assistant',
+    [
+      { type: 'text', text: 'partial' },
+      { type: 'error', error: { name: 'Error', message: 'boom' } },
+    ],
+    { runId: 'run-a' },
+  );
+  const notice = msg('notice-a', 'assistant', [{ type: 'text', text: 'boom' }], { runId: 'run-a', status: 'error' });
+  const streamed = msg('streamed-a', 'assistant', [{ type: 'text', text: 'partial' }], { runId: 'run-a' });
 
   it.each([
-    ['with partial output', [{ type: 'text', text: 'partial' }, failure]],
-    ['with only the error', [failure]],
-  ])('keeps the saved failure where the streamed one was (%s)', (_label, savedParts) => {
-    const streamed = msg('streamed-a', 'assistant', [failure], { runId: 'run-a', status: 'error' });
-    const saved = msg('saved-a', 'assistant', savedParts, { runId: 'run-a' });
+    ['what it wrote, then why it failed', [streamed, notice]],
+    ['only why it failed', [notice]],
+  ])('keeps the saved reply where the streamed one was (%s)', (_label, streamedRunA) => {
     const after = mergeReconnectHistory({
-      conversation: [user1, streamed, user2, replyB],
+      conversation: [user1, ...streamedRunA, user2, replyB],
       history: [user1, saved, user2, replyB],
       runId: 'run-b',
     });
-    expect(after.map(m => m.id)).toEqual(['user-1', 'saved-a', 'user-2', 'b']);
+    expect(after.map(m => m.id)).toEqual(['user-1', 'saved-a', 'notice-a', 'user-2', 'b']);
   });
 });

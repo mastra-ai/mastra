@@ -304,15 +304,15 @@ const isAbortError = (error: unknown) => getErrorName(error) === 'AbortError';
 // a connection left on a dead network (a phone that switched networks), and is reopened.
 const THREAD_STREAM_IDLE_TIMEOUT_MS = 60_000;
 
-// Whether the conversation already shows why the run failed: a stream that opens after a run failed replays why. The
-// failure the server saved (an error part) and the one built from the stream (a message with status 'error') both name
-// the run.
+// Whether the conversation already says why the run failed, as the message useChat builds from its error chunk: a stream
+// that opens after a run failed replays why. A saved error part doesn't count, so an app that draws only text still
+// sees why the run failed.
 const showsFailure = (conversation: MastraDBMessage[], runId: string) =>
   conversation.some(
     message =>
       message.role === 'assistant' &&
       message.content.metadata?.runId === runId &&
-      (message.content.metadata?.status === 'error' || message.content.parts.some(part => part.type === 'error')),
+      message.content.metadata?.status === 'error',
   );
 
 // The conversation showing why an older run failed, under that run's own messages: a newer run's chunks go on into the

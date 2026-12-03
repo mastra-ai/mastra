@@ -15,8 +15,8 @@ const storedClientMessageId = (message: MastraDBMessage): string | undefined => 
   return typeof clientMessageId === 'string' ? clientMessageId : undefined;
 };
 
-// The runs whose failure history holds as saved. What the page built of such a run from the stream (what it wrote, and
-// why it failed, replayed or live) gives way to the stored messages, so the failure shows once, as saved.
+// The runs whose failure history holds as saved. What the page built of such a run from the stream (what it wrote) gives
+// way to the stored messages, which hold why the run failed as an error part.
 const runsSavedAsFailed = (history: MastraDBMessage[]): Set<string> =>
   new Set(
     history.flatMap(message => {
@@ -28,6 +28,12 @@ const runsSavedAsFailed = (history: MastraDBMessage[]): Set<string> =>
         : [];
     }),
   );
+
+// The message useChat builds from a run's error chunk, saying why the run failed as text. It is never swapped for the
+// saved failure: an app that draws only text reads the failure there, and one that draws error parts matches the two by
+// run id.
+const isFailureNotice = (message: MastraDBMessage) =>
+  message.role === 'assistant' && message.content.metadata?.status === 'error';
 
 export const mergeHistoryIntoConversation = ({
   conversation,
@@ -57,7 +63,9 @@ export const mergeHistoryIntoConversation = ({
   const fromStoredRun = (message: MastraDBMessage) => {
     const runId = message.content.metadata?.runId;
     return (
-      message.role === 'assistant' && typeof runId === 'string' && (runId === activeRunId || failedRunIds.has(runId))
+      message.role === 'assistant' &&
+      typeof runId === 'string' &&
+      (runId === activeRunId || (failedRunIds.has(runId) && !isFailureNotice(message)))
     );
   };
   const live = conversation.filter(message => previousById.get(message.id) !== message && !fromStoredRun(message));
@@ -125,8 +133,9 @@ export const mergeHistoryIntoConversation = ({
  * shorter than what is on screen, so keep every message in place and only
  * swap the live copies of the interrupted run, and of runs whose failure the
  * history holds as saved, for the stored ones; the stream that follows
- * re-sends the interrupted run's unsaved steps. Stored messages that are new
- * (saved while disconnected) are appended.
+ * re-sends the interrupted run's unsaved steps. The message saying why a run
+ * failed stays, after what the run saved. Stored messages that are new (saved
+ * while disconnected) are appended.
  */
 export const mergeReconnectHistory = ({
   conversation,
@@ -154,7 +163,8 @@ export const mergeReconnectHistory = ({
     const stored = historyById.get(message.id);
     if (stored) return place([stored]);
     if (!failedRunIds.has(messageRunId)) return [];
-    return place(history.filter(saved => saved.content.metadata?.runId === messageRunId));
+    const saved = place(history.filter(stored => stored.content.metadata?.runId === messageRunId));
+    return isFailureNotice(message) ? [...saved, message] : saved;
   });
   const keptIds = new Set(kept.map(message => message.id));
   const keptClientIds = new Set(kept.flatMap(message => liveClientMessageId(message) ?? []));
