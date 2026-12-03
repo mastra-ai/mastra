@@ -1,5 +1,6 @@
 import type { MastraMemory } from '../memory/memory';
 import type { MemoryConfigInternal, StorageThreadType } from '../memory/types';
+import type { MastraCompositeStore, MemoryStorage } from '../storage';
 import { isQueueThreadId } from '../storage/domains/memory/queue-thread';
 import type { MessageList } from './message-list';
 import type { MastraDBMessage } from './message-list/state/types';
@@ -352,6 +353,18 @@ export async function applyStateSignal({
   return result;
 }
 
+/** The storage domain of a memory that keeps its threads in storage; `undefined` for one without storage. */
+async function getMemoryStore(memory: MastraMemory): Promise<MemoryStorage | undefined> {
+  let storage: MastraCompositeStore;
+  try {
+    // Throws for a memory without storage, such as one that keeps threads behind an HTTP API.
+    storage = memory.storage;
+  } catch {
+    return undefined;
+  }
+  return storage.getStore('memory');
+}
+
 /**
  * State-signal tracking of one processor step. The thread is read once, on first use, every signal
  * of the step updates that in-memory copy, and {@link StateSignalStepBatch.flush} writes the
@@ -367,6 +380,7 @@ export class StateSignalStepBatch {
   readonly #fallbackThread?: StorageThreadType;
   #load?: Promise<StorageThreadType | null>;
   #thread?: StorageThreadType;
+  #stored = false;
   readonly #changed = new Map<string, StateSignalTracking>();
   #closed = false;
 
@@ -409,7 +423,9 @@ export class StateSignalStepBatch {
   }
 
   async #read(): Promise<StorageThreadType | null> {
-    const loaded = (await this.#memory.getThreadById({ threadId: this.#threadId })) ?? this.#fallbackThread;
+    const stored = await this.#memory.getThreadById({ threadId: this.#threadId });
+    this.#stored = Boolean(stored);
+    const loaded = stored ?? this.#fallbackThread;
     if (!loaded) return null;
     this.#thread = {
       ...loaded,
@@ -439,12 +455,36 @@ export class StateSignalStepBatch {
     return result;
   }
 
-  /** Ends the step and writes the tracking changed since the last flush. No change, no write. */
+  /**
+   * Ends the step and writes the tracking changed since the last flush. No change, no write.
+   *
+   * A thread found in the memory's storage gets only the changed `stateSignals` entries, merged into
+   * the latest stored metadata, so metadata another writer saved during the step survives. Otherwise
+   * (a memory without storage, or a thread only the request context had) the step's thread is saved
+   * whole, which creates the row as the unbatched path does.
+   */
   async flush(): Promise<void> {
     this.#closed = true;
     const thread = this.#thread;
     if (!thread || this.#changed.size === 0) return;
+    const changed = Object.fromEntries(this.#changed);
     this.#changed.clear();
+
+    const memoryStore = this.#stored ? await getMemoryStore(this.#memory) : undefined;
+    if (memoryStore) {
+      const updated = await memoryStore.updateThreadMetadata({
+        id: thread.id,
+        resourceId: thread.resourceId,
+        update: latest => {
+          const mastra = isPlainObject(latest.metadata?.mastra) ? latest.metadata.mastra : {};
+          const stateSignals = isPlainObject(mastra.stateSignals) ? mastra.stateSignals : {};
+          // Adapters merge the returned patch shallowly at the top level, so return the whole `mastra` key.
+          return { mastra: { ...mastra, stateSignals: { ...stateSignals, ...changed } } };
+        },
+      });
+      // A thread no longer found since the read falls through to the whole save, as the unbatched path does.
+      if (updated) return;
+    }
 
     await this.#memory.saveThread({
       thread: { ...thread, updatedAt: new Date() },

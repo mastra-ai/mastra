@@ -1893,7 +1893,6 @@ export class ProcessorRunner {
    * @returns The processed MessageList
    */
   async runProcessInputStep(args: RunProcessInputStepArgs): Promise<RunProcessInputStepResult> {
-    const { messageList, stepNumber, steps, requestContext, writer } = args;
     const observabilityContext = resolveObservabilityContext(args);
 
     // Initialize with all provided values - processors will modify this object in order
@@ -1915,6 +1914,32 @@ export class ProcessorRunner {
         : this.inputProcessors;
 
     const stateSignalBatch = this.createStateSignalStepBatch(args, processors);
+
+    // Signals already published need their tracking stored before the model request, on every exit.
+    try {
+      await this.runInputStepProcessors(args, processors, stepInput, observabilityContext, stateSignalBatch);
+    } catch (error) {
+      await stateSignalBatch?.flush().catch(flushError => {
+        this.logger.error('Failed to save state signal tracking after an input step processor failed', {
+          error: flushError,
+        });
+      });
+      throw error;
+    }
+    await stateSignalBatch?.flush();
+
+    return stepInput;
+  }
+
+  /** Runs the input step processors in order, applying what each returns to `stepInput`. */
+  private async runInputStepProcessors(
+    args: RunProcessInputStepArgs,
+    processors: ProcessorOrWorkflow[],
+    stepInput: RunProcessInputStepResult,
+    observabilityContext: ObservabilityContext,
+    stateSignalBatch: StateSignalStepBatch | undefined,
+  ): Promise<void> {
+    const { messageList, stepNumber, steps, requestContext, writer } = args;
 
     // Run through all input processors that have processInputStep
     for (const [index, processorOrWorkflow] of processors.entries()) {
@@ -2214,10 +2239,6 @@ export class ProcessorRunner {
         throw error;
       }
     }
-
-    await stateSignalBatch?.flush();
-
-    return stepInput;
   }
 
   /**
