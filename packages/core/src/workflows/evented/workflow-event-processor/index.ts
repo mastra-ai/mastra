@@ -2329,10 +2329,9 @@ export class WorkflowEventProcessor extends EventProcessor {
         );
       const workflowsStore = await this.mastra.getStorage()?.getStore('workflows');
       if (previous && this.#guardsSteps(workflowsStore) && currentStorageVersion() === 2) {
-        // The store marks its own stored result, which may be held here as a stub.
+        // Without a result, the store marks its own stored one, which may be held here as a stub.
         await this.#runStorage(workflowId, runId).writeStepResult({
           stepId: previous[0],
-          continued: { stepId: previous[0], eventId: previousEventId },
           requestContext: {},
           completionGuard: { eventId: previousEventId, pruneOnly: true },
         });

@@ -86,7 +86,10 @@ type StateWrite = { state?: Record<string, any>; statePatch?: StatePatchOp[] };
 
 type StepResultWrite = StateWrite & {
   stepId: string;
-  /** Left out only by a prune with `continued`. */
+  /**
+   * Left out only by a prune (`completionGuard.pruneOnly`) on v2: the store then marks its own
+   * stored result of `stepId` (`appendWorkflowRunEntriesContinuing`).
+   */
   result?: StepResult<any, any, any, any>;
   requestContext: Record<string, any>;
   /** The store rejects the write unless this delivery may start the step (not on v2's `mergeStepResult`). */
@@ -102,10 +105,9 @@ type StepResultWrite = StateWrite & {
    */
   headerPatch?: UpdateWorkflowStateOptions;
   /**
-   * v2 only: a stored step the store marks `__continuationStarted` from its own stored result
-   * (`appendWorkflowRunEntriesContinuing`). With `startGuard` (then without `previousStep`), the
-   * predecessor of `stepId`. With `completionGuard.pruneOnly`, `stepId` itself, and `result` is
-   * left out.
+   * v2 only, with `startGuard` (then without `previousStep`): the predecessor of `stepId`, which
+   * the store marks `__continuationStarted` from its own stored result
+   * (`appendWorkflowRunEntriesContinuing`).
    */
   continued?: { stepId: string; eventId: string };
 };
@@ -514,13 +516,13 @@ class RunStorageV2 implements RunStorage {
     };
     let written: Awaited<ReturnType<WorkflowsStorage['appendWorkflowRunEntries']>>;
     if (result === undefined) {
-      if (!continued || continued.stepId !== stepId || !completionGuard?.pruneOnly || startGuard) {
-        throw new Error('Only a prune that names its step with `continued` leaves out the result');
+      if (!completionGuard?.pruneOnly || startGuard || continued) {
+        throw new Error('Only a prune leaves out the step result');
       }
       written = await store.appendWorkflowRunEntriesContinuing({
         ...append,
         steps: {},
-        continued,
+        continued: { stepId },
         completionGuard: { ...completionGuard, pruneOnly: true },
       });
     } else if (continued) {

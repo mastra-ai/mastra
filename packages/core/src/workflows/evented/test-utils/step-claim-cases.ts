@@ -295,7 +295,7 @@ export function describeStepClaimCases({
         expect(continuing).toEqual([
           expect.objectContaining({
             steps: {},
-            continued: { stepId: 'first', eventId: first!.metadata!.startedBy },
+            continued: { stepId: 'first' },
             completionGuard: { eventId: first!.metadata!.startedBy, pruneOnly: true },
           }),
         ]);
