@@ -278,17 +278,6 @@ voice.on('writing', ({ text, role }) => {
   console.log(`${role}: ${text}`)
 })
 
-// Track whether a response is in progress so the session can close cleanly
-let microphoneEnded = false
-let responding = false
-voice.on('response.created', () => {
-  responding = true
-})
-voice.on('response.done', () => {
-  responding = false
-  if (microphoneEnded) voice.disconnect()
-})
-
 // Convert text to speech
 await voice.speak('Hello, how can I help you today?', {
   speaker: 'echo', // Override default voice
@@ -298,11 +287,11 @@ await voice.speak('Hello, how can I help you today?', {
 const microphoneStream = getMicrophoneStream()
 await voice.send(microphoneStream)
 
-// Disconnect once the microphone stream has ended and no response is in progress
-microphoneStream.on('end', () => {
-  microphoneEnded = true
-  if (!responding) voice.disconnect()
-})
+// send() does not wait for replies, so close the session from your own
+// conversation logic, for example when the user hangs up
+function endConversation() {
+  voice.disconnect()
+}
 ```
 
 ### Configuration
