@@ -25,14 +25,14 @@ export function FactoryModelPacks({ factoryId }: { factoryId: string }) {
   const catalogQuery = useScopeModelCatalogQuery('org');
   const { mutateAsync: savePacks } = useSetFactoryModelPacksMutation(factoryId);
 
-  if (projectQuery.error) {
-    return (
+  // A failed refresh keeps the cached packs and any edit open in them; the routing section reports it once.
+  if (!projectQuery.data) {
+    return projectQuery.error ? (
       <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
         {projectQuery.error.message}
       </Txt>
-    );
+    ) : null;
   }
-  if (!projectQuery.data) return null;
 
   const packSet: ModelPackSet = {
     modelPacks: projectQuery.data.modelPacks ?? [],
