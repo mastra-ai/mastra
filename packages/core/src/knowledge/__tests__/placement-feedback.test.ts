@@ -121,14 +121,54 @@ describe('knowledge_page create with a path in name', () => {
 
   it('accepts keys of exactly 255 characters', async () => {
     const { page } = withStore();
-    const created = await page({ name: `${'p'.repeat(255)}/q`, key: 'k'.repeat(255) });
-    expect(created.page.ref).toBe(`org:acme#${'p'.repeat(255)}/${'k'.repeat(255)}`);
+    const created = await page({ name: `${'p'.repeat(255)}/q`, key: 'k'.repeat(200) });
+    expect(created.page.ref).toBe(`org:acme#${'p'.repeat(255)}/${'k'.repeat(200)}`);
+  });
+
+  // "org:acme#" is 9 units and each "/" is 1, so 255 + 247 lands the ref on 512.
+  it.each([
+    ['derived keys', { name: `${'a'.repeat(255)}/${'b'.repeat(248)}` }],
+    ['an explicit leaf key', { name: `${'a'.repeat(255)}/b`, key: 'k'.repeat(248) }],
+    ['astral titles counted in UTF-16 units', { name: `${'😀'.repeat(128)}/${'b'.repeat(247)}` }],
+  ])('refuses %s whose returned ref is over 512 before writing any parent', async (_, input) => {
+    const { page, storage } = withStore();
+    const store = (await storage.getStore('knowledge'))!;
+    const capabilities = store.getCapabilities();
+    vi.spyOn(store, 'getCapabilities').mockReturnValue({ ...capabilities, supportsTransactions: false });
+    await expect(page(input)).rejects.toThrow('over the 512 a [[link]] can reach');
+    expect(await pages(storage)).toEqual([]);
+  });
+
+  it("counts the anchor parent's key path in the returned ref", async () => {
+    const { page, storage } = withStore();
+    const parent = await page({ name: 'Runbooks', key: 'runbooks' });
+    // "org:acme#runbooks/" is 18 units: 18 + 255 + 1 + 239 is 513.
+    await expect(page({ name: `${'a'.repeat(255)}/${'b'.repeat(239)}`, parent: parent.page.ref })).rejects.toThrow(
+      'would be 513 UTF-16 units',
+    );
+    expect((await pages(storage)).map(p => p.name)).toEqual(['Runbooks']);
+    const fits = await page({ name: `${'a'.repeat(255)}/${'b'.repeat(238)}`, parent: parent.page.ref });
+    expect(fits.page.ref).toHaveLength(512);
+  });
+
+  it('creates a page whose returned ref is exactly 512, and a body link to it is stored', async () => {
+    const { page, storage } = withStore();
+    const created = await page({ name: `${'a'.repeat(255)}/${'b'.repeat(247)}` });
+    expect(created.page.ref).toHaveLength(512);
+    const linking = await page({ name: 'Linker', key: 'linker', body: `See [[${created.page.ref}]].` });
+    expect(linking.unresolvedLinks).toBeUndefined();
+    const store = (await storage.getStore('knowledge'))!;
+    const links = await store.listPageLinks({ pageIds: [linking.page.id], direction: 'out', read: 'all' });
+    expect(links.map(link => [link.fromPageId, link.toPageId, link.kind])).toEqual([
+      [linking.page.id, created.page.id, 'body'],
+    ]);
   });
 
   it('counts keys in characters, not UTF-16 code units, as MySQL does', async () => {
     const { page, storage } = withStore();
-    const accepted = await page({ name: `${'😀'.repeat(255)}/q` });
-    expect(accepted.page.ref).toBe(`org:acme#${'😀'.repeat(255)}/q`);
+    // 250 characters is 500 UTF-16 units, so the 512 ref limit still fits.
+    const accepted = await page({ name: `${'😀'.repeat(250)}/q` });
+    expect(accepted.page.ref).toBe(`org:acme#${'😀'.repeat(250)}/q`);
     const before = (await pages(storage)).length;
     const refused = page({ name: `${'😀'.repeat(256)}/q` });
     await expect(refused).rejects.toThrow(`("${'😀'.repeat(20)}…" is 256)`);
