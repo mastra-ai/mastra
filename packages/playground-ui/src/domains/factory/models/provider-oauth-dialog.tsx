@@ -1,3 +1,4 @@
+import { FactoryRequestError } from '@mastra/client-js';
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { providerDisplayName } from './model-picker-catalog';
@@ -15,7 +16,7 @@ import {
   DialogTitle,
 } from '@/ds/components/Dialog';
 import { Input } from '@/ds/components/Input';
-
+import { toast } from '@/ds/components/Toaster';
 import { Txt } from '@/ds/components/Txt';
 import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
@@ -30,13 +31,20 @@ export interface OAuthStartResponse {
   nextPollMs?: number;
 }
 
+/** `alreadySignedIn`: the subscription was already held, so its account took the sign-in and nothing was added. */
+export interface OAuthCompleteResponse {
+  status: 'complete';
+  alreadySignedIn?: { label?: string };
+}
+
 export type OAuthPollResponse =
   | { status: 'pending'; nextPollMs: number }
-  | { status: 'complete' }
+  | OAuthCompleteResponse
   | { status: 'failed'; error: string };
 
 /** Completes a sign-in: `complete` sends a pasted code, `poll` checks a device-code sign-in. */
 export interface ProviderOAuthActions {
+  /** Resolves anything; a host that sends the server's `OAuthCompleteResponse` gets the already-signed-in notice. */
   complete: (args: { provider: string; sessionId: string; code: string }) => Promise<unknown>;
   poll: (args: { provider: string; sessionId: string }) => Promise<OAuthPollResponse>;
 }
@@ -62,16 +70,32 @@ function openAuthorizationUrl(url: string) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+const focusOnAttach = (node: HTMLElement | null) => node?.focus();
+
+/** A sign-in that added nothing would otherwise look like one that added an account. */
+function reportAlreadySignedIn(response: unknown) {
+  if (typeof response !== 'object' || response === null || !('alreadySignedIn' in response)) return;
+  const held = response.alreadySignedIn;
+  if (typeof held !== 'object' || held === null) return;
+  const account = 'label' in held && typeof held.label === 'string' ? held.label : 'This account';
+  toast.info(`${account} is already signed in. Its sign-in was renewed, and no account was added.`);
+}
+
 function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scopeNotice }: ProviderOAuthDialogProps) {
   const displayName = providerDisplayName(provider);
   const completeMutation = useMutation({ mutationFn: actions.complete });
   const [code, setCode] = useState('');
+  // The server drops a sign-in it refuses for want of room: another attempt would only find it gone.
+  const ended =
+    completeMutation.error instanceof FactoryRequestError && completeMutation.error.code === 'account_limit_reached';
 
   const complete = async () => {
     const authorizationCode = code.trim();
     if (!authorizationCode || completeMutation.isPending) return;
     try {
-      await completeMutation.mutateAsync({ provider, sessionId: session.sessionId, code: authorizationCode });
+      reportAlreadySignedIn(
+        await completeMutation.mutateAsync({ provider, sessionId: session.sessionId, code: authorizationCode }),
+      );
       onComplete();
     } catch {}
   };
@@ -91,7 +115,7 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
           <Txt as="p" variant="caption" tone="muted">
             {session.instructions}
           </Txt>
-          <Button icon={<IconSquareArrowTopRight />} onClick={() => openAuthorizationUrl(session.url)}>
+          <Button icon={<IconSquareArrowTopRight />} disabled={ended} onClick={() => openAuthorizationUrl(session.url)}>
             Open authorization page
           </Button>
           <Input
@@ -99,7 +123,7 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
             aria-label="Authorization code"
             placeholder="Paste authorization code"
             value={code}
-            disabled={completeMutation.isPending}
+            disabled={completeMutation.isPending || ended}
             onChange={event => setCode(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Enter') void complete();
@@ -112,10 +136,17 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
           )}
         </DialogBody>
         <DialogFooter>
-          <DialogCancel>Cancel</DialogCancel>
-          <DialogAction disabled={!code.trim()} onConfirm={() => void complete()} loading={completeMutation.isPending}>
-            Complete sign in
-          </DialogAction>
+          {/* An ended sign-in leaves this one control, which takes the focus. */}
+          <DialogCancel ref={ended ? focusOnAttach : undefined}>Cancel</DialogCancel>
+          {!ended && (
+            <DialogAction
+              disabled={!code.trim()}
+              onConfirm={() => void complete()}
+              loading={completeMutation.isPending}
+            >
+              Complete sign in
+            </DialogAction>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -138,6 +169,7 @@ function DeviceCodeDialog({ provider, session, actions, onClose, onComplete, sco
           {
             onSuccess: response => {
               if (response.status === 'complete') {
+                reportAlreadySignedIn(response);
                 completeSignIn();
                 return;
               }

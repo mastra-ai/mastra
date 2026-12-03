@@ -4,7 +4,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { SpanRecord } from '../../../types';
-import { SpanDataPanelView } from '../../span-data-panel-view';
+import { ComposedSpanPanel } from '../../__tests__/composed-span-panel';
 import type { TraceNavigation } from '../../trace-navigation';
 import { makeSpan, traceWithoutToolCalls } from './fixtures/span-payloads';
 import { registeredTools } from './fixtures/tools';
@@ -24,7 +24,7 @@ const LAYOUTS = [
   {
     layout: 'data panel',
     renderSpan: (span: SpanRecord, navigation?: TraceNavigation) => (
-      <SpanDataPanelView
+      <ComposedSpanPanel
         traceId="t"
         spanId="s"
         span={span}

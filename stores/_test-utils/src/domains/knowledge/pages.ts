@@ -2017,6 +2017,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const user = await scope('resource:u1', RESOURCE);
         const p = await page(acme.id, 'Billing', { body: 'invoices go out monthly' });
         const q = await page(acme.id, 'Support');
+        // The note must be strictly newer than the page: on an equal timestamp the page would rank first.
+        await new Promise(resolve => setTimeout(resolve, 15));
         const note = await store.addNote({
           pageId: q.id,
           text: 'Invoices are emailed',
@@ -2032,16 +2034,120 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           provenance: alex,
         });
         const hits = await store.searchPages({ query: 'INVOICE', read: read(['org:acme']) });
+        // Pages and notes share one ranking (r506): both match the one word in body-like text, so the newer note leads.
         expect(hits.map(hit => (hit.type === 'page' ? `page:${hit.page.id}` : `note:${hit.note.id}`))).toEqual([
-          `page:${p.id}`,
           `note:${note.id}`,
+          `page:${p.id}`,
         ]);
         expect(await store.searchPages({ query: 'invoice', read: read(['org:acme']), scopeIds: [user.id] })).toEqual(
           [],
         );
       });
 
-      it('matches any query word, ranking phrase-in-name, then words matched, then weight name > description > body, then notes', async () => {
+      it('ranks a page matching a rare query word above pages matching only common ones (r506)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const r = read(['org:acme']);
+        // Distractors carry the common words of the query ("issues", "related", "to") but not the rare one.
+        for (let i = 0; i < 30; i++) {
+          await page(acme.id, `Issue ${i}: retries related to timeouts`, {
+            description: 'Several issues related to the retry loop',
+            body: `Steps to reproduce issue ${i}, related to the scheduler.`,
+          });
+        }
+        const inName = await page(acme.id, 'LibSQLStore drops rows');
+        const inDescription = await page(acme.id, 'Vector index', { description: 'Fails on libsql' });
+        const inBody = await page(acme.id, 'Upserts hang', { body: 'Seen with the LibSQL adapter.' });
+        const host = await page(acme.id, 'Migrations');
+        const inNote = await store.addNote({
+          pageId: host.id,
+          text: 'Only reproduces on libsql.',
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        const top = (await store.searchPages({ query: 'issues related to LibSQL', read: r, limit: 10 })).slice(0, 4);
+        expect(new Set(top.map(hit => (hit.type === 'page' ? `page:${hit.page.id}` : `note:${hit.note.id}`)))).toEqual(
+          new Set([`page:${inName.id}`, `page:${inDescription.id}`, `page:${inBody.id}`, `note:${inNote.id}`]),
+        );
+      });
+
+      it('ranks notes together with pages, so a note matching a rare word takes a slot ahead of weaker pages (r506)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const r = read(['org:acme']);
+        for (let i = 0; i < 8; i++) await page(acme.id, `Deploy guide ${i}`, { body: 'How we deploy to staging.' });
+        const runbook = await page(acme.id, 'Runbook');
+        const note = await store.addNote({
+          pageId: runbook.id,
+          text: 'The hotfix deploy needs kubectl access.',
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        const hits = await store.searchPages({ query: 'deploy kubectl', read: r, limit: 3 });
+        expect(hits).toHaveLength(3);
+        const first = hits[0]!;
+        expect(first.type).toBe('note');
+        if (first.type !== 'note') return;
+        expect(first.note.id).toBe(note.id);
+        // The note hit carries its parent page.
+        expect(first.page.id).toBe(runbook.id);
+        expect(hits.slice(1).every(hit => hit.type === 'page')).toBe(true);
+      });
+
+      it('ignores notes on deleted pages when weighing query words (r506)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const r = read(['org:acme']);
+        // Among live pages and notes, "alpha" is rarer than "beta", so Ay outranks Bee.
+        const ay = await page(acme.id, 'Ay', { body: 'alpha' });
+        const bee = await page(acme.id, 'Bee', { body: 'beta' });
+        await page(acme.id, 'Filler one', { body: 'beta' });
+        await page(acme.id, 'Filler two', { body: 'beta' });
+        const gone = await page(acme.id, 'Gone');
+        for (let i = 0; i < 5; i++) {
+          await store.addNote({
+            pageId: gone.id,
+            text: `alpha ${i}`,
+            stampScopeIds: [acme.id],
+            mentions: [],
+            provenance: alex,
+          });
+        }
+        await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+        const hits = await store.searchPages({ query: 'alpha beta', read: r, limit: 10 });
+        expect(hits.every(hit => hit.type === 'page')).toBe(true);
+        expect(hits.map(hit => (hit.type === 'page' ? hit.page.id : ''))[0]).toBe(ay.id);
+        expect(hits.some(hit => hit.type === 'page' && hit.page.id === bee.id)).toBe(true);
+      });
+
+      it('does not let notes on deleted pages take the slots of live notes (r506)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const r = read(['org:acme']);
+        const host = await page(acme.id, 'Host');
+        const kept = await store.addNote({
+          pageId: host.id,
+          text: 'alpha',
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        const gone = await page(acme.id, 'Gone');
+        // Newer than the live note, so they would sort ahead of it on a tie.
+        await new Promise(resolve => setTimeout(resolve, 15));
+        for (let i = 0; i < 3; i++) {
+          await store.addNote({
+            pageId: gone.id,
+            text: 'alpha',
+            stampScopeIds: [acme.id],
+            mentions: [],
+            provenance: alex,
+          });
+        }
+        await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+        const hits = await store.searchPages({ query: 'alpha', read: r, limit: 1 });
+        expect(hits.map(hit => (hit.type === 'note' ? hit.note.id : hit.page.id))).toEqual([kept.id]);
+      });
+
+      it('matches any query word, ranking phrase-in-name, then pages and notes together by rarity, words matched and field weight', async () => {
         const acme = await scope('org:acme', ORG);
         await scope('org:refund', ORG);
         const pause = () => new Promise(resolve => setTimeout(resolve, 15));
@@ -2074,30 +2180,33 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const label = (hit: Awaited<ReturnType<typeof store.searchPages>>[number]) =>
           hit.type === 'page' ? `page:${hit.page.name}` : `note:${hit.note.text}`;
 
-        // Any word matches. Pages first: the phrase in the name, then most words matched, then points (a
-        // matched word earns 3 in the name, else 2 in the description, else 1 in the body), newest first on
-        // ties; so both words in the body beat one word in the name. Then notes by words matched. 'Refund window' matches on "refund" alone; scope pages (org:refund) never hit.
+        // Any word matches. The phrase in the name first; then pages and notes in one list (r506), by the
+        // rarity-weighted score of the words matched, then most words, then points (a matched word earns 3 in
+        // the name, else 2 in the description, else 1 in the body or a note), newest first on ties. So both
+        // words in a body or note beat one word in a name. 'Refund window' matches on "refund" alone; scope
+        // pages (org:refund) never hit.
         expect((await store.searchPages({ query: '  refund   APPROVAL ', read: r })).map(label)).toEqual([
           `page:${phrase.name}`,
           `page:${scattered.name}`,
           `page:${acrossFields.name}`,
+          `note:${noteBoth.text}`,
           `page:${inBody.name}`,
           `page:${nameOnly.name}`,
-          `note:${noteBoth.text}`,
           'note:Approval is logged.',
         ]);
         expect((await store.searchPages({ query: 'refund approval', read: r, limit: 2 })).map(label)).toEqual([
           `page:${phrase.name}`,
           `page:${scattered.name}`,
         ]);
-        // One word: substring, case-insensitive ("refund" matches "Refunds"), newest first per tier.
+        // One word: substring, case-insensitive ("refund" matches "Refunds"), newest first per tier. The note and
+        // the body page tie on points, and the note is newer.
         expect((await store.searchPages({ query: 'REFUND', read: r })).map(label)).toEqual([
           `page:${nameOnly.name}`,
           `page:${acrossFields.name}`,
           `page:${scattered.name}`,
           `page:${phrase.name}`,
-          `page:${inBody.name}`,
           `note:${noteBoth.text}`,
+          `page:${inBody.name}`,
         ]);
         expect(await store.searchPages({ query: '   ', read: r })).toEqual([]);
         // Repeated words count once for matching.
@@ -2107,7 +2216,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         ]);
       });
 
-      it('ranks by words matched, then field weight, then recency, and never returns pages that match no word', async () => {
+      it('ranks by rarity of the words matched, then words matched, field weight and recency, and never returns pages that match no word', async () => {
         const acme = await scope('org:acme', ORG);
         const pause = () => new Promise(resolve => setTimeout(resolve, 15));
         const inName = await page(acme.id, 'Zebra care');
@@ -2125,13 +2234,14 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         // Compatibility (r397): a body-only hit carries the page body, which knowledge_search snippets are cut from.
         const giraffeHit = (await store.searchPages({ query: 'grazes', read: r })).find(hit => hit.type === 'page');
         expect(giraffeHit?.page.body).toBe('A giraffe grazes.');
-        // Words matched first, then points, then newest. Safari matches 2 words (zebra, giraffe), the others 1:
-        // Zebra care 3 points, Stripes 2, Savanna 1. Two body words beat one name word.
+        // Rarer words count more (r506), then words matched, then points, then newest. Safari matches both
+        // zebra and giraffe. Giraffe is on 2 of 5 pages and zebra on 3, so Savanna (giraffe in the body) beats
+        // Zebra care (zebra in the name); then Zebra care's 3 points beat Stripes' 2.
         expect((await store.searchPages({ query: 'zebra giraffe lion', read: r })).map(label)).toEqual([
           bothInBody.name,
+          oneInBody.name,
           inName.name,
           inDescription.name,
-          oneInBody.name,
         ]);
         // Same word count: name beats description beats body, though the body page is newer.
         expect((await store.searchPages({ query: 'zebra', read: r })).map(label)).toEqual([

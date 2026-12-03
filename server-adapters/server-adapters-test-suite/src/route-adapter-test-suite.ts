@@ -536,7 +536,8 @@ export function createRouteAdapterTestSuite(config: AdapterTestSuiteConfig) {
 
     // Routes that are only served under `mastra dev` and return 404 otherwise.
     // MASTRA_DEV is scoped to these routes because it also relaxes auth elsewhere.
-    const devOnlyRoutes = ['/mcp/:serverId/events/:eventName/emit'];
+    // The built-in MCP Server Card is also served without server.auth only under `mastra dev`.
+    const devOnlyRoutes = ['/mcp/:serverId/events/:eventName/emit', '/mcp/server-card'];
 
     // Group routes by first path segment (e.g., /agents/:id/tools -> 'agents')
     const routesByCategory = activeRoutes.reduce<Record<string, typeof activeRoutes>>((acc, route) => {
