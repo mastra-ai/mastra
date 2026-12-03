@@ -171,6 +171,28 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect(read.items).toEqual([]);
   });
 
+  it('reports an earlier missing parent before a later item, parent or anchor ID PostgreSQL cannot bind', async () => {
+    const sequenceId = await sequence('orphan-then-nul-id');
+    const [first, second, third] = items(3, 'n');
+    const orphan = { ...first!, externalParentId: 'missing' };
+    for (const later of [
+      { ...second!, externalId: 'n\u0000id' },
+      { ...second!, externalParentId: 'p\u0000id' },
+      { ...third!, position: undefined, after: 'a\u0000id' },
+    ]) {
+      const batch = await store.sequences!.upsertItems({ sequenceId, items: [orphan, later] }).catch(e => e);
+      expect(batch.name).toBe('KnowledgeSequenceParentNotFoundError');
+    }
+    // Alone, the unbindable ID is still refused, by the driver's own error and not an aborted transaction.
+    const alone = await store
+      .sequences!.upsertItems({ sequenceId, items: [{ ...second!, externalId: 'n\u0000id' }] })
+      .catch(e => e);
+    expect(alone).toBeInstanceOf(Error);
+    expect(alone.code).not.toBe('25P02');
+    const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(read.items).toEqual([]);
+  });
+
   it('removes 200 items in the formula', async () => {
     const sequenceId = await sequence('remove');
     await store.sequences!.upsertItems({ sequenceId, items: items(200, 'r') });

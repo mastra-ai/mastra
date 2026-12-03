@@ -185,6 +185,9 @@ async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemUps
   }
 }
 
+/** PostgreSQL can't bind text holding a NUL, so no stored key holds one: reads leave such keys out. */
+const bindable = (value: string) => !value.includes('\u0000');
+
 /**
  * The results with each item's last written state replaced by its row as stored (jsonb orders
  * object keys), so a result matches what a later read returns.
@@ -531,19 +534,19 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return this.#client.tx(async tx => {
       const sequence = await this.#lockLive(tx, sequenceId);
       const reads: Parameters<typeof planKnowledgeSequenceItemUpserts>[2] = {
-        items: externalIds => this.#items(tx, sequenceId, externalIds),
+        items: externalIds => this.#items(tx, sequenceId, externalIds.filter(bindable)),
         children: async externalIds =>
           (
             await tx.any(
               `SELECT "externalId", "externalParentId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalParentId" = ANY($2::text[])`,
-              [sequenceId, externalIds],
+              [sequenceId, externalIds.filter(bindable)],
             )
           ).map(row => ({ externalId: row.externalId, externalParentId: row.externalParentId })),
         holders: async positions =>
           (
             await tx.any(
               `SELECT "position", "externalId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" = ANY($2::text[])`,
-              [sequenceId, positions],
+              [sequenceId, positions.filter(bindable)],
             )
           ).map(row => ({ position: row.position, externalId: row.externalId })),
         last: async () =>
