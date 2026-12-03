@@ -5626,6 +5626,81 @@ export class Agent<
   }
 
   /**
+   * Converts the tools exposed by the agent's channels (e.g. `add_reaction`) so channel
+   * replies can use them. Resolved per request from the current channels, so channels
+   * set with `setChannels()` are picked up too. Disabled with `channels: { tools: false }`.
+   */
+  private async listChannelTools({
+    runId,
+    resourceId,
+    threadId,
+    requestContext,
+    mastraProxy,
+    outputWriter,
+    autoResumeSuspendedTools,
+    backgroundTaskEnabled,
+    getModel,
+    ...rest
+  }: {
+    runId?: string;
+    resourceId?: string;
+    threadId?: string;
+    requestContext: RequestContext;
+    mastraProxy?: MastraUnion;
+    outputWriter?: OutputWriter;
+    autoResumeSuspendedTools?: boolean;
+    backgroundTaskEnabled?: boolean;
+    getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+  } & Partial<ObservabilityContext>) {
+    const convertedChannelTools: Record<string, CoreTool> = {};
+
+    if (this._agentNetworkAppend || !this.#agentChannels) {
+      return convertedChannelTools;
+    }
+
+    // getTools() is typed loosely for its public signature; it returns createTool() tools.
+    const channelTools = Object.entries(this.#agentChannels.getTools()) as [string, ToolToConvert][];
+    if (channelTools.length === 0) {
+      return convertedChannelTools;
+    }
+
+    const observabilityContext = resolveObservabilityContext(rest);
+    const memory = await this.getMemory({ requestContext });
+    const model = await getModel();
+
+    for (const [toolName, tool] of channelTools) {
+      const options: ToolOptions = {
+        name: toolName,
+        runId,
+        threadId,
+        resourceId,
+        logger: this.logger,
+        mastra: mastraProxy,
+        memory,
+        agentName: this.name,
+        agentId: this.id,
+        requestContext,
+        ...observabilityContext,
+        model,
+        outputWriter,
+        tracingPolicy: this.#options?.tracingPolicy,
+        requireApproval: (tool as any).requireApproval,
+        backgroundConfig: (tool as any).background,
+        agentBackgroundConfig: this.#backgroundTasks,
+      };
+      convertedChannelTools[toolName] = makeCoreTool(
+        tool,
+        options,
+        undefined,
+        autoResumeSuspendedTools,
+        backgroundTaskEnabled,
+      );
+    }
+
+    return convertedChannelTools;
+  }
+
+  /**
    * Returns tools that input processors loaded into their own state.
    * These tools need to be available before a resumed approval call enters toolCallStep.
    * Otherwise the resumed workflow bypasses processInputStep and loses dynamic executors.
@@ -8281,7 +8356,24 @@ export class Agent<
         }),
       );
 
+      const channelTools = await traced('channels', () =>
+        this.listChannelTools({
+          runId,
+          resourceId,
+          threadId,
+          requestContext,
+          ...observabilityContext,
+          mastraProxy,
+          outputWriter,
+          autoResumeSuspendedTools,
+          backgroundTaskEnabled,
+          getModel: getResolvedModel,
+        }),
+      );
+
+      // Channel tools come first so user-defined tools with the same name win.
       const requestResolvedTools = {
+        ...channelTools,
         ...assignedTools,
         ...memoryTools,
         ...toolsetTools,
