@@ -58,8 +58,8 @@ class ProcessConnection extends LeasingBrokerConnection {
 type ModelScript = {
   /** How many `inspect` calls the model makes, one per step, before it answers. */
   toolCalls?: number;
-  /** After the `inspect` calls, the model calls `step`, which needs approval. */
-  approval?: boolean;
+  /** After the `inspect` calls, the model calls `step`, which needs approval, once or the given number of times. */
+  approval?: boolean | number;
   /** The answer call fails instead of answering. */
   failAnswer?: boolean;
 };
@@ -71,6 +71,7 @@ type ModelScript = {
  */
 async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
   const { toolCalls = 1, approval = false, failAnswer = false } = script;
+  const approvals = approval === true ? 1 : approval || 0;
   const emitter = new EventEmitter();
   emitter.setMaxListeners(0);
   const leases = new EventEmitterPubSub();
@@ -81,12 +82,14 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
   const published: Published[] = [];
   let toolGate = Promise.withResolvers<void>();
   const executions: Array<{ tool: string; process: string }> = [];
+  /** Tool calls that returned, in order. */
+  const returned: Array<{ tool: string; process: string }> = [];
   const model = new MockLanguageModelV2({
     doStream: async ({ prompt }) => {
       const results = prompt.flatMap(message =>
         message.role === 'tool' ? message.content.filter(part => part.type === 'tool-result') : [],
       ).length;
-      const toolName = results < toolCalls ? 'inspect' : approval && results === toolCalls ? 'step' : undefined;
+      const toolName = results < toolCalls ? 'inspect' : results < toolCalls + approvals ? 'step' : undefined;
       if (!toolName && failAnswer) throw new Error('the model is unavailable');
       return {
         stream: convertArrayToReadableStream([
@@ -112,7 +115,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
   /**
    * Boot a process: a fresh module registry sharing only storage, the cache and the broker. Its agent runs on the
    * evented engine, or with `engine: 'default'` on the default durable engine, or as a plain agent with `'plain'`.
-   * `tripwireOn` gives the agent an output processor that blocks text containing it.
+   * `tripwireOn` gives the agent an output processor that blocks text containing it; `failToolResults` one that
+   * throws on a tool result, which fails the tool-call step and so the run (`workflow.fail`).
    */
   async function boot(
     name: string,
@@ -120,7 +124,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       workers,
       engine = 'evented',
       tripwireOn,
-    }: { workers: boolean; engine?: 'evented' | 'default' | 'plain'; tripwireOn?: string },
+      failToolResults = false,
+    }: { workers: boolean; engine?: 'evented' | 'default' | 'plain'; tripwireOn?: string; failToolResults?: boolean },
   ) {
     vi.resetModules();
     const { Mastra } = await import('../../mastra');
@@ -138,6 +143,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
         execute: async () => {
           executions.push({ tool: id, process: name });
           await toolGate.promise;
+          returned.push({ tool: id, process: name });
           return { done: true };
         },
       });
@@ -148,13 +154,16 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       model,
       memory: new MockMemory({ storage: process.storage as InMemoryStore }),
       tools: { inspect: tool('inspect', false), step: tool('step', true) },
-      ...(tripwireOn
+      ...(tripwireOn || failToolResults
         ? {
             outputProcessors: [
               {
                 id: 'blocker',
                 processOutputStream: async ({ part, abort }: any) => {
-                  if (part.type === 'text-delta' && part.payload.text.includes(tripwireOn)) abort('blocked');
+                  if (tripwireOn && part.type === 'text-delta' && part.payload.text.includes(tripwireOn)) {
+                    abort('blocked');
+                  }
+                  if (failToolResults && part.type === 'tool-result') throw new Error('the redactor is down');
                   return part;
                 },
               },
@@ -191,6 +200,9 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     threadId,
     openTools: () => toolGate.resolve(),
     executions,
+    returned,
+    /** Every publish of any process, in the order the broker received them. */
+    published,
     /** The thread events any process published, in the order the broker received them. */
     threadEvents: () => published.filter(event => event.topic === threadTopic),
   };
@@ -426,6 +438,84 @@ describe('a produced run on a store without run fencing', () => {
     expect(follower.statuses()).toEqual(['success']);
     const ends = c.threadEvents().filter(event => event.type === 'run-completed');
     expect(ends.map(event => event.process)).toEqual(['worker']);
+  }, 60_000);
+});
+
+describe('the end of a produced run with the starting process alive', () => {
+  // The deadline fires in the starting process, which settles the run's claim: the worker's later writes are refused,
+  // and no settle follows. The starting process's error is the stream's end, and it comes after the run's last part.
+  it('a total deadline ends the stream once, after its last part', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    const { reader } = await startRun(api.agent, c.threadId, { modelSettings: { timeout: { totalMs: 1_500 } } });
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+    // The tool the deadline cut off returns later. Its step's writes are refused: the deadline settled the claim they
+    // carry. A thread write that went out anyway would come from this step, after the end.
+    c.openTools();
+    await waitFor(() => expect(c.returned).toHaveLength(1));
+    const events = c.threadEvents();
+    const ends = events.filter(event => event.type === 'run-completed');
+    expect(ends.map(event => [event.process, event.data.status])).toEqual([['api', 'failed']]);
+    expect(events.slice(events.indexOf(ends[0]!) + 1).filter(event => event.type === 'stream-part')).toEqual([]);
+    expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
+    expect(follower.statuses()).toEqual(['failed']);
+  }, 60_000);
+
+  // Without run fencing the starting process settles the run itself when its workflow fails. The worker that handled
+  // the failure already wrote the error part and the end, so the starting process writes nothing more to the thread.
+  it('a failed run on a store without run fencing gives followers one error part and one end', async () => {
+    const c = await cluster({ toolCalls: 1 }, { fencing: false });
+    const api = await c.boot('api', { workers: false, failToolResults: true });
+    await c.boot('worker', { workers: true, failToolResults: true });
+    const session = await c.boot('session', { workers: false, failToolResults: true });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+    // The starting process reports the failure on the run stream once its workflow returns.
+    await waitFor(() =>
+      expect(
+        c.published.some(
+          event => event.process === 'api' && event.topic.startsWith('agent.stream.') && event.type === 'error',
+        ),
+      ).toBe(true),
+    );
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed');
+    expect(ends.map(event => event.process)).toEqual(['worker']);
+    expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
+  }, 60_000);
+});
+
+describe('stopping a produced run parked again by another process', () => {
+  // P starts the run, it parks, Q answers it into a new stream, and it parks again there. A stop that lands on P must
+  // end Q's stream: P's own entry and record still describe the first one, which followers treat as answered.
+  it('ends the stream the run is parked in, not the one the stopping process started', async () => {
+    const c = await cluster({ toolCalls: 0, approval: 2 });
+    const p = await c.boot('p', { workers: false });
+    const q = await c.boot('q', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { runId } = await startRun(p.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+    drain(await q.agent.approveToolCall({ runId, toolCallId: 'call-step-0' }));
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'suspended']));
+    const streams = c.threadEvents().filter(event => event.type === 'run-registered');
+    expect(streams.map(event => event.process)).toEqual(['p', 'q']);
+
+    expect(await p.agent.__abortRunAcknowledged(runId)).toBe(true);
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'suspended', 'aborted']));
+    const end = c.threadEvents().find(event => event.type === 'run-completed')!;
+    expect(end.data).toMatchObject({ streamId: streams[1]!.data.streamId, status: 'canceled' });
   }, 60_000);
 });
 

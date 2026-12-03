@@ -4903,12 +4903,16 @@ export class AgentThreadStreamRuntime {
     if (state.activeThreadRunIds.get(key) !== runId) return true;
     state.activeThreadRunIds.delete(key);
     if (state.activeThreadStreamIds.get(key) === record.streamId) state.activeThreadStreamIds.delete(key);
-    this.#publish(pubsub, key, {
-      type: 'run-aborted',
-      runId,
-      streamId: record.streamId,
-      superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
-    });
+    // A produced stream's end comes with the run-stream abort the agent publishes once storage canceled the run, which
+    // writes the abort parts and a canceled end. An early `run-aborted` here would put those parts after an end.
+    if (!record.produced) {
+      this.#publish(pubsub, key, {
+        type: 'run-aborted',
+        runId,
+        streamId: record.streamId,
+        superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
+      });
+    }
     if (storageBacked) {
       // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
       // check of the store acquires it fresh.
@@ -6428,6 +6432,14 @@ export class AgentThreadStreamRuntime {
    */
   isThreadRunProduced(runId: string, pubsub?: PubSub): boolean {
     return this.#getState(pubsub).threadRunsById.get(runId)?.produced === true;
+  }
+
+  /**
+   * @internal The claim generation of the execution producing the thread stream this process holds for `runId`, so a
+   * caller can tell it from a newer stream another process registered for the run.
+   */
+  getThreadRunGeneration(runId: string, pubsub?: PubSub): number | undefined {
+    return this.#getState(pubsub).threadRunsById.get(runId)?.generation;
   }
 
   /**
