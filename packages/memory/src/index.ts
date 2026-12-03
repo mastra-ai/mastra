@@ -74,6 +74,7 @@ import {
   createThreadBranchError,
   isOwnQueuedSignalRow,
   MASTRA_THREAD_BRANCH_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_STATE_METADATA_KEY,
 } from './branching/core-compat';
 import type {
   BranchThreadInput,
@@ -1571,25 +1572,48 @@ export class Memory extends MastraMemory {
     }
 
     const memoryStore = await this.getMemoryStore();
-    const result = await memoryStore.listThreads({ ...args, page: 0, perPage: false });
-    const allThreads = result.threads
-      .filter(thread => {
-        const rawBranch = thread.metadata?.[MASTRA_THREAD_BRANCH_METADATA_KEY];
-        return !(
-          rawBranch &&
-          typeof rawBranch === 'object' &&
-          (rawBranch as Record<string, unknown>).state === 'pending'
-        );
-      })
-      .map(sanitizeThread);
-    const offset = perPage === false ? 0 : page * perPage;
-    const threads = perPage === false ? allThreads : allThreads.slice(offset, offset + perPage);
+    const isVisible = (thread: StorageThreadType) => {
+      const rawBranch = thread.metadata?.[MASTRA_THREAD_BRANCH_METADATA_KEY];
+      return !(
+        rawBranch &&
+        typeof rawBranch === 'object' &&
+        (rawBranch as Record<string, unknown>).state === 'pending'
+      );
+    };
+    if (perPage === false) {
+      const result = await memoryStore.listThreads({ ...args, page: 0, perPage: false });
+      const threads = result.threads.filter(isVisible).map(sanitizeThread);
+      return { threads, total: threads.length, page, perPage, hasMore: false };
+    }
+
+    // Pending branches are hidden. Count them with the caller's filter so the page read stays
+    // bounded: none (the usual case) means the store's own page is already the right one.
+    const pending = await memoryStore.listThreads({
+      ...args,
+      filter: {
+        ...args.filter,
+        metadata: { ...args.filter?.metadata, [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'pending' },
+      },
+      page: 0,
+      perPage: 1,
+    });
+    if (pending.total === 0) {
+      const result = await memoryStore.listThreads({ ...args, page, perPage });
+      const threads = result.threads.filter(isVisible).map(sanitizeThread);
+      return { threads, total: result.total, page, perPage, hasMore: result.hasMore };
+    }
+
+    // Each hidden row can shift the page by one, so read through the page end plus that many.
+    const offset = page * perPage;
+    const window = await memoryStore.listThreads({ ...args, page: 0, perPage: offset + perPage + pending.total });
+    const visible = window.threads.filter(isVisible).map(sanitizeThread);
+    const total = Math.max(0, window.total - pending.total);
     return {
-      threads,
-      total: allThreads.length,
+      threads: visible.slice(offset, offset + perPage),
+      total,
       page,
       perPage,
-      hasMore: perPage === false ? false : offset + perPage < allThreads.length,
+      hasMore: offset + perPage < total,
     };
   }
 
@@ -5277,13 +5301,24 @@ Notes:
         resourceScope ? resourceId : undefined,
       );
       if (!segments) return undefined;
+      // Like the processor's own search, a resource-scoped config with no resource searches the thread.
+      const configured = typeof semanticRecall === 'object' ? semanticRecall : undefined;
+      const effectiveSemanticRecall: MemoryConfigInternal['semanticRecall'] =
+        resourceScope && !resourceId
+          ? {
+              ...configured,
+              topK: configured?.topK ?? DEFAULT_TOP_K,
+              messageRange: configured?.messageRange ?? DEFAULT_MESSAGE_RANGE,
+              scope: 'thread',
+            }
+          : semanticRecall;
       const result = await this.recall({
         threadId,
         ...(resourceId ? { resourceId } : {}),
         vectorSearchString: query,
         threadConfig: {
           lastMessages: false,
-          semanticRecall,
+          semanticRecall: effectiveSemanticRecall,
         },
       });
       return result.messages;
