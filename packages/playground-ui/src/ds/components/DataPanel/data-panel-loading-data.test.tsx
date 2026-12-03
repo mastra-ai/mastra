@@ -10,6 +10,7 @@ describe('DataPanelLoadingData', () => {
   it('names the loading status after text children', () => {
     render(<DataPanelLoadingData>Loading span details...</DataPanelLoadingData>);
     expect(screen.getByRole('status', { name: 'Loading span details' })).toBeDefined();
+    expect(screen.getByText('Loading span details...')).toBeDefined();
   });
 
   it('still shows custom content passed as children', () => {
