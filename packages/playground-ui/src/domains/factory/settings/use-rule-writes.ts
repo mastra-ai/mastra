@@ -39,7 +39,7 @@ export type SaveOutcome =
   | { kind: 'gone' }
   | { kind: 'failed'; message: string };
 
-/** The instant writes answer with the project's rules after the change; undefined when it failed. */
+/** The instant writes answer with the project's rules after the change; undefined when it failed or they didn't read. */
 export interface RuleWrites {
   pending: boolean;
   move: (boardKey: string, event: RuleEvent, from: number, to: number) => Promise<IntakeRouteInfo[] | undefined>;
@@ -57,8 +57,8 @@ export interface RuleWrites {
 }
 
 /**
- * Sends a batch of rule writes in order and answers with the rules once they reload, and the rules it created. A
- * failed batch rejects with the server's error.
+ * Sends a batch of rule writes in order and answers with the rules it created and the rules as they read after,
+ * absent when that read failed. A failed batch rejects with the server's error.
  */
 export type RuleWriter = (writes: RouteWrite[]) => Promise<IntakeRouteWriteResult>;
 
@@ -111,8 +111,14 @@ export function useRuleWrites(rules: readonly IntakeRouteInfo[], onWrite: RuleWr
     );
 
   // A new rule goes in at the end of its board's list; one under a rule that hides it would never be reached.
-  const keepAboveCatchAll = async (created: IntakeRouteInfo, on: readonly RuleEvent[], saved: IntakeRouteInfo[]) => {
-    const fresh = boardRulesOf(saved, created.target.boardKey);
+  // Without the rules read after the save, the ones on screen and the new rule stand in; a reorder of a changed set
+  // is refused.
+  const keepAboveCatchAll = async (
+    created: IntakeRouteInfo,
+    on: readonly RuleEvent[],
+    saved: readonly IntakeRouteInfo[] | undefined,
+  ) => {
+    const fresh = boardRulesOf(saved ?? [...rules, created], created.target.boardKey);
     const above = slotAboveCatchAll(fresh, created.id, on);
     if (above === undefined) return;
     const ids = fresh.map(rule => rule.id);
