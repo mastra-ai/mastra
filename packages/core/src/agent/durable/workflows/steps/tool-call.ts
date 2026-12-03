@@ -2138,7 +2138,7 @@ export function createDurableToolCallStep() {
        * the output processors run over them, and drops them once the run's stream has closed. Here they
        * go through the run's output processors while the run executes, as the step's own results do: a
        * processor may drop one, a block publishes a tripwire. They are processed unless the run is known
-       * to have ended: this process finished it or dropped its entry, or its stored status is terminal.
+       * to have ended: this process finished it, or its stored status is terminal; an evicted entry is not.
        * A parked run, and one whose status is not stored, count as live. A run known to have ended, a run
        * whose call replaced the processors, and a process that cannot learn them publish unmarked for
        * readers. A run another process finished may not show as ended yet, so a completion just after
@@ -2184,10 +2184,11 @@ export function createDurableToolCallStep() {
             pipeline = { final: true };
           } else if (
             // Processed unless the run is known to have ended. Whether a live run's status is persisted
-            // depends on the snapshot policy and the engine, so only a positive signal counts as the end:
-            // this process finished the run or dropped its entry, or its stored status is terminal. A run
-            // in any other state gets its processors rather than a raw result.
-            !hasRunEnded(entry) &&
+            // depends on the snapshot policy and the engine, and a registry entry can be evicted while the
+            // run goes on, so only a positive signal counts as the end: this process finished the run, or
+            // its stored status is terminal. A run in any other state gets its processors, rebuilt when
+            // the entry is gone, rather than a raw result.
+            !hasRunEnded(runId) &&
             !(await hasRunEndedInStorage(mastra as Mastra | undefined, runId))
           ) {
             try {

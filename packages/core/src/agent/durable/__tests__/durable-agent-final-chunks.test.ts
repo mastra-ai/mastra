@@ -29,7 +29,7 @@ import { Agent } from '../../agent';
 import type { AgentStreamEvent } from '../../streams/types';
 import type { AgentConfig } from '../../types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
-import { getRunRegistryEntry } from '../run-registry';
+import { deleteRunRegistryEntry, getRunRegistryEntry } from '../run-registry';
 import { __setCompletionPublishTimeoutForTests } from '../workflows/shared/background-results';
 import { BACKGROUND_RESULT_PROCESSOR_FAILURE, BACKGROUND_RESULT_STILL_PROCESSING } from '../workflows/steps/tool-call';
 
@@ -157,7 +157,7 @@ async function runOnWorker(
   build: (
     host: string,
     gate: Handover,
-    ctx: { storage: InMemoryStore; pubsub: JsonEventEmitterPubSub; runId: string },
+    ctx: { storage: InMemoryStore; pubsub: JsonEventEmitterPubSub; runId: string; getMastra: () => Mastra },
   ) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
   streamOptions: Record<string, unknown> = {},
   {
@@ -179,21 +179,22 @@ async function runOnWorker(
   const gate = handover();
   const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
   const instance = (host: string) => {
+    let self!: Mastra;
     const agent = new Agent({
       id: 'final-chunks-agent',
       name: 'Final Chunks Agent',
       instructions: 'Answer.',
-      ...build(host, gate, { storage, pubsub, runId }),
+      ...build(host, gate, { storage, pubsub, runId, getMastra: () => self }),
       durable: { executionEngine: 'evented' },
     });
-    const mastra = new Mastra({
+    const mastra = (self = new Mastra({
       agents: { 'final-chunks-agent': agent },
       storage,
       pubsub,
       cache,
       logger: false,
       ...(backgroundTasks ? { backgroundTasks: { enabled: true } } : {}),
-    });
+    }));
     cleanup.push(() => mastra.shutdown());
     return mastra;
   };
@@ -1919,6 +1920,38 @@ describe('the result of a background task that finishes during the run', () => {
     release();
     await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(1), { timeout: 10_000 });
     expect(chunkEvents(events, isBackgroundCompletion)[0]!.outputProcessed).toBe(true);
+  }, 30_000);
+
+  // An entry evicted (the registry's cap or TTL) while the task runs says nothing about the run: only
+  // positive evidence of its end leaves the result unprocessed.
+  it('is processed once and published marked when the worker evicted the run entry', async () => {
+    const seen: string[] = [];
+    const modelCalls: string[] = [];
+    const { tail, full } = await runOnWorker(
+      (host, gate, { pubsub, runId, getMastra }) => ({
+        model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'Done.', handover: gate }),
+        tools: {
+          lookup: backgroundLookup(pubsub, runId, {
+            // B dispatched the task; its entry for the run goes as eviction removes it.
+            beforeFinishing: () => {
+              if (host === 'B') deleteRunRegistryEntry(runId, getMastra());
+            },
+          }),
+        },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, host)],
+      }),
+      {},
+      { backgroundTasks: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A', 'B']);
+    const published = tail.filter(event => isBackgroundCompletion(event.data));
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).toContain('Rome');
+    expect(seen).toEqual(['B']);
   }, 30_000);
 
   it('is processed once and published marked when the task fails, in the process whose tool step dispatched it', async () => {

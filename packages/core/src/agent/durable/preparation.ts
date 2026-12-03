@@ -77,6 +77,7 @@ import {
   serializeToolsetToolNames,
 } from './utils/serialize-state';
 import { generateDurableThreadTitle } from './workflows/finalize-run';
+import { clearRunEnded } from './workflows/shared/background-results';
 import { isJsonSafe } from './workflows/shared/schemas';
 
 /** Marks `prepare()` options whose scopes the caller applies itself (a resume rebuilt from storage). */
@@ -291,6 +292,8 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
 
   // 1. Generate IDs
   const runId = providedRunId ?? crypto.randomUUID();
+  // A caller may start a new run under the id of one that ended here; that end is not this run's.
+  clearRunEnded(runId);
   const messageId = crypto.randomUUID();
 
   // 2. Get request context

@@ -1,5 +1,7 @@
+import { TTLCache } from '@isaacs/ttlcache';
 import { createRunScope, createRunScopeKey } from '../../../../mastra/run-scope';
 import type { MessageList } from '../../../message-list';
+import { RUN_REGISTRY_TTL_MS } from '../../run-registry';
 import type { RunRegistryEntry } from '../../types';
 
 /**
@@ -20,19 +22,28 @@ export type BackgroundResultRecord = {
 
 const BACKGROUND_RESULTS = createRunScopeKey<Map<string, BackgroundResultRecord>>('durable-background-results');
 
-const RUN_ENDED = createRunScopeKey<true>('durable-run-ended');
+/**
+ * Runs this process finished, kept apart from the registry: an entry can also disappear because the
+ * registry evicted it (its cap or TTL), which says nothing about the run. Bounded like the registry.
+ */
+const endedRuns = new TTLCache<string, true>({ max: 1000, ttl: RUN_REGISTRY_TTL_MS });
 
 /** Records that this process is ending the run: it publishes FINISH next, after which no reader listens. */
-export function markRunEnded(entry: RunRegistryEntry | undefined): void {
-  if (entry) (entry.runScope ??= createRunScope()).set(RUN_ENDED, true);
+export function markRunEnded(runId: string): void {
+  endedRuns.set(runId, true);
+}
+
+/** Forgets that a run with this id ended here, for a new run started under the same id. */
+export function clearRunEnded(runId: string): void {
+  endedRuns.delete(runId);
 }
 
 /**
- * Whether this process knows the run ended: it finished the run, or no longer holds the run's entry
- * (the run's cleanup removed it). Another process ending the run is not seen here.
+ * Whether this process has positive evidence that the run ended: it finished the run. A missing
+ * registry entry is not evidence, and another process ending the run is not seen here.
  */
-export function hasRunEnded(entry: RunRegistryEntry | undefined): boolean {
-  return !entry || entry.runScope?.get(RUN_ENDED) === true;
+export function hasRunEnded(runId: string): boolean {
+  return endedRuns.has(runId);
 }
 
 /**
