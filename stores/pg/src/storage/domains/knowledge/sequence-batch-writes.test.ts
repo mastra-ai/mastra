@@ -78,6 +78,34 @@ const items = (n: number, label: string) =>
 const formula = (n: number) => 1 + 2 * Math.ceil(n / PG_SEQUENCE_ITEM_CHUNK);
 
 describe('PostgreSQL bulk sequence item writes', () => {
+  it.each(['append', 'position'] as const)(
+    'bounds placement reads across dense %s refusal replans',
+    async placement => {
+      const page = await store.createPage({
+        parentId: scopeId,
+        key: `dense-position-${placement}`,
+        name: placement,
+        provenance,
+      });
+      const sequenceId = page.id;
+      await store.sequences!.markSequence({ pageId: sequenceId, orderBy: 'position' });
+      const input = items(41, 'position').map((item, index) => ({
+        ...item,
+        body: index < 40 ? 'bad\u0000body' : 'valid',
+        ...(placement === 'position' ? { position: `${index.toString(36).padStart(3, '0')}1` } : {}),
+      }));
+      const count = await statementsFor(async () => {
+        const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+        expect(results.map(result => result.status)).toEqual([...Array(40).fill('refused'), 'created']);
+      });
+      console.log(`${placement} placement refusal statements: ${count}`);
+      expect(count).toBeLessThanOrEqual(5);
+      expect(
+        (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.externalId),
+      ).toEqual(['position-40']);
+    },
+  );
+
   it('reads each item once while replanning a dense batch of encoding refusals', async () => {
     const sequenceId = await sequence('dense-encoding-refusals');
     const input = items(40, 'dense').map(item => ({ ...item, body: 'bad\u0000body' }));

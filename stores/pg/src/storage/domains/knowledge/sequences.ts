@@ -583,6 +583,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       // Replans share the locked database snapshot; only the planner's candidate rows change.
       const lookedUp = new Set<string>();
       const storedItems = new Map<string, KnowledgeSequenceItemRecord>();
+      const lookedUpPositions = new Set<string>();
+      const positionHolders = new Map<string, string>();
+      let lastPosition: string | null | undefined;
       const reads: Parameters<typeof planKnowledgeSequenceItemUpserts>[2] = {
         items: async externalIds => {
           const ids = [...new Set(externalIds.filter(bindable))];
@@ -603,20 +606,34 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
               [sequenceId, externalIds.filter(bindable)],
             )
           ).map(row => ({ externalId: row.externalId, externalParentId: row.externalParentId })),
-        holders: async positions =>
-          (
-            await tx.any(
+        holders: async positions => {
+          const keys = [...new Set(positions.filter(bindable))];
+          const missing = keys.filter(key => !lookedUpPositions.has(key));
+          if (missing.length) {
+            for (const row of await tx.any(
               `SELECT "position", "externalId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" = ANY($2::text[])`,
-              [sequenceId, positions.filter(bindable)],
-            )
-          ).map(row => ({ position: row.position, externalId: row.externalId })),
-        last: async () =>
-          (
-            await tx.oneOrNone(
-              `SELECT MAX("position") AS "position" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" IS NOT NULL`,
-              [sequenceId],
-            )
-          )?.position ?? null,
+              [sequenceId, missing],
+            ))
+              positionHolders.set(row.position, row.externalId);
+            for (const key of missing) lookedUpPositions.add(key);
+          }
+          return keys.flatMap(position => {
+            const externalId = positionHolders.get(position);
+            return externalId === undefined ? [] : [{ position, externalId }];
+          });
+        },
+        last: async () => {
+          if (lastPosition === undefined) {
+            lastPosition =
+              (
+                await tx.oneOrNone(
+                  `SELECT MAX("position") AS "position" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" IS NOT NULL`,
+                  [sequenceId],
+                )
+              )?.position ?? null;
+          }
+          return lastPosition ?? null;
+        },
         nearest: async requests => {
           const rows = await tx.any(
             `SELECT r.i, x."position", x."externalId"
