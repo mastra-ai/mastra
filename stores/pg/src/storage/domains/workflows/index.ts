@@ -2375,98 +2375,93 @@ export class WorkflowsPG extends WorkflowsStorage {
     storageVersion?: 1 | 2;
   }): Promise<WorkflowRunState | undefined> {
     const fence = resolveRunFence(this, explicitFence, runId);
+    // Before BEGIN is confirmed (v2 or no version): the fence check (FOR SHARE) and the run lock
+    // (FOR UPDATE); neither writes. A storage v1 call keeps main's awaited BEGIN.
+    const txOptions = storageVersion === 1 ? undefined : READ_ONLY_UNTIL_BEGIN;
     try {
       // Use a transaction with row-level locking to ensure atomicity
-      // Before BEGIN is confirmed (v2 or no version): the fence check (FOR SHARE) and the run lock (FOR UPDATE); neither writes.
-      return await this.#db.client.tx(
-        async t => {
-          if (storageVersion !== 1) {
-            // Three round trips: the fence check with the lock, the UPDATE, then COMMIT, because
-            // materializing the run may read a state base on `t` after the UPDATE.
-            const [run] = await runFencedFlight(
-              t,
-              this.#runOwnersTable(),
-              fence,
-              'updateWorkflowState',
-              () =>
-                [
-                  t.oneOrNone<{ header: WorkflowRunHeader }>(
-                    `SELECT header FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
-                    [workflowName, runId],
-                  ),
-                ] as const,
-            );
-            if (run) {
-              const { expectedStatus, ...patch } = opts;
-              if (!matchesExpectedWorkflowStatus(run.header.status, expectedStatus)) {
-                return undefined;
-              }
-              const header = { ...run.header, ...patch };
-              const now = new Date();
-              // The header lock is held, so this statement sees every append committed before it.
-              const { entries } = await t.one<{ entries: EntryRow[] }>(
-                `UPDATE ${this.#runsTable()} r
+      return await this.#db.client.tx(async t => {
+        if (storageVersion !== 1) {
+          // Three round trips: the fence check with the lock, the UPDATE, then COMMIT, because
+          // materializing the run may read a state base on `t` after the UPDATE.
+          const [run] = await runFencedFlight(
+            t,
+            this.#runOwnersTable(),
+            fence,
+            'updateWorkflowState',
+            () =>
+              [
+                t.oneOrNone<{ header: WorkflowRunHeader }>(
+                  `SELECT header FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
+                  [workflowName, runId],
+                ),
+              ] as const,
+          );
+          if (run) {
+            const { expectedStatus, ...patch } = opts;
+            if (!matchesExpectedWorkflowStatus(run.header.status, expectedStatus)) {
+              return undefined;
+            }
+            const header = { ...run.header, ...patch };
+            const now = new Date();
+            // The header lock is held, so this statement sees every append committed before it.
+            const { entries } = await t.one<{ entries: EntryRow[] }>(
+              `UPDATE ${this.#runsTable()} r
                SET header = $3::jsonb, status = $4, "updatedAt" = $5, "updatedAtZ" = $6
                WHERE r.workflow_name = $1 AND r.run_id = $2
                RETURNING ${this.#entriesSql('r')} AS entries`,
-                [workflowName, runId, toPgJson(header), header.status, now, now],
-              );
-              return this.#materializeRun(t, header, entries);
-            }
-            if (storageVersion === 2) return undefined;
-          } else if (fence) {
-            await assertRunFence(t, this.#runOwnersTable(), fence, 'updateWorkflowState');
+              [workflowName, runId, toPgJson(header), header.status, now, now],
+            );
+            return this.#materializeRun(t, header, entries);
           }
+          if (storageVersion === 2) return undefined;
+        } else if (fence) {
+          await assertRunFence(t, this.#runOwnersTable(), fence, 'updateWorkflowState');
+        }
 
-          const tableName = getTableName({
-            indexName: TABLE_WORKFLOW_SNAPSHOT,
-            schemaName: getSchemaName(this.#schema),
-          });
+        const tableName = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.#schema) });
 
-          // Load existing snapshot within transaction with FOR UPDATE to lock the row
-          // This prevents concurrent updates from reading stale data
-          const existingSnapshotResult = await t.oneOrNone<{ snapshot: WorkflowRunState }>(
-            `SELECT snapshot FROM ${tableName} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
-            [workflowName, runId],
-          );
+        // Load existing snapshot within transaction with FOR UPDATE to lock the row
+        // This prevents concurrent updates from reading stale data
+        const existingSnapshotResult = await t.oneOrNone<{ snapshot: WorkflowRunState }>(
+          `SELECT snapshot FROM ${tableName} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
+          [workflowName, runId],
+        );
 
-          if (!existingSnapshotResult) {
-            return undefined;
-          }
+        if (!existingSnapshotResult) {
+          return undefined;
+        }
 
-          // Parse existing snapshot
-          const existingSnapshot = existingSnapshotResult.snapshot;
-          const snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
+        // Parse existing snapshot
+        const existingSnapshot = existingSnapshotResult.snapshot;
+        const snapshot = typeof existingSnapshot === 'string' ? JSON.parse(existingSnapshot) : existingSnapshot;
 
-          if (!snapshot || !snapshot?.context) {
-            throw new Error(`Snapshot not found for runId ${runId}`);
-          }
+        if (!snapshot || !snapshot?.context) {
+          throw new Error(`Snapshot not found for runId ${runId}`);
+        }
 
-          // `expectedStatus` is a compare-and-set guard, not state. It is checked here, inside the
-          // row lock, and stripped so it can never be merged into the persisted snapshot.
-          const { expectedStatus, ...state } = opts;
-          if (!matchesExpectedWorkflowStatus(snapshot.status, expectedStatus)) {
-            return undefined;
-          }
+        // `expectedStatus` is a compare-and-set guard, not state. It is checked here, inside the
+        // row lock, and stripped so it can never be merged into the persisted snapshot.
+        const { expectedStatus, ...state } = opts;
+        if (!matchesExpectedWorkflowStatus(snapshot.status, expectedStatus)) {
+          return undefined;
+        }
 
-          // Merge the new options with the existing snapshot
-          const updatedSnapshot = { ...snapshot, ...state };
+        // Merge the new options with the existing snapshot
+        const updatedSnapshot = { ...snapshot, ...state };
 
-          // Update the snapshot within the same transaction
-          const sanitizedSnapshot = toPgJson(updatedSnapshot);
-          const now = new Date();
-          await t.none(
-            `UPDATE ${tableName}
+        // Update the snapshot within the same transaction
+        const sanitizedSnapshot = toPgJson(updatedSnapshot);
+        const now = new Date();
+        await t.none(
+          `UPDATE ${tableName}
            SET snapshot = $1, "updatedAt" = $2, "updatedAtZ" = $3
            WHERE workflow_name = $4 AND run_id = $5`,
-            [sanitizedSnapshot, now, now, workflowName, runId],
-          );
+          [sanitizedSnapshot, now, now, workflowName, runId],
+        );
 
-          return updatedSnapshot;
-        },
-        // A storage v1 call keeps main's awaited BEGIN.
-        storageVersion === 1 ? undefined : READ_ONLY_UNTIL_BEGIN,
-      );
+        return updatedSnapshot;
+      }, txOptions);
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       throw new MastraError(
