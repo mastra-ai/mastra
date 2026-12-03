@@ -2597,9 +2597,17 @@ export class Agent<
     const resolution = Promise.resolve(resolve());
     const entry = { promise: resolution, entries };
     scope.resolutions.set(key, entry);
-    resolution.catch(() => {
+    const drop = () => {
       if (scope.resolutions.get(key) === entry) scope.resolutions.delete(key);
-    });
+    };
+    // Kept only if the context is still what it was when the resolver started: a resolver that
+    // read a value written meanwhile must not be served once that value is gone again. A rejected
+    // resolution is dropped too, so the next call retries. Registered before any caller awaits
+    // `resolution`, so callers resume with the entry already checked.
+    resolution.then(() => {
+      const settledEntries = contextEntriesOf(requestContext);
+      if (!settledEntries || !sameContextEntries(entries, settledEntries)) drop();
+    }, drop);
     return resolution;
   }
 
