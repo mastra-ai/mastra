@@ -24,9 +24,13 @@ import { InMemoryMemory } from '../../../storage/domains/memory/inmemory';
 import { createTool } from '../../../tools';
 import { warnUnsharedAgentSignals } from '../../../workflows/evented/setup-warning';
 import { Agent } from '../../agent';
+import {
+  AGENT_LEASE_RENEW_INTERVAL_MS as AGENT_THREAD_LEASE_RENEW_INTERVAL_MS,
+  AGENT_LEASE_TTL_MS as AGENT_THREAD_LEASE_TTL_MS,
+} from '../../run-ownership';
 import { createSignal } from '../../signals';
-import { agentThreadStreamRuntime } from '../../thread-stream-runtime';
-import { agentThreadStreamTopic } from '../../thread-stream-topic';
+import { AgentThreadStreamRuntime, agentThreadStreamRuntime } from '../../thread-stream-runtime';
+import { agentThreadStreamTopic, agentThreadStreamTopicForKey } from '../../thread-stream-topic';
 import { createEventedAgent } from '../create-evented-agent';
 import { globalRunRegistry } from '../run-registry';
 import { closeStoredSignalRun, storedSignalDrain } from '../stored-signal-drain';
@@ -161,6 +165,8 @@ class BrokerLikePubSub extends EventEmitterPubSub {
  */
 class UnackedReportingPubSub extends BrokerLikePubSub {
   onUnacked?: (event: Event) => void;
+  /** Runs once a subscriber acknowledged a delivery, which it does only after handling the event. */
+  onAcked?: (event: Event) => void;
   readonly acked: Event[] = [];
   readonly #wrapped = new Map<EventCallback, EventCallback>();
 
@@ -170,6 +176,7 @@ class UnackedReportingPubSub extends BrokerLikePubSub {
       wrapped = (event, ack, nack) => {
         const recordAck = async () => {
           this.acked.push(event);
+          this.onAcked?.(event);
           await ack?.();
         };
         const result = cb(event, recordAck, nack);
@@ -229,6 +236,41 @@ class LeaseTakenElsewherePubSub extends EventEmitterPubSub {
     if (data?.type === 'run-failed' && data.runId) this.failedRunIds.push(data.runId);
     if (data?.type === 'signal-enqueued' && data.runId === this.remoteRunId) this.forwarded.push(data.signal!.id);
     return super.publish(topic, event, options);
+  }
+}
+
+/** A pubsub recording the last owner that acquired each lease; broker-like when it reaches other processes. */
+class LeaseOwnerRecordingPubSub extends EventEmitterPubSub {
+  readonly owners = new Map<string, string>();
+
+  constructor(private readonly acrossProcesses: boolean) {
+    super();
+  }
+
+  override get deliversAcrossProcesses(): boolean {
+    return this.acrossProcesses;
+  }
+  override get redeliversUnacked(): boolean {
+    return this.acrossProcesses;
+  }
+
+  override async acquireLease(key: string, owner: string, ttlMs: number) {
+    const answer = await super.acquireLease(key, owner, ttlMs);
+    if (answer.acquired) this.owners.set(key, owner);
+    return answer;
+  }
+
+  override async transferLease(key: string, fromOwner: string, toOwner: string, ttlMs: number) {
+    const answer = await super.transferLease(key, fromOwner, toOwner, ttlMs);
+    if (answer) this.owners.set(key, toOwner);
+    return answer;
+  }
+
+  /** The key and last owner of a thread's lease. */
+  threadLeaseOf(threadId: string): [string, string] {
+    const entry = [...this.owners].find(([key]) => key.includes(threadId) && !key.includes('thread-claim'));
+    if (!entry) throw new Error(`no lease of ${threadId} was taken`);
+    return entry;
   }
 }
 
@@ -381,6 +423,8 @@ function setup({
   inheritMemory?: boolean;
 } = {}) {
   const prompts: unknown[] = [];
+  /** The thread's active run when each prompt reached the model, by prompt index. */
+  const promptRunIds: Array<string | undefined> = [];
   const promptWaiters: Array<{ count: number; reached: () => void }> = [];
   const promptsReached = (count: number) =>
     new Promise<void>(resolve => {
@@ -395,6 +439,7 @@ function setup({
   const model = new MockLanguageModelV2({
     doStream: async ({ prompt, abortSignal }) => {
       prompts.push(prompt);
+      promptRunIds.push(agent.getActiveThreadRunId(scope));
       const call = prompts.length;
       for (const waiter of promptWaiters) if (waiter.count <= call) waiter.reached();
       if (textOf(prompt).includes(BARRIER)) barrierReached.release();
@@ -544,6 +589,7 @@ function setup({
     memoryStore,
     scope,
     prompts,
+    promptRunIds,
     promptsReached,
     toolGate,
     toolReached,
@@ -850,6 +896,78 @@ describe('signals of a running evented agent kept in memory storage', () => {
     expect(occurrences(followUps[0], 'FORWARDED_AFTER_CLOSE')).toBe(1);
     expect(ackedForSignal()).toHaveLength(1);
     expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
+  });
+
+  // The run closed before the forwarded insert, which then keeps the signal as a pending row for the thread's next
+  // turn. A cancel handled while that insert waited must still find the row.
+  it.each([
+    ['a marked forward', true],
+    ['an unmarked forward', false],
+  ] as const)('leaves nothing of %s cancelled while its insert for a run that closed waited', async (_case, queued) => {
+    const memoryStore = new ObservedMemory();
+    const pubsub = new UnackedReportingPubSub();
+    const { scope, prompts, toolGate, start, afterFollowUps } = setup({ memoryStore, pubsub });
+    const { stream, done } = await start();
+    // The executing process closed the run before the forwarded signal was stored, as finalize does before FINISH.
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+    const signal = createSignal({ type: 'user', contents: 'CANCELLED_WHILE_STORED' });
+    const topic = agentThreadStreamTopic(scope.resourceId, scope.threadId);
+    const presented: string[] = [];
+    await pubsub.subscribe(topic, event => {
+      const data = event.data as { type?: string; chunk?: { type: string; data?: { id?: string } } };
+      if (data?.type === 'user-message-presentation' && data.chunk?.data?.id === signal.id) {
+        presented.push(data.chunk.type);
+      }
+    });
+    // A delivery is acknowledged once the process holding the run handled it.
+    const cancelHandled = gate();
+    const forwardHandled = gate();
+    pubsub.onAcked = event => {
+      const data = event.data as { type?: string; signalIds?: string[]; signal?: { id: string } };
+      if (data?.type === 'signals-cancelled' && data.signalIds?.includes(signal.id)) cancelHandled.release();
+      if (data?.type === 'signal-enqueued' && data.signal?.id === signal.id) forwardHandled.release();
+    };
+    // The cancel arrives while the insert for the run is on its way to the store.
+    memoryStore.beforeEnqueue = async (message, toRunId) => {
+      if (message.id !== signal.id || toRunId !== stream.runId) return;
+      await pubsub.publish(topic, {
+        type: 'signals-cancelled',
+        data: { type: 'signals-cancelled', signalIds: [signal.id] },
+      });
+      await cancelHandled.promise;
+    };
+
+    await pubsub.publish(topic, {
+      type: 'signal-enqueued',
+      runId: stream.runId,
+      data: {
+        type: 'signal-enqueued',
+        runId: stream.runId,
+        signal: JSON.parse(JSON.stringify(signal)),
+        sourceId: 'another-replica',
+        ...(queued ? { queued } : {}),
+      },
+    });
+    await forwardHandled.promise;
+    const followUpsDone = afterFollowUps();
+    toolGate.release();
+    await done;
+    await followUpsDone;
+
+    expect(prompts.filter(prompt => textOf(prompt).includes('CANCELLED_WHILE_STORED'))).toEqual([]);
+    expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
+    expect(presented).toEqual(['data-user-message-cancelled']);
+    // The delete comes after both inserts.
+    expect(
+      memoryStore.calls.filter(
+        call =>
+          (call.op === 'enqueue' && call.id === signal.id) || (call.op === 'cancel' && call.ids.includes(signal.id)),
+      ),
+    ).toEqual([
+      { op: 'enqueue', id: signal.id, toRunId: stream.runId },
+      { op: 'enqueue', id: signal.id },
+      { op: 'cancel', ids: [signal.id] },
+    ]);
   });
 
   it("leaves the signals the run left pending when a run of another process took the thread, for the thread's next run", async () => {
@@ -1636,6 +1754,368 @@ describe('signals a run consumed and memory never saved', () => {
     ).toEqual([]);
   });
 
+  // COR-1676: the stream's end releases the thread lease before the worker settles the run. The worker's ownership
+  // check on the run's last event then takes the lease back, so a send in that window is refused the lease and goes to
+  // the ended run, which is still the thread's signal run: the insert is accepted and nothing ever drains it.
+  it.each([
+    ['a pubsub inside the process', false, false],
+    ['a pubsub that reaches other processes', true, false],
+    ['sent from another process', true, true],
+  ] as const)(
+    'starts the next turn with a message sent before an ended run is settled, while it holds its lease again (%s)',
+    async (_case, acrossProcesses, fromOtherProcess) => {
+      const pubsub = new LeaseOwnerRecordingPubSub(acrossProcesses);
+      const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+        pubsub,
+        memoryStore: acrossProcesses ? new SharedObservedMemory() : new ObservedMemory(),
+      });
+      const { stream, done } = await start();
+      const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+      toolGate.release();
+      await done;
+      // The settle of the run has not reached storage or the lease yet: the run is still the signal run, and its
+      // worker holds the lease again.
+      await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+      expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
+
+      const signal = { type: 'user', contents: 'SENT_BEFORE_SETTLE' } as const;
+      const sent = fromOtherProcess
+        ? new AgentThreadStreamRuntime().sendSignal(agent, signal, { ...scope, ifIdle: { behavior: 'wake' } }, pubsub)
+        : agent.sendSignal(signal, scope);
+      const accepted = await sent.accepted;
+      // A process that saw the run end starts the next turn itself, and says so. Acknowledging delivery to the
+      // ended run would tell callers that retry undelivered input after the run ends to send it again.
+      if (!fromOtherProcess) expect(accepted).toMatchObject({ action: 'wake' });
+      expect(accepted).not.toMatchObject({ action: 'wake', runId: stream.runId });
+      // The settle lands: it closes the run's signals and releases the lease it held.
+      await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+      await pubsub.releaseLease(key, endedOwner);
+
+      await vi.waitFor(() => expect(prompts).toHaveLength(3));
+      expect(occurrences(prompts[2], 'SENT_BEFORE_SETTLE')).toBe(1);
+    },
+  );
+
+  // The run's process keeps listening for messages forwarded to it for as long as its worker holds the lease, even when
+  // the settle takes longer than one lease TTL.
+  it('starts the next turn with a message sent from another process while a slow settle keeps the ended run on its lease', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+      pubsub,
+      memoryStore: new SharedObservedMemory(),
+    });
+    const { stream, done } = await start();
+    const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+    // The worker's release of the run's lease waits until the test lets the settle land.
+    let settle!: () => void;
+    const settled = new Promise<void>(resolve => (settle = resolve));
+    const release = pubsub.releaseLease.bind(pubsub);
+    vi.spyOn(pubsub, 'releaseLease').mockImplementation(async (leaseKey, owner) =>
+      owner === endedOwner ? (await settled, release(leaseKey, owner)) : release(leaseKey, owner),
+    );
+    toolGate.release();
+    await done;
+    // As in the tests above, the run is still the thread's signal run until the settle lands.
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+    await vi.advanceTimersByTimeAsync(2 * AGENT_THREAD_LEASE_TTL_MS + 100);
+    expect(await pubsub.getLeaseOwner(key)).toBe(endedOwner);
+
+    const sent = new AgentThreadStreamRuntime().sendSignal(
+      agent,
+      { type: 'user', contents: 'SENT_DURING_SLOW_SETTLE' },
+      { ...scope, ifIdle: { behavior: 'wake' } },
+      pubsub,
+    );
+    await sent.accepted;
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+    settle();
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(3));
+    expect(occurrences(prompts[2], 'SENT_DURING_SLOW_SETTLE')).toBe(1);
+    vi.useRealTimers();
+  });
+
+  // A lease read that fails or doesn't answer is no proof the worker let the lease go, so the process keeps listening.
+  it.each(['fails', 'does not answer'] as const)(
+    'starts the next turn with a message sent from another process after a lease read during a slow settle %s',
+    async readOutcome => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+      const pubsub = new LeaseOwnerRecordingPubSub(true);
+      const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+        pubsub,
+        memoryStore: new SharedObservedMemory(),
+      });
+      const { stream, done } = await start();
+      const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+      let settle!: () => void;
+      const settled = new Promise<void>(resolve => (settle = resolve));
+      const release = pubsub.releaseLease.bind(pubsub);
+      vi.spyOn(pubsub, 'releaseLease').mockImplementation(async (leaseKey, owner) =>
+        owner === endedOwner ? (await settled, release(leaseKey, owner)) : release(leaseKey, owner),
+      );
+      toolGate.release();
+      await done;
+      await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+      const read = pubsub.getLeaseOwner.bind(pubsub);
+      let readReached!: () => void;
+      const retentionRead = new Promise<void>(resolve => (readReached = resolve));
+      const failingRead = vi.spyOn(pubsub, 'getLeaseOwner').mockImplementation(async () => {
+        readReached();
+        return readOutcome === 'fails' ? Promise.reject(new Error('lease backend unavailable')) : new Promise(() => {});
+      });
+      await vi.advanceTimersByTimeAsync(AGENT_THREAD_LEASE_TTL_MS);
+      await retentionRead;
+      // Past the read's deadline, so the check has decided before the message is sent.
+      await vi.advanceTimersByTimeAsync(AGENT_THREAD_LEASE_RENEW_INTERVAL_MS + 100);
+      failingRead.mockImplementation(read);
+      expect(await pubsub.getLeaseOwner(key)).toBe(endedOwner);
+
+      const sent = new AgentThreadStreamRuntime().sendSignal(
+        agent,
+        { type: 'user', contents: 'SENT_AFTER_FAILED_READ' },
+        { ...scope, ifIdle: { behavior: 'wake' } },
+        pubsub,
+      );
+      await sent.accepted;
+      await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+      settle();
+
+      await vi.waitFor(() => expect(prompts).toHaveLength(3));
+      expect(occurrences(prompts[2], 'SENT_AFTER_FAILED_READ')).toBe(1);
+      vi.useRealTimers();
+    },
+  );
+
+  // While storage shows a live execution claim, the run's worker can take the lease back even after it was free.
+  it('starts the next turn with a message sent from another process when the worker takes the lease back after it was free', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { agent, memoryStore, storage, scope, prompts, toolGate, start } = setup({
+      pubsub,
+      memoryStore: new SharedObservedMemory(),
+    });
+    const { stream, done } = await start();
+    const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+    toolGate.release();
+    await done;
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+    const workflows = (await storage.getStore('workflows'))!;
+    const claim = await workflows.claimRunOwnership({
+      runId: stream.runId,
+      ownerId: 'worker',
+      leaseMs: 10 * AGENT_THREAD_LEASE_TTL_MS,
+      force: true,
+    });
+    expect(claim.acquired).toBe(true);
+    await vi.advanceTimersByTimeAsync(AGENT_THREAD_LEASE_TTL_MS + 100);
+    expect(await pubsub.getLeaseOwner(key)).toBeUndefined();
+    expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
+
+    const sent = new AgentThreadStreamRuntime().sendSignal(
+      agent,
+      { type: 'user', contents: 'SENT_AFTER_RECLAIM' },
+      { ...scope, ifIdle: { behavior: 'wake' } },
+      pubsub,
+    );
+    await sent.accepted;
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+    await pubsub.releaseLease(key, endedOwner);
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(3));
+    expect(occurrences(prompts[2], 'SENT_AFTER_RECLAIM')).toBe(1);
+    vi.useRealTimers();
+  });
+
+  it('starts the next turn with a message sent from another process when the worker takes the lease back after another owner held it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { agent, memoryStore, storage, scope, prompts, toolGate, start } = setup({
+      pubsub,
+      memoryStore: new SharedObservedMemory(),
+    });
+    const { stream, done } = await start();
+    const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+    toolGate.release();
+    await done;
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+    const workflows = (await storage.getStore('workflows'))!;
+    expect(
+      (
+        await workflows.claimRunOwnership({
+          runId: stream.runId,
+          ownerId: 'worker',
+          leaseMs: 10 * AGENT_THREAD_LEASE_TTL_MS,
+          force: true,
+        })
+      ).acquired,
+    ).toBe(true);
+    // Another owner holds the lease when the process checks, and lets it go before the worker takes it back.
+    expect((await pubsub.acquireLease(key, 'another-owner', 60_000)).acquired).toBe(true);
+    await vi.advanceTimersByTimeAsync(AGENT_THREAD_LEASE_TTL_MS + 100);
+    await pubsub.releaseLease(key, 'another-owner');
+    expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
+
+    const sent = new AgentThreadStreamRuntime().sendSignal(
+      agent,
+      { type: 'user', contents: 'SENT_AFTER_OTHER_OWNER' },
+      { ...scope, ifIdle: { behavior: 'wake' } },
+      pubsub,
+    );
+    await sent.accepted;
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+    await pubsub.releaseLease(key, endedOwner);
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(3));
+    expect(occurrences(prompts[2], 'SENT_AFTER_OTHER_OWNER')).toBe(1);
+    vi.useRealTimers();
+  });
+
+  it('stops listening for an ended run once its lease is free, after a lease read that did not answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { scope, toolGate, start } = setup({ pubsub, memoryStore: new SharedObservedMemory() });
+    const { done } = await start();
+    const [key] = pubsub.threadLeaseOf(scope.threadId);
+    toolGate.release();
+    await done;
+    const read = pubsub.getLeaseOwner.bind(pubsub);
+    let readReached!: () => void;
+    const retentionRead = new Promise<void>(resolve => (readReached = resolve));
+    vi.spyOn(pubsub, 'getLeaseOwner')
+      .mockImplementationOnce(() => (readReached(), new Promise(() => {})))
+      .mockImplementation(read);
+    const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
+    const stoppedListening = () =>
+      unsubscribe.mock.calls.some(([topic]) => topic === agentThreadStreamTopicForKey(key));
+
+    await vi.advanceTimersByTimeAsync(AGENT_THREAD_LEASE_TTL_MS);
+    await retentionRead;
+    // The unanswered read proves nothing, so the process keeps listening past its deadline.
+    await vi.advanceTimersByTimeAsync(AGENT_THREAD_LEASE_RENEW_INTERVAL_MS + 100);
+    expect(stoppedListening()).toBe(false);
+    // The next check reads a free lease and no execution claim.
+    await vi.advanceTimersByTimeAsync(AGENT_THREAD_LEASE_TTL_MS);
+    expect(stoppedListening()).toBe(true);
+    vi.useRealTimers();
+  });
+
+  // The worker can release the lease between the refused acquisition and the takeover; the lease is then free.
+  it('starts the next turn when the ended run releases its lease just before the takeover', async () => {
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+      pubsub,
+      memoryStore: new SharedObservedMemory(),
+    });
+    const { stream, done } = await start();
+    const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+    toolGate.release();
+    await done;
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+    expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
+    const transfer = pubsub.transferLease.bind(pubsub);
+    vi.spyOn(pubsub, 'transferLease').mockImplementationOnce(async (...args) => {
+      await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+      await pubsub.releaseLease(key, endedOwner);
+      return transfer(...args);
+    });
+
+    const sent = agent.sendSignal({ type: 'user', contents: 'SENT_AT_RELEASE' }, scope);
+    expect(await sent.accepted).toMatchObject({ action: 'wake' });
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(3));
+    expect(occurrences(prompts[2], 'SENT_AT_RELEASE')).toBe(1);
+  });
+
+  it('reports the thread blocked when the retry after a failed takeover cannot name the lease holder', async () => {
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+      pubsub,
+      memoryStore: new SharedObservedMemory(),
+    });
+    const { stream, done } = await start();
+    const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+    toolGate.release();
+    await done;
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+    expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
+    const acquire = pubsub.acquireLease.bind(pubsub);
+    let transferred = false;
+    vi.spyOn(pubsub, 'transferLease').mockImplementationOnce(async () => ((transferred = true), false));
+    vi.spyOn(pubsub, 'acquireLease').mockImplementation(async (...args) =>
+      transferred ? { acquired: false } : acquire(...args),
+    );
+
+    const sent = agent.sendSignal({ type: 'user', contents: 'SENT_WITH_NO_HOLDER' }, scope);
+
+    expect(await sent.accepted).toMatchObject({ action: 'blocked', reason: 'thread-blocked' });
+    expect(prompts).toHaveLength(2);
+  });
+
+  it('starts the next turn in the claimed owner for a message sent while the ended run holds its lease again', async () => {
+    const pubsub = new LeaseOwnerRecordingPubSub(true);
+    const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+      pubsub,
+      memoryStore: new SharedObservedMemory(),
+    });
+    const streamOptions = { memory: { thread: scope.threadId, resource: scope.resourceId } };
+    const claim = await agent.claimThreadOwnership({ ...scope, streamOptions });
+    expect(claim.claimed).toBe(true);
+    const { stream, done } = await start();
+    const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+    toolGate.release();
+    await done;
+    await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+    expect((await pubsub.acquireLease(key, endedOwner, 60_000)).acquired).toBe(true);
+
+    const sent = agent.sendSignal(
+      { type: 'user', contents: 'SENT_TO_CLAIMED_OWNER' },
+      { ...scope, ifIdle: { behavior: 'wake', requireClaimedOwner: true, streamOptions } },
+    );
+    expect(await sent.accepted).toMatchObject({ action: 'wake' });
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+    await pubsub.releaseLease(key, endedOwner);
+
+    await vi.waitFor(() => expect(prompts).toHaveLength(3));
+    expect(occurrences(prompts[2], 'SENT_TO_CLAIMED_OWNER')).toBe(1);
+    claim.unsubscribe();
+  });
+
+  // Only a run whose lease carries its execution generation can be taken over by a newer one.
+  it.each([
+    ['a pubsub that reaches other processes', true, false],
+    ['sent from another process', true, true],
+  ] as const)(
+    'leaves the thread lease with a newer generation that took an ended run over, for a message sent before the settle (%s)',
+    async (_case, acrossProcesses, fromOtherProcess) => {
+      const pubsub = new LeaseOwnerRecordingPubSub(acrossProcesses);
+      const { agent, memoryStore, scope, prompts, toolGate, start } = setup({
+        pubsub,
+        memoryStore: acrossProcesses ? new SharedObservedMemory() : new ObservedMemory(),
+      });
+      const { stream, done } = await start();
+      const [key, endedOwner] = pubsub.threadLeaseOf(scope.threadId);
+      toolGate.release();
+      await done;
+      // Recovery took the run over under a newer generation and holds its lease.
+      const [runId, kind, generation] = JSON.parse(endedOwner.slice(endedOwner.indexOf('[')));
+      expect(kind).toBe('generation');
+      const successorOwner = `${endedOwner.slice(0, endedOwner.indexOf('['))}${JSON.stringify([runId, kind, generation + 1])}`;
+      await memoryStore.setSignalRun({ threadId: scope.threadId, runId: stream.runId });
+      expect((await pubsub.acquireLease(key, successorOwner, 60_000)).acquired).toBe(true);
+
+      const signal = { type: 'user', contents: 'SENT_TO_TAKEN_OVER_RUN' } as const;
+      const sent = fromOtherProcess
+        ? new AgentThreadStreamRuntime().sendSignal(agent, signal, { ...scope, ifIdle: { behavior: 'wake' } }, pubsub)
+        : agent.sendSignal(signal, scope);
+      expect(await sent.accepted).toMatchObject({ action: 'deliver', runId: stream.runId });
+      await new Promise(resolve => setTimeout(resolve, 200));
+
+      expect(await pubsub.getLeaseOwner(key)).toBe(successorOwner);
+      expect(prompts).toHaveLength(2);
+    },
+  );
+
   it.each([
     // The process that started the run settles it from the workflow's result.
     ['a pubsub inside the process', () => ({ memoryStore: new ObservedMemory(), pubsub: new EventEmitterPubSub() })],
@@ -1984,6 +2464,233 @@ describe('a run started on a thread whose run of the same agent is parked', () =
     const afterResume = prompts.slice(3).filter(prompt => !textOf(prompt).includes(BARRIER));
     expect(afterResume.map(prompt => occurrences(prompt, 'SENT_TO_THE_RESUMED_RUN'))).toEqual([0, 1]);
   });
+
+  // A queueMessage from another process reaches this one addressed to the parked run, the one it last saw hold the
+  // thread, while the new run is in flight.
+  it.each([
+    ['signals kept in this process', () => new NoPendingSignalsMemory()],
+    ['signals kept in memory storage', () => new ObservedMemory()],
+  ])(
+    'starts a turn after the new run with a message queued for the parked run, without joining the new run (%s)',
+    async (_case, createMemoryStore) => {
+      const memoryStore = createMemoryStore();
+      const {
+        agent,
+        mastra,
+        scope,
+        prompts,
+        promptRunIds,
+        promptsReached,
+        toolGate,
+        thinking,
+        thinkingHeld,
+        start,
+        begin,
+        afterFollowUps,
+      } = setup({ memoryStore, park: true, thinkingCall: 3 });
+      const suspended = gate();
+      let parkedRunId: string | undefined;
+      await mastra.pubsub.subscribe('workflows', event => {
+        if (event.type === 'workflow.suspend' && event.runId === parkedRunId) suspended.release();
+      });
+      const parked = await start();
+      parkedRunId = parked.stream.runId;
+      toolGate.release();
+      await parked.stream.output.suspendPayload;
+      await suspended.promise;
+
+      const next = await begin();
+      await thinking.promise;
+      const signal = createSignal({ type: 'user', contents: 'QUEUED_FOR_THE_PARKED_RUN' });
+      const topic = agentThreadStreamTopic(scope.resourceId, scope.threadId);
+      // Handled once the sender is told it was taken, or once it is stored for the thread's next run.
+      const handled = gate();
+      await agent.getPubSub().subscribe(topic, event => {
+        const data = event.data as { type?: string; signalId?: string };
+        if (data?.type === 'user-message-admitted' && data.signalId === signal.id) handled.release();
+      });
+      if (memoryStore instanceof ObservedMemory) {
+        memoryStore.afterEnqueue = async message => {
+          const last = memoryStore.calls.findLast(call => call.op === 'enqueue' && call.id === message.id);
+          if (message.id === signal.id && last?.op === 'enqueue' && !last.toRunId) handled.release();
+        };
+      }
+      await agent.getPubSub().publish(topic, {
+        type: 'signal-enqueued',
+        runId: parkedRunId,
+        data: { type: 'signal-enqueued', runId: parkedRunId, signal, sourceId: 'other-process', queued: true },
+      });
+      await handled.promise;
+      thinkingHeld.release();
+      await next.done;
+      // The barrier is queued once a fourth request started, so it waits behind the queued message's turn instead of
+      // racing its start.
+      await promptsReached(4);
+      await afterFollowUps();
+
+      const newRunId = next.stream.runId;
+      const newRunPrompts = prompts.filter((_, index) => promptRunIds[index] === newRunId);
+      expect(newRunPrompts.length).toBeGreaterThan(0);
+      expect(newRunPrompts.map(prompt => occurrences(prompt, 'QUEUED_FOR_THE_PARKED_RUN'))).toEqual(
+        newRunPrompts.map(() => 0),
+      );
+      const withSignal = prompts.flatMap((prompt, index) =>
+        !textOf(prompt).includes(BARRIER) && occurrences(prompt, 'QUEUED_FOR_THE_PARKED_RUN') > 0
+          ? [{ runId: promptRunIds[index], occurrences: occurrences(prompt, 'QUEUED_FOR_THE_PARKED_RUN') }]
+          : [],
+      );
+      expect(withSignal.map(prompt => prompt.occurrences)).toEqual([1]);
+      // A turn of its own, started after the new run ended.
+      expect([newRunId, parkedRunId, undefined]).not.toContain(withSignal[0]!.runId);
+      if (memoryStore instanceof ObservedMemory) {
+        // A queued row behind the new run, not a pending row left for the thread's next turn.
+        expect(memoryStore.calls.filter(call => call.op === 'enqueue' && call.id === signal.id)).toEqual([
+          { op: 'enqueue', id: signal.id, toRunId: newRunId },
+        ]);
+      }
+    },
+  );
+
+  it("tells the sender of a message queued for the parked run that it was taken when the new run's signals closed before it was stored", async () => {
+    const memoryStore = new ObservedMemory();
+    const { agent, mastra, scope, prompts, promptsReached, toolGate, thinking, thinkingHeld, start, begin } = setup({
+      memoryStore,
+      park: true,
+      thinkingCall: 3,
+    });
+    const suspended = gate();
+    let parkedRunId: string | undefined;
+    await mastra.pubsub.subscribe('workflows', event => {
+      if (event.type === 'workflow.suspend' && event.runId === parkedRunId) suspended.release();
+    });
+    const parked = await start();
+    parkedRunId = parked.stream.runId;
+    toolGate.release();
+    await parked.stream.output.suspendPayload;
+    await suspended.promise;
+
+    const next = await begin();
+    const newRunId = next.stream.runId;
+    await thinking.promise;
+    const signal = createSignal({ type: 'user', contents: 'QUEUED_AS_THE_NEW_RUN_CLOSED' });
+    const topic = agentThreadStreamTopic(scope.resourceId, scope.threadId);
+    const events: Array<Record<string, any>> = [];
+    // The row is presented under the run that closed once it is stored as the thread's next turn.
+    const leftoverPresented = gate();
+    await agent.getPubSub().subscribe(topic, event => {
+      const data = event.data as Record<string, any>;
+      events.push(data);
+      if (data?.type === 'user-message-presentation' && data.runId === newRunId && data.chunk?.data?.id === signal.id) {
+        leftoverPresented.release();
+      }
+    });
+    // The new run's signals close just before the forwarded insert reaches the store.
+    memoryStore.beforeEnqueue = async (message, toRunId) => {
+      if (message.id === signal.id && toRunId === newRunId) {
+        await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: newRunId, consumedIds: [] });
+      }
+    };
+    let pendingWhenStored: string[] = [];
+    memoryStore.afterEnqueue = async message => {
+      if (message.id !== signal.id) return;
+      pendingWhenStored = (await memoryStore.listPendingSignals({ threadId: scope.threadId })).map(row => row.id);
+    };
+    await agent.getPubSub().publish(topic, {
+      type: 'signal-enqueued',
+      runId: parkedRunId,
+      data: { type: 'signal-enqueued', runId: parkedRunId, signal, sourceId: 'other-process', queued: true },
+    });
+    await leftoverPresented.promise;
+    thinkingHeld.release();
+    await next.done;
+    // The thread's next turn, started with the row once the new run ended.
+    await promptsReached(4);
+
+    expect(memoryStore.calls.filter(call => call.op === 'enqueue' && call.id === signal.id)).toEqual([
+      { op: 'enqueue', id: signal.id, toRunId: newRunId },
+      { op: 'enqueue', id: signal.id },
+    ]);
+    expect(pendingWhenStored).toContain(signal.id);
+    // One announcement that settles the sender, which holds its copy under the run it forwarded to.
+    const settling = events.filter(
+      data =>
+        (data?.type === 'user-message-admitted' && data.signalId === signal.id && data.admittedRunId === parkedRunId) ||
+        (data?.type === 'user-message-presentation' &&
+          data.runId === parkedRunId &&
+          data.chunk?.data?.id === signal.id &&
+          data.chunk.data.metadata?.status === 'pending'),
+    );
+    expect(settling.map(data => data.type)).toEqual(['user-message-admitted']);
+    expect(occurrences(prompts[3], 'QUEUED_AS_THE_NEW_RUN_CLOSED')).toBe(1);
+  });
+});
+
+describe('messages another process queued behind a run in flight', () => {
+  // Rows queued behind a storage-backed run all become pending when it ends: the follow-up starts with the oldest and
+  // its first model request claims the rest. A run that keeps its signals in this process starts one turn per message.
+  it.each([
+    ['signals kept in memory storage', () => new ObservedMemory(), 1],
+    ['signals kept in this process', () => new NoPendingSignalsMemory(), 2],
+  ] as const)(
+    'runs them after the run, in %s, in the expected number of turns, each once',
+    async (_case, createMemoryStore, followUpTurns) => {
+      const memoryStore = createMemoryStore();
+      const { agent, scope, prompts, promptsReached, toolGate, start, afterFollowUps } = setup({ memoryStore });
+      const run = await start();
+      const runId = run.stream.runId;
+      const topic = agentThreadStreamTopic(scope.resourceId, scope.threadId);
+      const forward = async (contents: string) => {
+        const signal = createSignal({ type: 'user', contents });
+        const admitted = gate();
+        await agent.getPubSub().subscribe(topic, event => {
+          const data = event.data as { type?: string; signalId?: string };
+          if (data?.type === 'user-message-admitted' && data.signalId === signal.id) admitted.release();
+        });
+        await agent.getPubSub().publish(topic, {
+          type: 'signal-enqueued',
+          runId,
+          data: { type: 'signal-enqueued', runId, signal, sourceId: 'other-process', queued: true },
+        });
+        await admitted.promise;
+        return signal;
+      };
+      const first = await forward('QUEUED_ELSEWHERE_FIRST');
+      const second = await forward('QUEUED_ELSEWHERE_SECOND');
+      toolGate.release();
+      await run.done;
+      // The run's two requests, then its follow-ups; the barrier is queued once the last follow-up started.
+      await promptsReached(2 + followUpTurns);
+      await afterFollowUps();
+
+      if (memoryStore instanceof ObservedMemory) {
+        expect(memoryStore.calls.filter(call => call.op === 'enqueue')).toEqual([
+          { op: 'enqueue', id: first.id, toRunId: runId },
+          { op: 'enqueue', id: second.id, toRunId: runId },
+        ]);
+      }
+      const counts = (prompt: unknown) => [
+        occurrences(prompt, 'QUEUED_ELSEWHERE_FIRST'),
+        occurrences(prompt, 'QUEUED_ELSEWHERE_SECOND'),
+      ];
+      // Neither reaches the run they waited for.
+      expect(prompts.slice(0, 2).map(counts)).toEqual([
+        [0, 0],
+        [0, 0],
+      ]);
+      const followUps = prompts.slice(2).filter(prompt => !textOf(prompt).includes(BARRIER));
+      expect(followUps.map(counts)).toEqual(
+        followUpTurns === 1
+          ? [[1, 1]]
+          : [
+              [1, 0],
+              [1, 1],
+            ],
+      );
+      // A later turn has each once, as history.
+      const barrierPrompt = prompts.find(prompt => textOf(prompt).includes(BARRIER));
+      expect(counts(barrierPrompt)).toEqual([1, 1]);
+    },
+  );
 });
 
 describe('a parked run resumed in another process', () => {

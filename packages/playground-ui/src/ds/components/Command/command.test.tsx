@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import * as React from 'react';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './command';
@@ -349,5 +350,60 @@ describe('Command', () => {
     );
 
     expect(screen.getByRole('option', { selected: true }).textContent).toBe('second');
+  });
+
+  it('keeps rows mounted while a search runs and remounts them only when it clears', async () => {
+    const mounts: string[] = [];
+    function Row({ name }: { name: string }) {
+      React.useEffect(() => {
+        mounts.push(name);
+      }, [name]);
+      return <>{name}</>;
+    }
+    render(
+      <CommandDialog open onOpenChange={() => {}}>
+        <CommandInput placeholder="Search commands" />
+        <CommandList>
+          <CommandGroup heading="Pages">
+            <CommandItem value="Settings">
+              <Row name="Settings" />
+            </CommandItem>
+          </CommandGroup>
+        </CommandList>
+      </CommandDialog>,
+    );
+    const input = screen.getByPlaceholderText('Search commands');
+    await waitFor(() => expect(mounts).toEqual(['Settings']));
+
+    fireEvent.change(input, { target: { value: 's' } });
+    fireEvent.change(input, { target: { value: 'set' } });
+    await waitFor(() => expect(screen.getByRole('option').textContent).toBe('Settings'));
+    expect(mounts).toEqual(['Settings']);
+
+    fireEvent.change(input, { target: { value: '' } });
+    await waitFor(() => expect(mounts).toEqual(['Settings', 'Settings']));
+  });
+
+  it('puts rows back in source order when a host clears a controlled search', async () => {
+    function ControlledSearch({ search }: { search: string }) {
+      return (
+        <Command>
+          <CommandInput placeholder="Search commands" value={search} />
+          <CommandList>
+            <CommandItem value="mothership">mothership</CommandItem>
+            <CommandItem value="shipyard">shipyard</CommandItem>
+            <CommandItem value="other">other</CommandItem>
+          </CommandList>
+        </Command>
+      );
+    }
+    const rows = () => screen.getAllByRole('option').map(option => option.textContent);
+    const { rerender } = render(<ControlledSearch search="" />);
+
+    rerender(<ControlledSearch search="ship" />);
+    await waitFor(() => expect(rows()).toEqual(['shipyard', 'mothership']));
+
+    rerender(<ControlledSearch search="" />);
+    await waitFor(() => expect(rows()).toEqual(['mothership', 'shipyard', 'other']));
   });
 });

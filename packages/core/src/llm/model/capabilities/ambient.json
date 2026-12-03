@@ -2,17 +2,13 @@
   "attachment": ["google/gemma-4-26b-a4b-it", "qwen/qwen3.6-35b-a3b", "qwen/qwen3.8-27b"],
   "temperature": [
     "ambient/large",
-    "ambient/small",
     "deepseek/deepseek-v4.1-flash-1017",
     "google/gemma-4-26b-a4b-it",
     "minimax/minimax-m3",
     "qwen/qwen3-30b-a3b-instruct-2507",
     "qwen/qwen3.6-27b",
     "qwen/qwen3.6-35b-a3b",
-    "qwen/qwen3.8-27b",
-    "unsloth/qwen3.8-27b-gguf",
-    "z-ai/glm-5.2",
-    "zai-org/GLM-5.2-FP8"
+    "qwen/qwen3.8-27b"
   ],
   "structuredOutput": [
     "ambient/large",
@@ -22,11 +18,20 @@
     "qwen/qwen3-30b-a3b-instruct-2507",
     "qwen/qwen3.6-27b",
     "qwen/qwen3.6-35b-a3b",
-    "qwen/qwen3.8-27b",
-    "z-ai/glm-5.2",
-    "zai-org/GLM-5.2-FP8"
+    "qwen/qwen3.8-27b"
   ],
   "reasoning": {
+    "ambient/large": [
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "minimax/minimax-m3": [
+      {
+        "type": "toggle"
+      }
+    ],
     "deepseek/deepseek-v4.1-flash-1017": [
       {
         "type": "toggle"
@@ -36,16 +41,14 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "z-ai/glm-5.2": [
+    "google/gemma-4-26b-a4b-it": [
       {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "toggle"
       }
     ],
-    "ambient/large": [
+    "qwen/qwen3.6-27b": [
       {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "toggle"
       }
     ],
     "qwen/qwen3.8-27b": [
@@ -55,27 +58,6 @@
       {
         "type": "effort",
         "values": ["low", "medium", "xhigh"]
-      }
-    ],
-    "qwen/qwen3.6-27b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "google/gemma-4-26b-a4b-it": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "minimax/minimax-m3": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.2-FP8": [
-      {
-        "type": "effort",
-        "values": ["high", "max"]
       }
     ]
   }

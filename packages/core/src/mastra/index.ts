@@ -1,7 +1,12 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
+import { TTLCache } from '@isaacs/ttlcache';
 import type { Agent } from '../agent';
+import { getExecutionClaimScope } from '../agent/durable/execution-fence';
 import {
   abandonDurableAgentExecutions,
   getActiveDurableAgentWorkflowExecutions,
+  getExecutingInstances,
   isDurableAgentExecutionDetached,
 } from '../agent/durable/run-registry';
 import { hasDurableExecution } from '../agent/streams/execution-capability';
@@ -68,6 +73,7 @@ import { NoOpObservability, noOpLoggerContext, noOpMetricsContext } from '../obs
 import { initContextStorage } from '../observability/context-storage';
 import { resolveCurrentSpan } from '../observability/utils';
 import type { Processor } from '../processors';
+import { RequestContext } from '../request-context';
 import type { AgentScheduleHandler } from '../schedules/define';
 import { metadataEqual, targetsEqual } from '../schedules/row-diff';
 import { Schedules } from '../schedules/schedules';
@@ -508,8 +514,9 @@ export interface Config<
   /**
    * Pub/sub system for event-driven communication between components.
    *
-   * The default delivers inside this process. Evented workflows and evented
-   * agents that run on several processes need a pubsub that redelivers
+   * The default delivers inside this process. A pubsub shared by several
+   * processes goes with a `cache` they share too. Evented workflows and evented
+   * agents that run on several processes also need a pubsub that redelivers
    * unacknowledged events and a workflows store with step guards.
    * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
    * @default EventEmitterPubSub
@@ -520,13 +527,16 @@ export interface Config<
   durable?: ExecutionEngineDefaults;
 
   /**
-   * Server cache for storing stream events and other temporary data.
-   * Used by durable agents for resumable streams - clients can disconnect
-   * and reconnect without missing events.
+   * Server cache that holds each agent run's numbered event log and ownership
+   * record. Resumable streams, `observe(runId, { offset })` and the observe and
+   * abort routes read it. Agents without their own cache use this one.
    *
-   * When provided, durable agents created without their own cache will
-   * inherit this cache instance.
-   *
+   * The default keeps everything in this process. When `pubsub` reaches other
+   * processes, set a cache every process shares, such as `RedisServerCache`
+   * from `@mastra/redis`. Otherwise the observe and abort routes only find a
+   * run on the process that started it, and evented agent steps that run in
+   * another process publish frames an offset can't skip.
+   * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
    * @default InMemoryServerCache
    */
   cache?: MastraServerCache;
@@ -873,6 +883,12 @@ function serializableWorkerConfig<T extends object>(config: T | undefined): Reco
 // already-wired family also warns; falls back to the instance itself.
 const attachedLoggerOwners = new WeakMap<object, unknown>();
 
+// Retain claimant and dedup state across local redeliveries without keeping it for the lifetime of the process.
+const localScheduledStarts = new TTLCache<
+  string,
+  { claimant: Mastra; deliveries: Map<number | undefined, Promise<WorkflowEventResult>> }
+>({ ttl: 60 * 60 * 1000 });
+
 /**
  * Pubsub topic used to tell every process running the default worker set that
  * a schedule now exists and the scheduler tick loop should start. Lets a
@@ -951,6 +967,9 @@ function nextWorkflowScanDelay(intervalMs: number, dueAt: number | undefined): n
       : Math.max(MIN_WORKFLOW_SCAN_DELAY_MS, dueAt - Date.now()) * (1 + Math.random() * 0.2);
   return Math.min(interval, untilDue, MAX_TIMER_DELAY_MS);
 }
+
+/** How an instance's workers report running a workflow event (see `handleWorkflowEvent`). */
+type WorkflowEventResult = { ok: true } | { ok: false; retry: boolean };
 
 /**
  * The engine whose runs one recovery pass looks at. Default-engine passes run on the recovery leader;
@@ -1049,10 +1068,7 @@ function isRecoveryRestartable(workflow: AnyWorkflow): boolean {
  * });
  * ```
  *
- * @see For documentation bundled with your installed package, locate
- * `@mastra/core/package.json` with your project's resolver or package-manager
- * tooling, then read `dist/docs/SKILL.md` from that package root and follow its
- * reference links. Use package-manager tools for virtual or archived packages.
+ * @see Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types.
  *
  * @see [Mastra documentation](https://mastra.ai/reference/core/mastra-class)
  * if packaged docs are unavailable.
@@ -1242,6 +1258,11 @@ export class Mastra<
    * calls also set without starting the workflow consumer.
    */
   #executionWorkersStarted = false;
+  /**
+   * Set once `shutdown({ drain: 'step' })` stopped the orchestration workers:
+   * this process no longer takes workflow events, although it is still alive.
+   */
+  #workflowIntakeStopped = false;
   // Lazily-constructed processor used by handleWorkflowEvent(). Shared between
   // pull-mode workers (OrchestrationWorker) and push-mode entry points
   // (in-process EventEmitter listener, the /api/workers/events HTTP route).
@@ -1253,6 +1274,12 @@ export class Mastra<
   // settled yet. stopWorkers() waits for these (bounded) after unsubscribing so
   // a step mid-execution is not abandoned by teardown.
   #inFlightPushEvents = new Set<Promise<unknown>>();
+  // How this instance's workers run a workflow event, while they are consuming.
+  // Lets a sibling instance in this process hand over events of the
+  // durable-agent runs this instance is executing (see __delegateWorkflowEvent).
+  #workflowEventConsumer?: (event: Event) => Promise<WorkflowEventResult>;
+  // Events sibling instances handed to this instance that have not settled yet.
+  #inFlightDelegatedEvents = new Set<Promise<unknown>>();
   // Result promises of evented workflow runs started through this instance
   // (see EventedExecutionEngine.execute). shutdown() drains these before it
   // tears down the pubsub subscriptions they need in order to make progress.
@@ -2001,9 +2028,9 @@ export class Mastra<
 
         this.#storageFallbackWarningPending = false;
         this.#logger?.warn(
-          'No `storage` configured on Mastra — falling back to an in-memory store. ' +
-            'In-memory storage is not durable: all data is lost on restart, and it is not safe for production. ' +
-            'Configure a persistent storage adapter (e.g. @mastra/libsql, @mastra/pg, @mastra/cloudflare). See https://mastra.ai/docs/storage',
+          'No `storage` configured on Mastra, using in-memory storage. Data is lost on restart. ' +
+            'Fine for local development; for production see https://mastra.ai/docs/storage. ' +
+            'To opt in and hide this warning, pass `storage: new InMemoryStore()` (import from `@mastra/core/storage`).',
         );
       });
     }
@@ -4372,6 +4399,9 @@ export class Mastra<
    */
   __hasLocalWorkflowExecution(): boolean {
     if (this.#pushSubscription) return true;
+    // A worker stopping for shutdown({ drain: 'step' }) still reports running while its deliveries drain, but it
+    // has already unsubscribed: an event kept local now would reach nobody.
+    if (this.#workflowIntakeStopped) return false;
     const orchestration = this.#workers.find(w => w.name === 'orchestration');
     return !!orchestration?.isRunning;
   }
@@ -8022,6 +8052,21 @@ export class Mastra<
     await this.#pubsub.unsubscribe(topic, this.#ackingTopicListener(listener));
   }
 
+  /**
+   * @internal Registers what a workflow event may need on this instance: the durable loop
+   * workflow of every agent added so far, and the experiment workflow for experiment events.
+   * Workers that process this instance's events with their own processor call it before each event;
+   * it does the same setup handleWorkflowEvent does.
+   */
+  async __prepareWorkflowEvent(event: Event): Promise<void> {
+    this.#initializeDurableAgents();
+    // A process that never started the experiment (e.g. one handling a pushed
+    // event per request) still has to resolve the experiment workflow.
+    if (event.data?.workflowId === EXPERIMENT_WORKFLOW_ID) {
+      await this.__ensureExperimentWorkflow();
+    }
+  }
+
   /** Build native durable agents' engines and register their workflows, so event ownership checks can find them. */
   #initializeDurableAgents(): void {
     for (const agent of Object.values(this.#agents ?? {})) {
@@ -8059,6 +8104,100 @@ export class Mastra<
   }
 
   /**
+   * Registers how this instance's workers run a workflow event while they are
+   * consuming. Returns a release that unregisters it unless it was replaced.
+   *
+   * @internal
+   */
+  public __registerWorkflowEventConsumer(consumer: (event: Event) => Promise<WorkflowEventResult>): () => void {
+    this.#workflowEventConsumer = consumer;
+    return () => {
+      if (this.#workflowEventConsumer === consumer) this.#workflowEventConsumer = undefined;
+    };
+  }
+
+  /** @internal */
+  __publishLocalScheduledWorkflowStart(event: Omit<Event, 'id' | 'createdAt'>): Promise<void> {
+    const localScheduleDispatchId = crypto.randomUUID();
+    localScheduledStarts.set(localScheduleDispatchId, { claimant: this, deliveries: new Map() });
+    return this.#pubsub.publish(
+      'workflows',
+      { ...event, data: { ...event.data, localScheduleDispatchId } },
+      {
+        localOnly: true,
+      },
+    );
+  }
+
+  /**
+   * Hands a local scheduled start to the scheduler's instance, or a durable-agent
+   * event to the instance executing its run. Returns undefined when the caller
+   * should process the event.
+   *
+   * Mastra instances sharing an in-process pubsub join the same consumer
+   * group, so any of them can receive a step of a run another one started.
+   * Only the instance that started the run holds its live state (memory,
+   * request-scoped tools, abort controller, call-time hooks); a sibling would
+   * have to rebuild it from storage like a worker in another process. An
+   * instance on another pubsub never received the run's events, so it is not
+   * handed any.
+   *
+   * @internal
+   */
+  public __delegateWorkflowEvent(event: Event): Promise<WorkflowEventResult> | undefined {
+    if (event.type === 'workflow.start' && typeof event.data?.localScheduleDispatchId === 'string') {
+      const localStart = localScheduledStarts.get(event.data.localScheduleDispatchId);
+      if (localStart && localStart.claimant.#pubsub.__rawBus() === this.#pubsub.__rawBus()) {
+        // Some adapters fan local publishes out to every callback, even in the same group.
+        const attempt = event.deliveryAttempt;
+        const existing = localStart.deliveries.get(attempt);
+        if (existing) return existing;
+        const delivery = localStart.claimant.#consumeDelegatedWorkflowEvent(event);
+        if (!delivery) return undefined;
+        // Without an attempt number, the next redelivery uses the same key. Share the
+        // in-flight result, but evict retryable failures and rejections before the worker nacks.
+        const result =
+          attempt === undefined
+            ? delivery.then(
+                outcome => {
+                  if (!outcome.ok && outcome.retry) localStart.deliveries.delete(attempt);
+                  return outcome;
+                },
+                error => {
+                  localStart.deliveries.delete(attempt);
+                  throw error;
+                },
+              )
+            : delivery;
+        localStart.deliveries.set(attempt, result);
+        return result;
+      }
+    }
+    if (!event.runId) return undefined;
+    const context = new RequestContext<unknown>(Object.entries(event.data?.requestContext ?? {}));
+    const execution = getExecutionClaimScope(context, event.runId, event.data?.parentWorkflow);
+    if (!execution) return undefined;
+    const bus = this.#pubsub.__rawBus();
+    const owner = getExecutingInstances(execution.runId, execution.claim.executionId).find(
+      instance => instance.#pubsub.__rawBus() === bus,
+    );
+    if (!owner || owner === this) return undefined;
+    return owner.#consumeDelegatedWorkflowEvent(event);
+  }
+
+  #consumeDelegatedWorkflowEvent(event: Event): Promise<WorkflowEventResult> | undefined {
+    const consumer = this.#workflowEventConsumer;
+    if (!consumer) return undefined;
+    const delivery = consumer(event);
+    this.#inFlightDelegatedEvents.add(delivery);
+    void delivery.then(
+      () => this.#inFlightDelegatedEvents.delete(delivery),
+      () => this.#inFlightDelegatedEvents.delete(delivery),
+    );
+    return delivery;
+  }
+
+  /**
    * Initialize and start workers. If `name` is provided, starts only
    * that worker. Otherwise starts all registered workers and subscribes
    * user-defined event listeners.
@@ -8075,6 +8214,9 @@ export class Mastra<
    * without run fencing.
    */
   public async startWorkers(name?: string): Promise<void> {
+    // shutdown() is final: an instance being torn down starts nothing.
+    if (this.#shuttingDown) return;
+
     // Initialize storage before any read so adapters that open/create their
     // stores in init() are ready. The scheduler warm-up tick also persists a
     // workflow snapshot on start(), which can race a lazy init() that creates
@@ -8189,6 +8331,8 @@ export class Mastra<
       // would stop the replacement and orphan the original tick loop (#31010).
       // Guard before `init()`, matching the lazy startup path.
       if (worker.isRunning) continue;
+      // shutdown() began while this start was still loading.
+      if (this.#shuttingDown) return;
       await worker.init(deps);
       await worker.start();
     }
@@ -8277,14 +8421,15 @@ export class Mastra<
           if (nack) track(nack().catch(err => this.#logger.error('Error nacking workflow event', err)));
           return;
         }
-        if (wfId && rId && !this.#ownsWorkflow(wfId, rId, data?.parentWorkflow)) {
+        const delegated = this.__delegateWorkflowEvent(event);
+        if (!delegated && wfId && rId && !this.#ownsWorkflow(wfId, rId, data?.parentWorkflow)) {
           if (ack) {
             track(ack().catch(err => this.#logger?.error?.('Error acking skipped workflow event', err)));
           }
           return;
         }
 
-        const inFlight = this.handleWorkflowEvent(event)
+        const inFlight = (delegated ?? this.handleWorkflowEvent(event))
           .then(result => {
             if (result.ok) {
               if (ack) {
@@ -8327,6 +8472,7 @@ export class Mastra<
       };
       await this.#pubsub.subscribe('workflows', cb, { group: ORCHESTRATION_GROUP });
       this.#pushSubscription = { topic: 'workflows', cb };
+      this.__registerWorkflowEventConsumer(event => this.handleWorkflowEvent(event));
     }
   }
 
@@ -8361,6 +8507,7 @@ export class Mastra<
   async __ensureExecutionWorkersStarted(): Promise<void> {
     if (this.#executionWorkersStarted) return;
     if (this.#workersDisabled) return;
+    if (this.#shuttingDown) return;
     // Memoize the in-flight startup so concurrent first dispatches on a cold
     // instance share one start instead of racing worker.init()/start().
     // Cleared on settle so a dispatch after stopWorkers() can start again.
@@ -8392,6 +8539,7 @@ export class Mastra<
       if (worker.name !== 'orchestration' && worker.name !== 'backgroundTasks') continue;
       if (this.#workerFilter && !this.#workerFilter.has(worker.name)) continue;
       if (worker.isRunning) continue;
+      if (this.#shuttingDown) return;
       await worker.init(deps);
       await worker.start();
     }
@@ -8438,6 +8586,10 @@ export class Mastra<
       await this.#executionWorkersStartPromise.catch(() => {});
     }
 
+    // Stop accepting events sibling instances hand over before the workers stop,
+    // so siblings process this instance's runs themselves from here on.
+    this.#workflowEventConsumer = undefined;
+
     // Stop registered workers in reverse order
     for (const worker of [...this.#workers].reverse()) {
       if (worker.isRunning) {
@@ -8450,14 +8602,16 @@ export class Mastra<
       await this.#pubsub.unsubscribe(this.#pushSubscription.topic, this.#pushSubscription.cb);
       this.#pushSubscription = undefined;
     }
-    // Events already handed to handleWorkflowEvent() keep running after the
-    // unsubscribe; wait for them so a step mid-execution finishes (or publishes
-    // its next event) before pubsub is flushed and storage closed.
-    if (this.#inFlightPushEvents.size > 0) {
+    // Events already handed to handleWorkflowEvent() (directly or by a sibling
+    // instance) keep running after the unsubscribe; wait for them so a step
+    // mid-execution finishes (or publishes its next event) before pubsub is
+    // flushed and storage closed.
+    const inFlightEvents = [...this.#inFlightPushEvents, ...this.#inFlightDelegatedEvents];
+    if (inFlightEvents.length > 0) {
       await this.#awaitBounded(
-        Promise.allSettled([...this.#inFlightPushEvents]),
+        Promise.allSettled(inFlightEvents),
         remaining(),
-        `${this.#inFlightPushEvents.size} in-flight workflow event(s)`,
+        `${inFlightEvents.length} in-flight workflow event(s)`,
       );
     }
 
@@ -8474,6 +8628,36 @@ export class Mastra<
     this.#executionWorkersStarted = false;
     // Workers are gone again, so a stranded workflow event should warn again.
     this.#warnedStrandedLocalWorkflowIds.clear();
+  }
+
+  /**
+   * Stop the orchestration worker ahead of the rest of shutdown, for `shutdown({ drain: 'step' })`: it stops reading
+   * workflow events and waits, until `deadline`, for the ones it is handling. Another process on the same pubsub
+   * takes the events published from then on.
+   */
+  async #stopWorkflowIntake(deadline: number): Promise<void> {
+    // Without redelivery no other process is known to pick the events up, so stopping would only stall the runs.
+    if (!this.#pubsub.__rawBus().redeliversUnacked) {
+      this.#logger?.warn(
+        "shutdown({ drain: 'step' }) needs a pubsub that redelivers unacknowledged events (for example Redis Streams); draining runs instead",
+      );
+      return;
+    }
+    this.#workflowIntakeStopped = true;
+    // Together: a custom `workers` list can hold more than one, and one left running while another drains keeps
+    // taking events.
+    const drainTimeout = Math.max(0, deadline - Date.now());
+    await Promise.all(
+      this.#workers
+        .filter(worker => worker.name === 'orchestration' && worker.isRunning)
+        .map(async worker => {
+          try {
+            await worker.stop({ drainTimeout });
+          } catch (error) {
+            this.#logger?.error('Failed to stop taking workflow events during shutdown', { error });
+          }
+        }),
+    );
   }
 
   /**
@@ -8853,8 +9037,18 @@ export class Mastra<
    * call that ignores the abort), or the lease backend doesn't answer or
    * fails the release, the lease is kept until it expires. Handing runs back can take up to about 1.5 seconds past
    * `drainTimeout`.
+   *
+   * With `drain: 'step'` the instance first stops taking workflow events, so
+   * another process on the same pubsub continues its evented runs. The steps
+   * it is executing still get `drainTimeout` to finish, and the runs it
+   * started are still awaited within the same window while they finish on the
+   * other process. Use it when another process is running during the
+   * shutdown, as in a rolling deploy: with no other process, runs wait for the
+   * next one to start. It is supported on Redis Streams and Valkey Streams,
+   * and ignored on a pubsub that does not redeliver unacknowledged events.
+   * Defaults to `'run'`.
    */
-  async shutdown(options?: { drainTimeout?: number }): Promise<void> {
+  async shutdown(options?: { drainTimeout?: number; drain?: 'run' | 'step' }): Promise<void> {
     const drainTimeout = assertDrainTimeout(
       options?.drainTimeout ?? waitMs(DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS, 50),
       'shutdown',
@@ -8881,6 +9075,10 @@ export class Mastra<
     // awaited teardown so even a later cleanup failure cannot retain this
     // Mastra instance and its full component graph.
     this.__unregisterHooks();
+
+    if (options?.drain === 'step') {
+      await this.#stopWorkflowIntake(deadline);
+    }
 
     // Evented workflow runs (plain and durable-agent) only progress while the
     // `workflows` subscriptions below are alive, so let them settle first.

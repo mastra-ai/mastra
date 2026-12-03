@@ -9,14 +9,11 @@ import { providersQueryOptions } from '../hooks/use-providers';
 import { factoriesQueryOptions } from '../hooks/useFactories';
 import {
   boardCatalogQueryOptions,
-  boardPhasesQueryOptions,
   factoryDecisionHistoryQueryOptions,
   intakeRoutesQueryOptions,
-  runQueueQueryOptions,
   sessionActivityQueryOptions,
   sessionWorkItemsQueryOptions,
   workItemActivityQueryOptions,
-  workItemFilterOptionsQueryOptions,
   workItemQueryOptions,
   workItemStartersQueryOptions,
 } from '@mastra/react/hooks/factory';
@@ -34,16 +31,7 @@ import { sessionRowsQueryOptions } from '../hooks/useSessionRows';
 import { threadMessagesQueryOptions } from '../hooks/useAgentControllerThreadMessages';
 import { userSessionQueryOptions } from '../hooks/useWorkspaces';
 import { AGENT_CONTROLLER_ID } from './domains/chat/services/constants';
-import {
-  boardPhasesRequest,
-  boardFiltersFromParams,
-  BOARD_VIEW_QUERY,
-  BOARD_SORT_QUERY,
-  DEFAULT_BOARD_SORT,
-  isBoardSort,
-  boardDecisionsQueryOptions,
-  BOARD_SEARCH_QUERY,
-} from '@mastra/playground-ui/domains/factory';
+import { boardDecisionsQueryOptions, prefetchBoardContent } from '@mastra/playground-ui/domains/factory';
 import { linkedSessionRepository } from './domains/factory/hooks/useSessionRepository';
 import { activityDepth, DEFAULT_ACTIVITY_PERIOD } from './domains/factory/periodActivity';
 import { ruleDecisionGroup } from './domains/factory/ruleDecisionGroups';
@@ -144,27 +132,14 @@ export const prefetchBoard: Prefetch = (services, { params, request }) => {
   const { factoryId } = params;
   if (!factoryId) return;
   const { queryClient, api } = services;
-  // The page's largest read leaves with the Factory list, not once it answers: waiting to hear a
-  // repository is linked would start every board a round trip later. A saved view keeps its
-  // filters in the browser's storage, so the page asks for that one itself.
-  const { searchParams } = new URL(request.url);
-  if (!searchParams.has(BOARD_VIEW_QUERY)) {
-    const sort = searchParams.get(BOARD_SORT_QUERY);
-    const view = boardPhasesRequest({
-      board: params.boardId ?? DEFAULT_BOARD_ID,
-      sort: sort && isBoardSort(sort) ? sort : DEFAULT_BOARD_SORT,
-      search: searchParams.get(BOARD_SEARCH_QUERY) ?? '',
-      filters: boardFiltersFromParams(searchParams, true),
-      windows: {},
-      item: searchParams.get('item') ?? undefined,
-    });
-    void queryClient.query(boardPhasesQueryOptions(api.mastra.getFactory(factoryId), view)).catch(noop);
-  }
-  void queryClient.query(workItemFilterOptionsQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
-  void queryClient.query(boardDecisionsQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
+  // The board's reads leave with the Factory list, not once it answers: waiting to hear a
+  // repository is linked would start every board a round trip later.
+  prefetchBoardContent(queryClient, api.mastra.getFactory(factoryId), {
+    board: params.boardId ?? DEFAULT_BOARD_ID,
+    searchParams: new URL(request.url).searchParams,
+  });
   whenFactoryListed(services, factoryId, factory => {
     if (!hasLinkedRepository(factory)) return;
-    void queryClient.query(runQueueQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
     void queryClient.query(intakeConfigQueryOptions(api.baseUrl)).catch(noop);
     void queryClient.query(intakeBindingsQueryOptions(api.baseUrl)).catch(noop);
     void queryClient.query(githubStatusQueryOptions(api.baseUrl)).catch(noop);

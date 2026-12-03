@@ -525,6 +525,15 @@ export function requestRouteHasNextModel(
   return route.entries.length - 1 > position;
 }
 
+/** The route entry the request runs on now: a host route's current position, else the route's first entry. */
+export function requestRouteEntry(
+  requestContext: RequestContextReader | undefined,
+  controller: Parameters<typeof requestModelRoute>[1],
+): ModelRouteEntry | undefined {
+  const route = requestModelRoute(requestContext, controller);
+  return route.entries[route.host ? hostModelRoutePosition(requestContext) : 0];
+}
+
 function modelFallbacksToTry(
   primaryModelId: string,
   fallbacks: readonly ModelFallback[],

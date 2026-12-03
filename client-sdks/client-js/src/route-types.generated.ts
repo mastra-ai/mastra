@@ -5711,6 +5711,7 @@ export type PostAgentsAgentIdRunsRunIdAbort_PathParams = {
 
 export type PostAgentsAgentIdRunsRunIdAbort_Response = {
   aborted: boolean;
+  reason?: 'finished' | undefined;
 };
 
 export type PostAgentsAgentIdRunsRunIdAbort_Request = Simplify<
@@ -15486,6 +15487,24 @@ export interface PostWorkflowsWorkflowIdObserveStreamLegacy_RouteContract {
 }
 
 // ============================================================================
+// Route: ALL /mcp/server-card
+// ============================================================================
+export type AllMcpServerCard_Request = Simplify<
+  (never extends never ? {} : { params: never }) &
+    (never extends never ? {} : {} extends never ? { query?: never } : { query: never }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface AllMcpServerCard_RouteContract {
+  pathParams: never;
+  queryParams: never;
+  body: never;
+  request: AllMcpServerCard_Request;
+  response: unknown;
+  responseType: 'datastream-response';
+}
+
+// ============================================================================
 // Route: ALL /mcp
 // ============================================================================
 export type AllMcp_Request = Simplify<
@@ -20656,6 +20675,15 @@ export type GetToolProvidersProviderIdConnections_Response = {
     label?: (string | null) | undefined;
     /** Owner of the connection (when known) */
     authorId?: string | undefined;
+    /** Resolved owner identity, present when the auth provider can look the owner up */
+    author?:
+      | {
+          id: string;
+          name?: string | undefined;
+          email?: string | undefined;
+          avatarUrl?: string | undefined;
+        }
+      | undefined;
     /** Persisted scope from tool_provider_connections. Missing for rows that predate the scope field. */
     scope?: ('shared' | 'per-author' | 'caller-supplied') | undefined;
   }[];
@@ -25981,6 +26009,7 @@ export interface RouteTypes {
   'POST /agents/:agentId/stream-legacy': PostAgentsAgentIdStreamLegacy_RouteContract;
   'POST /workflows/:workflowId/stream-legacy': PostWorkflowsWorkflowIdStreamLegacy_RouteContract;
   'POST /workflows/:workflowId/observe-stream-legacy': PostWorkflowsWorkflowIdObserveStreamLegacy_RouteContract;
+  'ALL /mcp/server-card': AllMcpServerCard_RouteContract;
   'ALL /mcp': AllMcp_RouteContract;
   'GET /mcp/builtin': GetMcpBuiltin_RouteContract;
   'GET /mcp/v0/servers': GetMcpV0Servers_RouteContract;
@@ -26781,6 +26810,9 @@ export interface Client {
   };
   '/mcp/builtin': {
     GET: GetMcpBuiltin_RouteContract;
+  };
+  '/mcp/server-card': {
+    ALL: AllMcpServerCard_RouteContract;
   };
   '/mcp/v0/servers': {
     GET: GetMcpV0Servers_RouteContract;

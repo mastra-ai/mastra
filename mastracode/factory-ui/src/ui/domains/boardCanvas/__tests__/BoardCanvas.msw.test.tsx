@@ -257,7 +257,7 @@ describe('Who may change a board', () => {
 
     const planning = await openPhase('Planning', user);
     expect(planning.queryByRole('textbox', { name: 'Phase name' })).not.toBeInTheDocument();
-    expect(planning.getByRole('switch', { name: 'Planning: start on its own' })).toBeDisabled();
+    expect(planning.getByRole('switch', { name: 'Planning: start automatically' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
   });
 

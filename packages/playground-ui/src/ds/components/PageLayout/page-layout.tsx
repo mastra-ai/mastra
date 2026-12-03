@@ -38,7 +38,7 @@ export interface PageLayoutSettingsProps {
   titleAccessory?: ReactNode;
   /** Shown at the end of the title row. */
   action?: ReactNode;
-  /** A header of the app's own in place of `title` (a `PageHeader` whose title takes focus), with the same inset. */
+  /** A header of the app's own in place of `title` (a `PageHeader` whose title takes focus), in the same place. */
   header?: ReactNode;
   /** `SettingsGroup`s, 24px apart. */
   children: ReactNode;

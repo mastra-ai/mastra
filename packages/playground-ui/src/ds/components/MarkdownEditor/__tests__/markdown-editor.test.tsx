@@ -44,6 +44,21 @@ const firstOption = async () => {
   return option;
 };
 
+describe('MarkdownEditor — height', () => {
+  it('holds three lines open by default, and fewer when asked', () => {
+    render(
+      <TooltipProvider>
+        <MarkdownEditor variant="inline" aria-label="Body" value="" />
+        <MarkdownEditor variant="inline" aria-label="Block" value="" minLines={1} />
+      </TooltipProvider>,
+    );
+
+    const minHeight = (name: string) => parseFloat(getComputedStyle(screen.getByRole('textbox', { name })).minHeight);
+    expect(minHeight('Block')).toBeGreaterThan(0);
+    expect(minHeight('Body')).toBeCloseTo(minHeight('Block') * 3);
+  });
+});
+
 describe('MarkdownEditor — what it shows', () => {
   it('reads like the rendered page while nobody is editing it', () => {
     const { textbox } = open(

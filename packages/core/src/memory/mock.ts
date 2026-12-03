@@ -5,6 +5,7 @@ import type { AgentSignalType } from '../agent/signals';
 import { ErrorCategory, ErrorDomain, MastraError } from '../error';
 import { toStandardSchema, standardSchemaToJSONSchema } from '../schema';
 import type {
+  MastraCompositeStore,
   MemoryStorage,
   StorageListMessagesInput,
   StorageListThreadsInput,
@@ -80,7 +81,7 @@ export class MockMemory extends MastraMemory {
     embedder,
     embeddingDimension,
   }: {
-    storage?: InMemoryStore;
+    storage?: MastraCompositeStore;
     vector?: SharedMemoryConfig['vector'];
     embedder?: SharedMemoryConfig['embedder'];
     embeddingDimension?: number;
