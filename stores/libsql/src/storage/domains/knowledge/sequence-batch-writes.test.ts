@@ -67,6 +67,33 @@ const items = (n: number, label: string) =>
   }));
 
 describe('LibSQL sequence encoding', () => {
+  it.each(['property', 'array-property', 'link-title'])(
+    'refuses NUL in derived search text from %s without changing a stored item',
+    async source => {
+      const sequenceId = await sequence(`derived-nul-${source}`);
+      const original = items(1, 'derived')[0]!;
+      await store.sequences!.upsertItems({ sequenceId, items: [original] });
+      const changed = {
+        ...original,
+        ...(source === 'link-title'
+          ? { links: [{ url: 'https://example.com', title: 'before\u0000needle' }] }
+          : { properties: { value: source === 'property' ? 'before\u0000needle' : ['before\u0000needle'] } }),
+      };
+      const result = await store.sequences!.upsertItems({
+        sequenceId,
+        refusals: 'report',
+        items: [changed, ...items(1, 'sibling')],
+      });
+      expect(result.map(item => item.status)).toEqual(['refused', 'created']);
+      const rows = async () => (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items;
+      expect((await rows()).find(row => row.externalId === original.externalId)?.version).toBe(1);
+      await expect(
+        store.sequences!.upsertItems({ sequenceId, items: [...items(1, 'rollback'), changed] }),
+      ).rejects.toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field: 'searchText' });
+      expect((await rows()).map(row => row.externalId)).not.toContain('rollback-0');
+    },
+  );
+
   it.each(['sourceId', 'name'] as const)('refuses NUL in author.%s without changing the stored author', async field => {
     const sequenceId = await sequence(`nul-author-${field}`);
     const item = { ...items(1, 'author')[0]!, author: { sourceId: 'slack', name: 'Alex' } };
