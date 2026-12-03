@@ -38,7 +38,13 @@ function importedName(ast: t.File | undefined, module: string, name: string) {
       continue;
     }
     for (const specifier of statement.specifiers) {
-      if (t.isImportSpecifier(specifier) && t.isIdentifier(specifier.imported, { name })) return specifier.local.name;
+      if (
+        t.isImportSpecifier(specifier) &&
+        specifier.importKind !== 'type' &&
+        t.isIdentifier(specifier.imported, { name })
+      ) {
+        return specifier.local.name;
+      }
     }
   }
   return undefined;
@@ -47,7 +53,9 @@ function importedName(ast: t.File | undefined, module: string, name: string) {
 function property(object: t.ObjectExpression, name: string) {
   return object.properties.find(
     (entry): entry is t.ObjectProperty =>
-      t.isObjectProperty(entry) && !entry.computed && t.isIdentifier(entry.key, { name }),
+      t.isObjectProperty(entry) &&
+      !entry.computed &&
+      (t.isIdentifier(entry.key, { name }) || t.isStringLiteral(entry.key, { value: name })),
   );
 }
 
@@ -56,15 +64,20 @@ function isPlainObject(node: t.Node | null | undefined): node is t.ObjectExpress
   return t.isObjectExpression(node) && node.properties.every(entry => t.isObjectProperty(entry) && !entry.computed);
 }
 
-/** The config object of the file's one `new <name>({ ... })`, when it's a plain object we can edit. */
-function constructorConfig(ast: t.File | undefined, name: string, module: string) {
+/** The file's one `new <name>(...)`, if it has exactly one. */
+function constructorCall(ast: t.File | undefined, name: string, module: string) {
   if (!ast) return undefined;
   const localName = importedName(ast, module, name) ?? name;
   const calls: t.NewExpression[] = [];
   t.traverseFast(ast, node => {
     if (t.isNewExpression(node) && t.isIdentifier(node.callee, { name: localName })) calls.push(node);
   });
-  const config = calls.length === 1 ? calls[0]!.arguments[0] : undefined;
+  return calls.length === 1 ? calls[0] : undefined;
+}
+
+/** The config object of the file's one `new <name>({ ... })`, when it's a plain object we can edit. */
+function constructorConfig(ast: t.File | undefined, name: string, module: string) {
+  const config = constructorCall(ast, name, module)?.arguments[0];
   return isPlainObject(config) ? config : undefined;
 }
 
@@ -104,6 +117,12 @@ export function planMastraKnowledge(source: string): MastraKnowledgePlan {
     registered: false,
   });
 
+  // A config-less `new Mastra()` (what `mastra init` writes without examples) gets an empty config to fill.
+  const emptyCall = constructorCall(ast, 'Mastra', '@mastra/core/mastra');
+  if (emptyCall?.arguments.length === 0 && emptyCall.end != null && source[emptyCall.end - 1] === ')') {
+    const plan = planMastraKnowledge(`${source.slice(0, emptyCall.end - 1)}{\n}${source.slice(emptyCall.end - 1)}`);
+    return plan.manual.length ? manualSetup() : plan;
+  }
   const config = constructorConfig(ast, 'Mastra', '@mastra/core/mastra');
   const offset = insertionOffset(source, config);
   if (!config || offset === undefined) return manualSetup();
@@ -175,18 +194,35 @@ export function addKnowledgeToAgent(source: string): string | undefined {
 }
 
 /**
- * A compact diff of `before` → `after`, for edits that only insert lines: added lines marked `+` in green,
- * up to `context` unchanged lines around them dimmed, and `⋮` where unchanged lines are skipped.
+ * A compact diff of `before` → `after`: added lines marked `+` in green, removed lines `-` in red, up to
+ * `context` unchanged lines around them dimmed, and `⋮` where unchanged lines are skipped.
  */
-export function renderInsertions(before: string, after: string, context = 2): string {
-  const oldLines = before.split(/\r?\n/);
-  const lines = after.split(/\r?\n/).map(text => {
-    const added = oldLines[0] !== text;
-    if (!added) oldLines.shift();
-    return { text, added };
-  });
+export function renderDiff(before: string, after: string, context = 2): string {
+  const a = before.split(/\r?\n/);
+  const b = after.split(/\r?\n/);
+  // Longest common subsequence, so a changed line shows as removed + added instead of shifting the rest.
+  const common = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      common[i]![j] = a[i] === b[j] ? common[i + 1]![j + 1]! + 1 : Math.max(common[i + 1]![j]!, common[i]![j + 1]!);
+    }
+  }
+  const lines: Array<{ text: string; mark: ' ' | '+' | '-' }> = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      lines.push({ text: a[i]!, mark: ' ' });
+      i++;
+      j++;
+    } else if (j < b.length && (i >= a.length || common[i]![j + 1]! >= common[i + 1]![j]!)) {
+      lines.push({ text: b[j++]!, mark: '+' });
+    } else {
+      lines.push({ text: a[i++]!, mark: '-' });
+    }
+  }
   const shown = lines.map((_, index) =>
-    lines.slice(Math.max(0, index - context), index + context + 1).some(line => line.added),
+    lines.slice(Math.max(0, index - context), index + context + 1).some(line => line.mark !== ' '),
   );
   const output: string[] = [];
   lines.forEach((line, index) => {
@@ -194,7 +230,8 @@ export function renderInsertions(before: string, after: string, context = 2): st
       if (index === 0 || shown[index - 1]) output.push(color.dim('⋮'));
       return;
     }
-    output.push(line.added ? color.green(`+ ${line.text}`) : color.dim(`  ${line.text}`));
+    const text = `${line.mark} ${line.text}`;
+    output.push(line.mark === '+' ? color.green(text) : line.mark === '-' ? color.red(text) : color.dim(text));
   });
   return output.join('\n');
 }
@@ -233,16 +270,18 @@ export async function enableKnowledge({
 
   const changes = [
     ...(needsServer ? [`Install ${color.cyan('@mastra/server')}`] : []),
-    ...(plan.added.length
-      ? [`${color.cyan(relative(indexPath))}\n${renderInsertions(indexSource, plan.content)}`]
-      : []),
-    ...(agentContent ? [`${color.cyan(relative(agentPath))}\n${renderInsertions(agentSource!, agentContent)}`] : []),
+    ...(plan.added.length ? [`${color.cyan(relative(indexPath))}\n${renderDiff(indexSource, plan.content)}`] : []),
+    ...(agentContent ? [`${color.cyan(relative(agentPath))}\n${renderDiff(agentSource!, agentContent)}`] : []),
   ];
   const manual = plan.manual.length
     ? [`Add this to ${color.cyan(relative(indexPath))} yourself:\n\n${plan.manual.join('\n')}`]
     : [];
-  if (!agentContent && agentSource !== undefined && !/\bknowledge\s*:/.test(agentSource)) {
-    manual.push(`To let an agent save and search notes, add ${color.cyan(AGENT_ENTRY)} to it.`);
+  if (!agentContent && !(agentSource && /\bknowledge\s*:/.test(agentSource))) {
+    manual.push(
+      plan.registered
+        ? `To let an agent save and search notes, add ${color.cyan(AGENT_ENTRY)} to it.`
+        : `To let an agent save and search notes, set its ${color.cyan('knowledge')} option to the key your Knowledge is registered under.`,
+    );
   }
   const finish = (steps: string[], restart = true) => {
     const body = steps.length

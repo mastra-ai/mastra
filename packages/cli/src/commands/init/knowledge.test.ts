@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DepsService } from '../../services/service.deps';
 import { isInteractive } from '../auth/credentials';
 import { init } from './init';
-import { enableKnowledge, planMastraKnowledge, renderInsertions } from './knowledge';
+import { enableKnowledge, planMastraKnowledge, renderDiff } from './knowledge';
 
 vi.mock('@clack/prompts', () => ({
   note: vi.fn(),
@@ -16,6 +16,11 @@ vi.mock('@clack/prompts', () => ({
   spinner: () => ({ start: vi.fn(), stop: vi.fn() }),
 }));
 vi.mock('../auth/credentials', () => ({ isInteractive: vi.fn(() => false) }));
+// CI turns colors on; compare plain text so the assertions hold everywhere.
+vi.mock('picocolors', async importOriginal => {
+  const picocolors = (await importOriginal<{ default: typeof import('picocolors') }>()).default;
+  return { default: picocolors.createColors(false) };
+});
 
 const MASTRA_INDEX = `import { Mastra } from '@mastra/core/mastra';
 import { agent } from './agents/agent';
@@ -166,11 +171,11 @@ describe('mastra init --knowledge', () => {
     });
   });
 
-  it('marks inserted lines and skips unchanged lines far from them', () => {
+  it('marks added and removed lines and skips unchanged lines far from them', () => {
     const before = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].join('\n');
-    const after = ['NEW', 'a', 'b', 'c', 'd', 'e', 'NEW', 'f', 'g'].join('\n');
+    const after = ['NEW', 'a', 'b', 'c', 'd', 'e', 'NEW', 'F', 'g'].join('\n');
 
-    expect(renderInsertions(before, after, 1)).toBe(['+ NEW', '  a', '⋮', '  e', '+ NEW', '  f', '⋮'].join('\n'));
+    expect(renderDiff(before, after, 1)).toBe(['+ NEW', '  a', '⋮', '  e', '+ NEW', '+ F', '- f', '  g'].join('\n'));
   });
 
   it.each([
@@ -283,6 +288,34 @@ describe('mastra init --knowledge', () => {
     await enableKnowledge({ dirPath, yes: true });
 
     expect(await readAgent(dirPath)).toBe(STARTER_AGENT);
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining('set its knowledge option to the key your Knowledge is registered under'),
+      'Knowledge (alpha)',
+    );
+  });
+
+  it('fills in a config-less new Mastra()', async () => {
+    const dirPath = await createProject(
+      "import { Mastra } from '@mastra/core/mastra';\n\nexport const mastra = new Mastra();\n",
+    );
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    const index = await readIndex(dirPath);
+    expect(index).toContain(`new Mastra({\n${KNOWLEDGE_ENTRY}${SERVER_ENTRY}});`);
+    expect(compiles(index)).not.toThrow();
+  });
+
+  it('treats a quoted server key as the existing server settings', async () => {
+    const dirPath = await createProject(
+      MASTRA_INDEX.replace('  agents: { agent },', "  agents: { agent },\n  'server': {\n    port: 4000,\n  },"),
+    );
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    const index = await readIndex(dirPath);
+    expect(index).toContain("  'server': {\n    apiRoutes: [...KNOWLEDGE_ROUTES],\n    port: 4000,\n  },");
+    expect(index.match(/server'?:/g)).toHaveLength(1);
   });
 
   it.each([
@@ -291,8 +324,12 @@ describe('mastra init --knowledge', () => {
       MASTRA_INDEX.replace('  agents', '  ...shared,\n  agents'),
     ],
     ['creates two Mastra instances', `${MASTRA_INDEX}\nexport const other = new Mastra({\n});\n`],
-    ['has no config object', "import { Mastra } from '@mastra/core/mastra';\n\nexport const mastra = new Mastra()\n"],
+    [
+      'passes a variable as its config',
+      "import { Mastra } from '@mastra/core/mastra';\n\nexport const mastra = new Mastra(config);\n",
+    ],
     ['already declares a name it would import', `type Knowledge = { source: string };\n${MASTRA_INDEX}`],
+    ['only imports Knowledge as a type', `import { type Knowledge } from '@mastra/core/knowledge';\n${MASTRA_INDEX}`],
   ])('prints the full setup instead of editing an entry file that %s', async (_case, original) => {
     const dirPath = await createProject(original);
 
@@ -316,5 +353,16 @@ describe('mastra init --knowledge', () => {
     expect(agent).toContain("knowledge: 'knowledge'");
     expect(compiles(agent)).not.toThrow();
     expect(prompts.confirm).not.toHaveBeenCalled();
+  });
+
+  it('sets up Knowledge in a fresh mastra init without examples', async () => {
+    const dirPath = await createProject();
+
+    await init({ components: [], addExample: false, knowledge: true, llmApiKey: 'test-key' });
+
+    const index = await readIndex(dirPath);
+    expect(index).toContain(KNOWLEDGE_ENTRY);
+    expect(index).toContain(SERVER_ENTRY);
+    expect(compiles(index)).not.toThrow();
   });
 });

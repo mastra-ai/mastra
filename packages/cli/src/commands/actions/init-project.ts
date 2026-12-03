@@ -54,7 +54,9 @@ export const initProject = async (args: InitArgs) => {
       // In a project that's already initialized, --knowledge only adds Knowledge.
       const mastraDir = path.join(process.cwd(), args.dir ?? 'src', 'mastra');
       if (args.knowledge && existsSync(mastraDir)) {
-        await enableKnowledge({ dirPath: mastraDir, versionTag, yes: args.yes });
+        // Projects from `mastra create` have agents/agent.ts; ones from `mastra init` have agents/weather-agent.ts.
+        const agentFile = existsSync(path.join(mastraDir, 'agents', 'agent.ts')) ? 'agent.ts' : 'weather-agent.ts';
+        await enableKnowledge({ dirPath: mastraDir, versionTag, agentFile, yes: args.yes });
         return;
       }
 
