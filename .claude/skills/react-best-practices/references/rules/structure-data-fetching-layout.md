@@ -94,7 +94,10 @@ function AgentOverviewPage({ agentId }: { agentId: string }) {
   }
 
   return (
-    <AgentOverview header={<AgentOverview.Header agent={agent} />} tools={<AgentOverview.Tools tools={agent.tools} />} />
+    <AgentOverview
+      header={<AgentOverview.Header agent={agent} />}
+      tools={<AgentOverview.Tools tools={agent.tools} />}
+    />
   );
 }
 ```
