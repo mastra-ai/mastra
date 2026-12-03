@@ -93,7 +93,7 @@ import {
   getStepSegment,
   markRunActive,
 } from '../../run-registry';
-import { segmentSpanData } from '../../segment-spans';
+import { segmentCallOutputProcessors, segmentSpanData } from '../../segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, durableRunSignalsStore, storedSignalDrain } from '../../stored-signal-drain';
 import {
   createStepStartChunk,
@@ -2058,8 +2058,11 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // A call that passed its own outputProcessors runs them only where the run was prepared.
             // Elsewhere this process publishes text those processors still rewrite in the reader, so
             // the reader builds the object from the processed text, as before.
+            // The persisted marker only knows the call that started the run; a resume that passed its own
+            // processors says so on the segment's request context.
             const lacksCallOutputProcessors =
-              execOptions.callOutputProcessors === true && !registryEntry?.holdsCallOutputProcessors;
+              (execOptions.callOutputProcessors === true || segmentCallOutputProcessors(requestContext, runId)) &&
+              !registryEntry?.holdsCallOutputProcessors;
             const objectAccumulator =
               pubsub &&
               structuredOutputConfig?.schema &&
