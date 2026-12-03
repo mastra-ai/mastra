@@ -2373,7 +2373,11 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         properties: { type: 'object', description: 'A JSON object of structured fields.' },
         type: { type: 'string', description: 'The item kind, e.g. "deploy".' },
         parent: { type: 'string', minLength: 1, description: 'Append: the item ref to reply under.' },
-        occurredAt: { type: 'string', description: 'Append: when it happened, an ISO 8601 date-time with a zone.' },
+        occurredAt: {
+          type: 'string',
+          pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
+          description: 'Append: when it happened, an ISO 8601 date-time with a zone.',
+        },
         position: { type: 'string', description: 'Append or edit, ordered lists: an explicit position key.' },
         after: { type: 'string', description: 'Append or edit, ordered lists: place after this item ref.' },
         before: { type: 'string', description: 'Append or edit, ordered lists: place before this item ref.' },
@@ -2475,6 +2479,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         const deletedParent = () => new Error(`Item "${args.parent}" is deleted; reply to a live item.`);
         if (args.parent) {
           parent = (await itemAt(args.parent, page)).item;
+          if (parent.deletedAt) throw deletedParent();
           if (parent.externalParentId) {
             // One level: a reply to a reply goes under its root, looked up by its exact id. The
             // sequence is readable: the reply was just read under the run's scope.
@@ -2530,6 +2535,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const stillYours = async (tx: KnowledgeSequencesStorage) => {
         const now = await liveItem(tx, page.id, item.externalId);
         if (!now || (now.writtenBy !== writer && !moderating)) throw new KnowledgeNotFoundError(itemRef);
+        return now;
       };
 
       if (args.op === 'remove') {
@@ -2547,16 +2553,16 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
       const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
       const { result, ref } = await bound(page, async tx => {
-        await stillYours(tx);
+        const now = await stillYours(tx);
         await sameSchema(tx, sequence);
         const [one] = await tx.upsertItems({
           sequenceId: page.id,
           items: [
             {
               externalId: item.externalId,
-              occurredAt: item.occurredAt,
+              occurredAt: now.occurredAt,
               editedAt: new Date(),
-              externalParentId: item.externalParentId,
+              externalParentId: now.externalParentId,
               ...content(),
               ...(args.position !== undefined ? { position: args.position } : {}),
               ...(after !== undefined ? { after } : {}),

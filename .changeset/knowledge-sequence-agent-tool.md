@@ -6,6 +6,9 @@ Agents can write sequence items with the new `knowledge_sequence` tool: `append`
 
 ```ts
 const tools = knowledge.createTools();
+if (!tools.knowledge_page?.execute || !tools.knowledge_sequence?.execute) {
+  throw new Error('Enable page and sequence write tools.');
+}
 const { page } = await tools.knowledge_page.execute(
   { op: 'write', scope: 'org:acme', name: 'Deploys', sequence: { orderBy: 'timeline' } },
   context,
