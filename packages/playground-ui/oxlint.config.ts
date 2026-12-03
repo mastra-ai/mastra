@@ -97,6 +97,7 @@ export default defineConfig({
       files: [
         'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{ts,tsx}',
         'src/domains/factory/card-session/**/*.{ts,tsx}',
+        'src/domains/factory/{board,board-page,card,new-board}/**/*.{ts,tsx}',
       ],
       rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors] },
     },
@@ -110,6 +111,7 @@ export default defineConfig({
         'src/domains/{datasets,experiments}/**/utils/**',
         'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{test,stories}.{ts,tsx}',
         'src/domains/factory/card-session/**/__tests__/**',
+        'src/domains/factory/{board,board-page,card,new-board}/**/*.{test,stories}.{ts,tsx}',
       ],
       rules: { 'mastra/restricted-syntax': 'off' },
     },

@@ -18,7 +18,6 @@ export interface BoardStageView {
   /** Who works the phase's cards and how its work ends, when it has an agent or an exit tool. */
   setup?: ReactNode;
   taskCount: number;
-  loading: boolean;
   collapsed: boolean;
   groupOpen: boolean;
   onGroupOpenChange: (open: boolean) => void;
@@ -27,18 +26,27 @@ export interface BoardStageView {
   cards: ReactNode;
 }
 
-export function BoardStages({
-  layout,
-  stages: stageViews,
-  totalTaskCount,
-  onDrop,
-  toolbar,
-}: {
+export interface BoardStagesProps {
   layout: BoardLayout;
   stages: BoardStageView[];
   totalTaskCount: number;
   onDrop: (payload: DragPayload, stage: string) => void;
   toolbar: ReactNode;
+}
+
+/** Places the toolbar and each phase's header and cards, by layout; the parts say what each header counts. */
+export function BoardStagesFrame({
+  layout,
+  stages: stageViews,
+  onDrop,
+  toolbar,
+  badge,
+  count,
+  countLabel,
+}: Omit<BoardStagesProps, 'totalTaskCount'> & {
+  badge: (view: BoardStageView) => ReactNode;
+  count: (view: BoardStageView) => ReactNode;
+  countLabel: (view: BoardStageView) => string | undefined;
 }) {
   // State, not a ref: groups mount before this ancestor's ref attaches, so they must re-render once it does.
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
@@ -73,8 +81,7 @@ export function BoardStages({
                     stage={stageView.stage.id}
                     label={stageView.stage.label}
                     taskCount={stageView.taskCount}
-                    totalTaskCount={totalTaskCount}
-                    loading={stageView.loading}
+                    badge={badge(stageView)}
                     collapsed={stageView.collapsed}
                     hovered={hoveredStage === stageView.stage.id}
                     headerAction={
@@ -123,8 +130,8 @@ export function BoardStages({
                       stage={stageView.stage.id}
                       label={stageView.stage.label}
                       phaseKind={stageView.phaseKind}
-                      count={stageView.taskCount}
-                      loading={stageView.loading}
+                      count={count(stageView)}
+                      countLabel={countLabel(stageView)}
                       open={stageView.groupOpen}
                       onOpenChange={stageView.onGroupOpenChange}
                       action={
