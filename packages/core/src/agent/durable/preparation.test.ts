@@ -289,6 +289,108 @@ describe('durable preparation', () => {
     expect(tenantProcessorIds(second.registryEntry)).toEqual(['tenant-b']);
   });
 
+  it('shares one resolution between two preparations running at once on one request context', async () => {
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>(done => (resolve = done));
+      return { promise, resolve };
+    };
+    const secondPreparationStarted = deferred();
+    const firstPreparationDone = deferred();
+    let factoryCalls = 0;
+    let instructionCalls = 0;
+    const agent = new Agent({
+      id: 'concurrent-agent',
+      name: 'Concurrent Agent',
+      // Each preparation reads its instructions once, after its scope is open and before the workspace.
+      instructions: () => {
+        instructionCalls++;
+        if (instructionCalls === 2) secondPreparationStarted.resolve();
+        return 'You are a helpful assistant.';
+      },
+      model: createTextModel() as LanguageModelV2,
+      // The first resolution waits until the second preparation has opened its scope.
+      workspace: async () => {
+        factoryCalls++;
+        if (factoryCalls === 1) await secondPreparationStarted.promise;
+        return new Workspace({ id: `workspace-${factoryCalls}`, filesystem: new LocalFilesystem({ basePath }) });
+      },
+      // Holds the second preparation before tool assembly, which resolves the workspace again,
+      // until the first one has finished and closed its scope.
+      inputProcessors: [
+        {
+          id: 'hold-second',
+          processInput: async ({ messages }) => {
+            if (JSON.stringify(messages).includes('second turn')) await firstPreparationDone.promise;
+            return messages;
+          },
+        },
+      ],
+    });
+    const requestContext = new RequestContext();
+
+    const [first, second] = await Promise.all([
+      prepareForDurableExecution({ agent, messages: 'first turn', requestContext }).finally(() =>
+        firstPreparationDone.resolve(),
+      ),
+      prepareForDurableExecution({ agent, messages: 'second turn', requestContext }),
+    ]);
+
+    expect(factoryCalls).toBe(1);
+    expect(second.registryEntry.workspace).toBe(first.registryEntry.workspace);
+
+    // Both scopes are closed now, so the next preparation on the object resolves afresh.
+    const third = await prepareForDurableExecution({ agent, messages: 'third turn', requestContext });
+    expect(factoryCalls).toBe(2);
+    expect(third.registryEntry.workspace).not.toBe(first.registryEntry.workspace);
+  });
+
+  it('closes the scope of a preparation that fails after resolving', async () => {
+    const tenants = ['a', 'b'] as const;
+    const workspaces = Object.fromEntries(
+      tenants.map(tenant => [
+        tenant,
+        new Workspace({ id: `workspace-${tenant}`, filesystem: new LocalFilesystem({ basePath }) }),
+      ]),
+    );
+    const memories = Object.fromEntries(tenants.map(tenant => [tenant, new MockMemory()]));
+    const tenantOf = (requestContext: RequestContext) => requestContext.get('tenant') as (typeof tenants)[number];
+    const agent = new Agent({
+      id: 'failing-agent',
+      name: 'Failing Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      workspace: ({ requestContext }) => workspaces[tenantOf(requestContext)],
+      memory: ({ requestContext }) => memories[tenantOf(requestContext)]!,
+      // Fails tenant a's preparation after its workspace and memory were resolved.
+      inputProcessors: [
+        {
+          id: 'reject-tenant-a',
+          processInput: async ({ messages, requestContext }) => {
+            if (requestContext && tenantOf(requestContext) === 'a') throw new Error('rejected for tenant a');
+            return messages;
+          },
+        },
+      ],
+    });
+    const requestContext = new RequestContext();
+
+    requestContext.set('tenant', 'a');
+    await expect(
+      prepareForDurableExecution({ agent, messages: 'Hello', requestContext, options: { memory: memoryOptions } }),
+    ).rejects.toThrow('Input processor error');
+    requestContext.set('tenant', 'b');
+    const { registryEntry } = await prepareForDurableExecution({
+      agent,
+      messages: 'Hello',
+      requestContext,
+      options: { memory: memoryOptions },
+    });
+
+    expect(registryEntry.workspace).toBe(workspaces.b);
+    expect(registryEntry.memory).toBe(memories.b);
+  });
+
   it("keeps a durable run's browser tools and processors on its own workspace while another request resolves another one", async () => {
     const createBrowser = (tenant: string) =>
       ({
