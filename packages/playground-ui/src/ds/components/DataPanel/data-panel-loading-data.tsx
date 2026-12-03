@@ -1,14 +1,18 @@
-import type { ReactNode } from 'react';
-import { Spinner } from '@/ds/components/Spinner';
+import { SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 
 export interface DataPanelLoadingDataProps {
-  children?: ReactNode;
+  /** Announced while loading, e.g. "Loading span details". */
+  children?: string;
 }
 
-export function DataPanelLoadingData({ children }: DataPanelLoadingDataProps) {
+/** A data panel's body while it loads: label and value lines where the panel's fields will be. */
+export function DataPanelLoadingData({ children = 'Loading' }: DataPanelLoadingDataProps) {
   return (
-    <div className="flex min-h-32 items-center justify-center gap-2 px-3 py-4 text-caption text-subtle-foreground">
-      <Spinner size="sm" variant="pulse" className="text-subtle-foreground" /> {children ?? 'Loading...'}
-    </div>
+    <SkeletonRows label={children.replace(/\.+$/, '')} rows={4} className="gap-3 px-3 py-4">
+      <div aria-hidden className="grid gap-1">
+        <SkeletonText line="text-caption" className="h-3 w-20" />
+        <SkeletonText className="w-2/3" />
+      </div>
+    </SkeletonRows>
   );
 }

@@ -1,4 +1,4 @@
-import { Skeleton } from '@/ds/components/Skeleton';
+import { SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { Icon } from '@/ds/icons';
 
@@ -18,13 +18,9 @@ export const EntityHeader = ({ icon, title, isLoading, children }: EntityHeaderP
             <Icon size="lg">{icon}</Icon>
           </span>
 
-          {isLoading ? (
-            <Skeleton className="h-3 w-32" />
-          ) : (
-            <Txt variant="heading" as="h2" className="truncate">
-              {title}
-            </Txt>
-          )}
+          <Txt variant="heading" as="h2" className="truncate">
+            {isLoading ? <SkeletonText line="" className="h-4 w-32" /> : title}
+          </Txt>
         </div>
         {children}
       </div>

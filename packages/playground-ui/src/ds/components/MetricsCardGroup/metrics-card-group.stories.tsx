@@ -72,9 +72,7 @@ export const MixedStates: Story = {
       </MetricsKpiCard>
       <MetricsKpiCard>
         <MetricsKpiCard.Label icon={<IconCoins />}>Model cost</MetricsKpiCard.Label>
-        <MetricsKpiCard.ValueRow>
-          <MetricsKpiCard.Loading />
-        </MetricsKpiCard.ValueRow>
+        <MetricsKpiCard.ValueRow isLoading />
       </MetricsKpiCard>
       <MetricsKpiCard>
         <MetricsKpiCard.Label icon={<IconHashtag />}>Tokens</MetricsKpiCard.Label>
