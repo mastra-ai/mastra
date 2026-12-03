@@ -835,7 +835,25 @@ describe("a call's own outputProcessors on a run whose steps execute in another 
         (host, gate) => ({
           model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
           tools: { lookup },
-          ...(agentHasOwn ? { outputProcessors: [rewriting('agent-own', 'Paris', 'Rome', agentSeen, host)] } : {}),
+          // Every hook of the agent's own processor records, so a finalize or a step end on B that ran
+          // it would show, not only its stream hook.
+          ...(agentHasOwn
+            ? {
+                outputProcessors: [
+                  {
+                    ...rewriting('agent-own', 'Paris', 'Rome', agentSeen, host),
+                    processOutputStep: async ({ messageList }) => {
+                      agentSeen.push({ host, type: 'processOutputStep' });
+                      return messageList;
+                    },
+                    processOutputResult: async ({ messageList }) => {
+                      agentSeen.push({ host, type: 'processOutputResult' });
+                      return messageList;
+                    },
+                  } satisfies OutputProcessor,
+                ],
+              }
+            : {}),
         }),
         { outputProcessors: [rewriting('call-time', 'Paris', 'Lyon', callSeen, 'A')] },
       );
