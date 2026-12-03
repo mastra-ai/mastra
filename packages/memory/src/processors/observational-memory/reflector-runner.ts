@@ -1012,17 +1012,23 @@ export class ReflectorRunner {
         if (head?.id !== currentRecord.id || BufferingCoordinator.reflectionBufferOwners.get(bufferKey) !== owner) {
           return false;
         }
-        await this.storage.updateBufferedReflection({
+        const stored = await this.storage.updateBufferedReflection({
           id: currentRecord.id,
           reflection: reflectResult.observations,
           tokenCount: reflectionTokenCount,
           inputTokenCount: sliceTokenEstimate,
           reflectedObservationLineCount,
         });
-        // Only associate this result with the exact persisted buffer. A different
-        // buffer may have been written by another process while the model ran.
+        // Stage values only for the reflection the store accepted. Another process may have
+        // buffered the same summary text with different values; text cannot tell them apart.
+        // Adapters that do not report the decision fall back to comparing the stored text.
+        if (stored === false) return true;
         const buffered = await this.storage.getObservationalMemory(currentRecord.threadId, currentRecord.resourceId);
-        if (buffered?.id === currentRecord.id && buffered.bufferedReflection === reflectResult.observations) {
+        if (
+          buffered?.id === currentRecord.id &&
+          buffered.bufferedReflection === reflectResult.observations &&
+          buffered.reflectedObservationLineCount === reflectedObservationLineCount
+        ) {
           await stageBufferedReflectionValues(this.storage, buffered, reflectResult.extractedValues);
         }
         return true;

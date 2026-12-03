@@ -1714,9 +1714,22 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
             reflectedObservationLineCount,
           });
 
-        await write('- summary of lines 1-10', 30, 10);
-        await write('- summary of lines 1-15', 40, 15);
-        await write('- summary of lines 1-5', 20, 5);
+        // Each write reports whether it was stored, so a writer whose summary text matches the
+        // stored one can still tell that its own write lost.
+        expect(await write('- summary of lines 1-10', 30, 10)).toBe(true);
+        expect(await write('- summary of lines 1-15', 40, 15)).toBe(true);
+        expect(await write('- summary of lines 1-5', 20, 5)).toBe(false);
+        expect(await write('- summary of lines 1-15', 41, 15)).toBe(false);
+
+        await expect(
+          memoryStorage.updateBufferedReflection({
+            id: `missing-${record.id}`,
+            reflection: '- summary of nothing',
+            tokenCount: 1,
+            inputTokenCount: 1,
+            reflectedObservationLineCount: 1,
+          }),
+        ).rejects.toThrow();
 
         expect(await memoryStorage.getObservationalMemory(input.threadId, input.resourceId)).toMatchObject({
           bufferedReflection: '- summary of lines 1-15',

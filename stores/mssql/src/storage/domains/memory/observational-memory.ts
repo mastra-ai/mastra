@@ -585,9 +585,9 @@ export class MssqlObservationalMemory {
     }
   }
 
-  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<void> {
+  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<boolean> {
     try {
-      await this.#transaction(async transaction => {
+      return await this.#transaction(async transaction => {
         const result = await transaction
           .request()
           .input('reflection', TEXT_TYPE(), input.reflection)
@@ -597,18 +597,24 @@ export class MssqlObservationalMemory {
           .input('now', DATE_TYPE(), new Date())
           .input('id', ID_TYPE(), input.id)
           // Every buffered reflection summarizes from line 0, so it replaces the stored one only
-          // when nothing is buffered or the stored one covers fewer lines (#32378). The row still
-          // matches when the write loses, so a missing record stays distinguishable.
+          // when nothing is buffered or the stored one covers fewer lines (#32378).
           .query(
             `UPDATE ${this.#table} SET
-              [bufferedReflection] = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN @reflection ELSE [bufferedReflection] END,
-              [bufferedReflectionTokens] = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN @tokenCount ELSE [bufferedReflectionTokens] END,
-              [bufferedReflectionInputTokens] = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN @inputTokenCount ELSE [bufferedReflectionInputTokens] END,
-              [reflectedObservationLineCount] = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN @lineCount ELSE [reflectedObservationLineCount] END,
-              [updatedAt] = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN @now ELSE [updatedAt] END
-            WHERE [id] = @id`,
+              [bufferedReflection] = @reflection,
+              [bufferedReflectionTokens] = @tokenCount,
+              [bufferedReflectionInputTokens] = @inputTokenCount,
+              [reflectedObservationLineCount] = @lineCount,
+              [updatedAt] = @now
+            WHERE [id] = @id AND ${OM_REPLACES_BUFFERED_REFLECTION}`,
           );
-        if (result.rowsAffected[0] === 0) throwNotFound(input.id, 'UPDATE_BUFFERED_REFLECTION');
+        if (result.rowsAffected[0]) return true;
+        // The write lost to a stored reflection, or the record is missing.
+        const existing = await transaction
+          .request()
+          .input('id', ID_TYPE(), input.id)
+          .query(`SELECT 1 AS [found] FROM ${this.#table} WHERE [id] = @id`);
+        if (existing.recordset.length === 0) throwNotFound(input.id, 'UPDATE_BUFFERED_REFLECTION');
+        return false;
       }, 'updateBufferedReflection');
     } catch (error) {
       rethrowOrWrap(error, 'UPDATE_BUFFERED_REFLECTION', { id: input.id });

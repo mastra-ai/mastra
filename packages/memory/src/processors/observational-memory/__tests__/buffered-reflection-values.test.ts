@@ -3,6 +3,7 @@ import type { MastraCompositeStore } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 
 import { Memory } from '../../../index';
+import { stageBufferedReflectionValues } from '../buffered-reflection-values';
 import { Extractor } from '../extractor';
 import { ObservationalMemory } from '../observational-memory';
 import {
@@ -170,6 +171,40 @@ describe('buffered reflection extracted thread values (#27262)', () => {
     await reachActivation(f);
     expect(await values(f.memory, f.threadId)).toMatchObject({ extracted: { priority: 'original' } });
     expect((await f.om.getRecord(f.threadId, f.resourceId))?.activeObservations).toContain('newer buffered fact');
+  });
+
+  it('publishes the accepted writer values when a rejected writer has the same summary (#32378)', async () => {
+    const f = await setup(
+      () =>
+        '<observations>* condensed shared</observations><extracted-values>{"priority":"rejected","task":"rejected task","title":"rejected title"}</extracted-values>',
+    );
+    // Another process buffers the same summary of the same lines first, with different values.
+    // This writer's equal-coverage write then loses in the store.
+    const realUpdate = f.store.updateBufferedReflection.bind(f.store);
+    const update = vi.spyOn(f.store, 'updateBufferedReflection').mockImplementationOnce(async input => {
+      await realUpdate(input);
+      const accepted = await f.om.getRecord(f.threadId, f.resourceId);
+      if (!accepted) throw new Error('Missing head');
+      await stageBufferedReflectionValues(f.store, accepted, {
+        priority: 'accepted',
+        task: 'accepted task',
+        title: 'accepted title',
+      });
+      return realUpdate(input);
+    });
+    try {
+      await prepare(f.memory, f.threadId, f.resourceId);
+    } finally {
+      update.mockRestore();
+    }
+    expect((await f.om.getRecord(f.threadId, f.resourceId))?.bufferedReflection).toContain('condensed shared');
+    await reachActivation(f);
+    expect((await f.om.getRecord(f.threadId, f.resourceId))?.activeObservations).toContain('condensed shared');
+    expect(await values(f.memory, f.threadId)).toMatchObject({
+      currentTask: 'accepted task',
+      threadTitle: 'accepted title',
+      extracted: { priority: 'accepted' },
+    });
   });
 
   it('discards a reflector result when its generation was superseded while the model ran', async () => {

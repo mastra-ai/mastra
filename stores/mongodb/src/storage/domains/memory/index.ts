@@ -2694,7 +2694,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
     }
   }
 
-  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<void> {
+  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<boolean> {
     try {
       const collection = await this.getCollection(OM_TABLE);
 
@@ -2737,6 +2737,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
           details: { id: input.id },
         });
       }
+      return result.matchedCount > 0;
     } catch (error) {
       if (error instanceof MastraError) {
         throw error;

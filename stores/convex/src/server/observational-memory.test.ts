@@ -537,7 +537,7 @@ describe('handleObservationalMemoryOperation', () => {
       });
 
     // A second reflection of the same lines does not land (#32378).
-    await write('another summary of lines 1-10', 50, 10);
+    expect(await write('another summary of lines 1-10', 50, 10)).toEqual({ ok: true, result: false });
     expect(docs[0]).toMatchObject({
       bufferedReflection: 'summary of lines 1-10',
       bufferedReflectionTokens: 100,
@@ -545,7 +545,7 @@ describe('handleObservationalMemoryOperation', () => {
       reflectedObservationLineCount: 10,
     });
 
-    await write('summary of lines 1-12', 60, 12);
+    expect(await write('summary of lines 1-12', 60, 12)).toEqual({ ok: true, result: true });
     expect(docs[0]).toMatchObject({
       bufferedReflection: 'summary of lines 1-12',
       bufferedReflectionTokens: 60,

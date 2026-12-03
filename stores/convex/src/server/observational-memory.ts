@@ -669,7 +669,8 @@ export async function handleObservationalMemoryOperation(
         bufferedReflection: doc.bufferedReflection,
         reflectedObservationLineCount: doc.reflectedObservationLineCount,
       };
-      if (!shouldReplaceBufferedReflection(stored, request.reflectedObservationLineCount)) return { ok: true };
+      if (!shouldReplaceBufferedReflection(stored, request.reflectedObservationLineCount))
+        return { ok: true, result: false };
       await ctx.db.patch(doc._id, {
         bufferedReflection: request.reflection,
         bufferedReflectionTokens: request.tokenCount,
@@ -677,7 +678,7 @@ export async function handleObservationalMemoryOperation(
         reflectedObservationLineCount: request.reflectedObservationLineCount,
         updatedAt: request.updatedAt,
       });
-      return { ok: true };
+      return { ok: true, result: true };
     }
 
     case 'omSwapBufferedReflection': {

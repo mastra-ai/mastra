@@ -549,7 +549,7 @@ export class MemoryOracle extends MemoryStorage {
     return swapBufferedToActive(this.ctx, input, resolveRunFence(this, undefined));
   }
 
-  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<void> {
+  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<boolean> {
     return updateBufferedReflection(this.ctx, input, resolveRunFence(this, undefined));
   }
 

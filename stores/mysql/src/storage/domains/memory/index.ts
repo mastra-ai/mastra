@@ -2716,9 +2716,9 @@ export class MemoryMySQL extends MemoryStorage {
     }
   }
 
-  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<void> {
+  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<boolean> {
     try {
-      await this.withOMTransaction(async connection => {
+      return await this.withOMTransaction(async connection => {
         const row = await this.lockOMRow(connection, input.id);
         if (!row) throwOMNotFound(input.id, 'UPDATE_BUFFERED_REFLECTION');
         // Every buffered reflection summarizes from line 0, so it replaces the stored one only when
@@ -2735,7 +2735,7 @@ export class MemoryMySQL extends MemoryStorage {
             input.reflectedObservationLineCount,
           )
         ) {
-          return;
+          return false;
         }
         await connection.execute(
           `UPDATE ${OM_TABLE_QUOTED} SET
@@ -2754,6 +2754,7 @@ export class MemoryMySQL extends MemoryStorage {
             input.id,
           ],
         );
+        return true;
       }, 'updateBufferedReflection');
     } catch (error) {
       rethrowOrWrapOM(error, input.id, 'UPDATE_BUFFERED_REFLECTION');

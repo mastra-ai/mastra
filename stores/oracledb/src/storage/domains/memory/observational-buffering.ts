@@ -189,22 +189,21 @@ export async function updateBufferedReflection(
   ctx: MemoryContext,
   input: UpdateBufferedReflectionInput,
   fence?: RunFence,
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await ctx.db.tx(async (client, connection) => {
+    return await ctx.db.tx(async (client, connection) => {
       await assertMemoryFence(ctx, client, fence, 'updateBufferedReflection');
       // Every buffered reflection summarizes from line 0, so it replaces the stored one only when
-      // nothing is buffered or the stored one covers fewer lines (#32378). The row still matches
-      // when the write loses, so a missing record stays distinguishable.
-      const replaces = `(${OM_BUFFERED_REFLECTION} IS NULL OR DBMS_LOB.GETLENGTH(${OM_BUFFERED_REFLECTION}) = 0 OR ${OM_REFLECTED_OBSERVATION_LINE_COUNT} IS NULL OR ${OM_REFLECTED_OBSERVATION_LINE_COUNT} < :reflectedObservationLineCount)`;
+      // nothing is buffered or the stored one covers fewer lines (#32378).
       const result = await connection.execute(
         `UPDATE ${table(ctx, TABLE_OBSERVATIONAL_MEMORY)}
-           SET ${OM_BUFFERED_REFLECTION} = CASE WHEN ${replaces} THEN :reflection ELSE ${OM_BUFFERED_REFLECTION} END,
-               ${OM_BUFFERED_REFLECTION_TOKENS} = CASE WHEN ${replaces} THEN :tokenCount ELSE ${OM_BUFFERED_REFLECTION_TOKENS} END,
-               ${OM_BUFFERED_REFLECTION_INPUT_TOKENS} = CASE WHEN ${replaces} THEN :inputTokenCount ELSE ${OM_BUFFERED_REFLECTION_INPUT_TOKENS} END,
-               ${OM_REFLECTED_OBSERVATION_LINE_COUNT} = CASE WHEN ${replaces} THEN :reflectedObservationLineCount ELSE ${OM_REFLECTED_OBSERVATION_LINE_COUNT} END,
-               ${OM_UPDATED_AT} = CASE WHEN ${replaces} THEN :updatedAt ELSE ${OM_UPDATED_AT} END
-           WHERE id = :id`,
+           SET ${OM_BUFFERED_REFLECTION} = :reflection,
+               ${OM_BUFFERED_REFLECTION_TOKENS} = :tokenCount,
+               ${OM_BUFFERED_REFLECTION_INPUT_TOKENS} = :inputTokenCount,
+               ${OM_REFLECTED_OBSERVATION_LINE_COUNT} = :reflectedObservationLineCount,
+               ${OM_UPDATED_AT} = :updatedAt
+           WHERE id = :id
+             AND (${OM_BUFFERED_REFLECTION} IS NULL OR DBMS_LOB.GETLENGTH(${OM_BUFFERED_REFLECTION}) = 0 OR ${OM_REFLECTED_OBSERVATION_LINE_COUNT} IS NULL OR ${OM_REFLECTED_OBSERVATION_LINE_COUNT} < :reflectedObservationLineCount)`,
         {
           id: input.id,
           reflection: nullableClobBind(input.reflection),
@@ -214,7 +213,16 @@ export async function updateBufferedReflection(
           updatedAt: timestampBind(new Date()),
         },
       );
-      assertRowsAffected(result.rowsAffected, 'UPDATE_BUFFERED_REFLECTION', input.id);
+      if (result.rowsAffected) return true;
+      // The write lost to a stored reflection, or the record is missing.
+      const existing = await connection.execute(
+        `SELECT 1 FROM ${table(ctx, TABLE_OBSERVATIONAL_MEMORY)} WHERE id = :id`,
+        {
+          id: input.id,
+        },
+      );
+      assertRowsAffected(existing.rows?.length ?? 0, 'UPDATE_BUFFERED_REFLECTION', input.id);
+      return false;
     });
   } catch (error) {
     if (error instanceof MastraError) throw error;

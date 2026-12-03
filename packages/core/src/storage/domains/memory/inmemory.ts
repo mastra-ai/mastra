@@ -1510,7 +1510,7 @@ export class InMemoryMemory extends MemoryStorage {
     return newRecord;
   }
 
-  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<void> {
+  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<boolean> {
     this.assertFence(undefined, 'updateBufferedReflection');
     const { id, reflection, tokenCount, inputTokenCount, reflectedObservationLineCount } = input;
     const record = this.findObservationalMemoryRecordById(id);
@@ -1518,12 +1518,13 @@ export class InMemoryMemory extends MemoryStorage {
       throw new Error(`Observational memory record not found: ${id}`);
     }
 
-    if (!shouldReplaceBufferedReflection(record, reflectedObservationLineCount)) return;
+    if (!shouldReplaceBufferedReflection(record, reflectedObservationLineCount)) return false;
     record.bufferedReflection = reflection;
     record.bufferedReflectionTokens = tokenCount;
     record.bufferedReflectionInputTokens = inputTokenCount;
     record.reflectedObservationLineCount = reflectedObservationLineCount;
     record.updatedAt = new Date();
+    return true;
   }
 
   async swapBufferedReflectionToActive(input: SwapBufferedReflectionToActiveInput): Promise<ObservationalMemoryRecord> {

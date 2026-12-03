@@ -1237,8 +1237,8 @@ export class MemoryConvex extends MemoryStorage {
     return doc ? parseStoredOMRecord(doc) : input.currentRecord;
   }
 
-  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<void> {
-    await this.#dbFor(undefined, 'updateBufferedReflection').omUpdateBufferedReflection({
+  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<boolean | void> {
+    return this.#dbFor(undefined, 'updateBufferedReflection').omUpdateBufferedReflection({
       id: input.id,
       reflection: input.reflection,
       tokenCount: input.tokenCount,

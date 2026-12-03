@@ -570,8 +570,9 @@ export class ConvexDB extends MastraBase {
     inputTokenCount: number;
     reflectedObservationLineCount: number;
     updatedAt: string;
-  }): Promise<void> {
-    await this.client.callStorage({
+  }): Promise<boolean | undefined> {
+    // Servers deployed before #32378 return no result.
+    return this.client.callStorage<boolean | undefined>({
       op: 'omUpdateBufferedReflection',
       tableName: TABLE_OBSERVATIONAL_MEMORY,
       ...args,

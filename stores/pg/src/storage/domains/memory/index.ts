@@ -4180,7 +4180,7 @@ export class MemoryPG extends MemoryStorage {
     }
   }
 
-  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<void> {
+  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<boolean> {
     try {
       const tableName = getTableName({
         indexName: OM_TABLE,
@@ -4189,19 +4189,18 @@ export class MemoryPG extends MemoryStorage {
       const nowStr = new Date().toISOString();
 
       // Every buffered reflection summarizes from line 0, so it replaces the stored one only when
-      // nothing is buffered or the stored one covers fewer lines (#32378). The row still matches
-      // when the write loses, so a missing record stays distinguishable.
-      const replaces = `("bufferedReflection" IS NULL OR "bufferedReflection" = '' OR "reflectedObservationLineCount" IS NULL OR "reflectedObservationLineCount" < $4)`;
+      // nothing is buffered or the stored one covers fewer lines (#32378).
       const result = await this.#fenced(undefined, 'updateBufferedReflection', q =>
         q.query(
           `UPDATE ${tableName} SET
-          "bufferedReflection" = CASE WHEN ${replaces} THEN $1 ELSE "bufferedReflection" END,
-          "bufferedReflectionTokens" = CASE WHEN ${replaces} THEN $2 ELSE "bufferedReflectionTokens" END,
-          "bufferedReflectionInputTokens" = CASE WHEN ${replaces} THEN $3 ELSE "bufferedReflectionInputTokens" END,
-          "reflectedObservationLineCount" = CASE WHEN ${replaces} THEN $4 ELSE "reflectedObservationLineCount" END,
-          "updatedAt" = CASE WHEN ${replaces} THEN $5 ELSE "updatedAt" END,
-          "updatedAtZ" = CASE WHEN ${replaces} THEN $6 ELSE "updatedAtZ" END
-        WHERE id = $7`,
+          "bufferedReflection" = $1,
+          "bufferedReflectionTokens" = $2,
+          "bufferedReflectionInputTokens" = $3,
+          "reflectedObservationLineCount" = $4,
+          "updatedAt" = $5,
+          "updatedAtZ" = $6
+        WHERE id = $7
+          AND ("bufferedReflection" IS NULL OR "bufferedReflection" = '' OR "reflectedObservationLineCount" IS NULL OR "reflectedObservationLineCount" < $4)`,
           [
             input.reflection,
             Math.round(input.tokenCount),
@@ -4213,8 +4212,11 @@ export class MemoryPG extends MemoryStorage {
           ],
         ),
       );
+      if (result.rowCount) return true;
 
-      if (result.rowCount === 0) {
+      // The write lost to a stored reflection, or the record is missing.
+      const existing = await this.#db.client.oneOrNone(`SELECT 1 FROM ${tableName} WHERE id = $1`, [input.id]);
+      if (!existing) {
         throw new MastraError({
           id: createStorageErrorId('PG', 'UPDATE_BUFFERED_REFLECTION', 'NOT_FOUND'),
           text: `Observational memory record not found: ${input.id}`,
@@ -4223,6 +4225,7 @@ export class MemoryPG extends MemoryStorage {
           details: { id: input.id },
         });
       }
+      return false;
     } catch (error) {
       if (error instanceof MastraError || isRunFenceConflictError(error)) {
         throw error;

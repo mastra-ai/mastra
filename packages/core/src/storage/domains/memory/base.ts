@@ -878,8 +878,11 @@ export abstract class MemoryStorage extends StorageDomain {
   /**
    * Update buffered reflection (async reflection in progress).
    * Called when reflection runs asynchronously via `bufferTokens`.
+   * The reflection replaces the stored one only when nothing is buffered or the stored one covers
+   * fewer lines. Resolves `true` when this write was stored and `false` when the stored reflection
+   * was kept. Adapters that resolve nothing leave the caller to compare the stored text.
    */
-  async updateBufferedReflection(_input: UpdateBufferedReflectionInput): Promise<void> {
+  async updateBufferedReflection(_input: UpdateBufferedReflectionInput): Promise<boolean | void> {
     throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
   }
 

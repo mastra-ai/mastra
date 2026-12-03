@@ -3458,7 +3458,7 @@ export class MemoryLibSQL extends MemoryStorage {
     }
   }
 
-  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<void> {
+  async updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<boolean> {
     try {
       const nowStr = new Date().toISOString();
 
@@ -3468,15 +3468,14 @@ export class MemoryLibSQL extends MemoryStorage {
         writer =>
           writer.execute({
             // Every buffered reflection summarizes from line 0, so it replaces the stored one only
-            // when nothing is buffered or the stored one covers fewer lines (#32378). The row still
-            // matches when the write loses, so a missing record stays distinguishable.
+            // when nothing is buffered or the stored one covers fewer lines (#32378).
             sql: `UPDATE "${OM_TABLE}" SET
-            "bufferedReflection" = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN ?1 ELSE "bufferedReflection" END,
-            "bufferedReflectionTokens" = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN ?2 ELSE "bufferedReflectionTokens" END,
-            "bufferedReflectionInputTokens" = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN ?3 ELSE "bufferedReflectionInputTokens" END,
-            "reflectedObservationLineCount" = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN ?4 ELSE "reflectedObservationLineCount" END,
-            "updatedAt" = CASE WHEN ${OM_REPLACES_BUFFERED_REFLECTION} THEN ?5 ELSE "updatedAt" END
-          WHERE id = ?6`,
+            "bufferedReflection" = ?1,
+            "bufferedReflectionTokens" = ?2,
+            "bufferedReflectionInputTokens" = ?3,
+            "reflectedObservationLineCount" = ?4,
+            "updatedAt" = ?5
+          WHERE id = ?6 AND ${OM_REPLACES_BUFFERED_REFLECTION}`,
             args: [
               input.reflection,
               input.tokenCount,
@@ -3487,8 +3486,14 @@ export class MemoryLibSQL extends MemoryStorage {
             ],
           }),
       );
+      if (result.rowsAffected > 0) return true;
 
-      if (result.rowsAffected === 0) {
+      // The write lost to a stored reflection, or the record is missing.
+      const existing = await this.#client.execute({
+        sql: `SELECT 1 FROM "${OM_TABLE}" WHERE id = ?`,
+        args: [input.id],
+      });
+      if (existing.rows.length === 0) {
         throw new MastraError({
           id: createStorageErrorId('LIBSQL', 'UPDATE_BUFFERED_REFLECTION', 'NOT_FOUND'),
           text: `Observational memory record not found: ${input.id}`,
@@ -3497,6 +3502,7 @@ export class MemoryLibSQL extends MemoryStorage {
           details: { id: input.id },
         });
       }
+      return false;
     } catch (error) {
       if (error instanceof MastraError) {
         throw error;

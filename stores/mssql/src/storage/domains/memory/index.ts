@@ -1683,7 +1683,7 @@ export class MemoryMSSQL extends MemoryStorage {
     return this.#om.createReflectionGeneration(input);
   }
 
-  override updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<void> {
+  override updateBufferedReflection(input: UpdateBufferedReflectionInput): Promise<boolean> {
     return this.#om.updateBufferedReflection(input);
   }
 
