@@ -59,7 +59,7 @@ export function JSONFormatPanel() {
           <Txt as="span" variant="meta" tone="muted" font="mono">
             example.json
           </Txt>
-          <CopyButton content={EXAMPLE_JSON} variant="ghost" size="sm">
+          <CopyButton content={EXAMPLE_JSON} label="example JSON" variant="ghost" size="sm">
             Copy
           </CopyButton>
         </div>

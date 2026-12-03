@@ -119,7 +119,7 @@ export function ExperimentResultPanel({
       <DataPanel.Header>
         <DataPanel.Heading>
           Experiment item
-          <DataPanel.CopyId id={itemId} />
+          <DataPanel.CopyId id={itemId} label="item ID" />
         </DataPanel.Heading>
         <DataPanel.HeaderActions>
           <DataPanel.CloseButton icon="x" onClick={onClose} />
@@ -205,7 +205,7 @@ function ExperimentResultPanelBody({
           <span className="font-mono" title={result.itemId}>
             {getShortId(result.itemId)}
           </span>
-          <CopyButton content={result.itemId} tooltip="Copy item ID to clipboard" variant="link" />
+          <CopyButton content={result.itemId} label="item ID" variant="link" />
         </span>
       ),
       delta: null,
@@ -274,7 +274,7 @@ function ExperimentResultPanelBody({
       <div className={sectionStackClass}>
         <ComparisonMetricList metrics={metrics} />
 
-        <ComparisonSection title="Input" framed actions={<CopyButton content={inputStr} />}>
+        <ComparisonSection title="Input" framed actions={<CopyButton content={inputStr} label="input" />}>
           <ComparisonPayload value={result.input} />
         </ComparisonSection>
 
@@ -282,20 +282,25 @@ function ExperimentResultPanelBody({
           <ComparisonSection
             title="Ground Truth"
             framed
-            actions={<CopyButton content={formatValue(result.groundTruth)} />}
+            actions={<CopyButton content={formatValue(result.groundTruth)} label="ground truth" />}
           >
             <ComparisonPayload value={result.groundTruth} />
           </ComparisonSection>
         )}
 
         {errorMessage ? (
-          <ComparisonSection title="Error" tone="negative" framed actions={<CopyButton content={errorMessage} />}>
+          <ComparisonSection
+            title="Error"
+            tone="negative"
+            framed
+            actions={<CopyButton content={errorMessage} label="error" />}
+          >
             <Txt tone="muted" className="p-3 break-words">
               {errorMessage}
             </Txt>
           </ComparisonSection>
         ) : (
-          <ComparisonSection title="Output" framed actions={<CopyButton content={outputStr} />}>
+          <ComparisonSection title="Output" framed actions={<CopyButton content={outputStr} label="output" />}>
             {missingTextNotice ? (
               <Txt tone="muted" className="p-3 break-words">
                 {missingTextNotice}

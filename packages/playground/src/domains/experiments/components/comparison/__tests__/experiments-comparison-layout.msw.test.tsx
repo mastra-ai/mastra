@@ -396,9 +396,7 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       await waitFor(() => {
-        expect(within(sideOf('item-a', 'Baseline')).getAllByRole('button', { name: 'Copy to clipboard' })).toHaveLength(
-          2,
-        );
+        expect(within(sideOf('item-a', 'Baseline')).getByRole('button', { name: 'Copy metadata' })).toBeTruthy();
       });
     });
   });

@@ -70,7 +70,7 @@ describe('CodeBlock', () => {
       </TooltipProvider>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy to clipboard' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
 
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith('npm install @mastra/core');
@@ -220,11 +220,10 @@ describe('CodeBlock — choosing between variants', () => {
 });
 
 describe('CodeBlock — copying', () => {
-  it('names the copy action the way the caller asked', async () => {
-    renderBlock(<CodeBlock code="npm i" copyTooltip="Copy the install command" />);
+  it('names what it copies', async () => {
+    renderBlock(<CodeBlock code="npm i" copyLabel="install command" />);
 
-    // The tooltip is the button's accessible name, so it has to be the exact one.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy the install command' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy install command' })).toBeTruthy());
   });
 
   it('keeps a caller class alongside its own', () => {

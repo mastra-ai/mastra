@@ -34,7 +34,7 @@ function MiddleTruncate({ text, tail }: { text: string; tail: number }) {
 }
 
 function BranchCopyButton({ branch }: { branch: string }) {
-  const { status, handleCopy } = useCopyToClipboard({ text: branch });
+  const { status, handleCopy } = useCopyToClipboard({ text: branch, label: 'branch' });
   return (
     <button
       type="button"

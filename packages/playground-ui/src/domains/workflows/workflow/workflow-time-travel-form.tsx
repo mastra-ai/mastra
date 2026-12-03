@@ -58,8 +58,11 @@ const JsonField = ({
   helperText?: string;
   exampleCode?: string;
 }) => {
-  const { status, handleCopy } = useCopyToClipboard({ text: value });
-  const { status: exampleStatus, handleCopy: handleCopyExample } = useCopyToClipboard({ text: exampleCode ?? '{}' });
+  const { status, handleCopy } = useCopyToClipboard({ text: value, label: 'JSON' });
+  const { status: exampleStatus, handleCopy: handleCopyExample } = useCopyToClipboard({
+    text: exampleCode ?? '{}',
+    label: 'example JSON',
+  });
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [isExampleOpen, setIsExampleOpen] = useState(false);
@@ -91,7 +94,7 @@ const JsonField = ({
             <Txt as="p" variant="caption" tone="muted">
               Example {label}
             </Txt>
-            <CopyTooltip status={exampleStatus} label="Copy example JSON">
+            <CopyTooltip status={exampleStatus} label="example JSON">
               <button type="button" onClick={handleCopyExample} className={buttonClass} aria-label="Copy example JSON">
                 <Icon>
                   <CopyIcon status={exampleStatus} />
@@ -131,7 +134,7 @@ const JsonField = ({
                 </TooltipTrigger>
                 <TooltipContent>Format JSON</TooltipContent>
               </Tooltip>
-              <CopyTooltip status={status} label="Copy JSON">
+              <CopyTooltip status={status} label="JSON">
                 <button type="button" onClick={handleCopy} className={buttonClass} aria-label="Copy JSON">
                   <Icon>
                     <CopyIcon status={status} />

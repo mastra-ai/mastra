@@ -18,6 +18,7 @@ export function MarkdownTable({ node, children }: ComponentProps<'table'> & Extr
         <ButtonsGroup size="sm" aria-label="Table actions">
           <CopyButton
             content={typeof markdown === 'string' ? markdown : ''}
+            label="table"
             variant="ghost"
             disabled={typeof markdown !== 'string'}
           >

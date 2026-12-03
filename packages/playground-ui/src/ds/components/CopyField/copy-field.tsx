@@ -26,7 +26,7 @@ export type CopyFieldProps = {
  */
 export function CopyField({ value, label, className }: CopyFieldProps) {
   const { ref, text, truncated } = useMiddleTruncation<HTMLSpanElement>(value);
-  const { status, handleCopy } = useCopyToClipboard({ text: value, announcement: `${label} copied` });
+  const { status, handleCopy } = useCopyToClipboard({ text: value, label });
 
   // What's selected is the shortened text; put the real value on the clipboard instead.
   const copyWholeValue = (event: ClipboardEvent<HTMLElement>) => {
@@ -71,7 +71,7 @@ export function CopyField({ value, label, className }: CopyFieldProps) {
           <TooltipContent className="max-w-[min(32rem,90vw)] font-mono break-all">{value}</TooltipContent>
         </Tooltip>
         <InputGroupAddon align="inline-end">
-          <CopyTooltip status={status} label="Copy">
+          <CopyTooltip status={status} label={label}>
             <InputGroupButton onClick={handleCopy} aria-label={`Copy ${label}`}>
               <CopyIcon status={status} />
             </InputGroupButton>

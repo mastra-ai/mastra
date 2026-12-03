@@ -83,7 +83,7 @@ describe('DatasetSchemaDialog', () => {
       setupHandlers();
       await renderDialog();
 
-      expect(activePanel().queryByRole('button', { name: 'Copy to clipboard' })).toBeNull();
+      expect(activePanel().queryByRole('button', { name: 'Copy' })).toBeNull();
     });
 
     it('saves every schema as null', async () => {
@@ -116,7 +116,7 @@ describe('DatasetSchemaDialog', () => {
       setupHandlers();
       await renderDialog(buildDataset({ inputSchema: cityInputSchema }));
 
-      expect(activePanel().getByRole('button', { name: 'Copy to clipboard' })).not.toBeNull();
+      expect(activePanel().getByRole('button', { name: 'Copy' })).not.toBeNull();
     });
   });
 

@@ -89,7 +89,10 @@ export const AgentLayout = ({ children }: { children: ReactNode }) => {
     : `/agents/${agentId}/traces`;
 
   const sessionUrl = `${window.location.origin}${withStudioBasePath(`/agents/${encodeURIComponent(agentId!)}/session`)}`;
-  const { handleCopy: handleShareLink, status: shareStatus } = useCopyToClipboard({ text: sessionUrl });
+  const { handleCopy: handleShareLink, status: shareStatus } = useCopyToClipboard({
+    text: sessionUrl,
+    label: 'session URL',
+  });
   const editPath = paths.cmsAgentEditLink(agentId!);
 
   return (

@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { copyLabels } from '@/ds/components/CopyButton/copy-labels';
 import { announce } from '@/lib/announce';
 
 /** What the last copy did, for as long as it should show: back to `idle` after `copiedDuration`. */
@@ -7,8 +8,11 @@ export type CopyStatus = 'idle' | 'copied' | 'failed';
 type UseCopyToClipboardOptions = {
   /** How long a copy shows as copied or failed, in milliseconds. Default `2000`. */
   copiedDuration?: number;
-  /** What a screen reader hears once it's copied. Default `'Copied to clipboard'`. */
-  announcement?: string;
+  /**
+   * What's copied, e.g. `'session URL'`: a screen reader hears "Session URL copied", or "Couldn’t copy session URL".
+   * Without it, "Copied" and "Couldn’t copy".
+   */
+  label?: string;
   /** @deprecated Copying no longer shows a toast, so this does nothing. Show `status` where the copy happens. */
   copyMessage?: string;
   /** @deprecated Copying no longer shows a toast, so this does nothing. */
@@ -86,7 +90,7 @@ const copyTextToClipboard = async (value: string): Promise<boolean> => {
 export function useCopyToClipboard(props: UseCopyToClipboardProps): UseCopyToClipboardConfiguredResult;
 export function useCopyToClipboard(props?: UseCopyToClipboardOptions): UseCopyToClipboardDynamicResult;
 export function useCopyToClipboard(props: UseCopyToClipboardProps | UseCopyToClipboardOptions = {}) {
-  const { copiedDuration = 2000, announcement = 'Copied to clipboard' } = props;
+  const { copiedDuration = 2000, label } = props;
   const hasConfiguredText = 'text' in props;
   const text = hasConfiguredText ? props.text : undefined;
   const [status, setStatus] = useState<CopyStatus>('idle');
@@ -100,14 +104,15 @@ export function useCopyToClipboard(props: UseCopyToClipboardProps | UseCopyToCli
       // A copy started since owns the feedback: an older result that lands late must not overwrite it.
       if (copy !== latestCopyRef.current) return copied;
 
-      announce(copied ? announcement : 'Couldn’t copy');
+      const labels = copyLabels(label);
+      announce(copied ? labels.copied : labels.failed);
       setStatus(copied ? 'copied' : 'failed');
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
       timeoutRef.current = setTimeout(() => setStatus('idle'), copiedDuration);
 
       return copied;
     },
-    [announcement, copiedDuration],
+    [label, copiedDuration],
   );
 
   const handleCopy = useCallback(() => {

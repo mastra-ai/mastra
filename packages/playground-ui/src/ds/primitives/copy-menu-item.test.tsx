@@ -22,7 +22,7 @@ const openDropdown = async () => {
     <DropdownMenu>
       <DropdownMenu.Trigger>Account</DropdownMenu.Trigger>
       <DropdownMenu.Content>
-        <DropdownMenu.CopyItem value="org_1">Copy organization ID</DropdownMenu.CopyItem>
+        <DropdownMenu.CopyItem value="org_1" label="organization ID" />
         <DropdownMenu.Item>Settings</DropdownMenu.Item>
       </DropdownMenu.Content>
     </DropdownMenu>,
@@ -35,7 +35,7 @@ const openContextMenu = async () => {
     <ContextMenu>
       <ContextMenu.Trigger>Acme</ContextMenu.Trigger>
       <ContextMenu.Content>
-        <ContextMenu.CopyItem value="org_1">Copy organization ID</ContextMenu.CopyItem>
+        <ContextMenu.CopyItem value="org_1" label="organization ID" />
         <ContextMenu.Item>Settings</ContextMenu.Item>
       </ContextMenu.Content>
     </ContextMenu>,
@@ -56,7 +56,7 @@ describe.each([
 
     await user.click(await copyItem());
 
-    expect(await screen.findByRole('menuitem', { name: 'Copied' })).toBeTruthy();
+    expect(await screen.findByRole('menuitem', { name: 'Organization ID copied' })).toBeTruthy();
     expect(await navigator.clipboard.readText()).toBe('org_1');
     await waitForClose();
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
@@ -66,7 +66,7 @@ describe.each([
     const user = setupUser();
     await openMenu();
     await user.click(await copyItem());
-    await screen.findByRole('menuitem', { name: 'Copied' });
+    await screen.findByRole('menuitem', { name: 'Organization ID copied' });
 
     await user.hover(screen.getByRole('menuitem', { name: 'Settings' }));
     await waitForClose();
@@ -87,7 +87,7 @@ describe.each([
     await user.click(item);
     allowFirst();
 
-    expect(await screen.findByRole('menuitem', { name: 'Failed' })).toBeTruthy();
+    expect(await screen.findByRole('menuitem', { name: 'Couldn’t copy organization ID' })).toBeTruthy();
     await waitForClose();
     expect(screen.getByRole('menu')).toBeTruthy();
   });
@@ -120,7 +120,7 @@ describe.each([
 
     await user.click(await copyItem());
 
-    expect(await screen.findByRole('menuitem', { name: 'Failed' })).toBeTruthy();
+    expect(await screen.findByRole('menuitem', { name: 'Couldn’t copy organization ID' })).toBeTruthy();
     await waitForClose();
     expect(screen.getByRole('menu')).toBeTruthy();
   });

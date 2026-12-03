@@ -30,6 +30,9 @@ export interface CodeBlockProps {
   overflow?: CodeBlockOverflow;
   /** @deprecated Copying no longer shows a toast, so this does nothing. */
   copyMessage?: string;
+  /** What the copy button copies, e.g. "install command". Default: none, so it reads "Copy". */
+  copyLabel?: string;
+  /** @deprecated Use `copyLabel`, which also says what was copied once it's copied. */
   copyTooltip?: string;
   actions?: ReactNode;
   className?: string;
@@ -44,6 +47,7 @@ export function CodeBlock({
   fileName,
   lang,
   overflow = 'wrap',
+  copyLabel,
   copyTooltip,
   actions,
   className,
@@ -121,6 +125,7 @@ export function CodeBlock({
         />
         <CopyButton
           content={code}
+          label={copyLabel}
           tooltip={copyTooltip}
           className={cn(
             'absolute top-2 right-2 opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 pointer-fine:opacity-0',

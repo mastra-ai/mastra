@@ -69,7 +69,7 @@ export const JsonObjectEditor = ({
     return getMatchingPresetKey(presets, valueStr);
   });
 
-  const { status, handleCopy } = useCopyToClipboard({ text: draft });
+  const { status, handleCopy } = useCopyToClipboard({ text: draft, label: label.toLowerCase() });
 
   // Re-seed synchronously when the stored value changes, so the editor never flashes empty.
   const [seededFrom, setSeededFrom] = useState(valueStr);
@@ -161,8 +161,13 @@ export const JsonObjectEditor = ({
                 <TooltipContent>Format the {label} JSON</TooltipContent>
               </Tooltip>
 
-              <CopyTooltip status={status} label={`Copy ${label}`}>
-                <button type="button" onClick={handleCopy} className={buttonClass} aria-label={`Copy ${label}`}>
+              <CopyTooltip status={status} label={label.toLowerCase()}>
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className={buttonClass}
+                  aria-label={`Copy ${label.toLowerCase()}`}
+                >
                   <Icon>
                     <CopyIcon status={status} />
                   </Icon>

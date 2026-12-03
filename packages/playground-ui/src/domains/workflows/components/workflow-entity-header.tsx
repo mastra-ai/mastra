@@ -21,7 +21,7 @@ export const WorkflowEntityHeader = ({ workflowId, requestContext }: WorkflowEnt
     requestContext: requestContext,
     queryOptions: { enabled: Boolean(workflowId) },
   });
-  const { status, handleCopy } = useCopyToClipboard({ text: workflowId });
+  const { status, handleCopy } = useCopyToClipboard({ text: workflowId, label: 'workflow ID' });
 
   const workflowName = workflow?.name || workflowId;
   const stepsCount = Object.keys(workflow?.steps ?? {}).length;
@@ -30,7 +30,7 @@ export const WorkflowEntityHeader = ({ workflowId, requestContext }: WorkflowEnt
     <TooltipProvider>
       <EntityHeader icon={<WorkflowIcon />} title={workflowName} isLoading={isLoading}>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-3">
-          <CopyTooltip status={status} label="Copy workflow ID for use in code">
+          <CopyTooltip status={status} label="workflow ID" tooltip="Copy workflow ID for use in code">
             <button type="button" onClick={handleCopy} className="h-badge-default shrink-0">
               <Badge icon={<CopyIcon status={status} />}>{workflowId}</Badge>
             </button>

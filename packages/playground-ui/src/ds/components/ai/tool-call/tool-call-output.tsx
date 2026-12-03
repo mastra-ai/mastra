@@ -10,6 +10,7 @@ export function ToolCallOutput({ text, error, 'data-testid': testId }: ToolCallO
   return (
     <ToolCallMono
       copyText={text}
+      copyLabel="output"
       data-testid={testId}
       className={error ? 'text-destructive-foreground' : 'text-muted-foreground'}
     >

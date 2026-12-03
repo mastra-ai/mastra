@@ -32,7 +32,7 @@ export const Default: Story = {
 export const WithCustomTooltip: Story = {
   args: {
     content: 'npm install @mastra/core',
-    tooltip: 'Copy command',
+    label: 'install command',
   },
 };
 
@@ -49,8 +49,8 @@ export const InMenu: Story = {
     <DropdownMenu>
       <DropdownMenu.Trigger>Account</DropdownMenu.Trigger>
       <DropdownMenu.Content>
-        <DropdownMenu.CopyItem value="org_01KJGEY54">Copy organization ID</DropdownMenu.CopyItem>
-        <DropdownMenu.CopyItem value="acme">Copy organization slug</DropdownMenu.CopyItem>
+        <DropdownMenu.CopyItem value="org_01KJGEY54" label="organization ID" />
+        <DropdownMenu.CopyItem value="acme" label="organization slug" />
       </DropdownMenu.Content>
     </DropdownMenu>
   ),

@@ -342,14 +342,14 @@ describe('useCopyToClipboard', () => {
       mockClipboard(vi.fn().mockResolvedValue(undefined));
       const { result } = renderHook(() => ({
         plain: useCopyToClipboard({ text: 'a' }),
-        named: useCopyToClipboard({ text: 'b', announcement: 'organization ID copied' }),
+        named: useCopyToClipboard({ text: 'b', label: 'organization ID' }),
       }));
 
       await copyAndWait(result.current.plain.handleCopy);
-      expect(liveRegion()?.textContent).toBe('Copied to clipboard');
+      expect(liveRegion()?.textContent).toBe('Copied');
 
       await copyAndWait(result.current.named.handleCopy);
-      expect(liveRegion()?.textContent).toBe('organization ID copied');
+      expect(liveRegion()?.textContent).toBe('Organization ID copied');
     });
 
     it('repeats itself for a second copy', async () => {
@@ -366,10 +366,10 @@ describe('useCopyToClipboard', () => {
       act(() => {
         vi.advanceTimersByTime(100);
       });
-      expect(liveRegion()?.textContent).toBe('Copied to clipboard');
+      expect(liveRegion()?.textContent).toBe('Copied');
     });
 
-    it('says a copy failed', async () => {
+    it('says a copy failed, naming what when it can', async () => {
       vi.useFakeTimers();
       mockClipboard(vi.fn().mockRejectedValue(new Error('denied')));
       mockExecCommand(vi.fn(() => false));

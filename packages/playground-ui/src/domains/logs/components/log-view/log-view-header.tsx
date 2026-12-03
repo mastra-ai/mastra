@@ -49,5 +49,5 @@ export function LogViewCount({ count }: { count: number }) {
 }
 
 export function LogViewCopy({ content }: { content: string }) {
-  return <CopyButton content={content} tooltip="Copy logs" size="icon-sm" variant="ghost" />;
+  return <CopyButton content={content} label="logs" size="icon-sm" variant="ghost" />;
 }

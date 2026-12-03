@@ -100,10 +100,10 @@ export interface PlanCopyButtonProps extends Omit<
 }
 
 export function PlanCopyButton({ content, ...props }: PlanCopyButtonProps) {
-  const { status, handleCopy } = useCopyToClipboard({ text: content });
+  const { status, handleCopy } = useCopyToClipboard({ text: content, label: 'plan' });
 
   return (
-    <CopyTooltip status={status} label="Copy plan">
+    <CopyTooltip status={status} label="plan">
       <Button {...props} type="button" variant="ghost" size="icon-sm" aria-label="Copy plan" onClick={handleCopy}>
         <CopyIcon status={status} />
       </Button>

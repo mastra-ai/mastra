@@ -389,7 +389,7 @@ describe('TraceSpanPanel', () => {
     const details = screen.getByRole('tabpanel', { name: 'Details' });
     expect(within(details).getByText('Session')).not.toBeNull();
     expect(within(details).getByText('session-42')).not.toBeNull();
-    expect(within(details).getByRole('button', { name: 'Copy Session id' })).not.toBeNull();
+    expect(within(details).getByRole('button', { name: 'Copy session ID' })).not.toBeNull();
   });
 
   describe('when the reader scores the trace', () => {

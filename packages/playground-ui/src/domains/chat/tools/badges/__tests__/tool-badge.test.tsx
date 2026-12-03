@@ -162,8 +162,8 @@ describe('ToolBadge edit body', () => {
 
       expect(screen.getByRole('group', { name: 'File change' })).toBeTruthy();
       expect(screen.getByTestId('tool-result').textContent).toBe(result);
-      fireEvent.click(screen.getByRole('button', { name: 'Copy to clipboard' }));
-      await screen.findByText('Copied to clipboard');
+      fireEvent.click(screen.getByRole('button', { name: 'Copy output' }));
+      await screen.findByText('Output copied');
       expect(writeText).toHaveBeenCalledExactlyOnceWith(result);
     });
   });
@@ -189,8 +189,8 @@ describe('ToolBadge edit body', () => {
 
       expect(screen.getByTestId('tool-args').textContent).toContain('"cwd": "/workspace"');
       expect(screen.getByTestId('tool-args').textContent).toContain('"timeout": 30000');
-      fireEvent.click(screen.getByRole('button', { name: 'Copy to clipboard' }));
-      await screen.findByText('Copied to clipboard');
+      fireEvent.click(screen.getByRole('button', { name: 'Copy arguments' }));
+      await screen.findByText('Arguments copied');
       expect(writeText).toHaveBeenCalledExactlyOnceWith(JSON.stringify(args, null, 2));
     });
   });

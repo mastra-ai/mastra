@@ -25,7 +25,7 @@ export const AgentAdvancedSettingsBody = ({ canEdit = true }: AgentAdvancedSetti
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const { status, handleCopy } = useCopyToClipboard({ text: providerOptionsValue });
+  const { status, handleCopy } = useCopyToClipboard({ text: providerOptionsValue, label: 'provider options' });
 
   const providerOptionsStr = JSON.stringify(settings?.modelSettings?.providerOptions ?? {});
 
@@ -235,7 +235,7 @@ export const AgentAdvancedSettingsBody = ({ canEdit = true }: AgentAdvancedSetti
                 <TooltipContent>Format the provider options JSON</TooltipContent>
               </Tooltip>
 
-              <CopyTooltip status={status} label="Copy provider options">
+              <CopyTooltip status={status} label="provider options">
                 <button type="button" onClick={handleCopy} className={buttonClass} aria-label="Copy provider options">
                   <Icon>
                     <CopyIcon status={status} />

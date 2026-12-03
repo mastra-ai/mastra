@@ -22,10 +22,10 @@ function SignalDetail({ label, value }: { label: string; value: string }) {
 
 /** The id shortened to 6 characters like the trace and span ids; clicking copies the full value. */
 function SignalId({ id }: { id: string }) {
-  const { status, handleCopy } = useCopyToClipboard({ text: id });
+  const { status, handleCopy } = useCopyToClipboard({ text: id, label: 'signal ID' });
   return (
     <li className="flex">
-      <CopyTooltip status={status} label="Copy to clipboard">
+      <CopyTooltip status={status} label="signal ID">
         <button
           type="button"
           onClick={handleCopy}

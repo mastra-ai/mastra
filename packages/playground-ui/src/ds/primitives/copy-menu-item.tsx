@@ -1,6 +1,7 @@
 import { Menu as MenuPrimitive } from '@base-ui/react/menu';
 import * as React from 'react';
 import { CopyIcon, CopyLabel } from '@/ds/components/CopyButton/copy-feedback';
+import { copyLabels } from '@/ds/components/CopyButton/copy-labels';
 import { MenuActionsContext } from '@/ds/primitives/menu-actions-context';
 import { menuItemClass } from '@/ds/primitives/menu-item';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
@@ -14,16 +15,17 @@ export type CopyMenuItemProps = Omit<
 > & {
   /** What it copies. */
   value: string;
-  /** The item's label. It reads "Copied" once copied. */
-  children: string;
+  /** What it copies, e.g. "organization ID": the item reads "Copy organization ID", then "Organization ID copied". */
+  label: string;
 };
 
 /**
- * A menu item that copies. The menu stays open long enough to show the checkmark and "Copied" on the item, then closes.
+ * A menu item that copies. The menu stays open long enough to show the checkmark and "… copied" on the item, then closes.
  * It stays if the copy failed, or if another item is highlighted by then, so it never closes under a second choice.
  */
-export function CopyMenuItem({ value, children, className, ...props }: CopyMenuItemProps) {
-  const { status, copyToClipboard } = useCopyToClipboard();
+export function CopyMenuItem({ value, label, className, ...props }: CopyMenuItemProps) {
+  const { status, copyToClipboard } = useCopyToClipboard({ label });
+  const labels = copyLabels(label);
   const menuActions = React.useContext(MenuActionsContext);
   const itemRef = React.useRef<HTMLDivElement>(null);
   const closeTimer = React.useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -55,7 +57,9 @@ export function CopyMenuItem({ value, children, className, ...props }: CopyMenuI
       {...props}
     >
       <CopyIcon status={status} />
-      <CopyLabel status={status}>{children}</CopyLabel>
+      <CopyLabel status={status} copied={labels.copied} failed={labels.failed}>
+        {labels.idle}
+      </CopyLabel>
     </MenuPrimitive.Item>
   );
 }

@@ -84,6 +84,7 @@ export function EnvironmentVariablesEditorReadOnlyItem({
                 <CopyButton
                   content={copyableValue}
                   variant="ghost"
+                  label="value"
                   tooltip={copyLabel}
                   className="absolute right-0 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100"
                 />

@@ -32,7 +32,7 @@ export function DebugSection() {
       description="The Mastra packages this Factory server was built with. Include them when you report an issue."
       action={
         query.data ? (
-          <CopyButton content={formatVersions(query.data)} tooltip="Copy versions" variant="ghost" size="icon-sm" />
+          <CopyButton content={formatVersions(query.data)} label="versions" variant="ghost" size="icon-sm" />
         ) : (
           query.isPending && <Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />
         )

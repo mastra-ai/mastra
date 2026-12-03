@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Button } from '@/ds/components/Button';
-import { CopyIcon, CopyTooltip } from '@/ds/components/CopyButton';
+import { CopyIcon, CopyTooltip, copyLabels } from '@/ds/components/CopyButton';
 import { IconChainLink3 } from '@/ds/icons/central/IconChainLink3';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
 import type { CopyStatus } from '@/hooks/use-copy-to-clipboard';
@@ -12,8 +12,9 @@ export function AgentHeaderActions({
   onShare,
   shareStatus,
   isShareCopied,
-  shareLabel = 'Copy session URL',
-  shareTooltip = 'Copy session URL to share with your team',
+  shareCopyLabel = 'session URL',
+  shareLabel,
+  shareTooltip,
   configToggle,
 }: {
   editHref?: string;
@@ -22,7 +23,11 @@ export function AgentHeaderActions({
   shareStatus?: CopyStatus;
   /** @deprecated Use `shareStatus`, which also says a copy that failed. */
   isShareCopied?: boolean;
+  /** What `onShare` copies: "Copy session URL", then "Session URL copied". */
+  shareCopyLabel?: string;
+  /** @deprecated Use `shareCopyLabel`. */
   shareLabel?: string;
+  /** @deprecated Use `shareCopyLabel`. */
   shareTooltip?: string;
   configToggle?: ReactNode;
 }) {
@@ -36,12 +41,12 @@ export function AgentHeaderActions({
         </Button>
       )}
       {onShare && (
-        <CopyTooltip status={copyStatus} label={shareTooltip}>
+        <CopyTooltip status={copyStatus} label={shareCopyLabel} tooltip={shareTooltip}>
           <Button
             variant="ghost"
             size="icon-sm"
             type="button"
-            aria-label={shareLabel}
+            aria-label={shareLabel ?? copyLabels(shareCopyLabel).idle}
             onClick={onShare}
             data-testid="agent-entity-header-share"
           >

@@ -60,7 +60,7 @@ describe('SpanPayloadProcessor', () => {
     expect(valueOf('Tool')).toBe('search');
     expect(valueOf('Provider executed')).toBe('No');
     expect(screen.getByText('call_17')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Copy to clipboard' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy();
   });
 
   it('keeps where in the generation the hook ran in the input', () => {

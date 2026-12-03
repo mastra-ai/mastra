@@ -164,7 +164,7 @@ export function ComparisonSideCell({
         <ComparisonSection
           title="Metadata"
           framed
-          actions={<CopyButton content={formatValue(data.metadata)} variant="ghost" />}
+          actions={<CopyButton content={formatValue(data.metadata)} label="metadata" variant="ghost" />}
         >
           <ComparisonPayload value={data.metadata} />
         </ComparisonSection>

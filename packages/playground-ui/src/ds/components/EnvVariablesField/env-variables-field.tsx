@@ -48,7 +48,8 @@ export function EnvVariablesField({
   className,
 }: EnvVariablesFieldProps) {
   const text = variables.map(({ name, value }) => `${name}=${value ?? ''}`).join('\n');
-  const { status, handleCopy } = useCopyToClipboard({ text });
+  const copyLabel = variables.length > 1 ? 'variables' : (variables[0]?.name ?? 'variable');
+  const { status, handleCopy } = useCopyToClipboard({ text, label: copyLabel });
   const hasSecret = variables.some(variable => variable.secret && variable.value);
   const block = variables.length > 1;
   return (
@@ -91,13 +92,8 @@ export function EnvVariablesField({
             {revealed ? <IconEyeSlash /> : <IconEyeOpen />}
           </InputGroupButton>
         ) : null}
-        <CopyTooltip status={status} label="Copy">
-          <InputGroupButton
-            size="icon-sm"
-            variant="ghost"
-            aria-label={block ? 'Copy variables' : `Copy ${variables[0]?.name ?? 'variable'}`}
-            onClick={handleCopy}
-          >
+        <CopyTooltip status={status} label={copyLabel}>
+          <InputGroupButton size="icon-sm" variant="ghost" aria-label={`Copy ${copyLabel}`} onClick={handleCopy}>
             <CopyIcon status={status} />
           </InputGroupButton>
         </CopyTooltip>
