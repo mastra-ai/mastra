@@ -125,6 +125,18 @@ describe('knowledge_page create with a path in name', () => {
     expect(created.page.ref).toBe(`org:acme#${'p'.repeat(255)}/${'k'.repeat(255)}`);
   });
 
+  it('counts keys in characters, not UTF-16 code units, as MySQL does', async () => {
+    const { page, storage } = withStore();
+    const accepted = await page({ name: `${'😀'.repeat(255)}/q` });
+    expect(accepted.page.ref).toBe(`org:acme#${'😀'.repeat(255)}/q`);
+    const before = (await pages(storage)).length;
+    const refused = page({ name: `${'😀'.repeat(256)}/q` });
+    await expect(refused).rejects.toThrow(`("${'😀'.repeat(20)}…" is 256)`);
+    const message = await refused.catch((error: Error) => error.message);
+    expect(message).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect((await pages(storage)).length).toBe(before);
+  });
+
   describe.each([
     ['with transactions', true],
     ['without transactions', false],
