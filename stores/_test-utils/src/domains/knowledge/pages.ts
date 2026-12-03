@@ -3230,14 +3230,17 @@ export function createKnowledgeUnicodeCaseSearchTests(
       expect(await store.searchPages({ query: 'i\u0307y'.repeat(4), read: r })).toEqual([]);
     });
 
-    it('finds a page using a single 8,000-character query word', async () => {
+    // Search words are capped at 128 characters (KNOWLEDGE_SEARCH_MAX_WORD_LENGTH), so the longest
+    // word a store ever turns into a pattern is 128 cased non-Latin letters; anything longer is refused.
+    it('finds a page using the longest allowed query word in a cased non-Latin script', async () => {
       const acme = await scope('org:acme', ORG);
-      const word = 'a'.repeat(8_000);
+      const word = 'ж'.repeat(128);
       const target = await page(acme.id, 'Long identifier', { body: word.toUpperCase() });
       const r = read(['org:acme']);
       const hits = await store.searchPages({ query: word, read: r });
       expect(hits.map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id))).toEqual([target.id]);
-      expect(await store.searchPages({ query: 'b'.repeat(8_000), read: r })).toEqual([]);
+      expect(await store.searchPages({ query: 'б'.repeat(128), read: r })).toEqual([]);
+      await rejectsNamed(store.searchPages({ query: 'ж'.repeat(9_000), read: r }), 'KnowledgeInvalidSearchError');
     });
 
     it('answers long queries in cased non-Latin scripts', async () => {
