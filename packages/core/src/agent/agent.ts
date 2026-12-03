@@ -1165,6 +1165,8 @@ export class Agent<
   #skillsFormat?: SkillFormat;
   // Per-request memoization so one resolver call serves both context injection and tool creation.
   #resolvedSkillsByRequest = new WeakMap<RequestContext<TRequestContext>, Promise<SkillInput[]>>();
+  // Open durable preparation scopes; see `__openPreparationScope`.
+  #preparationScopes = new WeakMap<RequestContext, { openCount: number; resolutions: Map<string, Promise<unknown>> }>();
   #workflows?: DynamicArgument<Record<string, AnyWorkflow>, TRequestContext>;
   #defaultGenerateOptionsLegacy: DynamicArgument<AgentGenerateOptions, TRequestContext>;
   #defaultStreamOptionsLegacy: DynamicArgument<AgentStreamOptions, TRequestContext>;
@@ -2476,6 +2478,35 @@ export class Agent<
 
     this.#resolvedSkillsByRequest.set(requestContext, resolution);
     return resolution;
+  }
+
+  /**
+   * Opens a scope in which the dynamic workspace, memory and input-processor resolvers of this
+   * agent run once for `requestContext`, and returns the function that closes it. Durable
+   * preparation opens it once its request context is final and closes it when it returns, so a
+   * caller that reuses and mutates one `RequestContext` across calls still gets a fresh
+   * resolution per call.
+   *
+   * The scope is keyed by the `RequestContext` object, not by async context: while it is open,
+   * any call on this agent with the same object shares its resolutions, including a second
+   * preparation on that object and an input processor that calls back into this agent. Scopes
+   * opened on one object are counted, so the memo lives until the last of them closes. A
+   * rejected resolution is dropped, so the next call runs the resolver again.
+   * @internal
+   */
+  __openPreparationScope(requestContext: RequestContext): () => void {
+    const scope = this.#preparationScopes.get(requestContext) ?? { openCount: 0, resolutions: new Map() };
+    this.#preparationScopes.set(requestContext, scope);
+    scope.openCount++;
+    let closed = false;
+    return () => {
+      if (closed) return;
+      closed = true;
+      scope.openCount--;
+      if (scope.openCount === 0 && this.#preparationScopes.get(requestContext) === scope) {
+        this.#preparationScopes.delete(requestContext);
+      }
+    };
   }
 
   /**

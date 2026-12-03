@@ -147,6 +147,8 @@ interface DurablePreparationAgent {
     requestContext?: RequestContext,
     errorProcessorOverrides?: ErrorProcessorOrWorkflow[],
   ): Promise<LLMRequestProcessorOrWorkflow[]>;
+  /** Shares dynamic resolutions for `requestContext` until the returned function is called. */
+  __openPreparationScope?(requestContext: RequestContext): () => void;
 }
 
 /**
@@ -262,6 +264,25 @@ export interface PreparationOptions<OUTPUT = undefined> {
 export async function prepareForDurableExecution<OUTPUT = undefined>(
   options: PreparationOptions<OUTPUT>,
 ): Promise<PreparationResult<OUTPUT>> {
+  // Every resolver call below shares one resolution per request while this scope is open.
+  let closeScope: (() => void) | undefined;
+  try {
+    return await prepareInScope(options, requestContext => {
+      closeScope = (options.agent as unknown as DurablePreparationAgent).__openPreparationScope?.(requestContext);
+    });
+  } finally {
+    closeScope?.();
+  }
+}
+
+/**
+ * The body of `prepareForDurableExecution`. Calls `openScope` once, as soon as the request
+ * context every resolver receives is final.
+ */
+async function prepareInScope<OUTPUT>(
+  options: PreparationOptions<OUTPUT>,
+  openScope: (requestContext: RequestContext) => void,
+): Promise<PreparationResult<OUTPUT>> {
   const {
     agent,
     messages,
@@ -350,6 +371,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
       requestContext = execOptions.requestContext ?? requestContext;
     }
   }
+  openScope(requestContext);
 
   validateModelTimeoutSettings(execOptions.modelSettings?.timeout);
 
