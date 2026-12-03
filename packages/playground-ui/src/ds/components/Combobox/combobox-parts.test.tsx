@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 // ComboboxChips observes the field's size to round it once chips wrap.
 import '@/test/inert-resize-observer';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Field, FieldLabel } from '../Field';
 import {
@@ -172,6 +172,59 @@ function ChipsField({
       </ComboboxContent>
     </ComboboxRoot>
   );
+}
+
+const models: Provider[] = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel'].map(label => ({
+  label,
+  value: label.toLowerCase(),
+}));
+
+/** Every model picked, each chip with a logo. */
+function ModelsField({ initial = models }: { initial?: Provider[] }) {
+  const [value, setValue] = useState(initial);
+  return (
+    <ComboboxRoot multiple items={models} value={value} onValueChange={setValue} autoHighlight>
+      <ComboboxChips>
+        <ComboboxValue>
+          {(items: Provider[]) => (
+            <>
+              {items.map(item => (
+                <ComboboxChip key={item.value} icon={<svg data-testid={`${item.value}-logo`} />}>
+                  {item.label}
+                </ComboboxChip>
+              ))}
+              <ComboboxChipsInput aria-label="Models" />
+            </>
+          )}
+        </ComboboxValue>
+      </ComboboxChips>
+      <ComboboxContent>
+        <Items />
+      </ComboboxContent>
+    </ComboboxRoot>
+  );
+}
+
+/**
+ * jsdom has no layout. A 250px wide chips area, 100px chips and a 60px "+N more": two chips per line, so eight chips
+ * take four lines, past the default three. The observer reports each element once it's observed, as browsers do.
+ */
+class ReportingResizeObserver implements ResizeObserver {
+  constructor(private callback: ResizeObserverCallback) {}
+  observe() {
+    queueMicrotask(() => act(() => this.callback([], this)));
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
+function layOutChips() {
+  vi.stubGlobal('ResizeObserver', ReportingResizeObserver);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(250);
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const width = this.getAttribute('data-slot') === 'combobox-chip' ? 100 : 60;
+    return new DOMRect(0, 0, width, 22);
+  });
 }
 
 function CompactPicker({ onValueChange }: { onValueChange?: (value: Provider | null) => void }) {
@@ -362,6 +415,100 @@ describe('Combobox parts', () => {
 
       expect(chipNames()).toEqual(['Remove OpenAI']);
       expect(chipsInput().disabled).toBe(true);
+    });
+  });
+
+  describe('when chips pass the line limit', () => {
+    beforeEach(layOutChips);
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    });
+
+    const modelsInput = () => screen.getByRole<HTMLInputElement>('combobox', { name: 'Models' });
+    const more = () => screen.getByRole('button', { name: /^Show \d+ more$/, hidden: true });
+    // Folded chips are inert: out of reach for pointer, keyboard and assistive tech.
+    const shownChips = () =>
+      Array.from(document.querySelectorAll<HTMLElement>('[data-slot=combobox-chip]'))
+        .filter(chip => !chip.inert)
+        .map(chip => chip.textContent);
+
+    it('folds the chips past three lines into "+N more", named for what it does', async () => {
+      render(<ModelsField />);
+      await screen.findByRole('button', { name: 'Show 3 more' });
+
+      // Three lines: two chips, two chips, then one chip with "+3 more" and the input after it.
+      expect(shownChips()).toEqual(['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo']);
+      expect(more().textContent).toContain('+3 more');
+      expect(more().getAttribute('aria-labelledby')).not.toBeNull();
+      expect(screen.getByRole('button', { name: 'Show 3 more' })).toBe(more());
+    });
+
+    it('shows every chip while they fit', async () => {
+      render(<ModelsField initial={models.slice(0, 4)} />);
+      await act(async () => {});
+
+      expect(shownChips()).toEqual(['Alpha', 'Bravo', 'Charlie', 'Delta']);
+      expect(screen.queryByRole('button', { name: /more$/ })).toBeNull();
+    });
+
+    it('recounts when a chip is removed', async () => {
+      render(<ModelsField />);
+      await screen.findByRole('button', { name: 'Show 3 more' });
+
+      await userEvent.click(screen.getByRole('button', { name: 'Remove Alpha' }));
+
+      await waitFor(() => expect(more().textContent).toContain('+2 more'));
+      expect(shownChips()).toEqual(['Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot']);
+    });
+
+    it('opens the list from "+N more"', async () => {
+      render(<ModelsField />);
+      await screen.findByRole('button', { name: 'Show 3 more' });
+
+      await userEvent.click(more());
+
+      expect(await screen.findByRole('listbox')).toBeTruthy();
+      expect(document.activeElement).toBe(modelsInput());
+    });
+
+    it('skips the folded chips with the arrow keys', async () => {
+      render(<ModelsField />);
+      await screen.findByRole('button', { name: 'Show 3 more' });
+      const user = userEvent.setup();
+
+      await user.click(modelsInput());
+      await user.keyboard('{Escape}{ArrowLeft}');
+      // The last chip shown, not the last chip picked.
+      expect(document.activeElement?.textContent).toBe('Echo');
+
+      await user.keyboard('{ArrowLeft}');
+      expect(document.activeElement?.textContent).toBe('Delta');
+
+      await user.keyboard('{ArrowRight}{ArrowRight}');
+      expect(document.activeElement).toBe(modelsInput());
+    });
+
+    it('moves focus to the chip that takes its place when Backspace removes the last chip shown', async () => {
+      render(<ModelsField />);
+      await screen.findByRole('button', { name: 'Show 3 more' });
+      const user = userEvent.setup();
+
+      await user.click(modelsInput());
+      await user.keyboard('{Escape}{ArrowLeft}{Backspace}');
+
+      await waitFor(() => expect(document.activeElement?.textContent).toBe('Foxtrot'));
+      expect(more().textContent).toContain('+2 more');
+      expect(screen.queryByRole('button', { name: 'Remove Echo', hidden: true })).toBeNull();
+    });
+
+    it("shows each chip's icon before its label, keeping the × named for the label", () => {
+      render(<ModelsField initial={models.slice(0, 1)} />);
+
+      const chip = screen.getByTestId('alpha-logo').closest('[data-slot=combobox-chip]');
+      expect(chip?.firstElementChild?.contains(screen.getByTestId('alpha-logo'))).toBe(true);
+      expect(chip?.textContent).toBe('Alpha');
+      expect(screen.getByRole('button', { name: 'Remove Alpha' })).toBeTruthy();
     });
   });
 

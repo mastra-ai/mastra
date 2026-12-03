@@ -2,6 +2,7 @@
 // built on Base UI like theirs, styled with our design system. The root is `ComboboxRoot` because
 // `Combobox` is the options-driven component in combobox.tsx.
 import { Combobox as BaseCombobox } from '@base-ui/react/combobox';
+import { useDirection } from '@base-ui/react/direction-provider';
 import * as React from 'react';
 import { comboboxItemClass, comboboxStyles, comboboxTriggerClass } from './combobox-styles';
 import type { ComboboxVariant } from './combobox-styles';
@@ -370,15 +371,32 @@ function ComboboxSeparator({ className, ...props }: BaseCombobox.Separator.Props
   );
 }
 
+/** A chip's look: 22px tall, 8px from the left edge to the text. Text in the controls' role (`text-label`). */
+const chipClass = 'flex h-5.5 items-center rounded-full bg-fill pl-2 text-label text-foreground';
+
+type ComboboxChipsProps = BaseCombobox.InputGroup.Props & {
+  /**
+   * At most this many lines of chips, 3 by default. The chips past them fold into a "+N more" chip at the end of
+   * the last line, which opens the list; the input stays after it. `Infinity` shows every chip.
+   */
+  maxLines?: number;
+};
+
 /**
  * Multi-select field: chips for the picked items, then ComboboxChipsInput. The chips and input wrap
  * inside their own area so the chevron keeps its place on the first row. While the field is one
  * line it keeps the pill shape of every other field; once chips wrap it takes the Textarea corner.
+ * Past `maxLines` lines, the rest of the chips fold into "+N more".
  */
-function ComboboxChips({ className, children, 'aria-label': ariaLabel, ...props }: BaseCombobox.InputGroup.Props) {
+function ComboboxChips({ className, children, 'aria-label': ariaLabel, maxLines = 3, ...props }: ComboboxChipsProps) {
   // On the inner chips area, so a caller's `ref` reaches the field without merging refs.
   const chipsRef = React.useRef<HTMLDivElement>(null);
+  const moreSizerRef = React.useRef<HTMLSpanElement>(null);
   const [multiline, setMultiline] = React.useState(false);
+  const [chipCount, setChipCount] = React.useState(0);
+  const [hiddenCount, setHiddenCount] = React.useState(0);
+  const moreLabelId = React.useId();
+  const [previousKey, nextKey] = useDirection() === 'rtl' ? ['ArrowRight', 'ArrowLeft'] : ['ArrowLeft', 'ArrowRight'];
 
   React.useLayoutEffect(() => {
     const field = chipsRef.current?.parentElement;
@@ -391,6 +409,91 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, ...props 
     observer.observe(field);
     return () => observer.disconnect();
   }, []);
+
+  // Folds the chips past `maxLines` lines. Measured when the area or a chip resizes and when chips come and go, not
+  // on every render. The chips are whatever the caller renders, so they're read from the DOM by their slot.
+  React.useLayoutEffect(() => {
+    const area = chipsRef.current;
+    if (!area) return;
+    const slotted = (slot: string) =>
+      Array.from(area.children).filter(
+        (child): child is HTMLElement => child instanceof HTMLElement && child.dataset.slot === slot,
+      );
+    const measure = () => {
+      const chips = slotted('combobox-chip');
+      const [input] = slotted('combobox-chip-input');
+      const visible = visibleChipCount({
+        widths: chips.map(chip => chip.getBoundingClientRect().width),
+        lineWidth: area.clientWidth,
+        gap: parseFloat(getComputedStyle(area).columnGap) || 0,
+        maxLines,
+        moreWidth: moreSizerRef.current?.getBoundingClientRect().width ?? 0,
+        inputWidth: input ? parseFloat(getComputedStyle(input).minWidth) || 0 : 0,
+      });
+      chips.forEach((chip, index) => {
+        const hidden = index >= visible;
+        chip.toggleAttribute('data-overflow', hidden);
+        // Out of reach too: no pointer, no focus, not read out.
+        chip.inert = hidden;
+      });
+      setChipCount(chips.length);
+      setHiddenCount(chips.length - visible);
+    };
+    // No observer (e.g. jsdom in tests): every chip shows.
+    if (typeof ResizeObserver === 'undefined') return;
+    // Observing reports each element's size right away, so this also measures the first time.
+    const resizeObserver = new ResizeObserver(measure);
+    const observe = () => {
+      resizeObserver.disconnect();
+      resizeObserver.observe(area);
+      if (moreSizerRef.current) resizeObserver.observe(moreSizerRef.current);
+      slotted('combobox-chip').forEach(chip => resizeObserver.observe(chip));
+    };
+    const mutationObserver = new MutationObserver(() => {
+      observe();
+      measure();
+    });
+    mutationObserver.observe(area, { childList: true });
+    observe();
+    return () => {
+      mutationObserver.disconnect();
+      resizeObserver.disconnect();
+    };
+  }, [maxLines]);
+
+  // Base UI moves between chips by index, hidden ones included; focus skips them instead.
+  function skipHiddenChips(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (hiddenCount === 0) return;
+    const area = event.currentTarget;
+    const input = area.querySelector(':scope > [data-slot=combobox-chip-input]');
+    const shown = area.querySelectorAll(':scope > [data-slot=combobox-chip]:not([data-overflow])');
+    const lastShown = shown.item(shown.length - 1);
+    const { key, target } = event;
+    if (target === input && input instanceof HTMLInputElement && key === previousKey && input.selectionStart === 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (lastShown instanceof HTMLElement) lastShown.focus();
+    } else if (target === lastShown && key === nextKey && input instanceof HTMLElement) {
+      event.preventDefault();
+      event.stopPropagation();
+      input.focus();
+    } else if (
+      target instanceof HTMLElement &&
+      target.dataset.slot === 'combobox-chip' &&
+      /^(Backspace|Delete)$/.test(key)
+    ) {
+      // Removing a chip focuses the one that takes its place, which was folded until the chips are measured again,
+      // so focus would drop to the page. Then it goes to that chip once shown, or the last one shown. A task, not a
+      // microtask: Base UI's handler runs in React's bubble listener, after a microtask queued here would.
+      const index = Array.prototype.indexOf.call(shown, target);
+      setTimeout(() => {
+        if (area.contains(document.activeElement)) return;
+        const nowShown = area.querySelectorAll(':scope > [data-slot=combobox-chip]:not([data-overflow])');
+        const next = nowShown.item(Math.min(index, nowShown.length - 1)) ?? input;
+        if (next instanceof HTMLElement) next.focus();
+      });
+    }
+  }
 
   // Chips inside an InputGroup, like Base UI's multi-select example: the popup anchors to the group.
   return (
@@ -409,8 +512,34 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, ...props 
       {...props}
     >
       {/* The label names the chips toolbar, as it did when Chips was the outer element. */}
-      <BaseCombobox.Chips ref={chipsRef} aria-label={ariaLabel} className="flex min-w-0 flex-1 flex-wrap gap-[3px]">
+      <BaseCombobox.Chips
+        ref={chipsRef}
+        aria-label={ariaLabel}
+        onKeyDownCapture={skipHiddenChips}
+        className={cn(
+          'relative flex min-w-0 flex-1 flex-wrap gap-[3px]',
+          // Folded chips leave the flow but keep their size for measuring; the input goes after "+N more".
+          '[&>[data-overflow]]:invisible [&>[data-overflow]]:absolute [&>[data-slot=combobox-chip-input]]:order-1',
+        )}
+      >
         {children}
+        {/* Stays mounted (hidden at 0) so it never unregisters the field's chevron as Base UI's trigger. */}
+        <BaseCombobox.Trigger
+          data-slot="combobox-chips-more"
+          hidden={hiddenCount === 0}
+          // Its own name: otherwise Base UI names it after the field's label.
+          aria-labelledby={moreLabelId}
+          className={cn(chipClass, 'cursor-pointer pr-2 text-muted-foreground not-data-disabled:hover:text-foreground')}
+        >
+          +{hiddenCount} more
+          <span id={moreLabelId} className="sr-only">
+            Show {hiddenCount} more
+          </span>
+        </BaseCombobox.Trigger>
+        {/* Sized for the most "+N more" can say, so the fold leaves it room before it shows. */}
+        <span ref={moreSizerRef} aria-hidden className={cn(chipClass, 'invisible absolute pr-2')}>
+          +{chipCount} more
+        </span>
       </BaseCombobox.Chips>
       {/* Same height as a chip, so the chevron centers on the first row. */}
       <span className="flex h-5.5 shrink-0 items-center">
@@ -420,25 +549,78 @@ function ComboboxChips({ className, children, 'aria-label': ariaLabel, ...props 
   );
 }
 
+/**
+ * How many chips fit in `maxLines` lines with "+N more" (when some are left out) and the input's minimum width
+ * after them, laid out as flex-wrap does: each goes on the current line if it fits, else starts the next.
+ */
+function visibleChipCount({
+  widths,
+  lineWidth,
+  gap,
+  maxLines,
+  moreWidth,
+  inputWidth,
+}: {
+  widths: number[];
+  lineWidth: number;
+  gap: number;
+  maxLines: number;
+  moreWidth: number;
+  inputWidth: number;
+}) {
+  // Not laid out (a hidden tab, jsdom): show every chip.
+  if (lineWidth <= 0) return widths.length;
+  const fits = (count: number) => {
+    let line = 1;
+    let x = 0;
+    const place = (width: number) => {
+      if (x === 0) x = width;
+      else if (x + gap + width <= lineWidth) x += gap + width;
+      else {
+        line += 1;
+        x = width;
+      }
+    };
+    widths.slice(0, count).forEach(place);
+    if (count < widths.length) place(moreWidth);
+    place(inputWidth);
+    return line <= maxLines;
+  };
+  let count = widths.length;
+  while (count > 0 && !fits(count)) count -= 1;
+  return count;
+}
+
+type ComboboxChipProps = BaseCombobox.Chip.Props & {
+  showRemove?: boolean;
+  /** Before the label, e.g. a logo or avatar: a 14px slot, 4px from the chip's round end and from the label. */
+  icon?: React.ReactNode;
+};
+
 /** One picked item inside ComboboxChips. The × (or Backspace in the input) removes it. */
-function ComboboxChip({
-  className,
-  children,
-  showRemove = true,
-  ...props
-}: BaseCombobox.Chip.Props & { showRemove?: boolean }) {
+function ComboboxChip({ className, children, showRemove = true, icon, ...props }: ComboboxChipProps) {
   return (
     <BaseCombobox.Chip
       data-slot="combobox-chip"
       className={cn(
         // 8px from the left edge to the text, 6px from the text to the ×'s ink, 8px from the ink to
-        // the right edge. Text in the controls' role (`text-label`), like the field value.
-        'flex h-5.5 items-center rounded-full bg-fill pl-2 text-label text-foreground',
+        // the right edge.
+        chipClass,
         !showRemove && 'pr-2',
         className,
       )}
       {...props}
     >
+      {/* The chip keeps its own padding; the slot pulls itself 4px toward the round end. */}
+      {icon ? (
+        <span
+          data-slot="combobox-chip-icon"
+          aria-hidden
+          className="mr-1 -ml-1 flex size-icon-xs shrink-0 items-center justify-center [&>svg]:size-full"
+        >
+          {icon}
+        </span>
+      ) : null}
       {children}
       {showRemove ? (
         <BaseCombobox.ChipRemove
@@ -478,7 +660,7 @@ function ComboboxChipsInput({ className, onFocus, ...props }: BaseCombobox.Input
   );
 }
 
-export type { ComboboxTriggerProps, ComboboxInputProps, ComboboxContentProps };
+export type { ComboboxTriggerProps, ComboboxInputProps, ComboboxContentProps, ComboboxChipsProps, ComboboxChipProps };
 
 export {
   ComboboxRoot,
