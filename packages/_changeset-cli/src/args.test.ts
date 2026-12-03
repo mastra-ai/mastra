@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseArguments } from './args.js';
+import { parseArguments, parseBackportArguments } from './args.js';
 
 describe('parseArguments', () => {
   it('reads messages, prompts and repeated bump flags', () => {
@@ -48,6 +48,22 @@ describe('parseArguments', () => {
     expect(parseArguments(['--message=-leading dash']).message).toBe('-leading dash');
     expect(parseArguments(['-m', '-']).message).toBe('-');
     expect(parseArguments(['-m', '-1 fewer bug']).message).toBe('-1 fewer bug');
+  });
+});
+
+describe('parseBackportArguments', () => {
+  it.each([
+    [['123'], false],
+    [['123', '--continue'], true],
+    [['123', '--continue=true'], true],
+    [['123', '--continue=false'], false],
+    [['123', '--continue', '--continue=false'], false],
+    [['123', '--continue=false', '--continue'], true],
+    [['123', '--no-continue'], false],
+  ])('%j sets continue to %s', (args, expected) => {
+    const { values, positionals } = parseBackportArguments(args);
+    expect(values.continue).toBe(expected);
+    expect(positionals).toEqual(['123']);
   });
 });
 

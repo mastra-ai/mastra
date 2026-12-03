@@ -53,3 +53,20 @@ export function parseArguments(args: string[]): CliArgs {
     patch: stringValues('patch', values.patch),
   };
 }
+
+export function parseBackportArguments(args: string[]) {
+  // Citty accepted explicit boolean values; map them onto flags so the last occurrence still wins.
+  const normalized = args.map(arg =>
+    arg === '--continue=true' ? '--continue' : arg === '--continue=false' ? '--no-continue' : arg,
+  );
+  return parseArgs({
+    args: normalized,
+    options: {
+      continue: { type: 'boolean', default: false },
+      help: { type: 'boolean', short: 'h', default: false },
+      version: { type: 'boolean', short: 'v', default: false },
+    },
+    allowPositionals: true,
+    allowNegative: true,
+  });
+}
