@@ -9,6 +9,8 @@ import { ObservabilitySavedViews } from '../observability-saved-views';
 import { SavedViewsProvider } from '../saved-views-provider';
 import type { SavedViewRecord } from '../saved-views-source';
 import { SAVED_VIEW_TOO_LARGE_MESSAGE } from '../use-hosted-saved-views';
+import { useObservabilitySavedViews } from '../use-observability-saved-views';
+import type { UseObservabilitySavedViewsArgs } from '../use-observability-saved-views';
 import { createInMemorySavedViewsSource } from './fixtures/in-memory-source';
 import type { InMemorySavedViewsSource } from './fixtures/in-memory-source';
 import { LogsSavedViews } from '@/domains/logs/components/logs-saved-views';
@@ -17,6 +19,20 @@ import { applyTracePropertyFilterTokens } from '@/domains/traces/trace-filters';
 import type { SetURLSearchParamsLike } from '@/lib/sort/use-url-sort';
 import { renderWithProviders } from '@/test/render';
 import { SearchParamsHost } from '@/test/search-params-host';
+
+/** The logs page's bar, as its host mounts it. */
+function LogsBar(urlState: Omit<UseObservabilitySavedViewsArgs, 'page'>) {
+  const views = useObservabilitySavedViews({ page: 'logs', ...urlState });
+  if (!views) return null;
+  return <LogsSavedViews views={views} />;
+}
+
+/** A host: it loads the page's saved views from the store above it, and shows the bar once it has them. */
+function SavedViewsBar(args: UseObservabilitySavedViewsArgs) {
+  const views = useObservabilitySavedViews(args);
+  if (!views) return null;
+  return <ObservabilitySavedViews page={args.page} views={views} />;
+}
 
 /** The bar as a page mounts it, with the traces column picker when the page has columns. */
 function Page({
@@ -35,7 +51,7 @@ function Page({
     <SearchParamsHost initial={initial}>
       {urlState => (
         <>
-          <ObservabilitySavedViews
+          <SavedViewsBar
             page={page}
             {...urlState}
             columns={withColumns ? columns : undefined}
@@ -134,11 +150,9 @@ describe('ObservabilitySavedViews', () => {
     window.localStorage.clear();
   });
 
-  it('renders nothing without a SavedViewsProvider', () => {
+  it('loads no saved views without a SavedViewsProvider', () => {
     renderWithProviders(
-      <SearchParamsHost initial="">
-        {urlState => <ObservabilitySavedViews page="traces" {...urlState} />}
-      </SearchParamsHost>,
+      <SearchParamsHost initial="">{urlState => <SavedViewsBar page="traces" {...urlState} />}</SearchParamsHost>,
     );
     expect(screen.queryByRole('group', { name: 'Saved views' })).toBeNull();
   });
@@ -150,7 +164,7 @@ describe('ObservabilitySavedViews', () => {
     ]);
     renderWithProviders(
       <SavedViewsProvider source={source} queryKeyScope={['test']}>
-        <SearchParamsHost initial="">{urlState => <LogsSavedViews {...urlState} />}</SearchParamsHost>
+        <SearchParamsHost initial="">{urlState => <LogsBar {...urlState} />}</SearchParamsHost>
       </SavedViewsProvider>,
     );
 
@@ -241,7 +255,7 @@ describe('ObservabilitySavedViews', () => {
       };
       return (
         <>
-          <ObservabilitySavedViews
+          <SavedViewsBar
             page="traces"
             searchParams={searchParams}
             setSearchParams={setSearchParams}

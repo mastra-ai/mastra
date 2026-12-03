@@ -99,19 +99,7 @@
         "min": 1024
       }
     ],
-    "gpt-5.1-codex-mini": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "gpt-5.2-pro": [
-      {
-        "type": "effort",
-        "values": ["medium", "high", "xhigh"]
-      }
-    ],
-    "gemini-3-flash-preview": [
+    "gpt-5.1-codex": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
@@ -123,16 +111,10 @@
         "values": ["high"]
       }
     ],
-    "claude-sonnet-4-5-20250929": [
+    "gpt-5.1": [
       {
-        "type": "budget_tokens",
-        "min": 1024
-      }
-    ],
-    "claude-haiku-4-5-20251001": [
-      {
-        "type": "budget_tokens",
-        "min": 1024
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "gpt-5.2-codex": [
@@ -141,10 +123,22 @@
         "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "gpt-5.1": [
+    "claude-sonnet-4-5-20250929": [
+      {
+        "type": "budget_tokens",
+        "min": 1024
+      }
+    ],
+    "gemini-3-flash-preview": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high"]
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "gpt-5.2-pro": [
+      {
+        "type": "effort",
+        "values": ["medium", "high", "xhigh"]
       }
     ],
     "gpt-5-mini": [
@@ -153,10 +147,16 @@
         "values": ["minimal", "low", "medium", "high"]
       }
     ],
-    "gpt-5.2": [
+    "claude-haiku-4-5-20251001": [
+      {
+        "type": "budget_tokens",
+        "min": 1024
+      }
+    ],
+    "gpt-5-nano": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
+        "values": ["minimal", "low", "medium", "high"]
       }
     ],
     "claude-opus-4-6": [
@@ -169,10 +169,10 @@
         "min": 1024
       }
     ],
-    "gpt-5-nano": [
+    "gpt-5.2": [
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
+        "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
     "o3": [
@@ -181,7 +181,7 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "gpt-5.1-codex": [
+    "gpt-5.1-codex-mini": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]

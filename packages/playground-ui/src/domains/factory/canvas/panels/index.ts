@@ -14,6 +14,8 @@ export type {
   IntakeTestResultInfo,
   IntakeTestRuleAnswer,
   PanelAgent,
+  PanelModelPack,
+  PanelModelPacks,
   PanelPhase,
   PanelPhaseGoal,
   PanelPhaseOutcome,

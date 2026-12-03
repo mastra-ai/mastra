@@ -489,7 +489,7 @@ describe('Pending signals on connections that default to REPEATABLE READ', () =>
 
 describe('Pending signals across two processes', () => {
   const ctx = twoProcesses('races');
-  const { newThread, startRun, send, sendMany, claim, pendingIds, rowsOf } = helpers(ctx);
+  const { newThread, startRun, signalFor, send, sendMany, claim, pendingIds, rowsOf } = helpers(ctx);
 
   raceTests(ctx);
 
@@ -684,6 +684,31 @@ describe('Pending signals across two processes', () => {
     });
     expect(cancelled).toEqual([sent[3], sent[2]]);
     expect(await pendingIds(thread)).toEqual([sent[1], sent[4], sent[5]]);
+  });
+
+  // A process whose store predates queued rows clears the signal run on close without releasing
+  // them, leaving a queued row under a thread with no run.
+  it("releases a queued row left under a thread without a signal run to the next run's claim", async () => {
+    const thread = await newThread();
+    await startRun(thread);
+    const queued = signalFor(thread);
+    expect(await ctx.memory.enqueuePendingSignal({ message: queued, queued: true })).toBe('accepted');
+    await ctx.pool.query(`UPDATE "${ctx.schemaName}"."mastra_threads" SET "signalRunId" = NULL WHERE id = $1`, [
+      thread.id,
+    ]);
+    const storedThreadId = async () =>
+      (
+        await ctx.pool.query<{ threadId: string }>(
+          `SELECT thread_id AS "threadId" FROM ${ctx.messagesTable} WHERE id = $1`,
+          [queued.id],
+        )
+      ).rows.map(row => row.threadId);
+    expect(await storedThreadId()).toEqual([`mastra-queue:queued:${thread.id}`]);
+
+    const runId = await startRun(thread);
+
+    expect(await storedThreadId()).toEqual([pendingThreadOf(thread)]);
+    expect(ids(await claim(thread, runId))).toEqual([queued.id]);
   });
 });
 
