@@ -101,4 +101,86 @@ describe('importer link repair past one flush', () => {
     expect(await stillHome()).toBe(0);
     expect(await second.finish()).toMatchObject({ chain: false });
   });
+
+  it('counts the linkers a late parent move leaves waiting, and chains a run that clears them', async () => {
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'docs:$orgId': {} },
+      importers: [
+        new (class extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+          async import(_: KnowledgeImporterContext<Record<string, never>, never>) {}
+        })({ id: 'b1', target: 'docs:acme#notion' }),
+      ],
+    });
+    const host = knowledge.importers!.host;
+    const start = async () => {
+      const started = await host.startRun('b1');
+      if (started.status !== 'started') throw new Error('not started');
+      let seq = started.lastSeq;
+      const flush = async (ops: KnowledgeImporterOp[]) =>
+        host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+      const finish = () =>
+        host.finishRun({
+          runId: started.runId,
+          generation: started.generation,
+          outcome: 'succeeded',
+          backlog: false,
+          lastSeq: seq,
+        });
+      return { flush, finish };
+    };
+    const first = await start();
+    // The child arrives before its parent, so it waits at the top of the target.
+    await first.flush([{ op: 'upsert', item: { sourceId: 'child', title: 'Child', body: 'child', parent: 'parent' } }]);
+    const storage = await knowledge.getStorage();
+    const [scope] = await storage.getScopesByAddress(['docs:acme']);
+    const child = await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'child'], read: 'all' });
+    // People's pages that link to it by path: more than one flush rewrites once it moves.
+    const total = 1_050;
+    const linkers: string[] = [];
+    for (let i = 0; i < total; i++) {
+      const page = await storage.createPage({
+        parentId: scope!.id,
+        key: `h${String(i).padStart(4, '0')}`,
+        name: `Human ${i}`,
+        body: 'See [[docs:acme#notion/child]].',
+        provenance: { author: 'user:alex' },
+      });
+      await syncKnowledgePageBodyLinks(storage, page);
+      linkers.push(page.id);
+    }
+    const stillChild = async () => {
+      let n = 0;
+      for (let i = 0; i < linkers.length; i += 500) {
+        const links = await storage.listPageLinks({
+          pageIds: linkers.slice(i, i + 500),
+          read: 'all',
+          direction: 'out',
+        });
+        n += links.filter(link => link.toPageId === child!.id).length;
+      }
+      return n;
+    };
+    expect(await stillChild()).toBe(total);
+
+    // The parent arrives; this flush's settle slice moves the child under it, so its path changes.
+    const moved = await first.flush([{ op: 'upsert', item: { sourceId: 'parent', title: 'Parent', body: 'parent' } }]);
+    expect(moved).toMatchObject({ moved: 1, pending: true, linksPending: 50 });
+    expect(moved).not.toHaveProperty('fallback');
+    expect(await stillChild()).toBe(50);
+
+    expect(await first.finish()).toMatchObject({ chain: true });
+    const second = await start();
+    const settled = await second.flush([]);
+    expect(settled).toMatchObject({ pending: false });
+    expect(settled).not.toHaveProperty('linksPending');
+    expect(await stillChild()).toBe(0);
+    expect(await second.finish()).toMatchObject({ chain: false });
+  });
 });

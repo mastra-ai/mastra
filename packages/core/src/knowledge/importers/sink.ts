@@ -1293,15 +1293,18 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     // Without its folder a binding can't tell which pages wait to move under a parent, so settling
     // waits for the next flush that writes and makes the folder again.
     if (anchor) input.settle.onStart?.();
+    const deferredBefore = linksDeferred;
     const settled = anchor
       ? await settle(input.settle, anchor.page)
       : { pending: false, cursor: null, settled: 0, fromStart: false };
+    // The slice's own batched repairs (late-parent moves) may defer pages too; deferring returns the
+    // whole waiting count, those left above included.
+    const left = linksDeferred !== deferredBefore ? linksDeferred : links.left;
     result.settle = {
       ...settled,
-      // The slice's own batched repairs may defer pages too.
-      pending: settled.pending || links.left > 0,
+      pending: settled.pending || left > 0,
       settled: settled.settled + links.settled,
-      ...(links.left ? { linksPending: links.left } : {}),
+      ...(left ? { linksPending: left } : {}),
     };
   }
   return result;
