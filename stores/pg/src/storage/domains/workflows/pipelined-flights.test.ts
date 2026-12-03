@@ -27,8 +27,11 @@ type Sent = { client: PoolClient; sql: string; unanswered: number };
  * Records what each connection of `pool` is asked to send. A statement sent while an earlier one on
  * the same connection is unanswered travels in the same round trip, which only a pipelined
  * connection does. Wraps `client.query` in both its forms, since `pool.query` passes a callback.
+ *
+ * The first statement matching `failing.next` is recorded as issued, but the server gets one that
+ * fails (division by zero), so the transaction really aborts there.
  */
-function recordSent(pool: Pool): Sent[] {
+function recordSent(pool: Pool, failing: { next?: RegExp } = {}): Sent[] {
   const sent: Sent[] = [];
   pool.on('connect', client => {
     const query = client.query.bind(client) as (...args: unknown[]) => unknown;
@@ -41,6 +44,10 @@ function recordSent(pool: Pool): Sent[] {
         unanswered--;
       };
       const callback = typeof args.at(-1) === 'function' ? (args.pop() as (...a: unknown[]) => void) : undefined;
+      if (failing.next?.test(text.trim())) {
+        failing.next = undefined;
+        args.splice(0, args.length, 'SELECT 1/0');
+      }
       if (callback) {
         return query(...args, (...reply: unknown[]) => {
           answered();
@@ -145,7 +152,8 @@ describe.each([
   const schemaName = `flights_${mode}_${Date.now()}`;
   // A user-supplied pool: the store detects pipelining on the connections it checks out.
   const pool = new Pool({ connectionString, pipeline });
-  const sent = recordSent(pool);
+  const failing: { next?: RegExp } = {};
+  const sent = recordSent(pool, failing);
   const store = new PostgresStore({ id: `flights-${mode}`, pool, schemaName });
   const owners = `"${schemaName}".${TABLE_WORKFLOW_RUN_OWNERS}`;
   let workflows: WorkflowsStorage;
@@ -203,6 +211,7 @@ describe.each([
 
   beforeEach(() => {
     sent.length = 0;
+    failing.next = undefined;
   });
 
   afterAll(async () => {
@@ -838,6 +847,98 @@ describe.each([
       // Plain: BEGIN, lock, COMMIT; the two reads go with the lock only when they travel together.
       expect(trips).toEqual(expected([4, 1], 3));
       expect(await drafts(runId)).toBe(1);
+    });
+  });
+
+  // Without pipelining a flight stops at a statement the server fails, as when each statement is
+  // awaited in turn, and sends nothing behind it. Pipelined, the statements behind it are already on
+  // their way and fail with 25P02 on the server.
+  describe('a statement that fails on the server', () => {
+    /** The SQLSTATE of `error` or of an error in its `cause` chain. */
+    const sqlStateOf = (error: unknown): string | undefined => {
+      for (let current = error; current; current = (current as { cause?: unknown }).cause) {
+        const code = (current as { code?: unknown }).code;
+        if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
+      }
+      return undefined;
+    };
+    const checkpoint = (runId: string, extra: Partial<Parameters<WorkflowsStorage['writeWorkflowRunCheckpoint']>[0]>) =>
+      workflows.writeWorkflowRunCheckpoint({
+        workflowName,
+        runId,
+        header: header(runId),
+        steps: { first: succeeded('e1', 'new') },
+        state: { n: 2 },
+        ...extra,
+      });
+
+    it("stops a checkpoint's entries at a failed DELETE", async () => {
+      const runId = await storedRun({ first: succeeded('e1', 'old') });
+      failing.next = /^DELETE FROM \S*mastra_workflow_run_entries\b/;
+      sent.length = 0;
+
+      const error = await rejection(checkpoint(runId, {}));
+
+      expect(sqlStateOf(error)).toBe('22012');
+      expect(kinds(roundTrips(sent))).toEqual(
+        pipeline
+          ? [['BEGIN'], ['upsert'], ['delete', 'insert', 'COMMIT']]
+          : [['BEGIN'], ['upsert'], ['delete'], ['ROLLBACK']],
+      );
+      const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
+      expect(steps?.first).toMatchObject({ output: 'old' });
+    });
+
+    it('stops a checkpoint on a state base at a failed base lock', async () => {
+      const baseId = `base-${randomUUID()}`;
+      const { lastSeq } = (await checkpoint(baseId, { steps: {}, state: { n: 1 } }))!;
+      const runId = `run-${randomUUID()}`;
+      failing.next = /FOR KEY SHARE$/;
+      sent.length = 0;
+
+      const error = await rejection(
+        checkpoint(runId, { state: undefined, stateBase: { workflowName, runId: baseId, seq: lastSeq } }),
+      );
+
+      expect(sqlStateOf(error)).toBe('22012');
+      expect(kinds(roundTrips(sent))).toEqual(
+        pipeline ? [['BEGIN'], ['lock', 'upsert'], ['ROLLBACK']] : [['BEGIN'], ['lock'], ['ROLLBACK']],
+      );
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
+    });
+
+    it('stops dropping unused state entries at a failed entries read', async () => {
+      const runId = await storedRun();
+      await workflows.appendWorkflowRunStateDraft({ workflowName, runId, state: { n: 1 } });
+      const { lastSeq } = (await workflows.loadWorkflowRunHeader({ workflowName, runId }))!;
+      failing.next = /^SELECT seq, kind, payload/;
+      sent.length = 0;
+
+      // It logs the failure and returns.
+      await workflows.dropUnusedStateEntries({ workflowName, runId, expectedLastSeq: lastSeq });
+
+      expect(kinds(roundTrips(sent))).toEqual(
+        pipeline ? [['BEGIN', 'lock', 'read', 'read'], ['ROLLBACK']] : [['BEGIN'], ['lock'], ['read'], ['ROLLBACK']],
+      );
+    });
+
+    it("stops a run delete's DELETEs at the first one that fails", async () => {
+      const runId = await storedRun({ first: succeeded('e1') });
+      failing.next = /^DELETE FROM \S*mastra_workflow_runs\b/;
+      sent.length = 0;
+
+      const error = await rejection(workflows.deleteWorkflowRunById({ workflowName, runId, storageVersion: 2 }));
+
+      expect(sqlStateOf(error)).toBe('22012');
+      expect(kinds(roundTrips(sent))).toEqual(
+        pipeline
+          ? [
+              ['BEGIN', 'lock'],
+              ['delete', 'delete', 'COMMIT'],
+            ]
+          : [['BEGIN'], ['lock'], ['delete'], ['ROLLBACK']],
+      );
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).not.toBeNull();
     });
   });
 });

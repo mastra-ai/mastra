@@ -255,9 +255,10 @@ export interface TxClient {
    * caller (or `fn` itself) catches it.
    *
    * Without pipelining, and in a transaction with a `deadlineAt`, the statements run one after
-   * another; members behind a failing one still run and are rolled back with the transaction. The
-   * transaction's `COMMIT` or `ROLLBACK` waits for the flight, so a member that
-   * never settles holds the transaction open.
+   * another, and once one fails the statements behind it are not sent: they fail with its error, as
+   * when each statement is awaited in turn. On a pipelined connection they are already on their way
+   * and fail on the server with `25P02`. The transaction's `COMMIT` or `ROLLBACK` waits for the
+   * flight, so a member that never settles holds the transaction open.
    *
    * With `commit: true` the flight sends `COMMIT` behind its statements and ends the transaction;
    * see {@link FlightOptions.commit}.
@@ -814,11 +815,33 @@ export class TransactionClient implements TxClient {
       if ('error' in checked) throw this.#refuse(checked.error);
       values = checked.values;
     }
-    const result = flight?.direct
-      ? this.#send(query, values).then(queryResult => read(queryResult, query))
-      : this.#enqueue(async () => read(await this.#run(query, values, trusted), query));
+    let result: Promise<T>;
+    if (flight?.direct) result = this.#send(query, values).then(queryResult => read(queryResult, query));
+    else if (flight) result = this.#enqueue(() => this.#runFlightMember(flight, query, values, read, trusted));
+    else result = this.#enqueue(async () => read(await this.#run(query, values, trusted), query));
     flight?.statements.push(result);
     return result;
+  }
+
+  /**
+   * A member of a flight that runs one statement at a time. Once a member failed, the ones behind it
+   * are not sent and fail with the same error, as when the statements are awaited one by one: sent,
+   * they would only fail with `25P02` inside the aborted transaction.
+   */
+  async #runFlightMember<T>(
+    flight: Flight,
+    query: string,
+    values: QueryValues | undefined,
+    read: (result: QueryResult, query: string) => T,
+    trusted: boolean,
+  ): Promise<T> {
+    if (flight.failure) throw flight.failure.error;
+    try {
+      return read(await this.#run(query, values, trusted), query);
+    } catch (error) {
+      flight.failure ??= { error };
+      throw error;
+    }
   }
 
   none(query: string, values?: QueryValues): Promise<null> {
@@ -972,7 +995,14 @@ export class TransactionClient implements TxClient {
 }
 
 /** A flight in progress: whether it still takes statements, how they are sent, and the ones it issued. */
-type Flight = { accepting: boolean; direct: boolean; commit: boolean; statements: Promise<unknown>[] };
+type Flight = {
+  accepting: boolean;
+  direct: boolean;
+  commit: boolean;
+  statements: Promise<unknown>[];
+  /** The first member statement that failed, when the flight runs one statement at a time. */
+  failure?: { error: unknown };
+};
 
 /** The server's reply to a commit flight's `COMMIT`, or the error sending it failed with. */
 type CommitReply = { result: QueryResult } | { error: unknown };
