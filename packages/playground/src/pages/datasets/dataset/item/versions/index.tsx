@@ -134,7 +134,7 @@ function ComparedVersionsView({
   const columns = { datasetId, versions, leftVersion, rightNumber };
   const rightSelect = <CompareSelect versions={versions} value={rightNumber} leftVersion={leftVersion} />;
 
-  if (right.isLoading) {
+  if (right.isPending) {
     return (
       <DatasetItemVersionsPageLayout
         breadcrumbs={breadcrumbs}
@@ -204,7 +204,7 @@ function ItemVersionsRoute({ datasetId, itemId }: { datasetId: string; itemId: s
   ];
   const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
 
-  if (versions.isLoading) {
+  if (versions.isPending) {
     const loadingSide = (label: string) => (
       <DatasetItemVersionsPageLayout.Side
         select={<DatasetItemVersionsPageLayout.VersionSelectSkeleton label={label} />}
@@ -220,7 +220,7 @@ function ItemVersionsRoute({ datasetId, itemId }: { datasetId: string; itemId: s
       />
     );
   }
-  if (versions.error || !versions.data) {
+  if (versions.error && !versions.data) {
     return (
       <DatasetItemVersionsPageLayout
         breadcrumbs={breadcrumbs}
@@ -231,6 +231,7 @@ function ItemVersionsRoute({ datasetId, itemId }: { datasetId: string; itemId: s
       />
     );
   }
+  if (!versions.data) return null;
 
   // The URL is the source of truth; fall back to the latest when it names no known version.
   const leftVersion = versions.data.find(version => version.datasetVersion === selectedVersion) ?? versions.data[0];

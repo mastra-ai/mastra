@@ -1,11 +1,10 @@
-// @vitest-environment jsdom
 import type { DatasetItem, DatasetRecord, MastraClient } from '@mastra/client-js';
+import type { DatasetCopyProgress } from '@mastra/playground-ui/domains/datasets';
 import { act } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
-import { buildDataset, buildDatasetItem } from '../../components/__tests__/fixtures/datasets';
-import type { DatasetCopyProgress } from '../../utils/dataset-item-copy';
 import { useDatasetItemsCopy } from '../use-dataset-items-copy';
+import { buildDataset, buildDatasetItem } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { server } from '@/test/msw-server';
 import { renderHookWithProviders, TEST_BASE_URL } from '@/test/render';
 

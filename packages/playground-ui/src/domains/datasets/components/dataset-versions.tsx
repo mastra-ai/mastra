@@ -6,7 +6,7 @@ import { Combobox } from '@/ds/components/Combobox';
 import { formatDate } from '@/utils/date-format';
 
 export interface DatasetVersionsProps extends PickerTriggerProps {
-  /** The dataset's versions, newest first, as the host loaded them (`useAllDatasetVersions`). */
+  /** The dataset's versions, newest first, as the host loaded them (e.g. with `useAllDatasetVersions` from `@mastra/react/hooks/datasets`). */
   versions: DatasetVersion[];
   /** The pinned version; undefined means the latest. */
   value?: number;

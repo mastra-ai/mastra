@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
+import { useAgents } from '@mastra/react/hooks/agents';
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DatasetsFilters } from '../datasets-filter-bar';
 import { DatasetsToolbar } from '../datasets-toolbar';
-import { useTargetFilterFields } from '@/domains/datasets/hooks/use-target-filter-fields';
+import { targetFilterFields } from '@/domains/datasets/utils/target-filter-fields';
 import {
   agents,
   noProcessors,
@@ -42,7 +43,8 @@ const tagOptions = [
 
 /** The toolbar as a host renders it: the host loads the target fields and hands them over. */
 function StudioToolbar({ filters }: { filters: DatasetsFilters }) {
-  const targetFields = useTargetFilterFields(filters.targetType);
+  const { data: agents } = useAgents({ queryOptions: { enabled: filters.targetType === 'agent' } });
+  const targetFields = targetFilterFields(filters.targetType, { agents });
   return (
     <DatasetsToolbar filters={filters} onFiltersChange={vi.fn()} tagOptions={tagOptions} targetFields={targetFields} />
   );

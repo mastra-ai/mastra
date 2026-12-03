@@ -6,12 +6,12 @@ import {
   CSVImportDialog,
   CreateDatasetFromItemsDialog,
   JSONImportDialog,
-  useDatasetItemsCopy,
   useItemSelection,
 } from '@mastra/playground-ui/domains/datasets';
 import { useDatasetMutations, useDatasets } from '@mastra/react/hooks/datasets';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import { useDatasetItemsCopy } from '../../hooks/use-dataset-items-copy';
 import { DatasetItemsBody } from './dataset-items-body';
 
 /** Copies items to another dataset: it lists the datasets the items can go to and adds the copies. */
@@ -30,10 +30,11 @@ function CopyItemsDialog({
     if (!open) onClose();
   };
 
-  if (datasets.isLoading) return <AddItemsToDatasetDialogSkeleton open onOpenChange={onOpenChange} />;
-  if (!datasets.data) {
+  if (datasets.isPending) return <AddItemsToDatasetDialogSkeleton open onOpenChange={onOpenChange} />;
+  if (datasets.error && !datasets.data) {
     return <AddItemsToDatasetDialogError open onOpenChange={onOpenChange} onRetry={() => void datasets.refetch()} />;
   }
+  if (!datasets.data) return null;
   return (
     <AddItemsToDatasetDialog
       open

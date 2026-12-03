@@ -7,7 +7,7 @@ import { Txt } from '@/ds/components/Txt';
 import { formatDate } from '@/utils/date-format';
 
 export interface DatasetCompareVersionToolbarProps {
-  /** The dataset's versions, as the host loaded them (`useAllDatasetVersions`). */
+  /** The dataset's versions, as the host loaded them (e.g. with `useAllDatasetVersions` from `@mastra/react/hooks/datasets`). */
   versions: DatasetVersion[];
   versionA?: string;
   versionB?: string;

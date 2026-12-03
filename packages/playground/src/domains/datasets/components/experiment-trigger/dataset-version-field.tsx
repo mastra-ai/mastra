@@ -1,11 +1,6 @@
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
-import {
-  DatasetVersions,
-  DatasetVersionsError,
-  DatasetVersionsSkeleton,
-  useAllDatasetVersions,
-} from '@mastra/playground-ui/domains/datasets';
-import { useDataset } from '@mastra/react/hooks/datasets';
+import { DatasetVersions, DatasetVersionsError, DatasetVersionsSkeleton } from '@mastra/playground-ui/domains/datasets';
+import { useAllDatasetVersions, useDataset } from '@mastra/react/hooks/datasets';
 import type { FieldPopupContainer } from './experiment-trigger-options';
 
 /** Versions are numbered from 1, so a current version above 1 means there are older ones to pick. */
@@ -23,10 +18,10 @@ export interface DatasetVersionFieldProps {
 
 /** The version picker of the field: it loads the dataset's versions and picks the picker's state. */
 function VersionPicker({ datasetId, version, onVersionChange, container }: DatasetVersionFieldProps) {
-  const { data, isLoading, error } = useAllDatasetVersions({ datasetId });
+  const { data, isPending, error } = useAllDatasetVersions({ datasetId });
 
-  if (isLoading) return <DatasetVersionsSkeleton container={container} />;
-  if (error) return <DatasetVersionsError container={container} />;
+  if (isPending) return <DatasetVersionsSkeleton container={container} />;
+  if (error && !data) return <DatasetVersionsError container={container} />;
   if (!data) return null;
   return <DatasetVersions versions={data} value={version} onValueChange={onVersionChange} container={container} />;
 }

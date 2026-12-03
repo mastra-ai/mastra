@@ -10,7 +10,6 @@ import {
   DatasetSchemaDialog,
   DeleteDatasetDialog,
   DuplicateDatasetDialog,
-  useDatasetItemsCopy,
   useDatasetItemsUrlState,
 } from '@mastra/playground-ui/domains/datasets';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
@@ -24,6 +23,7 @@ import { StudioAddDatasetItemDialog } from '@/domains/datasets/components/add-da
 import { DatasetItemsSection } from '@/domains/datasets/components/dataset-page/dataset-items-section';
 import { DatasetTagsField } from '@/domains/datasets/components/dataset-page/dataset-tags-field';
 import { DatasetItemSidePanel } from '@/domains/datasets/components/items/dataset-item-side-panel';
+import { useDatasetItemsCopy } from '@/domains/datasets/hooks/use-dataset-items-copy';
 import { datasetCrumb, datasetVersionCrumb, navCrumb } from '@/domains/navigation/crumbs';
 
 const crumbs = [navCrumb('/datasets'), datasetCrumb, datasetVersionCrumb];
@@ -126,17 +126,17 @@ function LoadedDatasetPage({ dataset }: { dataset: DatasetRecord }) {
 
 /** Loads the dataset and picks what the page shows for each state. */
 function DatasetRoute({ datasetId }: { datasetId: string }) {
-  const { data: dataset, isLoading, error } = useDataset({ datasetId });
+  const { data: dataset, isPending, error } = useDataset({ datasetId });
   const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
 
-  if (isLoading) {
+  if (isPending) {
     return (
       <DatasetPageLayout title="Dataset" breadcrumbs={breadcrumbs}>
         <DatasetItemsLayout list={<DatasetItems.ListSkeleton />} />
       </DatasetPageLayout>
     );
   }
-  if (error) {
+  if (error && !dataset) {
     return (
       <DatasetPageLayout title="Dataset" breadcrumbs={breadcrumbs}>
         <DatasetPageError error={error} datasetId={datasetId} datasetsHref="/datasets" />

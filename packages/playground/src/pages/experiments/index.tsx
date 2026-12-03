@@ -1,6 +1,5 @@
 import type { DatasetExperiment, DatasetRecord } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
-import { useTargetFilterFields } from '@mastra/playground-ui/domains/datasets';
 import {
   ExperimentsList,
   ExperimentsPageError,
@@ -33,6 +32,7 @@ import {
 import { useExperimentsFilters } from '@/domains/experiments/hooks/use-experiments-filters';
 import { useTargetRegistries } from '@/domains/experiments/hooks/use-target-registries';
 import { navCrumb } from '@/domains/navigation/crumbs';
+import { useTargetFilterFields } from '@/domains/shared/hooks/use-target-filter-fields';
 
 const crumbs = [navCrumb('/experiments')];
 const EXPERIMENTS_SORT_KEYS = ['createdAt', 'status'] as const;
@@ -182,24 +182,24 @@ function ExperimentsPageContent({ onRunExperiment }: { onRunExperiment: () => vo
     />
   );
 
-  if (experiments.error) {
+  if (experiments.isPending || datasets.isPending) {
+    return (
+      <ExperimentsPageLayout breadcrumbs={breadcrumbs} headerActions={runButton} toolbar={toolbar}>
+        <ExperimentsList.Skeleton showUsage={supportsMetrics} />
+      </ExperimentsPageLayout>
+    );
+  }
+  if (experiments.error && !experiments.data) {
     return (
       <ExperimentsPageLayout breadcrumbs={breadcrumbs}>
         <ExperimentsPageError error={experiments.error} />
       </ExperimentsPageLayout>
     );
   }
-  if (datasets.error) {
+  if (datasets.error && !datasets.data) {
     return (
       <ExperimentsPageLayout breadcrumbs={breadcrumbs}>
         <ExperimentsPageError error={datasets.error} resource="datasets" />
-      </ExperimentsPageLayout>
-    );
-  }
-  if (experiments.isLoading || datasets.isLoading) {
-    return (
-      <ExperimentsPageLayout breadcrumbs={breadcrumbs} headerActions={runButton} toolbar={toolbar}>
-        <ExperimentsList.Skeleton showUsage={supportsMetrics} />
       </ExperimentsPageLayout>
     );
   }

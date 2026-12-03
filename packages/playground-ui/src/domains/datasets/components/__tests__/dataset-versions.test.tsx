@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
+import { useAllDatasetVersions } from '@mastra/react/hooks/datasets';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { DatasetVersions, DatasetVersionsSkeleton } from '../dataset-versions';
 import { datasetVersionsResponse } from './fixtures/dataset-versions';
-import { useAllDatasetVersions } from '@/domains/datasets/hooks/use-all-dataset-versions';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -44,8 +44,9 @@ type Props = Omit<ComponentProps<typeof DatasetVersions>, 'versions'>;
 
 /** The picker as a host renders it: the host loads the versions, then hands them over. */
 function StudioDatasetVersions(props: Props) {
-  const { data, isLoading } = useAllDatasetVersions({ datasetId: 'dataset-1' });
-  if (isLoading || !data) return <DatasetVersionsSkeleton />;
+  const { data, isPending } = useAllDatasetVersions({ datasetId: 'dataset-1' });
+  if (isPending) return <DatasetVersionsSkeleton />;
+  if (!data) return null;
   return <DatasetVersions {...props} versions={data} />;
 }
 

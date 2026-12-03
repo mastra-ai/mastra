@@ -30,23 +30,24 @@ function EditDatasetFormSection({ dataset, onDone }: { dataset: DatasetRecord; o
 /** Loads the dataset and picks what the edit page shows for each state. */
 function EditDatasetRoute({ datasetId }: { datasetId: string }) {
   const navigate = useNavigate();
-  const { data: dataset, isLoading, error } = useDataset({ datasetId });
+  const { data: dataset, isPending, error } = useDataset({ datasetId });
   const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
 
-  if (isLoading) {
+  if (isPending) {
     return (
       <EditDatasetPageLayout breadcrumbs={breadcrumbs} name={<EditDatasetPageLayout.NameSkeleton />}>
         <EditDatasetPageLayout.FormSkeleton />
       </EditDatasetPageLayout>
     );
   }
-  if (error || !dataset) {
+  if (error && !dataset) {
     return (
       <EditDatasetPageLayout breadcrumbs={breadcrumbs} name={datasetId}>
         <DatasetPageError error={error} datasetId={datasetId} datasetsHref="/datasets" />
       </EditDatasetPageLayout>
     );
   }
+  if (!dataset) return null;
   return (
     <EditDatasetPageLayout breadcrumbs={breadcrumbs} name={dataset.name}>
       <EditDatasetFormSection dataset={dataset} onDone={() => void navigate(`/datasets/${datasetId}`)} />

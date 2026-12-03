@@ -6,9 +6,8 @@ import {
   DatasetCompareVersionsListSkeleton,
   DatasetVersionsPageLayout,
   LoadError,
-  useAllDatasetVersions,
 } from '@mastra/playground-ui/domains/datasets';
-import { useDataset, useDatasetItems } from '@mastra/react/hooks/datasets';
+import { useAllDatasetVersions, useDataset, useDatasetItems } from '@mastra/react/hooks/datasets';
 import { useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { datasetCrumb, navCrumb } from '@/domains/navigation/crumbs';
@@ -24,9 +23,9 @@ const parseVersionIds = (value: string | null) =>
 
 /** The header: it loads the dataset to name it. */
 function VersionsHeader({ datasetId, versionCount }: { datasetId: string; versionCount: number }) {
-  const { data: dataset, isLoading } = useDataset({ datasetId });
+  const { data: dataset, isPending } = useDataset({ datasetId });
   const datasetHref = `/datasets/${datasetId}`;
-  if (isLoading) return <DatasetVersionsPageLayout.HeaderSkeleton datasetHref={datasetHref} />;
+  if (isPending) return <DatasetVersionsPageLayout.HeaderSkeleton datasetHref={datasetHref} />;
   return (
     <DatasetVersionsPageLayout.Header
       datasetName={dataset?.name || datasetId.slice(0, 8)}
@@ -39,10 +38,11 @@ function VersionsHeader({ datasetId, versionCount }: { datasetId: string; versio
 /** The version pickers: they load the dataset's versions. */
 function VersionsToolbar({ datasetId, versionA, versionB }: { datasetId: string; versionA: number; versionB: number }) {
   const [, setSearchParams] = useSearchParams();
-  const { data: versions, error, refetch } = useAllDatasetVersions({ datasetId });
+  const { data: versions, isPending, error, refetch } = useAllDatasetVersions({ datasetId });
+  if (isPending) return <DatasetCompareVersionToolbarSkeleton />;
   // A later page that fails keeps the versions loaded before it.
-  if (!versions && error) return <DatasetCompareVersionToolbarError onRetry={() => void refetch()} />;
-  if (!versions) return <DatasetCompareVersionToolbarSkeleton />;
+  if (error && !versions) return <DatasetCompareVersionToolbarError onRetry={() => void refetch()} />;
+  if (!versions) return null;
   return (
     <DatasetCompareVersionToolbar
       versions={versions}
@@ -66,10 +66,13 @@ function VersionsToolbar({ datasetId, versionA, versionB }: { datasetId: string;
 function VersionsList({ datasetId, versionA, versionB }: { datasetId: string; versionA: number; versionB: number }) {
   const itemsA = useDatasetItems({ datasetId, version: versionA });
   const itemsB = useDatasetItems({ datasetId, version: versionB });
-  const error = itemsA.error ?? itemsB.error;
 
-  if (error) return <LoadError error={error} resource="datasets" title="Failed to load items" variant="fill" />;
-  if (itemsA.isLoading || itemsB.isLoading) return <DatasetCompareVersionsListSkeleton />;
+  if (itemsA.isPending || itemsB.isPending) return <DatasetCompareVersionsListSkeleton />;
+  // Only a failed first page: once loaded, the items stay through a failed refetch.
+  if (itemsA.isLoadingError || itemsB.isLoadingError) {
+    const error = itemsA.error ?? itemsB.error;
+    return <LoadError error={error} resource="datasets" title="Failed to load items" variant="fill" />;
+  }
   return (
     <DatasetCompareVersionsList versionA={versionA} versionB={versionB} itemsA={itemsA.data} itemsB={itemsB.data} />
   );

@@ -1,8 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import type { NewDatasetFields } from '../hooks/use-dataset-items-copy';
-import type { OnDatasetCopyProgress } from '../utils/dataset-item-copy';
+import type { NewDatasetFields, OnDatasetCopyProgress } from '../utils/dataset-item-copy';
 import { DatasetCopyProgress } from './dataset-copy-progress';
 import { useDatasetCopyAction } from './use-dataset-copy-action';
 import {
@@ -27,7 +26,7 @@ export interface CreateDatasetFromItemsDialogProps {
   /** How many items the new dataset gets. */
   itemCount: number;
   /**
-   * Creates the dataset with copies of the items (e.g. `useDatasetItemsCopy().createFromItems`), reporting its
+   * Creates the dataset with copies of the items (e.g. Studio's `useDatasetItemsCopy().createFromItems`), reporting its
    * progress, and resolves with it.
    */
   onCreate: (fields: NewDatasetFields, onProgress: OnDatasetCopyProgress) => Promise<{ id: string }>;

@@ -3,6 +3,7 @@ import {
   DatasetItemSidePanel as SharedDatasetItemSidePanel,
   useDatasetItemPanel,
 } from '@mastra/playground-ui/domains/datasets';
+import { is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useDatasetItem, useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { RouteSidePanel, useSelectedItemSidePanel } from '@/lib/route-side-panel';
 
@@ -33,7 +34,10 @@ function OpenItemBody({ itemId }: { itemId: string }) {
       />
     );
   }
-  if (fetched.isLoading) return <DatasetItemPanel.Loading />;
+  if (fetched.isPending) return <DatasetItemPanel.Loading />;
+  if (fetched.error && !is404NotFoundError(fetched.error)) {
+    return <DatasetItemPanel.Error onRetry={() => void fetched.refetch()} />;
+  }
   return <DatasetItemPanel.NotFound>No loaded item "{itemId}".</DatasetItemPanel.NotFound>;
 }
 

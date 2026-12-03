@@ -1,4 +1,5 @@
-import { AddDatasetItemDialog, useTargetAgentTools } from '@mastra/playground-ui/domains/datasets';
+import type { DatasetRecord } from '@mastra/client-js';
+import { AddDatasetItemDialog } from '@mastra/playground-ui/domains/datasets';
 import type {
   AddDatasetItemDialogProps,
   AddDatasetItemInitialValues,
@@ -9,11 +10,18 @@ import { toast } from '@mastra/playground-ui/utils/toast';
 import { useDataset, useDatasetMutations, useDatasets } from '@mastra/react/hooks/datasets';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import { useTargetAgentTools } from '../../hooks/use-target-agent-tools';
 
 /**
  * Studio's add-item dialog: it loads the target dataset (or the datasets to pick from) and its agents' tools,
  * and adds the item through the Mastra client. The dialog itself never fetches.
  */
+
+/** The datasets to pick from, with the picked one first when the list lacks it (just created, or not listed). */
+function withPickedDataset(datasets: DatasetRecord[], picked: DatasetRecord | undefined): DatasetRecord[] {
+  if (!picked || datasets.some(dataset => dataset.id === picked.id)) return datasets;
+  return [picked, ...datasets];
+}
 
 export type StudioAddDatasetItemDialogProps = AddDatasetItemInitialValues &
   Pick<AddDatasetItemDialogProps, 'open' | 'onOpenChange' | 'source'> & {
@@ -40,20 +48,34 @@ export function StudioAddDatasetItemDialog({
     queryOptions: { enabled: Boolean(targetDatasetId) },
   });
   const datasets = useDatasets({ queryOptions: { enabled: !datasetId } });
-  const tools = useTargetAgentTools(
+  const toolNames = useTargetAgentTools(
     targetDataset ? { targetType: targetDataset.targetType, targetIds: targetDataset.targetIds } : undefined,
   );
   const { addItem } = useDatasetMutations();
   const { navigate, paths } = useLinkComponent();
 
-  const pickedDataset = datasets.data?.datasets.find(dataset => dataset.id === pickedDatasetId);
+  // The picked dataset is also loaded by id: a dataset just created is a target before the list shows it, and
+  // even when the list fails to load. The route answers `null` for a missing dataset.
+  const listedDataset = datasets.data?.datasets.find(dataset => dataset.id === pickedDatasetId);
+  const loadedDataset = targetDataset ?? undefined;
+  const pickedDataset = datasetId === undefined ? (listedDataset ?? loadedDataset) : undefined;
   const hasTarget = datasetId !== undefined || pickedDataset !== undefined;
 
   const picker = (() => {
     if (datasetId !== undefined) return undefined;
     const onCreateDataset = renderCreateDatasetDialog ? () => setIsCreateDatasetOpen(true) : undefined;
-    // A failed list keeps creating a dataset on offer: it does not need the list.
-    if (datasets.error) {
+    const pickerOf = (listed: DatasetRecord[]) => (
+      <AddDatasetItemDialog.DatasetPicker
+        datasets={withPickedDataset(listed, pickedDataset)}
+        value={pickedDatasetId}
+        onValueChange={setPickedDatasetId}
+        onCreateDataset={onCreateDataset}
+      />
+    );
+    if (datasets.isPending) return <AddDatasetItemDialog.DatasetPickerSkeleton />;
+    if (datasets.error && !datasets.data) {
+      // The dataset just created stays picked; creating another one doesn't need the list either.
+      if (pickedDataset) return pickerOf([]);
       return (
         <AddDatasetItemDialog.DatasetPickerError
           onRetry={() => void datasets.refetch()}
@@ -61,18 +83,8 @@ export function StudioAddDatasetItemDialog({
         />
       );
     }
-    // A just-created dataset is picked before the refetch lists it.
-    if (datasets.isLoading || !datasets.data || (pickedDatasetId && !pickedDataset)) {
-      return <AddDatasetItemDialog.DatasetPickerSkeleton />;
-    }
-    return (
-      <AddDatasetItemDialog.DatasetPicker
-        datasets={datasets.data.datasets}
-        value={pickedDatasetId}
-        onValueChange={setPickedDatasetId}
-        onCreateDataset={onCreateDataset}
-      />
-    );
+    if (!datasets.data) return null;
+    return pickerOf(datasets.data.datasets);
   })();
 
   return (
@@ -82,9 +94,7 @@ export function StudioAddDatasetItemDialog({
         onOpenChange(next);
         if (!next) setPickedDatasetId('');
       }}
-      target={
-        hasTarget ? { requestContextSchema: targetDataset?.requestContextSchema, toolNames: tools.data } : undefined
-      }
+      target={hasTarget ? { requestContextSchema: targetDataset?.requestContextSchema, toolNames } : undefined}
       picker={picker}
       initialValues={initialValues}
       source={source}

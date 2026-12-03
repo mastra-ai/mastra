@@ -63,20 +63,21 @@ export function DatasetItemsBody({ dataset, selection, addActions, menu, toolbar
   );
   const newItemMenu = !isOldVersion && <DatasetItems.NewItemMenu {...addActions} />;
 
-  // Only a failed first page replaces the list: a failed next page keeps the loaded rows (see the footer below).
-  if (items.error && !items.isFetchNextPageError) {
-    return (
-      <DatasetItemsLayout
-        toolbar={<DatasetItems.Toolbar end={toolbarActions} />}
-        list={<DatasetItems.Error error={items.error} />}
-      />
-    );
-  }
-  if (items.isLoading) {
+  if (items.isPending) {
     return (
       <DatasetItemsLayout
         toolbar={<DatasetItems.Toolbar end={toolbarActions} />}
         list={<DatasetItems.ListSkeleton />}
+      />
+    );
+  }
+  // Only a failed first page replaces the list: once rows are loaded, a failed refetch or next page keeps them
+  // (see the footer below).
+  if (items.isLoadingError) {
+    return (
+      <DatasetItemsLayout
+        toolbar={<DatasetItems.Toolbar end={toolbarActions} />}
+        list={<DatasetItems.Error error={items.error} />}
       />
     );
   }

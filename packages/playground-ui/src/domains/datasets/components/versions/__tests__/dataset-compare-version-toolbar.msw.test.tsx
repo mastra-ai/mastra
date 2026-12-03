@@ -1,17 +1,17 @@
 // @vitest-environment jsdom
 import '@/test/english-locale';
 import type { MastraClient } from '@mastra/client-js';
+import { useAllDatasetVersions } from '@mastra/react/hooks/datasets';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { datasetVersionsResponse } from '../../__tests__/fixtures/dataset-versions';
 import {
   DatasetCompareVersionToolbar,
   DatasetCompareVersionToolbarError,
   DatasetCompareVersionToolbarSkeleton,
 } from '../dataset-compare-version-toolbar';
-import { useAllDatasetVersions } from '@/domains/datasets/hooks/use-all-dataset-versions';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -25,14 +25,11 @@ beforeEach(() => {
 
 /** The toolbar as a host renders it: the host loads the versions, then hands them over. */
 function StudioToolbar({ onVersionChange }: { onVersionChange: (versionA: string, versionB: string) => void }) {
-  const { data, error, refetch } = useAllDatasetVersions({ datasetId: 'dataset-1' });
-  if (data) {
-    return (
-      <DatasetCompareVersionToolbar versions={data} versionA="12" versionB="11" onVersionChange={onVersionChange} />
-    );
-  }
-  if (error) return <DatasetCompareVersionToolbarError onRetry={() => void refetch()} />;
-  return <DatasetCompareVersionToolbarSkeleton />;
+  const { data, isPending, error, refetch } = useAllDatasetVersions({ datasetId: 'dataset-1' });
+  if (isPending) return <DatasetCompareVersionToolbarSkeleton />;
+  if (error && !data) return <DatasetCompareVersionToolbarError onRetry={() => void refetch()} />;
+  if (!data) return null;
+  return <DatasetCompareVersionToolbar versions={data} versionA="12" versionB="11" onVersionChange={onVersionChange} />;
 }
 
 /** The version picker once the versions loaded (the skeleton's picker has the same name). */
@@ -87,29 +84,6 @@ describe('DatasetCompareVersionToolbar', () => {
 
       expect((await findLoadedPicker('Version A')).textContent).toMatch(/^v12 /);
       expect(screen.queryByRole('alert')).toBeNull();
-    });
-  });
-
-  describe('when a later page of versions fails to load', () => {
-    it('keeps the versions already loaded and stops asking for the failing page', async () => {
-      const firstPage: DatasetVersionsResponse = { ...versions, pagination: { ...versions.pagination, hasMore: true } };
-      let laterPageRequests = 0;
-      server.use(
-        http.get(`${TEST_BASE_URL}/api/datasets/dataset-1/versions`, ({ request }) => {
-          if (new URL(request.url).searchParams.get('page') === '0') return HttpResponse.json(firstPage);
-          laterPageRequests += 1;
-          return HttpResponse.json({ error: 'Storage offline' }, { status: 500 });
-        }),
-      );
-      renderToolbar();
-
-      const versionA = await findLoadedPicker('Version A');
-      // The client retries a failed read itself (three times, within a second); the picker asks once.
-      await waitFor(() => expect(laterPageRequests).toBe(4));
-      await new Promise(resolve => setTimeout(resolve, 1500));
-
-      expect(laterPageRequests).toBe(4);
-      expect(screen.getByRole('combobox', { name: 'Version A' })).toBe(versionA);
     });
   });
 

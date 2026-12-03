@@ -81,7 +81,7 @@ function SettledExperimentBody({ experiment, datasetId }: { experiment: DatasetE
       {/* Item detail in the route side panel (drawer on mobile); the `items/:itemId` child route only carries the selected item. */}
       <ExperimentItemSidePanel
         withFeedback={traceQuery.enabled}
-        fallback={results.isLoading || results.hasNextPage ? <DataPanel.LoadingData /> : <UnloadedResult />}
+        fallback={results.isPending || results.hasNextPage ? <DataPanel.LoadingData /> : <UnloadedResult />}
       />
     </ExperimentRouteItemPanelProvider>
   );
@@ -129,38 +129,48 @@ function LoadedExperimentPage({ experiment, datasetId }: { experiment: DatasetEx
   );
 }
 
-/** Loads the experiment (its id resolves its dataset first) and picks what the page shows for each state. */
-function ExperimentRoute({ experimentId }: { experimentId: string }) {
-  const resolved = useExperiment({ experimentId });
-  const datasetId = resolved.data?.datasetId ?? undefined;
-  const experiment = useDatasetExperiment({
-    datasetId: datasetId ?? '',
-    experimentId,
-    queryOptions: { enabled: datasetId !== undefined },
-  });
-  const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
-  const error = resolved.error ?? experiment.error;
+function ExperimentPageErrorView({ error, experimentId }: { error: unknown; experimentId: string }) {
+  return (
+    <ExperimentPageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <h1 className="sr-only">Experiment</h1>
+      <ExperimentPageError error={error} experimentId={experimentId} experimentsHref="/experiments" />
+    </ExperimentPageLayout>
+  );
+}
+
+function ExperimentNotFoundView({ experimentId }: { experimentId: string }) {
+  return (
+    <ExperimentPageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <h1 className="sr-only">Experiment</h1>
+      <ExperimentNotFound experimentId={experimentId} experimentsHref="/experiments" />
+    </ExperimentPageLayout>
+  );
+}
+
+/** Loads the experiment within its dataset and picks what the page shows for each state. */
+function DatasetExperimentRoute({ datasetId, experimentId }: { datasetId: string; experimentId: string }) {
+  const experiment = useDatasetExperiment({ datasetId, experimentId });
 
   // Nothing until the experiment is known, so the page doesn't shift on a fast load.
-  if (resolved.isLoading || experiment.isLoading) return null;
-  if (error) {
-    return (
-      <ExperimentPageLayout breadcrumbs={breadcrumbs}>
-        <h1 className="sr-only">Experiment</h1>
-        <ExperimentPageError error={error} experimentId={experimentId} experimentsHref="/experiments" />
-      </ExperimentPageLayout>
-    );
+  if (experiment.isPending) return null;
+  if (experiment.error && !experiment.data) {
+    return <ExperimentPageErrorView error={experiment.error} experimentId={experimentId} />;
   }
-  // The experiment has no dataset (orphaned by dataset deletion), or the fetch resolved empty.
-  if (!datasetId || !experiment.data) {
-    return (
-      <ExperimentPageLayout breadcrumbs={breadcrumbs}>
-        <h1 className="sr-only">Experiment</h1>
-        <ExperimentNotFound experimentId={experimentId} experimentsHref="/experiments" />
-      </ExperimentPageLayout>
-    );
-  }
+  if (!experiment.data) return <ExperimentNotFoundView experimentId={experimentId} />;
   return <LoadedExperimentPage experiment={experiment.data} datasetId={datasetId} />;
+}
+
+/** Resolves the experiment's dataset from its id, then loads the experiment within it. */
+function ExperimentRoute({ experimentId }: { experimentId: string }) {
+  const resolved = useExperiment({ experimentId });
+
+  if (resolved.isPending) return null;
+  if (resolved.error && !resolved.data)
+    return <ExperimentPageErrorView error={resolved.error} experimentId={experimentId} />;
+  // The experiment has no dataset (orphaned by dataset deletion), or the fetch resolved empty.
+  const datasetId = resolved.data?.datasetId;
+  if (!datasetId) return <ExperimentNotFoundView experimentId={experimentId} />;
+  return <DatasetExperimentRoute datasetId={datasetId} experimentId={experimentId} />;
 }
 
 function ExperimentPage() {

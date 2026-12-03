@@ -31,16 +31,8 @@ export function StudioExperimentsComparison({
   const traceQuery = useTraceQueryAvailable();
   const renameHandlerFor = useRenameExperiment();
 
-  const {
-    data: comparison,
-    isLoading,
-    error,
-  } = useCompareExperiments({
-    datasetId,
-    experimentIds,
-    baselineId,
-    queryOptions: { enabled: Boolean(datasetId) && Boolean(baselineId) && contenderIds.length > 0 },
-  });
+  // The page renders the comparison only once the dataset, the baseline and a contender are picked.
+  const { data: comparison, isPending, error } = useCompareExperiments({ datasetId, experimentIds, baselineId });
 
   const { data: experimentsById, isLoading: isExperimentsLoading } = useDatasetExperimentsQueries({
     datasetId,
@@ -66,11 +58,12 @@ export function StudioExperimentsComparison({
     supportsMetrics,
   });
 
-  if (isLoading || isExperimentsLoading || isCapabilitiesLoading || isUsageLoading) {
-    return <ExperimentsComparison.Skeleton />;
-  }
-  if (error) return <ExperimentsComparison.Error error={error} />;
+  if (isPending || isExperimentsLoading) return <ExperimentsComparison.Skeleton />;
+  if (error && !comparison) return <ExperimentsComparison.Error error={error} />;
   if (!comparison || comparison.items.length === 0) return <ExperimentsComparison.Empty />;
+
+  // The table stays mounted while the cells' records load: only the summary and the cells wait for them.
+  const isCellDataLoading = isResultsLoading || isCapabilitiesLoading || isUsageLoading;
 
   // The route answers `null` for a missing experiment; the table takes `undefined`.
   const comparedExperimentsById = Object.fromEntries(experimentIds.map(id => [id, experimentsById[id] ?? undefined]));
@@ -93,14 +86,14 @@ export function StudioExperimentsComparison({
         onSetBaseline={onSetBaseline}
         onRenameExperiment={(experiment, patch) => renameHandlerFor(experiment)?.(patch) ?? Promise.resolve()}
       />
-      {isResultsLoading ? (
+      {isCellDataLoading ? (
         <ExperimentsComparison.SummarySkeleton />
       ) : (
         <ExperimentsComparison.Summary showUsage={supportsMetrics} usageById={usageById} />
       )}
       <ExperimentsComparison.Rows
         side={(column, controls) =>
-          isResultsLoading ? (
+          isCellDataLoading ? (
             <ExperimentsComparison.SideCellSkeleton />
           ) : (
             <ExperimentsComparison.SideCell column={column} showUsage={supportsMetrics} {...controls} />

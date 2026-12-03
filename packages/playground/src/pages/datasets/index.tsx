@@ -9,7 +9,6 @@ import {
   filterDatasets,
   getDatasetTagOptions,
   NoDatasetsInfo,
-  useTargetFilterFields,
 } from '@mastra/playground-ui/domains/datasets';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
@@ -21,6 +20,7 @@ import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { DatasetExperimentsCell } from '@/domains/datasets/components/datasets-list/dataset-experiments-cell';
 import { useDatasetsFilters } from '@/domains/datasets/hooks/use-datasets-filters';
 import { navCrumb } from '@/domains/navigation/crumbs';
+import { useTargetFilterFields } from '@/domains/shared/hooks/use-target-filter-fields';
 
 const crumbs = [navCrumb('/datasets')];
 
@@ -58,25 +58,25 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
   // The experiments only gate the page when a filter counts them; otherwise each row waits for its own summary.
   const filtersOnExperiments = filters.experimentFilter !== 'all';
 
-  if (datasets.error) {
+  if (datasets.isPending || (filtersOnExperiments && experiments.isPending)) {
+    return (
+      <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
+        <DatasetsList.Skeleton />
+      </DatasetsPageLayout>
+    );
+  }
+  if (datasets.error && !datasets.data) {
     return (
       <DatasetsPageLayout breadcrumbs={breadcrumbs}>
         <DatasetsPageError error={datasets.error} />
       </DatasetsPageLayout>
     );
   }
-  if (filtersOnExperiments && experiments.error) {
+  if (filtersOnExperiments && experiments.error && !experiments.data) {
     // Keep the filters: without the experiment filter, the datasets show without experiment data.
     return (
       <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
         <DatasetsPageError error={experiments.error} />
-      </DatasetsPageLayout>
-    );
-  }
-  if (datasets.isLoading || (filtersOnExperiments && experiments.isLoading)) {
-    return (
-      <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
-        <DatasetsList.Skeleton />
       </DatasetsPageLayout>
     );
   }

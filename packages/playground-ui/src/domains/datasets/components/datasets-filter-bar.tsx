@@ -33,7 +33,7 @@ export interface DatasetsFilterBarProps {
   filters: DatasetsFilters;
   onChange: (next: DatasetsFilters) => void;
   tagOptions: Array<{ value: string; label: string }>;
-  /** `Target type` + `Target` fields from the host (`useTargetFilterFields(filters.targetType)`); `[]` hides them. */
+  /** `Target type` + `Target` fields from the host (e.g. Studio's `useTargetFilterFields(filters.targetType)`); `[]` hides them. */
   targetFields: FilterBarField[];
 }
 

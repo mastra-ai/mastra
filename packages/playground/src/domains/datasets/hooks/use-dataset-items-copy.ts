@@ -1,16 +1,15 @@
-import type { CreateDatasetParams, DatasetItem, DatasetRecord } from '@mastra/client-js';
+import type { DatasetItem, DatasetRecord } from '@mastra/client-js';
+import { copyOfItem } from '@mastra/playground-ui/domains/datasets';
+import type { NewDatasetFields, OnDatasetCopyProgress } from '@mastra/playground-ui/domains/datasets';
 import { useMastraClient } from '@mastra/react';
 import { useDatasetMutations } from '@mastra/react/hooks/datasets';
-import { copyOfItem } from '../utils/dataset-item-copy';
-import type { OnDatasetCopyProgress } from '../utils/dataset-item-copy';
 
 const PER_PAGE = 100;
 
-export type NewDatasetFields = Pick<CreateDatasetParams, 'name' | 'description'>;
-
 /**
  * Copies dataset items for the copy dialogs, one request per item so the dialogs can show the progress:
- * into an existing dataset, into a new one, or a whole dataset into its duplicate.
+ * into an existing dataset, into a new one, or a whole dataset into its duplicate. Studio's actions for
+ * `AddItemsToDatasetDialog`, `CreateDatasetFromItemsDialog` and `DuplicateDatasetDialog`.
  */
 export function useDatasetItemsCopy() {
   const client = useMastraClient();

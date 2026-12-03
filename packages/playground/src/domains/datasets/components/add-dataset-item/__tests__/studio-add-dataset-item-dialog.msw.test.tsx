@@ -3,7 +3,11 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { StudioAddDatasetItemDialog } from '../studio-add-dataset-item-dialog';
-import { buildDataset, buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
+import {
+  buildDataset,
+  buildDatasetItem,
+  buildListDatasetsResponse,
+} from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -29,7 +33,9 @@ const renderTraceDialog = () =>
         initialInput="What is the weather in Paris?"
         open
         onOpenChange={vi.fn()}
-        renderCreateDatasetDialog={props => <CreateDatasetDialog {...props} onCreate={vi.fn()} />}
+        renderCreateDatasetDialog={props => (
+          <CreateDatasetDialog {...props} onCreate={async () => ({ id: 'dataset-new' })} />
+        )}
       />
     </TestLinkProvider>,
     { router: true },
@@ -60,6 +66,38 @@ describe('Studio add-item dialog', () => {
       fireEvent.click(within(alert).getByRole('button', { name: 'Create dataset' }));
 
       expect(await screen.findByText('Create new dataset')).toBeTruthy();
+    });
+
+    it('adds the item to the dataset just created, without the list', async () => {
+      failDatasets();
+      const addedTo = vi.fn<(datasetId: string) => void>();
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets/dataset-new`, () =>
+          HttpResponse.json(buildDataset({ id: 'dataset-new', name: 'Fresh dataset' })),
+        ),
+        http.post(`${TEST_BASE_URL}/api/datasets/:datasetId/items`, ({ params }) => {
+          addedTo(String(params.datasetId));
+          return HttpResponse.json(buildDatasetItem({ datasetId: String(params.datasetId) }));
+        }),
+      );
+      renderTraceDialog();
+
+      fireEvent.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Create dataset' }));
+      fireEvent.change(await screen.findByPlaceholderText('Enter dataset name'), {
+        target: { value: 'Fresh dataset' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Create dataset' }));
+
+      // The list is still down, yet the new dataset is picked and the item can be added to it.
+      await waitFor(() =>
+        expect(screen.getByRole('combobox', { name: 'Dataset' }).textContent).toContain('Fresh dataset'),
+      );
+      expect(screen.queryByText('Could not load the datasets.')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Add item' }));
+
+      await waitFor(() => expect(addedTo).toHaveBeenCalledWith('dataset-new'));
     });
   });
 });

@@ -15,7 +15,7 @@ export function DatasetTagsField({ dataset }: { dataset: DatasetRecord }) {
     await updateDataset.mutateAsync({ datasetId: dataset.id, tags: next });
   };
 
-  if (datasets.isLoading) return <DatasetTagsEditorSkeleton tags={tags} />;
+  if (datasets.isPending) return <DatasetTagsEditorSkeleton tags={tags} />;
   // Without the other datasets, the dataset's own tags are the only ones known.
   const knownTags = datasets.data ? getAllDatasetTags(datasets.data.datasets) : tags;
   return <DatasetTagsEditor tags={tags} knownTags={knownTags} onTagsChange={saveTags} />;

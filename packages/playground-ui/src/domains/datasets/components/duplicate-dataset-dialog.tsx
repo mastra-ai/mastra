@@ -1,8 +1,7 @@
 'use client';
 import type { DatasetRecord } from '@mastra/client-js';
 import { useState } from 'react';
-import type { NewDatasetFields } from '../hooks/use-dataset-items-copy';
-import type { OnDatasetCopyProgress } from '../utils/dataset-item-copy';
+import type { NewDatasetFields, OnDatasetCopyProgress } from '../utils/dataset-item-copy';
 import { DatasetCopyProgress } from './dataset-copy-progress';
 import { useDatasetCopyAction } from './use-dataset-copy-action';
 import {
@@ -27,7 +26,7 @@ export interface DuplicateDatasetDialogProps {
   /** The dataset being duplicated: its name and description prefill the copy. */
   source: Pick<DatasetRecord, 'name' | 'description'>;
   /**
-   * Creates the copy with every item of the source (e.g. `useDatasetItemsCopy().duplicate`), reporting its
+   * Creates the copy with every item of the source (e.g. Studio's `useDatasetItemsCopy().duplicate`), reporting its
    * progress, and resolves with the copy.
    */
   onDuplicate: (fields: NewDatasetFields, onProgress: OnDatasetCopyProgress) => Promise<{ id: string }>;

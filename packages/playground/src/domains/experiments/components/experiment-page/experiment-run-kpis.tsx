@@ -12,18 +12,18 @@ function useRunUsage(experiment: SettledExperiment) {
     supportsMetrics: true,
   });
   const usage = data[experiment.id];
-  return { summary: usage?.summary ?? {}, isLoading: !usage && !error };
+  return { summary: usage?.summary ?? {}, isPending: !usage && !error };
 }
 
 function CostKpi({ experiment }: { experiment: SettledExperiment }) {
-  const { summary, isLoading } = useRunUsage(experiment);
-  if (isLoading) return <ExperimentKpis.CostSkeleton />;
+  const { summary, isPending } = useRunUsage(experiment);
+  if (isPending) return <ExperimentKpis.CostSkeleton />;
   return <ExperimentKpis.Cost usage={summary} />;
 }
 
 function TokensKpi({ experiment }: { experiment: SettledExperiment }) {
-  const { summary, isLoading } = useRunUsage(experiment);
-  if (isLoading) return <ExperimentKpis.TokensSkeleton />;
+  const { summary, isPending } = useRunUsage(experiment);
+  if (isPending) return <ExperimentKpis.TokensSkeleton />;
   return <ExperimentKpis.Tokens usage={summary} />;
 }
 
@@ -40,11 +40,11 @@ function RunDurationKpi({ experiment, supportsMetrics }: { experiment: SettledEx
 }
 
 function AvgScoreKpi({ experiment }: { experiment: SettledExperiment }) {
-  const { data, isLoading } = useScoresByExperimentId({
+  const { data, isPending } = useScoresByExperimentId({
     experimentId: experiment.id,
     experimentStatus: experiment.status,
   });
-  if (isLoading) return <ExperimentKpis.AvgScoreSkeleton />;
+  if (isPending) return <ExperimentKpis.AvgScoreSkeleton />;
   return <ExperimentKpis.AvgScore scoresByItemId={data ?? {}} />;
 }
 

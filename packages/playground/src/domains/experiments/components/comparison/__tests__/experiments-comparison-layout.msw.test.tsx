@@ -546,13 +546,13 @@ describe('experiments comparison table', () => {
   });
 
   describe('when observability storage supports metrics and usage is pending', () => {
-    it('keeps the page spinner up instead of the table', async () => {
+    it('shows the table and only holds back the costs', async () => {
       const requestedExperimentIds = useMetricsUsage(new Promise(() => {}));
       renderComparison();
 
       await waitFor(() => expect(requestedExperimentIds).toHaveLength(2));
-      expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy();
-      expect(screen.queryByRole('columnheader', { name: 'Items' })).toBeNull();
+      expect(await screen.findByRole('columnheader', { name: 'Items' })).toBeTruthy();
+      expect(screen.queryByText('Total cost')).toBeNull();
     });
   });
 

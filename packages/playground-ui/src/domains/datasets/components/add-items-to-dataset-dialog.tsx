@@ -30,7 +30,7 @@ export interface AddItemsToDatasetDialogProps {
   itemCount: number;
   /** The datasets the items can be copied to, as the host loaded them (leave the current one out). */
   datasets: DatasetRecord[];
-  /** Copies the items to the picked dataset (e.g. `useDatasetItemsCopy().copyItems`), reporting its progress. */
+  /** Copies the items to the picked dataset (e.g. Studio's `useDatasetItemsCopy().copyItems`), reporting its progress. */
   onAdd: (datasetId: string, onProgress: OnDatasetCopyProgress) => Promise<unknown>;
   onSuccess?: (datasetId: string) => void;
 }

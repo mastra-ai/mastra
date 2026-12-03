@@ -34,7 +34,7 @@ export interface AddDatasetItemInitialValues {
 export interface AddDatasetItemTarget {
   /** Its request context schema: its keys prefill the request context editor's placeholder. */
   requestContextSchema?: DatasetRecord['requestContextSchema'];
-  /** The tools of the agents it targets, offered as trajectory steps (`useTargetAgentTools`). */
+  /** The tools of the agents it targets, offered as trajectory steps (e.g. Studio's `useTargetAgentTools`). */
   toolNames: string[];
 }
 

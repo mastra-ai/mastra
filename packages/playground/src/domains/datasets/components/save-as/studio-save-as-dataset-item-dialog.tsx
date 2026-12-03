@@ -14,8 +14,11 @@ export function StudioSaveAsDatasetItemDialog(props: StudioSaveAsDatasetItemDial
   const { navigate, paths } = useLinkComponent();
 
   const picker = (() => {
-    if (datasets.error) return <SaveAsDatasetItemDialog.DatasetPickerError onRetry={() => void datasets.refetch()} />;
-    if (datasets.isLoading || !datasets.data) return <SaveAsDatasetItemDialog.DatasetPickerSkeleton />;
+    if (datasets.isPending) return <SaveAsDatasetItemDialog.DatasetPickerSkeleton />;
+    if (datasets.error && !datasets.data) {
+      return <SaveAsDatasetItemDialog.DatasetPickerError onRetry={() => void datasets.refetch()} />;
+    }
+    if (!datasets.data) return null;
     return <SaveAsDatasetItemDialog.DatasetPicker datasets={datasets.data.datasets} />;
   })();
 

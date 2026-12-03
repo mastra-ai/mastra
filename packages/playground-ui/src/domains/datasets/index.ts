@@ -1,18 +1,6 @@
 export * from './components';
-export {
-  useDatasetItem,
-  useDatasetItems,
-  useDatasetMutations,
-  useDatasets,
-  useInfiniteDatasets,
-  useDataset,
-} from '@mastra/react/hooks/datasets';
-export type { DatasetItemsOrderBy, DatasetTargetFilter, DatasetsOrderBy } from '@mastra/react/hooks/datasets';
-export * from './hooks/use-target-filter-fields';
+export * from './utils/target-filter-fields';
 export * from './hooks/target-filter-items';
-export { useAllDatasetVersions } from './hooks/use-all-dataset-versions';
-export { useDatasetItemsCopy } from './hooks/use-dataset-items-copy';
-export type { NewDatasetFields } from './hooks/use-dataset-items-copy';
 export { copyOfItem } from './utils/dataset-item-copy';
 export { DatasetItemFields } from './components/dataset-item-fields-compound';
 export type { DatasetItemJsonFieldProps } from './components/dataset-item-fields';
@@ -27,9 +15,14 @@ export {
 export type { ItemFieldError, ItemFieldResult, ItemJsonField } from './utils/item-fields';
 export { parseFieldErrors } from './utils/item-field-errors';
 export type { FieldErrors } from './utils/item-field-errors';
-export type { DatasetCopyProgress, DatasetItemCopy, OnDatasetCopyProgress } from './utils/dataset-item-copy';
-export { useTargetAgentTools } from './hooks/use-target-agent-tools';
-export type { DatasetVersion } from '@mastra/react/hooks/datasets';
+export type {
+  DatasetCopyProgress,
+  DatasetItemCopy,
+  NewDatasetFields,
+  OnDatasetCopyProgress,
+} from './utils/dataset-item-copy';
+export { agentToolNames, targetAgentIds } from './utils/target-agent-tools';
+export type { TargetDataset } from './utils/target-agent-tools';
 export { buildDefaultExperimentName, createNameSuffix } from './utils/default-names';
 
 // Import, validation and export utilities

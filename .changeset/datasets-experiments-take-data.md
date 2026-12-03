@@ -9,9 +9,9 @@ The datasets and experiments components no longer fetch data, and none of them t
 - `DatasetsList` is a compound: `DatasetsList` (takes `datasets`, `sort`, `onSortChange`), `Header`, `Rows` (takes a `summary` slot: `ExperimentsSummary`, `ExperimentsSummarySkeleton` or `ExperimentsSummaryError`), and the footer you pick (`NoMatch`, `NextPage`, `LoadingMore`). Narrow the rows with `filterDatasets` and `filterByExperiments`. `DatasetsPageLayout` places the page's slots and `DatasetsPageError` explains a failed load. `DatasetsToolbar` takes `filters`, `onFiltersChange`, `tagOptions` and `targetFields`. `CreateDatasetDialog` takes `onCreate`.
 - The dataset page is `DatasetPageLayout` (`title`, `breadcrumbs`, `headerActions`, `itemPanel`), `DatasetPageError`, `DatasetHeaderActions` and the `DatasetBreadcrumbs` compound. `DatasetItemsView` and `DatasetItemsList` are replaced by the `DatasetItems` compound inside `DatasetItemsLayout` (`List`, `SelectionMenu`, `Toolbar`, `Search`, `OldVersionNotice`, `NewItemMenu`, `Empty`, `ListSkeleton`, `Error`, `NoMatch`, `NextPage`, `LoadingMore`, `LoadMoreError`). When the next page fails, keep the loaded rows and render `DatasetItems.LoadMoreError` (with `onRetry`) under them instead of `Error`. The selection menu deletes every checked item, including those the search hides.
 - `DatasetItemPanel` is a compound (`Item`, `Loading`, `Error`, `NotFound`): render `Error` (with `onRetry`) when the request failed and `NotFound` only when the item is missing. `EditModeContent` is replaced by `DatasetItemEditForm` (`item`, `onSave`, `onDone`). `EditDatasetForm` takes `dataset`, `onSave` and its `Scorers` / `Schemas` parts, each with a skeleton and an error part (`ScorersError`, `SchemasError`, with `onRetry`). The versions and item versions pages have their own layouts.
-- `DatasetCombobox`, `DatasetVersions`, `DatasetCompareVersionToolbar`, `DatasetCompareVersionsList`, `ScorerSelector`, `DatasetTagsEditor` and `AddItemsToDatasetDialog` take their records, with a `…Skeleton` for the host to render meanwhile and an `…Error` when the load failed (`DatasetCompareVersionToolbarError`, `ScorerSelectorError` and `AddItemsToDatasetDialogError` take `onRetry`). `useAllDatasetVersions` loads every version page for them, stops at a page that fails, and returns `refetch` to try again.
+- `DatasetCombobox`, `DatasetVersions`, `DatasetCompareVersionToolbar`, `DatasetCompareVersionsList`, `ScorerSelector`, `DatasetTagsEditor` and `AddItemsToDatasetDialog` take their records, with a `…Skeleton` for the host to render meanwhile and an `…Error` when the load failed (`DatasetCompareVersionToolbarError`, `ScorerSelectorError` and `AddItemsToDatasetDialogError` take `onRetry`). Load every version page for them with `useAllDatasetVersions` from `@mastra/react/hooks/datasets`.
 - The dialogs take promise actions: `CreateDatasetDialog`, `DeleteDatasetDialog`, `DatasetSchemaDialog`, CSV and JSON import, `AddDatasetItemDialog` (takes the `target` and a `picker` slot) and `SaveAsDatasetItemDialog` (picks among the datasets you pass). Both offer `DatasetPicker`, `DatasetPickerSkeleton` and `DatasetPickerError` (with `onRetry`, and "Create dataset" when you offer it) for their picker slot.
-- The copy dialogs take one action that reports its progress: `DuplicateDatasetDialog` takes `onDuplicate` (instead of `onListItems`, `onCreateDataset` and `onAddItem`), `CreateDatasetFromItemsDialog` takes `onCreate` and `itemCount`, and `AddItemsToDatasetDialog` takes `onAdd` and `itemCount`. `useDatasetItemsCopy()` gives you `duplicate`, `createFromItems` and `copyItems` to pass to them; every copy now keeps the item's expected trajectory, tool mocks and request context (see `copyOfItem`).
+- The copy dialogs take one action that reports its progress: `DuplicateDatasetDialog` takes `onDuplicate` (instead of `onListItems`, `onCreateDataset` and `onAddItem`), `CreateDatasetFromItemsDialog` takes `onCreate` and `itemCount`, and `AddItemsToDatasetDialog` takes `onAdd` and `itemCount`. Build each action from your dataset mutations and `copyOfItem`, which keeps the item's expected trajectory, tool mocks and request context in every copy.
 - `DatasetItemFields` (`Input`, `GroundTruth`, `Trajectory`, `ToolMocks`, `RequestContext`, `Metadata`) are the JSON fields the add, save-as and edit forms share, with the `parse…Field` helpers and `parseFieldErrors` for the API's schema errors. All three forms now show those errors under the field they are about; `SaveAsDatasetItemDialog` used to only toast them. They clear as soon as the item changes, including when `AddDatasetItemDialog` switches the request context or the expected trajectory on or off, or edits its steps.
 - The JSON import dialog starts over each time it opens, including when the host closes it.
 
@@ -20,13 +20,36 @@ The datasets and experiments components no longer fetch data, and none of them t
 <DatasetsList datasets={datasets} isLoading={isLoading} search={search} experiments={experiments} />;
 
 // After
-if (datasets.isLoading) return <DatasetsList.Skeleton />;
+if (datasets.isPending) return <DatasetsList.Skeleton />;
+if (datasets.error && !datasets.data) return <DatasetsPageError error={datasets.error} />;
 
 <DatasetsList datasets={filterDatasets(datasets.data, filters)} sort={sort} onSortChange={onSortChange}>
   <DatasetsList.Header />
   <DatasetsList.Rows summary={dataset => <ExperimentsCell dataset={dataset} />} />
   {datasets.isFetchingNextPage && <DatasetsList.LoadingMore />}
 </DatasetsList>;
+```
+
+**Data hooks**
+
+The datasets domain no longer exports data hooks. Call them from `@mastra/react` and pass what they load to the components.
+
+- `useDatasets`, `useInfiniteDatasets`, `useDataset`, `useDatasetItems`, `useDatasetItem`, `useDatasetMutations` and the `DatasetsOrderBy`, `DatasetItemsOrderBy` and `DatasetTargetFilter` types are no longer re-exported from `@mastra/playground-ui/domains/datasets`. Import them from `@mastra/react/hooks/datasets`.
+- `useTargetFilterFields(targetType)` is replaced by `targetFilterFields(targetType, { agents, workflows, scorers, processors })`, which builds the same `Target type` and `Target` filter fields from the entities you loaded. Only load the type that is picked.
+- `targetAgentIds(dataset)` and `agentToolNames(agentIds, agents)` give the tool names to offer as mocks when adding an item to a dataset that targets agents.
+
+```tsx
+// Before
+import { useDatasets, useTargetFilterFields } from '@mastra/playground-ui/domains/datasets';
+const targetFields = useTargetFilterFields(filters.targetType);
+
+// After
+import { useDatasets } from '@mastra/react/hooks/datasets';
+import { useAgents } from '@mastra/react/hooks/agents';
+import { targetFilterFields } from '@mastra/playground-ui/domains/datasets';
+
+const { data: agents } = useAgents({ queryOptions: { enabled: filters.targetType === 'agent' } });
+const targetFields = targetFilterFields(filters.targetType, { agents });
 ```
 
 **Experiments**
@@ -43,7 +66,7 @@ if (datasets.isLoading) return <DatasetsList.Skeleton />;
 <ExperimentsList experiments={experiments} isLoading={isLoading} search={search} metricsByExperiment={metrics} />;
 
 // After
-if (experiments.isLoading) return <ExperimentsList.Skeleton showUsage={supportsMetrics} />;
+if (experiments.isPending) return <ExperimentsList.Skeleton showUsage={supportsMetrics} />;
 
 const shown = filterExperiments(newestFirst(experiments.data), filters, datasetNames);
 <ExperimentsList experiments={shown} showUsage={supportsMetrics} selection={selection}>

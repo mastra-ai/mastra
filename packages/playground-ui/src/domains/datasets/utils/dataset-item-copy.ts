@@ -1,8 +1,11 @@
-import type { AddDatasetItemParams, DatasetItem } from '@mastra/client-js';
+import type { AddDatasetItemParams, CreateDatasetParams, DatasetItem } from '@mastra/client-js';
 import { isExpectedTrajectory, isRecord, isToolMocks } from './item-payload-guards';
 
 /** What a copy of a dataset item carries: everything that makes the item, not the dataset it lives in. */
 export type DatasetItemCopy = Omit<AddDatasetItemParams, 'datasetId'>;
+
+/** What the copy dialogs ask for a new dataset. */
+export type NewDatasetFields = Pick<CreateDatasetParams, 'name' | 'description'>;
 
 /** Where a copy stands: listing the source's items, creating the new dataset, or copying the items one by one. */
 export interface DatasetCopyProgress {
