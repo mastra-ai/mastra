@@ -1,18 +1,22 @@
 import { waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { factoryWebKeys } from '@mastra/react/hooks/factory';
+import { factoryWebKeys, useWorkspaceRefresh } from '@mastra/react/hooks/factory';
 import { renderHookWithProviders } from '../../../../e2e/ui/render';
-import { useInvalidateWorkspaceChangesOnRunCompletion } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/useInvalidateWorkspaceChangesOnRunCompletion';
+import { useOnWorkspaceRunCompleted } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/useOnWorkspaceRunCompleted';
 
 const WORKSPACE = 'session-1';
 
-describe('useInvalidateWorkspaceChangesOnRunCompletion', () => {
+/** The session's run-completion signal wired to the shared workspace refresh, as the host wires it. */
+function useRefreshOnRunCompletion(workspacePath: string, busy: boolean) {
+  useOnWorkspaceRunCompleted(workspacePath, busy, useWorkspaceRefresh().onWorkspaceRunCompleted);
+}
+
+describe('workspace refresh on run completion', () => {
   it('invalidates workspace changes, file contents, and listed folders when the agent becomes idle', async () => {
-    const { client, rerender } = renderHookWithProviders(
-      ({ busy }) => useInvalidateWorkspaceChangesOnRunCompletion(WORKSPACE, busy),
-      { initialProps: { busy: false } },
-    );
+    const { client, rerender } = renderHookWithProviders(({ busy }) => useRefreshOnRunCompletion(WORKSPACE, busy), {
+      initialProps: { busy: false },
+    });
     const changesKey = factoryWebKeys.workspaceChanges(WORKSPACE);
     const treeKey = factoryWebKeys.workspaceTree(WORKSPACE, 'src');
     const fileKey = factoryWebKeys.workspaceFile(WORKSPACE, 'src/agent.ts');

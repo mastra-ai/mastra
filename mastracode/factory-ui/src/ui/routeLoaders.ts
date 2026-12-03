@@ -22,6 +22,7 @@ import {
   workItemQueryOptions,
   workItemSessionRepositoryQueryOptions,
   workItemStartersQueryOptions,
+  voiceSettingsQueryOptions,
 } from '@mastra/react/hooks/factory';
 import { factoryProjectQueryOptions } from '../hooks/useFactoryDefaultModel';
 import { gitLabStatusQueryOptions } from '../hooks/useGitLabData';
@@ -215,6 +216,7 @@ export const prefetchComposer: Prefetch = ({ queryClient, api }, { params }) => 
   void queryClient.query(factoryProjectQueryOptions(api.baseUrl, factoryId)).catch(noop);
   void queryClient.query(defaultModelQueryOptions(api.mastra.getFactoryWeb())).catch(noop);
   void queryClient.query(providersQueryOptions(api.mastra.getFactoryWeb())).catch(noop);
+  void queryClient.query(voiceSettingsQueryOptions(api.mastra.getFactoryWeb(), factoryId)).catch(noop);
 };
 
 /** A draft offers starters counted off the board, and the board's activity, around the composer. */
@@ -278,6 +280,13 @@ export const prefetchSessionFrame: Prefetch = (services, { params, request }) =>
   const sessionId = params.sessionId ?? threadId;
   if (!factoryId || !sessionId || !threadId) return;
   prefetchThreadHistory(services, request, params.sessionId, sessionId, threadId);
+  // The session host reads the project and the composer's voice settings on every session page.
+  void queryClient
+    .query({ ...factoryProjectQueryOptions(api.baseUrl, factoryId), ...CACHED_UNLESS_INVALIDATED })
+    .catch(noop);
+  void queryClient
+    .query({ ...voiceSettingsQueryOptions(api.mastra.getFactoryWeb(), factoryId), ...CACHED_UNLESS_INVALIDATED })
+    .catch(noop);
   const cardReads = params.sessionId
     ? [
         queryClient

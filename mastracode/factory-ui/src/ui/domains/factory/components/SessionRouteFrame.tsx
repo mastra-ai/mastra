@@ -1,6 +1,6 @@
 import { CardSessionFrame } from '@mastra/playground-ui/domains/factory/card-session';
 import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
-import { useThreadWorkspacePath } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/hooks/useThreadWorkspacePath';
+import { useThreadWorkspacePath } from '../../workspace-viewer/hooks/useThreadWorkspacePath';
 import { useDraftCard, useSessionCard } from '@mastra/react/hooks/factory';
 import type { ReactNode } from 'react';
 import { useParams } from 'react-router';

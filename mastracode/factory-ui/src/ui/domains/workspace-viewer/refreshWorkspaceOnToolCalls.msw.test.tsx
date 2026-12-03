@@ -3,10 +3,15 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { factoryWebKeys } from '@mastra/react/hooks/factory';
+import { factoryWebKeys, useWorkspaceRefresh } from '@mastra/react/hooks/factory';
 import { renderHookWithProviders } from '../../../../e2e/ui/render';
 import type { TimelineEntry } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
-import { useRefreshWorkspaceFilesOnToolCalls } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/useRefreshWorkspaceFilesOnToolCalls';
+import { useOnWorkspaceFilesChanged } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/useOnWorkspaceFilesChanged';
+
+/** The session's file-change signal wired to the shared workspace refresh, as the host wires it. */
+function useRefreshFilesOnToolCalls(workspacePath: string, transcript: readonly TimelineEntry[]) {
+  useOnWorkspaceFilesChanged(workspacePath, transcript, useWorkspaceRefresh().onWorkspaceFilesChanged);
+}
 
 const WORKSPACE = 'session-1';
 const NO_ENTRIES: TimelineEntry[] = [];
@@ -51,10 +56,10 @@ const SHOWN_FRESH = [false, false];
 const SHOWN_STALE = [true, true];
 const LEFT_FRESH = [false, false, false];
 
-describe('useRefreshWorkspaceFilesOnToolCalls', () => {
+describe('workspace refresh on file-changing tool calls', () => {
   it('marks the folders and the open file stale when a file-changing tool finishes, and leaves the changes for later', () => {
     const { client, rerender } = renderHookWithProviders(
-      ({ entries }) => useRefreshWorkspaceFilesOnToolCalls(WORKSPACE, entries),
+      ({ entries }) => useRefreshFilesOnToolCalls(WORKSPACE, entries),
       { initialProps: { entries: NO_ENTRIES } },
     );
     const { shownStale, leftForLaterStale } = seed(client);
@@ -71,7 +76,7 @@ describe('useRefreshWorkspaceFilesOnToolCalls', () => {
     const fileIndex = factoryWebKeys.workspaceFileIndex(WORKSPACE);
     const { client, rerender } = renderHookWithProviders(
       ({ entries }) => {
-        useRefreshWorkspaceFilesOnToolCalls(WORKSPACE, entries);
+        useRefreshFilesOnToolCalls(WORKSPACE, entries);
         return useQuery({ queryKey: fileIndex, queryFn: () => ({}) });
       },
       { initialProps: { entries: NO_ENTRIES } },
@@ -86,7 +91,7 @@ describe('useRefreshWorkspaceFilesOnToolCalls', () => {
 
   it('treats a finished shell command as a possible file change', () => {
     const { client, rerender } = renderHookWithProviders(
-      ({ entries }) => useRefreshWorkspaceFilesOnToolCalls(WORKSPACE, entries),
+      ({ entries }) => useRefreshFilesOnToolCalls(WORKSPACE, entries),
       { initialProps: { entries: NO_ENTRIES } },
     );
     const { shownStale } = seed(client);
@@ -98,7 +103,7 @@ describe('useRefreshWorkspaceFilesOnToolCalls', () => {
 
   it('ignores reads, and tool calls already finished when the thread opened', () => {
     const { client, rerender } = renderHookWithProviders(
-      ({ entries }) => useRefreshWorkspaceFilesOnToolCalls(WORKSPACE, entries),
+      ({ entries }) => useRefreshFilesOnToolCalls(WORKSPACE, entries),
       { initialProps: { entries: [toolMessage('old', 'write_file', 'result')] } },
     );
     const { shownStale } = seed(client);
