@@ -61,7 +61,12 @@ export function useBoardModelPacks(
 export function storedBoardQueryOptions(
   factory: Factory | undefined,
   boardKey: string,
-): UseQueryOptions<StoredBoardResponse, FactoryRequestError, StoredBoardResponse, ReturnType<typeof factoryKeys.board>> {
+): UseQueryOptions<
+  StoredBoardResponse,
+  FactoryRequestError,
+  StoredBoardResponse,
+  ReturnType<typeof factoryKeys.board>
+> {
   return queryOptions({
     queryKey: factoryKeys.board(factory?.factoryProjectId, boardKey),
     // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
