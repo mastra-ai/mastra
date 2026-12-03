@@ -586,32 +586,36 @@ async function prepareInScope<OUTPUT>(
     logger?.error?.('This run keeps its signals in memory storage that this process cannot resolve', { runId });
   }
 
-  // Resolve input processors now that the memory context is in place.
+  // Resolve the processors now that the memory context is in place. The input, output and error
+  // lists resolve at once; the first failure in the order they used to resolve in is thrown.
   const processorStates = new Map<string, ProcessorState>();
-  let inputProcessors: InputProcessorOrWorkflow[] = [];
-  let llmRequestInputProcessors: LLMRequestProcessorOrWorkflow[] = [];
-  let outputProcessors: OutputProcessorOrWorkflow[] = [];
-  let errorProcessors: ErrorProcessorOrWorkflow[] = [];
-  let hasConfiguredErrorProcessors = false;
-
-  inputProcessors = await typedAgent.listInputProcessors(requestContext);
-  // Call-time outputProcessors replace constructor-level ones (parity with
-  // Agent.listResolvedOutputProcessors which uses overrides-first semantics).
-  outputProcessors = execOptions?.outputProcessors
-    ? execOptions.outputProcessors
-    : await typedAgent.listOutputProcessors(requestContext);
-  // Error processors resolve after output processors. They resolve once:
-  // call-time errorProcessors replace the resolved list, including the defaults,
-  // and the request lane below reuses the result. `hasConfiguredErrorProcessors`
-  // excludes framework defaults and gates the implicit retry-cap warning, since
-  // the defaults self-limit.
-  ({ errorProcessors, hasConfiguredErrorProcessors } = await typedAgent.__resolveRunErrorProcessors(
-    requestContext,
-    execOptions?.errorProcessors,
-  ));
-  // Uncombined processors for processLLMRequest — combined (workflow-wrapped)
-  // processors are skipped by ProcessorRunner.runProcessLLMRequest.
-  llmRequestInputProcessors = await typedAgent.__listLLMRequestProcessors(requestContext, errorProcessors);
+  const [
+    inputProcessors,
+    outputProcessors,
+    { errorProcessors, hasConfiguredErrorProcessors, llmRequestInputProcessors },
+  ] = await settleInOrder([
+    () => typedAgent.listInputProcessors(requestContext),
+    // Call-time outputProcessors replace constructor-level ones (parity with
+    // Agent.listResolvedOutputProcessors which uses overrides-first semantics).
+    async () =>
+      execOptions?.outputProcessors
+        ? execOptions.outputProcessors
+        : await typedAgent.listOutputProcessors(requestContext),
+    // Error processors resolve once: call-time errorProcessors replace the resolved list, including
+    // the defaults, and the request lane reuses the result, so it waits for them.
+    // `hasConfiguredErrorProcessors` excludes framework defaults and gates the implicit retry-cap
+    // warning, since the defaults self-limit.
+    async () => {
+      const resolved = await typedAgent.__resolveRunErrorProcessors(requestContext, execOptions?.errorProcessors);
+      // Uncombined processors for processLLMRequest — combined (workflow-wrapped)
+      // processors are skipped by ProcessorRunner.runProcessLLMRequest.
+      const llmRequestInputProcessors = await typedAgent.__listLLMRequestProcessors(
+        requestContext,
+        resolved.errorProcessors,
+      );
+      return { ...resolved, llmRequestInputProcessors };
+    },
+  ]);
 
   // Open AGENT_RUN here so processor_run spans (and their MEMORY_OPERATION
   // children) parent to it. MODEL_GENERATION is opened later under it.
