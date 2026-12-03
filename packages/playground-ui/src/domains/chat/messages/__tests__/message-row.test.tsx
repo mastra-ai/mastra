@@ -1022,7 +1022,7 @@ describe('MessageRow', () => {
               },
             },
           },
-        } as never),
+        }),
       );
       expect(container.querySelector('[data-slot="message"]')).toBeNull();
       expect(screen.queryByLabelText('Copy message')).toBeNull();
@@ -1044,7 +1044,7 @@ describe('MessageRow', () => {
               { type: 'step-start' },
             ],
           },
-        } as never),
+        }),
       );
       expect(container.querySelector('[data-slot="message"]')).toBeNull();
     });
