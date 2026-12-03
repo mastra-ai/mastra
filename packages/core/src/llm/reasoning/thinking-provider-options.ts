@@ -1,9 +1,9 @@
 import type { JSONValue } from '../../stream/types';
+import type { ModelReasoningOption } from '../model/gateways/base';
 import { ANTHROPIC_THINKING_BUDGET_TOKENS, getAnthropicThinkingCapability } from './anthropic-thinking';
 import { resolveGoogleThinkingConfig } from './gemini-thinking';
 import { MASTRA_GATEWAY_PREFIX, normalizeAnthropicModelId, stripMastraGatewayPrefix } from './model-ids';
 import { openRouterReasoning } from './openrouter-reasoning';
-import type { ModelReasoningOption } from '../model/gateways/base';
 import { requestableReasoningOptions, runThinkingLevel } from './thinking';
 import type { ActiveThinkingLevel, ThinkingLevelSetting } from './thinking';
 import { isThinkingAdapterProvider, thinkingRequestFormatFor } from './thinking-request';
