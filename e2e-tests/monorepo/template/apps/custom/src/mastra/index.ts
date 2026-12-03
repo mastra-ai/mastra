@@ -4,6 +4,7 @@ import { MastraStorageExporter, Observability } from '@mastra/observability';
 import { innerAgent, browserAgent } from '@/agents';
 import { usageAgent } from '@/agents/usage-agent';
 import { shutdownThreadAgent } from '@/agents/shutdown-thread-agent';
+import { gatewayFailureAgent } from '@/agents/gateway-failure-agent';
 import { testRoute } from '@/api/route/test';
 import { createRouteRoute } from '@/api/route/create-route';
 import { allRoute } from '@/api/route/all';
@@ -18,6 +19,7 @@ import { excelSubpathRoute } from '@/api/route/excel-subpath';
 import { modelUsageRoute } from '@/api/route/model-usage';
 import { stackRoute } from '@/api/route/stack';
 import { pinoTransportRoute } from '@/api/route/pino-transport';
+import { e2eGatewayRoute } from '@/api/route/e2e-gateway';
 import { myAgent } from '@inner/hello-world/agent';
 import { calculatorMcpServer } from '@/mcp';
 import 'nodemailer';
@@ -27,7 +29,14 @@ if (process.env.NODE_ENV === 'development') {
 }
 
 export const mastra = new Mastra({
-  agents: { innerAgent, myAgent, 'browser-agent': browserAgent, usageAgent, shutdownThreadAgent },
+  agents: {
+    innerAgent,
+    myAgent,
+    'browser-agent': browserAgent,
+    usageAgent,
+    shutdownThreadAgent,
+    'gateway-failure-agent': gatewayFailureAgent,
+  },
   workflows: { shutdownDrainWorkflow },
   mcpServers: { calculator: calculatorMcpServer },
   server: {
@@ -47,6 +56,7 @@ export const mastra = new Mastra({
       modelUsageRoute,
       stackRoute,
       pinoTransportRoute,
+      e2eGatewayRoute,
     ],
   },
   bundler: {
