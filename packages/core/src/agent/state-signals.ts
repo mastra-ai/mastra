@@ -353,6 +353,11 @@ export async function applyStateSignal({
   return result;
 }
 
+/** Milliseconds of a date that may come back from storage as a string. */
+function timeOf(date: Date | string | undefined): number | undefined {
+  return date === undefined ? undefined : new Date(date).getTime();
+}
+
 /** The storage domain of a memory that keeps its threads in storage; `undefined` for one without storage. */
 async function getMemoryStore(memory: MastraMemory): Promise<MemoryStorage | undefined> {
   let storage: MastraCompositeStore;
@@ -460,8 +465,9 @@ export class StateSignalStepBatch {
    *
    * A thread found in the memory's storage gets only the changed `stateSignals` entries, merged into
    * the latest stored metadata, so metadata another writer saved during the step survives. Otherwise
-   * (a memory without storage, or a thread only the request context had) the step's thread is saved
-   * whole, which creates the row as the unbatched path does.
+   * (a memory without storage, a memory whose threads live elsewhere, or a thread only the request
+   * context had) the thread is saved whole through the memory, which creates the row as the
+   * unbatched path does.
    */
   async flush(): Promise<void> {
     this.#closed = true;
@@ -472,10 +478,17 @@ export class StateSignalStepBatch {
 
     const memoryStore = this.#stored ? await getMemoryStore(this.#memory) : undefined;
     if (memoryStore) {
+      // A memory that keeps its threads elsewhere (with Mastra's storage injected) can find an
+      // unrelated local row under the same id; only the row the step read gets the tracking.
+      let otherRow = false;
       const updated = await memoryStore.updateThreadMetadata({
         id: thread.id,
         resourceId: thread.resourceId,
         update: latest => {
+          if (latest.resourceId !== thread.resourceId || timeOf(latest.createdAt) !== timeOf(thread.createdAt)) {
+            otherRow = true;
+            return undefined;
+          }
           const mastra = isPlainObject(latest.metadata?.mastra) ? latest.metadata.mastra : {};
           const stateSignals = isPlainObject(mastra.stateSignals) ? mastra.stateSignals : {};
           // Adapters merge the returned patch shallowly at the top level, so return the whole `mastra` key.
@@ -483,7 +496,7 @@ export class StateSignalStepBatch {
         },
       });
       // A thread no longer found since the read falls through to the whole save, as the unbatched path does.
-      if (updated) return;
+      if (updated && !otherRow) return;
     }
 
     await this.#memory.saveThread({
