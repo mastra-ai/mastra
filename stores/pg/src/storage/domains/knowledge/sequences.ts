@@ -631,13 +631,27 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return this.#client.tx(async tx => {
       await this.#lockLive(tx, sequenceId);
       const before = await this.#items(tx, sequenceId, input.items.map(item => item.externalId).filter(bindable));
-      const unbindable = input.items.findIndex(item => !bindable(item.externalId));
-      if (unbindable !== -1) {
-        planKnowledgeSequenceItemRemoves(sequenceId, input.items.slice(0, unbindable), before);
-        throw new KnowledgeSequenceItemInvalidError(
-          'externalId',
-          'A sequence item ID cannot contain a NUL character on PostgreSQL.',
+      for (const [index, item] of input.items.entries()) {
+        const invalidId = !bindable(item.externalId);
+        if (!invalidId && bindable(item.writtenBy)) continue;
+        // Plan only through this suspect mutation, so a later refusal cannot hide it.
+        const prefix = planKnowledgeSequenceItemRemoves(
+          sequenceId,
+          input.items.slice(0, index + (invalidId ? 0 : 1)),
+          before,
         );
+        if (prefix.writes.some(row => !bindable(row.writtenBy))) {
+          throw new KnowledgeSequenceItemInvalidError(
+            'writtenBy',
+            'A sequence item writer cannot contain a NUL character on PostgreSQL.',
+          );
+        }
+        if (invalidId) {
+          throw new KnowledgeSequenceItemInvalidError(
+            'externalId',
+            'A sequence item ID cannot contain a NUL character on PostgreSQL.',
+          );
+        }
       }
       const { results, writes } = planKnowledgeSequenceItemRemoves(sequenceId, input.items, before);
       return storedResults(results, await this.#write(tx, writes));

@@ -193,6 +193,31 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect(read.items).toEqual([]);
   });
 
+  it.each(['page:reserved', 'bad\u0000id'])(
+    'reports an earlier unstorable removal before %s without committing siblings',
+    async laterId => {
+      const sequenceId = await sequence(`remove-written-by-${laterId.startsWith('page:') ? 'reserved' : 'nul'}`);
+      await store.sequences!.upsertItems({ sequenceId, items: items(2, 'kept') });
+      const result = await store
+        .sequences!.removeItems({
+          sequenceId,
+          items: [
+            { externalId: 'kept-0', writtenBy: 'slack' },
+            { externalId: 'kept-1', writtenBy: 'bad\u0000writer' },
+            { externalId: laterId, writtenBy: 'slack' },
+          ],
+        })
+        .catch(error => error);
+      expect(result).toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field: 'writtenBy' });
+      const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+      expect(read.items).toHaveLength(2);
+      expect(read.items.every(item => item.deletedAt === null && item.writtenBy === 'slack')).toBe(true);
+      await expect(
+        store.sequences!.removeItems({ sequenceId, items: [{ externalId: 'kept-1', writtenBy: 'slack' }] }),
+      ).resolves.toMatchObject([{ status: 'removed' }]);
+    },
+  );
+
   it('reports the first removal refusal before a later NUL ID and leaves retries usable', async () => {
     const sequenceId = await sequence('remove-nul');
     await store.sequences!.upsertItems({ sequenceId, items: items(1, 'kept') });
