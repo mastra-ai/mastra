@@ -23,6 +23,7 @@ import type {
   StateRef,
   StateVersion,
   WorkflowRunAppendHeader,
+  WorkflowRunContinuingAppend,
   WorkflowRunEntry,
   WorkflowRunHeader,
   WorkflowStepCompletionGuard,
@@ -485,8 +486,8 @@ function retiredPreviousStep(
 /**
  * The arguments of `appendWorkflowRunEntriesContinuing`, as `WorkflowRunContinuingAppend` in
  * `@mastra/core` declares them. Declared here from types every core in the peer range exports, so
- * the emitted declarations still type-check against a core older than that type.
- * `step-start-guard.test.ts` checks that the two stay the same.
+ * the emitted declarations still type-check against a core older than that type. The check below
+ * keeps the two the same.
  */
 type ContinuingAppendArgs = {
   workflowName: string;
@@ -508,6 +509,12 @@ type ContinuingAppendArgs = {
       startGuard?: undefined;
     }
 );
+
+// Identical types, not only mutually assignable ones: an optional field on one side only differs.
+type SameType<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+// Fails the build (`tsc -p tsconfig.build.json`) when the two types differ. It names core's type
+// only in an expression, so the emitted declarations don't import it.
+void (true satisfies SameType<ContinuingAppendArgs, WorkflowRunContinuingAppend>);
 
 /**
  * Sets `key` as an own property, so a step id such as `__proto__` stays a key of the record

@@ -1,18 +1,7 @@
 import { createWorkflowStepGuardTests } from '@internal/storage-test-utils';
-import type { WorkflowRunContinuingAppend } from '@mastra/core/storage';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { PostgresStore } from '../..';
 import { TEST_CONFIG } from '../../test-utils';
-import type { WorkflowsPG } from '.';
-
-// The adapter declares the argument type itself, so its declarations don't need a newer core; it
-// must stay the type core declares. Checked by `tsc`, not at run time.
-type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
-const continuingArgsMatchCore: Same<
-  Parameters<WorkflowsPG['appendWorkflowRunEntriesContinuing']>[0],
-  WorkflowRunContinuingAppend
-> = true;
-void continuingArgsMatchCore;
 
 // COR-1469: independent workers must not replace a committed occurrence with a stale delivery.
 describe('Postgres workflow occurrence guards', () => {
