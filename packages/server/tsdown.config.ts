@@ -2,7 +2,22 @@ import { generateTypes } from '@internal/types-builder';
 import { assertLatin1Dist } from '@internal/types-builder/check-ascii-output';
 import { defineConfig } from 'tsdown';
 
+// Rolldown's `require` helper for bundled CommonJS code runs `createRequire(import.meta.url)` as soon as the
+// shared runtime chunk loads. Cloudflare Workers with a compatibility date before 2026-11-17 have no
+// `import.meta.url`, so a Worker that imports `@mastra/server` failed to start, even though the code that
+// calls `require` (image size probing) never ran. Create the `require` function on first use instead, and
+// give it a base path when there is no `import.meta.url`: the bundled code only requires Node built-ins.
+const EAGER_REQUIRE = 'var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();';
+const LAZY_REQUIRE = `var __createdRequire;
+var __require = (id) => (__createdRequire ??= createRequire(import.meta.url || 'file:///'))(id);`;
+
 export default defineConfig({
+  plugins: [
+    {
+      name: 'lazy-require-helper',
+      renderChunk: code => (code.includes(EAGER_REQUIRE) ? code.replace(EAGER_REQUIRE, LAZY_REQUIRE) : null),
+    },
+  ],
   entry: [
     'src/index.ts',
     'src/server/handlers.ts',
