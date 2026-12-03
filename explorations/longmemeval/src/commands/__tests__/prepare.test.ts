@@ -105,6 +105,25 @@ describe('PrepareCommand', () => {
       expect(session3?.createdAt.toISOString()).toBe(new Date('2024-01-02').toISOString());
     });
 
+    it('dates observational-memory messages from the haystack dates', async () => {
+      await command.run({ dataset: 'longmemeval_s', memoryConfig: 'observational-memory', questionId: 'test-q2' });
+
+      const store = new PersistableInMemoryMemory({ readOnly: true });
+      await store.hydrate(join(testDir, 'longmemeval_s', 'observational-memory', 'test-q2', 'om.json'));
+      const session2 = await store.listMessages({ threadId: 'session-2' });
+      const session3 = await store.listMessages({ threadId: 'session-3' });
+
+      // Turns are 5 seconds apart, starting at the session's date.
+      expect(session2.messages.map(m => m.createdAt.toISOString())).toEqual([
+        '2024-01-01T00:00:00.000Z',
+        '2024-01-01T00:00:05.000Z',
+      ]);
+      expect(session3.messages.map(m => m.createdAt.toISOString())).toEqual([
+        '2024-01-02T00:00:00.000Z',
+        '2024-01-02T00:00:05.000Z',
+      ]);
+    });
+
     it('writes vector embeddings for semantic-recall', async () => {
       await command.run({ dataset: 'longmemeval_s', memoryConfig: 'semantic-recall', subset: 1 });
 

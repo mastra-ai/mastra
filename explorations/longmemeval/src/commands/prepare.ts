@@ -1123,8 +1123,9 @@ export class PrepareCommand {
         // Parse session date for message timestamps
         const sessionDate = new Date(date);
 
-        // Convert session to messages with historical timestamps
-        const messages: (ModelMessage & { createdAt?: Date })[] = [];
+        // Convert session to messages with historical timestamps. Mastra reads a model message's
+        // timestamp from metadata.createdAt; without it every message is stamped with today's date.
+        const messages: (ModelMessage & { metadata: { createdAt: Date } })[] = [];
         for (let turnIdx = 0; turnIdx < session.length; turnIdx++) {
           const turn = session[turnIdx];
           if (!turn.content) continue;
@@ -1137,7 +1138,7 @@ export class PrepareCommand {
           messages.push({
             role,
             content: sanitizedContent,
-            createdAt: messageDate,
+            metadata: { createdAt: messageDate },
           });
         }
 
@@ -1172,7 +1173,7 @@ export class PrepareCommand {
                     messagePair: messagePair.map(m => ({
                       role: m.role,
                       content: m.content,
-                      createdAt: m.createdAt?.toISOString(),
+                      createdAt: m.metadata.createdAt.toISOString(),
                     })),
                     error: errorStr,
                     timestamp: new Date().toISOString(),
