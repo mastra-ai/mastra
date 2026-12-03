@@ -676,6 +676,44 @@ describe.each([
       expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toEqual([]);
     });
 
+    it('refuses a sparse member array before COMMIT is sent', async () => {
+      const error = await failure(
+        db.tx(t =>
+          t.flight!(
+            () => {
+              void t.none(insert, [1]);
+              return new Array<Promise<null>>(1) as [Promise<null>];
+            },
+            { commit: true },
+          ),
+        ),
+      );
+      expect((error as Error).message).toMatch(/exactly the promises of the statements/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent).filter(sql => sql === 'COMMIT')).toEqual([]);
+    });
+
+    it('takes a plain Date and refuses one whose encoding pg could not trust', async () => {
+      class ThrowingDate extends Date {
+        override getTime(): number {
+          throw new Error('getTime failed');
+        }
+      }
+      await db.tx(t =>
+        t.flight!(() => [t.none(insert, [1]), t.none('SELECT $1::timestamptz', [new Date()])], { commit: true }),
+      );
+      expect(await storedIds()).toEqual([1]);
+      const error = await failure(
+        db.tx(t =>
+          t.flight!(() => [t.none(insert, [2]), t.none('SELECT $1::timestamptz', [new ThrowingDate()])], {
+            commit: true,
+          }),
+        ),
+      );
+      expect((error as Error).message).toMatch(/Serialize objects before the flight/);
+      expect(await storedIds()).toEqual([1]);
+    });
+
     // The caller catches the refusal and returns: the statements the flight already issued must not commit.
     it.each([
       {

@@ -493,7 +493,14 @@ async function endedByFlight(txClient: TransactionClient): Promise<boolean> {
 /** Whether `pg` sends `value` as it is: an object would go through `JSON.stringify` or `toPostgres`, which can throw. */
 function isSerialized(value: unknown): boolean {
   if (Array.isArray(value)) return value.every(isSerialized);
-  return value === null || typeof value !== 'object' || value instanceof Date || ArrayBuffer.isView(value);
+  return value === null || typeof value !== 'object' || isPlainDate(value) || ArrayBuffer.isView(value);
+}
+
+/** A `Date` whose methods `pg` calls to encode it are `Date`'s own, so encoding it cannot throw. */
+function isPlainDate(value: object): boolean {
+  return (
+    value instanceof Date && Object.getPrototypeOf(value) === Date.prototype && Reflect.ownKeys(value).length === 0
+  );
 }
 
 /**
@@ -877,7 +884,10 @@ type CommitReply = { result: QueryResult } | { error: unknown };
  */
 function assertCommitMembers(members: readonly Promise<unknown>[], statements: readonly Promise<unknown>[]): void {
   const issued = new Set(statements);
-  if (members.length !== issued.size || !members.every(member => issued.delete(member))) {
+  // An index loop, not every(): every() skips the holes of a sparse array.
+  let matched = members.length === issued.size;
+  for (let index = 0; matched && index < members.length; index++) matched = issued.delete(members[index]!);
+  if (!matched) {
     throw new Error(
       'A commit flight must return exactly the promises of the statements it issues, one per statement, with nothing wrapped around them.',
     );
