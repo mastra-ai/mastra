@@ -30,14 +30,6 @@ export function getResultOutputPreview(result: ResultOutputSource): string | und
   return typeof output === 'string' ? output : JSON.stringify(output);
 }
 
-/** Output/Error list columns, each included only when some result has a value for it. */
-export function getOptionalResultColumns(results: ResultOutputSource[]) {
-  const columns: { name: string; label: string; size: string }[] = [];
-  if (results.some(r => getResultOutputPreview(r))) columns.push({ name: 'output', label: 'Output', size: '20rem' });
-  if (results.some(r => getResultErrorMessage(r))) columns.push({ name: 'error', label: 'Error', size: '20rem' });
-  return columns;
-}
-
 /** Top-level error message, falling back to the agent output's error. */
 export function getResultErrorMessage(result: ResultOutputSource): string | undefined {
   const topLevel = readString(result.error, 'message');

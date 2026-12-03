@@ -15,12 +15,11 @@ import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconFloppyDisk1 } from '@mastra/playground-ui/icons/central/IconFloppyDisk1';
 
-import type { RefObject } from 'react';
 import { Controller, useWatch } from 'react-hook-form';
 import type { UseFormReturn } from 'react-hook-form';
 import type { ScorerFormValues } from './utils/form-validation';
 import { SectionHeader } from '@/domains/cms';
-import { LLMProviders, LLMModels } from '@/domains/llm';
+import { ModelField } from '@/domains/llm';
 
 interface ScorerEditSidebarProps {
   form: UseFormReturn<ScorerFormValues>;
@@ -28,7 +27,6 @@ interface ScorerEditSidebarProps {
   onSaveDraft?: () => void;
   isSubmitting?: boolean;
   isSavingDraft?: boolean;
-  formRef?: RefObject<HTMLFormElement | null>;
   mode?: 'create' | 'edit';
 }
 
@@ -38,7 +36,6 @@ export function ScorerEditSidebar({
   onSaveDraft,
   isSubmitting = false,
   isSavingDraft = false,
-  formRef,
   mode = 'create',
 }: ScorerEditSidebarProps) {
   const {
@@ -49,6 +46,7 @@ export function ScorerEditSidebar({
 
   const watchedSamplingType = useWatch({ control, name: 'defaultSampling.type' });
   const watchedProvider = useWatch({ control, name: 'model.provider' });
+  const watchedModel = useWatch({ control, name: 'model.name' });
 
   return (
     <div className="flex h-full flex-col">
@@ -68,33 +66,16 @@ export function ScorerEditSidebar({
             <FieldError>{errors.description?.message}</FieldError>
           </Field>
 
-          <Field invalid={Boolean(errors.model?.provider)}>
-            <FieldLabel required>Provider</FieldLabel>
-            <Controller
-              name="model.provider"
-              control={control}
-              render={({ field }) => (
-                <LLMProviders value={field.value} onValueChange={field.onChange} container={formRef} />
-              )}
-            />
-            <FieldError>{errors.model?.provider?.message}</FieldError>
-          </Field>
-
-          <Field invalid={Boolean(errors.model?.name)}>
+          <Field invalid={Boolean(errors.model?.provider || errors.model?.name)}>
             <FieldLabel required>Model</FieldLabel>
-            <Controller
-              name="model.name"
-              control={control}
-              render={({ field }) => (
-                <LLMModels
-                  value={field.value}
-                  onValueChange={field.onChange}
-                  llmId={watchedProvider || ''}
-                  container={formRef}
-                />
-              )}
+            <ModelField
+              value={{ provider: watchedProvider ?? '', model: watchedModel ?? '' }}
+              onValueChange={({ provider, model }) => {
+                form.setValue('model.provider', provider, { shouldDirty: true, shouldValidate: true });
+                form.setValue('model.name', model, { shouldDirty: true, shouldValidate: true });
+              }}
             />
-            <FieldError>{errors.model?.name?.message}</FieldError>
+            <FieldError>{errors.model?.provider?.message ?? errors.model?.name?.message}</FieldError>
           </Field>
 
           <Fieldset className="flex flex-col gap-1.5">

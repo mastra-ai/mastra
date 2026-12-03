@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
 import { SpanType } from '@mastra/core/observability';
+import { useMcpAppTools } from '@mastra/react/hooks/mcps';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
-import { useLiveToolCalls } from '../../hooks/use-live-tool-calls';
 import { TraceThreadItemView } from '../trace-thread-item-view';
 import type { TraceThreadItemViewProps } from '../trace-thread-item-view';
+import type { TraceToolCallsProps } from '../trace-tool-calls';
 import {
   agentTraceWithTools,
   agentTraceWithSkill,
@@ -18,6 +19,7 @@ import {
 } from './fixtures/trace-thread-item';
 import { ActivatedSkillsProvider, useActivatedSkills } from '@/domains/agents/context/activated-skills-context';
 import { BrowserToolCallsProvider, useBrowserToolCalls } from '@/domains/agents/context/browser-tool-calls-context';
+import { ToolCard } from '@/domains/chat/tools/tool-card';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -33,10 +35,13 @@ const installToolTraceHandlers = () => {
   );
 };
 
-/** The view as Studio composes it: the trace's tool calls drawn with the chat's live cards. */
-const LiveTraceThreadItemView = (props: TraceThreadItemViewProps) => (
-  <TraceThreadItemView {...props} {...useLiveToolCalls()} />
-);
+const NO_MCP_APP_TOOLS: Required<TraceToolCallsProps>['mcpAppTools'] = {};
+
+/** The view as Studio composes it: the trace's tool calls drawn with the chat's live cards and the MCP app tools. */
+function LiveTraceThreadItemView(props: TraceThreadItemViewProps) {
+  const { data: mcpAppTools = NO_MCP_APP_TOOLS } = useMcpAppTools();
+  return <TraceThreadItemView {...props} mcpAppTools={mcpAppTools} renderToolCall={call => <ToolCard {...call} />} />;
+}
 
 const BrowserToolCallCount = () => {
   const { toolCalls } = useBrowserToolCalls();

@@ -112,7 +112,7 @@ export function TracePanelOpenPageButton() {
 }
 
 export interface TracePanelDownloadButtonProps {
-  /** Loads and saves the trace; the host decides how (Studio: `useDownloadTraceJson`). The button waits for it to settle. */
+  /** Loads and saves the trace; the host decides how (Studio: its `useDownloadTraceJson`). The button waits for it to settle. */
   onDownload: (traceId: string) => Promise<unknown>;
 }
 
