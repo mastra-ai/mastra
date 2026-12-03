@@ -112,3 +112,77 @@ describe.runIf(process.platform !== 'win32')('run topic sockets', () => {
     expect(runner.getSocket(topic)).toBeUndefined();
   });
 });
+
+/** Open file descriptors of this process; each broker or client socket holds one. */
+const openFds = () => readdirSync('/dev/fd').length;
+
+describe.runIf(process.platform !== 'win32')('remote abort sockets', () => {
+  it("leaves no socket file or descriptor behind for a process that aborted another process's runs", async () => {
+    const rootDir = createRoot();
+    const owner = createSignalsPubSub(RESOURCE, { rootDir });
+    const requester = createSignalsPubSub(RESOURCE, { rootDir });
+    cleanups.push(
+      () => owner.close(),
+      () => requester.close(),
+    );
+    const baselineFds = openFds();
+    let requests = 0;
+
+    for (let i = 0; i < RUNS; i++) {
+      const runId = randomUUID();
+      const control = `agent.control.${runId}`;
+      const ack = `agent.control.${runId}.ack`;
+      // The run's owner listens for aborts and answers the ones that carry a requestId.
+      const onAbort = async (e: { data?: { requestId?: string } }) => {
+        requests++;
+        if (e.data?.requestId) await owner.publish(ack, { type: 'abort-ack', runId, data: e.data });
+      };
+      await owner.subscribe(control, onAbort as never);
+
+      // Acknowledged abort (requestAcknowledgedAbort): wait for the ack, then stop listening.
+      const requestId = randomUUID();
+      let acked = false;
+      const onAck = (e: { data?: { requestId?: string } }) => void (acked ||= e.data?.requestId === requestId);
+      await requester.subscribe(ack, onAck as never);
+      await requester.publish(control, { type: 'abort-request', runId, data: { requestId } });
+      await waitFor(() => acked, `run ${i + 1}'s abort to be acknowledged`);
+      await requester.unsubscribe(ack, onAck as never);
+      // Fire-and-forget abort (publishAbortRequest).
+      await requester.publish(control, { type: 'abort-request', runId, data: {} });
+      await waitFor(() => requests === 2 * (i + 1), `run ${i + 1}'s second abort to arrive`);
+
+      // The run ends in the owner's process; only the owner clears its topics.
+      await owner.unsubscribe(control, onAbort as never);
+      for (const topic of [`agent.stream.${runId}`, control, ack]) await owner.clearTopic(topic);
+      await waitFor(() => runSockets(rootDir).length === 0, `run ${i + 1}'s sockets to close`);
+      expect(requester.getSocket(control)).toBeUndefined();
+    }
+
+    await waitFor(() => openFds() <= baselineFds, 'socket descriptors to return to the baseline');
+  });
+
+  it('delivers an abort request whose socket closes right after the send', async () => {
+    const rootDir = createRoot();
+    const owner = createSignalsPubSub(RESOURCE, { rootDir });
+    const requester = createSignalsPubSub(RESOURCE, { rootDir });
+    cleanups.push(
+      () => owner.close(),
+      () => requester.close(),
+    );
+
+    const runId = randomUUID();
+    const control = `agent.control.${runId}`;
+    const seen: number[] = [];
+    const onAbort = (e: { data?: { n?: number } }) => void seen.push(e.data?.n ?? -1);
+    await owner.subscribe(control, onAbort as never);
+
+    const SENDS = 20;
+    for (let n = 0; n < SENDS; n++) {
+      await requester.publish(control, { type: 'abort-request', runId, data: { n } });
+      // The requester keeps nothing open once its send has gone.
+      expect(requester.getSocket(control)).toBeUndefined();
+    }
+    await waitFor(() => seen.length === SENDS, `all ${SENDS} abort requests to arrive`);
+    expect(seen).toEqual([...Array(SENDS).keys()]);
+  });
+});
