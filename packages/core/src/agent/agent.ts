@@ -570,12 +570,6 @@ export type MastraLLM = MastraLLMV1 | MastraLLMVNext;
  * durable); this bound only guards against a write that never completes so
  * `approveToolCall()` cannot hang forever.
  */
-/**
- * Off until every piece a produced stream needs is in place: the producers' writer, `start` and suspension, the end,
- * and the silent relay. While off, every thread stream is relayed.
- */
-const PRODUCED_THREAD_STREAMS: boolean = false;
-
 const RESUME_SUSPEND_DURABILITY_TIMEOUT_MS = 30_000;
 /** Upper bound for the exponential poll backoff inside that wait. */
 const RESUME_SUSPEND_DURABILITY_MAX_POLL_INTERVAL_MS = 500;
@@ -15184,7 +15178,7 @@ export class Agent<
    * @param callOutputProcessors - The run's call, or the resume registering the stream, passed its own `outputProcessors`
    */
   #producesThreadStream(callOutputProcessors: boolean): boolean {
-    if (!PRODUCED_THREAD_STREAMS || callOutputProcessors) return false;
+    if (callOutputProcessors) return false;
     if (this.executionEngine.resolveWorkflowEngine(this.workflowEngine, this.logger) !== 'evented') return false;
     const runBus = this.#mastra?.pubsub ?? this.getPubSub();
     const threadBus = this.getPubSub();
