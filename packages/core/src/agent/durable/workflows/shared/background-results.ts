@@ -1,7 +1,8 @@
 import { TTLCache } from '@isaacs/ttlcache';
+import type { Mastra } from '../../../../mastra';
 import { createRunScope, createRunScopeKey } from '../../../../mastra/run-scope';
+import { unwrapMastraTracingProxy } from '../../../../observability/context';
 import type { MessageList } from '../../../message-list';
-import { RUN_REGISTRY_TTL_MS } from '../../run-registry';
 import type { RunRegistryEntry } from '../../types';
 
 /**
@@ -22,28 +23,47 @@ export type BackgroundResultRecord = {
 
 const BACKGROUND_RESULTS = createRunScopeKey<Map<string, BackgroundResultRecord>>('durable-background-results');
 
-/**
- * Runs this process finished, kept apart from the registry: an entry can also disappear because the
- * registry evicted it (its cap or TTL), which says nothing about the run. Bounded like the registry.
- */
-const endedRuns = new TTLCache<string, true>({ max: 1000, ttl: RUN_REGISTRY_TTL_MS });
+/** How long a finished run is remembered: the registry's TTL, two hours. */
+const ENDED_RUN_TTL_MS = 2 * 60 * 60 * 1000;
 
-/** Records that this process is ending the run: it publishes FINISH next, after which no reader listens. */
-export function markRunEnded(runId: string): void {
-  endedRuns.set(runId, true);
+/**
+ * Runs each Mastra instance finished, kept apart from its registry entries: an entry can also
+ * disappear because the registry evicted it (its cap or TTL), which says nothing about the run. Kept
+ * per instance, like the entries, so a run id another instance in this process finished (or reused)
+ * does not read as ended here. Created on first use, so loading this module reads nothing else.
+ */
+const endedRunsByInstance = new WeakMap<object, TTLCache<string, true>>();
+let endedRunsWithoutInstance: TTLCache<string, true> | undefined;
+
+/** The record of finished runs for `mastra`, created when first written. */
+function endedRunsOf(mastra: Mastra | undefined, create: boolean): TTLCache<string, true> | undefined {
+  const newRecord = () => new TTLCache<string, true>({ max: 1000, ttl: ENDED_RUN_TTL_MS });
+  if (!mastra) {
+    if (create) endedRunsWithoutInstance ??= newRecord();
+    return endedRunsWithoutInstance;
+  }
+  const key = unwrapMastraTracingProxy(mastra) as object;
+  let record = endedRunsByInstance.get(key);
+  if (!record && create) endedRunsByInstance.set(key, (record = newRecord()));
+  return record;
+}
+
+/** Records that this instance is ending the run: it publishes FINISH next, after which no reader listens. */
+export function markRunEnded(runId: string, mastra: Mastra | undefined): void {
+  endedRunsOf(mastra, true)!.set(runId, true);
 }
 
 /** Forgets that a run with this id ended here, for a new run started under the same id. */
-export function clearRunEnded(runId: string): void {
-  endedRuns.delete(runId);
+export function clearRunEnded(runId: string, mastra: Mastra | undefined): void {
+  endedRunsOf(mastra, false)?.delete(runId);
 }
 
 /**
- * Whether this process has positive evidence that the run ended: it finished the run. A missing
- * registry entry is not evidence, and another process ending the run is not seen here.
+ * Whether this instance has positive evidence that the run ended: it finished the run. A missing
+ * registry entry is not evidence, and another instance or process ending the run is not seen here.
  */
-export function hasRunEnded(runId: string): boolean {
-  return endedRuns.has(runId);
+export function hasRunEnded(runId: string, mastra: Mastra | undefined): boolean {
+  return endedRunsOf(mastra, false)?.has(runId) === true;
 }
 
 /**

@@ -1406,7 +1406,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             }
 
             // A background result that finishes from here on goes out unprocessed: no reader takes it.
-            markRunEnded(state.runId);
+            markRunEnded(state.runId, mastra as Mastra | undefined);
 
             if (pubsub) {
               await emitFinishEvent(pubsub, state.runId, {
