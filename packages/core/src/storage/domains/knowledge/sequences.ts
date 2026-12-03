@@ -38,6 +38,7 @@ export const MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS = 10;
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE = 300;
 /** At most this many bytes of an item's properties, serialized as JSON. */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES = 16 * 1024;
+const MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH = 5000;
 /** At most this many types in one `types` read filter. */
 export const MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER = 20;
 
@@ -627,20 +628,17 @@ export function checkKnowledgeSequenceItemInput(
   }
   if (properties != null) {
     if (typeof properties !== 'object' || Array.isArray(properties)) invalid('properties', 'must be a JSON object.');
-    if (!isJsonValue(properties)) {
+    const plain = isJsonValue(properties, MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH);
+    if (plain === 'too-deep') {
+      invalid('properties', `nest at most ${MAX_KNOWLEDGE_SEQUENCE_PROPERTIES_DEPTH} levels.`);
+    }
+    if (!plain) {
       invalid(
         'properties',
         'must be plain JSON: no undefined, holes, cycles, getters, hidden or symbol keys, functions, non-finite numbers or class instances.',
       );
     }
-    let json: string;
-    try {
-      json = JSON.stringify(properties);
-    } catch {
-      // Only nesting so deep that JSON.stringify runs out of call stack gets here: such a value
-      // couldn't be stored either.
-      invalid('properties', 'nest too deeply to store as JSON.');
-    }
+    const json = JSON.stringify(properties);
     if (new TextEncoder().encode(json).length > MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES) {
       invalid('properties', `are at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes as JSON.`);
     }
