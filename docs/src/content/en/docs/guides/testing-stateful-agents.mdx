@@ -321,7 +321,7 @@ test('recalls a seeded working memory profile', async () => {
   await memory!.updateWorkingMemory({
     threadId: 'seed-thread',
     resourceId: 'user-paul',
-    workingMemory: '# User\n- Name: Paul\n- Plan: Enterprise',
+    workingMemory: '# User\n- Name: Paul\n- Plan: Enterprise\n- Last order: 48213',
   })
 
   await expectEvals({
@@ -444,17 +444,21 @@ If the agent knew nothing relevant, answer true only when the reply says it does
   .generateReason(({ results }) => results.analyzeStepResult.reason)
 ```
 
-Register the scorer on the Mastra instance. Experiments look up scorers by their `id`, and live scores are only saved for registered scorers:
+Register the scorer on the Mastra instance, along with a [quick check](/docs/evals/quick-checks) that the refund item uses later. Experiments look up scorers by their `id`, and live scores are only saved for registered scorers. `checks.calledTool()` has the ID `check-called-tool`:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
+import { checks } from '@mastra/evals/checks'
 import { supportAgent } from './agents/support-agent'
 import { recallScorer } from './scorers/recall'
 
 export const mastra = new Mastra({
   // ...existing config
   agents: { supportAgent },
-  scorers: { recallScorer },
+  scorers: {
+    recallScorer,
+    refundCalled: checks.calledTool('issueRefund'),
+  },
 })
 ```
 
@@ -464,7 +468,9 @@ Single tests catch regressions. To track quality across changes, store test case
 
 The dataset below has two items. The first asks about the plan for `user-paul`, the user whose working memory you seeded earlier. Setting `MASTRA_RESOURCE_ID_KEY` in the item's `requestContext` runs the item as that user instead of a new one, which gives the agent Paul's profile.
 
-The second item asks for a refund, which calls the `issueRefund` tool. A [tool mock](/docs/evals/experiments#tool-mocks) replaces the real tool with a fixed result. The experiment doesn't issue a real refund, and the tool returns the same result on every run. Any difference between runs then comes from memory, not from the tool:
+The second item asks for a refund without naming the order. It also runs as `user-paul`, so the agent has to find order `48213` in working memory and call `issueRefund` with it. A [tool mock](/docs/evals/experiments#tool-mocks) replaces the real tool with a fixed result when the arguments match exactly. The experiment doesn't issue a real refund, and the tool returns the same result on every run. Any difference between runs then comes from memory, not from the tool.
+
+Each item lists its scorers in `scorerIds`. Both use `recall`. The refund item also uses `check-called-tool` because an unused mock doesn't fail an item, and the check confirms that the agent called the tool:
 
 ```typescript title="src/mastra/datasets/support-memory.ts"
 import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context'
@@ -478,10 +484,13 @@ await dataset.addItems({
       input: 'Which plan am I on?',
       groundTruth: 'Enterprise',
       requestContext: { [MASTRA_RESOURCE_ID_KEY]: 'user-paul' },
+      scorerIds: ['recall'],
     },
     {
-      input: 'Refund my last order',
+      input: 'Please refund my last order',
       groundTruth: 'refunded',
+      requestContext: { [MASTRA_RESOURCE_ID_KEY]: 'user-paul' },
+      scorerIds: ['recall', 'check-called-tool'],
       toolMocks: [
         {
           toolName: 'issueRefund',
@@ -507,14 +516,14 @@ const baseline = await dataset.startExperiment({
   name: 'baseline',
   targetType: 'agent',
   targetId: 'support-agent',
-  scorers: ['recall'],
+  unmockedToolPolicy: 'deny',
 })
 
 const candidate = await dataset.startExperiment({
   name: 'new-model',
   targetType: 'agent',
   targetId: 'support-agent',
-  scorers: ['recall'],
+  unmockedToolPolicy: 'deny',
   agentModel: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
 })
 
@@ -523,6 +532,8 @@ const comparison = await mastra.datasets.compareExperiments({
   baselineId: baseline.experimentId,
 })
 ```
+
+Neither experiment sets `scorers`, which would replace the items' `scorerIds`. `unmockedToolPolicy: 'deny'` fails any tool call that has no mock before the tool runs, so an experiment can't trigger a real refund.
 
 Every item gets its own thread, and items without a resource get an isolated one. Experiment threads carry `experimentId` and `experimentItemId` in their metadata for cleanup afterwards.
 
