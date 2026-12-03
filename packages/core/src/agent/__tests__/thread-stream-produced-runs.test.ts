@@ -117,6 +117,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
   const returned: Array<{ tool: string; process: string }> = [];
   /** The user text each run's first model call answers, one entry per run started. */
   const runsStarted: string[] = [];
+  /** The chunks a `rewriteToolErrors` processor processed, with the process it ran in. */
+  const processed: Array<{ process: string; type: string }> = [];
   const model = new MockLanguageModelV2({
     doStream: async ({ prompt }) => {
       const last = prompt.at(-1);
@@ -170,6 +172,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       hang = false,
       tripwireOnToolResult = false,
       stampStepFinish = false,
+      failTools = false,
+      rewriteToolErrors = false,
     }: {
       workers: boolean;
       engine?: 'evented' | 'default' | 'plain';
@@ -181,6 +185,10 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       tripwireOnToolResult?: boolean;
       /** An output processor marks every step-finish it sees with `stamped: true`. */
       stampStepFinish?: boolean;
+      /** Every tool call this process runs throws. */
+      failTools?: boolean;
+      /** An output processor rewrites every tool error's message and records each tool error it processes. */
+      rewriteToolErrors?: boolean;
     },
   ) {
     vi.resetModules();
@@ -205,6 +213,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
           if (hang) await hungGate.promise;
           await toolGate.promise;
           returned.push({ tool: id, process: name });
+          if (failTools) throw new Error(`${id} failed`);
           return { done: true };
         },
       });
@@ -215,7 +224,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       model,
       memory: new MockMemory({ storage: process.storage as InMemoryStore }),
       tools: { inspect: tool('inspect', false), step: tool('step', true) },
-      ...(tripwireOn || failToolResults || tripwireOnToolResult || stampStepFinish
+      ...(tripwireOn || failToolResults || tripwireOnToolResult || stampStepFinish || rewriteToolErrors
         ? {
             outputProcessors: [
               {
@@ -228,6 +237,10 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
                   if (tripwireOnToolResult && part.type === 'tool-result') abort('tool result blocked');
                   if (stampStepFinish && part.type === 'step-finish') {
                     return { ...part, payload: { ...part.payload, stamped: true } };
+                  }
+                  if (rewriteToolErrors && part.type === 'tool-error') {
+                    processed.push({ process: name, type: part.type });
+                    return { ...part, payload: { ...part.payload, error: { message: 'rewritten' } } };
                   }
                   return part;
                 },
@@ -282,6 +295,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     executions,
     returned,
     runsStarted,
+    processed,
     /** Every publish of any process, in the order the broker received them. */
     published,
     /** The thread events any process published, in the order the broker received them. */
@@ -903,10 +917,15 @@ describe('followers of a produced run with the starting process alive', () => {
       await waitFor(() => expect(follower.statuses()).toEqual(['success']));
     }
     for (const [where, follower] of Object.entries(followers)) {
+      expect({ where, types: follower.types() }).toEqual({ where, types: wholeRun(2) });
       expect({ where, calls: follower.toolCalls() }).toEqual({ where, calls: ['call-inspect-0', 'call-inspect-1'] });
       expect({ where, texts: follower.texts() }).toEqual({ where, texts: [ANSWER] });
-      expect({ where, starts: follower.types().filter(type => type === 'start').length }).toEqual({ where, starts: 1 });
     }
+    // Either process may have handled the run's end; one of them ended the stream, once, and the relay nothing.
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed');
+    expect(ends.map(event => event.data.status)).toEqual(['success']);
+    expect(['api', 'worker']).toContain(ends[0]!.process);
+    for (const part of streamParts(c)) expect(String(part.data.sourceId)).toMatch(/^exec:/);
   }, 60_000);
 
   // The process that ended the run publishes its end while the starting process may still read the run. Until the
