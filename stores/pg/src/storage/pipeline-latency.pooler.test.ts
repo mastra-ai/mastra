@@ -97,10 +97,13 @@ describe.each([
     const early = await timeTransactions(true, true);
     const awaited = await timeTransactions(true);
     const plain = await timeTransactions(false);
-    expect(early, `BEGIN sent early: ${early} ms`).toBeLessThan(2.5 * L);
-    expect(awaited, `BEGIN awaited: ${awaited} ms`).toBeGreaterThan(2.5 * L);
-    expect(awaited, `BEGIN awaited: ${awaited} ms`).toBeLessThan(4 * L);
-    expect(plain, `plain: ${plain} ms`).toBeGreaterThan(4 * L);
+    const measured = `early ${early} ms, awaited ${awaited} ms, plain ${plain} ms`;
+    // Compared within one run, so a loaded machine slows all three alike: two, three and six round trips.
+    expect(awaited - early, measured).toBeGreaterThan(0.5 * L);
+    expect(plain - awaited, measured).toBeGreaterThan(L);
+    // Loose sanity limits only.
+    expect(early, measured).toBeGreaterThan(1.5 * L);
+    expect(plain, measured).toBeLessThan(12 * L);
   });
 
   it('writes nothing when a statement of a pipelined commit flight fails, and keeps the connection usable', async () => {
