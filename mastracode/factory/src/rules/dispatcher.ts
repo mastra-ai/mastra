@@ -101,6 +101,7 @@ import {
   FactoryRuleRejectedError,
 } from './dispatch-errors.js';
 import { isStatusEventDecision } from './event-rules.js';
+import { feedbackSenderNote } from './outside-feedback.js';
 import { endPhaseGoal, PHASE_GOAL_METADATA_KEY, phaseGoalOf, startPhaseGoal } from './phase-goal.js';
 import { latestRunEnd } from './phase-outcome-move.js';
 import { causeOf, isProviderCallError, publicFailureReason } from './public-failure-reason.js';
@@ -3248,15 +3249,12 @@ export class FactoryDecisionDispatcher {
     if (!startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
     await this.#primeCredentials?.({ orgId: record.orgId, userId: startedBy });
     const session = await this.#requireSession(binding, { userId: startedBy, orgId: record.orgId });
-    const author = decision.author
-      ? `@${decision.author}${decision.authorTrusted ? '' : ' (untrusted author)'}`
-      : decision.authorTrusted
-        ? undefined
-        : 'an untrusted author';
+    const author = decision.author ? `@${decision.author}` : undefined;
+    const note = feedbackSenderNote(author ?? 'The author', decision.authorTrusted ? 'write-access' : 'outsider');
     const message =
-      decision.event === 'work_item.commented'
+      (decision.event === 'work_item.commented'
         ? `New comment${author ? ` by ${author}` : ''} on ${decision.reference}: ${decision.url}`
-        : `${decision.reference} was edited${author ? ` by ${author}` : ''}: ${decision.url}`;
+        : `${decision.reference} was edited${author ? ` by ${author}` : ''}: ${decision.url}`) + ` ${note}`;
     // An untrusted author never starts a run, nor does a source that can't tell Factory's own
     // comments apart. Core never wakes a thread for a low-priority notification on any path;
     // a medium one can still wake it through a summary if the busy run ends mid-delivery.

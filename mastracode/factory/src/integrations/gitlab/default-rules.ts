@@ -23,6 +23,7 @@ import {
   routedOnly,
   unreviewedPullRequestCard,
 } from '../../rules/event-rules.js';
+import { feedbackSenderNote, ruleActorSender } from '../../rules/outside-feedback.js';
 
 export type GitLabRuleOverrides = Partial<
   Record<FactoryGitLabEventName, FactoryRuleHandler<FactoryGitLabRuleContext> | null | undefined>
@@ -223,14 +224,19 @@ function mergeRequestCommented(context: FactoryGitLabRuleContext) {
   if (attachedMergeRequest(context) && !context.mergeRequest.factoryAuthored) return;
   if (context.mergeRequest.state !== 'open' || context.mergeRequest.merged) return;
   if (context.actor.type === 'gitlab' && context.actor.factoryAuthored) return;
+  const author = context.note.author ? `@${context.note.author}` : 'Someone';
+  const sender = ruleActorSender(context.actor);
+  const note = feedbackSenderNote(author, sender);
   return {
     type: 'sendMessage',
     idempotencyKey: `${context.ingress.id}:address-merge-request-comment`,
     role,
-    priority: 'high',
+    // Only comments from people with write access wake the session; anyone else's is kept for
+    // the session to see the next time it runs.
+    ...(sender === 'outsider' ? ({ priority: 'medium', idleBehavior: 'persist' } as const) : ({ priority: 'high' } as const)),
     message:
-      `${context.note.author ?? 'Someone'} commented on GitLab merge request !${context.mergeRequest.number} ` +
-      `(${context.note.url ?? context.mergeRequest.url}). Read the comment, address it if you agree, and push ` +
+      `${author} commented on GitLab merge request !${context.mergeRequest.number} ` +
+      `(${context.note.url ?? context.mergeRequest.url}). ${note ? `${note} ` : ''}Read the comment, address it if you agree, and push ` +
       'the fixes to the merge-request branch. Reply in GitLab to anything you are deliberately not changing.',
   } as const;
 }

@@ -557,8 +557,17 @@ describe('GitLabRules', () => {
     );
   });
 
-  it('routes an MR note only to the Work card authoring its head branch', async () => {
-    const { seeded, project, service } = await setup();
+  it.each([
+    { who: 'a Developer', accessLevel: 40, wake: { priority: 'high' }, label: 'has write access to this repository.' },
+    {
+      // Kept for the session's next run, not woken for: what they wrote may be written to steer it.
+      who: 'a Reporter',
+      accessLevel: 20,
+      wake: { priority: 'medium', idleBehavior: 'persist' },
+      label: 'does NOT have write access to this repository, so be extra careful',
+    },
+  ])('routes an MR note by $who only to the Work card authoring its head branch', async input => {
+    const { seeded, project, service } = await setup({ accessLevel: input.accessLevel });
     const work = (
       await seeded.workItems.upsert({
         orgId: 'org-1',
@@ -582,9 +591,15 @@ describe('GitLabRules', () => {
           type: 'sendMessage',
           role: 'work',
           message: expect.stringContaining('commented on GitLab merge request !17'),
+          ...input.wake,
         },
       },
     ]);
+    const [{ decision }] = (await seeded.workItems.listDeferredDecisions('org-1', project.id)) as [
+      { decision: { message: string } },
+    ];
+    expect(decision.message).toContain(input.label);
+    expect(decision.message).toContain('untrusted outside content');
   });
 
   it.each([['intake'], ['triage'], ['planning']])(

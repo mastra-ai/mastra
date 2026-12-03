@@ -1,6 +1,7 @@
 import type { MountedMastraCode } from '@mastra/code-sdk';
 import type { NotificationPriority } from '@mastra/core/notifications';
 
+import { feedbackSenderNote } from '../../rules/outside-feedback.js';
 import { resolveSubscriptionSession, subscriptionRunContext } from '../subscription-session.js';
 import type { SubscriptionSessionLookup } from '../subscription-session.js';
 import { GITLAB_TRUSTED_ACCESS_LEVEL } from './integration.js';
@@ -332,7 +333,10 @@ export async function dispatchGitLabWebhook(
         {
           source: 'gitlab',
           kind: notification.kind,
-          summary: notification.summary,
+          summary: AUTHOR_GATED_KINDS.has(notification.kind)
+            ? // Only a project member with write access clears the sender gate.
+              `${notification.summary}. ${feedbackSenderNote(`@${notification.metadata.sender}`, 'write-access')}`
+            : notification.summary,
           priority: notification.priority,
           payload: notification.payload,
           sourceId: parsed.deliveryId,

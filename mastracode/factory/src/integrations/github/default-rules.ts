@@ -24,6 +24,7 @@ import {
   routedOnly,
   unreviewedPullRequestCard,
 } from '../../rules/event-rules.js';
+import { feedbackSenderNote, ruleActorSender } from '../../rules/outside-feedback.js';
 import { isRepositoryPullRequest } from './pull-request-source.js';
 import { isFactoryApproveVerdict } from './stale-reviews.js';
 
@@ -354,8 +355,11 @@ function addressReviewFeedback(context: FactoryGithubRuleContext) {
   // from its own notification inbox — the message only has to wake it and
   // point at the review.
   const idempotencyKey = `${context.ingress.id}:address-review-feedback`;
+  const reviewer = context.actor.type === 'github' ? `@${context.actor.login}` : 'The reviewer';
+  const note = feedbackSenderNote(reviewer, ruleActorSender(context.actor));
   const message =
     `Changes were requested on pull request #${context.pullRequest.number} (${context.review.url}). ` +
+    (note ? `${note} ` : '') +
     'Read the review comments on this PR, address the ones you agree with, and push the fixes to the PR branch. ' +
     'Reply on GitHub to anything you are deliberately not changing, explaining why.';
   // A change request sends a card resting in review back to the build phase, but only once no run
@@ -426,14 +430,19 @@ function addressPullRequestComment(context: FactoryGithubRuleContext) {
   ) {
     return;
   }
+  const author = context.issueComment.author ? `@${context.issueComment.author}` : 'Someone';
+  const sender = ruleActorSender(context.actor);
+  const note = feedbackSenderNote(author, sender);
   return {
     type: 'sendMessage',
     idempotencyKey: `${context.ingress.id}:address-pull-request-comment`,
     role,
-    priority: 'high',
+    // Only comments from people with write access (or Factory) wake the session; anyone
+    // else's is kept for the session to see the next time it runs.
+    ...(sender === 'outsider' ? ({ priority: 'medium', idleBehavior: 'persist' } as const) : ({ priority: 'high' } as const)),
     message:
-      `${context.issueComment.author ?? 'Someone'} commented on pull request #${context.pullRequest.number} ` +
-      `(${context.issueComment.url ?? context.pullRequest.url}). Read the comment, address it if you agree, and push ` +
+      `${author} commented on pull request #${context.pullRequest.number} ` +
+      `(${context.issueComment.url ?? context.pullRequest.url}). ${note ? `${note} ` : ''}Read the comment, address it if you agree, and push ` +
       'the fixes to the PR branch. Reply on GitHub to anything you are deliberately not changing, explaining why.',
   } as const;
 }

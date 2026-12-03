@@ -219,13 +219,13 @@ describe('scenario: source activity reaches the card session as pointers', () =>
     await waitFor(() => factory.agentEnds() === 1, 'the woken run to end');
 
     const [record] = await factory.notifications();
-    expect(record).toMatchObject({
-      kind: 'source-activity',
-      summary: `New comment by @maintainer on acme/repo#42: ${COMMENT_URL}`,
-    });
-    // The agent was prompted with the pointer.
+    expect(record).toMatchObject({ kind: 'source-activity' });
+    expect(record?.summary).toMatch(
+      `New comment by @maintainer on acme/repo#42: ${COMMENT_URL} @maintainer has write access to this repository.`,
+    );
+    // The agent was prompted with the pointer, and told the comment is still outside content.
     expect(factory.prompts.at(-1)).toContain(COMMENT_URL);
-    expect(factory.prompts.at(-1)).toContain('@maintainer');
+    expect(factory.prompts.at(-1)).toContain('untrusted outside content');
     expect((await factory.decisions()).map(entry => entry.status)).toEqual(['succeeded']);
   });
 
@@ -263,6 +263,10 @@ describe('scenario: source activity reaches the card session as pointers', () =>
     const [record] = await factory.notifications();
     expect(record).toMatchObject({ kind: 'source-activity', status: 'pending' });
     expect(record?.summary).toMatch(/^New comment by @\S+ .*on (acme\/repo|group\/project)#42: https:/);
+    expect(record?.summary).toContain(
+      'authorTrusted' in decision ? 'has write access to this repository' : 'does NOT have write access',
+    );
+    expect(record?.summary).toContain('untrusted outside content');
 
     // The next run, started by a person, is told the notification is waiting.
     await factory.session.sendMessage({ content: 'carry on' });
@@ -306,8 +310,8 @@ describe('scenario: source activity reaches the card session as pointers', () =>
       kind: 'source-activity',
       status: 'pending',
       coalescedCount: 2,
-      summary: `New comment by @maintainer on acme/repo#42: ${COMMENT_URL}`,
     });
+    expect(records[0]?.summary).toMatch(`New comment by @maintainer on acme/repo#42: ${COMMENT_URL}`);
     expect((await factory.decisions()).map(entry => entry.status)).toEqual(['succeeded', 'succeeded']);
     // Nothing reached the busy run's model call.
     expect(factory.prompts).toHaveLength(1);

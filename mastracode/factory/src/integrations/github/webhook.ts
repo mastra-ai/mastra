@@ -3,6 +3,8 @@ import type { MountedMastraCode } from '@mastra/code-sdk';
 import type { NotificationPriority } from '@mastra/core/notifications';
 import type { Context } from 'hono';
 import { requestsChangesVerdict } from '../../review-verdict.js';
+import { feedbackSenderNote } from '../../rules/outside-feedback.js';
+import type { FeedbackSender } from '../../rules/outside-feedback.js';
 import { announcePullRequest } from '../channel-thread-announcements.js';
 import { resolveSubscriptionSession, subscriptionRunContext } from '../subscription-session.js';
 import type { FactorySessionOwner } from '../subscription-session.js';
@@ -438,6 +440,28 @@ function isIgnoredFactoryAppComment(
   return !requestsChangesVerdict(getString(getObject(payload.comment)?.body));
 }
 
+/**
+ * Who sent feedback that already cleared the sender gate: Factory's own app, an
+ * allowlisted review bot, or (the only way anyone else clears it) a person with
+ * write access.
+ */
+function gatedSender(
+  notification: GithubWebhookNotification,
+  github: Pick<GithubWebhookDispatchIntegration, 'slug' | 'identity' | 'authorizedBots'> | undefined,
+): FeedbackSender {
+  const sender = notification.metadata.sender ?? '';
+  if (github?.identity?.matches(sender) || isFactoryAppSender(sender, github?.slug)) return 'factory';
+  const normalized = sender.toLowerCase();
+  if (
+    notification.metadata.senderType?.toLowerCase() === 'bot' ||
+    normalized.endsWith('[bot]') ||
+    resolveAuthorizedBots(github?.authorizedBots).has(normalized)
+  ) {
+    return 'allowed-bot';
+  }
+  return 'write-access';
+}
+
 async function isAuthorizedGithubSender(
   notification: GithubWebhookNotification,
   github:
@@ -572,11 +596,15 @@ export async function dispatchGithubWebhook(
       if (!runContext) {
         throw new Error(`GitHub subscription ${subscription.id} has no resolvable tenant identity; not delivered.`);
       }
+      const summary = overrides?.summary ?? notification.summary;
+      const note = AUTHOR_GATED_KINDS.has(notification.kind)
+        ? feedbackSenderNote(`@${notification.metadata.sender}`, gatedSender(notification, dependencies.github))
+        : '';
       const result = await session.sendNotificationSignal(
         {
           source: 'github',
           kind: notification.kind,
-          summary: overrides?.summary ?? notification.summary,
+          summary: note ? `${summary}${summary.endsWith('.') ? '' : '.'} ${note}` : summary,
           priority: notification.priority,
           payload: overrides?.payload ?? notification.payload,
           sourceId: parsed.deliveryId,
