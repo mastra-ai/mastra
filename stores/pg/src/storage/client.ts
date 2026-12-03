@@ -246,8 +246,9 @@ export interface TxClient {
    * `fn` returns the flight's members: promises of those statements, or of an async function that
    * issues its statement before its first `await` and then checks the result. Results come back in
    * position order, each typed as its member. When members reject, the flight waits for all of them
-   * to settle and throws the rejection that is first in position order, so the `25P02` errors of
-   * the statements behind a failed one never replace it.
+   * to settle and throws the rejection that is first in position order; when `fn` returns its
+   * statements in the order it issued them, the `25P02` errors of those behind a failed one never
+   * replace its error.
    *
    * A statement issued after `fn` returned, while the flight is still open, throws, and so do a
    * nested flight and a savepoint inside a flight. Such a refusal while the flight is open, or a
@@ -356,8 +357,9 @@ export interface FlightOptions {
    * - The row-count checks of `one`, `oneOrNone` and `many` run after the server ran the statement.
    *   When one rejects on a pipelined connection, the flight throws but the transaction is
    *   committed; without pipelining the rejection stops `COMMIT` and the transaction rolls back, so
-   *   tests on a plain pool do not catch this. Use them only where that rejection cannot happen, or
-   *   where it means the statement wrote nothing.
+   *   tests on a plain pool do not catch this. Use them only where that rejection cannot happen;
+   *   when a check in the client must decide whether any write of the transaction commits, run it
+   *   in a flight without `commit`.
    */
   commit?: boolean;
 }
