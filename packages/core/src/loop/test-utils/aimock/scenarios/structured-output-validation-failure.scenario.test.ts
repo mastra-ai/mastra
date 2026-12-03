@@ -199,7 +199,7 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
   // stream drops the pending tool input instead of turning it into a call. A durable step validates
   // after its model stream ended, and that stream has already turned the input into a `tool-call`
   // with the arguments that arrived, which the step publishes. The reader's registration of the
-  // structured-output error cannot undo a call that is no longer pending.
+  // structured-output error cannot undo a call that is no longer pending. Tracked in COR-1706.
   const itFailsOnDurableEngines = isDurableEngineVariant(engine) ? it.fails : it;
   itFailsOnDurableEngines('records no tool call from a step that failed structured output validation', async () => {
     const { output, chunks } = await runTruncatedStepWithToolInput();
