@@ -214,9 +214,10 @@ describe.each([
       expect(isRunFenceConflictError(error)).toBe(true);
       expect(conflicts).toEqual([stale]);
       expect((await store.db.any(`SELECT id FROM ${scratch}`)).length).toBe(0);
-      // The check and the insert behind it go out together on a pipelined connection; on a plain
-      // one the check runs alone first and the insert is never sent, as without flights.
-      expect(sizes(roundTrips(sent))).toEqual(pipeline ? [3, 1] : [1, 1, 1]);
+      // The check and the insert behind it go out together on a pipelined connection, after BEGIN's
+      // reply, since the flight writes; on a plain one the check runs alone first and the insert is
+      // never sent, as without flights.
+      expect(sizes(roundTrips(sent))).toEqual(pipeline ? [1, 2, 1] : [1, 1, 1]);
       expect(roundTrips(sent).at(-1)).toEqual(['ROLLBACK']);
     });
 
@@ -224,8 +225,10 @@ describe.each([
       const { current } = await takenOver(`run-${randomUUID()}`);
       sent.length = 0;
 
-      const results = await store.db.tx(t =>
-        runFencedFlight(t, owners, current, 'flightTest', () => [t.one<{ n: number }>('SELECT 7 AS n')] as const),
+      // Only reads and locks before BEGIN is confirmed, so BEGIN may go with them.
+      const results = await store.db.tx(
+        t => runFencedFlight(t, owners, current, 'flightTest', () => [t.one<{ n: number }>('SELECT 7 AS n')] as const),
+        { readOnlyUntilBegin: true },
       );
 
       expect(results).toEqual([{ n: 7 }]);
@@ -412,11 +415,12 @@ describe.each([
         )
       ).stateShared;
 
-    it('writes in two round trips: fence and upsert, then the entries with COMMIT', async () => {
+    // Its first flight holds the header upsert, a write, so BEGIN goes alone and is awaited first.
+    it('writes in three round trips: BEGIN, fence and upsert, then the entries with COMMIT', async () => {
       const runId = await storedRun({ first: succeeded('e1', 'old') });
       const { current } = await takenOver(runId);
 
-      expect(await tripsOf(() => checkpoint(runId, { fence: current }))).toEqual(expected([3, 3]));
+      expect(await tripsOf(() => checkpoint(runId, { fence: current }))).toEqual(expected([1, 2, 3]));
       const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
       expect(steps?.first).toMatchObject({ output: 'new' });
       expect(await workflows.loadWorkflowRunState({ workflowName, runId })).toEqual({ n: 2 });
@@ -431,8 +435,8 @@ describe.each([
       });
 
       expect(result).toBeNull();
-      // BEGIN and the upsert, then COMMIT: no DELETE or INSERT of entries.
-      expect(trips).toEqual(expected([2, 1]));
+      // BEGIN, the upsert, then COMMIT: no DELETE or INSERT of entries.
+      expect(trips).toEqual(expected([1, 1, 1]));
       expect(roundTrips(sent).at(-1)).toEqual(['COMMIT']);
       expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('success');
       const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
@@ -446,13 +450,13 @@ describe.each([
         return { runId, stateBase: { workflowName, runId, seq: lastSeq } };
       };
 
-      it('writes in three round trips: base lock and upsert, base update and check, then the entries', async () => {
+      it('writes in four round trips: BEGIN, base lock and upsert, base update and check, then the entries', async () => {
         const base = await baseRun();
         const runId = `run-${randomUUID()}`;
 
         const trips = await tripsOf(() => checkpoint(runId, { state: undefined, stateBase: base.stateBase }));
 
-        expect(trips).toEqual(expected([3, 2, 3]));
+        expect(trips).toEqual(expected([1, 2, 2, 3]));
         expect(await stateShared(base.runId)).toBe(true);
         expect(await workflows.loadWorkflowRunState({ workflowName, runId })).toEqual({ n: 1 });
       });
@@ -467,7 +471,7 @@ describe.each([
         });
 
         expect(result).toBeNull();
-        expect(trips).toEqual(expected([3, 1]));
+        expect(trips).toEqual(expected([1, 2, 1]));
         expect(await stateShared(base.runId)).toBe(false);
       });
 
@@ -481,7 +485,7 @@ describe.each([
         );
 
         expect(String((error as { cause?: unknown }).cause ?? error)).toMatch(/which is not stored/);
-        expect(sizes(roundTrips(sent))).toEqual(expected([3, 2, 1]));
+        expect(sizes(roundTrips(sent))).toEqual(expected([1, 2, 2, 1]));
         expect(roundTrips(sent).at(-1)).toEqual(['ROLLBACK']);
         expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
         expect(await stateShared(base.runId)).toBe(false);
@@ -496,7 +500,7 @@ describe.each([
 
       expect(isRunFenceConflictError(error)).toBe(true);
       expect(conflicts).toEqual([stale]);
-      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1], 3));
+      expect(sizes(roundTrips(sent))).toEqual(expected([1, 2, 1], 3));
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId: stale.runId })).toBeNull();
     });
   });

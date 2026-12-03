@@ -140,7 +140,8 @@ const cases: Case[] = [
   },
   {
     name: 'writeWorkflowRunCheckpoint with a fence',
-    trips: { pipelined: 2, plain: 6 },
+    // Its first flight writes (the header upsert), so it waits for BEGIN's reply.
+    trips: { pipelined: 3, plain: 6 },
     prepare: async setup => {
       const { runId, fence } = await claimedRun(setup);
       return w =>
@@ -156,7 +157,7 @@ const cases: Case[] = [
   },
   {
     name: 'writeWorkflowRunCheckpoint on a state base',
-    trips: { pipelined: 3, plain: 8 },
+    trips: { pipelined: 4, plain: 8 },
     prepare: async setup => {
       const base = `base-${randomUUID()}`;
       const { lastSeq } = (await setup.writeWorkflowRunCheckpoint({
@@ -187,7 +188,8 @@ const cases: Case[] = [
   },
   {
     name: 'claimRunOwnership of a claimed run',
-    trips: { pipelined: 2, plain: 5 },
+    // Plain sends the owner read only after a refused claim, as main does.
+    trips: { pipelined: 2, plain: 4 },
     prepare: async setup => {
       const { runId } = await claimedRun(setup);
       return w => w.claimRunOwnership({ runId, ownerId: 'taker', leaseMs: 60_000, force: true });
