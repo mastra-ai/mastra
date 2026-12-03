@@ -364,6 +364,9 @@ export async function applyStateSignal({
  */
 const openBatches = new WeakMap<MastraMemory, Map<string, StateSignalStepBatch>>();
 
+/** Orders batch creation against flushes settling, to tell a consecutive step from an overlapping one. */
+let batchSequence = 0;
+
 /**
  * How many state signal batches of `memory` are open, for tests that check none outlives its step.
  *
@@ -392,6 +395,8 @@ export class StateSignalStepBatch {
   #closed = false;
   #lastWrite: Promise<void> = Promise.resolve();
   #publishing: Promise<void> = Promise.resolve();
+  readonly #createdAt = ++batchSequence;
+  #settledAt?: number;
 
   constructor({
     memory,
@@ -470,7 +475,11 @@ export class StateSignalStepBatch {
   async publish(args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>): Promise<ApplyStateSignalResult | null> {
     if (this.#closed) {
       const open = openBatches.get(this.#memory)?.get(this.#threadId);
-      if (open && open !== this) return open.publish(args);
+      // Only a step created after this one's write settled has read that write; an overlapping
+      // step may hold an older read, so the send takes the late path and reads again.
+      if (open && open !== this && this.#settledAt !== undefined && open.#createdAt > this.#settledAt) {
+        return open.publish(args);
+      }
       return this.#publishLate(args);
     }
     // One publish at a time: each one reads the tracking, streams its signal and advances the
@@ -550,6 +559,7 @@ export class StateSignalStepBatch {
     this.#lastWrite = write;
     // Every exit of the step flushes, so the entry goes once the step's tracking is written or failed.
     const leave = () => {
+      this.#settledAt ??= ++batchSequence;
       const open = openBatches.get(this.#memory);
       if (open?.get(this.#threadId) === this) open.delete(this.#threadId);
     };

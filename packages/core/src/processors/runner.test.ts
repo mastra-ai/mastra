@@ -4397,6 +4397,102 @@ describe('ProcessorRunner', () => {
           for (const id of lanes) expect(stored[id]).toMatchObject({ currentCacheKey: `${id}:v2`, version: 2 });
         });
 
+        // Two runs on one thread: step Y read its thread before step X wrote. A sender kept from X must
+        // not version from Y's older read, so it takes the late path instead of joining Y.
+        it('does not join a step of another run that read the thread before its own step wrote', async () => {
+          const deferred = () => {
+            let resolve!: () => void;
+            const promise = new Promise<void>(r => (resolve = r));
+            return { promise, resolve };
+          };
+          const xWaiting = deferred();
+          const releaseX = deferred();
+          const yWaiting = deferred();
+          const releaseY = deferred();
+          const memory =
+            threadHome === 'in its storage' ? new MockMemory({ storage: new InMemoryStore() }) : new ThreadApiMemory();
+          const createdAt = new Date();
+          await memory.saveThread({
+            thread: {
+              id: 'thread-1',
+              resourceId: 'resource-1',
+              title: 'Thread',
+              metadata: {},
+              createdAt,
+              updatedAt: createdAt,
+            },
+          });
+          const requestContext = new RequestContext();
+          requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+          const lanes = ['knowledge', 'environment', 'sessions'];
+          const lane = (run: string) => (id: string) => ({
+            id,
+            computeStateSignal: () => ({ cacheKey: `${id}:${run}`, contents: `${id} state ${run}` }),
+          });
+          const waitAt = (reached: { resolve: () => void }, release: { promise: Promise<void> }) => ({
+            id: 'wait',
+            computeStateSignal: async () => {
+              reached.resolve();
+              await release.promise;
+              return undefined;
+            },
+          });
+          let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<any>) | undefined;
+          const runnerX = new ProcessorRunner({
+            inputProcessors: [
+              ...lanes.map(lane('x')),
+              {
+                id: 'progress',
+                computeStateSignal: ({ sendStateSignal }) => {
+                  keptSend = sendStateSignal;
+                  return { cacheKey: 'progress:A', contents: 'progress A' };
+                },
+              },
+              waitAt(xWaiting, releaseX),
+            ],
+            outputProcessors: [],
+            logger: mockLogger,
+            agentName: 'test-agent',
+          });
+          const runnerY = new ProcessorRunner({
+            inputProcessors: [...lanes.map(lane('y')), waitAt(yWaiting, releaseY)],
+            outputProcessors: [],
+            logger: mockLogger,
+            agentName: 'test-agent',
+          });
+          const runStep = (runner: ProcessorRunner) =>
+            runner.runProcessInputStep({
+              messageList: new MessageList({ threadId: 'thread-1' }),
+              stepNumber: 0,
+              steps: [],
+              model: {} as any,
+              tools: {},
+              retryCount: 0,
+              requestContext,
+              memory,
+              threadId: 'thread-1',
+              resourceId: 'resource-1',
+            });
+
+          const stepX = runStep(runnerX);
+          await xWaiting.promise;
+          // Y starts while X is open and reads the thread before X has written anything.
+          const stepY = runStep(runnerY);
+          await yWaiting.promise;
+          releaseX.resolve();
+          await stepX;
+          const lateSent = await keptSend!({ cacheKey: 'progress:C', contents: 'progress C' });
+          releaseY.resolve();
+          await stepY;
+
+          // Versioned from what X stored (A at 1), not from Y's older read.
+          expect(lateSent.metadata.state).toMatchObject({ cacheKey: 'progress:C', version: 2 });
+          const stored = ((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)
+            ?.stateSignals;
+          expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:C', version: 2 });
+          for (const id of lanes) expect(stored[id]).toMatchObject({ currentCacheKey: `${id}:y` });
+        });
+
         it('stores the step value when the kept sender published before it', async () => {
           const { stored, lateSent } = await runOverlap('before the step publishes');
 
