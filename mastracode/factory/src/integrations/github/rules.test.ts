@@ -383,6 +383,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       factoryPullRequest?: boolean;
       pullRequest?: { state?: string; merged?: boolean };
       deliveries?: number;
+      stage?: string;
     }) {
       const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
         'read',
@@ -403,7 +404,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             url: 'https://github.com/acme/repo/issues/42',
           },
           title: 'Issue 42',
-          stages: ['execute'],
+          stages: [input.stage ?? 'execute'],
           sessions: {},
           metadata: {},
         },
@@ -480,10 +481,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       for (let delivered = 0; delivered < (input.deliveries ?? 1); delivered++) {
         results.push(await service.ingest(delivery));
       }
-      const messages = (await workItems.listDeferredDecisions('org-1', project.id)).filter(
-        record => record.decision.type === 'sendMessage',
-      );
-      return { results, messages, workItemId: work.item.id };
+      const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+      const messages = decisions.filter(record => record.decision.type === 'sendMessage');
+      return { results, decisions, messages, workItemId: work.item.id };
     }
 
     it('wakes the builder on a Factory-sent commented review that requests changes on its pull request', async () => {
@@ -498,6 +498,16 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             idempotencyKey: expect.stringMatching(/:address-review-feedback$/),
             message: expect.stringContaining('#pullrequestreview-99'),
           }),
+        }),
+      ]);
+    });
+
+    it('sends a card resting in Review back to Building only once no run is in flight on it', async () => {
+      // The reviewer that posted this review still records its verdict before the card moves.
+      const { decisions } = await ingestReview({ body: requestChanges, stage: 'pr-review' });
+      expect(decisions).toEqual([
+        expect.objectContaining({
+          decision: expect.objectContaining({ type: 'transition', stage: 'execute', afterRun: true }),
         }),
       ]);
     });

@@ -49,18 +49,21 @@
     letter-spacing: -0.012em;
   }
 
-  .mastra-markdown h1,
-  .cm-md-h1 {
+  .mastra-markdown h1 {
     font-size: var(--text-title);
   }
 
-  .mastra-markdown h2,
-  .cm-md-h2 {
+  .mastra-markdown h2 {
     font-size: var(--text-heading);
   }
 
-  .mastra-markdown h3,
-  .cm-md-h3 {
+  .mastra-markdown h3 {
+    font-size: var(--text-subheading);
+  }
+
+  /* The editor's text sits under a document title (text-heading), so its headings stay below it:
+     # is a subheading and the rest are body size, set apart by weight. */
+  .cm-md-h1 {
     font-size: var(--text-subheading);
   }
 

@@ -51,6 +51,14 @@ npx create-mastra@latest my-mastra-project --template agent-harness
 npx create-mastra@latest my-mastra-project --template https://github.com/mastra-ai/template-agent-harness
 ```
 
+To use a template that lives in a folder of a GitHub repository, pass the folder in degit format, `<owner>/<repository>[/<path>][#<ref>]`. Without `#<ref>`, the CLI uses `main`, then `master`:
+
+```bash npm2yarn
+npx create-mastra@latest my-mastra-project --template mastra-ai/mastra/templates/template-agent-harness#main
+```
+
+The folder must be a standalone Mastra project with its own `package.json` and `src/mastra/index.ts`. Its dependencies can't use `workspace:`, `catalog:`, `link:`, or `file:` specifiers. GitHub folder URLs (`https://github.com/<owner>/<repository>/tree/...`) aren't supported.
+
 Leave the template value blank to select a template interactively:
 
 ```bash npm2yarn
@@ -134,7 +142,8 @@ Invalid flags, project names, and GitHub URLs are rejected before any project fi
   {
     name: '-t, --template [template]',
     type: 'string',
-    description: 'Use a template slug or public GitHub URL. Omit the value to select interactively.',
+    description:
+      'Use a template slug, a public GitHub URL, or a GitHub folder in degit format (`<owner>/<repository>[/<path>][#<ref>]`). Omit the value to select interactively.',
     isOptional: true,
   },
   {

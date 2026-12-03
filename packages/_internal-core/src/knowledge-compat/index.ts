@@ -337,21 +337,114 @@ export function createKnowledgePagesCoreLoader(
 export const KNOWLEDGE_SEARCH_MAX_WORDS = 16;
 
 /**
+ * Longest search word, in characters (code points). Every store scans page text for each word, so a
+ * longer word only makes that scan slower; no real word or identifier needs more.
+ */
+export const KNOWLEDGE_SEARCH_MAX_WORD_LENGTH = 128;
+
+/**
+ * A keyword search the store refuses, such as one with a word over
+ * {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters. Recognise it by `name`; adapters bundle their
+ * own copy.
+ * @experimental
+ */
+export class KnowledgeInvalidSearchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'KnowledgeInvalidSearchError';
+  }
+}
+
+/**
  * Keyword-search words: the query split on whitespace, lowercased, deduplicated, keeping the first
  * {@link KNOWLEDGE_SEARCH_MAX_WORDS}. A hit needs at least one of them (as a case-insensitive
- * substring); an empty list means the search returns nothing.
+ * substring); an empty list means the search returns nothing. Throws
+ * {@link KnowledgeInvalidSearchError} for any word over {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH}
+ * characters rather than dropping or cutting it, which would match the wrong pages.
  */
 export function knowledgeSearchWords(query: string): string[] {
-  return [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].slice(0, KNOWLEDGE_SEARCH_MAX_WORDS);
+  const words: string[] = [];
+  for (const raw of query.split(/\s+/)) {
+    if (!raw) continue;
+    // Every word is checked, even past the 16 a search uses, so an over-long word is always refused.
+    // Count it as typed: lowercasing can lengthen it (İ becomes two code points). UTF-16 length is
+    // never below the code-point count, so only long words pay for the count.
+    const length = raw.length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH ? [...raw].length : raw.length;
+    if (length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH) {
+      throw new KnowledgeInvalidSearchError(
+        `Knowledge search words can be at most ${KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters; one word has ${length}`,
+      );
+    }
+    if (words.length === KNOWLEDGE_SEARCH_MAX_WORDS) continue;
+    const word = raw.toLowerCase();
+    if (!words.includes(word)) words.push(word);
+  }
+  return words;
 }
 
 /**
  * Points one matched search word earns on a page, by the best field it appears in: name, then
- * description, then body. A page whose name contains the whole query ranks first; below that, pages
- * rank by how many query words they match, and these points only break ties between pages that
- * match the same number of words.
+ * description, then body; a note's text counts like a body. They break ties between hits with the
+ * same {@link knowledgeSearchTermWeights} score and word count.
  */
 export const KNOWLEDGE_SEARCH_WEIGHTS = { name: 3, description: 2, body: 1 } as const;
+
+/**
+ * How much one matched search word counts, by how rare it is (r506): the BM25 inverse document
+ * frequency `ln(1 + (total - df + 0.5) / (df + 0.5))`, scaled by 1000 and rounded, at least 1.
+ * `total` is how many documents the search could return (readable pages and visible notes in its
+ * scope) and `df[i]` how many of them contain `words[i]`. Integers so every store sums and orders
+ * scores the same way, whether in SQL, MongoDB or JavaScript.
+ */
+export function knowledgeSearchTermWeights(df: readonly number[], total: number): number[] {
+  return df.map(count => Math.max(1, Math.round(1000 * Math.log(1 + (total - count + 0.5) / (count + 0.5)))));
+}
+
+/** One page or note hit with the keys {@link compareKnowledgeSearchHits} orders by. */
+export interface KnowledgeSearchRank {
+  /** 0 for a page whose canonical name contains the whole query, else 1 (always 1 for a note). */
+  tier: number;
+  /** Sum of the matched words' {@link knowledgeSearchTermWeights}. */
+  score: number;
+  /** How many query words matched. */
+  matched: number;
+  /** Sum of the matched words' {@link KNOWLEDGE_SEARCH_WEIGHTS} by field. */
+  points: number;
+  updatedAt: Date;
+  type: 'page' | 'note';
+  id: string;
+}
+
+/** Compares strings by code point, the order of UTF-8 bytes and of the stores' binary `ORDER BY id`. */
+function compareCodePoints(a: string, b: string): number {
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const x = a.codePointAt(i)!;
+    const y = b.codePointAt(j)!;
+    if (x !== y) return x - y;
+    i += x > 0xffff ? 2 : 1;
+    j += y > 0xffff ? 2 : 1;
+  }
+  return a.length - i - (b.length - j);
+}
+
+/**
+ * Keyword-search order, the same for pages and notes so they share one list: whole query in the name
+ * first, then highest score (rarer words count more), then most words matched, then most points, then
+ * newest, then pages before notes, then id in code point order.
+ */
+export function compareKnowledgeSearchHits(a: KnowledgeSearchRank, b: KnowledgeSearchRank): number {
+  return (
+    a.tier - b.tier ||
+    b.score - a.score ||
+    b.matched - a.matched ||
+    b.points - a.points ||
+    b.updatedAt.getTime() - a.updatedAt.getTime() ||
+    (a.type === b.type ? 0 : a.type === 'page' ? -1 : 1) ||
+    compareCodePoints(a.id, b.id)
+  );
+}
 
 /**
  * Why `key` can't be a Knowledge page key, or undefined when it can. Keys are one path segment:
