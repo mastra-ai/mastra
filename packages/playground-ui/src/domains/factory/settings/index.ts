@@ -5,6 +5,7 @@ export * from './board-header';
 export * from './board-settings-host';
 export * from './board-settings-tabs';
 export * from './canvas-focus';
+export * from './canvas-focus-panel';
 export * from './canvas-model';
 export * from './canvas-panel';
 export * from './canvas-requests';

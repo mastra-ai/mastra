@@ -66,9 +66,8 @@ function BoardConfigState({
     boardId,
     // The board page's default view, so opening settings from the board reads its cache.
     phases: boardCanvasPhasesRequest(boardId),
-    // The canvas lights up where a test's item goes; a rule opened from a test doesn't.
-    test: focus && 'test' in focus && !('rule' in focus) ? focus.test : undefined,
-    phaseOpen: phaseKey !== undefined && !focus,
+    phaseKey,
+    focus,
     onDeleted: boards => {
       // Work, or the first board left, shows next.
       guard.release();

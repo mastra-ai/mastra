@@ -18,8 +18,8 @@ The Factory board settings and routing components no longer fetch or write. Call
 const screen = useBoardSettingsScreen(factoryId, {
   boardId,
   phases: boardCanvasPhasesRequest(boardId),
-  test,
-  phaseOpen,
+  phaseKey,
+  focus,
   onDeleted: boards => navigateTo(boardAfterDelete(boards, boardId)),
 });
 if (screen.status === 'pending') return <MySkeleton />;
@@ -30,7 +30,7 @@ if (screen.status === 'error') return <MyError error={screen.error} onRetry={scr
   phaseKey={phaseKey}
   {...screen.data}
   {...screen.actions}
-  focusPanel={focus && <MyFocusPanel focus={focus} />}
+  focusPanel={focus && <MyFocusPanel focus={focus} onFocus={open} />}
   leaveRequest={leaveRequest}
   onDirtyChange={edits.onDirtyChange}
 />;
@@ -47,7 +47,8 @@ const host: BoardSettingsHost = { ...links, useLeaveGuard: (boardId, changed) =>
 // After
 const host: BoardSettingsHost = { ...links };
 const edits = useUnsavedEdits();
-const blocker = useBlocker(() => edits.isDirty());
+// Moving between the board's phases, rules and tests stays; leaving its settings path asks first.
+const blocker = useBlocker(({ currentLocation, nextLocation }) => edits.isDirty() && settingsBoard(nextLocation) !== settingsBoard(currentLocation));
 <BoardCanvas
   {...props}
   onDirtyChange={edits.onDirtyChange}
@@ -80,7 +81,7 @@ if (screen.status === 'error') return <RoutingPage.Error boardId={boardId} notRo
   {...screen.data}
   {...screen.actions}
   notRouted={notRouted}
-  focusPanel={focus && <MyFocusPanel focus={focus} />}
+  focusPanel={focus && <MyFocusPanel focus={focus} onFocus={open} />}
 />;
 ```
 
@@ -94,20 +95,46 @@ if (screen.status === 'error') return <RoutingPage.Error boardId={boardId} notRo
 <TestPanel factoryId={factoryId} boardId={boardId} subject={subject} onEditRule={edit} onClose={close} />
 <PhasePanel factoryId={factoryId} {...props} />
 
-// After
-const rule = useIntakeRuleFocus(factoryId, test);
-rule.status === 'success' ? (
-  <RulePanel boardId={boardId} focus={focus} backTo={test} {...rule.data} {...rule.actions} onFocus={go} onClose={close} />
-) : rule.status === 'error' ? (
-  <RulePanel.Error error={rule.error} onClose={close} />
-) : (
-  <RulePanel.Skeleton onClose={close} />
-);
-const tested = useIntakeTestFocus(factoryId, subject);
-tested.status === 'success' && (
-  <TestPanel boardId={boardId} subject={subject} {...tested.data} onEditRule={edit} onClose={close} />
-);
+// After: `CanvasFocusPanel` picks the panel for the focus and remounts it when the focus changes
+function MyFocusPanel({ focus, onFocus }: { focus: CanvasFocus; onFocus: (focus: CanvasFocus) => void }) {
+  return (
+    <CanvasFocusPanel
+      focus={focus}
+      onFocus={onFocus}
+      rule={target => <MyRulePanel target={target} />}
+      test={target => <MyTestPanel target={target} />}
+    />
+  );
+}
+function MyRulePanel({ target }: { target: RuleFocusTarget }) {
+  const rule = useIntakeRuleFocus(factoryId, target.backTo);
+  if (rule.status === 'pending') return <RulePanel.Skeleton onClose={close} />;
+  if (rule.status === 'error') return <RulePanel.Error error={rule.error} onClose={close} />;
+  return <RulePanel boardId={boardId} {...target} {...rule.data} {...rule.actions} onFocus={go} onClose={close} />;
+}
+function MyTestPanel({ target }: { target: TestFocusTarget }) {
+  const tested = useIntakeTestFocus(factoryId, target.subject);
+  if (tested.status === 'pending') return <TestPanel.Skeleton subject={target.subject} onClose={close} />;
+  if (tested.status === 'error') return <TestPanel.Error subject={target.subject} error={tested.error} onClose={close} />;
+  return <TestPanel boardId={boardId} {...target} {...tested.data} onClose={close} />;
+}
 <PhasePanel runners={useBoardPhaseRunners(factoryId, { phaseOpen: true })} {...props} />
+```
+
+**`CanvasPanel`, `RuleEditor` and `SaveOutcome`**
+
+- `CanvasPanel` loses `factoryId`, `focus` and `onFocus`, and takes `runners`. The focused rule or test is the `focusPanel` slot of `BoardCanvas` and `RoutingPage`, filled with `CanvasFocusPanel`.
+- `RuleEditor` loses `factoryId` and takes `surroundings` (the order, skipped rules, dry run and the test it was opened from) and `trials` (the preview and retest callbacks).
+- `SaveOutcome`'s `fresh` no longer carries `rule`: the rules come back through `onWrite`'s answer.
+
+```tsx
+// Before
+<CanvasPanel factoryId={factoryId} focus={focus} onFocus={open} {...props} />
+<RuleEditor factoryId={factoryId} {...props} />
+
+// After
+<CanvasPanel runners={runners} {...props} />
+<RuleEditor surroundings={{ order, skipped, dryRun, retestWas }} trials={{ onPreview, onRetest }} {...props} />
 ```
 
 **Hooks**

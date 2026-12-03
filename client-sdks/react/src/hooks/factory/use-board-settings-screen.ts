@@ -103,6 +103,12 @@ export function useBoardPhaseRunners(
   return { agents, modelPacks, models };
 }
 
+/** What a board's settings side panel shows: `CanvasFocus` from `@mastra/playground-ui`. */
+export type BoardSettingsFocus =
+  | { rule: string; test?: string }
+  | { newRule: { on?: string; into?: string; board?: string } }
+  | { test: string };
+
 /** What a board's settings canvas draws: `BoardCanvas`'s values. */
 export interface BoardSettingsData {
   response: StoredBoardResponse;
@@ -140,21 +146,25 @@ export function useBoardSettingsScreen(
   {
     boardId,
     phases,
-    test,
-    phaseOpen,
+    phaseKey,
+    focus,
     onDeleted,
   }: {
     boardId: string;
     /** The cards view the canvas counts each phase's cards from. */
     phases: BoardPhasesRequest;
-    /** The item a test open on the canvas names: the canvas lights up where it goes. */
-    test?: string;
-    /** Whether a phase panel is open, so its models are worth loading. */
-    phaseOpen: boolean;
+    /** The phase whose panel is open, if any. */
+    phaseKey: string | undefined;
+    /** What the canvas's side panel shows: a rule, a new rule, or an item under test. */
+    focus: BoardSettingsFocus | undefined;
     /** Runs once the board is deleted, with the boards as last read: where the page goes next. */
     onDeleted: (boards: InstalledBoardInfo[]) => void;
   },
 ): BoardSettingsScreen {
+  // The canvas lights up where a test's item goes; a rule opened from a test doesn't.
+  const test = focus && 'test' in focus && !('rule' in focus) ? focus.test : undefined;
+  // A phase's models matter only while its panel shows, not behind a rule or a test.
+  const phaseOpen = phaseKey !== undefined && !focus;
   const board = useBoardQuery(factoryProjectId, boardId);
   const catalog = useBoardCatalog(factoryProjectId);
   const routes = useIntakeRoutesQuery(factoryProjectId);
