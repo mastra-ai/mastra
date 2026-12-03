@@ -128,11 +128,25 @@ cc @${prDetails.data.user.login}
  * @example node backport.mjs v4 1234
  */
 async function main() {
+  // Citty accepted explicit boolean values, so keep `--continue=true` and `--continue=false` working.
+  const args = process.argv
+    .slice(2)
+    .filter(arg => arg !== '--continue=false')
+    .map(arg => (arg === '--continue=true' ? '--continue' : arg));
   const { values, positionals } = parseArgs({
-    options: { continue: { type: 'boolean', default: false }, help: { type: 'boolean', short: 'h', default: false } },
+    args,
+    options: {
+      continue: { type: 'boolean', default: false },
+      help: { type: 'boolean', short: 'h', default: false },
+      version: { type: 'boolean', short: 'v', default: false },
+    },
     allowPositionals: true,
   });
   const usage = 'Usage: backport <pr> [--continue]';
+  if (values.version) {
+    console.log('1.0.0');
+    return;
+  }
   if (values.help) {
     console.log(usage);
     return;

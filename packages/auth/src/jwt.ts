@@ -46,6 +46,19 @@ function defaultMapUser(payload: JwtUser): User | null {
 
 const JWKS_COOLDOWN_MS = 6_000;
 
+/** Mirrors jose's key set check, so a 200 response jose will reject still counts as a failure. */
+async function isJwkSet(response: Response): Promise<boolean> {
+  try {
+    const body = (await response.json()) as { keys?: unknown } | null;
+    return (
+      Array.isArray(body?.keys) &&
+      body.keys.every((key: unknown) => key !== null && typeof key === 'object' && !Array.isArray(key))
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * jose only starts its cooldown after a successful fetch, so an unreachable or failing
  * JWKS endpoint would be hit once per request. Refuse to refetch until the cooldown passes.
@@ -58,7 +71,7 @@ function failureCooldownFetch(): typeof fetch {
     }
     try {
       const response = await fetch(input, init);
-      if (response.status !== 200) failedAt = Date.now();
+      if (response.status !== 200 || !(await isJwkSet(response.clone()))) failedAt = Date.now();
       return response;
     } catch (error) {
       failedAt = Date.now();

@@ -26,12 +26,29 @@ describe('parseArguments', () => {
     expect(() => parseArguments(['--skipPrompt=yes'])).toThrow('--skipPrompt must be true or false');
   });
 
-  it.each([['--message'], ['-m'], ['--major'], ['--patch', '@mastra/core', '--patch']])(
-    'rejects %s without a value',
-    (...args) => {
-      expect(() => parseArguments(args)).toThrow(/needs a value/);
-    },
-  );
+  it('lets a later --no-skipPrompt cancel an earlier skip', () => {
+    expect(parseArguments(['-s', '--no-skipPrompt', '--patch', '@mastra/core', '-m', 'Fixed']).skipPrompt).toBe(false);
+    expect(parseArguments(['--skipPrompt', '--no-skipPrompt']).skipPrompt).toBe(false);
+    expect(parseArguments(['--no-skipPrompt', '-s']).skipPrompt).toBe(true);
+  });
+
+  it.each([
+    ['--message'],
+    ['-m'],
+    ['--major'],
+    ['--patch', '@mastra/core', '--patch'],
+    ['--message', '--patch', '@mastra/core'],
+    ['-m', '-s', '--patch', '@mastra/core'],
+    ['--patch', '--message', 'Fixed'],
+  ])('rejects %s without a value', (...args) => {
+    expect(() => parseArguments(args)).toThrow(/needs a value/);
+  });
+
+  it('keeps operands that start with a dash but are not options', () => {
+    expect(parseArguments(['--message=-leading dash']).message).toBe('-leading dash');
+    expect(parseArguments(['-m', '-']).message).toBe('-');
+    expect(parseArguments(['-m', '-1 fewer bug']).message).toBe('-1 fewer bug');
+  });
 });
 
 describe('changeset CLI', () => {
@@ -54,5 +71,25 @@ describe('changeset CLI', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('Usage: backport <pr>');
     expect(result.stdout).not.toContain('Starting backport script');
+  });
+
+  it.each([['--version'], ['-v']])('prints the backport version for %s', flag => {
+    const result = spawnSync(tsx, [join(import.meta.dirname, 'git', 'backport.ts'), flag], {
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_TOKEN: 'unused' },
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe('1.0.0');
+  });
+
+  it.each([['--continue=true'], ['--continue=false']])('accepts backport %s', flag => {
+    const result = spawnSync(tsx, [join(import.meta.dirname, 'git', 'backport.ts'), '123', flag, '--help'], {
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_TOKEN: 'unused' },
+    });
+
+    expect(result.stderr).not.toContain('ERR_PARSE_ARGS');
+    expect(result.status).toBe(0);
   });
 });

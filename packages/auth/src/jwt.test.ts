@@ -309,12 +309,18 @@ describe('MastraJwtAuth', () => {
       expect(jwksRequests - before).toBeLessThanOrEqual(10);
     });
 
-    it('keeps limiting JWKS fetches while the endpoint is failing', async () => {
+    it.each([
+      ['an error status', 503, ''],
+      ['a body that is not JSON', 200, 'not json'],
+      ['a malformed key set', 200, JSON.stringify({ keys: 'nope' })],
+      ['a key set with non-object keys', 200, JSON.stringify({ keys: [1] })],
+    ])('keeps limiting JWKS fetches while the endpoint returns %s', async (_case, status, body) => {
       let outageRequests = 0;
       const failing = createServer((_req, res) => {
         outageRequests++;
-        res.statusCode = 503;
-        res.end();
+        res.statusCode = status;
+        res.setHeader('content-type', 'application/json');
+        res.end(body);
       });
       await new Promise<void>(resolve => failing.listen(0, '127.0.0.1', resolve));
       try {

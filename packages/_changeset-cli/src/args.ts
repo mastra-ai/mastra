@@ -22,7 +22,7 @@ function booleanValue(name: string, value: string | boolean | (string | boolean)
 
 export function parseArguments(args: string[]): CliArgs {
   // Non-strict so unknown flags are ignored like before; that also means values need checking here.
-  const { values } = parseArgs({
+  const { values, tokens } = parseArgs({
     args,
     options: {
       message: { type: 'string', short: 'm' },
@@ -32,8 +32,18 @@ export function parseArguments(args: string[]): CliArgs {
       patch: { type: 'string', multiple: true },
     },
     allowPositionals: true,
+    allowNegative: true,
     strict: false,
+    tokens: true,
   });
+
+  // A string option with no operand takes the next flag as its value (`--message --patch x`); the
+  // `--message=-text` form is still allowed for text that starts with a dash.
+  for (const token of tokens) {
+    if (token.kind === 'option' && !token.inlineValue && token.value && /^--?[a-zA-Z]/.test(token.value)) {
+      throw new Error(`--${token.name} needs a value`);
+    }
+  }
 
   return {
     message: stringValues('message', values.message).at(-1) ?? '',
