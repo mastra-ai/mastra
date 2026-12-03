@@ -1675,10 +1675,11 @@ export class AgentThreadStreamRuntime {
 
     const handBack = async (record: AgentThreadRunRecord<any>) => {
       const { runId, streamId } = record;
-      // A produced run's followers get its output and end from the processes executing it, so handing it back would
-      // put a second, false end on its stream; the record knows its mode whether this process started, resumed or
-      // recovered the run.
-      if (record.produced || executesElsewhere(runId)) {
+      // A run another process executes gets its end from that process; for a produced run a hand-back would put a
+      // second, false end on its stream. A fenced produced run counts as executing elsewhere whether this process
+      // started, resumed or recovered it. An unfenced one does not: shutdown abandons the claim only this process
+      // holds, the run stops, and the hand-back's interrupted end is the only end its followers get.
+      if (executesElsewhere(runId)) {
         // Another process executes this run and keeps its thread lease alive; leave the thread to it.
         this.#stopLeaseRenewal(resolved, runId);
         return;
