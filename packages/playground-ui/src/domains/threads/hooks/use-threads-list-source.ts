@@ -1,11 +1,15 @@
 import { useMastraClient } from '@mastra/react';
+import {
+  OBSERVABILITY_LIST_HEAD_LIMIT,
+  mergeHeadRows,
+  observabilityListQueryOptions,
+  useListAnchor,
+  useListHeadPoll,
+  windowEndingAt,
+} from '@mastra/react/hooks/observability';
 import { useQueryThreads } from '@mastra/react/hooks/traces';
 import type { ThreadQueryArgs, ThreadRow } from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
-import { useListAnchor, useListHeadPoll, windowEndingAt } from '@/domains/observability/hooks/use-list-head-poll';
-import { observabilityListQueryOptions } from '@/domains/observability/hooks/use-observability-list-filters';
-import { OBSERVABILITY_LIST_HEAD_LIMIT } from '@/domains/observability/list-polling';
-import { mergeHeadRows } from '@/domains/observability/merge-head-rows';
 
 export type UseThreadsListSourceArgs = {
   query: ThreadQueryArgs;

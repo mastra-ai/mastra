@@ -256,6 +256,8 @@ Omitting `scorerIds` from an update preserves its current value. Each item versi
 
 Mastra resolves scorer IDs the same way at every level by checking registered scorers first and then asking the Editor to load a stored scorer, so stored scorers work even in a durable run's worker that never loaded them. Mastra doesn't resolve IDs from lower-priority sources that the precedence rules ignore.
 
+When an Editor is configured, creating an experiment pins the current version of every stored scorer it can use, at the experiment, dataset, and item level. Each item is scored with the pinned version, even if someone edits the scorer while the experiment runs. Scorers registered in code aren't versioned, so they aren't pinned.
+
 An unknown ID in the experiment's `scorers` option rejects `startExperiment()`, `startExperimentAsync()`, or `createExperiment()` with the `EXPERIMENT_SCORER_NOT_FOUND` code before Mastra creates the experiment. The server returns a `400` response for this error.
 
 If an item's scorer can't be found once the experiment is running, that item fails with the `EXPERIMENT_ITEM_SCORER_NOT_FOUND` code. This happens for a stale item-level or dataset-level ID, or for a scorer deleted after the experiment started. Mastra skips target execution without retrying that item, while the rest of the experiment continues.

@@ -1,5 +1,204 @@
 # @mastra/code-sdk
 
+## 1.23.0-alpha.0
+
+### Minor Changes
+
+- A renamed subscription still shows whose it is. Rename a Claude account to "Work" and `/login` shows "Work" with its email beside it. An account that kept its email as its name shows it once. ([#32256](https://github.com/mastra-ai/mastra/pull/32256))
+
+  OAuth providers gain an optional `getAccountOwner(credentials)` that reads the owner from the stored credentials: the email for Claude, ChatGPT and SuperGrok, the GitHub login for GitHub Copilot. Copilot now keeps that login in its credentials at sign-in and across refreshes.
+
+  `AuthStorage.addAccount` takes `renewHeld` alongside `replaceAccountId`: when another account already holds the subscription, or the aimed account is gone, it renews that account or adds a new one instead of overwriting the aimed one.
+
+### Patch Changes
+
+- `@mastra/code-sdk` now requires `@mastra/core >=1.87.0-alpha.21 <2.0.0-0`. It imports the account-switch part from `@mastra/core/llm/reasoning`, which core adds in this release. Core `1.87.0-alpha.20` and older do not export it, so an app that upgraded only `@mastra/code-sdk` failed to load instead of getting a peer warning. ([#32256](https://github.com/mastra-ai/mastra/pull/32256))
+
+  Upgrade `@mastra/core` together with it, to `1.87.0-alpha.21` or newer, or to `1.87.0` once it ships.
+
+- Run the Mastra Code evented experiment on the native agent engine while keeping the same environment variable and setting. New evented runs use workflow storage version 2; runs created before the switch keep the version they were stored with. Set `MASTRACODE_EVENTED_STORAGE_VERSION=1` to store new evented runs with version 1 instead. ([#31367](https://github.com/mastra-ai/mastra/pull/31367))
+
+- Claude Pro/Max sign-ins now keep the account's id and email from Anthropic's token response. The account manager names each Claude account by its email, and signing in again to an account already connected updates it instead of adding it a second time. ([#32256](https://github.com/mastra-ai/mastra/pull/32256))
+
+- Fixed a request giving up on a provider while one of its subscriptions was still free. When two requests ran at once on a subscription that hit its rate limit, the first moved to the next subscription and the second moved back to the limited one, then reported every account unavailable. Each request now keeps the subscription it started on, so both move to the next one. ([#32256](https://github.com/mastra-ai/mastra/pull/32256))
+
+- Fixed a rate-limited request waiting out the provider's retry delay on the same subscription when another subscription of that provider was still available. It now switches to the other subscription straight away. A request with a single subscription, or pinned to one, still waits and retries once. ([#32256](https://github.com/mastra-ai/mastra/pull/32256))
+
+- Updated dependencies [[`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`a1700eb`](https://github.com/mastra-ai/mastra/commit/a1700ebc5f90ca3697b4410aa6fe16d22760c027), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`fbbab49`](https://github.com/mastra-ai/mastra/commit/fbbab49cc3bfe466d032b12963253a72d4e98c4d), [`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`a1700eb`](https://github.com/mastra-ai/mastra/commit/a1700ebc5f90ca3697b4410aa6fe16d22760c027), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a), [`1759b69`](https://github.com/mastra-ai/mastra/commit/1759b6942b9733736018a655703ae2d504f5cc46)]:
+  - @mastra/observability@1.24.5-alpha.0
+  - @mastra/core@1.88.0-alpha.0
+  - @mastra/mcp@2.13.0-alpha.0
+  - @mastra/client-js@1.64.0-alpha.0
+  - @mastra/libsql@1.33.1-alpha.0
+  - @mastra/schema-compat@1.4.3-alpha.0
+  - @mastra/memory@1.42.1-alpha.0
+
+## 1.22.0
+
+### Minor Changes
+
+- `AgentController.createSession()` and `createMastraCode()` take a new `resumeLatestThread` option. Set it to `false` to start a session without binding the most recent thread in its scope: ([#31758](https://github.com/mastra-ai/mastra/pull/31758))
+
+  ```ts
+  const session = await controller.createSession({ createInitialThread: false, resumeLatestThread: false });
+  ```
+
+  `@mastra/code-sdk` now needs `@mastra/core` `>=1.87.0-alpha.19`, the first Core release with `resumeLatestThread`. With an older Core, `createMastraCode({ resumeLatestThread: false })` would still resume the latest thread.
+
+- Added `resolveModelRoute` to `createMastraCode`. A host can now choose the model route for each request. The first model runs the request at its own thinking level, which wins over the session's. When it fails, the request continues on the next model, each at its own thinking level. With a tenant credential store, later models the tenant has no key for are skipped. An empty list runs the session model at the session's thinking level, with no fallbacks. While the hook is set, its list replaces the session's model pack route and sticky fallback on every request. ([#31230](https://github.com/mastra-ai/mastra/pull/31230))
+
+  ```ts
+  const code = await createMastraCode({
+    resolveModelRoute: async () => [
+      { modelId: 'anthropic/claude-opus-5.5', thinkingLevel: 'medium' },
+      { modelId: 'openai/gpt-5.6-sol', thinkingLevel: 'high' },
+    ],
+  });
+  ```
+
+  A request the provider rejects, such as a prompt too long for the first model, now continues on the next model, with a switch notice. Before, the run stopped with `Processor "mastracode-account-rotation" stopped the run: …`.
+
+  A rate-limited model with another model after it in the route now switches straight away. Before, the request first waited out the provider's `Retry-After` and retried the same model once. A request on a single model still makes that one retry.
+
+  Each model switch now records the provider failure that caused it, such as a rate limit, out of credits, rejected credentials, or a model the provider does not serve.
+
+  In a session without `resolveModelRoute`, the `info` event sent on a model switch now names the cause first.
+
+  **Before:** `Switched model route: anthropic/claude-opus-5.5 → openai/gpt-5.6-sol (pool exhausted)`
+
+  **After:** `anthropic/claude-opus-5.5 is rate-limited, switched to openai/gpt-5.6-sol`
+
+  A session whose host sets `resolveModelRoute` gets no `info` event on a switch, only the `data-mastracode-model-fallback` part, so the host shows each switch once, the same way live and after reload.
+
+  Fallback helpers now live in `@mastra/code-sdk/model-fallback`, so hosts and browser clients read and word model switches the same way. Importing them from `@mastra/code-sdk/auth/account-rotation-processor` or `@mastra/code-sdk/schema` still works but is deprecated. `isModelFallbackReason` is deprecated too; `parseModelFallbackPart` validates the whole record:
+
+  ```diff
+  - import {
+  -   MODEL_FALLBACK_PART_TYPE,
+  -   MODEL_FALLBACK_STATE_KEY,
+  -   modelFallbackNoticeText,
+  -   isModelFallbackReason,
+  - } from '@mastra/code-sdk/auth/account-rotation-processor';
+  - import type { ModelFallbackPartData } from '@mastra/code-sdk/auth/account-rotation-processor';
+  - import type { PendingModelFallback } from '@mastra/code-sdk/schema';
+  + import {
+  +   MODEL_FALLBACK_PART_TYPE,
+  +   MODEL_FALLBACK_STATE_KEY,
+  +   modelFallbackNoticeText,
+  +   parseModelFallbackPart,
+  + } from '@mastra/code-sdk/model-fallback';
+  + import type { ModelFallbackPartData, PendingModelFallback } from '@mastra/code-sdk/model-fallback';
+  ```
+
+- Added a restricted server embedding API that requires host-owned models, instructions, storage, workspaces, project identity, and tool allowlists. ([#23991](https://github.com/mastra-ai/mastra/pull/23991))
+
+  Import from `@mastra/code-sdk/restricted` to mount a controller without local configuration, credential, repository, plugin, MCP, workflow, goal, subagent, or binary discovery.
+
+  The allowlist bounds every mode and workspace tool. Session state can't turn on auto-approval (through `yolo` or `allow` permission rules the host didn't set), global instructions, plugins, or observational memory model selection, session tags can't name a state field, the backing agent isn't exposed through the standard `/agents` routes, notifications are persisted without being delivered to the agent, modes can't bring their own agent, a session's model selection can't add provider-side fallback models, and the model catalog doesn't expose the server's provider credentials.
+
+  ```typescript
+  import { mountRestrictedAgentControllerOnMastra } from '@mastra/code-sdk/restricted';
+
+  const { controller } = await mountRestrictedAgentControllerOnMastra({
+    project,
+    model,
+    instructions,
+    modes,
+    allowedTools,
+    tools,
+    workspace,
+    storage,
+    memory,
+  });
+  ```
+
+- Added an auth scheme and custom headers to custom OpenAI-compatible providers. Set `authScheme` to `x-api-key` for endpoints that read the key from an `x-api-key` header instead of `Authorization: Bearer`. Headers in `headers` are sent on every call. A header that would replace the key header (`Authorization` for `bearer`, `x-api-key` for `x-api-key`) or one the HTTP client sets, such as `Host` or `Content-Type`, is ignored. ([#31559](https://github.com/mastra-ai/mastra/pull/31559))
+
+  ```json
+  {
+    "customProviders": [
+      {
+        "name": "Acme",
+        "url": "https://llm.acme.example/v1",
+        "apiKey": "acme-key",
+        "authScheme": "x-api-key",
+        "headers": [
+          { "name": "X-Org-Id", "value": "org-1", "secret": false },
+          { "name": "X-Tenant-Token", "value": "tenant-token", "secret": true }
+        ],
+        "models": ["model-x"]
+      }
+    ]
+  }
+  ```
+
+  Added `listCustomProviderModels`, which lists the models an endpoint serves, and `testCustomProviderModel`, which sends one short message to a model. Both are in `@mastra/code-sdk/agents/custom-provider-check` and return the upstream status and error text on failure, with the key and secret header values removed. A reply that repeats the key or a secret header value is redacted the same way.
+
+### Patch Changes
+
+- Fixed Anthropic requests reading nothing from the prompt cache after observational memory rewrites its observations. Mastra Code now also marks the last system message before memory's context, so the unchanged instructions, tools and skills in front of it stay cached and only memory's part and the conversation are sent again. ([#31252](https://github.com/mastra-ai/mastra/pull/31252))
+
+- The Anthropic cache mark on memory's last observation chunk now follows the chunk observational memory names with `providerOptions.mastra.cacheBoundary`. Without that flag, from an older `@mastra/memory`, the last chunk is found by its text as before. A request still carries at most four cache marks. ([#31877](https://github.com/mastra-ai/mastra/pull/31877))
+
+- Anthropic now reads back the observation chunks a memory update leaves unchanged. Mastra Code marks the last observation chunk for caching, so the next request reads the older chunks from the cache along with the instructions and tools, instead of only up to the mark before memory. A request still carries at most four cache marks, counting the slot automatic caching takes when request-level `cacheControl` is set. ([#31875](https://github.com/mastra-ai/mastra/pull/31875))
+
+- Fixed the Mastra Code ACP server sometimes exiting with code 130 or 143 instead of 0 when stopped with SIGINT or SIGTERM while MCP servers were connected. The MCP client's own signal handlers raced the server's shutdown; ACP sessions now leave signals to the server, which disconnects MCP itself. Hosts that handle signals themselves can do the same with the new `mcpProcessHooks: false` option on `createMastraCode()`. ([#32126](https://github.com/mastra-ai/mastra/pull/32126))
+
+- Add the browser-safe `@mastra/core/llm/reasoning` entry: thinking levels per model, provider thinking request mapping and the model-fallback message part. `@mastra/code-sdk` re-exports them unchanged. ([#31836](https://github.com/mastra-ai/mastra/pull/31836))
+
+- `@mastra/code-sdk` now requires `@mastra/core >=1.87.0-alpha.12 <2.0.0-0`. It imports `@mastra/core/llm/reasoning`, which this release adds to core. The previous range also accepted `1.87.0-alpha.0` through `1.87.0-alpha.11`, which do not export it, so the SDK failed to load against them. ([#31878](https://github.com/mastra-ai/mastra/pull/31878))
+
+  Upgrade `@mastra/core` together with `@mastra/code-sdk`, to `1.87.0-alpha.12` or newer, or to `1.87.0` once it ships.
+
+- Fixed the recall embedder worker failing to start under Bun. Bun's IPC channel object has no `ref()` or `unref()`, so starting a request threw `child.channel?.ref is not a function` and the queue stalled. The worker now calls those channel methods only when present; the process-level `ref()`/`unref()` calls that keep a finished CLI from hanging are unchanged. ([#31680](https://github.com/mastra-ai/mastra/pull/31680))
+
+  A request whose dispatch throws synchronously, such as a refused `send()` or a failed spawn, now fails that one request with the original error and moves on to the next queued request on a fresh worker. Before, the throw left a stale active request behind and every later request waited forever.
+
+- Raised the `@mastra/core` peer floor to 1.87.0. The thinking and model fallback helpers now import `@mastra/core/llm/reasoning`, which first ships in that release, so older core versions would fail to load them. ([#31836](https://github.com/mastra-ai/mastra/pull/31836))
+
+- Plugin skills are now listed by plugin name (`plugin:<plugin>/<skill>/SKILL.md`) in the skills catalog, and plugin skill folders are named by plugin in the filesystem instructions, instead of by their install path. A plugin installed per release (for example under `releases/<plugin>/<sha>/`) no longer changes the system prompt on every release, so Anthropic's prompt cache keeps its prefix across releases. Access is unchanged: the folders stay allowed, and the `skill` and `skill_read` tools resolve the listed location to the skill this session loaded. Activating a plugin skill now ends with a `Skill folder:` line naming its folder, so its scripts can still be run; that line lands in the conversation, not the system prompt. ([#32055](https://github.com/mastra-ai/mastra/pull/32055))
+
+  The code agent no longer adds its own skills catalog when the processors you configure already provide one (a skills processor, or on-demand skill discovery), the same rule the Agent's default follows.
+
+- Send the `x-opencode-session` header automatically for `opencode-go` models, so OpenCode Go inference no longer fails with a 400 `MissingSessionID`. A non-empty session header you set is used as-is (matched case-insensitively, and empty values are ignored), otherwise the call-time `x-thread-id` supplies the session for both generation and streaming, otherwise the model-resolution `x-thread-id` is reused, and otherwise a UUID is generated once per resolved model and reused from that model's cache entry. The `@mastra/code-sdk` release also raises its `@mastra/core` peer dependency floor to `>=1.87.0-alpha.18`, the first Core release that sends this header, so upgrading `@mastra/code-sdk` may need `@mastra/core` at `>=1.87.0-alpha.18` in the same step. ([#32060](https://github.com/mastra-ai/mastra/pull/32060))
+
+  Fixes #31918.
+
+- Raised the minimum `@mastra/core` version to 1.87.0, the version that `@mastra/libsql` and `@mastra/pg` require. ([#31481](https://github.com/mastra-ai/mastra/pull/31481))
+
+- Fixed runs woken by a notification or signal sending the model a different tool list and system prompt than a normal turn. A woken run now gets `ask_user`, `submit_plan` and the other controller tools, its mode's tool allowlist (plan mode hides the same tools), and its mode's instructions. Before, each wake rewrote the cached prompt prefix, and the next normal turn rewrote it back. ([#32051](https://github.com/mastra-ai/mastra/pull/32051))
+
+- Updated dependencies [[`d2ac0b7`](https://github.com/mastra-ai/mastra/commit/d2ac0b705c184143ae9af79ffad282fbdd90fc6f), [`dd7747f`](https://github.com/mastra-ai/mastra/commit/dd7747f8dc6ff8d832b09d9d36c8888a9de03b9a), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`0aec008`](https://github.com/mastra-ai/mastra/commit/0aec008954c873153e6037f1d11b26d1a3156d87), [`0aec008`](https://github.com/mastra-ai/mastra/commit/0aec008954c873153e6037f1d11b26d1a3156d87), [`bd6e62f`](https://github.com/mastra-ai/mastra/commit/bd6e62fe098784b149d7d04948bc66ca68108d0b), [`b712b6a`](https://github.com/mastra-ai/mastra/commit/b712b6a7cc0d7018ffbfad70712554cadf1079fa), [`4a1c226`](https://github.com/mastra-ai/mastra/commit/4a1c226ac44fc30cba440b4a89d8b53be496723c), [`7d16eff`](https://github.com/mastra-ai/mastra/commit/7d16eff54df77d4745d688fa5dc4e91a1b2bd65f), [`144991c`](https://github.com/mastra-ai/mastra/commit/144991c6ddf6789723787e638e12151ee26ede60), [`50f2329`](https://github.com/mastra-ai/mastra/commit/50f2329e61b75def3bdd0420b928a37382aea5da), [`dc78e49`](https://github.com/mastra-ai/mastra/commit/dc78e49845d7e5bfc2aa826b24e9a104f9428c33), [`853bb80`](https://github.com/mastra-ai/mastra/commit/853bb80b6f0ff6647b41f373473e6d95f9efe1aa), [`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`a7d9f51`](https://github.com/mastra-ai/mastra/commit/a7d9f5167e5c90957cfbbe0b1bebb9bb1cf99312), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`6af07e7`](https://github.com/mastra-ai/mastra/commit/6af07e76acda2c15c9b85675a428baab774d8606), [`bc0dd40`](https://github.com/mastra-ai/mastra/commit/bc0dd406fa41f26352eb1ffbcfb00af359d4a92d), [`08aa711`](https://github.com/mastra-ai/mastra/commit/08aa711441f2bf357760290bef15ba51d59c800e), [`9a6be2d`](https://github.com/mastra-ai/mastra/commit/9a6be2d940906b37b573bbf14fdd6ee7633e4c5e), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ee2b8af`](https://github.com/mastra-ai/mastra/commit/ee2b8afe4148aef7e3d6ec5fe107d605ea308cc9), [`a76d63d`](https://github.com/mastra-ai/mastra/commit/a76d63d540e22376503f4a5339f22d1bef877fa0), [`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`4e762e3`](https://github.com/mastra-ai/mastra/commit/4e762e39efee28c70efec215363adaa5aecb8b3d), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`d2ed103`](https://github.com/mastra-ai/mastra/commit/d2ed10388e77221980b625c18ab6e545f38506a8), [`7e1eab0`](https://github.com/mastra-ai/mastra/commit/7e1eab088a61f88cd7875bf50118ff3223b5efd7), [`2b1b692`](https://github.com/mastra-ai/mastra/commit/2b1b692d08564d1f79fb162b2b1146cc55491877), [`b301361`](https://github.com/mastra-ai/mastra/commit/b30136118c99e19364b284ddf428dfde0db44296), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`116f675`](https://github.com/mastra-ai/mastra/commit/116f6755907feea0c97d78c0b9d22fe0df436823), [`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42), [`95ac6b8`](https://github.com/mastra-ai/mastra/commit/95ac6b8544b9dc660911f6dae0612c98ffb2d549), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`44e6a17`](https://github.com/mastra-ai/mastra/commit/44e6a1769ed96ad489a5cd2cd9afb22d739be16e), [`e14647c`](https://github.com/mastra-ai/mastra/commit/e14647cc665d255da0800d310f2db1f1913b0385), [`fdd61b8`](https://github.com/mastra-ai/mastra/commit/fdd61b879d9119e5aab763cffc908045ae95d709), [`7f037cb`](https://github.com/mastra-ai/mastra/commit/7f037cbb099b489e7b365cef2c3a5f272b65055d), [`5af764a`](https://github.com/mastra-ai/mastra/commit/5af764a61c49ccb7587ab45afc82e8c65830f419), [`f19b0cf`](https://github.com/mastra-ai/mastra/commit/f19b0cf20c347921358943bb70c14051493088de), [`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`c2b28d4`](https://github.com/mastra-ai/mastra/commit/c2b28d49a7ba6e0339b694e22607869f75b1dd04), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`4fb02e4`](https://github.com/mastra-ai/mastra/commit/4fb02e4f6205d7ee6f1335279ac09841d2482d13), [`f7bac35`](https://github.com/mastra-ai/mastra/commit/f7bac35ff57636ded41b43f7c73518f0c2672a82), [`06bb991`](https://github.com/mastra-ai/mastra/commit/06bb991846cd9b703ce25713e8f0d4c858b10326), [`d6f54c1`](https://github.com/mastra-ai/mastra/commit/d6f54c1a148edc2d605b3a4c9194d30a85929320), [`c4d377d`](https://github.com/mastra-ai/mastra/commit/c4d377d782073727e1b32c4cefdbf44f6b471251), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`a0723ef`](https://github.com/mastra-ai/mastra/commit/a0723efab8c9d3c05b04863fb10e0727a0e9205f), [`a6860f9`](https://github.com/mastra-ai/mastra/commit/a6860f943de6c4d5557b7953a4be8db9785c4b3e), [`4ffffaf`](https://github.com/mastra-ai/mastra/commit/4ffffaf5cac84e06caeb94be4d7f1a545d39bcb2), [`082403c`](https://github.com/mastra-ai/mastra/commit/082403c9f342947e3dedb0e9627730c1e72d4886), [`d24e94e`](https://github.com/mastra-ai/mastra/commit/d24e94e13bce7ec2b69f2e3d070a7daa8bf86ec7), [`cf58288`](https://github.com/mastra-ai/mastra/commit/cf582889407095bc48e6bcd21668c660b7cb8007), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`cbbf051`](https://github.com/mastra-ai/mastra/commit/cbbf0519857a1c4842483a8be51d4016069bccde), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`ce3419e`](https://github.com/mastra-ai/mastra/commit/ce3419eb8e51005f9a6c55e15b7e56d19f52ba67), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`42faaae`](https://github.com/mastra-ai/mastra/commit/42faaaecd840fc713abb3fbce82ec7162d6c11be), [`49cdb9d`](https://github.com/mastra-ai/mastra/commit/49cdb9d01b6af26f115944abfe1ce3d50b87f155), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`6208dca`](https://github.com/mastra-ai/mastra/commit/6208dca7b29881679c62c133bc21d9d19e951e43), [`1804d9a`](https://github.com/mastra-ai/mastra/commit/1804d9a02acb89af57a8b82ed4bfc1ad79ae9e77), [`b8ef62f`](https://github.com/mastra-ai/mastra/commit/b8ef62f268642d2a06db335bda92f76ba7d8ce01), [`a414673`](https://github.com/mastra-ai/mastra/commit/a414673fc9f725e40ec24cfc83eb84554ed514a2), [`3f626c1`](https://github.com/mastra-ai/mastra/commit/3f626c1a259a229b82231d8319e073c00ca3955b), [`18439ea`](https://github.com/mastra-ai/mastra/commit/18439ea68fd5b009119e80af05cabc5ce5004c2b), [`237add3`](https://github.com/mastra-ai/mastra/commit/237add377a4006b02336800155140ccfb9cd86d3), [`21aee63`](https://github.com/mastra-ai/mastra/commit/21aee631dbb59e843b265706438865928185d500), [`2fa9b3e`](https://github.com/mastra-ai/mastra/commit/2fa9b3e0396ccadc359eb562c32588d7dfad88b4), [`d24e94e`](https://github.com/mastra-ai/mastra/commit/d24e94e13bce7ec2b69f2e3d070a7daa8bf86ec7), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`3f5abf5`](https://github.com/mastra-ai/mastra/commit/3f5abf5a32d7eb95af6fa0dfbd48061c746e572c), [`98bc9a1`](https://github.com/mastra-ai/mastra/commit/98bc9a1af6a4975a6d1f4242aa1a692560aa1373), [`d8aef52`](https://github.com/mastra-ai/mastra/commit/d8aef52d0a5c365ecc70a3855aa2b06636c310ec), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`cfa1aea`](https://github.com/mastra-ai/mastra/commit/cfa1aea7e917c810c21705fa197af7c832d0b951), [`853bb80`](https://github.com/mastra-ai/mastra/commit/853bb80b6f0ff6647b41f373473e6d95f9efe1aa), [`b15af8b`](https://github.com/mastra-ai/mastra/commit/b15af8be275465422d016ebba2882ee5252a69e2), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`67c1571`](https://github.com/mastra-ai/mastra/commit/67c15714862bbc881bb5191a079abc39ec62c45e), [`ab3f19d`](https://github.com/mastra-ai/mastra/commit/ab3f19dad1e65ad176c97e71ffacad5d5b5fd773), [`17cfd26`](https://github.com/mastra-ai/mastra/commit/17cfd2613995be04e9f3ab8a1b91d4d0a26ae800), [`ab3f19d`](https://github.com/mastra-ai/mastra/commit/ab3f19dad1e65ad176c97e71ffacad5d5b5fd773), [`a6dfa7b`](https://github.com/mastra-ai/mastra/commit/a6dfa7b8cde36c40fe54e34d01350c7eeae2d918), [`2c554a7`](https://github.com/mastra-ai/mastra/commit/2c554a705f5f6a08ee53baae6d580b72e130a5ae), [`3a013e6`](https://github.com/mastra-ai/mastra/commit/3a013e6a0945daf521de15a86f00d6377a8534bf), [`04b03dd`](https://github.com/mastra-ai/mastra/commit/04b03dd6a50a60cc900f255485f8993ade206a35), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0), [`28e2a12`](https://github.com/mastra-ai/mastra/commit/28e2a12f2a498315ad8fcc390ef3ad50a16e5c19), [`817595f`](https://github.com/mastra-ai/mastra/commit/817595feda02a3dbf7dfa1be376ff2be44c64df4), [`2d35c78`](https://github.com/mastra-ai/mastra/commit/2d35c78da97db7d3ce5570882cac441a51f4386a), [`c5a632e`](https://github.com/mastra-ai/mastra/commit/c5a632e892d70f330de4bc2bf5a9054b91186405), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`d1344b1`](https://github.com/mastra-ai/mastra/commit/d1344b110806fe450aba5c415dbc9cc7e51b154b), [`add4518`](https://github.com/mastra-ai/mastra/commit/add4518de2ee6266b83ccb7953e3736aeff560c9), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`c515708`](https://github.com/mastra-ai/mastra/commit/c515708726842a39883633b6ddac1d454c068f62), [`28d347a`](https://github.com/mastra-ai/mastra/commit/28d347ac3c7d189adfec4cee7c143fdd3ba21994), [`4f95b9c`](https://github.com/mastra-ai/mastra/commit/4f95b9c9ffe229082883410365c3320e74253222), [`4708010`](https://github.com/mastra-ai/mastra/commit/4708010a263c73d266be55791a7ca3ff691b295b), [`057ce6c`](https://github.com/mastra-ai/mastra/commit/057ce6cab806a116797b4285073d05ad2e4465a8), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`b6df61e`](https://github.com/mastra-ai/mastra/commit/b6df61eec51f6352696c7eca45beadf00f794230), [`85caa02`](https://github.com/mastra-ai/mastra/commit/85caa02cf85c9af8cfa6e41ae9bf01d99c32f7c4), [`5efd2d3`](https://github.com/mastra-ai/mastra/commit/5efd2d32d1d1ebe88e6e29332830dbde1068d4eb), [`491d9fc`](https://github.com/mastra-ai/mastra/commit/491d9fc1397ea9b691eb293c7b05f0c47f51a051), [`8e6419a`](https://github.com/mastra-ai/mastra/commit/8e6419a973018b04109374a445c791b8e4feb7ec), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`9900fbd`](https://github.com/mastra-ai/mastra/commit/9900fbdc2032be19867dfa86500d8aee09650b52), [`aad34fb`](https://github.com/mastra-ai/mastra/commit/aad34fbe4a48f85cda8552da2df69a7f4b1854a8), [`adfcbfa`](https://github.com/mastra-ai/mastra/commit/adfcbfadaff43d1b9bf0560b93012936a69ceda6), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`dcc769b`](https://github.com/mastra-ai/mastra/commit/dcc769b81cd723efcce4ba75ee1d001b8bd86983), [`0e27198`](https://github.com/mastra-ai/mastra/commit/0e27198791549ae6a4d4e64e24ba8c2b56afde46), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`ad02b1c`](https://github.com/mastra-ai/mastra/commit/ad02b1c61743b71d32728947a2d7c0ab1700d1b5), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`686e85f`](https://github.com/mastra-ai/mastra/commit/686e85f07dc0a94bb0a3ab8f71155400f0a224c0), [`127897c`](https://github.com/mastra-ai/mastra/commit/127897c8573c62cdedad921b4ad33138b25f181c), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`afdf069`](https://github.com/mastra-ai/mastra/commit/afdf069f29d34a2d51b7e458b071c42d23e6b2c4), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`d890f2d`](https://github.com/mastra-ai/mastra/commit/d890f2dacbb5f62fe809ed165e42278810eb66bd), [`acb4977`](https://github.com/mastra-ai/mastra/commit/acb497763a965d84e2c16304d8a71dd68de1616a), [`58fddd4`](https://github.com/mastra-ai/mastra/commit/58fddd4e45ecc2b38f094310f644638deb5c99c0), [`3c40be9`](https://github.com/mastra-ai/mastra/commit/3c40be9868aca6d7ba46f0d7f145adbbf4f97411), [`9de2483`](https://github.com/mastra-ai/mastra/commit/9de24839be8a44477b56c61a9878282781b12c84), [`da66164`](https://github.com/mastra-ai/mastra/commit/da66164f2827ee6cee59d1691a2c78e58601cf2f), [`3a325bb`](https://github.com/mastra-ai/mastra/commit/3a325bb29be1bf6f64dd06b3c129a64a2b706069), [`9df8504`](https://github.com/mastra-ai/mastra/commit/9df85040c1cd4531ef9917dc27f14ece718b37a7), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89), [`f41e8cc`](https://github.com/mastra-ai/mastra/commit/f41e8cc42c94c9544b7f89da2d88834a6d91124f), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`7a3b196`](https://github.com/mastra-ai/mastra/commit/7a3b1968272b9689cb2c760efed87d53cba39259), [`d340a72`](https://github.com/mastra-ai/mastra/commit/d340a724b6cbcdae259ac64227145e5a6184834a), [`5daedd3`](https://github.com/mastra-ai/mastra/commit/5daedd3a49ed075d6341e0f54fa7cabfd549b6e2), [`f191321`](https://github.com/mastra-ai/mastra/commit/f191321203830f38fa5ed51cfcc4c4fe0d44c350), [`df86ee5`](https://github.com/mastra-ai/mastra/commit/df86ee5ed1c05315b3173b0d78a0ab6792fb1af9), [`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1), [`a632bca`](https://github.com/mastra-ai/mastra/commit/a632bca5a5203ab0be8eb663f4ab392f24460224), [`788bb60`](https://github.com/mastra-ai/mastra/commit/788bb60db6362b4c0ea8e477cd63dd31b496787e), [`f01e583`](https://github.com/mastra-ai/mastra/commit/f01e583f76a4e28d6fe617d34c5f044d436b6dd4), [`5793d03`](https://github.com/mastra-ai/mastra/commit/5793d03b44a6e59a8a63873ed2a0ddc1b9a20a4d), [`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`fa2b2c0`](https://github.com/mastra-ai/mastra/commit/fa2b2c0b894da7f9cb44a34ee19108362fa8c3c8), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`178e12f`](https://github.com/mastra-ai/mastra/commit/178e12fbeabbe096418e63a9eab4a1153cc61d89), [`b602827`](https://github.com/mastra-ai/mastra/commit/b602827a985da8515557ebffd64541b12f91a3fa), [`b8abc19`](https://github.com/mastra-ai/mastra/commit/b8abc194aa0929373666fe6e40f681149e493a2a), [`aa76e93`](https://github.com/mastra-ai/mastra/commit/aa76e936f8b6597c84d3bb3a8966b8065c46e402), [`b96acde`](https://github.com/mastra-ai/mastra/commit/b96acde59d865c3931331c890fab98e8e0b43227), [`9de2483`](https://github.com/mastra-ai/mastra/commit/9de24839be8a44477b56c61a9878282781b12c84), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`a76d63d`](https://github.com/mastra-ai/mastra/commit/a76d63d540e22376503f4a5339f22d1bef877fa0), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`9100eb8`](https://github.com/mastra-ai/mastra/commit/9100eb8a78c79046d0001541734fc769254f7119), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`9047217`](https://github.com/mastra-ai/mastra/commit/904721797d4576fdd0afaabee7da8fc7e5a72792), [`3f526af`](https://github.com/mastra-ai/mastra/commit/3f526aff4a2d59f1dc4bb778e7181cdedd954ec0), [`ee7b9f1`](https://github.com/mastra-ai/mastra/commit/ee7b9f1d9716bed163f1ff53ae4657d3e69f3c83), [`7967489`](https://github.com/mastra-ai/mastra/commit/7967489aa73653c1540435e624458fa808d3e1a3), [`29e1c78`](https://github.com/mastra-ai/mastra/commit/29e1c78dae237ca012ae64c468271854022f19c3), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`6e8c4df`](https://github.com/mastra-ai/mastra/commit/6e8c4dfa295630a7396092467af53d9b4ae4e70d), [`b9ffc8f`](https://github.com/mastra-ai/mastra/commit/b9ffc8fc080a0295efa5c0f0769f7046c61a3a4c), [`b5a9b64`](https://github.com/mastra-ai/mastra/commit/b5a9b6439ac4fbdd42a9fa1e0689ea10f58ae5db), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`0c9ea1f`](https://github.com/mastra-ai/mastra/commit/0c9ea1fb5638b7ee47ab6e146dcaf44295a41fa8), [`20d88c3`](https://github.com/mastra-ai/mastra/commit/20d88c33385b4cc8b1830eac96bb4c9504efb11e), [`0d5613a`](https://github.com/mastra-ai/mastra/commit/0d5613a29c62d540370a72c485efff4059e151f8), [`5e48b56`](https://github.com/mastra-ai/mastra/commit/5e48b56c2db3d1b8a6e47774badaf4d3df4bb598), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`74968b7`](https://github.com/mastra-ai/mastra/commit/74968b7bd46eddfc04288f64bb93de4bc57617a6), [`eb97398`](https://github.com/mastra-ai/mastra/commit/eb9739804d1df247efb9ead4d6bc00338430b16a), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`70daf9a`](https://github.com/mastra-ai/mastra/commit/70daf9acfb7e69ed3921eb7d8b0250cce318330f), [`4af262e`](https://github.com/mastra-ai/mastra/commit/4af262e9c0c47e414cfe0cbc9e0c61275a7441bc), [`b5755a5`](https://github.com/mastra-ai/mastra/commit/b5755a5e10386f424c3ec76663ea6a57543c648a), [`f62d4fe`](https://github.com/mastra-ai/mastra/commit/f62d4fea8a8e9e182248e007cf1d5023e2fd0481), [`d060e09`](https://github.com/mastra-ai/mastra/commit/d060e09cb1f457f4528dab752d6725adcf1a2c9a), [`d66b3f1`](https://github.com/mastra-ai/mastra/commit/d66b3f151be25128500d1d1acd1d9701b191b623), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0
+  - @mastra/observability@1.24.4
+  - @mastra/pg@1.39.0
+  - @mastra/libsql@1.33.0
+  - @mastra/client-js@1.63.0
+  - @mastra/mcp@2.12.0
+  - @mastra/memory@1.42.0
+  - @mastra/voice-deepgram@0.13.6
+  - @mastra/duckdb@1.19.3
+  - @mastra/schema-compat@1.4.2
+  - @mastra/agent-browser@0.7.1
+
+## 1.22.0-alpha.22
+
+### Patch Changes
+
+- Updated dependencies [[`8e6419a`](https://github.com/mastra-ai/mastra/commit/8e6419a973018b04109374a445c791b8e4feb7ec)]:
+  - @mastra/core@1.87.0-alpha.22
+  - @mastra/client-js@1.63.0-alpha.22
+
+## 1.22.0-alpha.21
+
+### Patch Changes
+
+- Updated dependencies [[`aa76e93`](https://github.com/mastra-ai/mastra/commit/aa76e936f8b6597c84d3bb3a8966b8065c46e402)]:
+  - @mastra/libsql@1.33.0-alpha.8
+  - @mastra/mcp@2.12.0-alpha.3
+  - @mastra/core@1.87.0-alpha.21
+  - @mastra/client-js@1.63.0-alpha.21
+
 ## 1.22.0-alpha.20
 
 ### Patch Changes

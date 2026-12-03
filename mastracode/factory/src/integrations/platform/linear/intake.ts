@@ -38,6 +38,7 @@ import type {
   LinearGraphqlProject,
   LinearGraphqlTeam,
   LinearGraphqlTransport,
+  LinearIssueTarget,
   LinearGraphqlWorkflowState,
 } from '../../linear/graphql.js';
 import type { LinearWorkspaceListingError } from '../../linear/routes.js';
@@ -340,6 +341,13 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
       })),
       nextCursor: result.nextCursor,
     };
+  }
+
+  async resolveIssueTarget(sourceId: string | undefined, issueId: string): Promise<LinearIssueTarget | null> {
+    const located = await this.#findIssue(sourceId, issueId, undefined, undefined, true);
+    if (!located) return null;
+    const { workspace, issue } = located;
+    return { transport: this.#transport(workspace), id: issue.id, teamId: issue.team.id };
   }
 
   async getIssue({ connection, sourceId, issueId }: GetIntakeIssueInput): Promise<IntakeIssueDetail | null> {
@@ -660,6 +668,7 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     issueId: string,
     sourceIds?: string[],
     routedSourceIds?: string[],
+    requireDisambiguation = false,
   ): Promise<LocatedIssue | null> {
     const scopedSourceIds = sourceIds ?? (sourceId ? [sourceId] : undefined);
     const scopedSources = scopedSourceIds?.map(sourceKey => ({ sourceKey, source: parseSourceId(sourceKey) }));
@@ -668,6 +677,14 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     const unreachable = this.#unreachableWorkspaces();
     const inventory = await this.inventory();
     const workspaces = inventory.workspaces;
+    if (requireDisambiguation && !scopedSources && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(issueId)) {
+      if (workspaces.length > 1) {
+        throw new Error(
+          'Use the issue UUID or pass a sourceId from linear_list_projects to identify the Linear workspace.',
+        );
+      }
+      this.#assertEveryWorkspaceReachable(issueId, inventory, unreachable);
+    }
     const workspaceIds = routedSourceIds
       ? [...new Set(routedSourceIds.map(sourceKey => parseSourceId(sourceKey).workspaceId))]
       : scopedSources

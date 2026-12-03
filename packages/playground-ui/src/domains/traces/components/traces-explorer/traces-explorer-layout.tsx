@@ -1,46 +1,29 @@
 import type { ReactNode } from 'react';
-import { TracesExplorerBody } from './traces-explorer-body';
-import type { TracesExplorerBodyProps } from './traces-explorer-body';
-import { useTracesBodyLoading } from './use-traces-body-loading';
 import { PageLayout } from '@/ds/components/PageLayout';
 
-export type { TracesExplorerErrorRenderArgs } from './traces-explorer-body';
-
-export type TracesExplorerLayoutProps = TracesExplorerBodyProps & {
+export type TracesExplorerLayoutProps = {
   breadcrumbs?: ReactNode;
-  /** Navigation pinned under the header (e.g. view tabs). Unlike `actionRow`, it stays up while filter fields load. */
+  /** Navigation pinned under the header (e.g. view tabs). */
   tabs?: ReactNode;
-  /** Controls pinned under the header, hidden while filter fields load. */
+  /** Controls pinned under the header, next to the tabs. */
   actionRow?: ReactNode;
+  /** The page body: `TracesExplorer.Body`, or `TracesExplorer.Skeleton` while the host loads what it needs to draw it. */
+  children: ReactNode;
 };
 
-/** The traces page: `TracesExplorer.Body` inside a page frame with breadcrumbs and pinned controls. */
-export function TracesExplorerLayout({
-  breadcrumbs,
-  tabs,
-  actionRow,
-  toolbar,
-  chart,
-  children,
-  renderError,
-}: TracesExplorerLayoutProps) {
-  const isBodyLoading = useTracesBodyLoading();
-
-  // Like the toolbar, the action row waits for the body's loading skeleton to clear; the tabs do not.
-  const visibleActionRow = isBodyLoading ? undefined : actionRow;
+/** The traces page frame: breadcrumbs and pinned controls above the body. */
+export function TracesExplorerLayout({ breadcrumbs, tabs, actionRow, children }: TracesExplorerLayoutProps) {
   const pinned =
-    tabs || visibleActionRow ? (
+    tabs || actionRow ? (
       <>
         {tabs}
-        {visibleActionRow}
+        {actionRow}
       </>
     ) : undefined;
 
   return (
     <PageLayout variant="page" breadcrumbs={breadcrumbs} actionRow={pinned}>
-      <TracesExplorerBody toolbar={toolbar} chart={chart} renderError={renderError}>
-        {children}
-      </TracesExplorerBody>
+      {children}
     </PageLayout>
   );
 }
