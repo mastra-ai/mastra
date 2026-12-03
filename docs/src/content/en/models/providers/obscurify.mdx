@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -126,8 +126,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 512000,
-    "inputCost": 0.1755,
-    "outputCost": 0.702
+    "inputCost": 0.195,
+    "outputCost": 0.78
   },
   {
     "model": "obscurify/moonshotai/kimi-k2-0905",
@@ -222,8 +222,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.0975,
-    "outputCost": 0.26
+    "inputCost": 0.0546,
+    "outputCost": 0.2392
   }
 ]}
 />
@@ -240,6 +240,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://obscurify.ai/v1",
     id: "obscurify/anthropic/claude-haiku-5.5",
@@ -259,8 +260,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "obscurify/z-ai/glm-5.3-flash"
       : "obscurify/anthropic/claude-haiku-5.5";

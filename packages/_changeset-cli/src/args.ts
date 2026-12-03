@@ -20,10 +20,19 @@ function booleanValue(name: string, value: string | boolean | (string | boolean)
   throw new Error(`--${name} must be true or false, got "${last}"`);
 }
 
+const SHORT_OPTIONS: Record<string, string> = { m: 'message', s: 'skipPrompt' };
+
 export function parseArguments(args: string[]): CliArgs {
+  // Node reads `-m=text` as the value `=text`; the previous parser (mri) read it as `text`.
+  const normalized = args.map(arg => {
+    const match = /^-([a-zA-Z])=(.*)$/s.exec(arg);
+    const name = match && SHORT_OPTIONS[match[1]!];
+    return name ? `--${name}=${match[2]}` : arg;
+  });
+
   // Non-strict so unknown flags are ignored like before; that also means values need checking here.
   const { values, tokens } = parseArgs({
-    args,
+    args: normalized,
     options: {
       message: { type: 'string', short: 'm' },
       skipPrompt: { type: 'boolean', short: 's' },

@@ -6,7 +6,7 @@ import { TooltipProvider } from '@/ds/components/Tooltip';
 import type { LinkComponentProps } from '@/ds/types/link-component';
 
 const meta: Meta<typeof DataKeysAndValues> = {
-  title: 'Elements/DataKeysAndValues',
+  title: 'Design System/Elements/DataKeysAndValues',
   component: DataKeysAndValues,
   parameters: {
     layout: 'centered',
