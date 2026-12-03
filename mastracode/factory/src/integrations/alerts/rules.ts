@@ -52,6 +52,8 @@ export interface PlatformAlertRulesOptions {
   onThreadAttached?: (card: Card) => Promise<void>;
   /** Told when an event records a recovery on a card. Failures are logged, never fatal. */
   onRecovered?: (card: Card, at: Date) => Promise<void>;
+  /** Told when an event records a fire that has not recovered on a card. Failures are logged, never fatal. */
+  onFiring?: (card: Card) => Promise<void>;
 }
 
 /** Early resolves held at most; the oldest goes first. */
@@ -231,6 +233,11 @@ export class PlatformAlertRules {
     if (attached && (!hook || card.metadata?.[THREAD_HOOK_PENDING_KEY] !== true)) return;
     const ref = { orgId: input.orgId, id: card.id, userId: input.userId };
     if (!attached) {
+      // The first card to attach the thread owns it. Source keys are unique per project only, so
+      // an incident filed again in another project (a severity raise past that project's floor)
+      // leaves the thread with the card that has it; Slack then routes the thread unambiguously.
+      const holders = await this.options.storage.listBySource({ orgId: input.orgId, source });
+      if (holders.some(holder => holder.id !== card.id)) return;
       if (hook) await updateCardMetadata(this.options.storage, ref, () => ({ [THREAD_HOOK_PENDING_KEY]: true }));
       try {
         await this.options.storage.attachSource({ orgId: input.orgId, id: card.id, source, metadata: null });
@@ -556,7 +563,14 @@ export class PlatformAlertRules {
     const updated = await this.options.storage.get({ orgId: input.orgId, id: card.id });
     if (updated && plan.recovered && this.options.onRecovered) {
       const onRecovered = this.options.onRecovered;
-      await nonFatal('recording the recovery in Slack', card.id, () => onRecovered(updated, this.#now()));
+      // When the incident resolved, not when Factory heard about it.
+      const resolvedAt = plan.state.incidents[event.incident.id]?.resolvedAt;
+      const at = resolvedAt ? new Date(resolvedAt) : this.#now();
+      await nonFatal('recording the recovery in Slack', card.id, () => onRecovered(updated, at));
+    }
+    if (updated && plan.firing && this.options.onFiring) {
+      const onFiring = this.options.onFiring;
+      await nonFatal('recording the fire in Slack', card.id, () => onFiring(updated));
     }
     if (updated) await this.#attachThread(input, updated);
     return {
@@ -628,7 +642,7 @@ export async function findAlertCardForThread(
 
 export function attachPlatformAlertRules(
   context: IntegrationContext,
-  hooks: Pick<PlatformAlertRulesOptions, 'onThreadAttached' | 'onRecovered'> = {},
+  hooks: Pick<PlatformAlertRulesOptions, 'onThreadAttached' | 'onRecovered' | 'onFiring'> = {},
 ): ((input: PlatformAlertRulesIngress) => Promise<PlatformAlertIngestResult>) | undefined {
   if (!context.runtime) return undefined;
   const rules = new PlatformAlertRules({

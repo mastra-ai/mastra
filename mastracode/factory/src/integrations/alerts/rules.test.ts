@@ -82,13 +82,19 @@ async function setup(options: Pick<PlatformAlertRulesOptions, 'onThreadAttached'
   });
   const drain = () => dispatcher.runOnce(new Date(now + 60_000));
   // An opened incident opens when it is ingested; the polled-late case lives in state.test.ts.
-  const ingest = (event: PlatformAlertEvent, at = now, extra: { createCards?: boolean; filedIncidentsOnly?: boolean } = {}) => {
+  const ingest = (event: PlatformAlertEvent, at = now, extra: { createCards?: boolean; filedIncidentsOnly?: boolean; factoryProjectId?: string } = {}) => {
     now = at;
     const fired =
       event.type === 'alert.opened'
         ? { ...event, incident: { ...event.incident, openedAt: new Date(at).toISOString() } }
         : event;
-    return rules.ingest({ orgId: 'org-1', userId: 'user-1', factoryProjectId: project.id, event: fired, ...extra });
+    return rules.ingest({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: extra.factoryProjectId ?? project.id,
+      event: fired,
+      ...extra,
+    });
   };
   const cards = async () =>
     (await seeded.workItems.list({ orgId: 'org-1', factoryProjectId: project.id })).filter(
@@ -122,6 +128,28 @@ describe('PlatformAlertRules', () => {
     expect(await ingest({ ...linked, eventId: 'i1:thread:again' }, T0 + 2 * MIN)).toMatchObject({
       status: 'committed',
     });
+  });
+
+  it("leaves the alert's Slack thread with the first card when another project files the incident too", async () => {
+    const { seeded, ingest, drain, cards } = await setup();
+    const other = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'acme/critical' } });
+    const linked = { ...alert('alert.thread_linked', 'i1'), slack: { teamId: 'T1', channelId: 'C1', ts: '1700.1' } };
+    await ingest(alert('alert.opened', 'i1'));
+    await drain();
+    await ingest(linked, T0 + MIN);
+    // The incident rises past the other project's floor and is filed there as well, thread and all.
+    const raised = { ...alert('alert.severity_raised', 'i1', 'critical'), slack: linked.slack };
+    await ingest(raised, T0 + 2 * MIN, { factoryProjectId: other.id });
+    await drain();
+    await ingest(raised, T0 + 3 * MIN, { factoryProjectId: other.id });
+    const [second] = (await seeded.workItems.list({ orgId: 'org-1', factoryProjectId: other.id })).filter(
+      card => card.externalSource?.integrationId === 'mastra-alerts',
+    );
+    expect(second).toBeDefined();
+    expect(second!.workItem.sources.some(source => source.integrationId === 'slack')).toBe(false);
+    const [first] = await cards();
+    const found = await findAlertCardForThread(seeded.workItems, { teamId: 'T1', threadId: 'slack:C1:1700.1' });
+    expect(found?.id).toBe(first!.id);
   });
 
   it('files a first fire on Work › Intake with alert labels, then holds until the card exists', async () => {
@@ -448,10 +476,10 @@ describe('PlatformAlertRules', () => {
     await ingest(alert('alert.opened', 'i1'));
     await drain();
     // i2's resolve reaches the alert's card before i2's opened does.
-    const early = await ingest(alert('alert.resolved', 'i2', T0 + MIN), T0 + MIN);
+    const early = await ingest(alert('alert.resolved', 'i2'), T0 + MIN);
     expect(early).toMatchObject({ status: 'committed', filedIncident: false });
-    await expect(ingest(alert('alert.resolved', 'i2', T0 + MIN), T0 + MIN)).resolves.toEqual({ status: 'replayed' });
-    await expect(ingest(alert('alert.resolved', 'i1', T0 + 2 * MIN), T0 + 2 * MIN)).resolves.toMatchObject({
+    await expect(ingest(alert('alert.resolved', 'i2'), T0 + MIN)).resolves.toEqual({ status: 'replayed' });
+    await expect(ingest(alert('alert.resolved', 'i1'), T0 + 2 * MIN)).resolves.toMatchObject({
       status: 'committed',
       filedIncident: true,
     });
@@ -503,26 +531,29 @@ describe('PlatformAlertRules', () => {
     await ingest(alert('alert.opened', 'i1'));
     await drain();
     const [card] = await cards();
-    const started = (session: string) =>
+    const started = (role: string, session = role) =>
       seeded.workItems.prepareRunStart({
         orgId: 'org-1',
         userId: 'user-1',
         factoryProjectId: project.id,
         workItem: { id: card!.id, input: { title: card!.title, stages: ['execute'], sessions: {}, metadata: {} } },
-        role: session,
+        role,
         session: { sessionId: `session-${session}`, branch: `factory/${session}`, threadId: `thread-${session}` },
         resourceId: 'resource-1',
         kickoffKey: `kickoff-${session}`,
         kickoffMessage: null,
       });
-    await started('work');
-    const revoked = await started('review');
+    // An earlier triage run's binding, revoked: its session no longer speaks for the card.
+    const revoked = await started('work', 'old-work');
     await seeded.workItems.revokeRunBinding({
       orgId: 'org-1',
       factoryProjectId: project.id,
       bindingId: revoked.binding.id,
       revokedAt: new Date(T0),
     });
+    await started('work');
+    // A review session on the card is active too, but only the triage run speaks in the alert thread.
+    await started('review');
     const runsBefore = (await runs()).length;
 
     await ingest(
