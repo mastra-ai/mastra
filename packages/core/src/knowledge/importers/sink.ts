@@ -28,7 +28,7 @@ import {
   refreshKnowledgeLinksTo,
   syncKnowledgePageBodyLinks,
 } from '../links';
-import { knowledgeImportKey, knowledgePagePathProblem } from '../page-path';
+import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from '../page-path';
 import {
   ImportOverlay,
   importChainPaths,
@@ -722,45 +722,40 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       parentSourceId = holder?.bindingId === binding.id ? holder.sourceId : null;
       holderOf = null;
     };
-    const relative: string[] = [];
-    for (const segment of path.slice(0, -1)) {
-      const key = knowledgeImportKey(segment);
-      relative.push(key);
-      const keys = [...at.keys, key];
-      const found = await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' });
-      if (found) {
-        await storage.lockPages([found.id]);
-        const fresh = await storage.getPage({ id: found.id, read: 'all' });
-        if (!live(fresh) || fresh.parentId !== at.page.id || fresh.key !== key) {
-          throw new KnowledgeImportRefusalError('conflict');
-        }
-        holderOf = fresh;
-        at = { page: fresh, keys };
-        continue;
-      }
-      await readHolder();
-      const sourceId = KNOWLEDGE_IMPORT_PATH_STUB_PREFIX + relative.join('/');
-      const page = await storage.createPage({ parentId: at.page.id, key, name: segment, body: '', provenance });
-      await importers.saveNode({
-        bindingId: binding.id,
-        sourceId,
-        pageId: page.id,
-        kind: null,
-        parentSourceId,
-        aliases: [],
-        unresolvedLinks: [],
-        links: [],
-        linkSection: null,
-        template: null,
-        stub: false,
-        adopted: false,
-        unsettled: false,
-      });
-      await links(page, { pages: [page] });
-      madeFolders.push({ sourceId, page, keys });
-      parentSourceId = sourceId;
-      at = { page, keys };
-    }
+    at = await ensureKnowledgePagePath(storage, {
+      scopeId: scope.id,
+      from: at,
+      segments: path.slice(0, -1),
+      read: 'all',
+      changed: () => new KnowledgeImportRefusalError('conflict'),
+      found: page => {
+        holderOf = page;
+      },
+      create: async (parent, key, segment, keys) => {
+        await readHolder();
+        const sourceId = KNOWLEDGE_IMPORT_PATH_STUB_PREFIX + keys.slice(anchor!.keys.length).join('/');
+        const page = await storage.createPage({ parentId: parent.id, key, name: segment, body: '', provenance });
+        await importers.saveNode({
+          bindingId: binding.id,
+          sourceId,
+          pageId: page.id,
+          kind: null,
+          parentSourceId,
+          aliases: [],
+          unresolvedLinks: [],
+          links: [],
+          linkSection: null,
+          template: null,
+          stub: false,
+          adopted: false,
+          unsettled: false,
+        });
+        await links(page, { pages: [page] });
+        madeFolders.push({ sourceId, page, keys });
+        parentSourceId = sourceId;
+        return page;
+      },
+    });
     await readHolder();
     return { destination: at, parentSourceId };
   };

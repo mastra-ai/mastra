@@ -1,4 +1,6 @@
+import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
 import { MAX_KNOWLEDGE_PAGE_DEPTH, MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH } from '../storage/domains/knowledge/pages';
+import type { KnowledgePage, KnowledgeReadScope } from '../storage/domains/knowledge/pages';
 
 /**
  * A reversible page key for a source ID: `/`, `#`, `%`, `:` and `~` become `~` and two hex digits,
@@ -27,4 +29,44 @@ export function knowledgePagePathProblem(path: string[], targetDepth: number): s
     return `path would sit more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels below the scope`;
   }
   return null;
+}
+
+/**
+ * Walks `segments` down from `from`, one page per segment keyed {@link knowledgeImportKey} of it, and
+ * returns the last. A page already at a segment's key path (looked up through `read`) is locked and
+ * read again; it is used when it still sits there, live, under the page before it, and `changed`
+ * is thrown when it no longer does. A missing one is made by `create`, which names it and keeps any
+ * bookkeeping of its own. Shared by the importer sink's path folders and the `knowledge_page` tool,
+ * so both walk a path the same way.
+ */
+export async function ensureKnowledgePagePath(
+  storage: KnowledgeStorage,
+  input: {
+    scopeId: string;
+    from: { page: KnowledgePage; keys: string[] };
+    segments: string[];
+    read: KnowledgeReadScope;
+    changed: (segments: string[]) => Error;
+    found?: (page: KnowledgePage) => void;
+    create: (parent: KnowledgePage, key: string, segment: string, keys: string[]) => Promise<KnowledgePage>;
+  },
+): Promise<{ page: KnowledgePage; keys: string[] }> {
+  let at = input.from;
+  for (const [i, segment] of input.segments.entries()) {
+    const key = knowledgeImportKey(segment);
+    const keys = [...at.keys, key];
+    const found = await storage.getPageByPath({ scopeId: input.scopeId, path: keys, read: input.read });
+    if (found) {
+      await storage.lockPages([found.id]);
+      const fresh = await storage.getPage({ id: found.id, read: input.read });
+      if (!fresh || fresh.deletedAt || fresh.mergedInto || fresh.parentId !== at.page.id || fresh.key !== key) {
+        throw input.changed(input.segments.slice(0, i + 1));
+      }
+      input.found?.(fresh);
+      at = { page: fresh, keys };
+      continue;
+    }
+    at = { page: await input.create(at.page, key, segment, keys), keys };
+  }
+  return at;
 }
