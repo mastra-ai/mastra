@@ -351,6 +351,8 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
         throw new Error(`Target not found: ${targetType}/${targetId}`);
       }
       const { target } = resolved;
+      // Agent controller targets get them only to refuse them: a session can't serve mocks.
+      const usesToolMocks = targetType === 'agent' || targetType === 'agent-controller';
       execFn = (item, itemSignal) => {
         // Merge global request context with per-item request context (item takes precedence)
         const mergedRequestContext =
@@ -361,9 +363,10 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
           experimentId,
           versions,
           agentModel: config.agentModel,
-          toolMocks: targetType === 'agent' ? item.toolMocks : undefined,
-          unmockedToolPolicy:
-            targetType === 'agent' ? (item.unmockedToolPolicy ?? config.unmockedToolPolicy ?? 'allow') : undefined,
+          toolMocks: usesToolMocks ? item.toolMocks : undefined,
+          unmockedToolPolicy: usesToolMocks
+            ? (item.unmockedToolPolicy ?? config.unmockedToolPolicy ?? 'allow')
+            : undefined,
         });
       };
     } else {
@@ -378,7 +381,7 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
   // against a task/workflow/scorer target, the mocks are silently ignored — warn once
   // (not per item) so the misconfiguration is visible without log spam.
   const itemsWithToolMocks = items.filter(item => item.toolMocks?.length).length;
-  if (targetType !== 'agent' && itemsWithToolMocks > 0) {
+  if (targetType !== 'agent' && targetType !== 'agent-controller' && itemsWithToolMocks > 0) {
     mastra
       .getLogger()
       ?.warn(

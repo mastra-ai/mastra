@@ -146,6 +146,28 @@ describe('agent-controller experiment target', () => {
     expect(await controller.getSession(sessionIds[0]!)).toBeUndefined();
   });
 
+  it('refuses tool mocks and a deny policy, which a live session cannot honor', async () => {
+    const model = streamModel([{ type: 'finish', finishReason: 'stop', usage }]);
+    const { dataset, sessionIds } = await setup(codeAgent(model, []));
+
+    const denied = await dataset.startExperiment({
+      targetType: 'agent-controller',
+      targetId: 'code',
+      unmockedToolPolicy: 'deny',
+    });
+    await dataset.addItem({
+      input: 'Clean the build',
+      toolMocks: [{ toolName: 'run_shell', args: { command: 'rm -rf build' }, output: { ok: true } }],
+    });
+    const mocked = await dataset.startExperiment({ targetType: 'agent-controller', targetId: 'code' });
+
+    expect(denied.results[0]!.error?.message).toContain("can't use toolMocks or unmockedToolPolicy 'deny'");
+    const mockedItem = mocked.results.find(result => result.input === 'Clean the build');
+    expect(mockedItem!.error?.message).toContain("can't use toolMocks or unmockedToolPolicy 'deny'");
+    expect(model.doStreamCalls).toHaveLength(1); // only the mock-free item in the second run
+    expect(sessionIds).toHaveLength(1);
+  });
+
   it('never starts the run when the item times out while its session is starting', async () => {
     const model = streamModel([
       { type: 'text-start', id: 't' },

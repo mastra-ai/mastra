@@ -177,6 +177,8 @@ export async function executeTarget(
           requestContext: options?.requestContext,
           experimentId: options?.experimentId,
           agentModel: options?.agentModel,
+          toolMocks: options?.toolMocks,
+          unmockedToolPolicy: options?.unmockedToolPolicy,
           onTraceIdAssigned: assignedTraceId => {
             traceId = assignedTraceId;
           },
@@ -430,10 +432,24 @@ async function executeAgentController(
     requestContext?: Record<string, unknown>;
     experimentId?: string;
     agentModel?: MastraModelConfig;
+    toolMocks?: ItemToolMock[];
+    unmockedToolPolicy?: UnmockedToolPolicy;
     onTraceIdAssigned: (traceId: string) => void;
   },
 ): Promise<ExecutionResult> {
   const { signal, experimentId, agentModel } = options;
+  // A session runs its tools live, so it can't honor mocks or a deny policy. Running anyway
+  // would call the real tools the caller meant to keep out of the run.
+  if (options.toolMocks?.length || options.unmockedToolPolicy === 'deny') {
+    return {
+      output: null,
+      error: {
+        message:
+          "agent-controller targets run tools live and can't use toolMocks or unmockedToolPolicy 'deny'. Remove them or use an agent target.",
+      },
+      traceId: null,
+    };
+  }
   if (typeof item.input !== 'string') {
     return {
       output: null,
