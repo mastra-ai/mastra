@@ -4,7 +4,9 @@
 
 Fixed clients that follow a thread with `subscribeToThread()` losing an evented agent run when the process that started it stops. Before, only that process wrote the run to the thread stream, so a deploy or crash left followers with `Thread run … lost its lease before publishing a terminal event` and nothing more, while the run went on in other processes.
 
-Now every process that executes a step of an evented run writes that step's output to the thread stream, and the process that ends the run writes its end. Followers receive the rest of the run and its end whichever process is still up. This applies to evented agents on a PubSub backend that reaches other processes.
+Now every process that executes a step of an evented run writes that step's output to the thread stream, and the process that ends the run writes its end. With a storage adapter that has workflow step guards (`@mastra/pg`, `@mastra/libsql`), followers receive the rest of the run and its end whichever process is still up; without them the run still stops with the process that started it. This applies to evented agents on a PubSub backend that reaches other processes.
+
+Followers see the same parts as the caller, except that parts carry no `index`, a `step-finish` carries no response messages and isn't run through output processors, `finish` also says why the loop stopped, and a resume handled where the thread's messages can't be read sends no `tool-call-resumed`.
 
 The process that started the run still writes it itself when the call passed its own `outputProcessors` (or the resumed run was started with them), and for agents that aren't evented. Options only the caller holds, such as `experimentalTransform`, change the caller's own stream and not what followers receive.
 
