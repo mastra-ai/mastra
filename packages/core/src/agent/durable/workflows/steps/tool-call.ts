@@ -115,9 +115,17 @@ import type {
   DurableLLMStepOutput,
   SerializableDurableOptions,
   AgentSuspendedEventData,
+  DurableAgenticWorkflowInput,
   RunRegistryEntry,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import {
+  isRunExecuting,
+  pipelineRequestContext,
+  publishProcessedChunk,
+  resolveOutputPipeline,
+} from '../../utils/output-pipeline';
+import type { DurableOutputPipeline } from '../../utils/output-pipeline';
 import {
   rebuildRunToolsFromMastra,
   resolveTool,
@@ -2079,6 +2087,56 @@ export function createDurableToolCallStep() {
           },
           tool,
         );
+      /**
+       * Publishes what a finished background task reports on its run's stream: the result or error, and
+       * the call it belongs to when that call is replayed. Plain enqueues these on the run's stream, so
+       * the output processors run over them, and drops them once the run's stream has closed. Here they
+       * go through the run's output processors while the run executes, as the step's own results do: a
+       * processor may drop one, a block publishes a tripwire. A run that finished or parked, a run whose
+       * call replaced the processors, and a process that cannot learn them publish unmarked for readers,
+       * as before. When the processors fail, nothing is published, since the raw chunk could leak what a
+       * redaction processor exists to hide; the result is still saved through onResult.
+       * @param bgRunId - The run that dispatched the task
+       * @param chunks - The chunks to publish, in order
+       */
+      const publishBackgroundCompletion = async (bgRunId: string, chunks: ChunkType[]) => {
+        if (!pubsub || chunks.length === 0) return;
+        const pipeline: DurableOutputPipeline | undefined =
+          bgRunId === runId && (await isRunExecuting(mastra as Mastra | undefined, runId))
+            ? await resolveOutputPipeline({
+                mastra: mastra as Mastra | undefined,
+                runId,
+                input: initData as unknown as DurableAgenticWorkflowInput,
+                requestContext,
+                logger,
+              }).catch(error => {
+                logger?.error?.('[DurableAgent] Could not resolve the output processors for a background result', {
+                  runId,
+                  toolCallId,
+                  error,
+                });
+                return undefined;
+              })
+            : { final: false };
+        if (!pipeline) return;
+        for (const chunk of chunks) {
+          try {
+            await publishProcessedChunk(pubsub, bgRunId, chunk, pipeline, {
+              requestContext: pipelineRequestContext(
+                getRunRegistryEntry(runId, mastra as Mastra | undefined),
+                runId,
+                requestContext,
+              ),
+              messageList,
+              endSpansAfterProcessing: true,
+            });
+          } catch (error) {
+            logger?.error?.('[DurableAgent] Failed to publish a background task result', { runId, toolCallId, error });
+          }
+        }
+      };
+      let backgroundCompletionPublished: Promise<void> = Promise.resolve();
+
       // Background task dispatch via the shared dispatch ladder with the
       // durable policy: steps replay under at-least-once redelivery, so an
       // already-running task is restarted to reattach hooks and
@@ -2186,9 +2244,10 @@ export function createDurableToolCallStep() {
             if (!pubsub) return;
             try {
               const bgRunId = chunk.payload.runId;
+              const completionChunks: ChunkType[] = [];
               // Emit tool-call chunk so UIs can render the invocation inline
               if (bgRunId !== runId || (bgRunId === runId && resumeData != null)) {
-                void emitChunkEvent(pubsub, bgRunId, {
+                completionChunks.push({
                   type: 'tool-call',
                   runId: bgRunId,
                   from: ChunkFrom.AGENT,
@@ -2198,11 +2257,11 @@ export function createDurableToolCallStep() {
                     args: cleanedArgs,
                     title: getToolTitle(tool),
                   },
-                });
+                } as ChunkType);
               }
 
               if (chunk.type === 'background-task-completed') {
-                void emitChunkEvent(pubsub, bgRunId, {
+                completionChunks.push({
                   type: 'tool-result',
                   runId: bgRunId,
                   from: ChunkFrom.AGENT,
@@ -2218,9 +2277,9 @@ export function createDurableToolCallStep() {
                     providerMetadata: backgroundResultMetadata(chunk.payload.taskId, 'completed'),
                     providerExecuted,
                   },
-                });
+                } as ChunkType);
               } else if (chunk.type === 'background-task-failed') {
-                void emitChunkEvent(pubsub, bgRunId, {
+                completionChunks.push({
                   type: 'tool-error',
                   runId: bgRunId,
                   from: ChunkFrom.AGENT,
@@ -2231,14 +2290,20 @@ export function createDurableToolCallStep() {
                     args: cleanedArgs,
                     providerMetadata: backgroundResultMetadata(chunk.payload.taskId, 'failed'),
                   },
-                });
+                } as ChunkType);
               }
+              // onResult waits for this, so the chunks precede the task's terminal event, which is
+              // what a waiting background check resumes on.
+              backgroundCompletionPublished = backgroundCompletionPublished.then(() =>
+                publishBackgroundCompletion(bgRunId, completionChunks),
+              );
             } catch {
               // PubSub may be closed — ignore
             }
           },
 
           onResult: async (params: any) => {
+            await backgroundCompletionPublished;
             if (!messageList) {
               if (info.disposition === 'awaited') {
                 const error = new Error('Cannot reconcile an awaited background task without a message list');

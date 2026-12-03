@@ -9,6 +9,7 @@ import type { ChunkType } from '../../../stream/types';
 import { restoreRequestContext } from '../../request-context-snapshot';
 import { emitChunkEvent } from '../../streams/events';
 import { isDurableAgentLike } from '../../types';
+import { DurableStepIds } from '../constants';
 import { getLiveRunRequestContext, getRunRegistryEntry, setRunRegistryEntry } from '../run-registry';
 import type { DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
 import { leavesOutputProcessorsToCaller } from './call-output-processors';
@@ -147,6 +148,24 @@ export async function resolveOutputPipeline(options: {
     if (!entry) return { final: false };
   }
   return outputPipelineFromEntry(entry, agentName, logger);
+}
+
+/**
+ * Whether the run's persisted snapshot says it is still executing. A background task can finish after
+ * the run that dispatched it ended or parked; plain then drops its chunks (the run's stream is closed),
+ * so only a running run's completion chunks are processed at the source.
+ * @returns False without storage, without a snapshot, or when the snapshot cannot be read
+ */
+export async function isRunExecuting(mastra: Mastra | undefined, runId: string): Promise<boolean> {
+  try {
+    const store = await mastra?.getStorage()?.getStore('workflows');
+    const persisted = await store?.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
+    if (!persisted) return false;
+    const snapshot = typeof persisted.snapshot === 'string' ? JSON.parse(persisted.snapshot) : persisted.snapshot;
+    return snapshot?.status === 'running';
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -138,25 +138,29 @@ afterEach(async () => {
  * Starts a run on A and reads it there. A runs until the test's gate opens (the first model call or
  * a tool call), then stops taking steps before it dispatches the next ones, as a deploy does, so B
  * executes every later step.
- * @param build - The agent's config on each instance; `storage` is shared, for memory
+ * @param build - The agent's config on each instance; `storage` is shared, for memory, and `pubsub` and
+ * `runId` let a tool wait for the run's events
  * @param streamOptions - Options of the call that starts the run on A
  * @param before - Runs on A's agent before the run starts (an objective to judge)
  * @param until - When given, the run is read until this holds instead of until its stream ends, for a
  * run that parks (its stream stays open on suspend)
+ * @param backgroundTasks - Turns on background tasks in both instances
  */
 async function runOnWorker(
   build: (
     host: string,
     gate: Handover,
-    ctx: { storage: InMemoryStore },
+    ctx: { storage: InMemoryStore; pubsub: JsonEventEmitterPubSub; runId: string },
   ) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
   streamOptions: Record<string, unknown> = {},
   {
     before,
     until,
+    backgroundTasks,
   }: {
     before?: (agent: any) => Promise<void>;
     until?: (tail: AgentStreamEvent<any>[], chunks: ChunkType<any>[]) => boolean;
+    backgroundTasks?: boolean;
   } = {},
 ) {
   const storage = new InMemoryStore();
@@ -166,15 +170,23 @@ async function runOnWorker(
   // misconfiguration Mastra warns about at startup).
   const cache = new InMemoryServerCache();
   const gate = handover();
+  const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
   const instance = (host: string) => {
     const agent = new Agent({
       id: 'final-chunks-agent',
       name: 'Final Chunks Agent',
       instructions: 'Answer.',
-      ...build(host, gate, { storage }),
+      ...build(host, gate, { storage, pubsub, runId }),
       durable: { executionEngine: 'evented' },
     });
-    const mastra = new Mastra({ agents: { 'final-chunks-agent': agent }, storage, pubsub, cache, logger: false });
+    const mastra = new Mastra({
+      agents: { 'final-chunks-agent': agent },
+      storage,
+      pubsub,
+      cache,
+      logger: false,
+      ...(backgroundTasks ? { backgroundTasks: { enabled: true } } : {}),
+    });
     cleanup.push(() => mastra.shutdown());
     return mastra;
   };
@@ -184,7 +196,6 @@ async function runOnWorker(
   await b.startWorkers();
   const agentB = b.getAgent('final-chunks-agent');
 
-  const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
   const tail = await tailRunStream(pubsub, runId);
   const agentA = a.getAgent('final-chunks-agent');
   await before?.(agentA);
@@ -888,6 +899,136 @@ describe('each chunk a worker produces is processed once', () => {
     expect(full?.error).toBeUndefined();
     expect(modelCalls).toEqual(['A']);
     expectFinalUnprocessed(['goal', 'is-task-complete'], { seen, tail });
+  }, 30_000);
+});
+
+/** Whether a chunk is the result a finished background task reports. */
+const isBackgroundCompletion = (chunk: any) =>
+  chunk?.type === 'tool-result' && chunk.payload?.providerMetadata?.mastra?.backgroundTask?.status === 'completed';
+
+/**
+ * A background `lookup` that returns the city once the run's background check reports it running, so
+ * it finishes during the run, while that check waits for it.
+ */
+function backgroundLookup(pubsub: EventEmitterPubSub, runId: string) {
+  let checked!: () => void;
+  const running = new Promise<void>(resolve => (checked = resolve));
+  void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+    if ((event as any).data?.type === 'background-task-progress') checked();
+  });
+  return createTool({
+    id: 'lookup',
+    description: 'Look up the city.',
+    inputSchema: z.object({}),
+    background: { enabled: true, timeoutMs: 15_000 },
+    execute: async () => {
+      await running;
+      return { city: 'Paris' };
+    },
+  });
+}
+
+/** Records the host each time it sees a finished background task's result, and rewrites the city in it. */
+function rewritingBackgroundResults(id: string, to: string, seen: string[], host: string) {
+  return {
+    id,
+    processOutputStream: async ({ part }) => {
+      if (!isBackgroundCompletion(part)) return part;
+      seen.push(host);
+      return JSON.parse(JSON.stringify(part).replaceAll('Paris', to));
+    },
+  } satisfies OutputProcessor;
+}
+
+describe('the result of a background task that finishes during the run', () => {
+  // Plain enqueues it on the run's stream, so the output processors run over it. The durable step
+  // published it unmarked, so only the starting process's reader processed it.
+  it('is processed once where the task finished and published marked, in one process', async () => {
+    const storage = new InMemoryStore();
+    const pubsub = new JsonEventEmitterPubSub();
+    const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
+    const seen: string[] = [];
+    const agent = new Agent({
+      id: 'final-chunks-agent',
+      name: 'Final Chunks Agent',
+      instructions: 'Answer.',
+      model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+      tools: { lookup: backgroundLookup(pubsub, runId) },
+      backgroundTasks: { tools: { lookup: true } },
+      outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, 'A')],
+      durable: { executionEngine: 'evented' },
+    });
+    const mastra = new Mastra({
+      agents: { 'final-chunks-agent': agent },
+      storage,
+      pubsub,
+      logger: false,
+      backgroundTasks: { enabled: true },
+    });
+    cleanup.push(() => mastra.shutdown());
+    await mastra.startWorkers();
+    const tail = await tailRunStream(pubsub, runId);
+    const output = await mastra.getAgent('final-chunks-agent').stream('Answer.', { runId, maxSteps: 3 });
+    const chunks: ChunkType<any>[] = [];
+    for await (const chunk of output.fullStream) chunks.push(chunk);
+
+    const published = tail.filter(event => isBackgroundCompletion(event.data));
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).toContain('Rome');
+    expect(JSON.stringify(chunks.filter(isBackgroundCompletion))).toContain('Rome');
+    expect(seen).toEqual(['A']);
+  }, 30_000);
+
+  it('is processed once in the process whose tool step dispatched it', async () => {
+    const seen: string[] = [];
+    const modelCalls: string[] = [];
+    const { chunks, tail, full } = await runOnWorker(
+      (host, gate, { pubsub, runId }) => ({
+        model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'Done.', handover: gate }),
+        tools: { lookup: backgroundLookup(pubsub, runId) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, host)],
+      }),
+      {},
+      { backgroundTasks: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A', 'B']);
+    const published = tail.filter(event => isBackgroundCompletion(event.data));
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).toContain('Rome');
+    expect(JSON.stringify(chunks.filter(isBackgroundCompletion))).toContain('Rome');
+    // B ran the tool step that dispatched it; A's reader did not process it again.
+    expect(seen).toEqual(['B']);
+  }, 30_000);
+
+  it("is left unmarked for the reader when the call replaced the agent's processors", async () => {
+    const agentSeen: string[] = [];
+    const callSeen: string[] = [];
+    const modelCalls: string[] = [];
+    const { chunks, tail, full } = await runOnWorker(
+      (host, gate, { pubsub, runId }) => ({
+        model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'Done.', handover: gate }),
+        tools: { lookup: backgroundLookup(pubsub, runId) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('agent-own', 'Rome', agentSeen, host)],
+      }),
+      { outputProcessors: [rewritingBackgroundResults('call-time', 'Lyon', callSeen, 'A')] },
+      { backgroundTasks: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A', 'B']);
+    const published = tail.filter(event => isBackgroundCompletion(event.data));
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBeUndefined();
+    expect(JSON.stringify(published[0]!.data)).toContain('Paris');
+    expect(JSON.stringify(chunks.filter(isBackgroundCompletion))).toContain('Lyon');
+    expect(agentSeen).toEqual([]);
+    expect(callSeen).toEqual(['A']);
   }, 30_000);
 });
 

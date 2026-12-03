@@ -436,12 +436,8 @@ describe('durable steps publish every chunk of their run final', () => {
     );
     // The step that wrote it ran the processor on it, and no reader ran it again.
     if (processors) expect(seen.filter(type => type === 'data-tool-result-note')).toHaveLength(1);
-    // Not yet final at the source: what a finished background task reports (the tool-call step's
-    // background onChunk publishes its result unmarked). Its in-flight chunks above are covered.
-    const finishedBackgroundTask = (e: Published) =>
-      ['completed', 'failed'].includes((e.data as any)?.payload?.providerMetadata?.mastra?.backgroundTask?.status);
     const unmarked = chunks
-      .filter(e => !e.outputProcessed && !finishedBackgroundTask(e))
+      .filter(e => !e.outputProcessed)
       .map(e => (e.data as any)?.type)
       .filter(type => type !== 'start' && type !== 'step-finish');
     expect(unmarked).toEqual([]);
