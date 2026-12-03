@@ -23,7 +23,10 @@ const entry = (modelId: string, rest: Partial<StorageModelListEntry> = {}): Stor
 
 /**
  * A stored agent saved with an ordered model list (Studio, or a managed agent on Platform) must run on that list:
- * the first model that answers wins. The model is aimock at the wire level, standing in for OpenAI.
+ * the first model that answers wins, and each model gets the thinking level saved on its own entry.
+ * The model is aimock at the wire level, standing in for OpenAI and for the Mastra gateway. aimock's journal drops
+ * the reasoning fields when it normalizes a request, so they are read from the HTTP body itself, through a fetch spy
+ * that still calls through.
  */
 describe('stored agent with a model list', () => {
   let llm: LLMock;
@@ -31,13 +34,17 @@ describe('stored agent with a model list', () => {
   beforeAll(async () => {
     llm = new LLMock({ port: 0 });
     await llm.start();
-    vi.stubEnv('OPENAI_BASE_URL', `${llm.url.replace(/\/+$/, '')}/v1`);
+    const mockUrl = llm.url.replace(/\/+$/, '');
+    vi.stubEnv('OPENAI_BASE_URL', `${mockUrl}/v1`);
     vi.stubEnv('OPENAI_API_KEY', 'aimock-test-key');
+    vi.stubEnv('MASTRA_GATEWAY_URL', mockUrl);
+    vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'msk_aimock-test-key');
   });
 
   afterEach(() => {
     llm.clearFixtures();
     llm.clearRequests();
+    vi.restoreAllMocks();
   });
 
   afterAll(async () => {
@@ -73,16 +80,36 @@ describe('stored agent with a model list', () => {
     ...new Set(llm.getRequests().map(request => (request.body as { model?: string } | null)?.model)),
   ];
 
-  it('answers from the next model when the first one fails', { timeout: 30_000 }, async () => {
-    llm.on({ model: PRIMARY }, { error: { message: 'overloaded', type: 'server_error' }, status: 500 });
-    llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
-    const agent = await storedAgent([entry(PRIMARY), entry(FALLBACK)]);
+  /** The JSON bodies sent to the model server, read before aimock normalizes them. */
+  function recordRequestBodies() {
+    const bodies: Array<{ model?: string; reasoning?: { effort?: string } }> = [];
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.startsWith(llm.url.replace(/\/+$/, '')) && typeof init?.body === 'string')
+        bodies.push(JSON.parse(init.body));
+      return realFetch(input, init);
+    });
+    return (model: string) => bodies.filter(body => body.model === model);
+  }
 
-    const result = await agent.generate('Summarize the release.');
+  it(
+    'answers from the next model when the first one fails, at the thinking level saved on that entry',
+    { timeout: 30_000 },
+    async () => {
+      llm.on({ model: PRIMARY }, { error: { message: 'overloaded', type: 'server_error' }, status: 500 });
+      llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
+      const agent = await storedAgent([entry(PRIMARY), entry(FALLBACK, { thinkingLevel: 'high' })]);
+      const bodiesTo = recordRequestBodies();
 
-    expect(result.text).toBe(FALLBACK_REPLY);
-    expect(modelsTried()).toEqual([PRIMARY, FALLBACK]);
-  });
+      const result = await agent.generate('Summarize the release.');
+
+      expect(result.text).toBe(FALLBACK_REPLY);
+      expect(modelsTried()).toEqual([PRIMARY, FALLBACK]);
+      expect(bodiesTo(FALLBACK)[0]?.reasoning).toMatchObject({ effort: 'high' });
+      expect(bodiesTo(PRIMARY)[0]?.reasoning).toBeUndefined();
+    },
+  );
 
   it('never calls a model whose entry is turned off', async () => {
     llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
@@ -92,6 +119,19 @@ describe('stored agent with a model list', () => {
 
     expect(result.text).toBe(FALLBACK_REPLY);
     expect(modelsTried()).toEqual([FALLBACK]);
+  });
+
+  // Platform saves every managed agent's models as `mastra/<provider>/<model>`, served by the gateway's chat endpoint.
+  it('sends a model routed through the Mastra gateway the thinking level saved on its entry', async () => {
+    const gatewayModel = `openai/${FALLBACK}`;
+    llm.on({ model: gatewayModel }, { content: FALLBACK_REPLY });
+    const agent = await storedAgent([entry(gatewayModel, { provider: 'mastra', thinkingLevel: 'high' })]);
+    const bodiesTo = recordRequestBodies();
+
+    const result = await agent.generate('Summarize the release.');
+
+    expect(result.text).toBe(FALLBACK_REPLY);
+    expect(bodiesTo(gatewayModel)[0]?.reasoning).toMatchObject({ effort: 'high' });
   });
 
   // Studio's stored agent form edits the single model and sends the list back unchanged.

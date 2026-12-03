@@ -2011,19 +2011,20 @@ describe('Stored Agents Handlers', () => {
         expect(durableVersion?.durable).toBe(true);
       });
 
-      const modelEntry = (modelId: string) => ({
+      const modelEntry = (modelId: string, thinkingLevel?: 'high') => ({
         id: modelId,
         provider: 'openai',
         modelId,
         enabled: true,
         maxRetries: 0,
+        ...(thinkingLevel ? { thinkingLevel } : {}),
       });
 
-      it('saves the model list a PATCH sends', async () => {
+      it('saves the model list a PATCH sends, with the thinking level of each entry', async () => {
         const agentId = 'model-list-update-test';
         const { agentsStore, lifecycleMastra, publishedVersion } = await setupPublishedAgent(agentId);
         await useRealAutoVersioningOnce();
-        const modelList = [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol')];
+        const modelList = [modelEntry('gpt-6-luna'), modelEntry('gpt-6.2-sol', 'high')];
 
         const updated = await UPDATE_STORED_AGENT_ROUTE.handler({
           ...createTestContext(lifecycleMastra),

@@ -37,6 +37,8 @@ import { convertSchemaToZod } from '@mastra/schema-compat';
 import type { AgentVersion, CreateVersionInput } from '@mastra/core/storage/domains/agents';
 import type { MastraBrowser } from '@mastra/core/browser';
 
+import { getModelReasoningOptions } from '@mastra/core/llm';
+import { thinkingProviderOptions } from '@mastra/core/llm/reasoning';
 import { RequestContext } from '@mastra/core/request-context';
 import { resolveStoredToolProviders } from '@mastra/core/tool-provider';
 import type { ToolProviders } from '@mastra/core/tool-provider';
@@ -50,13 +52,16 @@ import { EditorMCPNamespace } from './mcp';
 import { createVersionFromSnapshotUpdate, getProvidedSnapshotFields } from './versioned-update';
 import { computeInlineWorkspaceIdentity } from './workspace-identity';
 
-/** The fallback entry an Agent runs for a saved model-list entry. */
+/** The fallback entry an Agent runs for a saved model-list entry: its thinking level becomes that model's provider options. */
 function runtimeModelListEntry(entry: StorageModelListEntry) {
+  const model = `${entry.provider}/${entry.modelId}`;
+  const providerOptions = thinkingProviderOptions(model, entry.thinkingLevel, getModelReasoningOptions(model));
   return {
     id: entry.id,
-    model: `${entry.provider}/${entry.modelId}`,
+    model,
     enabled: entry.enabled,
     maxRetries: entry.maxRetries,
+    ...(providerOptions && { providerOptions }),
   };
 }
 
