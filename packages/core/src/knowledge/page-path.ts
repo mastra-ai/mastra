@@ -21,7 +21,7 @@ export function knowledgePagePathProblem(path: string[], targetDepth: number): s
   if (path.length === 0) return 'path must have at least one segment';
   if (path.some(segment => !segment.trim())) return 'path segments must not be empty or blank';
   // The encoded key, which can be three times the segment.
-  if (path.some(segment => [...knowledgeImportKey(segment)].length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
+  if (path.some(segment => knowledgeImportKey(segment).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
     return `path segment keys must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters`;
   }
   if (targetDepth + path.length > MAX_KNOWLEDGE_PAGE_DEPTH) {
