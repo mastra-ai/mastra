@@ -1,4 +1,4 @@
-import type { ObservabilityViewsState } from './hooks/use-observability-views';
+import type { ObservabilityViewsState } from '@mastra/react/hooks/observability';
 import type { ObservabilityView } from '@/domains/traces/components/traces-spans-switch';
 
 /** What the crumb naming the current view depends on: the view, and the views the host resolved. */

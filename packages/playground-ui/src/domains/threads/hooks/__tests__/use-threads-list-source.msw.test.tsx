@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { QueryTraceThreadsResult } from '@mastra/client-js';
 import { MastraReactProvider } from '@mastra/react';
+import { OBSERVABILITY_LIST_HEAD_LIMIT, OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@mastra/react/hooks/observability';
 import type { ThreadQueryArgs } from '@mastra/react/hooks/traces';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
@@ -19,10 +20,6 @@ import {
 import { buildThreadQueryWhere } from '../../thread-filters';
 import { useThreadsListSource } from '../use-threads-list-source';
 import type { UseThreadsListSourceArgs } from '../use-threads-list-source';
-import {
-  OBSERVABILITY_LIST_HEAD_LIMIT,
-  OBSERVABILITY_LIST_POLL_INTERVAL_MS,
-} from '@/domains/observability/list-polling';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';

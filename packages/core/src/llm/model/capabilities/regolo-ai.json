@@ -31,6 +31,12 @@
         "type": "toggle"
       }
     ],
+    "glm5.2": [
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
     "gpt-oss-120b": [
       {
         "type": "effort",
@@ -40,12 +46,6 @@
     "qwen3.8-27b": [
       {
         "type": "toggle"
-      }
-    ],
-    "glm5.2": [
-      {
-        "type": "effort",
-        "values": ["high", "max"]
       }
     ],
     "gpt-oss-20b": [

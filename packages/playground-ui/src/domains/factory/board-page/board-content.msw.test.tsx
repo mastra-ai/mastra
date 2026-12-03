@@ -13,17 +13,20 @@ import type {
   WireAuditPage,
   WorkItemFilterOptionsResponse,
 } from '@mastra/client-js';
-import { screen, within } from '@testing-library/react';
+import { MastraClient } from '@mastra/client-js';
+import { factoryKeys, useBoardCatalog } from '@mastra/react/hooks/factory';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { BoardNavigation } from '../board/board-navigation';
 import { BoardNavigationProvider } from '../board/board-navigation-provider';
 import { BoardContent } from './board-content';
 import type { BoardHost } from './board-content';
+import { prefetchBoardContent } from './prefetch-board-content';
 import { server } from '@/test/msw-server';
-import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
+import { makeWrapper, renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
 const FP = 'fp-1';
 const API = `${TEST_BASE_URL}/web/factory/projects/${FP}`;
@@ -162,6 +165,136 @@ describe('BoardContent', () => {
       expect(await screen.findByText('Fix the login redirect')).toBeTruthy();
       expect(screen.getAllByText('Backlog').length).toBeGreaterThan(0);
       expect(screen.getAllByText('Build').length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('when the host prefetches the board it knows from its URL while the catalog is out', () => {
+    /** Mounts the board once the catalog names it, as a host does. */
+    function CatalogGatedBoard() {
+      const board = useBoardCatalog(FP).data?.find(candidate => candidate.id === 'work');
+      if (!board) return <p>Loading board</p>;
+      return (
+        <BoardNavigationProvider value={navigation}>
+          <BoardContent factoryProjectId={FP} kind="work" definition={board} host={host} />
+        </BoardNavigationProvider>
+      );
+    }
+
+    it("sends the board's reads before the catalog answers, and the board opens on them", async () => {
+      serveBoard();
+      const catalog = Promise.withResolvers<void>();
+      server.use(
+        http.get(`${API}/boards`, async () => {
+          await catalog.promise;
+          return HttpResponse.json({ boards: [definition] } satisfies BoardCatalogResponse);
+        }),
+        http.get(`${API}/work-items/filter-options`, () =>
+          HttpResponse.json({ actorIds: ['u2'], people: [], labels: [] } satisfies WorkItemFilterOptionsResponse),
+        ),
+      );
+      const reads: URL[] = [];
+      const record = ({ request }: { request: Request }) => void reads.push(new URL(request.url));
+      server.events.on('request:start', record);
+      onTestFinished(() => void server.events.removeListener('request:start', record));
+      const apiPath = new URL(API).pathname;
+
+      const { wrapper, queryClient } = makeWrapper();
+      prefetchBoardContent(queryClient, new MastraClient({ baseUrl: TEST_BASE_URL }).getFactory(FP), {
+        board: 'work',
+        searchParams: new URLSearchParams(),
+      });
+      render(<CatalogGatedBoard />, { wrapper });
+
+      // The activity waits only for the people the filters offer, not for the board to mount.
+      await vi.waitFor(() =>
+        expect(reads.map(read => read.pathname.slice(apiPath.length))).toEqual(
+          expect.arrayContaining([
+            '/boards/work/phases',
+            '/decisions',
+            '/run-queue',
+            '/session-activity',
+            '/intake-routes',
+            '/work-items/filter-options',
+            '/audit',
+          ]),
+        ),
+      );
+      expect(screen.getByText('Loading board')).toBeTruthy();
+
+      catalog.resolve();
+
+      expect(await screen.findByText('Fix the login redirect')).toBeTruthy();
+      expect(screen.getAllByText('Backlog').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Build').length).toBeGreaterThan(0);
+      // The board read what was prefetched under the same keys: one view of the board, one activity, named people.
+      expect(queryClient.getQueryCache().findAll({ queryKey: factoryKeys.boardPhases(FP, 'work') })).toHaveLength(1);
+      expect(queryClient.getQueryCache().findAll({ queryKey: ['factory', 'audit', FP] })).toHaveLength(1);
+      expect(
+        reads.filter(read => read.pathname.endsWith('/audit')).map(read => read.searchParams.get('actorIds')),
+      ).not.toContain(null);
+    });
+  });
+
+  describe('when the board mounts before its filters answer', () => {
+    it('reads its activity once, with the people the filters name', async () => {
+      serveBoard();
+      const filterOptions = Promise.withResolvers<void>();
+      server.use(
+        http.get(`${API}/work-items/filter-options`, async () => {
+          await filterOptions.promise;
+          return HttpResponse.json({
+            actorIds: ['u2'],
+            people: [],
+            labels: [],
+          } satisfies WorkItemFilterOptionsResponse);
+        }),
+      );
+      const activityReads: URL[] = [];
+      const record = ({ request }: { request: Request }) => {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith('/audit')) activityReads.push(url);
+      };
+      server.events.on('request:start', record);
+      onTestFinished(() => void server.events.removeListener('request:start', record));
+
+      renderWithProviders(
+        <BoardNavigationProvider value={navigation}>
+          <BoardContent factoryProjectId={FP} kind="work" definition={definition} host={host} />
+        </BoardNavigationProvider>,
+      );
+
+      expect(await screen.findByText('Fix the login redirect')).toBeTruthy();
+      expect(activityReads).toEqual([]);
+      filterOptions.resolve();
+
+      await vi.waitFor(() => expect(activityReads).not.toEqual([]));
+      expect(activityReads.map(read => read.searchParams.get('actorIds'))).toEqual(['u2']);
+    });
+
+    it('still reads its activity once, without people, when the filters fail', async () => {
+      serveBoard();
+      server.use(
+        http.get(`${API}/work-items/filter-options`, () =>
+          HttpResponse.json({ error: 'unavailable' }, { status: 500 }),
+        ),
+      );
+      const activityReads: URL[] = [];
+      const record = ({ request }: { request: Request }) => {
+        const url = new URL(request.url);
+        if (url.pathname.endsWith('/audit')) activityReads.push(url);
+      };
+      server.events.on('request:start', record);
+      onTestFinished(() => void server.events.removeListener('request:start', record));
+
+      renderWithProviders(
+        <BoardNavigationProvider value={navigation}>
+          <BoardContent factoryProjectId={FP} kind="work" definition={definition} host={host} />
+        </BoardNavigationProvider>,
+      );
+
+      expect(await screen.findByText('Fix the login redirect')).toBeTruthy();
+      await vi.waitFor(() => expect(activityReads).not.toEqual([]));
+      expect(activityReads.map(read => read.searchParams.get('actorIds'))).toEqual([null]);
     });
   });
 
