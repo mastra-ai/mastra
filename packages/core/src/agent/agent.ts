@@ -3539,6 +3539,11 @@ export class Agent<
   public async getMemory({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}): Promise<
     MastraMemory | undefined
   > {
+    return this.#resolveOncePerPreparation(requestContext, 'memory', () => this.#resolveMemory(requestContext));
+  }
+
+  /** Resolves the memory and attaches it to this agent and its Mastra instance. */
+  async #resolveMemory(requestContext: RequestContext): Promise<MastraMemory | undefined> {
     // When a supervisor delegates to a memory-less sub-agent it passes its own
     // memory through the delegated run's RequestContext, so the inheritance
     // lasts for exactly that invocation instead of being grafted onto the
