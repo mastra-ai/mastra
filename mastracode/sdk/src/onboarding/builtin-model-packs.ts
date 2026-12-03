@@ -2,8 +2,6 @@ const anthropicBuild = 'anthropic/claude-fable-5-2';
 const anthropicFast = 'anthropic/claude-haiku-5-5';
 const openaiBuild = 'openai/gpt-6.1-sol';
 const openaiFast = 'openai/gpt-6-luna';
-const googleBuild = 'google/gemini-4-neon';
-const deepseekBuild = 'deepseek/deepseek-v4-pro';
 
 /** Built-in defaults by canonical model provider, in tenant fallback order. */
 export const BUILTIN_MODEL_PACKS = {
@@ -17,8 +15,8 @@ export const BUILTIN_MODEL_PACKS = {
   },
   'kimi-code-plan-cn': { build: 'kimi-code-plan-cn/kimi-for-coding' },
   xai: { build: 'xai/grok-4.7' },
-  google: { build: googleBuild, plan: googleBuild, om: 'google/gemini-3.8-flash' },
-  deepseek: { build: deepseekBuild, plan: deepseekBuild, om: 'deepseek/deepseek-flash' },
+  google: { build: 'google/gemini-4-neon', om: 'google/gemini-3.8-flash' },
+  deepseek: { build: 'deepseek/deepseek-v4-pro', om: 'deepseek/deepseek-flash' },
   mastra: { build: 'mastra/anthropic/claude-opus-5.5' },
 } as const;
 
