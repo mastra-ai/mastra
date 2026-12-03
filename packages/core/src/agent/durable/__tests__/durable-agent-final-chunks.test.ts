@@ -460,6 +460,14 @@ describe('a processor on the error a failed step ends with', () => {
       processOutputStream: async ({ part }: { part: any }) =>
         part.type === 'error' ? { ...part, payload: { message: 'redacted' } } : part,
     },
+    {
+      // Edits the chunk it was given and returns it, so the fallback must not be that object.
+      behavior: 'clears its error in place',
+      processOutputStream: async ({ part }: { part: any }) => {
+        if (part.type === 'error') part.payload.error = undefined;
+        return part;
+      },
+    },
   ])(
     'cannot hide the failure from readers when it $behavior',
     async ({ processOutputStream }) => {

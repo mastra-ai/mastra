@@ -492,6 +492,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         if (outputProcessors.length === 0) return { chunk, final: true };
         // Processors without their states (an entry evicted mid-step): the reader runs them on the chunk.
         if (!entry?.processorStates) return { chunk, final: false };
+        // The processors get a copy: one that edits the chunk in place (clearing its error) and returns
+        // it must not change the original, which stays the fallback.
+        const offered = { ...chunk, payload: { ...chunk.payload } };
         try {
           const { part } = await new ProcessorRunner({
             lateSignalSink,
@@ -502,7 +505,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             agent: entry.agent,
             processorStates: entry.processorStates,
           }).processPart(
-            chunk as unknown as ChunkType,
+            offered as unknown as ChunkType,
             entry.processorStates,
             // Plain hands processors the message list and the step's tracing context here too.
             createObservabilityContext(tracingContext),
