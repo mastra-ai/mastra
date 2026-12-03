@@ -20,7 +20,11 @@ const screen = useBoardSettingsScreen(factoryId, {
   phases: boardCanvasPhasesRequest(boardId),
   phaseKey,
   focus,
-  onDeleted: boards => navigateTo(boardAfterDelete(boards, boardId)),
+  onDeleted: boards => {
+    // The deleted board has nothing left to save: let the navigation through.
+    edits.release();
+    navigateTo(boardAfterDelete(boards, boardId));
+  },
 });
 if (screen.status === 'pending') return <BoardCanvas.Skeleton boardId={boardId} />;
 if (screen.status === 'missing') return <BoardCanvas.Unavailable boardId={boardId} />;
