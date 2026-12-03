@@ -25,8 +25,6 @@ import {
   checkKnowledgeSequencePagePosition,
   refuseKnowledgeSequencePagePosition,
   KnowledgeSequenceOrderByChangeError,
-  KnowledgeSequenceParentNestedError,
-  KnowledgeSequenceParentNotFoundError,
   KnowledgeSequencePurgeRefusedError,
   KnowledgeSequencesStorage,
   sameKnowledgeSequenceItem,
@@ -190,12 +188,10 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       externalId: knowledgeSequencePageItemId(page.id),
       writtenAt: stored?.writtenAt ?? new Date(),
       editedAt: null,
-      author: null,
       body: null,
       links: [],
       properties: null,
       type: null,
-      externalParentId: null,
       ...fields,
       pageId: page.id,
       placementIdentity: null,
@@ -293,19 +289,6 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return pageIds.filter(id => this.#s.sequences.has(id));
   }
 
-  /** Refuses a parent that isn't an item of this sequence, is itself under one, or an item with items under it. */
-  #checkParent(sequenceId: string, externalId: string, externalParentId: string | null): void {
-    if (!externalParentId) return;
-    const parent = this.#s.items.get(keyOf(sequenceId, externalParentId));
-    if (!parent) throw new KnowledgeSequenceParentNotFoundError(sequenceId, externalParentId);
-    if (parent.externalParentId) throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-    for (const item of this.#s.items.values()) {
-      if (item.sequenceId === sequenceId && item.externalParentId === externalId) {
-        throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-      }
-    }
-  }
-
   upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
     return this.serialize([input.sequenceId], () => this.#upsertItem(input));
   }
@@ -327,16 +310,12 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
       position,
       editedAt: input.editedAt ? new Date(input.editedAt) : null,
-      author: input.author
-        ? { sourceId: input.author.sourceId, ...(input.author.name == null ? {} : { name: input.author.name }) }
-        : null,
       ...copy(knowledgeSequenceItemContent(input)),
       writtenBy: input.writtenBy,
       pageId: null,
       placementIdentity: knowledgeSequencePlacementIdentity(input, stored),
     };
     if (!stored) {
-      this.#checkParent(input.sequenceId, input.externalId, fields.externalParentId);
       const item: KnowledgeSequenceItemRecord = {
         id: createKnowledgeUlid(),
         sequenceId: input.sequenceId,
@@ -352,7 +331,6 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
       return { status: 'unchanged', item: copy(stored) };
     }
-    this.#checkParent(input.sequenceId, input.externalId, fields.externalParentId);
     const item = { ...stored, ...fields, deletedAt: null, version: stored.version + 1 };
     this.#s.items.set(key, item);
     return { status: 'updated', item: copy(item) };
@@ -427,13 +405,6 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
         const time = item.occurredAt?.getTime();
         if (since !== undefined && (time === undefined || time < since)) return false;
         if (until !== undefined && (time === undefined || time >= until)) return false;
-        if (
-          input.externalParentId !== undefined &&
-          item.externalId !== input.externalParentId &&
-          item.externalParentId !== input.externalParentId
-        ) {
-          return false;
-        }
         if (!knowledgeSequenceTypeMatches(typeFilter, item.type)) return false;
         if (after) {
           const side = compare(item, after);

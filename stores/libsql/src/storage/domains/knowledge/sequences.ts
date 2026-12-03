@@ -52,9 +52,6 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     writtenAt INTEGER NOT NULL,
     editedAt INTEGER,
     deletedAt INTEGER,
-    authorSourceId TEXT,
-    authorName TEXT,
-    externalParentId TEXT,
     type TEXT,
     title TEXT,
     body TEXT,
@@ -69,7 +66,6 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS idx_kseq_items_parent ON "${T.items}" (sequenceId, externalParentId, occurredAt, id) WHERE externalParentId IS NOT NULL`,
 ];
 
 /** Loaded when first needed, so this adapter keeps loading on cores without `knowledge-sequences`. */
@@ -88,14 +84,6 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   writtenAt: new Date(Number(row.writtenAt)),
   editedAt: date(row.editedAt),
   deletedAt: date(row.deletedAt),
-  author:
-    row.authorSourceId === null
-      ? null
-      : {
-          sourceId: String(row.authorSourceId),
-          ...(row.authorName === null ? {} : { name: String(row.authorName) }),
-        },
-  externalParentId: row.externalParentId === null ? null : String(row.externalParentId),
   type: row.type === null ? null : String(row.type),
   title: row.title === null ? null : String(row.title),
   body: row.body === null ? null : String(row.body),
@@ -222,21 +210,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       })
     ).rows[0];
     return row ? toItem(row) : undefined;
-  }
-
-  /** Refuses a parent that isn't an item of this sequence, is itself under one, or an item with items under it. */
-  async #checkParent(tx: Executor, sequenceId: string, externalId: string, externalParentId: string | null) {
-    if (!externalParentId) return;
-    const { KnowledgeSequenceParentNestedError, KnowledgeSequenceParentNotFoundError } = await loadCore();
-    const parent = await this.#item(tx, sequenceId, externalParentId);
-    if (!parent) throw new KnowledgeSequenceParentNotFoundError(sequenceId, externalParentId);
-    const under = await tx.execute({
-      sql: `SELECT 1 FROM "${T.items}" WHERE sequenceId = ? AND externalParentId = ? LIMIT 1`,
-      args: [sequenceId, externalId],
-    });
-    if (parent.externalParentId || under.rows.length > 0) {
-      throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-    }
   }
 
   async markSequence({
@@ -467,9 +440,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         input.occurredAt ? input.occurredAt.getTime() : null,
         position,
         input.editedAt ? input.editedAt.getTime() : null,
-        input.author?.sourceId ?? null,
-        input.author?.name ?? null,
-        content.externalParentId,
         content.type,
         content.title,
         content.body,
@@ -480,10 +450,9 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         knowledgeSequencePlacementIdentity(input, stored),
       ];
       if (!stored) {
-        await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
         await tx.execute({
-          sql: `INSERT INTO "${T.items}" (id, sequenceId, externalId, writtenAt, deletedAt, version, occurredAt, position, editedAt, authorSourceId, authorName, externalParentId, type, title, body, links, properties, searchText, writtenBy, placementIdentity)
-            VALUES (?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO "${T.items}" (id, sequenceId, externalId, writtenAt, deletedAt, version, occurredAt, position, editedAt, type, title, body, links, properties, searchText, writtenBy, placementIdentity)
+            VALUES (?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [createKnowledgeUlid(), input.sequenceId, input.externalId, Date.now(), ...fields],
         });
         return { status: 'created' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
@@ -491,9 +460,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
         return { status: 'unchanged' as const, item: stored };
       }
-      await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
       await tx.execute({
-        sql: `UPDATE "${T.items}" SET occurredAt = ?, position = ?, editedAt = ?, authorSourceId = ?, authorName = ?, externalParentId = ?, type = ?, title = ?, body = ?, links = ?, properties = ?, searchText = ?, writtenBy = ?, placementIdentity = ?, deletedAt = NULL, version = version + 1 WHERE id = ?`,
+        sql: `UPDATE "${T.items}" SET occurredAt = ?, position = ?, editedAt = ?, type = ?, title = ?, body = ?, links = ?, properties = ?, searchText = ?, writtenBy = ?, placementIdentity = ?, deletedAt = NULL, version = version + 1 WHERE id = ?`,
         args: [...fields, stored.id],
       });
       return { status: 'updated' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
@@ -566,10 +534,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     if (input.until) {
       where.push('e.occurredAt < ?');
       args.push(input.until.getTime());
-    }
-    if (input.externalParentId !== undefined) {
-      where.push('(e.externalId = ? OR e.externalParentId = ?)');
-      args.push(input.externalParentId, input.externalParentId);
     }
     if (typeFilter) {
       const filter = typeSql('e.', typeFilter);

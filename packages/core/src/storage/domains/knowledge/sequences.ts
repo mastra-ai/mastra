@@ -26,12 +26,6 @@ export { parseKnowledgeSequenceTime };
 /** At most this many items come back from one read; more continue by cursor. */
 export const MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT = 100;
 
-export interface KnowledgeSequenceItemAuthor {
-  /** The person's ID at the source. */
-  sourceId: string;
-  name?: string;
-}
-
 /** At most this many links on one item. */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS = 10;
 /** At most this many characters in an item's one-line title (and a link's title). */
@@ -103,12 +97,6 @@ export interface KnowledgeSequenceItemRecord {
    * kept, so a replay can't bring it back.
    */
   deletedAt: Date | null;
-  author: KnowledgeSequenceItemAuthor | null;
-  /**
-   * The `externalId` of the item this one sits under, on the same sequence. One level: a parent has
-   * no parent of its own.
-   */
-  externalParentId: string | null;
   /** The item's kind, e.g. `deploy`; null when untyped. A delete keeps it. */
   type: string | null;
   /** One line. */
@@ -146,9 +134,6 @@ export interface UpsertKnowledgeSequenceItemInput {
   /** Required on a `timeline` sequence. */
   occurredAt?: Date | null;
   editedAt?: Date | null;
-  author?: KnowledgeSequenceItemAuthor | null;
-  /** Refused with {@link KnowledgeSequenceParentNotFoundError} unless it names an item of this sequence. */
-  externalParentId?: string | null;
   type?: string | null;
   /** One line, at most {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters. */
   title?: string | null;
@@ -197,8 +182,6 @@ export interface ListKnowledgeSequenceItemsInput {
   since?: Date;
   /** `occurredAt < until`. */
   until?: Date;
-  /** Only the item with this `externalId` and the items under it. */
-  externalParentId?: string;
   /**
    * Along the sequence's order, descending or ascending. Defaults to `desc` (newest first) on a
    * `timeline` sequence and `asc` (first position first) on a `position` one.
@@ -361,28 +344,6 @@ export class KnowledgeSequenceNotFoundError extends Error {
   }
 }
 
-/** `externalParentId` names no item of the item's own sequence. Nothing was written. */
-export class KnowledgeSequenceParentNotFoundError extends Error {
-  constructor(
-    readonly sequenceId: string,
-    readonly externalParentId: string,
-  ) {
-    super(`Knowledge sequence ${sequenceId} has no item ${JSON.stringify(externalParentId)} to put an item under.`);
-    this.name = 'KnowledgeSequenceParentNotFoundError';
-  }
-}
-
-/** Items nest one level: the parent is itself under another item, or the item has items under it. Nothing was written. */
-export class KnowledgeSequenceParentNestedError extends Error {
-  constructor(
-    readonly sequenceId: string,
-    readonly externalId: string,
-  ) {
-    super(`Knowledge sequence items nest one level only; ${JSON.stringify(externalId)} can't go there.`);
-    this.name = 'KnowledgeSequenceParentNestedError';
-  }
-}
-
 /** Items of a sequence are only purged once its page has been deleted longer than the caller's cutoff. */
 export class KnowledgeSequencePurgeRefusedError extends Error {
   constructor(readonly pageId: string) {
@@ -414,8 +375,7 @@ export abstract class KnowledgeSequencesStorage {
    * Upserts by `(sequenceId, externalId)`. Unchanged fields are `unchanged` and write nothing. The
    * sequence must be live; properties are checked against the input's `resolvedSchema` (required;
    * `KnowledgeSchemaRequiredError` when left out). Refuses with {@link KnowledgeSequenceItemInvalidError},
-   * {@link KnowledgeSequenceParentNotFoundError}, {@link KnowledgeSequenceParentNestedError}, or
-   * {@link KnowledgeSequencePageItemError} for a page item's `externalId`.
+   * or {@link KnowledgeSequencePageItemError} for a page item's `externalId`.
    *
    * Page items aren't written here: the page store writes them as child pages are created, moved in,
    * out or within the sequence, merged or deleted, in the same transaction as the page.
@@ -484,9 +444,6 @@ export function sameKnowledgeSequenceItem(
     (stored.occurredAt?.getTime() ?? null) === (input.occurredAt?.getTime() ?? null) &&
     stored.position === position &&
     (stored.editedAt?.getTime() ?? null) === (input.editedAt?.getTime() ?? null) &&
-    stored.author?.sourceId === input.author?.sourceId &&
-    (stored.author?.name ?? null) === (input.author?.name ?? null) &&
-    stored.externalParentId === next.externalParentId &&
     stored.type === next.type &&
     stored.title === next.title &&
     stored.body === next.body &&
@@ -561,9 +518,8 @@ function canonicalJson(root: unknown): string {
 /** The stored form of an item's optional fields: absent and empty both become null (or no links). */
 export function knowledgeSequenceItemContent(
   input: UpsertKnowledgeSequenceItemInput,
-): Pick<KnowledgeSequenceItemRecord, 'externalParentId' | 'type' | 'title' | 'body' | 'links' | 'properties'> {
+): Pick<KnowledgeSequenceItemRecord, 'type' | 'title' | 'body' | 'links' | 'properties'> {
   return {
-    externalParentId: input.externalParentId || null,
     type: input.type ?? null,
     title: input.title || null,
     body: input.body || null,
@@ -626,7 +582,7 @@ export function checkKnowledgeSequenceItemInput(
       throw new TypeError(`A sequence item's ${name} must be a valid Date.`);
     }
   }
-  const { title, links, properties, type, externalParentId } = input;
+  const { title, links, properties, type } = input;
   if (title && (title.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE || /[\r\n]/.test(title))) {
     invalid('title', `must be one line of at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`);
   }
@@ -667,8 +623,6 @@ export function checkKnowledgeSequenceItemInput(
   if (type != null && !KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type)) {
     invalid('type', 'must be lowercase letters, digits, "_" or "-", starting with a letter or digit, at most 64.');
   }
-  if (externalParentId && externalParentId === input.externalId)
-    invalid('externalParentId', "can't be the item itself.");
   const content = knowledgeSequenceItemContent(input);
   if (!content.title && !content.body && content.links.length === 0 && !content.properties) {
     invalid('content', 'needs a title, body, link or property.');
