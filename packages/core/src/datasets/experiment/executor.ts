@@ -9,7 +9,12 @@ import type { ScoringData } from '../../llm/model/base.types';
 import type { MastraModelConfig } from '../../llm/model/shared.types';
 import type { VersionOverrides } from '../../mastra/types';
 import { EntityType, getOrCreateSpan, resolveObservabilityContext, SpanType } from '../../observability';
-import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '../../request-context';
+import {
+  MASTRA_RESOURCE_ID_KEY,
+  MASTRA_THREAD_ID_KEY,
+  RequestContext,
+  withoutLiveRequestKeys,
+} from '../../request-context';
 import type { TargetType } from '../../storage/types';
 import type { MastraToolInvocationOptions, ToolHookContext, ToolHooks } from '../../tools/types';
 import type { StepResult, Workflow } from '../../workflows';
@@ -417,6 +422,26 @@ async function executeAgent(
     scorerOutput: scoringData?.output,
     ...(toolMockReport ? { toolMockReport } : {}),
   };
+}
+
+/**
+ * An item's stored request context is data that anyone who can write dataset items sets, so it
+ * can't say who runs a controller session: the session's authorization reads these keys. They
+ * come only from the caller's request context.
+ */
+export function itemRequestContextForTarget(
+  targetType: TargetType,
+  itemRequestContext: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (targetType !== 'agent-controller' || !itemRequestContext) return itemRequestContext;
+  const {
+    user: _user,
+    userPermissions: _permissions,
+    userRoles: _roles,
+    actor: _actor,
+    ...rest
+  } = withoutLiveRequestKeys(itemRequestContext);
+  return rest;
 }
 
 /**

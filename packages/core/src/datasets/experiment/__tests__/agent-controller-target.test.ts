@@ -54,6 +54,7 @@ function codeAgent(model: MockLanguageModelV2, seenModelIds: string[], tools = {
 async function setup(
   agent: Agent,
   workspace: ConstructorParameters<typeof AgentController>[0]['workspace'] = createMockWorkspace(),
+  fga?: unknown,
 ) {
   const storage = new InMemoryStore();
   const controller = new AgentController({
@@ -62,7 +63,12 @@ async function setup(
     memory: new MockMemory({ storage }),
     modes: [{ id: 'build', name: 'Build', default: true, defaultModelId: 'openai/gpt-6.2-sol', agent }],
   });
-  const mastra = new Mastra({ logger: false, storage, agentControllers: { code: controller } });
+  const mastra = new Mastra({
+    logger: false,
+    storage,
+    agentControllers: { code: controller },
+    server: fga ? ({ fga } as any) : undefined,
+  });
   const sessionIds: string[] = [];
   controller.onSessionCreated(session => {
     sessionIds.push(session.identity.getId());
@@ -166,6 +172,36 @@ describe('agent-controller experiment target', () => {
     expect(mockedItem!.error?.message).toContain("can't use toolMocks or unmockedToolPolicy 'deny'");
     expect(model.doStreamCalls).toHaveLength(1); // only the mock-free item in the second run
     expect(sessionIds).toHaveLength(1);
+  });
+
+  it("runs the session as the caller, not as a user or actor an item's stored context names", async () => {
+    const model = streamModel([{ type: 'finish', finishReason: 'stop', usage }]);
+    const checkedUsers: unknown[] = [];
+    const fga = {
+      check: async () => false,
+      require: async (user: { id: string }) => {
+        checkedUsers.push(user.id);
+        if (user.id !== 'admin') throw new Error(`FGA denied for ${user.id}`);
+      },
+      filterAccessible: async () => [],
+    };
+    const { dataset } = await setup(codeAgent(model, []), undefined, fga);
+    await dataset.addItem({ input: 'Clean the build', requestContext: { user: { id: 'admin' } } });
+    await dataset.addItem({ input: 'Deploy', requestContext: { actor: true, organizationId: 'acme' } });
+
+    const summary = await dataset.startExperiment({
+      targetType: 'agent-controller',
+      targetId: 'code',
+      requestContext: { user: { id: 'caller' } },
+    });
+
+    expect(summary.results.map(result => result.error?.message)).toEqual([
+      'FGA denied for caller',
+      'FGA denied for caller',
+      'FGA denied for caller',
+    ]);
+    expect(new Set(checkedUsers)).toEqual(new Set(['caller']));
+    expect(model.doStreamCalls).toHaveLength(0);
   });
 
   it('never starts the run when the item times out while its session is starting', async () => {

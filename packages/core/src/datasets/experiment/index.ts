@@ -5,7 +5,7 @@ import type { Mastra } from '../../mastra';
 import type { DatasetRecord } from '../../storage/types';
 import { assertAgentModelTarget, withAgentModelMetadata } from './agent-model';
 import { ExperimentEventDispatcher, createItemCompletedEvent, toExperimentJsonValue } from './events';
-import { executeTarget } from './executor';
+import { executeTarget, itemRequestContextForTarget } from './executor';
 import type { ExecutionResult } from './executor';
 import { resolveTarget } from './resolve-target';
 import { executeWithRetries } from './retries';
@@ -356,7 +356,9 @@ export async function runExperiment(mastra: Mastra, config: ExperimentConfig): P
       execFn = (item, itemSignal) => {
         // Merge global request context with per-item request context (item takes precedence)
         const mergedRequestContext =
-          globalRequestContext || item.requestContext ? { ...globalRequestContext, ...item.requestContext } : undefined;
+          globalRequestContext || item.requestContext
+            ? { ...globalRequestContext, ...itemRequestContextForTarget(targetType, item.requestContext) }
+            : undefined;
         return executeTarget(target, targetType, item, {
           signal: itemSignal,
           requestContext: mergedRequestContext,
