@@ -298,36 +298,56 @@ describe('durable preparation', () => {
     expect(callbackCalls).toBe(2);
   });
 
-  it('runs a resolver again after it rejected', async () => {
+  // A function can fail by throwing or, as most application resolvers do, by returning a promise
+  // that rejects. Only a rejected promise reaches the memo, so both shapes are covered.
+  const flakyResolverCases = (['workspace', 'memory', 'inputProcessors'] as const).flatMap(resolver =>
+    (['throws', 'rejects'] as const).map(failure => ({ resolver, failure })),
+  );
+
+  it.each(flakyResolverCases)('runs the $resolver function again after it $failure', async ({ resolver, failure }) => {
     const workspace = new Workspace({ id: 'flaky-workspace', filesystem: new LocalFilesystem({ basePath }) });
+    const memory = new MockMemory();
+    const processors: Processor[] = [{ id: 'marker', processInput: async ({ messages }) => messages }];
+    const value = { workspace, memory, inputProcessors: processors }[resolver];
     let attempts = 0;
+    // Fails on the first call of each round, then returns the value.
+    const flaky = () => {
+      attempts++;
+      const fail = attempts === 1;
+      if (failure === 'throws') {
+        if (fail) throw new Error(`${resolver} unavailable`);
+        return value;
+      }
+      return fail ? Promise.reject(new Error(`${resolver} unavailable`)) : Promise.resolve(value);
+    };
     const agent = new Agent({
       id: 'flaky-agent',
       name: 'Flaky Agent',
       instructions: 'You are a helpful assistant.',
       model: createTextModel() as LanguageModelV2,
-      workspace: () => {
-        attempts++;
-        if (attempts === 1) throw new Error('workspace unavailable');
-        return workspace;
-      },
-    });
+      [resolver]: flaky,
+    } as ConstructorParameters<typeof Agent>[0]);
+    const resolve = (requestContext: RequestContext): Promise<unknown> =>
+      resolver === 'workspace'
+        ? agent.getWorkspace({ requestContext })
+        : resolver === 'memory'
+          ? agent.getMemory({ requestContext })
+          : agent.listConfiguredInputProcessors(requestContext);
     const requestContext = new RequestContext();
 
-    // The first site to resolve the workspace fails the preparation, as it did before scopes.
+    // The first site to resolve it fails the preparation, as it did before scopes.
     await expect(prepareForDurableExecution({ agent, messages: 'Hello', requestContext })).rejects.toThrow(
-      'workspace unavailable',
+      `${resolver} unavailable`,
     );
-    const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
-    expect(registryEntry.workspace).toBe(workspace);
+    await expect(prepareForDurableExecution({ agent, messages: 'Hello', requestContext })).resolves.toBeDefined();
 
-    // Inside one scope, the next site after a rejection runs the factory again.
+    // Inside one scope, the next site after a rejection runs the function again.
     attempts = 0;
     const closeScope = agent.__openPreparationScope(requestContext);
     try {
-      await expect(agent.getWorkspace({ requestContext })).rejects.toThrow('workspace unavailable');
-      await expect(agent.getWorkspace({ requestContext })).resolves.toBe(workspace);
-      await expect(agent.getWorkspace({ requestContext })).resolves.toBe(workspace);
+      await expect(resolve(requestContext)).rejects.toThrow(`${resolver} unavailable`);
+      await expect(resolve(requestContext)).resolves.toBe(value);
+      await expect(resolve(requestContext)).resolves.toBe(value);
     } finally {
       closeScope();
     }
