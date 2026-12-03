@@ -1,5 +1,48 @@
 # mastra
 
+## 1.42.0-alpha.1
+
+### Minor Changes
+
+- Added `mastra project rename` to rename your Mastra platform project. Deploys no longer rename a project, so changing `projectName` in `.mastra-project.json` has no effect on the platform. `mastra deploy`, `mastra server deploy` and `mastra studio deploy` now warn when that local name differs from the platform name, and point you to the new command. ([#32152](https://github.com/mastra-ai/mastra/pull/32152))
+
+  `--project` on `mastra project rename` and the `mastra env` commands now matches a project by ID, then slug, then name, and asks for the ID or slug when more than one project has that name, instead of picking one.
+
+  ```bash
+  # Rename the project linked in .mastra-project.json. Its slug and URLs stay the same.
+  mastra project rename my-new-name
+
+  # Or name the project to rename
+  mastra project rename my-new-name --project my-app
+  ```
+
+- Every model picker in Studio is now the one the chat uses: one field for provider and model, the Mastra Gateway listed first as recommended, and a notice when the picked model can't run yet, with a guide to set it up. That covers new experiments, LLM judge scorers, the Review queue's Analyze dialog, an agent's model and its observational memory models in the agent editor, and the model list on an agent's page. ([#32131](https://github.com/mastra-ai/mastra/pull/32131))
+
+  New LLM judge scorers and the Analyze dialog start on a Mastra Gateway model, so they run without provider keys: `mastra/openai/gpt-5-mini`, or `mastra/openai/gpt-6-luna` when the Gateway doesn't list it. An admin's default model still wins, and a model you pick is never replaced.
+
+### Patch Changes
+
+- Fixed lighter spots in Factory's onboarding and starter drawings where two lines cross or meet. ([#31412](https://github.com/mastra-ai/mastra/pull/31412))
+
+- The Breakdown table is back at the top of the Metrics page, above the token usage, agent runs, latency and resources charts, so you see which agents, models or threads drove usage before the trends. ([#32318](https://github.com/mastra-ai/mastra/pull/32318))
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`e3334db`](https://github.com/mastra-ai/mastra/commit/e3334dbc60bb9c255289722f8a945956be91e1f8), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01), [`e3334db`](https://github.com/mastra-ai/mastra/commit/e3334dbc60bb9c255289722f8a945956be91e1f8)]:
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/deployer@1.88.0-alpha.1
+
+## 1.41.1-alpha.0
+
+### Patch Changes
+
+- The expand arrow in Studio's browser preview now bends between down and up like the other expandable controls. ([#31422](https://github.com/mastra-ai/mastra/pull/31422))
+
+- dependencies updates: ([#29342](https://github.com/mastra-ai/mastra/pull/29342))
+  - Updated dependency [`@babel/parser@^8.1.3` ↗︎](https://www.npmjs.com/package/@babel/parser/v/8.1.3) (from `^8.0.8`, in `dependencies`)
+  - Updated dependency [`@babel/types@^8.1.3` ↗︎](https://www.npmjs.com/package/@babel/types/v/8.1.3) (from `^8.0.8`, in `dependencies`)
+- Updated dependencies [[`f4b3901`](https://github.com/mastra-ai/mastra/commit/f4b3901b13c15d13b1d0a409c8eabc33f82ce1b9), [`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a)]:
+  - @mastra/deployer@1.88.0-alpha.0
+  - @mastra/core@1.88.0-alpha.0
+
 ## 1.41.0
 
 ### Minor Changes

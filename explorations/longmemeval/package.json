@@ -1,6 +1,7 @@
 {
   "name": "@mastra/longmemeval",
-  "version": "1.1.46",
+  "version": "1.1.47-alpha.0",
+  "private": true,
   "description": "LongMemEval benchmark implementation for Mastra Memory",
   "scripts": {
     "test": "vitest",
@@ -33,11 +34,11 @@
     "@ai-sdk/provider": "^2.0.5",
     "@ai-sdk/provider-utils": "^3.0.46",
     "@huggingface/hub": "^0.15.2",
-    "@mastra/core": "workspace:*",
-    "@mastra/fastembed": "workspace:*",
-    "@mastra/libsql": "workspace:*",
-    "@mastra/memory": "workspace:*",
-    "@mastra/rag": "workspace:*",
+    "@mastra/core": "link:../../packages/core",
+    "@mastra/fastembed": "link:../../packages/fastembed",
+    "@mastra/libsql": "link:../../stores/libsql",
+    "@mastra/memory": "link:../../packages/memory",
+    "@mastra/rag": "link:../../packages/rag",
     "@node-rs/xxhash": "^1.7.8",
     "ai": "^5.0.282",
     "async-mutex": "^0.5.0",
@@ -53,11 +54,11 @@
   },
   "devDependencies": {
     "@types/node": "22.19.15",
-    "@vitest/coverage-v8": "catalog:",
-    "@vitest/ui": "catalog:",
-    "tsx": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "catalog:"
+    "@vitest/coverage-v8": "5.1.0",
+    "@vitest/ui": "5.1.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "5.1.0"
   },
   "engines": {
     "node": ">=22.13.0"

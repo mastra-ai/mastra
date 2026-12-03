@@ -6,6 +6,8 @@ import type {
   QuerySpansResult,
 } from '@mastra/client-js';
 import { planSpanAggregate, spanAggregateRequestSchema } from '@mastra/core/storage';
+import { OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@mastra/react/hooks/observability';
+import type { SavedViewsSource } from '@mastra/react/hooks/observability';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,11 +32,9 @@ import {
 import type { SpanSelection } from '../../span-selection';
 import { StudioSpansExplorer } from './studio-spans-explorer';
 import type { SpansExplorerPanelArgs } from './studio-spans-explorer';
-import { OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@/domains/observability/list-polling';
 import { savedViewFromSearchParams } from '@/domains/observability/saved-view-state';
-import { SavedViewsProvider } from '@/domains/observability/saved-views';
-import type { SavedViewsSource } from '@/domains/observability/saved-views';
 import { createInMemorySavedViewsSource } from '@/domains/observability/saved-views/__tests__/fixtures/in-memory-source';
+import { SavedViewsHost } from '@/domains/observability/saved-views/__tests__/fixtures/saved-views-host';
 import { useTraceColumnPreferences } from '@/domains/traces/hooks/use-trace-column-preferences';
 import { DEFAULT_TRACE_COLUMN_PREFERENCES, TRACE_COLUMN_CATALOGS } from '@/domains/traces/trace-list-columns';
 import { useFixedChartSize } from '@/test/chart-size';
@@ -92,15 +92,7 @@ const renderBodyAtUrl = (initial: string, savedViews?: SavedViewsSource) => {
       )}
     </SearchParamsHost>
   );
-  renderWithProviders(
-    savedViews ? (
-      <SavedViewsProvider source={savedViews} queryKeyScope={['test']}>
-        {body}
-      </SavedViewsProvider>
-    ) : (
-      body
-    ),
-  );
+  renderWithProviders(savedViews ? <SavedViewsHost source={savedViews}>{body}</SavedViewsHost> : body);
   return { queries };
 };
 

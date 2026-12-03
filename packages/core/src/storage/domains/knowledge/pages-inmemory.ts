@@ -597,6 +597,18 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return sources;
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }) {
+    const refs = new Set(input.refs);
+    const targets = new Set(input.toPageIds);
+    const sources: string[] = [];
+    for (const [pageId, links] of this.#bodyLinks) {
+      if (links.some(link => link.toPageId !== null && targets.has(link.toPageId) && refs.has(link.ref))) {
+        sources.push(pageId);
+      }
+    }
+    return sources;
+  }
+
   /** Every resolved link both of whose ends are live and readable, and not a self-link. */
   #visibleLinks(read: KnowledgeReadScope, kinds: KnowledgePageLinkKind[] | undefined): KnowledgePageLinkEdge[] {
     const wanted = new Set(kinds ?? ['body', 'note']);

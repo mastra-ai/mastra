@@ -46,35 +46,12 @@
     "nemotron-3-ultra"
   ],
   "reasoning": {
-    "kimi-k3": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek-v4.1-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "kimi-k2.6": [
-      {
-        "type": "toggle"
-      }
-    ],
     "nemotron-3-nano:30b": [
       {
         "type": "toggle"
       }
     ],
-    "mimo-v2.6-flash": [
+    "mimo-v2.6-pro": [
       {
         "type": "toggle"
       }
@@ -85,7 +62,12 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "muse-spark-open": [
+    "gemma4:31b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "inkling-2-small": [
       {
         "type": "toggle"
       },
@@ -94,19 +76,7 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "hy4": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "minimax-m3.1-flash": [
+    "beam": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
@@ -121,19 +91,18 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "beam": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "kimi-k3.1-pro": [
+    "muse-spark-open": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
         "values": ["low", "medium", "high", "max"]
+      }
+    ],
+    "nemotron-3-ultra": [
+      {
+        "type": "toggle"
       }
     ],
     "deepseek-v4.1-flash:1017": [
@@ -145,12 +114,58 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "gemma4:31b": [
+    "mistral-large-4": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "gpt-oss:120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "nemotron-3-super": [
       {
         "type": "toggle"
       }
     ],
-    "mistral-large-4": [
+    "kimi-k2.6": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "deepseek-v4.1-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "kimi-k2.7-code": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "kimi-k3": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "hy4": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -162,22 +177,12 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.2": [
+    "mimo-v2.6-flash": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["high", "max"]
       }
     ],
-    "gpt-oss:120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "inkling-2-small": [
+    "minimax-m3": [
       {
         "type": "toggle"
       },
@@ -186,9 +191,13 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "kimi-k2.7-code": [
+    "glm-5.2": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ],
     "deepseek-v4-pro:0813": [
@@ -200,22 +209,13 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "nemotron-3-ultra": [
+    "glm-5.3": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
-    "nemotron-3-super": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "mimo-v2.6-pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "minimax-m3": [
+    "kimi-k3.1-pro": [
       {
         "type": "toggle"
       },

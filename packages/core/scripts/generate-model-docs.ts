@@ -511,6 +511,9 @@ function getLogoComponentJSX(providerId: string): string {
   return `<${componentName} className="inline w-8 h-8 mr-2 align-middle" />`;
 }
 
+const CLOUDFLARE_GATEWAY_DESCRIPTION =
+  'Cloudflare AI Gateway is an intelligent control plane for AI applications with dynamic routing, caching, observability, and unified billing.';
+
 function generateGatewayPage(
   gatewayName: string,
   providers: ProviderInfo[],
@@ -518,7 +521,12 @@ function generateGatewayPage(
 ): string {
   const displayName = formatProviderName(gatewayName);
   const totalModels = providers.reduce((sum, p) => sum + p.models.length, 0);
-  const metadata = getGatewayPageMetadata(displayName, totalModels);
+  const isCloudflare = gatewayName === 'cloudflare-ai-gateway';
+  const metadata = getGatewayPageMetadata(
+    displayName,
+    totalModels,
+    isCloudflare ? CLOUDFLARE_GATEWAY_DESCRIPTION : undefined,
+  );
   // Get documentation URL if available
   // Special override for Vercel to use the AI SDK documentation
   let rawDocUrl: string | undefined;
@@ -541,11 +549,13 @@ function generateGatewayPage(
       ? 'Netlify AI Gateway provides unified access to multiple providers with built-in caching and observability.'
       : `${displayName} aggregates models from multiple providers with enhanced features like rate limiting and failover.`;
 
-  const introText = docUrl
-    ? `${gatewayDescription} Access ${totalModels} models through Mastra's model router.
+  const introText = `${isCloudflare ? CLOUDFLARE_GATEWAY_DESCRIPTION : `${gatewayDescription} Access ${totalModels} models through Mastra's model router.`}${
+    docUrl
+      ? `
 
 Learn more in the [${displayName} documentation](${docUrl}).`
-    : `${gatewayDescription} Access ${totalModels} models through Mastra's model router.`;
+      : ''
+  }`;
 
   // Create model table for all models (sorted alphabetically)
   const allModels = providers.flatMap(p => p.models).sort((a, b) => a.localeCompare(b));
@@ -554,7 +564,7 @@ Learn more in the [${displayName} documentation](${docUrl}).`
       ? `
 ## Available models
 
-| Model |
+${isCloudflare ? 'See the [Cloudflare AI models documentation](https://developers.cloudflare.com/ai/models/) for the full catalog. The table below lists the model IDs currently indexed in Mastra’s model router.\n\n' : ''}| Model |
 |-------|
 ${allModels.map(m => `| \`${m}\` |`).join('\n')}
 `
@@ -637,6 +647,7 @@ OPENAI_API_KEY=sk-...
 ANTHROPIC_API_KEY=ant-...`;
 })()}
 \`\`\`
+${isCloudflare ? '\n`CLOUDFLARE_API_TOKEN` authenticates requests to Cloudflare AI Gateway. Configure upstream provider keys stored in Cloudflare (Bring Your Own Key, or BYOK), or use Cloudflare Unified Billing. Cloudflare has deprecated `/compat` for standard single-model chat completions.\n' : ''}
 
 ${modelTable}
 `;
@@ -1316,7 +1327,7 @@ ${gatewaysList
     }
     return `    <CardGridItem
       title="${formatProviderName(g).replace(/&/g, '&amp;')}"
-      description="${grouped.gateways.get(g)?.reduce((sum, p) => sum + p.models.length, 0) || 0} models"
+      description="${g === 'cloudflare-ai-gateway' ? CLOUDFLARE_GATEWAY_DESCRIPTION : `${grouped.gateways.get(g)?.reduce((sum, p) => sum + p.models.length, 0) || 0} models`}"
       href="/models/gateways/${g}"
       logo="${getLogoUrl(g)}"
 
@@ -1643,6 +1654,7 @@ export {
   getModelsDevAttribution,
   getProviderSpecificAdvancedConfiguration,
   generateEnvListPage,
+  generateGatewaysIndexPage,
   generateIndexPage,
   generateSidebarsFile,
 };

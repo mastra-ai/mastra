@@ -13,12 +13,11 @@ import {
   resolveSpansSupport,
   useSpansListRequest,
 } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-request';
-import { useSpansListSource } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-source';
 import type { SpanSelection } from '@mastra/playground-ui/domains/spans/span-selection';
 import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
 import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list';
-import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
+import { useSpanFilterSuggestions, useSpansListSource, useTraceColumnsSupport } from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { SpanDetailSidePanel } from './span-detail-side-panel';
@@ -48,8 +47,9 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
   const columns = useTraceColumnPreferences({ scope: 'spans' });
   const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
-  const fields = useSpansFilterBarFields({ timeRange: filters.timeRange, withTokenSearch });
-  const columnsMenu = useColumnsMenuSupport({ scope: 'spans' });
+  const suggestions = useSpanFilterSuggestions({ timeRange: filters.timeRange });
+  const fields = useSpansFilterBarFields({ capabilities, suggestions, withTokenSearch });
+  const columnsMenu = useTraceColumnsSupport({ scope: 'spans' });
   // Stable across unrelated renders, so the side panel can compare it.
   const panelSpans = useMemo(
     () => (list.spans ?? []).map(span => ({ traceId: span.traceId, spanId: span.spanId })),

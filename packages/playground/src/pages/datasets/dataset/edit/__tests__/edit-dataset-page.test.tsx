@@ -2,7 +2,7 @@
 import type { GetWorkflowResponse } from '@mastra/client-js';
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useParams } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -116,5 +116,54 @@ describe('EditDatasetPage', () => {
     expect(await screen.findByText(/2 existing item\(s\) fail validation/i)).toBeDefined();
     // Stays on the edit page so the user can fix the schema
     expect(screen.queryByTestId('dataset-probe')).toBeNull();
+  });
+});
+
+describe('EditDatasetPage, when a field cannot load its options', () => {
+  describe('when the scorers fail to load', () => {
+    it('says so in the default scorers field and loads them again from "Try again"', async () => {
+      let fail = true;
+      server.use(
+        http.get(`${BASE_URL}/api/scores/scorers`, () =>
+          fail ? HttpResponse.json({ error: 'Registry offline' }, { status: 500 }) : HttpResponse.json(noScorers),
+        ),
+      );
+      renderPage();
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText('Could not load the scorers.')).toBeTruthy();
+      expect(screen.getByText('Default scorers')).toBeTruthy();
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(screen.queryByText('Could not load the scorers.')).toBeNull());
+      expect(screen.getByRole('combobox', { name: /Default scorers/ }).hasAttribute('disabled')).toBe(false);
+    });
+  });
+
+  describe('when the workflows to import schemas from fail to load', () => {
+    it('says so in the schema section and loads them again from "Try again"', async () => {
+      let fail = true;
+      server.use(
+        http.get(`${BASE_URL}/api/workflows`, () =>
+          fail ? HttpResponse.json({ error: 'Registry offline' }, { status: 500 }) : HttpResponse.json(emptyWorkflows),
+        ),
+      );
+      renderPage();
+
+      const alert = await screen.findByRole('alert');
+      expect(within(alert).getByText('Could not load the workflows to import schemas from.')).toBeTruthy();
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() =>
+        expect(screen.queryByText('Could not load the workflows to import schemas from.')).toBeNull(),
+      );
+      expect(screen.getByRole('button', { name: 'Schema Configuration (Optional)' }).hasAttribute('disabled')).toBe(
+        false,
+      );
+    });
   });
 });

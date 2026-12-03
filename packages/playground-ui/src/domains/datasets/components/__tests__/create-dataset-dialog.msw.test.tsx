@@ -1,19 +1,32 @@
 // @vitest-environment jsdom
 import type { CreateDatasetParams } from '@mastra/client-js';
+import { useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { CreateDatasetDialog } from '../create-dataset-dialog';
+import type { CreateDatasetDialogProps } from '../create-dataset-dialog';
 import { buildDataset } from './fixtures/datasets';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
+import { toast } from '@/utils/toast';
 
 vi.mock('@/utils/toast', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
+
+type HostProps = Omit<CreateDatasetDialogProps, 'onCreate'> & Pick<CreateDatasetParams, 'targetType' | 'targetIds'>;
+
+/** The dialog as a host renders it: the host creates the dataset through its own client. */
+function StudioCreateDatasetDialog({ targetType, targetIds, ...props }: HostProps) {
+  const { createDataset } = useDatasetMutations();
+  return (
+    <CreateDatasetDialog {...props} onCreate={name => createDataset.mutateAsync({ name, targetType, targetIds })} />
+  );
+}
 
 function setupHandlers() {
   const createBodies: CreateDatasetParams[] = [];
@@ -30,14 +43,12 @@ function setupHandlers() {
   return { createBodies };
 }
 
-type DialogProps = ComponentProps<typeof CreateDatasetDialog>;
-
-async function renderDialog(props: Partial<DialogProps> = {}) {
-  const onOpenChange = vi.fn<DialogProps['onOpenChange']>();
+async function renderDialog(props: Partial<HostProps> = {}) {
+  const onOpenChange = vi.fn<HostProps['onOpenChange']>();
   const navigate = vi.fn();
   renderWithProviders(
     <TestLinkProvider navigate={navigate}>
-      <CreateDatasetDialog open onOpenChange={onOpenChange} {...props} />
+      <StudioCreateDatasetDialog open onOpenChange={onOpenChange} {...props} />
     </TestLinkProvider>,
   );
   await screen.findByRole('dialog', { name: 'Create new dataset' });
@@ -49,6 +60,43 @@ const typeName = (value: string) => fireEvent.change(nameInput(), { target: { va
 const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Create dataset' }));
 
 describe('CreateDatasetDialog', () => {
+  describe('when the host creates the dataset', () => {
+    it('sends no request of its own', async () => {
+      const requests = recordRequests();
+      const onCreate = vi.fn<CreateDatasetDialogProps['onCreate']>(async () => ({ id: 'created-dataset' }));
+      renderWithProviders(
+        <TestLinkProvider>
+          <CreateDatasetDialog open onOpenChange={vi.fn()} onCreate={onCreate} onSuccess={vi.fn()} />
+        </TestLinkProvider>,
+      );
+
+      submit();
+
+      await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.stringMatching(/^Dataset /)));
+      expect(requests).toEqual([]);
+    });
+  });
+
+  describe('when the host fails to create the dataset', () => {
+    it('keeps the dialog open and says why', async () => {
+      const onOpenChange = vi.fn<CreateDatasetDialogProps['onOpenChange']>();
+      renderWithProviders(
+        <TestLinkProvider>
+          <CreateDatasetDialog
+            open
+            onOpenChange={onOpenChange}
+            onCreate={() => Promise.reject(new Error('Name taken'))}
+          />
+        </TestLinkProvider>,
+      );
+
+      submit();
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to create dataset: Name taken'));
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    });
+  });
+
   describe('when the dialog opens', () => {
     it('pre-fills the name with Dataset and a short id', async () => {
       setupHandlers();
