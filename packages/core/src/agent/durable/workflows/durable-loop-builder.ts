@@ -1296,12 +1296,13 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             }
 
             if (tripwire && pubsub) {
-              await emitChunkEvent(pubsub, state.runId, {
-                type: 'tripwire',
-                runId: state.runId,
-                from: ChunkFrom.AGENT,
-                payload: tripwire,
-              });
+              // Marked processed: plain enqueues a processor's tripwire past the output processors.
+              await emitChunkEvent(
+                pubsub,
+                state.runId,
+                { type: 'tripwire', runId: state.runId, from: ChunkFrom.AGENT, payload: tripwire },
+                true,
+              );
             }
 
             // generateTitle.emitEvent: hold FINISH until the title is saved, then stream it as a

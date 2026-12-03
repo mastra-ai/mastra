@@ -626,17 +626,23 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         });
 
         if (pubsub) {
-          await emitChunkEvent(pubsub, runId, {
-            type: 'tripwire',
+          // Marked processed: plain enqueues a processor's tripwire past the output processors.
+          await emitChunkEvent(
+            pubsub,
             runId,
-            from: ChunkFrom.AGENT,
-            payload: {
-              reason: registryTripwire.reason || '',
-              retry: registryTripwire.retry,
-              metadata: registryTripwire.metadata,
-              processorId: registryTripwire.processorId,
+            {
+              type: 'tripwire',
+              runId,
+              from: ChunkFrom.AGENT,
+              payload: {
+                reason: registryTripwire.reason || '',
+                retry: registryTripwire.retry,
+                metadata: registryTripwire.metadata,
+                processorId: registryTripwire.processorId,
+              },
             },
-          });
+            true,
+          );
         }
 
         return {
@@ -1331,17 +1337,23 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     retry: error.options?.retry,
                   });
                   if (pubsub) {
-                    await emitChunkEvent(pubsub, runId, {
-                      type: 'tripwire',
+                    // Marked processed: plain enqueues a processor's tripwire past the output processors.
+                    await emitChunkEvent(
+                      pubsub,
                       runId,
-                      from: ChunkFrom.AGENT,
-                      payload: {
-                        processorId: error.processorId,
-                        reason: error.message,
-                        retry: error.options?.retry,
-                        metadata: error.options?.metadata,
+                      {
+                        type: 'tripwire',
+                        runId,
+                        from: ChunkFrom.AGENT,
+                        payload: {
+                          processorId: error.processorId,
+                          reason: error.message,
+                          retry: error.options?.retry,
+                          metadata: error.options?.metadata,
+                        },
                       },
-                    });
+                      true,
+                    );
                   }
                   // Return a bail response instead of throwing — the dowhile
                   // predicate will see isContinued: false and stop the loop,
@@ -1497,17 +1509,23 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   // Emit a tripwire chunk and return a bail response so the
                   // dowhile loop stops gracefully with reason: 'tripwire'.
                   if (pubsub) {
-                    await emitChunkEvent(pubsub, runId, {
-                      type: 'tripwire',
+                    // Marked processed: plain enqueues a processor's tripwire past the output processors.
+                    await emitChunkEvent(
+                      pubsub,
                       runId,
-                      from: ChunkFrom.AGENT,
-                      payload: {
-                        processorId: error.processorId,
-                        reason: error.message,
-                        retry: error.options?.retry,
-                        metadata: error.options?.metadata,
+                      {
+                        type: 'tripwire',
+                        runId,
+                        from: ChunkFrom.AGENT,
+                        payload: {
+                          processorId: error.processorId,
+                          reason: error.message,
+                          retry: error.options?.retry,
+                          metadata: error.options?.metadata,
+                        },
                       },
-                    });
+                      true,
+                    );
                   }
                   return {
                     ...(await storeStepTranscript()),
@@ -3103,17 +3121,23 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             if (toolResultTripwire || outputStreamBlocked) {
               if (toolResultTripwire) endTripwireSpans(toolResultTripwire);
               if (toolResultTripwire && pubsub) {
-                await emitChunkEvent(pubsub, runId, {
-                  type: 'tripwire',
+                // Marked processed: plain enqueues a processor's tripwire past the output processors.
+                await emitChunkEvent(
+                  pubsub,
                   runId,
-                  from: ChunkFrom.AGENT,
-                  payload: {
-                    processorId: toolResultTripwire.processorId,
-                    reason: toolResultTripwire.message,
-                    retry: toolResultTripwire.options?.retry,
-                    metadata: toolResultTripwire.options?.metadata,
+                  {
+                    type: 'tripwire',
+                    runId,
+                    from: ChunkFrom.AGENT,
+                    payload: {
+                      processorId: toolResultTripwire.processorId,
+                      reason: toolResultTripwire.message,
+                      retry: toolResultTripwire.options?.retry,
+                      metadata: toolResultTripwire.options?.metadata,
+                    },
                   },
-                });
+                  true,
+                );
               }
               return {
                 ...(await storeStepTranscript()),
@@ -3171,17 +3195,23 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     retry: error.options?.retry,
                   });
                   if (pubsub) {
-                    await emitChunkEvent(pubsub, runId, {
-                      type: 'tripwire',
+                    // Marked processed: plain enqueues a processor's tripwire past the output processors.
+                    await emitChunkEvent(
+                      pubsub,
                       runId,
-                      from: ChunkFrom.AGENT,
-                      payload: {
-                        processorId: error.processorId,
-                        reason: error.message,
-                        retry: error.options?.retry,
-                        metadata: error.options?.metadata,
+                      {
+                        type: 'tripwire',
+                        runId,
+                        from: ChunkFrom.AGENT,
+                        payload: {
+                          processorId: error.processorId,
+                          reason: error.message,
+                          retry: error.options?.retry,
+                          metadata: error.options?.metadata,
+                        },
                       },
-                    });
+                      true,
+                    );
                   }
                   return {
                     ...(await storeStepTranscript()),

@@ -415,7 +415,8 @@ async function processChunkThroughOutputProcessors(
               collectDataPart?.({ type: data.type, data: data.data, messageId: writerOptions?.messageId });
             }
             try {
-              await emitChunkEvent(pubsub, runId, data as ChunkType);
+              // Marked processed: plain enqueues what processOutputStream writes past the output processors.
+              await emitChunkEvent(pubsub, runId, data as ChunkType, true);
             } catch (error) {
               throw new DurableChunkPublishError(error);
             }
@@ -2741,12 +2742,13 @@ export function createDurableToolCallStep() {
               };
               if (pubsub) {
                 try {
-                  await emitChunkEvent(pubsub, runId, {
-                    type: 'tripwire',
+                  // Marked processed: plain enqueues a processor's tripwire past the output processors.
+                  await emitChunkEvent(
+                    pubsub,
                     runId,
-                    from: ChunkFrom.AGENT,
-                    payload: tripwire,
-                  } as ChunkType);
+                    { type: 'tripwire', runId, from: ChunkFrom.AGENT, payload: tripwire } as ChunkType,
+                    true,
+                  );
                 } catch (emitError) {
                   logger?.warn?.(`[DurableAgent] Failed to emit tripwire chunk for ${toolName}: ${emitError}`);
                 }
