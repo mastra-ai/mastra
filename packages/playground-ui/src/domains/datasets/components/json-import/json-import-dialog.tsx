@@ -1,5 +1,5 @@
-import { useDatasetMutations } from '@mastra/react/hooks/datasets';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { BatchInsertDatasetItemsParams } from '@mastra/client-js';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { MAX_IMPORT_BYTES, MAX_IMPORT_LABEL, validateImportJSON } from '../../utils/json-validation';
 import type { JSONImportValidation } from '../../utils/json-validation';
 import { JSONFormatPanel } from './json-format-panel';
@@ -20,12 +20,14 @@ import { InlineCode } from '@/ds/components/InlineCode';
 
 import { Metadata } from '@/ds/components/Metadata';
 import { Txt } from '@/ds/components/Txt';
+import { usePendingAction } from '@/hooks/use-pending-action';
 import { cn } from '@/utils/cn';
 import { toast } from '@/utils/toast';
 
 export interface JSONImportDialogProps {
-  datasetId: string;
   datasetName?: string;
+  /** Adds the validated items to the dataset; the dialog shows its progress and toasts a failure. */
+  onImport: (items: BatchInsertDatasetItemsParams['items']) => Promise<void>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess?: () => void;
@@ -39,18 +41,13 @@ const readFileText = (file: File) =>
     reader.readAsText(file);
   });
 
-export function JSONImportDialog({ datasetId, datasetName, open, onOpenChange, onSuccess }: JSONImportDialogProps) {
+export function JSONImportDialog({ datasetName, onImport, open, onOpenChange, onSuccess }: JSONImportDialogProps) {
   const [tab, setTab] = useState<JSONSourceTab>('upload');
   const [file, setFile] = useState<JSONSourceFile | null>(null);
   const [fileText, setFileText] = useState('');
   const [fileError, setFileError] = useState<string | null>(null);
   const [pastedText, setPastedText] = useState('');
-  const [isImporting, setIsImporting] = useState(false);
   const readIdRef = useRef(0);
-  const resetTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const mountedRef = useRef(false);
-
-  const { batchInsertItems } = useDatasetMutations();
 
   const sourceText = tab === 'upload' ? fileText : pastedText;
   const validation = useMemo<JSONImportValidation>(() => {
@@ -100,45 +97,31 @@ export function JSONImportDialog({ datasetId, datasetName, open, onOpenChange, o
     setPastedText('');
   }, []);
 
-  // Reset after the close animation. Never schedule or keep the timer once unmounted, or it fires into a torn-down tree.
-  const scheduleReset = useCallback(() => {
-    clearTimeout(resetTimerRef.current);
-    if (!mountedRef.current) return;
-    resetTimerRef.current = setTimeout(resetState, 150);
-  }, [resetState]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      clearTimeout(resetTimerRef.current);
-    };
-  }, []);
-
-  const handleClose = useCallback(() => {
-    onOpenChange(false);
-    scheduleReset();
-  }, [onOpenChange, scheduleReset]);
-
-  const handleImport = useCallback(async () => {
-    if (validation.status !== 'ready') return;
-
-    setIsImporting(true);
-    try {
-      await batchInsertItems.mutateAsync({ datasetId, items: validation.items });
-      toast.success(`Imported ${validation.total} item${validation.total !== 1 ? 's' : ''}`);
+  const importing = usePendingAction(
+    async (ready: Extract<JSONImportValidation, { status: 'ready' }>) => {
+      await onImport(ready.items);
+      toast.success(`Imported ${ready.total} item${ready.total !== 1 ? 's' : ''}`);
       onSuccess?.();
       onOpenChange(false);
-      scheduleReset();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to import items');
-    } finally {
-      setIsImporting(false);
-    }
-  }, [validation, batchInsertItems, datasetId, onSuccess, onOpenChange, scheduleReset]);
+    },
+    { onError: err => toast.error(err instanceof Error ? err.message : 'Failed to import items') },
+  );
+  const isImporting = importing.isRunning;
+
+  const handleImport = () => {
+    if (validation.status === 'ready') void importing.run(validation);
+  };
 
   return (
-    <Dialog open={open} onOpenChange={handleClose} pending={isImporting}>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      pending={isImporting}
+      // Start over once the dialog has finished closing, however it was closed, so it never flashes during the exit.
+      onOpenChangeComplete={isOpen => {
+        if (!isOpen) resetState();
+      }}
+    >
       <DialogContent size="xl">
         <DialogHeader>
           <DialogTitle>Import into dataset</DialogTitle>
@@ -160,7 +143,7 @@ export function JSONImportDialog({ datasetId, datasetName, open, onOpenChange, o
                 pastedText={pastedText}
                 onPastedTextChange={setPastedText}
                 validation={validation}
-                isImporting={isImporting}
+                disabled={isImporting}
               />
             </div>
             <div className="p-4">

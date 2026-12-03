@@ -64,7 +64,21 @@ describe('CopyButton', () => {
   });
 
   describe('with a label', () => {
-    it('reads "Copied" once copied', async () => {
+    it('names what it copied when it has a label, with no tooltip needed', async () => {
+      const user = userEvent.setup();
+      render(
+        <CopyButton content="The prompt" label="prompt">
+          Copy prompt
+        </CopyButton>,
+      );
+
+      await user.click(screen.getByRole('button', { name: 'Copy prompt' }));
+
+      expect(await screen.findByRole('button', { name: 'Prompt copied' })).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    });
+
+    it('reads "Copied" once copied when it has no label', async () => {
       const user = userEvent.setup();
       render(<CopyButton content="The prompt">Copy prompt</CopyButton>);
 

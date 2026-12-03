@@ -39,7 +39,7 @@ describe('Markdown table copy', () => {
       expect(buttons).toHaveLength(2);
       buttons.forEach(button => fireEvent.click(button));
       await waitFor(() => expect(writeText.mock.calls).toEqual([[table], [other]]));
-      expect(await screen.findAllByRole('button', { name: 'Copied' })).toHaveLength(2);
+      expect(await screen.findAllByRole('button', { name: 'Table copied' })).toHaveLength(2);
     });
   });
 
@@ -48,7 +48,7 @@ describe('Markdown table copy', () => {
       clipboard();
       render(<MarkdownRenderer tableActions>{table}</MarkdownRenderer>);
       fireEvent.click(screen.getByText('Copy table as markdown'));
-      expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
+      expect(await screen.findByRole('button', { name: 'Table copied' })).toBeTruthy();
     });
   });
 
@@ -146,7 +146,7 @@ describe('Markdown table copy', () => {
       const writeText = clipboard().mockRejectedValue(new Error('denied'));
       render(<MarkdownRenderer tableActions>{table}</MarkdownRenderer>);
       fireEvent.click(screen.getByRole('button', { name: 'Copy table as markdown' }));
-      expect(await screen.findByRole('button', { name: 'Failed' })).toBeTruthy();
+      expect(await screen.findByRole('button', { name: 'Couldn’t copy table' })).toBeTruthy();
       expect(writeText).toHaveBeenCalled();
     });
   });

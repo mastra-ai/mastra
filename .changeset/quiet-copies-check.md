@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-Copying now says so where it happens instead of in a toast. The copy icon turns into a checkmark, an open tooltip stays and says what was copied ("Copy session URL", then "Session URL copied"), a button with text reads "Copied" without changing width, and screen readers hear the same words. A copy the browser blocks shows in the same place.
+Copying now says so where it happens instead of in a toast. The copy icon turns into a checkmark, an open tooltip stays and says what was copied ("Copy session URL", then "Session URL copied"), a button with text reads "Prompt copied" (or "Copied" without a label) without changing width, and screen readers hear the same words. A copy the browser blocks shows in the same place.
 
 **`useCopyToClipboard`** no longer shows toasts. It returns `status` (`idle`, `copied` or `failed`) next to `isCopied`, and `copyToClipboard` resolves to whether the value reached the clipboard. A `label` names what's copied for screen readers. `copyMessage` and `showToast` are deprecated and do nothing; show the status in the control that copied.
 

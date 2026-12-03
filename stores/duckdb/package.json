@@ -39,7 +39,6 @@
     "@types/node": "22.19.15",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "rimraf": "^5.0.10",
     "tsdown": "0.23.1",
     "tsx": "catalog:",
     "typescript": "catalog:",

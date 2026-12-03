@@ -8,8 +8,8 @@ import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 type CopyButtonBaseProps = {
   content: string;
   /**
-   * What it copies, e.g. "session URL": the button is "Copy session URL" until it's copied, then "Session URL copied",
-   * in its name, tooltip and what a screen reader hears. Without it, "Copy" and "Copied".
+   * What it copies, e.g. "session URL": "Session URL copied" once it's copied, and what a screen reader hears. An icon
+   * button is also named and tooltipped "Copy session URL". Without it, "Copy" and "Copied".
    */
   label?: string;
   className?: string;
@@ -31,7 +31,10 @@ type CopyIconButtonProps = CopyButtonBaseProps & {
 };
 
 type CopyTextButtonProps = CopyButtonBaseProps & {
-  /** The button's text, e.g. "Copy prompt". It reads "Copied" once copied, in the same width. */
+  /**
+   * The button's text, e.g. "Copy prompt". Once copied it reads "Prompt copied" with a `label`, or "Copied", in the same
+   * width.
+   */
   children: string;
   size?: TextButtonSize;
 };
@@ -47,7 +50,9 @@ export function CopyButton(props: CopyButtonProps) {
   if (children !== undefined) {
     const button = (
       <Button {...buttonProps} size={props.size} icon={<CopyIcon status={status} icon={icon} />}>
-        <CopyLabel status={status}>{children}</CopyLabel>
+        <CopyLabel status={status} {...textLabels(label)}>
+          {children}
+        </CopyLabel>
       </Button>
     );
     if (!tooltip) return button;
@@ -65,4 +70,11 @@ export function CopyButton(props: CopyButtonProps) {
       </Button>
     </CopyTooltip>
   );
+}
+
+/** A labeled text button names what it copied, like its tooltip would; without a label it keeps "Copied". */
+function textLabels(label?: string) {
+  if (!label) return {};
+  const { copied, failed } = copyLabels(label);
+  return { copied, failed };
 }

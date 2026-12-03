@@ -1,8 +1,37 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { generateTypes } from '@internal/types-builder';
 import { assertLatin1Dist } from '@internal/types-builder/check-ascii-output';
 import { defineConfig } from 'tsdown';
 
+// Rolldown's `require` helper for bundled CommonJS code runs `createRequire(import.meta.url)` as soon as the
+// shared runtime chunk loads. Cloudflare Workers with a compatibility date before 2026-11-17 have no
+// `import.meta.url`, so a Worker that imports `@mastra/server` failed to start, even though the code that
+// calls `require` (image size probing) never ran. Create the `require` function on first use instead, and
+// give it a base path when there is no `import.meta.url`: the bundled code only requires Node built-ins.
+const EAGER_REQUIRE = 'var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();';
+const LAZY_REQUIRE = `var __createdRequire;
+var __require = (id) => (__createdRequire ??= createRequire(import.meta.url || 'file:///'))(id);`;
+
+// The replacement above matches Rolldown's helper as text. If a Rolldown update changes that text, the build
+// must fail instead of shipping the eager helper again.
+function assertNoEagerRequire(dir: string) {
+  for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
+    if (!/\.(js|mjs)$/.test(file)) continue;
+    if (/createRequire\(\s*import\.meta\.url\s*\)/.test(readFileSync(join(dir, file), 'utf8'))) {
+      throw new Error(`${file} calls createRequire(import.meta.url) when it loads. Update lazy-require-helper.`);
+    }
+  }
+}
+
 export default defineConfig({
+  plugins: [
+    {
+      name: 'lazy-require-helper',
+      renderChunk: code => (code.includes(EAGER_REQUIRE) ? code.replaceAll(EAGER_REQUIRE, LAZY_REQUIRE) : null),
+    },
+  ],
   entry: [
     'src/index.ts',
     'src/server/handlers.ts',
@@ -38,6 +67,7 @@ export default defineConfig({
   },
   onSuccess: async () => {
     assertLatin1Dist(`${process.cwd()}/dist`);
+    assertNoEagerRequire(`${process.cwd()}/dist`);
     await generateTypes(process.cwd(), new Set(['@internal/core', '@mastra/schema-compat', '@internal/voice']));
   },
 });
