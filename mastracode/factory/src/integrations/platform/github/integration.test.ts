@@ -845,15 +845,18 @@ describe('PlatformGithubIntegration', () => {
   );
 
   it.each([
-    ['execute_command', 'distinct', false],
-    ['execute_command', 'same-user', false],
-    ['execute_command', 'same-login', false],
-    ['execute_command', 'unlinked', false],
-    ['source_control_create_change_request', 'distinct', false],
-    ['source_control_create_change_request', 'unlinked', false],
-    ['execute_command', 'distinct', true],
-    ['source_control_create_change_request', 'distinct', true],
-  ])('adds the card creator alongside the starter (%s, %s, delegated=%s)', async (toolName, identity, delegated) => {
+    ['execute_command', 'distinct', false, 'success'],
+    ['execute_command', 'same-user', false, 'success'],
+    ['execute_command', 'same-login', false, 'success'],
+    ['execute_command', 'unlinked', false, 'success'],
+    ['source_control_create_change_request', 'distinct', false, 'success'],
+    ['source_control_create_change_request', 'unlinked', false, 'success'],
+    ['execute_command', 'distinct', true, 'success'],
+    ['source_control_create_change_request', 'distinct', true, 'success'],
+    ['execute_command', 'distinct', false, 'failed'],
+    ['execute_command', 'distinct', false, 'unconfirmed'],
+    ['execute_command', 'distinct', false, 'web'],
+  ])('adds the card creator safely (%s, %s, delegated=%s, %s)', async (toolName, identity, delegated, result) => {
     const seed = await createPlatformStorageForTests();
     const sourceControl = seed.sourceControl.forIntegration('github');
     const userId = delegated ? 'slack-requester' : 'credential-owner';
@@ -931,7 +934,8 @@ describe('PlatformGithubIntegration', () => {
     integration.versionControl.initialize({ storage: sourceControl });
     const requestContext = new RequestContext();
     requestContext.set('user', { workosId: userId, organizationId: 'org-1' });
-    if (!delegated) requestContext.set('mastra__factorySlackSender', { userId: 'slack-requester', orgId: 'org-1' });
+    if (result !== 'web')
+      requestContext.set('mastra__factorySlackSender', { userId: 'slack-requester', orgId: 'org-1' });
     requestContext.set('controller', {
       sessionId: 'session-1',
       threadId: 'thread-1',
@@ -944,19 +948,33 @@ describe('PlatformGithubIntegration', () => {
         toolName,
         input: { command: 'gh pr create --title "Slack request" --body "Done"' },
         output:
-          toolName === 'execute_command' ? { exitCode: 0, stdout: pullRequest.htmlUrl } : { url: pullRequest.htmlUrl },
+          toolName === 'execute_command'
+            ? {
+                ...(result === 'unconfirmed' ? {} : { exitCode: result === 'failed' ? 1 : 0 }),
+                stdout: pullRequest.htmlUrl,
+              }
+            : { url: pullRequest.htmlUrl },
       },
       requestContext,
     });
-    const ids = toolName === 'execute_command' ? ['slack-requester'] : [];
+    const confirmed = result !== 'failed' && result !== 'unconfirmed';
+    const ids = toolName === 'execute_command' && result !== 'web' ? ['slack-requester'] : [];
     ids.push(identity === 'same-user' ? 'slack-requester' : 'card-creator');
     expect(lookups).toEqual(
-      [...new Set(ids)].map(id => 'https://platform.example.com/v1/server/github-app/user-connection?userId=' + id),
+      confirmed
+        ? [...new Set(ids)].map(id => 'https://platform.example.com/v1/server/github-app/user-connection?userId=' + id)
+        : [],
     );
-    const expected = toolName === 'execute_command' ? ['GRACE'] : [];
+    const expected = toolName === 'execute_command' && result !== 'web' ? ['GRACE'] : [];
     if (identity === 'distinct') expected.push('ada');
-    expect(assignments).toEqual(expected.length ? [{ assignees: expected }] : []);
-    expect([...assigned]).toEqual(['existing', 'GRACE', ...(identity === 'distinct' ? ['ada'] : [])]);
+    expect(assignments).toEqual(confirmed && expected.length ? [{ assignees: expected }] : []);
+    expect([...assigned]).toEqual(
+      !confirmed
+        ? ['existing']
+        : result === 'web'
+          ? ['existing', 'ada']
+          : ['existing', 'GRACE', ...(identity === 'distinct' ? ['ada'] : [])],
+    );
     expect(await sourceControl.sessionRepositories.listBySession({ sessionId: 'session-1' })).toEqual([
       expect.objectContaining({ changeRequestId: '34', projectRepositoryId: link.id }),
     ]);
