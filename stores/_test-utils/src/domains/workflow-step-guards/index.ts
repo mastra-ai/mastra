@@ -462,6 +462,20 @@ export function createWorkflowStepGuardTests({
         expect((await load())!.context.step).toEqual(marked(patched));
       });
 
+      it('keeps a step patch applied to a step pruned by name', async () => {
+        const { a, runId, prune, load } = await setupFinished();
+        await a!.appendWorkflowRunEntries({
+          workflowName,
+          runId,
+          steps: {},
+          stepPatches: { step: [{ op: 'set', path: ['output'], value: 5 }] },
+        });
+        const patched = (await load())!.context.step;
+        expect(patched).toMatchObject({ output: 5 });
+        await prune();
+        expect((await load())!.context.step).toEqual(marked(patched));
+      });
+
       it('prunes a step by name, keeping its stored result, state and request context', async () => {
         const { a, write, finish, prune, load } = await setupFinished();
         const stored = (await load())!.context.step;
