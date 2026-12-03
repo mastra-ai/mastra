@@ -128,6 +128,71 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect(read.items).toEqual([]);
   });
 
+  it('refuses a batch whose earlier mutation holds a lone surrogate in JSON, even when a later one replaces it', async () => {
+    const sequenceId = await sequence('surrogate-then-valid');
+    const [first] = items(1, 'u');
+    const lone = { properties: { note: 'a\ud800b' } };
+    await expect(store.sequences!.upsertItem({ sequenceId, ...first!, ...lone })).rejects.toThrow();
+    await expect(
+      store.sequences!.upsertItems({
+        sequenceId,
+        items: [
+          { ...first!, ...lone },
+          { ...first!, body: 'fine' },
+        ],
+      }),
+    ).rejects.toThrow();
+    const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(read.items).toEqual([]);
+  });
+
+  it('reports an earlier unstorable mutation before a later missing-parent refusal', async () => {
+    const sequenceId = await sequence('nul-then-orphan');
+    const [first, second] = items(2, 'o');
+    const single = await store.sequences!.upsertItem({ sequenceId, ...first!, body: 'a\u0000b' }).catch(e => e);
+    const batch = await store
+      .sequences!.upsertItems({
+        sequenceId,
+        items: [
+          { ...first!, body: 'a\u0000b' },
+          { ...second!, externalParentId: 'missing' },
+        ],
+      })
+      .catch(e => e);
+    expect(batch).toBeInstanceOf(Error);
+    expect(batch.name).not.toBe('KnowledgeSequenceParentNotFoundError');
+    expect(batch.message).toBe(single.message);
+    // Ordinary batches don't pay for it: an orphan alone still refuses as a missing parent.
+    const orphan = await store
+      .sequences!.upsertItems({ sequenceId, items: [{ ...second!, externalParentId: 'missing' }] })
+      .catch(e => e);
+    expect(orphan.name).toBe('KnowledgeSequenceParentNotFoundError');
+    const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(read.items).toEqual([]);
+  });
+
+  it('reports an earlier missing parent before a later item, parent or anchor ID PostgreSQL cannot bind', async () => {
+    const sequenceId = await sequence('orphan-then-nul-id');
+    const [first, second, third] = items(3, 'n');
+    const orphan = { ...first!, externalParentId: 'missing' };
+    for (const later of [
+      { ...second!, externalId: 'n\u0000id' },
+      { ...second!, externalParentId: 'p\u0000id' },
+      { ...third!, position: undefined, after: 'a\u0000id' },
+    ]) {
+      const batch = await store.sequences!.upsertItems({ sequenceId, items: [orphan, later] }).catch(e => e);
+      expect(batch.name).toBe('KnowledgeSequenceParentNotFoundError');
+    }
+    // Alone, the unbindable ID is still refused, by the driver's own error and not an aborted transaction.
+    const alone = await store
+      .sequences!.upsertItems({ sequenceId, items: [{ ...second!, externalId: 'n\u0000id' }] })
+      .catch(e => e);
+    expect(alone).toBeInstanceOf(Error);
+    expect(alone.code).not.toBe('25P02');
+    const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(read.items).toEqual([]);
+  });
+
   it('removes 200 items in the formula', async () => {
     const sequenceId = await sequence('remove');
     await store.sequences!.upsertItems({ sequenceId, items: items(200, 'r') });
