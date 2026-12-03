@@ -7200,14 +7200,19 @@ describe('pull request cards on the Work board', () => {
     },
   );
 
-  it('gives an authored pull request its own card when the authoring card has no source of its own', async () => {
+  it('files an authored pull request on a card with no source of its own, which stays what it was', async () => {
     const harness = await workBoardHarness('read');
     const { workId } = await authoredPullRequest(harness, null);
 
-    // A card with no source would become the pull request's only source; it never takes one.
+    // The pull request is the card's only source and still not what the card is: no second card,
+    // and the card enters PR review as the work it was filed as.
     const cards = await harness.cards();
-    expect(cards).toHaveLength(2);
-    expect(cards.find(entry => entry.id === workId)?.workItem.sources).toEqual([]);
+    expect(cards).toHaveLength(1);
+    expect(cards.find(entry => entry.id === workId)).toMatchObject({ board: 'work', stages: ['pr-review'] });
+    expect(cards.find(entry => entry.id === workId)?.externalSource ?? null).toBeNull();
+    expect(cards.find(entry => entry.id === workId)?.workItem.sources.map(source => source.sourceType)).toEqual([
+      'pull-request',
+    ]);
   });
 
   it('keeps a GitHub pull request off a GitLab card', async () => {
@@ -9030,6 +9035,218 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         expect.objectContaining({ type: 'pull_request.opened', actorTrusted: false, pullRequestWorking: false }),
       ]);
       expect(await h.stages()).toEqual(['review']);
+    });
+  },
+);
+
+describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
+  'a Factory pull request joins the card that wrote it, whatever the card was filed from, on %s',
+  backend => {
+    const APPROVED_HEAD = 'a'.repeat(40);
+    const FACTORY_LOGIN = 'factory-app[bot]';
+
+    /** A card nobody filed from an issue: created by hand or from a Slack thread. */
+    const sourceless = { title: 'Rate limit the API', sourceTypes: [] as string[] };
+    /** A card filed from a Dependabot alert, as the alert sync stamps it. */
+    const dependabotAlert = {
+      title: 'lodash: prototype pollution',
+      externalSource: {
+        integrationId: 'github',
+        type: 'dependabot-alert',
+        externalId: 'acme/repo#dependabot-5',
+        url: 'https://github.com/acme/repo/security/dependabot/5',
+      },
+      metadata: { identifier: 'acme/repo#dependabot-5', repository: 'acme/repo', number: 5, author: 'dependabot' },
+      sourceTypes: ['dependabot-alert'],
+    };
+
+    /** `permission` is what GitHub answers for the pull request's author. */
+    async function harness(permission: string) {
+      const seeded = await setup(
+        permission,
+        undefined,
+        backend === 'postgres'
+          ? await createIsolatedFactoryPostgresForTests(postgresUrl!)
+          : new LibSQLFactoryStorage({ id: 'github-authoring-card', url: ':memory:' }),
+      );
+      // Work as a project stored it with its self-review phase: execute -> review (self-review) -> pr-review.
+      const boards = autoStartingBoards(olderWork());
+      const configVersion = 'authoring-card';
+      const service = new GithubRules({
+        github: seeded.github,
+        sourceControl: seeded.sourceControl,
+        integrationStorage: seeded.integrationStorage,
+        projects: seeded.projects,
+        intake: seeded.intake,
+        storage: seeded.workItems,
+        boards,
+        configVersion,
+      });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: { getSession: vi.fn(async () => undefined) } as never,
+        transitionService: new FactoryTransitionService({ storage: seeded.workItems, configVersion, boards }),
+        storage: seeded.workItems,
+        boards,
+        intakeRoutes: seeded.boards,
+        ownerId: 'worker-1',
+      });
+      const card = async (
+        from: { title: string; externalSource?: Record<string, string>; metadata?: Record<string, unknown> },
+        stage: string,
+        metadata: Record<string, unknown> = {},
+      ) =>
+        (
+          await seeded.workItems.upsert({
+            orgId: 'org-1',
+            userId: 'user-1',
+            factoryProjectId: seeded.project.id,
+            input: {
+              board: 'work',
+              ...(from.externalSource ? { externalSource: from.externalSource as never } : {}),
+              title: from.title,
+              stages: [stage],
+              sessions: {},
+              metadata: { ...from.metadata, state: 'open', ...metadata },
+            },
+          })
+        ).item;
+      let tick = 0;
+      /** Factory recorded that a session of `workItemId` opened pull request #17. */
+      const provenance = (workItemId: string) =>
+        seeded.integrationStorage.subscriptions.create({
+          orgId: 'org-1',
+          targetKey: 'factory-pr-provenance:10:17',
+          threadId: 'thread-work',
+          status: 'active',
+          data: { kind: 'factory-pr-provenance', factoryProjectId: seeded.project.id, workItemId },
+        });
+      const deliver = async (
+        action: 'opened' | 'closed',
+        author: string,
+        headBranch: string,
+        headSha = 'b'.repeat(40),
+      ) => {
+        const delivery = pullRequest(action, `delivery-${action}`, action === 'closed');
+        delivery.payload.sender = { login: author, type: author.endsWith('[bot]') ? 'Bot' : 'User' } as never;
+        delivery.payload.pull_request.user = { login: author };
+        delivery.payload.pull_request.head = { ref: headBranch, sha: headSha } as never;
+        await service.ingest(delivery);
+        for (let pass = 0; pass < 3; pass++) {
+          await dispatcher.runOnce(new Date(Date.parse('2030-01-01T00:00:00Z') + 1000 * tick++));
+        }
+      };
+      const open = (author: string, headBranch: string, headSha?: string) =>
+        deliver('opened', author, headBranch, headSha);
+      const merge = (author: string, headBranch: string) => deliver('closed', author, headBranch);
+      const cards = () => seeded.workItems.list({ orgId: 'org-1', factoryProjectId: seeded.project.id });
+      return { card, provenance, open, merge, cards };
+    }
+
+    const sourceTypes = (card: { workItem: { sources: Array<{ sourceType: string }> } }) =>
+      card.workItem.sources.map(source => source.sourceType);
+    /** The branch a session on the card builds on. */
+    const branchOf = (card: Card) =>
+      workItemBranch({
+        id: card.id,
+        source: workItemBranchSource(card.externalSource),
+        metadata: card.workItem.metadata,
+      });
+
+    describe.each([
+      ['a card with no source', sourceless],
+      ['a card filed from a Dependabot alert', dependabotAlert],
+    ])('written from %s', (_name, from) => {
+      it('files the pull request Factory recorded opening on the card, which goes from build to PR review', async () => {
+        const h = await harness('read');
+        const work = await h.card(from, 'execute');
+        await h.provenance(work.id);
+
+        await h.open(FACTORY_LOGIN, branchOf(work));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toMatchObject({ id: work.id, stages: ['pr-review'] });
+        expect(sourceTypes(cards[0]!)).toEqual([...from.sourceTypes, 'pull-request']);
+      });
+
+      it('leaves the card what it was filed as, and finishes it when the pull request merges', async () => {
+        const h = await harness('read');
+        const work = await h.card(from, 'execute');
+        await h.provenance(work.id);
+        await h.open(FACTORY_LOGIN, branchOf(work));
+
+        // The pull request is on the card without becoming what the card is: a card the pull
+        // request took over would read as an outsider's pull request and build on another branch.
+        const [joined] = await h.cards();
+        expect(joined!.externalSource?.type).toBe(from.externalSource?.type);
+        expect(joined!.title).toBe(from.title);
+        expect(branchOf(joined!)).toBe(branchOf(work));
+
+        await h.merge(FACTORY_LOGIN, branchOf(work));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toMatchObject({ id: work.id, stages: ['done'] });
+      });
+
+      it('moves the card from self-review to PR review when the pull request opens at the head it approved', async () => {
+        const h = await harness('read');
+        const work = await h.card(from, 'review', {
+          selfReviewVerdict: 'approve',
+          selfReviewedHeadSha: APPROVED_HEAD,
+        });
+        await h.provenance(work.id);
+
+        await h.open(FACTORY_LOGIN, branchOf(work), APPROVED_HEAD);
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toMatchObject({ id: work.id, stages: ['pr-review'] });
+        expect(sourceTypes(cards[0]!)).toEqual([...from.sourceTypes, 'pull-request']);
+      });
+
+      it("files Factory's pull request on the card by the card's own branch when no opening was recorded", async () => {
+        const h = await harness('read');
+        const work = await h.card(from, 'execute');
+
+        await h.open(FACTORY_LOGIN, branchOf(work));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(1);
+        expect(cards[0]).toMatchObject({ id: work.id, stages: ['pr-review'] });
+        expect(sourceTypes(cards[0]!)).toEqual([...from.sourceTypes, 'pull-request']);
+      });
+
+      it.each([
+        ['an outsider', 'read'],
+        ['a maintainer', 'write'],
+      ])("gives %s's pull request on the card's branch a card of its own", async (_who, permission) => {
+        const h = await harness(permission);
+        const work = await h.card(from, 'execute');
+
+        await h.open('contributor', branchOf(work));
+
+        const cards = await h.cards();
+        expect(cards).toHaveLength(2);
+        const authoring = cards.find(card => card.id === work.id)!;
+        expect(sourceTypes(authoring)).toEqual(from.sourceTypes);
+        expect(cards.find(card => card.id !== work.id)!.workItem.sources[0]).toMatchObject({
+          sourceType: 'pull-request',
+        });
+      });
+    });
+
+    it("gives Factory's pull request a card of its own when the card that wrote it is already Done", async () => {
+      const h = await harness('read');
+      const work = await h.card(sourceless, 'done');
+      await h.provenance(work.id);
+
+      await h.open(FACTORY_LOGIN, branchOf(work));
+
+      const cards = await h.cards();
+      expect(cards).toHaveLength(2);
+      expect(cards.find(card => card.id === work.id)).toMatchObject({ stages: ['done'] });
+      expect(sourceTypes(cards.find(card => card.id === work.id)!)).toEqual([]);
     });
   },
 );

@@ -1758,7 +1758,10 @@ export class GithubRules {
    * those. A GitHub card must also belong to this repository; a card from another integration (Jira,
    * Linear, incident.io) carries no repository of its own to match against, so it is taken as it is.
    * In order: the card that authored it (on a board that reviews pull requests), by provenance or session branch,
-   * when the pull request is Factory-authored or its author is trusted; it is filed there. Then,
+   * when the pull request is Factory-authored or its author is trusted; it is filed there. Factory's
+   * own pull request is its card's whatever the card was filed from — nothing (created by hand or
+   * from a Slack thread) or a source that is no issue (a Dependabot alert) — unless the card is
+   * another repository's. Then,
    * whoever opened it, the card of the first issue its description says it closes; it links to that
    * one. Linking runs nothing: an outsider's pull request is recorded as untrusted there.
    */
@@ -1787,13 +1790,23 @@ export class GithubRules {
           cardBelongsToRepository(item, input.repositoryId, input.repositoryName)),
     );
     if (filed) return undefined;
+    const open = (card: Card) =>
+      card.externalSource?.type !== 'pull-request' &&
+      card.externalSource?.integrationId !== 'gitlab' &&
+      !isTerminalWorkItem(this.#boards(input), card);
     const eligible = (card: Card) =>
       card.externalSource != null &&
-      card.externalSource.type !== 'pull-request' &&
-      card.externalSource.integrationId !== 'gitlab' &&
-      !isTerminalWorkItem(this.#boards(input), card) &&
+      open(card) &&
       (card.externalSource.integrationId !== 'github' ||
         cardBelongsToRepository(card, input.repositoryId, input.repositoryName));
+    // Factory wrote the pull request from the card, so the card needs no issue in this repository
+    // to vouch for it; a card that names another repository still keeps to that one.
+    const wroteIt = (card: Card) =>
+      input.factoryAuthored
+        ? open(card) &&
+          (card.externalSource?.integrationId !== 'github' ||
+            !cardInOtherRepository(card, input.repositoryId, input.repositoryName))
+        : eligible(card);
     const closed = closingIssueNumbers(input.body, { provider: 'github', repository: input.repositoryName }).flatMap(
       issueNumber => {
         const card = items.find(
@@ -1811,7 +1824,7 @@ export class GithubRules {
     if (
       (input.factoryAuthored || input.authorTrusted) &&
       input.matchedItem &&
-      eligible(input.matchedItem) &&
+      wroteIt(input.matchedItem) &&
       cardBoardFlow(this.#boards(input), input.matchedItem).pullRequestReview !== undefined
     ) {
       return { card: input.matchedItem, reason: 'authored', alsoCloses: alsoCloses(input.matchedItem) };
