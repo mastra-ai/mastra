@@ -71,7 +71,7 @@ interface AgentOverviewLayoutProps {
 }
 
 export function AgentOverviewLayout({ header, tools }: AgentOverviewLayoutProps) {
-  const hasTools = tools !== undefined;
+  const hasTools = Boolean(tools);
 
   return (
     <div className={cn('grid gap-6', hasTools && 'grid-cols-[1fr_300px]')}>
@@ -109,7 +109,7 @@ function AgentOverviewPage({ agentId }: { agentId: string }) {
 
 ### Guidelines
 
-- **Layout components are dumb.** Slot props are `ReactNode`; no hooks, no data types, no `isLoading` prop. If the layout needs to know about loading, the branching is in the wrong place. An optional slot (`tools?: ReactNode`) takes no space when a host omits it: no reserved column, no gap.
+- **Layout components are dumb.** Slot props are `ReactNode`; no hooks, no data types, no `isLoading` prop. If the layout needs to know about loading, the branching is in the wrong place. An optional slot (`tools?: ReactNode`) takes no space when a host omits it or passes an empty node (`null`, `false`, e.g. `tools={show && <Tools />}`): no reserved column, no gap.
 - **Branch per state, not per slot.** Use early returns in the fixed order `isLoading` → `error` → no data → resolved (see `structure-early-return-render-branches`) to pick a whole set of slot contents; avoid an `isLoading ? … : …` ternary in every slot, and never write `isLoading || !data` in one guard.
 - **Domain parts receive resolved data.** `AgentOverview.Header` takes `agent`, not `agent | undefined` — absence is handled by the host's branch (see `types-no-null`, `structure-derive-dont-duplicate`).
 - **Each domain part has a matching skeleton** with the same footprint, so the slot keeps its size across states.
