@@ -2703,12 +2703,13 @@ export function createObservabilityVNextTests(options: CreateObservabilityVNextT
         // Trace roots can fill asynchronously (ClickHouse materialized views).
         const list = await waitFor(
           () => storage.listTracesLight({}),
-          page => page.spans.some(span => span.traceId === 't-blocked'),
+          page => ['t-blocked', 't1'].every(traceId => page.spans.some(span => span.traceId === traceId)),
         );
         const byTrace = Object.fromEntries(list.spans.map(span => [span.traceId, span]));
         expect(byTrace['t-blocked']).toMatchObject(blocked);
         // A run that recorded no outcome still reads as none, not as a success.
-        expect(byTrace.t1?.outcome ?? null).toBeNull();
+        expect(byTrace.t1).toBeDefined();
+        expect(byTrace.t1!.outcome ?? null).toBeNull();
         expect((await storage.getStructure({ traceId: 't1' }))!.spans[0]!.outcome ?? null).toBeNull();
       });
     });

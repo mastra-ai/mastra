@@ -15,7 +15,7 @@ import { useTracePanel } from './trace-panel-context';
 import type { TracePanelSpan } from './trace-panel-context';
 import { TracePanelSpanRows } from './trace-panel-span-rows';
 import { Button } from '@/ds/components/Button';
-import { formatStopReasonContextValue } from '@/ds/components/DataList/TracesDataList/trace-outcome';
+import { getStopReasonFacts, getStoppedOutcome } from '@/ds/components/DataList/TracesDataList/trace-outcome';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
@@ -241,14 +241,6 @@ export function TracePanelSpansError({ error }: TracePanelSpansErrorProps) {
   );
 }
 
-/** The outcomes that mean the runtime stopped the run before it finished, titled for the notice. */
-const STOPPED_RUN_TITLES: Partial<Record<string, string>> = {
-  blocked: 'The run was blocked',
-  limit: 'The run hit a limit',
-  abort: 'The run was aborted',
-  interrupted: 'The run was interrupted',
-};
-
 /**
  * Why the trace failed or was stopped, from its root span, with a way to open that span. A stopped run
  * (blocked by a guardrail, cut at a limit…) ends without an error, so its recorded outcome and stop reason
@@ -268,13 +260,11 @@ export function TracePanelRootError() {
     );
   }
 
-  const stoppedTitle = rootSpan.outcome ? STOPPED_RUN_TITLES[rootSpan.outcome.toLowerCase()] : undefined;
-  if (!stoppedTitle) return null;
-  const facts = Object.entries(rootSpan.stopReasonContext ?? {})
-    .filter(([, value]) => value != null)
-    .map(([key, value]) => `${key}: ${formatStopReasonContextValue(value)}`);
+  const stopped = getStoppedOutcome(rootSpan.outcome);
+  if (!stopped) return null;
+  const facts = getStopReasonFacts(rootSpan.stopReasonContext);
   return (
-    <Notice variant="warning" title={stoppedTitle} action={action} className="mb-4">
+    <Notice variant="warning" title={`The run ${stopped}`} action={action} className="mb-4">
       {rootSpan.stopReason && (
         <Notice.Message className="flex flex-wrap gap-x-2">
           <Txt as="span" variant="body-sm" font="mono">

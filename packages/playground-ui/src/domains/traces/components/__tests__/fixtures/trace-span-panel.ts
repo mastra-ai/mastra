@@ -89,6 +89,26 @@ export const blockedRootDetail: GetSpanResponse = {
   },
 };
 
+/** A run that hit its step limit: it answered, ended without an error, and only its outcome says it was cut. */
+const stepLimitTermination = {
+  outcome: 'limit',
+  stopReason: 'max_steps',
+  stopReasonContext: { maxSteps: 5 },
+};
+
+export const stepLimitTraceStructure: Awaited<ReturnType<MastraClient['getTraceLight']>> = {
+  traceId: TRACE_ID,
+  spans: [{ ...lightRootSpan, ...stepLimitTermination }],
+};
+
+export const stepLimitRootDetail: GetSpanResponse = { span: { ...rootSpan, ...stepLimitTermination } };
+
+/** A run a custom producer recorded an outcome for that no runtime of ours records, named like an object key. */
+export const unknownOutcomeTraceStructure: Awaited<ReturnType<MastraClient['getTraceLight']>> = {
+  traceId: TRACE_ID,
+  spans: [{ ...lightRootSpan, outcome: '__proto__', stopReason: 'constructor' }],
+};
+
 const skillSignal = { id: 'signal-skill-1', type: 'reactive', tagName: 'skill', attributes: { name: 'weather-check' } };
 
 /** The root run started by a skill signal: its input is the serialized signal object. */

@@ -23,8 +23,8 @@ export interface TraceStatusValueProps {
 function getStatusBadge(status: TraceStatusValueStatus, outcome: string | null | undefined): TraceOutcomeBadge {
   const recorded = outcome?.toLowerCase();
   if (recorded === 'success' || recorded === 'error') return STATUS_BADGES[recorded];
-  // Any other outcome reads as the trace list's Outcome column shows it.
-  if (recorded) return getTraceOutcomeBadge(recorded);
+  // Any other outcome reads as the trace list's Outcome column shows it, an unknown one as recorded.
+  if (outcome) return getTraceOutcomeBadge(outcome);
   return STATUS_BADGES[status];
 }
 

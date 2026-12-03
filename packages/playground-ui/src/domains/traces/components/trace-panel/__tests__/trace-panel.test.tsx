@@ -11,6 +11,9 @@ import {
   blockedTraceStructure,
   panelTraceSpans,
   spanDetailById,
+  stepLimitRootDetail,
+  stepLimitTraceStructure,
+  unknownOutcomeTraceStructure,
 } from '../../__tests__/fixtures/trace-span-panel';
 import { SpanDataPanel } from '../../span-data-panel';
 import { TracePanel } from '../index';
@@ -536,6 +539,57 @@ describe('TracePanel', () => {
 
       expect((await screen.findByLabelText('Trace status')).textContent).toBe('Success');
       expect(screen.queryByRole('button', { name: 'View details' })).toBeNull();
+    });
+
+    // Custom producers record any outcome string; one named like an object key must not reach the
+    // notice or the badge as an inherited value.
+    it('shows an outcome it does not know as recorded, with no stop notice', async () => {
+      composeBlocked({ spans: unknownOutcomeTraceStructure.spans });
+
+      expect((await screen.findByLabelText('Trace status')).textContent).toBe('__proto__');
+      expect(await treeRow('Root agent run')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'View details' })).toBeNull();
+    });
+  });
+
+  // Technical: a step limit ends the run without an error or a tripwire, so the span's own account of
+  // it said it answered; only its recorded outcome and stop reason say it was cut. (OBS-974)
+  describe('when the run hit its step limit', () => {
+    const composeStepLimit = () =>
+      render(
+        <Panel
+          spans={stepLimitTraceStructure.spans}
+          summary={<TracePanel.Summary entity={<TracePanel.Entity />} status={<TracePanel.Status />} />}
+          body={
+            <TracePanel.Body
+              main={<TracePanel.Main notices={<TracePanel.RootError />} spans={<TracePanel.Spans />} />}
+              span={
+                <TracePanel.SpanDetail span={stepLimitRootDetail.span}>
+                  <SpanDataPanel.Tab value="details">
+                    <SpanDataPanel.Details />
+                  </SpanDataPanel.Tab>
+                </TracePanel.SpanDetail>
+              }
+            />
+          }
+        />,
+      );
+
+    it('says the run hit a limit, and the run details name it', async () => {
+      composeStepLimit();
+
+      expect((await screen.findByLabelText('Trace status')).textContent).toBe('Limit');
+      const notice = (await screen.findByText('The run hit a limit')).closest<HTMLElement>('[data-slot="notice"]');
+      expect(notice?.textContent).toContain('max_steps');
+      expect(notice?.textContent).toContain('maxSteps: 5');
+
+      fireEvent.click(screen.getByRole('button', { name: 'View details' }));
+
+      expect(await screen.findByRole('tab', { name: 'Details', selected: true })).toBeTruthy();
+      const summary = (await screen.findByText('Weather Agent hit a limit (max_steps)')).closest<HTMLElement>(
+        '[data-slot="span-outcome"]',
+      );
+      expect(summary?.textContent).toContain('maxSteps: 5');
     });
   });
 
