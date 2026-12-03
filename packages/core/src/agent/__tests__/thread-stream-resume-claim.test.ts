@@ -651,6 +651,7 @@ describe('thread identity on durable execution claims', () => {
     expect(execution.claim!.threadStream).toMatchObject({
       mode: 'produced',
       threadId: c.threadId,
+      resourceId: RESOURCE,
       streamId: registration.streamId,
     });
     expect(ownerGeneration(await c.leaseOwner())).toBe(execution.claim!.generation);
@@ -738,6 +739,7 @@ describe('thread identity on durable execution claims', () => {
       expect(c.executions[1]!.claim!.threadStream).toMatchObject({
         mode: 'produced',
         threadId: c.threadId,
+        resourceId: RESOURCE,
         streamId: registrations.at(-1)!.streamId,
       });
       // COR-1707 left a parked stream that lost its continuation relaying the resumed segment beside the new stream, so
@@ -1396,6 +1398,7 @@ describe('thread identity on durable execution claims', () => {
     expect(execution.claim!.threadStream).toMatchObject({
       mode: 'produced',
       threadId: c.threadId,
+      resourceId: RESOURCE,
       streamId: registration.streamId,
     });
     expect(registration.streamId).not.toBe(c.executions[0]!.claim!.threadStream!.streamId);
