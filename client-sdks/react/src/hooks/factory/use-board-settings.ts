@@ -28,7 +28,15 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import type { InfiniteData, UseInfiniteQueryResult, UseMutationResult, UseQueryResult } from '@tanstack/react-query';
+import type {
+  InfiniteData,
+  QueryKey,
+  UseInfiniteQueryOptions,
+  UseInfiniteQueryResult,
+  UseMutationResult,
+  UseQueryOptions,
+  UseQueryResult,
+} from '@tanstack/react-query';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
@@ -161,7 +169,9 @@ export function useIntakeRouteWriter(
 }
 
 /** The read behind `useReroutePreview`, also used to load it ahead of a page. */
-export function reroutePreviewQueryOptions(factory: Factory | undefined) {
+export function reroutePreviewQueryOptions(
+  factory: Factory | undefined,
+): UseQueryOptions<IntakeRerouteResponse, FactoryRequestError, IntakeRerouteResponse, QueryKey> {
   return queryOptions<IntakeRerouteResponse, FactoryRequestError>({
     queryKey: factoryKeys.intakeReroute(factory?.factoryProjectId),
     queryFn: factory ? ({ signal }) => factory.reroutePreview({ signal }) : skipToken,
@@ -188,7 +198,9 @@ export function useApplyReroute(
 }
 
 /** The read behind `useIntakeOrderQuery`, also used to load it ahead of a page. */
-export function intakeOrderQueryOptions(factory: Factory | undefined) {
+export function intakeOrderQueryOptions(
+  factory: Factory | undefined,
+): UseQueryOptions<IntakeOrderResponse, FactoryRequestError, IntakeOrderResponse, QueryKey> {
   return queryOptions<IntakeOrderResponse, FactoryRequestError>({
     queryKey: factoryKeys.intakeOrder(factory?.factoryProjectId),
     queryFn: factory ? ({ signal }) => factory.intakeOrder({ signal }) : skipToken,
@@ -215,12 +227,20 @@ export function useSaveIntakeOrder(
 }
 
 /** The read behind `useNotRoutedQuery`, also used to load its first page ahead of a page. */
-export function notRoutedQueryOptions(factory: Factory | undefined) {
+export function notRoutedQueryOptions(
+  factory: Factory | undefined,
+): UseInfiniteQueryOptions<
+  IntakeNotRoutedResponse,
+  FactoryRequestError,
+  InfiniteData<IntakeNotRoutedResponse, string | undefined>,
+  QueryKey,
+  string | undefined
+> {
   return infiniteQueryOptions<
     IntakeNotRoutedResponse,
     FactoryRequestError,
     InfiniteData<IntakeNotRoutedResponse, string | undefined>,
-    readonly unknown[],
+    QueryKey,
     string | undefined
   >({
     queryKey: factoryKeys.intakeNotRouted(factory?.factoryProjectId),
@@ -266,7 +286,9 @@ export function useRouteAgain(
 }
 
 /** The read behind `useSkippedRulesQuery`, also used to load it ahead of a page. */
-export function skippedRulesQueryOptions(factory: Factory | undefined) {
+export function skippedRulesQueryOptions(
+  factory: Factory | undefined,
+): UseQueryOptions<IntakeSkippedResponse, FactoryRequestError, IntakeSkippedResponse, QueryKey> {
   return queryOptions<IntakeSkippedResponse, FactoryRequestError>({
     queryKey: factoryKeys.intakeSkipped(factory?.factoryProjectId),
     queryFn: factory ? ({ signal }) => factory.skipped({ signal }) : skipToken,
@@ -286,7 +308,9 @@ export function intakeTestBody(subject: string): { url: string } | { itemId: str
 }
 
 /** The read behind `useIntakeDryRunQuery`, also used to load it ahead of a page. */
-export function intakeDryRunQueryOptions(factory: Factory | undefined) {
+export function intakeDryRunQueryOptions(
+  factory: Factory | undefined,
+): UseQueryOptions<IntakeDryRunResponse, FactoryRequestError, IntakeDryRunResponse, QueryKey> {
   return queryOptions<IntakeDryRunResponse, FactoryRequestError>({
     queryKey: factoryKeys.intakeDryRun(factory?.factoryProjectId),
     queryFn: factory ? ({ signal }) => factory.intakeDryRun({}, { signal }) : skipToken,
@@ -311,7 +335,10 @@ export function useIntakeDryRunPreview(
 }
 
 /** The read behind `useIntakeTestQuery`, also used to load a test ahead of a page; a blank subject tests nothing. */
-export function intakeTestQueryOptions(factory: Factory | undefined, subject: string | undefined) {
+export function intakeTestQueryOptions(
+  factory: Factory | undefined,
+  subject: string | undefined,
+): UseQueryOptions<IntakeTestResponse, FactoryRequestError, IntakeTestResponse, QueryKey> {
   const trimmed = subject?.trim() || undefined;
   return queryOptions<IntakeTestResponse, FactoryRequestError>({
     queryKey: factoryKeys.intakeTest(factory?.factoryProjectId, trimmed ?? ''),

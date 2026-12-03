@@ -70,7 +70,7 @@ function RoutingNotRoutedCardRoot({
       defaultOpen={hash === `#${NOT_ROUTED_ANCHOR}`}
       count={items.length}
       pending={false}
-      error={false}
+      error={loadMore.failed}
       hasMore={hasMore}
       loadingMore={loadMore.isRunning}
       onLoadMore={() => void loadMore.run()}

@@ -1,18 +1,7 @@
 import { BUSY_CARD_MOVE_REFUSAL, DEFAULT_BOARD_ID } from '@internal/factory-contract';
-import type { IntakeRouteInfo, ProviderPerson, WorkItem } from '@mastra/client-js';
+import type { WorkItem } from '@mastra/client-js';
 import { useMemo, useState } from 'react';
-import {
-  BoardPhaseSetup,
-  ConfigureBoardButton,
-  BoardEmptyStateActions,
-  PhaseSetupHoverCard,
-  RunQueueIndicator,
-  boardLoop,
-  canMoveTo,
-  phaseArrivals,
-  relatedWorkItemIndex,
-  WorkItemCard,
-} from '..';
+import { BoardEmptyStateActions, boardLoop, canMoveTo, relatedWorkItemIndex, WorkItemCard } from '..';
 import type { DragPayload } from '../board';
 import {
   BoardItemsSkeleton,
@@ -23,24 +12,20 @@ import {
   BoardStages,
 } from '../board';
 
+import { BoardContentToolbar } from './board-content-toolbar';
 import type { BoardContentProps } from './board-content-types';
 import { boardFiltersActive } from './board-filters';
-import { boardParticipants } from './board-people';
 import { shownBoardPhases } from './board-phases';
 import type { ShownPhase } from './board-phases';
-import { FactoryBoardViewControls } from './board-view-controls';
 import { useBoardComposer } from './use-board-composer';
 import { useBoardDeepLink } from './use-board-deep-link';
 import { useCardMoves } from './use-card-moves';
 import { useCollapsedStages } from './use-collapsed-stages';
-import { createHoverCardHandle } from '@/ds/components/HoverCard';
+import { usePhaseSetups } from './use-phase-setups';
 
 import { Notice } from '@/ds/components/Notice';
 import { toast } from '@/ds/components/Toaster';
 
-const NO_PEOPLE: readonly ProviderPerson[] = [];
-const NO_LABELS: readonly string[] = [];
-const NO_ROUTES: readonly IntakeRouteInfo[] = [];
 const NO_PHASE: ShownPhase = { cards: [], total: 0, listed: 0, listedAll: true };
 
 // One item can sit in several stages; each copy is its own card.
@@ -57,9 +42,10 @@ export function BoardContentRoot({
   intakePlaceholder,
   phaseSetup,
 }: BoardContentProps) {
-  const { repository, intake, viewer } = host;
-  const { view: boardView, personId, targetItemId } = request;
+  const { repository, intake } = host;
+  const { view: boardView, targetItemId } = request;
   const { snapshot, snapshotCurrent, sessions, decisions, attentionReasons, runQueue, activity } = data;
+  const { setupFor, hoverCard } = usePhaseSetups(definition, data, phaseSetup);
   const kind = definition.id;
   // A board with a pull request loop runs Factory's automation; the default board keeps its own column icons.
   const loop = boardLoop(definition);
@@ -67,9 +53,7 @@ export function BoardContentRoot({
   // A board that reviews pull requests but builds nothing (the retired Review board a project still
   // uses) takes no new cards: its cards come from pull requests.
   const pullRequestsOnly = loop?.pullRequestReview !== undefined && loop.build === undefined;
-  const reviewsPullRequests = loop?.pullRequestReview !== undefined;
   const stages = definition.phases.map(phase => ({ ...phase, label: phase.title }));
-  const currentUserId = viewer?.userId;
   const { filters, layout } = boardView;
   const cards = snapshot.workItems;
 
@@ -131,17 +115,6 @@ export function BoardContentRoot({
   }, [runQueue]);
   // The composer says inline why a card it files was refused.
   const composer = useBoardComposer(definition, actions);
-  const participants = boardParticipants({
-    people: data.filterOptions?.people ?? NO_PEOPLE,
-    activityPage: activity,
-    currentUser: viewer,
-    personId,
-  });
-  const availableLabels = data.filterOptions?.labels ?? NO_LABELS;
-  const arrivals = useMemo(
-    () => phaseArrivals(data.intakeRoutes ?? NO_ROUTES, definition),
-    [data.intakeRoutes, definition],
-  );
   const shownPhases = useMemo(() => shownBoardPhases(snapshot, definition.phases), [snapshot, definition.phases]);
   const targetStages = targetItemId
     ? stages
@@ -154,7 +127,6 @@ export function BoardContentRoot({
     targetItemId,
     targetReady: !targetItemId || targetListed,
   });
-  const [phaseCard] = useState(() => createHoverCardHandle<string>());
   const collapsedStages = useCollapsedStages(
     targetItemId && targetListed ? { itemId: targetItemId, stages: targetStages } : undefined,
   );
@@ -180,15 +152,7 @@ export function BoardContentRoot({
     return {
       stage,
       phaseKind: definition.id === DEFAULT_BOARD_ID ? undefined : stage.kind,
-      setup: (
-        <BoardPhaseSetup
-          handle={phaseCard}
-          boardId={definition.id}
-          phase={stage}
-          arriving={arrivals.get(stage.id)?.length ?? 0}
-          agents={data.agents}
-        />
-      ),
+      setup: setupFor(stage),
       taskCount,
       collapsed,
       groupOpen: collapsedStages.isStageOpen(stage.id),
@@ -295,29 +259,9 @@ export function BoardContentRoot({
         stages={stageViews}
         totalTaskCount={totalTaskCount}
         onDrop={drop}
-        toolbar={
-          <FactoryBoardViewControls
-            reviewsPullRequests={reviewsPullRequests}
-            view={boardView}
-            participants={participants}
-            availableLabels={availableLabels}
-            currentUserId={currentUserId}
-            filterSources={host.filterSources}
-            aside={
-              <div className="flex items-center gap-2">
-                {runQueue && <RunQueueIndicator boards={data.boards} queue={runQueue} />}
-                <ConfigureBoardButton boardId={definition.id} />
-              </div>
-            }
-          />
-        }
+        toolbar={<BoardContentToolbar definition={definition} request={request} host={host} data={data} />}
       />
-      <PhaseSetupHoverCard handle={phaseCard}>
-        {payload => {
-          const phase = definition.phases.find(candidate => candidate.id === payload);
-          return phase ? phaseSetup(phase) : null;
-        }}
-      </PhaseSetupHoverCard>
+      {hoverCard}
     </div>
   );
 }

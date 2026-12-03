@@ -25,6 +25,8 @@ export function LoadMoreSentinel({ hasNextPage, onLoadMore, loaded, label, loadi
   const [reading, setReading] = useState(false);
   // Held in a ref as well: the end coming into view and a click can land in the same render.
   const readingRef = useRef(false);
+  // The rows the list held when the last page was asked for while in view: in view, the next page waits for more.
+  const askedAt = useRef<number | undefined>(undefined);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -36,6 +38,7 @@ export function LoadMoreSentinel({ hasNextPage, onLoadMore, loaded, label, loadi
   const loadMore = () => {
     if (readingRef.current) return;
     readingRef.current = true;
+    askedAt.current = loaded;
     setReading(true);
     onLoadMore()
       .catch(() => {})
@@ -45,12 +48,18 @@ export function LoadMoreSentinel({ hasNextPage, onLoadMore, loaded, label, loadi
       });
   };
   const loadMoreWhileInView = useEffectEvent(() => {
-    if (hasNextPage) loadMore();
+    if (!inView) {
+      // Scrolled away and back, the end asks again.
+      askedAt.current = undefined;
+      return;
+    }
+    if (hasNextPage && askedAt.current !== loaded) loadMore();
   });
 
+  // Runs again once a page settles: the rows it added may have landed while it was still being read.
   useEffect(() => {
-    if (inView) loadMoreWhileInView();
-  }, [inView, loaded]);
+    loadMoreWhileInView();
+  }, [inView, loaded, reading]);
 
   if (!hasNextPage) return null;
 

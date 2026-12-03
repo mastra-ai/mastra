@@ -1,5 +1,3 @@
-import type { BoardCatalogResponse } from '@mastra/client-js';
-
 import type { PanelAgent, PanelModelPacks } from '..';
 import type { AvailableModelOption } from '../models/model-packs';
 
@@ -14,17 +12,6 @@ export interface PhaseRunners {
   modelPacks?: PanelModelPacks;
   /** The models a pack can name; the panel asks for them only on a code agent's working phase. */
   models?: readonly AvailableModelOption[];
-}
-
-/**
- * The packs the catalog lists, as the phase panel takes them. A host that lists no packs serves no phase models, so
- * the panel has no model row.
- */
-export function readyModelPacks({
-  modelPacks,
-  defaultModelPackId,
-}: Pick<BoardCatalogResponse, 'modelPacks' | 'defaultModelPackId'>): PanelModelPacks | undefined {
-  return modelPacks && { status: 'ready', packs: modelPacks, defaultPackId: defaultModelPackId ?? undefined };
 }
 
 /**

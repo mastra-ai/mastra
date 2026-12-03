@@ -60,11 +60,20 @@ const card = useHostSessionCard();
 After:
 
 ```tsx
+// In the host page
 const sessionCard = useSessionCard(factoryProjectId, sessionId, threadId);
 
-<CardSessionFrame sessionCard={sessionCard}>{children}</CardSessionFrame>;
+<CardSessionFrame sessionCard={sessionCard}>
+  <SessionTitle />
+</CardSessionFrame>;
 // or
-<SessionCardContext.Provider value={sessionCard}>{children}</SessionCardContext.Provider>;
+<SessionCardContext.Provider value={sessionCard}>
+  <SessionTitle />
+</SessionCardContext.Provider>;
 
-const card = useOpenSessionCard();
+// In a component rendered inside the frame or the provider
+function SessionTitle() {
+  const { item } = useOpenSessionCard();
+  return <h1>{item?.title}</h1>;
+}
 ```

@@ -1,4 +1,6 @@
-import { useCallback, useMemo, useRef } from 'react';
+import { useUnsavedEdits } from '@mastra/react/hooks/factory';
+import type { UnsavedEdits } from '@mastra/react/hooks/factory';
+import { useMemo } from 'react';
 import {
   BoardSettingsHostContext,
   isIntakeProvider,
@@ -6,7 +8,7 @@ import {
 } from '@mastra/playground-ui/domains/factory';
 import type { BoardLeaveRequest, BoardSettingsHost, IntakeProvider } from '@mastra/playground-ui/domains/factory';
 import type { ReactNode } from 'react';
-import { useBeforeUnload, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router';
 
 import { useFactorySkillsQuery } from '../../../hooks/useFactorySkills';
 import { useIntakeBindingsQuery } from '../../../hooks/useIntakeConfig';
@@ -25,11 +27,7 @@ import { newSkillPath, settingsSectionPath, skillPath } from '../../domains/sett
 import { HrefLink } from '../../ui/HrefLink';
 
 /** What `useBoardSettingsLeaveGuard` hands the board's canvas. */
-export interface BoardSettingsLeaveGuard {
-  /** The canvas's report of whether leaving now would lose edits. */
-  onDirtyChange: (dirty: boolean) => void;
-  /** Lets the next navigation through: a deleted board's page moves on with nothing left to save. */
-  release: () => void;
+export interface BoardSettingsLeaveGuard extends Pick<UnsavedEdits, 'onDirtyChange' | 'release'> {
   /** Set while a navigation away from unsaved edits is held. */
   leaveRequest: BoardLeaveRequest | undefined;
 }
@@ -39,27 +37,18 @@ export interface BoardSettingsLeaveGuard {
  * phases, rules and tests stays; leaving for routing counts as leaving.
  */
 export function useBoardSettingsLeaveGuard(boardId: string): BoardSettingsLeaveGuard {
-  const dirty = useRef(false);
+  const edits = useUnsavedEdits();
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    if (!dirty.current) return false;
+    if (!edits.isDirty()) return false;
     const factoryId = parseBoardConfigPath(currentLocation.pathname)?.factoryId;
     const next = parseBoardConfigPath(nextLocation.pathname);
     if (!next) return true;
     // Routing has no save bar, so leaving for it counts as leaving the board's settings.
     return next.factoryId !== factoryId || next.boardId !== boardId || next.intake === true;
   });
-  // Reloading or closing the tab would drop the edits too.
-  useBeforeUnload(event => {
-    if (dirty.current) event.preventDefault();
-  });
-  const onDirtyChange = useCallback((next: boolean) => {
-    dirty.current = next;
-  }, []);
   return {
-    onDirtyChange,
-    release: () => {
-      dirty.current = false;
-    },
+    onDirtyChange: edits.onDirtyChange,
+    release: edits.release,
     leaveRequest:
       blocker.state === 'blocked' ? { onStay: () => blocker.reset(), onLeave: () => blocker.proceed() } : undefined,
   };
