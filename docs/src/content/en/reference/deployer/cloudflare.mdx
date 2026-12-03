@@ -119,6 +119,16 @@ export const mastra = new Mastra({
 
 To skip minification for a single deployment, run `npx wrangler deploy --no-minify`.
 
+## Startup time
+
+Cloudflare gives a Worker 1 second of CPU time to start and rejects the deployment when startup takes longer. Use `zod` 4.5.0 or later, because earlier versions take longer to load and can push a Worker over that limit.
+
+A project created before `zod` 4.5.0 may still have an earlier version in its lockfile. Update it:
+
+```bash npm2yarn
+npm install zod@latest
+```
+
 ## Tool schema validation
 
 Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile JSON Schemas there. On Workers, Mastra validates tool schemas written as JSON Schema, and MCP tool input and output, with the `@cfworker/json-schema` interpreter instead. `CloudflareDeployer` sets this up for you. If you bundle a Worker yourself, Wrangler, the Cloudflare Vite plugin, and the `cf` CLI select the interpreter through the `workerd` export condition.
