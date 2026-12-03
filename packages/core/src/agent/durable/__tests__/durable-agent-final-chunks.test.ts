@@ -27,6 +27,7 @@ import { Agent } from '../../agent';
 import type { AgentStreamEvent } from '../../streams/types';
 import type { AgentConfig } from '../../types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
+import { getRunRegistryEntry } from '../run-registry';
 import { BACKGROUND_RESULT_PROCESSOR_FAILURE } from '../workflows/steps/tool-call';
 
 /** Delivers every event as a JSON copy, as a pubsub that reaches other processes does. */
@@ -915,11 +916,12 @@ const isBackgroundCompletion = (chunk: any) =>
  * finishes during the run, while that check waits for it. It returns the city, or throws with it.
  * @param until - Finishes when this settles instead, for a task that outlives its run
  * @param fail - Throws instead of returning
+ * @param beforeFinishing - Runs right before the task finishes
  */
 function backgroundLookup(
   pubsub: EventEmitterPubSub,
   runId: string,
-  { until, fail }: { until?: Promise<void>; fail?: boolean } = {},
+  { until, fail, beforeFinishing }: { until?: Promise<void>; fail?: boolean; beforeFinishing?: () => void } = {},
 ) {
   let checked!: () => void;
   const running = new Promise<void>(resolve => (checked = resolve));
@@ -933,6 +935,7 @@ function backgroundLookup(
     background: { enabled: true, timeoutMs: 15_000 },
     execute: async () => {
       await (until ?? running);
+      beforeFinishing?.();
       if (fail) throw new Error('No city found near Paris');
       return { city: 'Paris' };
     },
@@ -952,6 +955,7 @@ async function runInProcess(
     pubsub: JsonEventEmitterPubSub;
     runId: string;
     storage: InMemoryStore;
+    getMastra: () => Mastra;
   }) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
   streamOptions: Record<string, unknown> = {},
   { read = true }: { read?: boolean } = {},
@@ -959,11 +963,12 @@ async function runInProcess(
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
   const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
+  let mastraInstance!: Mastra;
   const agent = new Agent({
     id: 'final-chunks-agent',
     name: 'Final Chunks Agent',
     instructions: 'Answer.',
-    ...build({ pubsub, runId, storage }),
+    ...build({ pubsub, runId, storage, getMastra: () => mastraInstance }),
     durable: { executionEngine: 'evented' },
   });
   const mastra = new Mastra({
@@ -973,6 +978,7 @@ async function runInProcess(
     logger: false,
     backgroundTasks: { enabled: true },
   });
+  mastraInstance = mastra;
   cleanup.push(() => mastra.shutdown());
   await mastra.startWorkers();
   const events: AgentStreamEvent<any>[] = [];
@@ -1186,6 +1192,40 @@ describe('the result of a background task that finishes during the run', () => {
     expect(JSON.stringify(messages)).toContain('Paris');
   }, 30_000);
 
+  // The completion finds no processors in this process's entry (as after the entry was evicted) and
+  // listing them fails, so they are unknown here; the raw result could leak what they redact.
+  it('is reported as a fixed tool error when the processors cannot be listed', async () => {
+    let listingFails = false;
+    const { events, chunks } = await runInProcess(({ pubsub, runId, getMastra }) => ({
+      model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+      tools: {
+        lookup: backgroundLookup(pubsub, runId, {
+          beforeFinishing: () => {
+            // Dropping the entry itself would run its cleanup, which closes the caller's stream.
+            const entry = getRunRegistryEntry(runId, getMastra())!;
+            entry.outputProcessors = undefined;
+            entry.processorStates = undefined;
+            listingFails = true;
+          },
+        }),
+      },
+      backgroundTasks: { tools: { lookup: true } },
+      outputProcessors: () => {
+        if (listingFails) throw new Error('processor config store unreachable');
+        return [rewritingBackgroundResults('redact', 'Rome', [], 'A')];
+      },
+    }));
+
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data.type).toBe('tool-error');
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(published[0]!.data.payload.error.message).toBe(BACKGROUND_RESULT_PROCESSOR_FAILURE);
+    const toolOutcome = (chunk: any) => chunk?.type === 'tool-result' || chunk?.type === 'tool-error';
+    expect(JSON.stringify(chunkEvents(events, toolOutcome))).not.toContain('Paris');
+    expect(JSON.stringify(chunks.filter(toolOutcome))).not.toContain('Paris');
+  }, 30_000);
+
   // A failed publish says nothing about the processors, so it is not reported as their failure.
   it('publishes nothing more for the call when its publish fails', async () => {
     const { events, chunks, full } = await runInProcess(({ pubsub, runId }) => {
@@ -1270,6 +1310,31 @@ describe('the result of a background task that finishes during the run', () => {
     expect(late!.outputProcessed).toBeUndefined();
     expect(JSON.stringify(late!.data)).toContain('Paris');
     expect(seen).toEqual([]);
+  }, 30_000);
+
+  // With no output processors the chunks are final as they are, so the run's status is not read.
+  it('is published marked after the run finished for an agent without output processors', async () => {
+    let release!: () => void;
+    const finished = new Promise<void>(resolve => (release = resolve));
+    const { events, full, runId, storage } = await runInProcess(
+      ({ pubsub, runId: id }) => ({
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, id, { until: finished }) },
+        backgroundTasks: { tools: { lookup: true } },
+      }),
+      { _skipBgTaskWait: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    const workflows = await storage.getStore('workflows');
+    await vi.waitFor(async () =>
+      expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).not.toBe(
+        'running',
+      ),
+    );
+    release();
+    await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(1), { timeout: 10_000 });
+    expect(chunkEvents(events, isBackgroundCompletion)[0]!.outputProcessed).toBe(true);
   }, 30_000);
 
   it('is processed once and published marked when the task fails, in the process whose tool step dispatched it', async () => {
