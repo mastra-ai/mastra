@@ -1127,6 +1127,8 @@ describe('durable tool-call background task dispatch', () => {
           toolCallId: TOOL_CALL_ID,
         }),
       }),
+      // Final as produced: plain enqueues it past the output processors.
+      true,
     );
   });
 

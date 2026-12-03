@@ -363,7 +363,8 @@ class DurableChunkPublishError extends Error {
 }
 
 /**
- * Run a tool-result or tool-error chunk through the run's output processor
+ * Run a chunk plain passes through the output processors (tool results and
+ * errors, tool output, data a processToolResult hook writes) through the run's output processor
  * pipeline and emit it (or a tripwire when blocked) via pubsub. Returns the
  * processed chunk, or `null` if a processor blocked it. `onEmit` sees every
  * chunk emitted, including parts a processor stashed for reprocessing.
@@ -426,10 +427,12 @@ async function processChunkThroughOutputProcessors(
     emitChunk: async c => {
       if (pubsub) {
         // Mark chunks the processors ran on so the stream consumer doesn't run
-        // them again. Without a runner (no processors, or none in this process)
-        // the chunk goes out unmarked and the consumer processes it.
+        // them again, and chunks of a run whose processor list is empty here, which
+        // are final as they are. Only when this process could not learn the list does
+        // the chunk go out unmarked for the consumer to process.
+        const final = !!runner || registryEntry?.outputProcessors?.length === 0;
         try {
-          await emitChunkEvent(pubsub, runId, c, !!runner);
+          await emitChunkEvent(pubsub, runId, c, final || undefined);
         } catch (error) {
           throw new DurableChunkPublishError(error);
         }
@@ -873,6 +876,26 @@ export function createDurableToolCallStep() {
       const activeToolKey = toolKey ?? toolName;
       const isHiddenByActiveTools = effectiveActiveTools !== undefined && !effectiveActiveTools.includes(activeToolKey);
 
+      /**
+       * Publishes the error of a call that never ran (unknown tool, unparsable args). Plain commits it
+       * in its mapping step through the output processors, so it is processed here, where it is produced.
+       */
+      const publishUnrunToolError = async (error: unknown) => {
+        if (!pubsub) return;
+        await processChunkThroughOutputProcessors(
+          { type: 'tool-error', runId, from: ChunkFrom.AGENT, payload: { toolCallId, toolName, args, error } },
+          registryEntry,
+          requestContext,
+          pubsub,
+          runId,
+          initData.agentId,
+          logger,
+          undefined,
+          processorObservabilityContext,
+          collectProcessorDataPart,
+        );
+      };
+
       if (!tool || isHiddenByActiveTools) {
         const availableToolNames =
           effectiveActiveTools ??
@@ -885,17 +908,11 @@ export function createDurableToolCallStep() {
           name: 'ToolNotFoundError',
           message: `Tool "${toolName}" not found.${availableToolsStr}. Call tools by their exact name only — never add prefixes, namespaces, or colons.`,
         };
-        if (pubsub) {
-          await emitChunkEvent(pubsub, runId, {
-            type: 'tool-error',
-            runId,
-            from: ChunkFrom.AGENT,
-            payload: { toolCallId, toolName, args, error },
-          });
-        }
+        await publishUnrunToolError(error);
         return {
           ...typedInput,
           error,
+          ...(processorDataParts.length ? { processorDataParts } : {}),
         };
       }
 
@@ -906,15 +923,8 @@ export function createDurableToolCallStep() {
             `Tool "${toolName}" received invalid arguments — the provided JSON could not be parsed. Please provide valid JSON arguments.`,
           ),
         );
-        if (pubsub) {
-          await emitChunkEvent(pubsub, runId, {
-            type: 'tool-error',
-            runId,
-            from: ChunkFrom.AGENT,
-            payload: { toolCallId, toolName, args, error },
-          });
-        }
-        return { ...typedInput, error };
+        await publishUnrunToolError(error);
+        return { ...typedInput, error, ...(processorDataParts.length ? { processorDataParts } : {}) };
       }
 
       // Drop a `_background` override the resolved policy disallows (#31614, #31612) before the
@@ -1300,26 +1310,32 @@ export function createDurableToolCallStep() {
               logger: logger as any,
             },
           );
-          await emitChunkEvent(pubsub, runId, {
-            type: 'tool-call-resumed',
+          // Marked processed: plain enqueues the resume ack past the output processors.
+          await emitChunkEvent(
+            pubsub,
             runId,
-            from: ChunkFrom.AGENT,
-            payload: {
-              toolCallId: matchedEntry.toolCallId ?? toolCallId,
-              toolName: matchedEntry.toolName ?? toolName,
-              kind: type,
-              args: displayed.payload.args,
-              ...(typeof matchedEntry.delegatedToolCallId === 'string'
-                ? { delegatedToolCallId: matchedEntry.delegatedToolCallId }
-                : {}),
-              ...(typeof matchedEntry.delegatedToolName === 'string'
-                ? { delegatedToolName: matchedEntry.delegatedToolName }
-                : {}),
-              ...(type === 'suspension' ? { suspendPayload: (displayed.payload as any).suspendPayload } : {}),
-              resumeSchema: displayed.payload.resumeSchema,
+            {
+              type: 'tool-call-resumed',
+              runId,
+              from: ChunkFrom.AGENT,
+              payload: {
+                toolCallId: matchedEntry.toolCallId ?? toolCallId,
+                toolName: matchedEntry.toolName ?? toolName,
+                kind: type,
+                args: displayed.payload.args,
+                ...(typeof matchedEntry.delegatedToolCallId === 'string'
+                  ? { delegatedToolCallId: matchedEntry.delegatedToolCallId }
+                  : {}),
+                ...(typeof matchedEntry.delegatedToolName === 'string'
+                  ? { delegatedToolName: matchedEntry.delegatedToolName }
+                  : {}),
+                ...(type === 'suspension' ? { suspendPayload: (displayed.payload as any).suspendPayload } : {}),
+                resumeSchema: displayed.payload.resumeSchema,
+              },
+              ...(displayed.metadata ? { metadata: displayed.metadata } : {}),
             },
-            ...(displayed.metadata ? { metadata: displayed.metadata } : {}),
-          });
+            true,
+          );
         }
       };
 
@@ -1743,7 +1759,19 @@ export function createDurableToolCallStep() {
                 messageId: dataPart.messageId,
               });
             }
-            await emitChunkEvent(pubsub, runId, chunk as ChunkType);
+            // Plain sends what a tool writes through outputWriter, which runs the output processors.
+            await processChunkThroughOutputProcessors(
+              chunk as ChunkType,
+              registryEntry,
+              requestContext,
+              pubsub,
+              runId,
+              initData.agentId,
+              logger,
+              messageList,
+              processorObservabilityContext,
+              collectProcessorDataPart,
+            );
           }
         : undefined;
 
@@ -2711,6 +2739,19 @@ export function createDurableToolCallStep() {
                       data: { type: string; data?: unknown; transient?: boolean },
                       writerOptions?: { messageId?: string },
                     ) => {
+                      // Plain routes this hook's data through outputWriter, which runs the output processors.
+                      await processChunkThroughOutputProcessors(
+                        data as ChunkType,
+                        registryEntry,
+                        requestContext,
+                        pubsub,
+                        runId,
+                        initData.agentId,
+                        logger,
+                        messageList,
+                        processorObservabilityContext,
+                        collectProcessorDataPart,
+                      );
                       if (data.type.startsWith('data-') && !data.transient) {
                         collectProcessorDataPart({
                           type: data.type,
@@ -2718,7 +2759,6 @@ export function createDurableToolCallStep() {
                           messageId: writerOptions?.messageId,
                         });
                       }
-                      await emitChunkEvent(pubsub, runId, data as ChunkType);
                     },
                   }
                 : undefined,
