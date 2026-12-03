@@ -20,7 +20,8 @@ export function CardDraftPanelOverview({
   const lookup = useWorkItemSessionRepositoryQuery(factoryId, item);
   if (factory.isPending || lookup.isPending) return <CardDraftOverview.Skeleton />;
 
-  const resolved = lookup.data?.status === 'resolved' ? lookup.data : undefined;
+  // A lookup for an earlier version of the card is not this card's repository; the start ignores it too.
+  const resolved = !lookup.isPlaceholderData && lookup.data?.status === 'resolved' ? lookup.data : undefined;
   const failure = factory.error ?? lookup.error;
   return (
     <CardDraftOverview
