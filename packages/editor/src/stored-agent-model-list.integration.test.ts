@@ -9,7 +9,6 @@ import { MastraEditor } from './index';
 
 const PRIMARY = 'gpt-6-luna';
 const FALLBACK = 'gpt-6.2-sol';
-const EDITED = 'gpt-5-mini';
 const FALLBACK_REPLY = 'answered by the fallback model';
 
 const entry = (modelId: string, rest: Partial<StorageModelListEntry> = {}): StorageModelListEntry => ({
@@ -94,16 +93,14 @@ describe('stored agent with a model list', () => {
     expect(modelsTried()).toEqual([FALLBACK]);
   });
 
-  // Studio's stored agent form edits the single model and sends the list back unchanged.
-  it('runs the model an edit saved without the list ahead of that list', async () => {
-    llm.on({ model: EDITED }, { content: FALLBACK_REPLY });
-    const editor = await saveStoredAgent([entry(PRIMARY), entry(FALLBACK)]);
+  // Studio reorders the list and sends the single model back unchanged.
+  it('runs a reordered list in its saved order', async () => {
+    llm.on({ model: FALLBACK }, { content: FALLBACK_REPLY });
+    const agent = await storedAgent([entry(FALLBACK), entry(PRIMARY)], { provider: 'openai', name: PRIMARY });
 
-    const agent = await editor.agent.update({ id: 'release-notes', model: { provider: 'openai', name: EDITED } });
-    const result = await agent.generate('Summarize the release.');
+    await agent.generate('Summarize the release.');
 
-    expect(result.text).toBe(FALLBACK_REPLY);
-    expect(modelsTried()).toEqual([EDITED]);
+    expect(modelsTried()).toEqual([FALLBACK]);
   });
 
   it('keeps choosing a conditional model from the request context', async () => {

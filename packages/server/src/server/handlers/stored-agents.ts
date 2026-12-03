@@ -1,4 +1,9 @@
-import type { StorageCreateAgentInput, StorageUpdateAgentInput } from '@mastra/core/storage';
+import type {
+  StorageCreateAgentInput,
+  StorageModelConfig,
+  StorageModelListEntry,
+  StorageUpdateAgentInput,
+} from '@mastra/core/storage';
 import type { z } from 'zod/v4';
 
 import { HTTPException } from '../http-exception';
@@ -145,6 +150,49 @@ function getCodeAgentOwnership(editorConfig: unknown): {
 type StoredTools = z.infer<typeof updateStoredAgentBodySchema>['tools'];
 
 /** Keep description overrides from changing tool availability or conditional rules. */
+type SavedModelFields = Pick<StorageUpdateAgentInput, 'model' | 'modelList'>;
+
+const modelListEntryRef = (entry: StorageModelListEntry) => `${entry.provider}/${entry.modelId}`;
+
+function staticModel(model: SavedModelFields['model']): StorageModelConfig | undefined {
+  return model && !Array.isArray(model) ? model : undefined;
+}
+
+/**
+ * A record-only agent runs its saved list, so its saved model and the list's first entry must name the same model.
+ * Studio sends both on every save; whichever one this update changed wins. A reorder moves the model, and a model
+ * edit moves that model to the front of the list.
+ */
+function alignModelWithList(update: SavedModelFields, saved: SavedModelFields): SavedModelFields {
+  if (update.model === undefined && update.modelList === undefined) return update;
+  const model = staticModel(update.model ?? saved.model);
+  const list = update.modelList ?? saved.modelList;
+  const head = list?.[0];
+  if (!model || !list || !head) return update;
+  const modelRef = `${model.provider}/${model.name}`;
+  if (modelRef === modelListEntryRef(head)) return update;
+
+  const savedHead = saved.modelList?.[0];
+  const savedModel = staticModel(saved.model);
+  const listHeadChanged =
+    update.modelList !== undefined && (!savedHead || modelListEntryRef(head) !== modelListEntryRef(savedHead));
+  const modelChanged =
+    update.model !== undefined && (!savedModel || modelRef !== `${savedModel.provider}/${savedModel.name}`);
+  if (listHeadChanged || !modelChanged) {
+    return { ...update, model: { ...model, provider: head.provider, name: head.modelId } };
+  }
+
+  const entry = list.find(candidate => modelListEntryRef(candidate) === modelRef);
+  const lead = entry ?? {
+    id: crypto.randomUUID(),
+    provider: model.provider,
+    modelId: model.name,
+    enabled: true,
+    maxRetries: head.maxRetries,
+  };
+  return { ...update, modelList: [lead, ...list.filter(candidate => candidate !== entry)] };
+}
+
 function toolDescriptionsOnly(tools: StoredTools): StoredTools {
   const descriptions = (value: z.infer<typeof toolsConfigSchema>) =>
     Object.fromEntries(
@@ -946,6 +994,11 @@ export const UPDATE_STORED_AGENT_ROUTE: ServerRoute<
           mcpClients = undefined;
           toolProviders = undefined;
         }
+      }
+
+      if (!isCodeBackedAgent(codeAgentForUpdate) && (model !== undefined || modelList !== undefined)) {
+        const saved = await agentsStore.getByIdResolved(storedAgentId, { status: 'draft' });
+        ({ model, modelList } = alignModelWithList({ model, modelList }, saved ?? {}));
       }
 
       if (shouldValidateStoredInstructions) {
