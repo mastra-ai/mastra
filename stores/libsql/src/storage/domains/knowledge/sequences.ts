@@ -634,7 +634,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     deletedBefore: Date;
     limit: number;
   }): Promise<KnowledgeSequencePurgeResult> {
-    const { KnowledgeSequencePurgeRefusedError } = await loadCore();
+    const { checkKnowledgeSequencePurge, KnowledgeSequencePurgeRefusedError } = await loadCore();
+    checkKnowledgeSequencePurge(input);
     return this.#transaction(async tx => {
       const page = await this.#page(tx, input.sequenceId);
       if (page && !(page.deletedAt !== null && page.deletedAt < input.deletedBefore.getTime())) {

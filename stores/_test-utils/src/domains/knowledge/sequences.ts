@@ -327,6 +327,27 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       expect(await get('all')).toBeNull();
     });
 
+    it('refuses a purge with an invalid cutoff or batch size, and purges nothing', async () => {
+      const { store, item, sequences, page } = await setup();
+      await item('1', 0);
+      await item('2', 1);
+      await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+      const cutoff = new Date(Date.now() + 60_000);
+      for (const input of [
+        { deletedBefore: new Date(Number.NaN), limit: 2 },
+        { deletedBefore: cutoff, limit: 0 },
+        { deletedBefore: cutoff, limit: -1 },
+        { deletedBefore: cutoff, limit: 1.5 },
+        { deletedBefore: cutoff, limit: Number.NaN },
+      ]) {
+        await expect(sequences.purgeItems({ sequenceId: page.id, ...input })).rejects.toBeInstanceOf(RangeError);
+      }
+      // Both items are still stored: the first valid purge removes them.
+      const purged = await sequences.purgeItems({ sequenceId: page.id, deletedBefore: cutoff, limit: 10 });
+      expect(purged.purgedIds).toHaveLength(2);
+      expect(purged.done).toBe(true);
+    });
+
     it('purges a deleted sequence in bounded batches, and refuses a live one or one deleted after the cutoff', async () => {
       const { store, item, sequences, page } = await setup();
       for (let minute = 0; minute < 5; minute++) await item(`m${minute}`, minute);

@@ -6,6 +6,7 @@ import {
   checkKnowledgeSequenceLightItem,
   checkKnowledgeSequenceMark,
   checkKnowledgeSequenceItemInput,
+  checkKnowledgeSequencePurge,
   checkKnowledgeSequenceReadLimit,
   decodeKnowledgeSequenceCursor,
   encodeKnowledgeSequenceCursor,
@@ -484,6 +485,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     deletedBefore: Date;
     limit: number;
   }): Promise<KnowledgeSequencePurgeResult> {
+    checkKnowledgeSequencePurge(input);
     const found = this.lookup(input.sequenceId);
     const deletedAt = found?.page.deletedAt;
     if (found && (!deletedAt || deletedAt.getTime() >= input.deletedBefore.getTime())) {

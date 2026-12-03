@@ -686,6 +686,16 @@ export function checkKnowledgeSequenceReadLimit(limit: number): void {
   }
 }
 
+/** Refuses (RangeError) a purge whose cutoff is not a valid date or whose batch is not a positive whole number. */
+export function checkKnowledgeSequencePurge(input: { deletedBefore: Date; limit: number }): void {
+  if (!(input.deletedBefore instanceof Date) || Number.isNaN(input.deletedBefore.getTime())) {
+    throw new RangeError('A sequence purge takes a valid deletedBefore date.');
+  }
+  if (!Number.isSafeInteger(input.limit) || input.limit < 1) {
+    throw new RangeError('A sequence purge takes a limit of 1 or more.');
+  }
+}
+
 /**
  * The key a new or moved item takes on a `position` sequence. `neighbour(externalId, side)` returns
  * that item's position and the position next to it on `side`, skipping the item being written, or

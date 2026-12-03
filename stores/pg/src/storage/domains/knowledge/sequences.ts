@@ -583,7 +583,8 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     deletedBefore: Date;
     limit: number;
   }): Promise<KnowledgeSequencePurgeResult> {
-    const { KnowledgeSequencePurgeRefusedError } = await loadCore();
+    const { checkKnowledgeSequencePurge, KnowledgeSequencePurgeRefusedError } = await loadCore();
+    checkKnowledgeSequencePurge(input);
     return this.#client.tx(async tx => {
       const page = await tx.oneOrNone(`SELECT "deletedAt" FROM ${this.#t.pages} WHERE "id" = $1`, [input.sequenceId]);
       if (page && !(page.deletedAt && new Date(page.deletedAt).getTime() < input.deletedBefore.getTime())) {
