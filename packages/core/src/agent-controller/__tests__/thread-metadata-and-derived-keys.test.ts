@@ -91,9 +91,17 @@ describe('AgentController thread metadata and host-declared threadDerivedStateKe
     expect(startupRow?.metadata?.ownerId).toBe('owner-1');
     expect(session.state.get().memoryScope).toBe('thread');
 
-    // thread.create({ metadata }) saves explicit metadata atomically on the new row and hydrates state.
+    // thread.create({ metadata }) saves explicit metadata atomically on the new row and hydrates state,
+    // without attaching internal bookkeeping like currentModelId to the emitted thread_created payload.
+    const createdEvents: Array<{ id: string; metadata?: Record<string, unknown> }> = [];
+    const unsubCreated = session.subscribe(event => {
+      if (event.type === 'thread_created') createdEvents.push(event.thread);
+    });
     defaultScope = undefined;
     const explicit = await session.thread.create({ metadata: { memoryScope: 'thread', customTag: 'from-create' } });
+    unsubCreated();
+    expect(createdEvents).toEqual([expect.objectContaining({ id: explicit.id })]);
+    expect(createdEvents[0]?.metadata).toBeUndefined();
     const explicitRow = await controller.queryThreadById({ threadId: explicit.id });
     expect(explicitRow?.metadata?.memoryScope).toBe('thread');
     expect(explicitRow?.metadata?.customTag).toBe('from-create');

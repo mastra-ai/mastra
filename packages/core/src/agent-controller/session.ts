@@ -1201,10 +1201,6 @@ export class SessionThread {
     this.cleanupSubscription();
     this.#set({ threadId: thread.id, preserveStartupSelection, seedPreferences: seededPreferences });
 
-    if (Object.keys(metadata).length > 0) {
-      thread.metadata = { ...metadata };
-    }
-
     if (modelId) {
       session.model.set({ modelId });
     }
