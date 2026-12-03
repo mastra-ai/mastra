@@ -1,6 +1,18 @@
+import type { InstalledBoardInfo, WorkItem } from '@mastra/client-js';
+
 import { createContext, useContext } from 'react';
 
-import type { SessionCardState } from '../session/thread/chat/context/SessionHostContext';
+/** The card the open thread works on, with the session's other cards and the boards they sit on. */
+export interface SessionCardState {
+  item: WorkItem | undefined;
+  sessionItems: readonly WorkItem[];
+  board: InstalledBoardInfo | undefined;
+  boards: readonly InstalledBoardInfo[] | undefined;
+  loading: boolean;
+  failed: boolean;
+  boardsLoading: boolean;
+  boardsFailed: boolean;
+}
 
 /** A thread with no card. */
 export const NO_SESSION_CARD: SessionCardState = {

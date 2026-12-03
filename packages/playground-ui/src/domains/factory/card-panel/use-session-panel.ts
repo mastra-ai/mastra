@@ -1,47 +1,35 @@
-import type { ChangeRequestProvider, PullRequestSubscription } from '@internal/factory-contract';
+import type { ChangeRequestProvider, LinkedRepositoryPayload, PullRequestSubscription } from '@mastra/client-js';
+import { useContext } from 'react';
 
-import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
-import type { SessionRepositoryState } from '../session/thread/chat/context/SessionHostContext';
-import { useChatSessionContext } from '../session/thread/chat/context/useChatSessionContext';
+import { CardPanelHostContext } from './card-panel-host';
 
-const NO_SESSION_REPOSITORY: SessionRepositoryState = {
-  repository: undefined,
-  provider: 'github',
-  loading: false,
-  failed: false,
-};
-const NO_SUBSCRIPTIONS: PullRequestSubscription[] = [];
-const NO_QUERY = { data: undefined, isPending: false, isLoadingError: false };
-
-const noSessionRepository = () => NO_SESSION_REPOSITORY;
-const noPullRequestSubscriptions = () => NO_QUERY;
-
-/** The repository the open session works in, from the host. */
-export function useHostSessionRepository(): SessionRepositoryState {
-  const use = useSessionHost().data.useSessionRepository ?? noSessionRepository;
-  return use();
+/** The repository the open session works in, as the host read it. */
+export interface SessionRepositoryState {
+  repository: LinkedRepositoryPayload | undefined;
+  provider: ChangeRequestProvider;
+  loading: boolean;
+  failed: boolean;
 }
 
-export function useThreadSubscriptions(
-  threadId: string | undefined,
-  enabled: boolean,
-  provider: ChangeRequestProvider = 'github',
-) {
-  const { sessionId } = useChatSessionContext();
-  const usePullRequestSubscriptions = useSessionHost().data.pullRequestSubscriptions?.use ?? noPullRequestSubscriptions;
-  const active = enabled && Boolean(threadId);
-  const query = usePullRequestSubscriptions(sessionId, threadId, provider, active);
-  return {
-    subscriptions: query.data ?? NO_SUBSCRIPTIONS,
-    pending: active && query.isPending,
-    failed: active && query.isLoadingError,
-  };
+/** The pull requests the open thread follows, as the host read them. */
+export interface ThreadSubscriptionsState {
+  subscriptions: PullRequestSubscription[];
+  pending: boolean;
+  failed: boolean;
 }
 
 /** The open session's repository and the pull requests its thread follows. */
-export function useSessionSubscriptions() {
-  const { threadId } = useSessionHost();
-  const session = useHostSessionRepository();
-  const links = useThreadSubscriptions(threadId, session.repository !== undefined, session.provider);
-  return { session, links };
+export interface SessionSubscriptions {
+  session: SessionRepositoryState;
+  links: ThreadSubscriptionsState;
+}
+
+const NO_SESSION_SUBSCRIPTIONS: SessionSubscriptions = {
+  session: { repository: undefined, provider: 'github', loading: false, failed: false },
+  links: { subscriptions: [], pending: false, failed: false },
+};
+
+/** The open session's repository and the pull requests its thread follows, from the card panel's host. */
+export function useSessionSubscriptions(): SessionSubscriptions {
+  return useContext(CardPanelHostContext)?.sessionSubscriptions ?? NO_SESSION_SUBSCRIPTIONS;
 }

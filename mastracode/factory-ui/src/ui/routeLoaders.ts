@@ -23,6 +23,8 @@ import {
   workItemQueryOptions,
   workItemSessionRepositoryQueryOptions,
   workItemStartersQueryOptions,
+  pullRequestSubscriptionsQueryOptions,
+  voiceSettingsQueryOptions,
 } from '@mastra/react/hooks/factory';
 import { factoryProjectQueryOptions } from '../hooks/useFactoryDefaultModel';
 import { gitLabStatusQueryOptions } from '../hooks/useGitLabData';
@@ -47,7 +49,6 @@ import { parseBoardConfigPath } from './domains/boardConfig/boardConfigPaths';
 import { linkedSessionRepository } from './domains/factory/hooks/useSessionRepository';
 import { activityDepth, DEFAULT_ACTIVITY_PERIOD } from './domains/factory/periodActivity';
 import { ruleDecisionGroup } from './domains/factory/ruleDecisionGroups';
-import { pullRequestSubscriptionsQuery } from './domains/factory/services/githubSubscriptions';
 import { isSettingsPath } from './domains/settings/hooks/useSettingsOpen';
 import { readPinnedSessions } from './domains/workspaces/hooks/usePinnedSessions';
 import { readSessionFilters } from './domains/workspaces/hooks/useSessionFilters';
@@ -216,6 +217,9 @@ export const prefetchComposer: Prefetch = ({ queryClient, api }, { params }) => 
   void queryClient.query(factoryProjectQueryOptions(api.baseUrl, factoryId)).catch(noop);
   void queryClient.query(defaultModelQueryOptions(api.mastra.getFactoryWeb())).catch(noop);
   void queryClient.query(providersQueryOptions(api.mastra.getFactoryWeb())).catch(noop);
+  void queryClient
+    .query({ ...voiceSettingsQueryOptions(api.mastra.getFactoryWeb(), factoryId), ...CACHED_UNLESS_INVALIDATED })
+    .catch(noop);
 };
 
 /** A draft offers starters counted off the board, and the board's activity, around the composer. */
@@ -287,6 +291,14 @@ export const prefetchSessionFrame: Prefetch = (services, { params, request }) =>
   const sessionId = params.sessionId ?? threadId;
   if (!factoryId || !sessionId || !threadId) return;
   prefetchThreadHistory(services, request, params.sessionId, sessionId, threadId);
+  // Every session page reads the project's model settings (`factoryProject`, for the model scope)
+  // and the composer's voice settings.
+  void queryClient
+    .query({ ...factoryProjectQueryOptions(api.baseUrl, factoryId), ...CACHED_UNLESS_INVALIDATED })
+    .catch(noop);
+  void queryClient
+    .query({ ...voiceSettingsQueryOptions(api.mastra.getFactoryWeb(), factoryId), ...CACHED_UNLESS_INVALIDATED })
+    .catch(noop);
   const cardReads = params.sessionId
     ? [
         queryClient
@@ -354,7 +366,7 @@ async function prefetchSessionSubscriptions(
   if (!repository) return;
   await queryClient
     .query({
-      ...pullRequestSubscriptionsQuery(api.baseUrl, sessionId, threadId, provider, true),
+      ...pullRequestSubscriptionsQueryOptions(api.mastra.getFactoryWeb(), sessionId, threadId, provider),
       ...CACHED_UNLESS_INVALIDATED,
     })
     .catch(noop);

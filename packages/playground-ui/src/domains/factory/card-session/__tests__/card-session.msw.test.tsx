@@ -9,7 +9,6 @@ import type {
   SessionActivityResponse,
 } from '@mastra/client-js';
 import { useDraftCard, useSessionCard } from '@mastra/react/hooks/factory';
-import { skipToken, useQuery } from '@tanstack/react-query';
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
@@ -81,24 +80,9 @@ const card: WireCard = {
   updatedAt: '2026-11-27T00:00:00.000Z',
 };
 
-function useStaticQuery<T>(key: string, data: T) {
-  return useQuery({ queryKey: ['test-host', key], queryFn: () => data });
-}
-
-/** Host data the host doesn't have: never fetched, so never an error. */
-function useAbsentQuery<T>(key: string) {
-  return useQuery<T | undefined>({ queryKey: ['test-host', key], queryFn: skipToken });
-}
-
 // A host with no repository, no pull request subscriptions and no project record, as a managed app.
 const data: SessionHostData = {
-  useProject: () => useAbsentQuery('project'),
-  useProjects: () => useStaticQuery('projects', []),
-  useProjectSettings: () => useAbsentQuery('settings'),
-  useViewer: () => useStaticQuery('viewer', { authEnabled: false }),
-  useUserSession: () =>
-    useQuery({ queryKey: ['test-host', 'session'], queryFn: () => Promise.reject(new Error('none')), enabled: false }),
-  useSessionList: () => useStaticQuery('sessions', { workspaces: [], userSessions: [] }),
+  viewer: { authEnabled: false },
   createUserSession: () => Promise.reject(new Error('not used')),
   answerParkedApproval: () => Promise.resolve(),
   onSessionTitleChanged: () => Promise.resolve(),

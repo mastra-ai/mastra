@@ -1,9 +1,8 @@
-import { useQuery } from '@tanstack/react-query';
 import { waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { PullRequestSubscription, WorkItem } from '@internal/factory-contract';
+import type { WorkItem } from '@internal/factory-contract';
 import { SessionCardContext } from '@mastra/playground-ui/domains/factory/card-panel/session-card-context';
 import { PageTitle } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/PageTitle';
 import { ChatSessionActionsContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionActionsContext';
@@ -14,9 +13,7 @@ import {
   SessionHostContext,
   useSessionHost,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
-import type { SessionHostData } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
-import { renderHookWithProviders, renderWithProviders } from '../../../../../../e2e/ui/render';
-import { useThreadSubscriptions } from '../../hooks/useThreadSubscriptions';
+import { renderWithProviders } from '../../../../../../e2e/ui/render';
 
 const THREAD_ID = 'thread-1';
 const THREADS = { list: [{ id: THREAD_ID, title: 'Fix login' }] };
@@ -67,30 +64,11 @@ const CARD: WorkItem = {
   updatedAt: '2026-09-08T12:00:00Z',
 };
 
-const SUBSCRIPTION: PullRequestSubscription = {
-  id: 'sub-1',
-  repoFullName: 'mastra-ai/mastra',
-  pullRequestNumber: 7,
-  status: 'open',
-  url: 'https://github.com/mastra-ai/mastra/pull/7',
-};
-
-type OptionalData = Partial<Pick<SessionHostData, 'pullRequestSubscriptions'>>;
-
 /** Re-provides the session host and actions with only the given optional capabilities. */
-function Host({
-  data,
-  threads,
-  children,
-}: {
-  data: OptionalData;
-  threads?: ChatSessionActionsApi['threads'];
-  children: ReactNode;
-}) {
+function Host({ threads, children }: { threads?: ChatSessionActionsApi['threads']; children: ReactNode }) {
   const host = useSessionHost();
-  const { pullRequestSubscriptions: _subscriptions, ...required } = host.data;
   return (
-    <SessionHostContext.Provider value={{ ...host, threadId: THREAD_ID, data: { ...required, ...data } }}>
+    <SessionHostContext.Provider value={{ ...host, threadId: THREAD_ID }}>
       <ChatSessionContext.Provider value={SESSION}>
         <ChatSessionActionsContext.Provider value={{ ...ACTIONS, threads }}>
           {children}
@@ -100,13 +78,9 @@ function Host({
   );
 }
 
-function useSubscriptionsQuery() {
-  return useQuery({ queryKey: ['test-subscriptions'], queryFn: async () => [SUBSCRIPTION] });
-}
-
 function renderTitle(threads?: ChatSessionActionsApi['threads'], item?: WorkItem) {
   return renderWithProviders(
-    <Host data={{}} threads={threads}>
+    <Host threads={threads}>
       <SessionCardContext.Provider
         value={{
           item,
@@ -123,12 +97,6 @@ function renderTitle(threads?: ChatSessionActionsApi['threads'], item?: WorkItem
       </SessionCardContext.Provider>
     </Host>,
   );
-}
-
-function renderSubscriptions(data: OptionalData) {
-  return renderHookWithProviders(() => useThreadSubscriptions(THREAD_ID, true), {
-    inner: ({ children }) => <Host data={data}>{children}</Host>,
-  });
 }
 
 afterEach(() => {
@@ -154,17 +122,5 @@ describe('Session host without optional capabilities', () => {
   it('falls back to the thread title when the thread has no card', async () => {
     renderTitle(THREADS);
     await waitFor(() => expect(document.title).toBe('Fix login | Mastra Factory'));
-  });
-
-  it('reads pull-request subscriptions when the host has them', async () => {
-    const { result } = renderSubscriptions({
-      pullRequestSubscriptions: { use: useSubscriptionsQuery, invalidate: () => {} },
-    });
-    await waitFor(() => expect(result.current.subscriptions).toEqual([SUBSCRIPTION]));
-  });
-
-  it('reports no pull-request subscriptions when the host has none', () => {
-    const { result } = renderSubscriptions({});
-    expect(result.current).toEqual({ subscriptions: [], pending: false, failed: false });
   });
 });

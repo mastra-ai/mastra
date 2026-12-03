@@ -1,6 +1,3 @@
-import { factoryWebKeys } from '@mastra/react/hooks/factory';
-import { hashKey, useQueryClient } from '@tanstack/react-query';
-
 import { useEffect, useRef } from 'react';
 import { toolFromInvocationPart } from '../chat/components/transcript-parts';
 import type { TimelineEntry } from '../chat/services/transcript';
@@ -39,18 +36,15 @@ function finishedFileChanges(transcript: readonly TimelineEntry[]): string[] {
 }
 
 /**
- * Mark the Files tab's folders and open file stale whenever a tool that can
- * change files finishes, so what's on screen refetches (and anything else
- * refetches when next shown). Tool calls already in the transcript on mount
- * don't count: the first fetch is already fresh. The file index lists every
- * path in one read, so even on screen it only goes stale, and is read again
- * when the viewer next reaches for Go to file.
+ * Calls `onChanged` with the workspace whenever a tool that can change files
+ * finishes, so the host can mark what the Files tab shows stale. Tool calls
+ * already in the transcript on mount don't count: the first read is already fresh.
  */
-export function useRefreshWorkspaceFilesOnToolCalls(
+export function useOnWorkspaceFilesChanged(
   workspacePath: string | undefined,
   transcript: readonly TimelineEntry[],
+  onChanged: ((workspacePath: string) => void) | undefined,
 ) {
-  const queryClient = useQueryClient();
   const seen = useRef<{ workspacePath: string | undefined; ids: Set<string> } | undefined>(undefined);
 
   useEffect(() => {
@@ -59,15 +53,6 @@ export function useRefreshWorkspaceFilesOnToolCalls(
     seen.current = { workspacePath, ids: new Set(ids) };
     if (!workspacePath || previous?.workspacePath !== workspacePath) return;
     if (!ids.some(id => !previous.ids.has(id))) return;
-    const fileIndex = hashKey(factoryWebKeys.workspaceFileIndex(workspacePath));
-    void queryClient.invalidateQueries({
-      queryKey: factoryWebKeys.workspaceTreeScope(workspacePath),
-      predicate: query => query.queryHash !== fileIndex,
-    });
-    void queryClient.invalidateQueries({
-      queryKey: factoryWebKeys.workspaceFileIndex(workspacePath),
-      refetchType: 'none',
-    });
-    void queryClient.invalidateQueries({ queryKey: factoryWebKeys.workspaceFileScope(workspacePath) });
-  }, [queryClient, transcript, workspacePath]);
+    onChanged?.(workspacePath);
+  }, [onChanged, transcript, workspacePath]);
 }
