@@ -316,6 +316,44 @@ describeForAllEngines(
       expect(result.saved).toEqual([]);
     });
 
+    // A fallback takes the place of an answer that does not validate. When processOutputStep then
+    // rejects the answer, the durable engines publish no fallback either.
+    it('publishes no fallback for a blocked answer on the durable engines (COR-1709)', async () => {
+      const result = await runRejectedAnswer({
+        content: 'not json',
+        structuredOutput: {
+          schema: z.object({ city: z.string() }),
+          errorStrategy: 'fallback',
+          fallbackValue: { city: 'unknown' },
+        },
+        outputProcessors: [rejectEveryAnswer()],
+      });
+
+      expect(result.frames).toEqual(rejectedFrames(['unknown', 'step-finish:tripwire', 'finish:tripwire'], 'unknown'));
+      expect(result.finishReason).toBe('tripwire');
+      expect(result.object).toEqual(isDurable ? undefined : { city: 'unknown' });
+      expect(result.saved).toEqual([]);
+    });
+
+    // processLLMResponse runs after the model stream too, and its tripwire ends the run before
+    // processOutputStep. The durable engines publish no result for that answer either.
+    it('publishes no object for an answer processLLMResponse blocks on the durable engines (COR-1709)', async () => {
+      const result = await runRejectedAnswer({
+        inputProcessors: [
+          {
+            id: 'reject-response',
+            processLLMResponse: async ({ abort }) => {
+              abort('Response rejected');
+            },
+          },
+        ],
+      });
+
+      expect(result.frames).toEqual(rejectedFrames(['Lyon', 'tripwire'], 'Lyon'));
+      expect(result.object).toBeUndefined();
+      expect(result.saved).toEqual([]);
+    });
+
     // COR-1547: each model attempt builds its own object. An attempt whose stream fails after part of
     // the answer must leave nothing of that part in the object the retried attempt produces. Only the
     // durable engines retry the same model after a mid-stream error; plain does not, so it is skipped.
