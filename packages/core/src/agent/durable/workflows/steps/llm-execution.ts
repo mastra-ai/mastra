@@ -93,7 +93,7 @@ import {
   getStepSegment,
   markRunActive,
 } from '../../run-registry';
-import { segmentCallOutputProcessors, segmentSpanData } from '../../segment-spans';
+import { segmentSpanData } from '../../segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, durableRunSignalsStore, storedSignalDrain } from '../../stored-signal-drain';
 import {
   createStepStartChunk,

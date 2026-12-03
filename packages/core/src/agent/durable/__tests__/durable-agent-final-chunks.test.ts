@@ -505,7 +505,7 @@ describe('a worker that finishes a run it cannot rebuild the processors of', () 
   // Review Q1, path 3: finalize swallowed a failed rebuild and finished without processOutputResult,
   // sending its chunks unprocessed. A answers in its only model step, so finalize on B is the first
   // step there that needs the processors.
-  it('fails the run with DurableProcessorRebuildError', async () => {
+  it("ends the caller's stream with the rebuild error instead of a finish", async () => {
     const modelCalls: string[] = [];
     const seen: Array<{ host: string; type: string }> = [];
     const { chunks } = await runOnWorker((host, gate) => ({
