@@ -236,6 +236,53 @@ describe('agent-controller experiment target', () => {
     expect(model.doStreamCalls).toHaveLength(0);
   });
 
+  it("authorizes the session on the caller's context and gives the item's context only to the run", async () => {
+    const model = streamModel([
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: 'Done.' },
+      { type: 'text-end', id: 't' },
+      { type: 'finish', finishReason: 'stop', usage },
+    ]);
+    const runTickets: unknown[] = [];
+    const agent = new Agent({
+      id: 'code-agent',
+      name: 'code-agent',
+      instructions: ({ requestContext }) => {
+        runTickets.push(requestContext.get('ticket'));
+        return 'You write code.';
+      },
+      model,
+    });
+    // Like a custom FGA resource mapping that reads the project from the request context.
+    const fga = {
+      check: async () => false,
+      require: async (_user: unknown, { context }: { context?: { requestContext?: RequestContext } }) => {
+        const project = context?.requestContext?.get('projectId');
+        if (project !== 'open') throw new Error(`FGA denied for project ${project}`);
+      },
+      filterAccessible: async () => [],
+    };
+    const { dataset } = await setup(agent, undefined, fga);
+    await dataset.addItem({ input: 'Deploy', requestContext: { projectId: 'open', ticket: 'T-1' } });
+    const runAs = (projectId: string) =>
+      dataset.startExperiment({
+        targetType: 'agent-controller',
+        targetId: 'code',
+        requestContext: { user: { id: 'caller' }, projectId },
+      });
+
+    const locked = await runAs('locked');
+    expect(locked.results.map(result => result.error?.message)).toEqual([
+      'FGA denied for project locked',
+      'FGA denied for project locked',
+    ]);
+    expect(model.doStreamCalls).toHaveLength(0);
+
+    const open = await runAs('open');
+    expect(open.results.map(result => result.error)).toEqual([null, null]);
+    expect(runTickets).toContain('T-1');
+  });
+
   it('never starts the run when the item times out while its session is starting', async () => {
     const model = streamModel([
       { type: 'text-start', id: 't' },

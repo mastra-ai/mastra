@@ -137,7 +137,10 @@ export async function executeTarget(
   },
   options?: {
     signal?: AbortSignal;
+    /** The caller's request context. */
     requestContext?: Record<string, unknown>;
+    /** The item's stored request context. Its keys override the caller's for the run. */
+    itemRequestContext?: Record<string, unknown>;
     experimentId?: string;
     versions?: VersionOverrides;
     /** Per-call model override (agent targets only). */
@@ -158,6 +161,10 @@ export async function executeTarget(
       throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
     }
 
+    const requestContext =
+      options?.requestContext || options?.itemRequestContext
+        ? { ...options?.requestContext, ...options?.itemRequestContext }
+        : undefined;
     let executionPromise: Promise<ExecutionResult>;
     switch (targetType) {
       case 'agent':
@@ -165,7 +172,7 @@ export async function executeTarget(
           target as Agent,
           item,
           signal,
-          options?.requestContext,
+          requestContext,
           options?.experimentId,
           options?.versions,
           options?.toolMocks,
@@ -180,6 +187,7 @@ export async function executeTarget(
         executionPromise = executeAgentController(target as AgentController<any>, item, {
           signal,
           requestContext: options?.requestContext,
+          itemRequestContext: options?.itemRequestContext,
           experimentId: options?.experimentId,
           agentModel: options?.agentModel,
           toolMocks: options?.toolMocks,
@@ -190,7 +198,7 @@ export async function executeTarget(
         });
         break;
       case 'workflow':
-        executionPromise = executeWorkflow(target as Workflow, item, options?.requestContext, options?.experimentId);
+        executionPromise = executeWorkflow(target as Workflow, item, requestContext, options?.experimentId);
         break;
       case 'scorer':
         executionPromise = executeScorer(target as MastraScorer<any, any, any, any>, item);
@@ -427,21 +435,9 @@ async function executeAgent(
 /** Unprefixed keys a controller session's authorization reads: who runs it, and for a trusted actor, its tenant. */
 const SESSION_AUTHORIZATION_KEYS = new Set(['user', 'userPermissions', 'userRoles', 'actor', 'organizationId']);
 
-/**
- * An item's stored request context is data that anyone who can write dataset items sets, so it
- * can't change how a controller session is authorized. Framework keys and the keys above come
- * only from the caller's request context.
- */
-export function itemRequestContextForTarget(
-  targetType: TargetType,
-  itemRequestContext: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-  if (targetType !== 'agent-controller' || !itemRequestContext) return itemRequestContext;
-  return Object.fromEntries(
-    Object.entries(itemRequestContext).filter(
-      ([key]) => !SESSION_AUTHORIZATION_KEYS.has(key) && !isReservedRequestContextKey(key),
-    ),
-  );
+/** Request context entries without the live controller, which a session builds itself. */
+function sessionContextEntries(context: Record<string, unknown>) {
+  return Object.entries(context).filter(([key]) => key !== 'controller');
 }
 
 /**
@@ -455,6 +451,7 @@ async function executeAgentController(
   options: {
     signal?: AbortSignal;
     requestContext?: Record<string, unknown>;
+    itemRequestContext?: Record<string, unknown>;
     experimentId?: string;
     agentModel?: MastraModelConfig;
     toolMocks?: ItemToolMock[];
@@ -491,16 +488,23 @@ async function executeAgentController(
   }
 
   await controller.init();
-  // The session builds the controller context itself, so a caller can't hand it controller state.
-  const { controller: _callerController, ...callerContext } = options.requestContext ?? {};
-  const requestContext: RequestContext = new RequestContext(Object.entries(callerContext));
+  // Anyone who can write dataset items sets an item's stored request context. So the session is
+  // authorized on the caller's context alone, and the item's keys reach only the run. The run
+  // checks FGA again with them, which can only deny more. Framework keys and the keys a session's
+  // authorization reads come only from the caller.
+  const callerEntries = sessionContextEntries(options.requestContext ?? {});
+  const itemEntries = sessionContextEntries(options.itemRequestContext ?? {}).filter(
+    ([key]) => !SESSION_AUTHORIZATION_KEYS.has(key) && !isReservedRequestContextKey(key),
+  );
+  const requestContext: RequestContext = new RequestContext([...callerEntries, ...itemEntries]);
+  const callerContext: RequestContext = new RequestContext(callerEntries);
   // A new session and memory resource per item run, so nothing leaks between items.
   const sessionId = `experiment-${experimentId ?? 'adhoc'}-${item.id ?? 'item'}-${globalThis.crypto.randomUUID()}`;
   const session = await controller.createSession({
     id: sessionId,
     resourceId: sessionId,
     resumeLatestThread: false,
-    requestContext,
+    requestContext: callerContext,
   });
 
   try {

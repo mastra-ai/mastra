@@ -5,7 +5,7 @@ import type { MastraModelConfig } from '../../llm/model/shared.types';
 import type { Mastra } from '../../mastra';
 import type { VersionOverrides } from '../../mastra/types';
 import type { Experiment, ExperimentResult } from '../../storage/types';
-import { executeTarget, itemRequestContextForTarget } from './executor';
+import { executeTarget } from './executor';
 import type { ExecutionResult } from './executor';
 import { resolveTarget } from './resolve-target';
 import { executeWithRetries } from './retries';
@@ -154,11 +154,6 @@ export async function executeExperimentItem(args: ExecuteExperimentItemArgs): Pr
 
   const startedAt = new Date();
 
-  const mergedRequestContext =
-    args.requestContext || item.requestContext
-      ? { ...args.requestContext, ...itemRequestContextForTarget(experiment.targetType, item.requestContext) }
-      : undefined;
-
   const targetType = experiment.targetType;
   const usesToolMocks = targetType === 'agent' || targetType === 'agent-controller';
   const signal = args.itemTimeout ? AbortSignal.timeout(args.itemTimeout) : undefined;
@@ -168,7 +163,8 @@ export async function executeExperimentItem(args: ExecuteExperimentItemArgs): Pr
         () =>
           executeTarget(resolved.target, targetType, item, {
             signal,
-            requestContext: mergedRequestContext,
+            requestContext: args.requestContext,
+            itemRequestContext: item.requestContext,
             experimentId: experiment.id,
             versions: args.versions,
             agentModel: args.agentModel,
