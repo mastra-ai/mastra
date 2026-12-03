@@ -11136,9 +11136,8 @@ export class Agent<
       return runStreamUntilIdle<OUTPUT>(
         this,
         messages,
-        // Continuations re-enter stream() and resolve scopes again, so they get the
-        // caller's own request context rather than this call's run-scoped copy.
-        { ...rest, requestContext: streamOptions?.requestContext, maxIdleMs },
+        // Each turn re-enters stream() with only the caller's options, so it reads defaultOptions itself.
+        { ...streamOptions, maxIdleMs },
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
@@ -11407,40 +11406,50 @@ export class Agent<
     const actor = mergedStreamOptions.actor;
     delete loopStreamOptions.actor;
 
+    const runId = streamOptions?.runId ?? '';
+    const existingSnapshot = await this.#loadAgenticLoopSnapshotOrThrow({ runId, method });
+    const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
+
     // Delegate to the idle-loop wrapper when `untilIdle` is set (from
     // per-call options OR defaultOptions). Strip `untilIdle` before passing
     // to the wrapper so its internal agent.stream() call doesn't recurse.
     if (mergedStreamOptions.untilIdle) {
       const { untilIdle, ...rest } = mergedStreamOptions;
       const maxIdleMs = typeof untilIdle === 'object' ? untilIdle.maxIdleMs : undefined;
+      const runThreadId = snapshotMemoryInfo?.threadId;
+      const runResourceId = snapshotMemoryInfo?.resourceId;
       return runResumeStreamUntilIdle<OUTPUT>(
         this,
         resumeData,
-        // The inner resume reads the run's own scopes, `returnScorerData` and `autoResumeSuspendedTools` back unless
-        // this call passed them: agent defaults merged in above would read as the call's own and replace the run's
-        // (#30190).
+        // Each turn gets only the caller's options: defaults merged in above would read as the call's own and
+        // replace the run's scopes, `returnScorerData` and `autoResumeSuspendedTools` (#30190). The run's thread
+        // keeps the resume and its continuations where the wrapper is watching.
         {
-          ...rest,
-          scopes: streamOptions?.scopes,
-          returnScorerData: streamOptions?.returnScorerData,
-          autoResumeSuspendedTools: streamOptions?.autoResumeSuspendedTools,
+          ...streamOptions,
+          memory: runThreadId
+            ? {
+                ...streamOptions?.memory,
+                thread: streamOptions?.memory?.thread ?? runThreadId,
+                resource: streamOptions?.memory?.resource ?? runResourceId,
+              }
+            : streamOptions?.memory,
           maxIdleMs,
         },
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
           resolvedOptions: rest,
+          scope: runThreadId
+            ? { threadId: runThreadId, resourceId: runResourceId, scopeKey: `${runThreadId}|${runResourceId ?? ''}` }
+            : undefined,
         },
         recover ? opts => this.#resumeStream<OUTPUT>(undefined, opts, true) : undefined,
       );
     }
 
-    const runId = streamOptions?.runId ?? '';
-    const existingSnapshot = await this.#loadAgenticLoopSnapshotOrThrow({ runId, method });
     const intent = recover ? this.#getRecoverableResumeIntent(existingSnapshot, runId) : undefined;
     const toolCallId = intent ? intent.toolCallId : streamOptions?.toolCallId;
     const resumeWith = intent ? intent.resumeData : resumeData;
-    const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
     // Precedence: resume call > the run's own flag > defaultOptions (merged above).
     const persistedReturnScorerData =
       streamOptions?.returnScorerData === undefined ? getSnapshotReturnScorerData(existingSnapshot) : undefined;
