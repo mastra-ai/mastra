@@ -1105,6 +1105,30 @@ export class Memory extends MastraMemory {
   }
 
   /**
+   * Updates a thread's metadata from its latest stored state through the storage's
+   * `updateThreadMetadata`, which is atomic on adapters that lock the row (such as `@mastra/pg`).
+   * `update` receives the latest thread and returns the metadata patch, or `undefined` to skip.
+   *
+   * @returns The saved thread, the unchanged thread when `update` skipped, or `null` when the thread
+   * does not exist.
+   */
+  // No `override` keyword: older `@mastra/core` versions in the peer range do not declare this
+  // method on `MastraMemory`, and this source has to compile against them too.
+  async updateThreadMetadata({
+    threadId,
+    resourceId,
+    update,
+  }: {
+    threadId: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<StorageThreadType | null> {
+    const memoryStore = await this.getMemoryStore();
+    return memoryStore.updateThreadMetadata({ id: threadId, resourceId, update });
+  }
+
+  /**
    * Update a thread's title or metadata.
    *
    * Unlike `session.thread.rename()`, this does not pin the title, so

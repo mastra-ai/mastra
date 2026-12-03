@@ -3925,6 +3925,49 @@ describe('Memory', () => {
     });
   });
 
+  // Core's state-signal batching writes a step's tracking through this method. On a store that
+  // locks the row (@mastra/pg) the storage method is atomic; MastraMemory's default is a read and a
+  // whole-thread save, which loses a write landing in between.
+  describe('updateThreadMetadata', () => {
+    it("updates the thread through its storage's updateThreadMetadata, not a read and a save", async () => {
+      const storage = new InMemoryStore();
+      const store = (await storage.getStore('memory'))!;
+      const memory = new Memory({ storage, options: { lastMessages: 10, generateTitle: false } });
+      await memory.saveThread({
+        thread: {
+          id: 'metadata-thread',
+          resourceId: 'resource-a',
+          title: 'Thread',
+          metadata: { kept: 'yes' },
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+      const storageUpdate = vi.spyOn(store, 'updateThreadMetadata');
+      const wholeSave = vi.spyOn(memory, 'saveThread');
+
+      const updated = await memory.updateThreadMetadata({
+        threadId: 'metadata-thread',
+        resourceId: 'resource-a',
+        update: latest => ({ mastra: { seen: latest.metadata?.kept } }),
+      });
+
+      expect(storageUpdate).toHaveBeenCalledTimes(1);
+      expect(wholeSave).not.toHaveBeenCalled();
+      expect(updated?.metadata).toEqual({ kept: 'yes', mastra: { seen: 'yes' } });
+      expect((await memory.getThreadById({ threadId: 'metadata-thread' }))?.metadata).toEqual({
+        kept: 'yes',
+        mastra: { seen: 'yes' },
+      });
+    });
+
+    it('resolves null for a thread that does not exist', async () => {
+      const memory = new Memory({ storage: new InMemoryStore(), options: { lastMessages: 10, generateTitle: false } });
+
+      expect(await memory.updateThreadMetadata({ threadId: 'missing', update: () => ({ a: 1 }) })).toBeNull();
+    });
+  });
+
   describe('updateThreadResourceId', () => {
     it('skips vector migration for a same-resource transfer when semantic recall is not configured', async () => {
       const mockVector = {
