@@ -1,6 +1,9 @@
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { analytics } from '../..';
 import type { CLI_ORIGIN } from '../../analytics';
 import { init } from '../init/init';
+import { enableKnowledge } from '../init/knowledge';
 import type { Editor } from '../init/mcp-docs-server-install';
 import { checkAndInstallCoreDeps, checkForPkgJson, interactivePrompt } from '../init/utils';
 import type { Component, LLMProvider } from '../init/utils';
@@ -18,6 +21,8 @@ interface InitArgs {
   mcp?: Editor;
   observability?: boolean;
   observabilityProject?: string;
+  knowledge?: boolean;
+  yes?: boolean;
 }
 
 export const initProject = async (args: InitArgs) => {
@@ -45,11 +50,20 @@ export const initProject = async (args: InitArgs) => {
 
       // Detect the version tag (e.g., 'beta', 'latest') from the running CLI
       const versionTag = await getVersionTag();
+
+      // In a project that's already initialized, --knowledge only adds Knowledge.
+      const mastraDir = path.join(process.cwd(), args.dir ?? 'src', 'mastra');
+      if (args.knowledge && existsSync(mastraDir)) {
+        await enableKnowledge({ dirPath: mastraDir, versionTag, yes: args.yes });
+        return;
+      }
+
       const skipGitInit = await isGitInitialized({ cwd: process.cwd() });
 
       await checkAndInstallCoreDeps(Boolean(args?.example || args?.default), versionTag);
 
-      if (!Object.keys(args).length) {
+      // --yes only answers the --knowledge question, so on its own it still means an interactive init.
+      if (!Object.keys(args).some(key => key !== 'yes')) {
         const result = await interactivePrompt({
           options: {
             command: 'init',
@@ -83,6 +97,7 @@ export const initProject = async (args: InitArgs) => {
           versionTag,
           observability: args.observability,
           observabilityProject: args.observabilityProject,
+          knowledge: args.knowledge,
         });
         return;
       }
@@ -97,6 +112,7 @@ export const initProject = async (args: InitArgs) => {
         versionTag,
         observability: args.observability,
         observabilityProject: args.observabilityProject,
+        knowledge: args.knowledge,
       });
     },
     origin,

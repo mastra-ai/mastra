@@ -205,6 +205,75 @@ describe('adaptDefaultTemplate', () => {
     expect(result.apiKeyWritten).toBe(true);
   });
 
+  it('wires local Knowledge into the agent and Studio when Knowledge is selected', async () => {
+    const projectPath = await createFixture();
+
+    const result = await adaptFixture({
+      projectPath,
+      provider: 'openai',
+      versionTag: 'latest',
+      knowledgeEnabled: true,
+    });
+
+    expect(result.adaptationFailed).toBe(false);
+    expect(await fs.readFile(path.join(projectPath, 'src/mastra/agents/agent.ts'), 'utf8')).toContain(
+      "  knowledge: 'knowledge',\n  memory: new Memory({",
+    );
+    const mastra = await fs.readFile(path.join(projectPath, 'src/mastra/index.ts'), 'utf8');
+    expect(mastra).toContain("import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';");
+    expect(mastra).toContain("import { KNOWLEDGE_ROUTES } from '@mastra/server/server-adapter';");
+    expect(mastra).toContain(
+      "  knowledge: { knowledge: new Knowledge({ id: 'knowledge', scopes: knowledgeMemoryScopes(), tools: true }) },\n  server: { apiRoutes: [...KNOWLEDGE_ROUTES] },",
+    );
+    const manifest = JSON.parse(await fs.readFile(path.join(projectPath, 'package.json'), 'utf8'));
+    expect(manifest.dependencies['@mastra/server']).toBeDefined();
+  });
+
+  it('attaches the starter agent when the template index already registers Knowledge and its routes', async () => {
+    const projectPath = await createFixture();
+    const indexPath = path.join(projectPath, 'src/mastra/index.ts');
+    const agentPath = path.join(projectPath, 'src/mastra/agents/agent.ts');
+    const originalAgent = await fs.readFile(agentPath, 'utf8');
+    // Prepare the template's index through the real adapter, then leave the agent for the next run.
+    await adaptFixture({ projectPath, provider: 'openai', versionTag: 'latest', knowledgeEnabled: true });
+    const configuredIndex = await fs.readFile(indexPath, 'utf8');
+    await fs.writeFile(agentPath, originalAgent);
+
+    const result = await adaptFixture({
+      projectPath,
+      provider: 'openai',
+      versionTag: 'latest',
+      knowledgeEnabled: true,
+    });
+
+    expect(result.adaptationFailed).toBe(false);
+    expect(await fs.readFile(indexPath, 'utf8')).toBe(configuredIndex);
+    expect(await fs.readFile(agentPath, 'utf8')).toContain("knowledge: 'knowledge'");
+  });
+
+  it('leaves Knowledge setup untouched when the template needs manual route configuration', async () => {
+    const projectPath = await createFixture();
+    const indexPath = path.join(projectPath, 'src/mastra/index.ts');
+    const agentPath = path.join(projectPath, 'src/mastra/agents/agent.ts');
+    const index = (await fs.readFile(indexPath, 'utf8')).replace(
+      'new Mastra({\n',
+      'new Mastra({\n  server: { port: 4000 },\n',
+    );
+    const agent = await fs.readFile(agentPath, 'utf8');
+    await fs.writeFile(indexPath, index);
+
+    const result = await adaptFixture({
+      projectPath,
+      provider: 'openai',
+      versionTag: 'latest',
+      knowledgeEnabled: true,
+    });
+
+    expect(result.adaptationFailed).toBe(true);
+    expect(await fs.readFile(indexPath, 'utf8')).toBe(index);
+    expect(await fs.readFile(agentPath, 'utf8')).toBe(agent);
+  });
+
   it('keeps only .env.example when the API key is skipped', async () => {
     const projectPath = await createFixture();
     const envPath = path.join(projectPath, '.env');

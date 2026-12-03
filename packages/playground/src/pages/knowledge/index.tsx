@@ -1,4 +1,5 @@
 import type { KnowledgeGraphResponse } from '@mastra/client-js';
+import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
@@ -9,10 +10,14 @@ import type {
   KnowledgeExplorerSource,
   KnowledgeExplorerView,
 } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
+import { IconArrowUpRight } from '@mastra/playground-ui/icons/central/IconArrowUpRight';
+import { IconLibrary } from '@mastra/playground-ui/icons/central/IconLibrary';
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { PackageManagerCommand } from '@/domains/configuration/components/package-manager-command';
+import type { PackageManager } from '@/domains/configuration/components/package-manager-command';
 import {
   useKnowledgeActivity,
   useKnowledgeLinkCounts,
@@ -109,6 +114,13 @@ function Explorer({
   );
 }
 
+const ENABLE_KNOWLEDGE_COMMANDS: Record<PackageManager, string> = {
+  pnpm: 'pnpm mastra init --knowledge',
+  npm: 'npx mastra init --knowledge',
+  yarn: 'yarn mastra init --knowledge',
+  bun: 'bunx mastra init --knowledge',
+};
+
 export default function KnowledgePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const instances = useKnowledgeInstances();
@@ -138,8 +150,28 @@ export default function KnowledgePage() {
       <Shell>
         <EmptyState
           variant="fill"
-          titleSlot="Knowledge browsing is not enabled"
-          descriptionSlot="This server does not register the Knowledge routes. Add KNOWLEDGE_ROUTES from @mastra/server/server-adapter to server.apiRoutes, then reload."
+          iconSlot={<IconLibrary />}
+          titleSlot="Set up Knowledge"
+          descriptionSlot="Let your agent save and search local notes across chats."
+          actionSlot={
+            <div className="flex w-md max-w-full flex-col items-center gap-3">
+              <div className="w-full text-left">
+                <PackageManagerCommand
+                  label="Run from your project root, then restart mastra dev:"
+                  command={pm => ENABLE_KNOWLEDGE_COMMANDS[pm]}
+                />
+              </div>
+              <Button
+                variant="link"
+                render={
+                  <a href="https://mastra.ai/docs/knowledge/overview" target="_blank" rel="noopener noreferrer" />
+                }
+                iconEnd={<IconArrowUpRight />}
+              >
+                Manual setup guide
+              </Button>
+            </div>
+          }
         />
       </Shell>
     );

@@ -9,12 +9,10 @@ import { IconExclamationTriangle } from '@mastra/playground-ui/icons/central/Ico
 import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/IconSquareArrowTopRight';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { useMastraPackages } from '@mastra/react/hooks/configuration';
-import { useState } from 'react';
 import { usePackageUpdates } from '../hooks/use-package-updates';
 import type { PackageUpdateInfo } from '../hooks/use-package-updates';
-
-const PACKAGE_MANAGERS = ['pnpm', 'npm', 'yarn', 'bun'] as const;
-type PackageManager = (typeof PACKAGE_MANAGERS)[number];
+import { PackageManagerCommand } from './package-manager-command';
+import type { PackageManager } from './package-manager-command';
 
 const installCommands: Record<PackageManager, string> = {
   pnpm: 'pnpm add',
@@ -171,41 +169,9 @@ function versionToneClass(pkg: PackageUpdateInfo) {
 }
 
 function UpdateCommand({ packages }: { packages: PackageUpdateInfo[] }) {
-  const [packageManager, setPackageManager] = useState<PackageManager>('pnpm');
   if (packages.length === 0) return null;
 
   // `latestVersion` is the registry's `latest` dist-tag, so `@latest` installs exactly what the list shows.
-  const command = `${installCommands[packageManager]} ${packages.map(pkg => `${pkg.name}@latest`).join(' ')}`;
-
-  return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between">
-        <Txt as="span" variant="caption" tone="muted">
-          Update with
-        </Txt>
-        <div className="flex gap-0.5">
-          {PACKAGE_MANAGERS.map(name => (
-            <button
-              key={name}
-              type="button"
-              aria-pressed={packageManager === name}
-              onClick={() => setPackageManager(name)}
-              className={cn(
-                'rounded-md px-1.5 py-0.5 text-meta text-muted-foreground hover:text-foreground',
-                packageManager === name && 'bg-fill text-foreground',
-              )}
-            >
-              {name}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="flex items-center gap-1 rounded-lg border border-border bg-fill-subtle py-1 pr-1 pl-2.5">
-        <Txt as="span" variant="meta" font="mono" className="min-w-0 flex-1 truncate" title={command}>
-          {command}
-        </Txt>
-        <CopyButton content={command} tooltip="Copy command" variant="ghost" size="icon-sm" showToast={false} />
-      </div>
-    </div>
-  );
+  const specs = packages.map(pkg => `${pkg.name}@latest`).join(' ');
+  return <PackageManagerCommand label="Update with" command={pm => `${installCommands[pm]} ${specs}`} />;
 }

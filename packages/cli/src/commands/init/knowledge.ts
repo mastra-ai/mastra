@@ -1,0 +1,291 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { parse } from '@babel/parser';
+import * as t from '@babel/types';
+import * as p from '@clack/prompts';
+import color from 'picocolors';
+
+import { DepsService } from '../../services/service.deps';
+import { isInteractive } from '../auth/credentials';
+
+const KNOWLEDGE_MODULE = '@mastra/core/knowledge';
+const ROUTES_MODULE = '@mastra/server/server-adapter';
+const AGENT_ENTRY = "knowledge: 'knowledge',";
+
+interface MastraKnowledgePlan {
+  /** The entry file with every part that could be added safely. */
+  content: string;
+  /** The lines added to `content`, for the preview. */
+  added: string[];
+  /** Lines to add by hand, for the parts that couldn't be edited safely. */
+  manual: string[];
+  /** Whether the config registers Knowledge under the `knowledge` key, which the starter agent refers to. */
+  registered: boolean;
+}
+
+function parseSource(source: string) {
+  try {
+    return parse(source, { sourceType: 'module', plugins: ['typescript'] });
+  } catch {
+    return undefined;
+  }
+}
+
+/** The local name a value import of `name` from `module` is bound to, if the file has one. */
+function importedName(ast: t.File | undefined, module: string, name: string) {
+  for (const statement of ast?.program.body ?? []) {
+    if (!t.isImportDeclaration(statement) || statement.source.value !== module || statement.importKind === 'type') {
+      continue;
+    }
+    for (const specifier of statement.specifiers) {
+      if (t.isImportSpecifier(specifier) && t.isIdentifier(specifier.imported, { name })) return specifier.local.name;
+    }
+  }
+  return undefined;
+}
+
+function property(object: t.ObjectExpression, name: string) {
+  return object.properties.find(
+    (entry): entry is t.ObjectProperty =>
+      t.isObjectProperty(entry) && !entry.computed && t.isIdentifier(entry.key, { name }),
+  );
+}
+
+// A spread or computed key could hide or override the settings we add.
+function isPlainObject(node: t.Node | null | undefined): node is t.ObjectExpression {
+  return t.isObjectExpression(node) && node.properties.every(entry => t.isObjectProperty(entry) && !entry.computed);
+}
+
+/** The config object of the file's one `new <name>({ ... })`, when it's a plain object we can edit. */
+function constructorConfig(ast: t.File | undefined, name: string, module: string) {
+  if (!ast) return undefined;
+  const localName = importedName(ast, module, name) ?? name;
+  const calls: t.NewExpression[] = [];
+  t.traverseFast(ast, node => {
+    if (t.isNewExpression(node) && t.isIdentifier(node.callee, { name: localName })) calls.push(node);
+  });
+  const config = calls.length === 1 ? calls[0]!.arguments[0] : undefined;
+  return isPlainObject(config) ? config : undefined;
+}
+
+/** Where a new first property goes: right after an object's `{` and line break. */
+function insertionOffset(source: string, object: t.ObjectExpression | undefined) {
+  if (object?.start == null) return undefined;
+  const opening = /^\{\r?\n/.exec(source.slice(object.start));
+  return opening ? object.start + opening[0].length : undefined;
+}
+
+/** Works out what a Mastra entry file is missing for Knowledge, and adds what it safely can. */
+export function planMastraKnowledge(source: string): MastraKnowledgePlan {
+  const ast = parseSource(source);
+  const knowledgeName = importedName(ast, KNOWLEDGE_MODULE, 'Knowledge');
+  const scopesName = importedName(ast, KNOWLEDGE_MODULE, 'knowledgeMemoryScopes');
+  const routesName = importedName(ast, ROUTES_MODULE, 'KNOWLEDGE_ROUTES');
+  const missingNames = [!knowledgeName && 'Knowledge', !scopesName && 'knowledgeMemoryScopes'].filter(Boolean);
+  const knowledgeImport = missingNames.length
+    ? `import { ${missingNames.join(', ')} } from '${KNOWLEDGE_MODULE}';`
+    : '';
+  const routesImport = routesName ? '' : `import { KNOWLEDGE_ROUTES } from '${ROUTES_MODULE}';`;
+  const routes = routesName ?? 'KNOWLEDGE_ROUTES';
+  // Without its own storage, Knowledge uses the Mastra storage; the routes show it in Studio.
+  const knowledgeEntry = `  knowledge: { knowledge: new ${knowledgeName ?? 'Knowledge'}({ id: 'knowledge', scopes: ${scopesName ?? 'knowledgeMemoryScopes'}(), tools: true }) },`;
+  const serverEntry = `  server: { apiRoutes: [...${routes}] },`;
+  const manualSetup = (): MastraKnowledgePlan => ({
+    content: source,
+    added: [],
+    manual: [
+      ...[knowledgeImport, routesImport].filter(Boolean),
+      '',
+      'new Mastra({',
+      knowledgeEntry,
+      serverEntry,
+      '});',
+    ],
+    registered: false,
+  });
+
+  const config = constructorConfig(ast, 'Mastra', '@mastra/core/mastra');
+  const offset = insertionOffset(source, config);
+  if (!config || offset === undefined) return manualSetup();
+
+  const knowledge = property(config, 'knowledge');
+  const server = property(config, 'server');
+  const serverConfig = isPlainObject(server?.value) ? server.value : undefined;
+  const apiRoutes = serverConfig && property(serverConfig, 'apiRoutes');
+  // An import or a comment doesn't mount the routes; only a spread in this server's route list does.
+  const hasRoutes =
+    t.isArrayExpression(apiRoutes?.value) &&
+    apiRoutes.value.elements.some(
+      element => t.isSpreadElement(element) && t.isIdentifier(element.argument, { name: routes }),
+    );
+
+  const plan: MastraKnowledgePlan = {
+    content: source,
+    added: [],
+    manual: [],
+    registered: isPlainObject(knowledge?.value) && property(knowledge.value, 'knowledge') !== undefined,
+  };
+  const imports: string[] = [];
+  const entries: string[] = [];
+  if (!knowledge) {
+    if (knowledgeImport) imports.push(knowledgeImport);
+    entries.push(knowledgeEntry);
+    plan.registered = true;
+  }
+  if (!hasRoutes) {
+    const serverOffset = insertionOffset(source, serverConfig);
+    if (!server) {
+      entries.push(serverEntry);
+    } else if (serverConfig && !apiRoutes && serverOffset !== undefined) {
+      const indent = /^[ \t]*/.exec(source.slice(serverOffset))?.[0] || '    ';
+      const line = `${indent}apiRoutes: [...${routes}],`;
+      plan.content = `${source.slice(0, serverOffset)}${line}\n${source.slice(serverOffset)}`;
+      plan.added.push(line.trim());
+    } else {
+      if (routesImport) plan.manual.push(routesImport, '');
+      plan.manual.push('// In your server settings:', `apiRoutes: [...${routes}],`);
+    }
+    if (!plan.manual.length && routesImport) imports.push(routesImport);
+  }
+  const insertion = entries.map(entry => `${entry}\n`).join('');
+  plan.content =
+    imports.map(line => `${line}\n`).join('') + plan.content.slice(0, offset) + insertion + plan.content.slice(offset);
+  plan.added.unshift(...imports, ...entries);
+  // Never write a file that declares a name twice or no longer parses.
+  const newNames = [
+    ...(knowledge ? [] : missingNames),
+    ...(imports.includes(routesImport) ? ['KNOWLEDGE_ROUTES'] : []),
+  ];
+  const usedNames = new Set<string>();
+  t.traverseFast(ast!, node => {
+    if (t.isIdentifier(node)) usedNames.add(node.name);
+  });
+  const conflict = newNames.some(name => typeof name === 'string' && usedNames.has(name));
+  return conflict || (plan.added.length && !parseSource(plan.content)) ? manualSetup() : plan;
+}
+
+/** Attaches the registered Knowledge to an agent, or returns undefined when the file doesn't match the starter. */
+export function addKnowledgeToAgent(source: string): string | undefined {
+  const config = constructorConfig(parseSource(source), 'Agent', '@mastra/core/agent');
+  if (!config || property(config, 'knowledge')) return undefined;
+  const memory = property(config, 'memory');
+  if (memory?.start == null) return undefined;
+  const indent = /^[ \t]*/.exec(source.slice(source.lastIndexOf('\n', memory.start) + 1))?.[0] || '  ';
+  return `${source.slice(0, memory.start)}${AGENT_ENTRY}\n${indent}${source.slice(memory.start)}`;
+}
+
+/**
+ * A compact diff of `before` → `after`, for edits that only insert lines: added lines marked `+` in green,
+ * up to `context` unchanged lines around them dimmed, and `⋮` where unchanged lines are skipped.
+ */
+export function renderInsertions(before: string, after: string, context = 2): string {
+  const oldLines = before.split(/\r?\n/);
+  const lines = after.split(/\r?\n/).map(text => {
+    const added = oldLines[0] !== text;
+    if (!added) oldLines.shift();
+    return { text, added };
+  });
+  const shown = lines.map((_, index) =>
+    lines.slice(Math.max(0, index - context), index + context + 1).some(line => line.added),
+  );
+  const output: string[] = [];
+  lines.forEach((line, index) => {
+    if (!shown[index]) {
+      if (index === 0 || shown[index - 1]) output.push(color.dim('⋮'));
+      return;
+    }
+    output.push(line.added ? color.green(`+ ${line.text}`) : color.dim(`  ${line.text}`));
+  });
+  return output.join('\n');
+}
+
+/**
+ * `mastra init --knowledge`: shows what local Knowledge setup the project is missing and, once the user agrees
+ * (or passes `--yes`), adds it. Anything that can't be edited safely is printed to add by hand.
+ */
+export async function enableKnowledge({
+  dirPath,
+  versionTag,
+  agentFile = 'agent.ts',
+  yes = false,
+}: {
+  dirPath: string;
+  versionTag?: string;
+  /** The agent to attach Knowledge to, under `agents/`, when it matches the starter. */
+  agentFile?: string;
+  /** Apply the changes without asking. */
+  yes?: boolean;
+}) {
+  const indexPath = path.join(dirPath, 'index.ts');
+  const agentPath = path.join(dirPath, 'agents', agentFile);
+  const relative = (filePath: string) => path.relative(process.cwd(), filePath);
+  const indexSource = await fs.readFile(indexPath, 'utf8').catch(() => '');
+  const plan = planMastraKnowledge(indexSource);
+  const agentSource = await fs.readFile(agentPath, 'utf8').catch(() => undefined);
+  // The agent refers to Knowledge by key, so it's only attached once that key is registered.
+  const agentContent = plan.registered && agentSource !== undefined ? addKnowledgeToAgent(agentSource) : undefined;
+  const depService = new DepsService();
+  const manifest = await fs
+    .readFile(path.join(process.cwd(), 'package.json'), 'utf8')
+    .then(content => JSON.parse(content) as Record<string, Record<string, string> | undefined>)
+    .catch(() => ({}) as Record<string, undefined>);
+  const needsServer = !manifest.dependencies?.['@mastra/server'] && !manifest.devDependencies?.['@mastra/server'];
+
+  const changes = [
+    ...(needsServer ? [`Install ${color.cyan('@mastra/server')}`] : []),
+    ...(plan.added.length
+      ? [`${color.cyan(relative(indexPath))}\n${renderInsertions(indexSource, plan.content)}`]
+      : []),
+    ...(agentContent ? [`${color.cyan(relative(agentPath))}\n${renderInsertions(agentSource!, agentContent)}`] : []),
+  ];
+  const manual = plan.manual.length
+    ? [`Add this to ${color.cyan(relative(indexPath))} yourself:\n\n${plan.manual.join('\n')}`]
+    : [];
+  if (!agentContent && agentSource !== undefined && !/\bknowledge\s*:/.test(agentSource)) {
+    manual.push(`To let an agent save and search notes, add ${color.cyan(AGENT_ENTRY)} to it.`);
+  }
+  const finish = (steps: string[], restart = true) => {
+    const body = steps.length
+      ? steps
+      : [`${color.cyan(relative(indexPath))} already registers Knowledge and its routes.`];
+    const next = restart ? `\n\nRestart ${color.cyan('mastra dev')}, then open Knowledge in Studio.` : '';
+    p.note(`${body.join('\n\n')}${next}`, 'Knowledge (alpha)');
+  };
+
+  let apply = changes.length > 0;
+  if (apply && !yes) {
+    if (isInteractive()) {
+      p.note(changes.join('\n\n'), 'Knowledge (alpha): changes to apply');
+      const answer = await p.confirm({ message: 'Apply these changes?', initialValue: true });
+      apply = answer === true;
+    } else {
+      apply = false;
+    }
+  }
+  if (!apply) {
+    if (changes.length) {
+      finish(
+        [
+          `Nothing was changed. Run with ${color.cyan('--yes')} to apply, or make these changes yourself:`,
+          ...changes,
+          ...manual,
+        ],
+        false,
+      );
+    } else {
+      finish(manual, plan.manual.length === 0);
+    }
+    return { applied: false, manual: plan.manual.length > 0, agentUpdated: false };
+  }
+
+  if (needsServer) await depService.installPackages([`@mastra/server${versionTag ? `@${versionTag}` : ''}`]);
+  if (plan.added.length) await fs.writeFile(indexPath, plan.content, 'utf8');
+  if (agentContent) await fs.writeFile(agentPath, agentContent, 'utf8');
+  const updated = [...(plan.added.length ? [indexPath] : []), ...(agentContent ? [agentPath] : [])];
+  finish([
+    ...(updated.length ? [`Updated ${updated.map(file => color.cyan(relative(file))).join(' and ')}.`] : []),
+    ...manual,
+    ...(agentContent ? ['The agent can now save and search notes.'] : []),
+  ]);
+  return { applied: true, manual: plan.manual.length > 0, agentUpdated: agentContent !== undefined };
+}

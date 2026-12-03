@@ -108,10 +108,16 @@ describe('Knowledge page', () => {
   });
 
   describe('when the server does not register the Knowledge routes', () => {
-    it('explains how to opt into them', async () => {
+    it('shows the command that adds Knowledge to the project', async () => {
       server.use(http.get(api, () => HttpResponse.json({ error: 'Not found' }, { status: 404 })));
       renderPage();
-      expect(await screen.findByText('Knowledge browsing is not enabled')).toBeTruthy();
+      expect(await screen.findByText('Set up Knowledge')).toBeTruthy();
+      expect(screen.getByText('pnpm mastra init --knowledge')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'npm' }));
+      expect(screen.getByText('npx mastra init --knowledge')).toBeTruthy();
+      expect(screen.getByRole('link', { name: /Manual setup guide/ }).getAttribute('href')).toBe(
+        'https://mastra.ai/docs/knowledge/overview',
+      );
     });
   });
 

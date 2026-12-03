@@ -1,0 +1,320 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { parse } from '@babel/parser';
+import * as prompts from '@clack/prompts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { DepsService } from '../../services/service.deps';
+import { isInteractive } from '../auth/credentials';
+import { init } from './init';
+import { enableKnowledge, planMastraKnowledge, renderInsertions } from './knowledge';
+
+vi.mock('@clack/prompts', () => ({
+  note: vi.fn(),
+  confirm: vi.fn(),
+  spinner: () => ({ start: vi.fn(), stop: vi.fn() }),
+}));
+vi.mock('../auth/credentials', () => ({ isInteractive: vi.fn(() => false) }));
+
+const MASTRA_INDEX = `import { Mastra } from '@mastra/core/mastra';
+import { agent } from './agents/agent';
+
+export const mastra = new Mastra({
+  agents: { agent },
+});
+`;
+
+const STARTER_AGENT = `export const agent = new Agent({
+  id: 'agent',
+  memory: new Memory({
+    options: {},
+  }),
+});
+`;
+
+const KNOWLEDGE_ENTRY =
+  "  knowledge: { knowledge: new Knowledge({ id: 'knowledge', scopes: knowledgeMemoryScopes(), tools: true }) },\n";
+const SERVER_ENTRY = '  server: { apiRoutes: [...KNOWLEDGE_ROUTES] },\n';
+const ROUTES_IMPORT = "import { KNOWLEDGE_ROUTES } from '@mastra/server/server-adapter';";
+const ATTACHED_AGENT = "  knowledge: 'knowledge',\n  memory: new Memory({";
+
+const directories: string[] = [];
+const originalCwd = process.cwd();
+
+/** A project whose package.json already has the Mastra packages, so nothing gets installed unless a test says so. */
+async function createProject(index?: string) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mastra-init-knowledge-'));
+  directories.push(root);
+  const packages = ['server', 'libsql', 'duckdb', 'memory', 'loggers', 'observability'];
+  await fs.writeFile(
+    path.join(root, 'package.json'),
+    JSON.stringify({ dependencies: Object.fromEntries(packages.map(name => [`@mastra/${name}`, 'latest'])) }),
+  );
+  process.chdir(root);
+  const dirPath = path.join(root, 'src', 'mastra');
+  if (index !== undefined) {
+    await fs.mkdir(path.join(dirPath, 'agents'), { recursive: true });
+    await fs.writeFile(path.join(dirPath, 'index.ts'), index);
+    await fs.writeFile(path.join(dirPath, 'agents', 'agent.ts'), STARTER_AGENT);
+  }
+  return dirPath;
+}
+
+const readIndex = (dirPath: string) => fs.readFile(path.join(dirPath, 'index.ts'), 'utf8');
+const readAgent = (dirPath: string) => fs.readFile(path.join(dirPath, 'agents', 'agent.ts'), 'utf8');
+const compiles = (source: string) => () => parse(source, { sourceType: 'module', plugins: ['typescript'] });
+
+beforeEach(() => {
+  vi.mocked(isInteractive).mockReturnValue(false);
+});
+
+afterEach(async () => {
+  process.chdir(originalCwd);
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+  await Promise.all(directories.splice(0).map(directory => fs.rm(directory, { recursive: true, force: true })));
+});
+
+describe('mastra init --knowledge', () => {
+  it('registers Knowledge, mounts its Studio routes and attaches it to the starter agent', async () => {
+    const dirPath = await createProject(MASTRA_INDEX);
+
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toEqual({
+      applied: true,
+      manual: false,
+      agentUpdated: true,
+    });
+
+    const index = await readIndex(dirPath);
+    expect(index).toContain(ROUTES_IMPORT);
+    expect(index).toContain(`new Mastra({\n${KNOWLEDGE_ENTRY}${SERVER_ENTRY}  agents: { agent },`);
+    expect(compiles(index)).not.toThrow();
+    expect(await readAgent(dirPath)).toContain(ATTACHED_AGENT);
+  });
+
+  describe('before changing files', () => {
+    it('shows the changes and applies them once the user agrees', async () => {
+      vi.mocked(isInteractive).mockReturnValue(true);
+      vi.mocked(prompts.confirm).mockResolvedValue(true);
+      const dirPath = await createProject(MASTRA_INDEX);
+
+      await expect(enableKnowledge({ dirPath })).resolves.toMatchObject({ applied: true });
+
+      // Each file reads as a diff: added lines marked +, with the surrounding lines for where they go.
+      expect(prompts.note).toHaveBeenCalledWith(
+        expect.stringContaining(
+          [
+            'src/mastra/index.ts',
+            "+ import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';",
+            `+ ${ROUTES_IMPORT}`,
+            "  import { Mastra } from '@mastra/core/mastra';",
+          ].join('\n'),
+        ),
+        'Knowledge (alpha): changes to apply',
+      );
+      expect(prompts.note).toHaveBeenCalledWith(
+        expect.stringContaining(
+          [
+            '  export const mastra = new Mastra({',
+            `+ ${KNOWLEDGE_ENTRY.trimEnd()}`,
+            `+ ${SERVER_ENTRY.trimEnd()}`,
+            '    agents: { agent },',
+          ].join('\n'),
+        ),
+        'Knowledge (alpha): changes to apply',
+      );
+      expect(prompts.note).toHaveBeenCalledWith(
+        expect.stringContaining(
+          [
+            '  export const agent = new Agent({',
+            "    id: 'agent',",
+            "+   knowledge: 'knowledge',",
+            '    memory: new Memory({',
+          ].join('\n'),
+        ),
+        'Knowledge (alpha): changes to apply',
+      );
+      expect(await readIndex(dirPath)).toContain(KNOWLEDGE_ENTRY);
+    });
+
+    it('changes nothing when the user declines', async () => {
+      vi.mocked(isInteractive).mockReturnValue(true);
+      vi.mocked(prompts.confirm).mockResolvedValue(false);
+      const install = vi.spyOn(DepsService.prototype, 'installPackages');
+      const dirPath = await createProject(MASTRA_INDEX);
+
+      await expect(enableKnowledge({ dirPath })).resolves.toMatchObject({ applied: false });
+
+      expect(await readIndex(dirPath)).toBe(MASTRA_INDEX);
+      expect(await readAgent(dirPath)).toBe(STARTER_AGENT);
+      expect(install).not.toHaveBeenCalled();
+      expect(prompts.note).toHaveBeenCalledWith(expect.stringContaining('Nothing was changed.'), 'Knowledge (alpha)');
+    });
+
+    it('prints the changes instead of applying them when no one can answer and --yes is not set', async () => {
+      const dirPath = await createProject(MASTRA_INDEX);
+
+      await expect(enableKnowledge({ dirPath })).resolves.toMatchObject({ applied: false });
+
+      expect(prompts.confirm).not.toHaveBeenCalled();
+      expect(await readIndex(dirPath)).toBe(MASTRA_INDEX);
+      expect(prompts.note).toHaveBeenCalledWith(
+        expect.stringContaining(`Run with --yes to apply, or make these changes yourself:`),
+        'Knowledge (alpha)',
+      );
+    });
+  });
+
+  it('marks inserted lines and skips unchanged lines far from them', () => {
+    const before = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].join('\n');
+    const after = ['NEW', 'a', 'b', 'c', 'd', 'e', 'NEW', 'f', 'g'].join('\n');
+
+    expect(renderInsertions(before, after, 1)).toBe(['+ NEW', '  a', '⋮', '  e', '+ NEW', '  f', '⋮'].join('\n'));
+  });
+
+  it.each([
+    [{}, true],
+    [{ devDependencies: { '@mastra/server': 'latest' } }, false],
+  ])('installs @mastra/server only when package.json lacks it (%j)', async (manifest, installs) => {
+    const install = vi.spyOn(DepsService.prototype, 'installPackages').mockResolvedValue(undefined as never);
+    const dirPath = await createProject(MASTRA_INDEX);
+    await fs.writeFile(path.join(dirPath, '..', '..', 'package.json'), JSON.stringify(manifest));
+
+    await enableKnowledge({ dirPath, versionTag: 'alpha', yes: true });
+
+    if (installs) expect(install).toHaveBeenCalledWith(['@mastra/server@alpha']);
+    else expect(install).not.toHaveBeenCalled();
+  });
+
+  it('adds the routes to a server block the project already has', async () => {
+    const dirPath = await createProject(
+      MASTRA_INDEX.replace('  agents: { agent },', '  agents: { agent },\n  server: {\n    port: 4000,\n  },'),
+    );
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    const index = await readIndex(dirPath);
+    expect(index).toContain('  server: {\n    apiRoutes: [...KNOWLEDGE_ROUTES],\n    port: 4000,\n  },');
+    expect(index.match(/server:/g)).toHaveLength(1);
+    expect(compiles(index)).not.toThrow();
+  });
+
+  it('leaves a server option nested inside another setting alone', async () => {
+    const deployer = '  deployer: new CustomDeployer({\n    server: {\n      region: "us",\n    },\n  }),';
+    const dirPath = await createProject(
+      MASTRA_INDEX.replace('  agents: { agent },', `  agents: { agent },\n${deployer}`),
+    );
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    const index = await readIndex(dirPath);
+    expect(index).toContain(deployer);
+    expect(index).toContain(`${SERVER_ENTRY}  agents: { agent },`);
+  });
+
+  it('adds only the routes when Knowledge was registered by hand, reusing its imports', async () => {
+    const dirPath = await createProject(
+      `import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';\n${MASTRA_INDEX.replace(
+        'new Mastra({\n',
+        `new Mastra({\n${KNOWLEDGE_ENTRY}`,
+      )}`,
+    );
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    const index = await readIndex(dirPath);
+    expect(index.match(/new Knowledge\(/g)).toHaveLength(1);
+    expect(index.match(/from '@mastra\/core\/knowledge'/g)).toHaveLength(1);
+    expect(index).toContain(SERVER_ENTRY);
+  });
+
+  it('reuses an existing Knowledge import instead of adding a second one', async () => {
+    const dirPath = await createProject(`import { Knowledge } from '@mastra/core/knowledge';\n${MASTRA_INDEX}`);
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    const index = await readIndex(dirPath);
+    expect(index).toContain("import { knowledgeMemoryScopes } from '@mastra/core/knowledge';");
+    expect(compiles(index)).not.toThrow();
+  });
+
+  it('mounts the routes when KNOWLEDGE_ROUTES is only mentioned in a comment', async () => {
+    const dirPath = await createProject(`// TODO: mount KNOWLEDGE_ROUTES\n${MASTRA_INDEX}`);
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    expect(await readIndex(dirPath)).toContain(SERVER_ENTRY);
+  });
+
+  it('adds Knowledge but leaves a server config it cannot merge into for the user', async () => {
+    const dirPath = await createProject(
+      MASTRA_INDEX.replace('  agents: { agent },', '  agents: { agent },\n  server: { port: 4000 },'),
+    );
+
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ applied: true, manual: true });
+
+    const index = await readIndex(dirPath);
+    expect(index).toContain(KNOWLEDGE_ENTRY);
+    expect(index).toContain('  server: { port: 4000 },');
+    expect(index).not.toContain('KNOWLEDGE_ROUTES');
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining(`${ROUTES_IMPORT}\n\n// In your server settings:\napiRoutes: [...KNOWLEDGE_ROUTES],`),
+      'Knowledge (alpha)',
+    );
+  });
+
+  it('changes nothing in a project that already has Knowledge and its routes', async () => {
+    const dirPath = await createProject(MASTRA_INDEX);
+    await enableKnowledge({ dirPath, yes: true });
+    const [index, agent] = await Promise.all([readIndex(dirPath), readAgent(dirPath)]);
+
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ applied: false, manual: false });
+
+    expect(await readIndex(dirPath)).toBe(index);
+    expect(await readAgent(dirPath)).toBe(agent);
+  });
+
+  it('does not point the agent at Knowledge registered under another key', async () => {
+    const dirPath = await createProject(
+      MASTRA_INDEX.replace('  agents: { agent },', '  knowledge: { docs },\n  agents: { agent },'),
+    );
+
+    await enableKnowledge({ dirPath, yes: true });
+
+    expect(await readAgent(dirPath)).toBe(STARTER_AGENT);
+  });
+
+  it.each([
+    [
+      'spreads in other settings, which could override what it adds',
+      MASTRA_INDEX.replace('  agents', '  ...shared,\n  agents'),
+    ],
+    ['creates two Mastra instances', `${MASTRA_INDEX}\nexport const other = new Mastra({\n});\n`],
+    ['has no config object', "import { Mastra } from '@mastra/core/mastra';\n\nexport const mastra = new Mastra()\n"],
+    ['already declares a name it would import', `type Knowledge = { source: string };\n${MASTRA_INDEX}`],
+  ])('prints the full setup instead of editing an entry file that %s', async (_case, original) => {
+    const dirPath = await createProject(original);
+
+    await expect(enableKnowledge({ dirPath, yes: true })).resolves.toMatchObject({ manual: true, agentUpdated: false });
+
+    expect(await readIndex(dirPath)).toBe(original);
+    expect(await readAgent(dirPath)).toBe(STARTER_AGENT);
+    expect(planMastraKnowledge(original).manual).toContain(KNOWLEDGE_ENTRY.trimEnd());
+    expect(planMastraKnowledge(original).manual[0]).toMatch(/^import /);
+  });
+
+  it('attaches Knowledge to the agent generated by a fresh mastra init', async () => {
+    const dirPath = await createProject();
+
+    await expect(
+      init({ components: ['agents'], addExample: true, knowledge: true, llmApiKey: 'test-key' }),
+    ).resolves.toEqual({ success: true });
+
+    expect(await readIndex(dirPath)).toContain(KNOWLEDGE_ENTRY);
+    const agent = await fs.readFile(path.join(dirPath, 'agents', 'weather-agent.ts'), 'utf8');
+    expect(agent).toContain("knowledge: 'knowledge'");
+    expect(compiles(agent)).not.toThrow();
+    expect(prompts.confirm).not.toHaveBeenCalled();
+  });
+});
