@@ -4,9 +4,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import { buildDataset, buildListDatasetsResponse } from '../../datasets/components/__tests__/fixtures/datasets';
-import { buildReplayCreated, buildReplayPreview } from './__tests__/fixtures/replay';
-import { CreateReplayDatasetDialog } from './create-replay-dataset-dialog';
+import { CreateReplayDatasetDialog } from '../create-replay-dataset-dialog';
+import { buildReplayCreated, buildReplayPreview } from './fixtures/replay-dataset';
+import { buildDataset, buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { server } from '@/test/msw-server';
 
 const base = 'http://localhost:4111/api';

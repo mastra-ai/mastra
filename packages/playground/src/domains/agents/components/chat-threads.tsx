@@ -1,7 +1,7 @@
 import type { StorageThreadType } from '@mastra/core/memory';
 import { useThreadsPanel } from '@mastra/playground-ui/domains/agents/chat';
 import { ChatThreads as SharedChatThreads } from '@mastra/playground-ui/domains/agents/chat/chat-threads';
-import { CreateReplayDatasetDialog } from '@mastra/playground-ui/domains/threads/components/create-replay-dataset-dialog';
+import { CreateReplayDatasetDialog } from './create-replay-dataset-dialog';
 import { RenameThreadDialog } from './rename-thread-dialog';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 

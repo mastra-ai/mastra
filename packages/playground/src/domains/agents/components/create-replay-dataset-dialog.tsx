@@ -1,16 +1,16 @@
+import { Button } from '@mastra/playground-ui/components/Button';
+import { Checkbox } from '@mastra/playground-ui/components/Checkbox';
+import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
+import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
+import { Input } from '@mastra/playground-ui/components/Input';
+import { Metadata } from '@mastra/playground-ui/components/Metadata';
+import { RadioGroup, RadioGroupItem } from '@mastra/playground-ui/components/RadioGroup';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
+import { Txt } from '@mastra/playground-ui/components/Txt';
+import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { useMastraClient } from '@mastra/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Button } from '@/ds/components/Button';
-import { Checkbox } from '@/ds/components/Checkbox';
-import { DataPanel } from '@/ds/components/DataPanel';
-import { Field, FieldLabel } from '@/ds/components/Field';
-import { Input } from '@/ds/components/Input';
-import { Metadata } from '@/ds/components/Metadata';
-import { RadioGroup, RadioGroupItem } from '@/ds/components/RadioGroup';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
-import { Txt } from '@/ds/components/Txt';
-import { useLinkComponent } from '@/lib/framework';
 
 export interface ReplaySource {
   agentId: string;

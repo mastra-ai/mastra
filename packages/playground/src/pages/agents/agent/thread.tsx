@@ -13,8 +13,6 @@ import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { cleanProviderId } from '@mastra/playground-ui/domains/llm';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
-import { CreateReplayDatasetButton } from '@mastra/playground-ui/domains/threads/components/create-replay-dataset-button';
-import { CreateReplayDatasetDialog } from '@mastra/playground-ui/domains/threads/components/create-replay-dataset-dialog';
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useMastraClient } from '@mastra/react';
 import { useAgent } from '@mastra/react/hooks/agents';
@@ -22,6 +20,8 @@ import { useAuthCapabilities, isAuthenticated } from '@mastra/react/hooks/auth';
 import { useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { AgentUnavailable } from '@/domains/agents/components/agent-unavailable';
+import { CreateReplayDatasetButton } from '@/domains/agents/components/create-replay-dataset-button';
+import { CreateReplayDatasetDialog } from '@/domains/agents/components/create-replay-dataset-dialog';
 import { MemorySidebar } from '@/domains/agents/components/memory-sidebar/memory-sidebar';
 import { RenameThreadDialog } from '@/domains/agents/components/rename-thread-dialog';
 import { ThreadsPanelShortcuts } from '@/domains/agents/components/threads-panel-shortcuts';
