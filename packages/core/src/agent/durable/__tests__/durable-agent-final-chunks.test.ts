@@ -1458,6 +1458,98 @@ describe('the result of a background task that finishes during the run', () => {
     expect(atCaller).toBeLessThan(chunks.findIndex(chunk => chunk.type === 'finish'));
   }, 30_000);
 
+  // The wait before FINISH looked only at the publishes pending when it began, so a second result that
+  // started publishing during it could go out after FINISH.
+  it('waits before FINISH for a second result that starts publishing during the wait', async () => {
+    let openFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => (openFirst = resolve));
+    let openSecond!: () => void;
+    const secondGate = new Promise<void>(resolve => (openSecond = resolve));
+    let firstProcessing!: () => void;
+    const firstStarted = new Promise<void>(resolve => (firstProcessing = resolve));
+    let secondProcessing!: () => void;
+    const secondStarted = new Promise<void>(resolve => (secondProcessing = resolve));
+    let finishSeen!: () => void;
+    const finished = new Promise<void>(resolve => (finishSeen = resolve));
+    let modelCalls = 0;
+    const model = new MockLanguageModelV2({
+      doStream: async () =>
+        ++modelCalls === 1
+          ? modelStream(
+              [
+                { type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' },
+                { type: 'tool-call', toolCallId: 'call-2', toolName: 'locate', input: '{}' },
+              ],
+              'tool-calls',
+            )
+          : modelStream(text('Done.')),
+    }) as LanguageModelV2;
+    const gatedTool = (id: string, gate: Promise<void>) =>
+      createTool({
+        id,
+        description: 'Look up the city.',
+        inputSchema: z.object({}),
+        background: { enabled: true, timeoutMs: 15_000 },
+        execute: async () => {
+          await gate;
+          return { city: 'Paris' };
+        },
+      });
+    const { events, full } = await runInProcess(
+      ({ pubsub, runId }) => {
+        void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+          if (event.type === AgentStreamEventTypes.FINISH) finishSeen();
+        });
+        return {
+          model,
+          tools: { lookup: gatedTool('lookup', firstGate), locate: gatedTool('locate', secondGate) },
+          backgroundTasks: { tools: { lookup: true, locate: true } },
+          outputProcessors: [
+            {
+              id: 'redact',
+              processOutputStream: async ({ part }) => {
+                if (!isBackgroundCompletion(part)) return part;
+                if (part.payload.toolCallId === 'call-1') {
+                  // Settles only once the second result is publishing, behind the wait's first look.
+                  firstProcessing();
+                  openSecond();
+                  await secondStarted;
+                } else {
+                  secondProcessing();
+                  let done = false;
+                  void finished.then(() => (done = true));
+                  for (let turn = 0; turn < 100_000 && !done; turn++) {
+                    await new Promise(resolve => setImmediate(resolve));
+                  }
+                }
+                return JSON.parse(JSON.stringify(part).replaceAll('Paris', 'Rome'));
+              },
+            } satisfies OutputProcessor,
+            {
+              // Runs in finalize, after the last background check: the first task finishes only now.
+              id: 'finishes-the-first-task',
+              processOutputResult: async ({ messageList }) => {
+                openFirst();
+                await firstStarted;
+                return messageList;
+              },
+            } satisfies OutputProcessor,
+          ],
+        };
+      },
+      { _skipBgTaskWait: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(2));
+    const finishAt = events.findIndex(event => event.type === AgentStreamEventTypes.FINISH);
+    for (const published of chunkEvents(events, isBackgroundCompletion)) {
+      expect(published.data.type).toBe('tool-result');
+      expect(published.outputProcessed).toBe(true);
+      expect(events.indexOf(published)).toBeLessThan(finishAt);
+    }
+  }, 30_000);
+
   // A completion whose processing starts in finalize, after the last background check, is held only by
   // the wait before FINISH.
   it('reaches the run stream before FINISH when its processing starts as the run finishes', async () => {

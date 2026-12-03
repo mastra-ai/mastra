@@ -96,7 +96,8 @@ export function trackCompletionPublish(
 
 /**
  * Waits for the background completions this process is still publishing for the run, so their chunks
- * reach readers before the run moves past them. Publishes running in another process are not seen here.
+ * reach readers before the run moves past them. A completion that starts publishing during the wait is
+ * waited for too, under the same deadline. Publishes running in another process are not seen here.
  * @param abandonAtLimit - Before FINISH: give up what is still pending at the limit, so each such call
  * gets a terminal outcome on the stream before it closes and nothing after it
  * @returns False when the limit passed first
@@ -108,19 +109,25 @@ export async function awaitCompletionPublishes(
   const pending = entry?.runScope?.get(COMPLETION_PUBLISHES);
   if (!pending?.size) return true;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let done: boolean;
+  let timedOut = false;
+  const deadline = new Promise<void>(resolve => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, completionPublishTimeoutMs);
+    // The wait alone must not keep the process alive.
+    timer.unref?.();
+  });
   try {
-    done = await Promise.race([
-      Promise.all([...pending].map(record => record.settled)).then(() => true),
-      new Promise<false>(resolve => {
-        timer = setTimeout(() => resolve(false), completionPublishTimeoutMs);
-        // The wait alone must not keep the process alive.
-        timer.unref?.();
-      }),
-    ]);
+    // Each settled record leaves the set before Promise.all resolves (its removal was registered
+    // first), so the set holds what is still pending, including publishes that began meanwhile.
+    while (pending.size > 0 && !timedOut) {
+      await Promise.race([Promise.all([...pending].map(record => record.settled)), deadline]);
+    }
   } finally {
     clearTimeout(timer);
   }
+  const done = pending.size === 0;
   if (!done && abandonAtLimit) {
     for (const record of [...pending]) await record.abandon().catch(() => {});
   }
