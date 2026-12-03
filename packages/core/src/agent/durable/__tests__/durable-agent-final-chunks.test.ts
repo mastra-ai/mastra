@@ -11,6 +11,7 @@ import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provide
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
@@ -133,10 +134,13 @@ afterEach(async () => {
 async function runOnWorker(
   build: (host: string, gate: Handover) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
   streamOptions: Record<string, unknown> = {},
-  { untilRunFails = false }: { untilRunFails?: boolean } = {},
 ) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
+  // One server cache for both, as a deployment shares one. Per-process caches number the run log
+  // separately, so a reader drops a frame the other process numbered lower (the COR-1630
+  // misconfiguration Mastra warns about at startup).
+  const cache = new InMemoryServerCache();
   const gate = handover();
   const instance = (host: string) => {
     const agent = new Agent({
@@ -146,7 +150,7 @@ async function runOnWorker(
       ...build(host, gate),
       durable: { executionEngine: 'evented' },
     });
-    const mastra = new Mastra({ agents: { 'final-chunks-agent': agent }, storage, pubsub, logger: false });
+    const mastra = new Mastra({ agents: { 'final-chunks-agent': agent }, storage, pubsub, cache, logger: false });
     cleanup.push(() => mastra.shutdown());
     return mastra;
   };
@@ -169,14 +173,6 @@ async function runOnWorker(
   await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
   gate.release();
   await stopped;
-  if (untilRunFails) {
-    // The caller's stream does not end when a step fails on B (see the rebuild test), so wait for the
-    // failure on the run stream instead.
-    await vi.waitFor(() => expect(tail.some(event => event.type === AgentStreamEventTypes.ERROR)).toBe(true), {
-      timeout: 10_000,
-    });
-    return { chunks, full: undefined, tail };
-  }
   await read;
   const full = await output.getFullOutput().catch(error => ({ error, text: undefined }));
   return { chunks, full, tail };
@@ -224,33 +220,30 @@ describe('a worker that cannot rebuild what the run needs', () => {
       const modelCalls: string[] = [];
       const seen: Array<{ host: string; type: string }> = [];
       // A runs the first model step and the tool step; B runs the answer step cold.
-      const { chunks, full, tail } = await runOnWorker(
-        (host, gate) => ({
-          // A fixed id, as configured fallback lists have, so B finds its own instance of the model.
-          model: [
-            { id: 'primary', model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.' }) },
-          ],
-          tools: { lookup: gatedLookup(gate) },
-          // B's workspace store fails every lookup but those the tool build makes. The rebuild looks the
-          // workspace up again after it resolved the agent's models, so it fails at that point, where the
-          // step would otherwise go on with a live model and no processors.
-          workspace: () => {
-            if (host === 'B' && !new Error().stack?.includes('convertTools')) {
-              throw new Error('workspace store unreachable');
-            }
-            return undefined;
-          },
-          ...(hasProcessor ? { outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)] } : {}),
-        }),
-        {},
-        { untilRunFails: hasProcessor },
-      );
+      const { chunks, full, tail } = await runOnWorker((host, gate) => ({
+        // A fixed id, as configured fallback lists have, so B finds its own instance of the model.
+        model: [
+          { id: 'primary', model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.' }) },
+        ],
+        tools: { lookup: gatedLookup(gate) },
+        // B's workspace store fails every lookup but those the tool build makes. The rebuild looks the
+        // workspace up again after it resolved the agent's models, so it fails at that point, where the
+        // step would otherwise go on with a live model and no processors.
+        workspace: () => {
+          if (host === 'B' && !new Error().stack?.includes('convertTools')) {
+            throw new Error('workspace store unreachable');
+          }
+          return undefined;
+        },
+        ...(hasProcessor ? { outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)] } : {}),
+      }));
 
       if (hasProcessor) {
-        // Waited for on the run stream: a step that fails on B does not end the caller's stream. This
-        // happens with an unchanged rebuild failure too, so it is not caused by the throw under test.
-        const failure = tail.find(event => event.type === AgentStreamEventTypes.ERROR);
-        expect(failure?.data.error.message).toContain('Failed to rebuild processor pipeline');
+        // The caller's stream ends with the failure.
+        const errors = chunks.filter(chunk => chunk.type === 'error');
+        expect(errors).toHaveLength(1);
+        expect(JSON.stringify(errors[0])).toContain('Failed to rebuild processor pipeline');
+        expect(tail.some(event => event.type === AgentStreamEventTypes.ERROR)).toBe(true);
         // B never called the model, so no unprocessed answer exists anywhere.
         expect(modelCalls).toEqual(['A']);
         expect(tail.filter(event => event.data?.type === 'text-delta')).toEqual([]);
