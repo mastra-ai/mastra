@@ -55,8 +55,9 @@ On every change to this package, you MUST ALWAYS follow these instructions:
 - **Business Components**: Domain-specific components (`src/domains`)
   - Compound components built on a pure layout; they never fetch data
   - Examples: `<AgentsTable>`, `<AgentInformation>`
-- **Data hooks**: not in this package — they live in `@mastra/react` (`@mastra/react/hooks/<domain>`)
-  and hosts call them (rule `structure-domain-components-no-fetch` in `react-best-practices`)
+- **Data hooks**: live in `@mastra/react` (`@mastra/react/hooks/<domain>`) and hosts call them; never
+  add or re-export one here — existing re-exports are legacy (rule `structure-domain-components-no-fetch`
+  in `react-best-practices`)
 
 ## Key Principles
 

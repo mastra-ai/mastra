@@ -13,7 +13,7 @@ Domain components (`packages/playground-ui/src/domains`) are rendered by several
 2. **MUST use the layout pattern.** A pure layout component positions named `ReactNode` slots (`structure-data-fetching-layout`). It has no hooks, no data types, and no loading flag.
 3. **Is a compound component.** The layout is the root; the parts and their matching skeletons are static members: `AgentOverview`, `AgentOverview.Header`, `AgentOverview.HeaderSkeleton`, … Each part lives in its own file (`structure-single-responsibility`).
 
-**Data hooks live in `@mastra/react`** (`client-sdks/react/src/hooks/<domain>/`). Hosts import them from `@mastra/react/hooks/<domain>`, **never from `@mastra/playground-ui`**. `playground-ui` does not define, export, or re-export data hooks; if a host needs a hook that doesn't exist, add it to `@mastra/react`. UI-only hooks (local state, media queries, form state) stay in `playground-ui`.
+**Data hooks live in `@mastra/react`** (`client-sdks/react/src/hooks/<domain>/`). Hosts import them from `@mastra/react/hooks/<domain>`, **never from `@mastra/playground-ui`**. New code in `playground-ui` must not define, export, or re-export data hooks; if a host needs a hook that doesn't exist, add it to `@mastra/react`. Some domain barrels (`playground-ui/src/domains/*/index.ts`, `*/hooks/index.ts`) still re-export `@mastra/react` hooks: those re-exports are legacy, hosts don't import from them, and they are removed during the migration. UI-only hooks (local state, media queries, form state) stay in `playground-ui`.
 
 Composition is how each host adapts the UI: it picks which part goes in which slot, leaves out slots it doesn't need, and passes only the callbacks for actions it supports. The domain component never knows which host renders it.
 
@@ -127,6 +127,6 @@ Mutations follow the same split: the part calls `onCreate(values)`; the host cal
 - **Adapt per host by composition, not flags.** Leave out a slot, swap a part, or omit a callback to hide its action. Never add `isStudio`, `isMcpApp`, `readOnly`, `hideX`, or `variant` props that only exist to tell hosts apart.
 - **Props where they make sense.** A small, closed part can take plain props instead of sub-parts; split into compound members once hosts need to choose, reorder, or replace pieces (`structure-narrow-apis`).
 - **Independent loading per slot** stays possible: the host renders one small host component per slot that owns its query and picks the skeleton or the resolved part. Those components live in the host, not in `playground-ui`.
-- **Legacy:** some existing domain components still call data hooks. Never add a hook call to a domain component; when you rework one, lift its queries into the host(s).
+- **Legacy:** some existing domain components still call data hooks, and some domain barrels re-export them. Never add a hook call or a hook re-export to `playground-ui`; when you rework a component that fetches, lift its queries into the host(s).
 
 Smell: an import from `@mastra/react/hooks/*`, `@tanstack/react-query`, or `useMastraClient` inside `packages/playground-ui/src/domains/**` (outside tests); a domain component that takes an id (`agentId`) only to look the entity up; a host importing a data hook from `@mastra/playground-ui`; a boolean or `variant` prop that exists only to tell hosts apart.
