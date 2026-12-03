@@ -89,5 +89,8 @@ describe('AgentMetadataModelSwitcher', () => {
     refetched({ provider: 'mastra', model: 'openai/gpt-6-luna' });
 
     await waitFor(async () => expect((await modelTrigger()).title).toBe('mastra/openai/gpt-6-luna'));
+    // And back to the model it had before the pick: the old pick stays gone.
+    refetched({ provider: 'openai', model: 'gpt-5-mini' });
+    await waitFor(async () => expect((await modelTrigger()).title).toBe('openai/gpt-5-mini'));
   });
 });
