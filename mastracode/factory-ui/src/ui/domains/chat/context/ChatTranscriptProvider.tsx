@@ -107,6 +107,7 @@ function ChatRuntimeValueProvider({
         bufferingObservations: runtime.bufferingObservations,
         goal: runtime.goal,
         runsStarted: runtime.runsStarted,
+        fallbackModelId: runtime.fallbackModelId,
         tokensPerSec: runtime.tokensPerSec,
       }}
     >

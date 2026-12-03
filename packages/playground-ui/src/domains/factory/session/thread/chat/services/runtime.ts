@@ -1,6 +1,7 @@
 import type { AgentControllerEvent, AgentControllerSessionState } from '@mastra/client-js';
 import { isKnownAgentControllerEvent } from '@mastra/client-js';
 import type { TokenUsage } from '@mastra/core/agent-controller';
+import { MODEL_FALLBACK_PART_TYPE, parseModelFallbackPart } from '@mastra/core/llm/reasoning';
 import { replaceEqualDeep } from '@tanstack/react-query';
 
 import type { OMBudgets } from './om';
@@ -13,6 +14,7 @@ export type GoalSnapshot = Pick<
 >;
 
 export interface ChatRuntimeState {
+  fallbackModelId?: string;
   usage?: TokenUsage;
   followUpCount: number;
   omProgress?: OMBudgets;
@@ -53,6 +55,10 @@ type MessagePart = Extract<AgentControllerEvent, { type: 'message_start' }>['mes
  * Such steps keep the last reading instead of dividing by the delivery time.
  */
 const MIN_DECODE_WINDOW_SEC = 0.05;
+
+function fallbackTarget(part: MessagePart): string | undefined {
+  return part.type === MODEL_FALLBACK_PART_TYPE ? parseModelFallbackPart(part.data)?.to.entryId : undefined;
+}
 
 /** An empty thinking or text block: the model has started generating it. */
 function isGenerationBlockStart(
@@ -111,6 +117,7 @@ export function runtimeReducer(state: ChatRuntimeState, action: RuntimeAction): 
       return {
         ...state,
         runsStarted: state.runsStarted + 1,
+        fallbackModelId: undefined,
         tokensPerSec: 0,
         _decodeMessageId: undefined,
         _decodeStartedAt: 0,
@@ -126,14 +133,22 @@ export function runtimeReducer(state: ChatRuntimeState, action: RuntimeAction): 
         _decodeHasReasoning: false,
       };
     case 'message_start': {
+      if (event.message.role !== 'assistant') return state;
+      const { parts } = event.message.content;
+      const fallbackModelId = parts.reduce((target, part) => fallbackTarget(part) ?? target, state.fallbackModelId);
+      const nextState = fallbackModelId === state.fallbackModelId ? state : { ...state, fallbackModelId };
       // The first thinking or text block of a message arrives inside its message_start.
-      const firstPart = event.message.content.parts.at(-1);
-      if (event.message.role !== 'assistant' || !isGenerationBlockStart(firstPart)) return state;
-      return markGenerationStart(state, event.message.id, firstPart.type === 'reasoning', Date.now());
+      const firstPart = parts.at(-1);
+      if (!isGenerationBlockStart(firstPart)) return nextState;
+      return markGenerationStart(nextState, event.message.id, firstPart.type === 'reasoning', Date.now());
     }
     case 'message_update':
       if (event.event.type === 'part') {
         const part = event.event.part;
+        const fallbackModelId = fallbackTarget(part);
+        if (fallbackModelId !== undefined && fallbackModelId !== state.fallbackModelId) {
+          return { ...state, fallbackModelId };
+        }
         if (!isGenerationBlockStart(part)) return state;
         return markGenerationStart(state, event.id, part.type === 'reasoning', Date.now());
       }
