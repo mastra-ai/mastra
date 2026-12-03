@@ -1245,9 +1245,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           input.sourceId,
         ],
       });
-      const children = await this.#query(tx, `SELECT * FROM "${T.pages}" WHERE parentId = ? AND isScope = 0`, [
-        input.sourceId,
-      ]);
+      const children = await this.#query(
+        tx,
+        `SELECT * FROM "${T.pages}" WHERE parentId = ? AND isScope = 0 ORDER BY position, id`,
+        [input.sourceId],
+      );
       for (const child of children) {
         await this.#rehome(tx, child, target, {
           position: String(child.position),

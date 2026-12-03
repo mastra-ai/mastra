@@ -1123,6 +1123,23 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await consistent();
       });
 
+      it('appends merged children to a position sequence in their old order, whatever order they were created in', async () => {
+        const { store, scope, list, make, sequences, titles, consistent } = await withChildren('position');
+        await sequences.markSequence({ pageId: list.id, orderBy: 'position' });
+        await make('Kept');
+        const outside = await store.createPage({ parentId: scope.id, name: 'Outside', provenance: host });
+        await store.createPage({ parentId: outside.id, name: 'Late', position: 'm', provenance: host });
+        await store.createPage({ parentId: outside.id, name: 'Early', position: 'c', provenance: host });
+        await store.mergePages({
+          sourceId: outside.id,
+          targetId: list.id,
+          sourceVersion: outside.version,
+          provenance: host,
+        });
+        expect(await titles()).toEqual(['Kept', 'Early', 'Late']);
+        await consistent();
+      });
+
       it("records the merging writer, not the page's creator, on an item a merge carries into a sequence", async () => {
         const { store, scope, list, sequences, read } = await withChildren('timeline');
         await sequences.markSequence({ pageId: list.id });
