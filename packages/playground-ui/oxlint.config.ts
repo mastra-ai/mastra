@@ -7,7 +7,7 @@ import rootConfig from '../../oxlint.config.ts';
 // render (`XxxSkeleton` while loading, `XxxError` on failure, the part itself once data arrives).
 const NEVER_FETCH_MESSAGE =
   'Domain components never fetch. Call the data hook at the call site (the host app) and pass the ' +
-  'records down as props; export the hook from `hooks/` instead.';
+  'records down as props. Data hooks live in `@mastra/react` (`@mastra/react/hooks/<domain>`).';
 const NO_LOADING_PROPS_MESSAGE =
   'Domain components never take loading or error flags. The host renders an exported `XxxSkeleton` ' +
   'while loading and an `XxxError` on failure, and the component only once its data has arrived. ' +
@@ -19,7 +19,7 @@ const FETCHING_HOOK_MODULES = [
   '^@tanstack\\/react-query$',
   '^@\\/domains\\/capabilities(\\/|$)',
   '(^|\\/)use-[a-z-]+-(query|list-source|data)$',
-  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|columns-menu-support|live-tool-calls|download-trace-json|list-head-poll|spans-filter-bar-fields|threads-filter-bar-fields)$',
+  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|columns-menu-support|live-tool-calls|download-trace-json|list-head-poll|spans-filter-bar-fields)$',
 ];
 const LOADING_PROP_NAMES =
   '^(is(Loading|Fetching|FetchingNextPage|Pending|Error|Updating|Refetching|Submitting|Deleting|Downloading|Saving|PlaceholderData)|isLoading[A-Z]\\w*|is[A-Z]\\w*Loading|loading)$';
@@ -97,10 +97,11 @@ export default defineConfig({
       rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors] },
     },
     {
-      // Hooks are what the host calls to fetch; tests and stories play the host.
+      // Tests and stories play the host. The traces, spans and observability hooks are still exempt; the
+      // threads hooks only derive the arguments of the `@mastra/react` data hooks, so the rule holds there too.
       files: [
-        'src/domains/{traces,spans,threads,observability}/**/hooks/**',
-        'src/domains/{traces,spans,threads,observability}/**/use-*.{ts,tsx}',
+        'src/domains/{traces,spans,observability}/**/hooks/**',
+        'src/domains/{traces,spans,observability}/**/use-*.{ts,tsx}',
         'src/domains/{traces,spans,threads,observability}/**/__tests__/**',
         'src/domains/{traces,spans,threads,observability}/**/*.{test,stories}.{ts,tsx}',
       ],

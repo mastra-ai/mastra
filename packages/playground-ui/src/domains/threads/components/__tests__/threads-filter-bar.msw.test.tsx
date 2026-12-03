@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { useThreadFilterSuggestions } from '@mastra/react/hooks/traces';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -34,9 +36,11 @@ const getBarItems = () => [
 ];
 const getFilterInput = () => screen.getByRole('combobox', { name: 'Add filter' }) as HTMLInputElement;
 
-/** The bar as a host renders it: the host loads the fields it offers. */
+/** The bar as a host renders it: the host loads the store's capabilities and the bar's suggestions. */
 function HostedBar(props: Omit<ThreadsFilterBarProps, 'fields'>) {
-  const fields = useThreadsFilterBarFields();
+  const { data: capabilities } = useObservabilityCapabilities();
+  const suggestions = useThreadFilterSuggestions();
+  const fields = useThreadsFilterBarFields({ capabilities, suggestions });
   return <ThreadsFilterBar {...props} fields={fields} />;
 }
 

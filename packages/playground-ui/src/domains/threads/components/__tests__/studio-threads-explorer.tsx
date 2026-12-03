@@ -1,9 +1,8 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
-import { useTraceColumnsSupport } from '@mastra/react/hooks/traces';
+import { useThreadFilterSuggestions, useThreadsListSource, useTraceColumnsSupport } from '@mastra/react/hooks/traces';
 import { useThreadsFilterBarFields } from '../../hooks/use-threads-filter-bar-fields';
 import { useThreadsListRequest } from '../../hooks/use-threads-list-request';
-import { useThreadsListSource } from '../../hooks/use-threads-list-source';
 import { ThreadsExplorer } from '../threads-explorer';
 import { ObservabilityCapabilityGateSkeleton } from '@/domains/observability/components/observability-capability-gate';
 import { useObservabilityListFilters } from '@/domains/observability/hooks/use-observability-list-filters';
@@ -16,9 +15,9 @@ import { useTraceColumnPreferences } from '@/domains/traces/hooks/use-trace-colu
 import { ActionRow } from '@/ds/components/ActionRow';
 
 /*
- * The threads page composed the way Studio composes it: the Studio data hooks, through the Mastra client,
- * feed the explorer's parts, which never fetch themselves. Specs that check Studio end to end render it
- * against MSW.
+ * The threads page composed the way Studio composes it: the data hooks of `@mastra/react/hooks/traces`,
+ * through the Mastra client, feed the explorer's parts, which never fetch themselves. Specs that check Studio
+ * end to end render it against MSW.
  */
 
 export type StudioThreadsExplorerProps = {
@@ -44,9 +43,9 @@ function LoadedThreadsExplorer({
 }: StudioThreadsExplorerProps & { capabilities: GetObservabilityCapabilitiesResponse }) {
   const filters = useObservabilityListFilters(urlState);
   const columns = useTraceColumnPreferences({ scope: 'threads' });
-  const { query } = useThreadsListRequest({ filters, capabilities, columns: columns.preferences });
-  const list = useThreadsListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
-  const fields = useThreadsFilterBarFields();
+  const list = useThreadsListSource(useThreadsListRequest({ filters, capabilities, columns: columns.preferences }));
+  const suggestions = useThreadFilterSuggestions();
+  const fields = useThreadsFilterBarFields({ capabilities, suggestions });
   const columnsMenu = useTraceColumnsSupport({ scope: 'threads' });
 
   const canLoadMore = list.hasNextPage && !list.isFetchNextPageError && !list.isFetching;

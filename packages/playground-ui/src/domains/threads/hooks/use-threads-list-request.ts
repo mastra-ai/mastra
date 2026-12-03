@@ -25,10 +25,17 @@ export type UseThreadsListRequestArgs = {
   columns: TraceColumnPreferences;
 };
 
-/** The threads list's request and how the list draws it. */
+/**
+ * The threads list's request and how the list draws it. `query`, `rolling` and `fixedStart` are the
+ * arguments of `useThreadsListSource` from `@mastra/react/hooks/traces`.
+ */
 export type ThreadsListRequest = {
   /** The `queryTraceThreads()` request: threads with trace activity in the window, in start order. */
   query: ThreadQueryArgs;
+  /** The window ends at "now" (a preset rather than a custom range): only then can threads still change. */
+  rolling: boolean;
+  /** The user picked the range (a custom one): with no end, polls and reloads keep its start rather than sliding it. */
+  fixedStart: boolean;
   /** Threads run in start order only; the host's sort picks the direction. */
   sort: TracesListSort;
   /** The selected columns the store can fill; the others stay saved for a store that can. */
@@ -37,7 +44,9 @@ export type ThreadsListRequest = {
 
 /**
  * The threads list's request and display, derived from the filters, the store's capabilities and the
- * selected columns. Pure: the host calls it to load the list, the explorer to draw it.
+ * selected columns. Pure: the host loads the list with it (`useThreadsListSource(useThreadsListRequest(…))`
+ * from `@mastra/react/hooks/traces`) and hands the result's `threads` to `ThreadsExplorer`; the explorer
+ * calls it to draw the list.
  */
 export function useThreadsListRequest({
   filters,
@@ -45,7 +54,7 @@ export function useThreadsListRequest({
   columns,
 }: UseThreadsListRequestArgs): ThreadsListRequest {
   const { withTimeToFirstChunk, withTimeToFirstToken } = resolveThreadsSupport(capabilities);
-  const { timeRange, tokens, groups } = filters;
+  const { timeRange, tokens, groups, rolling, datePreset } = filters;
   const { direction } = filters.sort;
 
   const displayedColumns = useMemo(
@@ -63,5 +72,11 @@ export function useThreadsListRequest({
     };
   }, [timeRange, direction, tokens, groups, withTimeToFirstChunk, withTimeToFirstToken]);
 
-  return { query, sort: { field: 'startedAt', direction }, displayedColumns };
+  return {
+    query,
+    rolling,
+    fixedStart: datePreset === 'custom',
+    sort: { field: 'startedAt', direction },
+    displayedColumns,
+  };
 }

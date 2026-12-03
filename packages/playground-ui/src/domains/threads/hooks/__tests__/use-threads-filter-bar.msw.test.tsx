@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { useThreadFilterSuggestions } from '@mastra/react/hooks/traces';
 import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,6 +10,7 @@ import {
   discoveredEntityNames,
   discoveredEnvironments,
   entityTypeGroup,
+  noStreamingTimingsThreadCapabilities,
   statusAndRunTokens,
   threadQueryCapabilities,
 } from '../../__tests__/fixtures/threads';
@@ -19,9 +23,16 @@ import {
 import { server } from '@/test/msw-server';
 import { renderHookWithProviders, TEST_BASE_URL } from '@/test/render';
 
-const setDiscoveryHandlers = () =>
+/** The host's fields: the store's capabilities and the bar's suggestions, loaded through the Mastra client. */
+function useHostThreadFields() {
+  const { data: capabilities } = useObservabilityCapabilities();
+  const suggestions = useThreadFilterSuggestions();
+  return useThreadsFilterBarFields({ capabilities, suggestions });
+}
+
+const setDiscoveryHandlers = (capabilities: GetObservabilityCapabilitiesResponse = threadQueryCapabilities) =>
   server.use(
-    http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(threadQueryCapabilities)),
+    http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(capabilities)),
     http.get(`${TEST_BASE_URL}/api/observability/discovery/entity-names`, () =>
       HttpResponse.json(discoveredEntityNames),
     ),
@@ -31,7 +42,7 @@ const setDiscoveryHandlers = () =>
   );
 
 const renderFields = async () => {
-  const result = renderHookWithProviders(() => useThreadsFilterBarFields());
+  const result = renderHookWithProviders(() => useHostThreadFields());
   await waitFor(() => expect(result.queryClient.isFetching()).toBe(0));
   return result;
 };
@@ -80,6 +91,20 @@ describe('useThreadsFilterBarFields', () => {
       rerender();
 
       expect(result.current).toBe(first);
+    });
+  });
+
+  describe('when the store records neither time to first chunk nor time to first token', () => {
+    it('offers every other thread field, without those two', async () => {
+      setDiscoveryHandlers(noStreamingTimingsThreadCapabilities);
+      const { result } = await renderFields();
+
+      expect(fieldIds(result.current).sort()).toEqual(
+        [
+          FILTER_BAR_TIME_RANGE_FIELD_ID,
+          ...THREAD_FILTER_FIELD_IDS.filter(id => id !== 'timeToFirstChunkMs' && id !== 'timeToFirstTokenMs'),
+        ].sort(),
+      );
     });
   });
 });

@@ -12,7 +12,7 @@ import { FILTER_BAR_TIME_RANGE_FIELD_ID } from '@/ds/components/FilterBar/filter
 const createItemId = (fieldId: string) => fieldId;
 
 export type ThreadsFilterBarProps = {
-  /** The fields the bar offers, with their suggestions (Studio: `useThreadsFilterBarFields`). */
+  /** The fields the bar offers, with their suggestions (`useThreadsFilterBarFields`). */
   fields: FilterBarField[];
   datePreset: TraceDatePreset;
   dateFrom?: Date;

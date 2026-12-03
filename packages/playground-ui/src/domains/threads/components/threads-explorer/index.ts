@@ -14,13 +14,18 @@ import { ThreadsExplorerRoot } from './threads-explorer-root';
 
 /**
  * The threads page as a compound component that never fetches and takes no loading or error flag. The host
- * loads the store's capabilities, the threads (`useThreadsListSource` with `useThreadsListRequest(…).query`),
- * the filter fields (`useThreadsFilterBarFields`) and the columns picker's support (`useTraceColumnsSupport`),
- * and renders each part's skeleton or error until its records arrive (`ListError` when the list failed,
+ * loads the store's capabilities, the threads (`useThreadsListSource(useThreadsListRequest(…))`), the filter
+ * fields' suggestions (`useThreadFilterSuggestions`, turned into fields by `useThreadsFilterBarFields`) and the
+ * columns picker's support (`useTraceColumnsSupport`), the data hooks from `@mastra/react/hooks/traces`. It
+ * renders each part's skeleton or error until its records arrive (`ListError` when the list failed,
  * `LoadMoreError` under the loaded rows when a later page failed). The open thread shows in the host's
  * own drawer (e.g. a `TraceThreadPanelView` around a `ThreadTrace` composition).
  *
  * @example
+ * const list = useThreadsListSource(useThreadsListRequest({ filters, capabilities, columns }));
+ * const suggestions = useThreadFilterSuggestions();
+ * const fields = useThreadsFilterBarFields({ capabilities, suggestions });
+ *
  * <ThreadsExplorer capabilities={capabilities} filters={filters} columns={columns} onColumnsChange={setColumns}
  *   selectedThreadId={threadId} onSelectedThreadChange={setThreadId} threads={list.threads}>
  *   <ThreadsExplorer.Body

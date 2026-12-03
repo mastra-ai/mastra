@@ -20,7 +20,8 @@ export type ThreadsExplorerRootProps = {
   selectedThreadId?: string;
   onSelectedThreadChange: (threadId: string | undefined) => void;
   /**
-   * The listed threads, loaded by the host for `useThreadsListRequest(…).query` (Studio: `useThreadsListSource`).
+   * The listed threads, loaded by the host with `useThreadsListSource(useThreadsListRequest(…))` from
+   * `@mastra/react/hooks/traces`.
    * `undefined` until its first page arrives: the host fills the list's place with `ThreadsExplorer.ListSkeleton`.
    */
   threads?: ThreadRow[];

@@ -1,26 +1,24 @@
 // @vitest-environment jsdom
 import type { QueryTraceThreadsResult } from '@mastra/client-js';
-import { MastraReactProvider } from '@mastra/react';
-import { OBSERVABILITY_LIST_HEAD_LIMIT, OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@mastra/react/hooks/observability';
-import type { ThreadQueryArgs } from '@mastra/react/hooks/traces';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MastraReactProvider } from '../../../mastra-react-provider';
+import { server } from '../../../test/msw-server';
+import { OBSERVABILITY_LIST_HEAD_LIMIT, OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '../../observability/list-polling';
+import type { ThreadQueryArgs } from '../use-query-threads';
+import { useThreadsListSource } from '../use-threads-list-source';
+import type { UseThreadsListSourceArgs } from '../use-threads-list-source';
 import {
   fullThreadHeadPage,
   startedThread,
-  statusAndRunTokens,
   threadHeadPage,
   threadRowsPage,
   threadTimeRange,
-} from '../../__tests__/fixtures/threads';
-import { buildThreadQueryWhere } from '../../thread-filters';
-import { useThreadsListSource } from '../use-threads-list-source';
-import type { UseThreadsListSourceArgs } from '../use-threads-list-source';
-import { server } from '@/test/msw-server';
+} from './fixtures/thread-query';
 
 const BASE_URL = 'http://localhost:4111';
 const THREADS_QUERY_URL = `${BASE_URL}/api/observability/threads/query`;
@@ -28,7 +26,7 @@ const THREADS_QUERY_URL = `${BASE_URL}/api/observability/threads/query`;
 type Window = { from: string; to: string };
 /** As sent: the hooks always resolve both bounds, on whichever selector the query uses. */
 type Body = {
-  timeRange: { traces: Window } | { threads: Window };
+  timeRange: { traces: Window } | { threads: Window & { field: string } };
   orderBy: Array<{ field: string; direction: string }>;
   page: { limit: number; after?: string };
 };
@@ -136,7 +134,10 @@ describe('useThreadsListSource', () => {
   describe('when the list selects threads by their own activity', () => {
     it('polls a window of the same length ending now on the threads selector', async () => {
       const { headBodies } = setHandlers([threadHeadPage]);
-      const query: ThreadQueryArgs = { ...rollingQuery, timeRange: { threads: threadTimeRange } };
+      const query: ThreadQueryArgs = {
+        ...rollingQuery,
+        timeRange: { threads: { ...threadTimeRange, field: 'endedAt' } },
+      };
       const { result } = renderSource({ query, rolling: true });
       await waitFor(() => expect(result.current.threads).toHaveLength(2));
       const polledAfter = Date.now();
@@ -144,7 +145,7 @@ describe('useThreadsListSource', () => {
       await nextTick();
 
       await waitFor(() => expect(headBodies).toHaveLength(1));
-      expect('threads' in headBodies[0].timeRange).toBe(true);
+      expect(headBodies[0].timeRange).toMatchObject({ threads: { field: 'endedAt' } });
       expect(windowLength(headBodies[0])).toBe(threadWindowLength);
       expect(Date.parse(bounds(headBodies[0].timeRange).to)).toBeGreaterThanOrEqual(polledAfter);
     });
@@ -236,11 +237,14 @@ describe('useThreadsListSource', () => {
       await nextTick();
       await waitFor(() => expect(threadIds(result.current.threads)).toContain(startedThread.threadId));
 
-      const where = buildThreadQueryWhere(statusAndRunTokens, [], {
-        withTimeToFirstChunk: true,
-        withTimeToFirstToken: true,
-      });
-      rerender({ query: { ...rollingQuery, ...(where ? { where } : {}) }, rolling: true });
+      const where: ThreadQueryArgs['where'] = {
+        op: 'and',
+        args: [
+          { op: 'eq', left: { path: 'status' }, right: { literal: 'error' } },
+          { op: 'eq', left: { path: 'runId' }, right: { literal: 'run-a' } },
+        ],
+      };
+      rerender({ query: { ...rollingQuery, where }, rolling: true });
 
       await waitFor(() => expect(threadIds(result.current.threads)).toEqual(['thread-1', 'thread-2']));
     });

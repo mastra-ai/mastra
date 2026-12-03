@@ -8,11 +8,10 @@ import {
 import { ThreadsExplorer } from '@mastra/playground-ui/domains/threads/components/threads-explorer';
 import { useThreadsFilterBarFields } from '@mastra/playground-ui/domains/threads/hooks/use-threads-filter-bar-fields';
 import { useThreadsListRequest } from '@mastra/playground-ui/domains/threads/hooks/use-threads-list-request';
-import { useThreadsListSource } from '@mastra/playground-ui/domains/threads/hooks/use-threads-list-source';
 import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
 import { useFeedbackAvailable } from '@mastra/react/hooks/capabilities';
-import { useTraceColumnsSupport } from '@mastra/react/hooks/traces';
+import { useThreadFilterSuggestions, useThreadsListSource, useTraceColumnsSupport } from '@mastra/react/hooks/traces';
 import { useNavigate, useSearchParams } from 'react-router';
 import { TraceFeedbackTab } from '@/domains/traces/components/trace-feedback-tab';
 import { TraceThreadPanel } from '@/domains/traces/components/trace-thread-panel';
@@ -34,9 +33,9 @@ export function ThreadsExplorerPage({ capabilities }: { capabilities: GetObserva
 
   const filters = useObservabilityListFilters({ searchParams, setSearchParams });
   const columns = useTraceColumnPreferences({ scope: 'threads' });
-  const { query } = useThreadsListRequest({ filters, capabilities, columns: columns.preferences });
-  const list = useThreadsListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
-  const fields = useThreadsFilterBarFields();
+  const list = useThreadsListSource(useThreadsListRequest({ filters, capabilities, columns: columns.preferences }));
+  const suggestions = useThreadFilterSuggestions();
+  const fields = useThreadsFilterBarFields({ capabilities, suggestions });
   const columnsMenu = useTraceColumnsSupport({ scope: 'threads' });
 
   // A refresh in flight waits: a next-page request would cancel it. The sentinel mounts again once it lands.
