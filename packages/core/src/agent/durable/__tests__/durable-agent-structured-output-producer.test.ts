@@ -600,8 +600,12 @@ async function runOnTwoInstances({
   // A stops consuming workflow events before its model step dispatches the next steps.
   const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
   const stopped = a.stopWorkers({ drainTimeout: 10_000 });
-  await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
-  release();
+  try {
+    await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
+  } finally {
+    // Released even when the hand-off check fails, so the held model call does not stall teardown.
+    release();
+  }
   await stopped;
   await read;
   const full = await output.getFullOutput();
