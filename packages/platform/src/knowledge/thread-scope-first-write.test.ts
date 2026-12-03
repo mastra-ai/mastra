@@ -54,7 +54,7 @@ async function service() {
   return { store, apiUrl: `http://127.0.0.1:${address.port}` };
 }
 
-it('PlatformKnowledge creates the served Memory thread scope on its first write, and the other held scopes at start', async () => {
+it('PlatformKnowledge creates the served Memory thread and resource scopes on the first write into the thread, and the tenant at start', async () => {
   const { store, apiUrl } = await service();
   const knowledge = new PlatformKnowledge({
     apiUrl,
@@ -69,8 +69,13 @@ it('PlatformKnowledge creates the served Memory thread scope on its first write,
   await page({ op: 'write', scope: 'org:acme', name: 'Holidays' });
   const addresses = async () =>
     (await store.getScopesByAddress(['org:acme', 'resource:u-1', 'thread:t-1'])).map(scope => scope.address).sort();
-  expect(await addresses()).toEqual(['org:acme', 'resource:u-1']);
+  expect(await addresses()).toEqual(['org:acme']);
 
   await page({ op: 'write', scope: 'thread:t-1', key: 'plan', name: 'Plan' });
   expect(await addresses()).toEqual(['org:acme', 'resource:u-1', 'thread:t-1']);
+  const [[org], [resource], [thread]] = await Promise.all(
+    ['org:acme', 'resource:u-1', 'thread:t-1'].map(address => store.getScopesByAddress([address])),
+  );
+  expect(resource?.parentId).toBe(org!.id);
+  expect(thread?.parentId).toBe(resource!.id);
 });
