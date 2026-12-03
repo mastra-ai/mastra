@@ -695,11 +695,13 @@ describe('accumulateChunk - lifecycle', () => {
       message: 'Bad Request',
       statusCode: 400,
       responseBody: '{"error":{"message":"Invalid tool schema"}}',
+      requestId: 'req_123',
+      modelId: 'gpt-5',
       codes: ['invalid_request_error'],
       reason: 'Invalid tool schema',
     };
     const out = reduce([errorChunk(saved)]);
-    expect(JSON.stringify(out[0].content.parts)).toBe(JSON.stringify([{ type: 'error', error: saved }]));
+    expect(out[0].content.parts).toEqual([{ type: 'error', error: saved }]);
   });
 
   // A server that predates the one form sends a plain Error as its own fields plus the message, with no name.
