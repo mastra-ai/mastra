@@ -1,12 +1,33 @@
 import type { JSONValue } from '../../stream/types';
 import { ANTHROPIC_THINKING_BUDGET_TOKENS, getAnthropicThinkingCapability } from './anthropic-thinking';
 import { resolveGoogleThinkingConfig } from './gemini-thinking';
-import { normalizeAnthropicModelId, stripMastraGatewayPrefix } from './model-ids';
+import { MASTRA_GATEWAY_PREFIX, normalizeAnthropicModelId, stripMastraGatewayPrefix } from './model-ids';
 import { runThinkingLevel } from './thinking';
-import type { ThinkingLevelSetting } from './thinking';
-import { thinkingRequestFormatFor } from './thinking-request';
+import type { ActiveThinkingLevel, ThinkingLevelSetting } from './thinking';
+import { isThinkingAdapterProvider, thinkingRequestFormatFor } from './thinking-request';
 
 export type ThinkingProviderOptionsRecord = Record<string, Record<string, JSONValue>>;
+
+/** The options the native Anthropic, OpenAI or Google provider reads, or undefined when the model cannot think. */
+function nativeThinkingOptions(
+  provider: string,
+  bareModelId: string,
+  runLevel: ActiveThinkingLevel,
+): ThinkingProviderOptionsRecord | undefined {
+  if (provider === 'anthropic') {
+    const capability = getAnthropicThinkingCapability(normalizeAnthropicModelId(bareModelId));
+    if (capability === 'none') return undefined;
+    return {
+      anthropic:
+        capability === 'adaptive'
+          ? { thinking: { type: 'adaptive', display: 'summarized' }, effort: runLevel }
+          : { thinking: { type: 'enabled', budgetTokens: ANTHROPIC_THINKING_BUDGET_TOKENS[runLevel] } },
+    };
+  }
+  if (provider === 'openai') return { openai: { reasoningEffort: runLevel } };
+  const thinkingConfig = resolveGoogleThinkingConfig(bareModelId, runLevel);
+  return thinkingConfig ? { google: { thinkingConfig } } : undefined;
+}
 
 /**
  * Per-call `providerOptions` that ask `modelId` to think at `level`, for callers that pass
@@ -21,22 +42,13 @@ export function thinkingProviderOptions(
   const runLevel = runThinkingLevel(modelId, level, undefined);
   if (runLevel === 'off') return undefined;
   const [provider = '', ...rest] = stripMastraGatewayPrefix(modelId).split('/');
-  const bareModelId = rest.join('/');
 
-  if (provider === 'anthropic') {
-    const capability = getAnthropicThinkingCapability(normalizeAnthropicModelId(bareModelId));
-    if (capability === 'none') return undefined;
-    return {
-      anthropic:
-        capability === 'adaptive'
-          ? { thinking: { type: 'adaptive', display: 'summarized' }, effort: runLevel }
-          : { thinking: { type: 'enabled', budgetTokens: ANTHROPIC_THINKING_BUDGET_TOKENS[runLevel] } },
-    };
-  }
-  if (provider === 'openai') return { openai: { reasoningEffort: runLevel } };
-  if (provider === 'google') {
-    const thinkingConfig = resolveGoogleThinkingConfig(bareModelId, runLevel);
-    return thinkingConfig ? { google: { thinkingConfig } } : undefined;
+  if (isThinkingAdapterProvider(provider)) {
+    const native = nativeThinkingOptions(provider, rest.join('/'), runLevel);
+    if (!native || !modelId.startsWith(MASTRA_GATEWAY_PREFIX)) return native;
+    // The gateway's chat endpoint reads only OpenRouter's `reasoning` and translates it for each
+    // provider. Its Anthropic client, used with a custom fetch, still reads the native key.
+    return { ...native, openrouter: { reasoning: { effort: runLevel } } };
   }
 
   const format = thinkingRequestFormatFor(modelId);
