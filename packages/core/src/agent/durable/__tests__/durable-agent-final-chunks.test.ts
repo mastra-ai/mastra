@@ -1,0 +1,229 @@
+/**
+ * COR-1690 phase 2: every chunk an evented run publishes is final where it is produced, so a process
+ * that reads the run stream without the run's processors (a follower, later a thread-stream writer)
+ * sees what the caller sees.
+ *
+ * Two Mastra instances share storage and a pubsub that delivers each event as JSON, as a pubsub that
+ * reaches other processes does. A starts the run and reads its stream but runs no workers, so B, which
+ * holds only what the run persisted, executes every step.
+ */
+import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { EventEmitterPubSub } from '../../../events/event-emitter';
+import type { Event } from '../../../events/types';
+import { Mastra } from '../../../mastra';
+import type { OutputProcessor } from '../../../processors';
+import { InMemoryStore } from '../../../storage/mock';
+import type { ChunkType } from '../../../stream/types';
+import { createTool } from '../../../tools';
+import { Agent } from '../../agent';
+import type { AgentStreamEvent } from '../../streams/types';
+import type { AgentConfig } from '../../types';
+import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
+
+/** Delivers every event as a JSON copy, as a pubsub that reaches other processes does. */
+class JsonEventEmitterPubSub extends EventEmitterPubSub {
+  /** Publishes a JSON round trip of `event`, so no subscriber shares an object with the publisher. */
+  override publish(topic: string, event: any) {
+    return super.publish(topic, JSON.parse(JSON.stringify(event)));
+  }
+}
+
+/** Wraps model-stream parts with the stream's start, metadata and finish. */
+function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 'tool-calls' = 'stop') {
+  return {
+    stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+      { type: 'stream-start', warnings: [] },
+      { type: 'response-metadata', id: 'id-0', modelId: 'mock-model-id', timestamp: new Date(0) },
+      ...parts,
+      { type: 'finish', finishReason, usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 } },
+    ]),
+    rawCall: { rawPrompt: null, rawSettings: {} },
+  };
+}
+
+const text = (value: string): LanguageModelV2StreamPart[] => [
+  { type: 'text-start', id: 'text-1' },
+  { type: 'text-delta', id: 'text-1', delta: value },
+  { type: 'text-end', id: 'text-1' },
+];
+
+/**
+ * The model both instances share. The first call asks for `toolName` and waits for `handover`, so
+ * the test can stop A's workers before A dispatches the next steps; every later call answers.
+ */
+function scriptedModel(
+  calls: string[],
+  host: string,
+  { toolName, answer, handover }: { toolName: string; answer: string; handover: Handover },
+) {
+  return new MockLanguageModelV2({
+    doStream: async () => {
+      calls.push(host);
+      if (calls.length === 1) {
+        handover.entered();
+        await handover.released;
+        return modelStream([{ type: 'tool-call', toolCallId: 'call-1', toolName, input: '{}' }], 'tool-calls');
+      }
+      return modelStream(text(answer));
+    },
+  }) as LanguageModelV2;
+}
+
+type Handover = { entered: () => void; started: Promise<void>; release: () => void; released: Promise<void> };
+
+/** A gate the first model call opens and the test closes once A no longer takes steps. */
+function handover(): Handover {
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => (entered = resolve));
+  const released = new Promise<void>(resolve => (release = resolve));
+  return { entered, started, release, released };
+}
+
+/** Collects the run stream's chunk events as a plain subscriber of the run topic receives them. */
+async function tailRunStream(pubsub: EventEmitterPubSub, runId: string) {
+  const events: AgentStreamEvent<any>[] = [];
+  await pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+    const streamEvent = event as unknown as AgentStreamEvent<any>;
+    if (streamEvent.type === AgentStreamEventTypes.CHUNK || streamEvent.type === AgentStreamEventTypes.STEP_START) {
+      events.push(streamEvent);
+    }
+  });
+  return events;
+}
+
+/**
+ * An output processor that counts, per instance, each chunk it sees, and replaces `from` with `to` in
+ * text and tool results, as a redacting processor does.
+ */
+function rewriting(id: string, from: string, to: string, seen: Array<{ host: string; type: string }>, host: string) {
+  return {
+    id,
+    processOutputStream: async ({ part }) => {
+      seen.push({ host, type: part.type });
+      if (part.type === 'text-delta') {
+        return { ...part, payload: { ...part.payload, text: part.payload.text.replaceAll(from, to) } };
+      }
+      if (part.type === 'tool-result' || part.type === 'tool-error') {
+        return JSON.parse(JSON.stringify(part).replaceAll(from, to));
+      }
+      return part;
+    },
+  } satisfies OutputProcessor;
+}
+
+const cleanup: Array<() => Promise<unknown>> = [];
+afterEach(async () => {
+  for (const fn of cleanup.splice(0).reverse()) await fn();
+});
+
+/**
+ * Starts a run on A and reads it there. A runs the first model step, then stops taking steps before
+ * it dispatches the next ones, as a deploy does, so B executes the tool step and every later step.
+ */
+async function runOnWorker(
+  build: (host: string, gate: Handover) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
+  streamOptions: Record<string, unknown> = {},
+) {
+  const storage = new InMemoryStore();
+  const pubsub = new JsonEventEmitterPubSub();
+  const gate = handover();
+  const instance = (host: string) => {
+    const agent = new Agent({
+      id: 'final-chunks-agent',
+      name: 'Final Chunks Agent',
+      instructions: 'Answer.',
+      ...build(host, gate),
+      durable: { executionEngine: 'evented' },
+    });
+    const mastra = new Mastra({ agents: { 'final-chunks-agent': agent }, storage, pubsub, logger: false });
+    cleanup.push(() => mastra.shutdown());
+    return mastra;
+  };
+  const a = instance('A');
+  await a.startWorkers();
+  await instance('B').startWorkers();
+
+  const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
+  const tail = await tailRunStream(pubsub, runId);
+  const output = await a.getAgent('final-chunks-agent').stream('Answer.', { runId, maxSteps: 3, ...streamOptions });
+  const chunks: ChunkType<any>[] = [];
+  const read = (async () => {
+    for await (const chunk of output.fullStream) chunks.push(chunk);
+  })();
+
+  await gate.started;
+  // A stops consuming workflow events before its model step dispatches the next steps.
+  const unsubscribe = vi.spyOn(pubsub, 'unsubscribe');
+  const stopped = a.stopWorkers({ drainTimeout: 10_000 });
+  await vi.waitFor(() => expect(unsubscribe.mock.calls.some(([topic]) => topic === 'workflows')).toBe(true));
+  gate.release();
+  await stopped;
+  await read;
+  const full = await output.getFullOutput().catch(error => ({ error, text: undefined }));
+  return { chunks, full, tail };
+}
+
+const lookup = createTool({
+  id: 'lookup',
+  description: 'Look up the city.',
+  inputSchema: z.object({}),
+  execute: async () => ({ city: 'Paris' }),
+});
+
+const textOf = (chunks: ChunkType<any>[]) =>
+  chunks
+    .filter(chunk => chunk.type === 'text-delta')
+    .map(chunk => (chunk as Extract<ChunkType<any>, { type: 'text-delta' }>).payload.text)
+    .join('');
+
+const toolResultOf = (chunks: ChunkType<any>[]) =>
+  (chunks.find(chunk => chunk.type === 'tool-result') as Extract<ChunkType<any>, { type: 'tool-result' }> | undefined)
+    ?.payload.result;
+
+describe("a call's own outputProcessors on a run whose steps execute in another process", () => {
+  // COR-1705: B cannot hold the caller's processors, so it runs none and the caller's reader runs them.
+  // Before, B ran the agent's own processors, which the call had replaced, and marked their output.
+  it.each([
+    { agentHasOwn: true, label: 'replaces the agent processor' },
+    { agentHasOwn: false, label: 'applies to an agent without processors' },
+  ])(
+    '$label on every chunk the caller reads',
+    async ({ agentHasOwn }) => {
+      const modelCalls: string[] = [];
+      const agentSeen: Array<{ host: string; type: string }> = [];
+      const callSeen: Array<{ host: string; type: string }> = [];
+      const { chunks, tail } = await runOnWorker(
+        (host, gate) => ({
+          model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+          tools: { lookup },
+          ...(agentHasOwn ? { outputProcessors: [rewriting('agent-own', 'Paris', 'Rome', agentSeen, host)] } : {}),
+        }),
+        { outputProcessors: [rewriting('call-time', 'Paris', 'Lyon', callSeen, 'A')] },
+      );
+
+      // A ran the first model step, B the tool step and the answer.
+      expect(modelCalls).toEqual(['A', 'B']);
+      expect(textOf(chunks)).toBe('It is Lyon.');
+      expect(toolResultOf(chunks)).toEqual({ city: 'Lyon' });
+      expect(agentSeen).toEqual([]);
+      // B left every chunk it produced to the reader: none of them crossed the pubsub marked.
+      const fromB = tail.filter(event => ['tool-result', 'text-delta', 'step-finish'].includes(event.data?.type));
+      expect(fromB.map(event => event.data?.type)).toEqual(
+        expect.arrayContaining(['tool-result', 'text-delta', 'step-finish']),
+      );
+      expect(fromB.filter(event => event.outputProcessed)).toEqual([]);
+      // The caller's processor ran once on each chunk it read.
+      const seenTypes = callSeen.map(seen => seen.type);
+      for (const type of ['step-start', 'tool-call', 'tool-result', 'text-delta', 'step-finish']) {
+        expect(seenTypes.filter(seenType => seenType === type).length, type).toBe(
+          chunks.filter(chunk => chunk.type === type).length,
+        );
+      }
+    },
+    30_000,
+  );
+});
