@@ -7,6 +7,7 @@ export {
   FilterBarChipOperator,
   FilterBarChipValue,
   FilterBarChipRemove,
+  editableSegmentClass,
 } from './filter-bar-chip';
 export type { FilterBarChipProps } from './filter-bar-chip';
 export { FilterBarInput } from './filter-bar-input';

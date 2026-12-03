@@ -1,4 +1,5 @@
 import { WritableStream } from 'node:stream/web';
+import { withPublicLiveErrors } from '../stream/public-errors';
 import type { DataChunkType } from '../stream/types';
 import type { OutputWriter } from '../workflows';
 
@@ -48,7 +49,7 @@ export class ToolStream extends WritableStream<unknown> {
         runId: this.runId,
         from: 'USER',
         payload: {
-          output: data,
+          output: withPublicLiveErrors(data),
           ...(this.prefix === 'workflow-step'
             ? {
                 runId: this.runId,

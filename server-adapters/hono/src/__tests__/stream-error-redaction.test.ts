@@ -7,6 +7,7 @@
  */
 import { createOpenAI } from '@ai-sdk/openai';
 import { Agent } from '@mastra/core/agent';
+import { createDurableAgent } from '@mastra/core/agent/durable';
 import { PubSub } from '@mastra/core/events';
 import type { Event, EventCallback } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
@@ -232,42 +233,46 @@ describe("a sub-agent's failed model call", () => {
     return new HttpResponse(sse, { headers: { 'content-type': 'text/event-stream' } });
   }
 
-  it("reaches the supervisor's client without either agent's prompt or the provider URL", async () => {
-    gateway.use(
-      http.post(`${GATEWAY_URL}/chat/completions`, async ({ request }) => {
-        const body = JSON.stringify(await request.json());
-        return supervisorReply(body.includes('"role":"tool"'));
-      }),
-    );
-    const researcher = new Agent({
-      id: 'researcher',
-      name: 'researcher',
-      description: 'Looks up orders',
-      instructions: RESEARCHER_PROMPT,
-      model: openai('gpt-5'),
-      errorProcessorDefaults: false,
-      defaultOptions: { modelSettings: { maxRetries: 0 } },
-    });
-    const supervisor = new Agent({
-      id: 'supervisor',
-      name: 'supervisor',
-      instructions: SYSTEM_PROMPT,
-      model: openai.chat('gpt-5'),
-      errorProcessorDefaults: false,
-      agents: { researcher },
-    });
-    const app = await serve(supervisor);
+  // A durable sub-agent hands its failure to the supervisor as plain data, stack included.
+  it.each(['regular', 'durable'] as const)(
+    "reaches the supervisor's client without either agent's prompt or the provider URL, from a %s sub-agent",
+    async kind => {
+      gateway.use(
+        http.post(`${GATEWAY_URL}/chat/completions`, async ({ request }) => {
+          const body = JSON.stringify(await request.json());
+          return supervisorReply(body.includes('"role":"tool"'));
+        }),
+      );
+      const researcher = new Agent({
+        id: 'researcher',
+        name: 'researcher',
+        description: 'Looks up orders',
+        instructions: RESEARCHER_PROMPT,
+        model: openai('gpt-5'),
+        errorProcessorDefaults: false,
+        defaultOptions: { modelSettings: { maxRetries: 0 } },
+      });
+      const supervisor = new Agent({
+        id: 'supervisor',
+        name: 'supervisor',
+        instructions: SYSTEM_PROMPT,
+        model: openai.chat('gpt-5'),
+        errorProcessorDefaults: false,
+        agents: { researcher: kind === 'durable' ? createDurableAgent({ agent: researcher }) : researcher },
+      });
+      const app = await serve(supervisor);
 
-    const response = await post(app, '/agents/agent/stream', {
-      messages: 'Where is order 42?',
-      modelSettings: { maxRetries: 0 },
-    });
-    const body = await response.text();
-    const chunks = parseFrames(body);
+      const response = await post(app, '/agents/agent/stream', {
+        messages: 'Where is order 42?',
+        modelSettings: { maxRetries: 0 },
+      });
+      const body = await response.text();
+      const chunks = parseFrames(body);
 
-    const subAgentError = chunks.find(chunk => chunk.type === 'tool-output' && chunk.payload.output?.type === 'error')
-      ?.payload.output.payload.error;
-    expect(subAgentError).toEqual(PUBLIC_FAILURE);
-    expectNothingPrivate(body);
-  });
+      const subAgentError = chunks.find(chunk => chunk.type === 'tool-output' && chunk.payload.output?.type === 'error')
+        ?.payload.output.payload.error;
+      expect(subAgentError).toEqual(PUBLIC_FAILURE);
+      expectNothingPrivate(body);
+    },
+  );
 });

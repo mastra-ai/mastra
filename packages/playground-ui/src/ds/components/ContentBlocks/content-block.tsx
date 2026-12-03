@@ -17,10 +17,12 @@ export const ContentBlock = ({ children, index, draggableId, className }: Conten
 
   return (
     <Draggable draggableId={draggableId} index={index}>
-      {provided => (
+      {(provided, snapshot) => (
         <div
           ref={provided.innerRef}
           {...provided.draggableProps}
+          // Lets the block style its lifted state, e.g. `group-data-dragging/<name>:shadow-overlay`.
+          data-dragging={snapshot.isDragging || undefined}
           {...(isRenderProp ? {} : provided.dragHandleProps)}
           className={className}
           style={provided.draggableProps.style}

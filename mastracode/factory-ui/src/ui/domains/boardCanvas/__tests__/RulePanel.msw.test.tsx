@@ -457,41 +457,23 @@ describe('Rule panel', () => {
     expect(screen.getByRole('combobox', { name: 'Phase' })).toHaveTextContent('Pick a phase');
   });
 
-  it('warns a rule on a pull request event also matches outside authors, and adds the trusted condition in one click', async () => {
+  it('warns a rule on a pull request event also acts for people without write access, and adds the write-access condition in one click', async () => {
     const { state, sent } = serveRules({ rules: [everythingElse(), pushes()] });
     serveDryRun(() => state.rules);
     const user = userEvent.setup();
     const { client } = renderPanel({ rule: ruleId('pushes') });
 
-    const warning = 'Also matches pull requests from outside authors.';
+    const warning = 'Also acts on pull request events from people without write access.';
     expect(await screen.findByText(warning)).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Add: Pull request trusted is yes' }));
+    await user.click(screen.getByRole('button', { name: 'Add: Only people with write access' }));
     await waitFor(() => expect(screen.queryByText(warning)).not.toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitForMutationsIdle(client);
 
     expect(sent.find(request => request.method === 'PATCH')?.body).toMatchObject({
-      when: { operator: 'AND', conditions: [{ field: 'pullRequest.trusted', operator: 'equals', value: true }] },
+      when: { operator: 'AND', conditions: [{ field: 'actor.trusted', operator: 'equals', value: true }] },
       expectedRevision: 1,
     });
-  });
-
-  it("notes an older rule skips outside authors' pull requests, and lets them match on request", async () => {
-    const { state, sent } = serveRules({ rules: [pushes({ outsiderPullRequestsGated: true })] });
-    serveDryRun(() => state.rules);
-    const user = userEvent.setup();
-    const { client } = renderPanel({ rule: ruleId('pushes') });
-
-    expect(await screen.findByText(/Skips outside authors. pull requests \(older rule\)/)).toBeVisible();
-    expect(screen.queryByText('Also matches pull requests from outside authors.')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Let outside authors match' }));
-    await waitForMutationsIdle(client);
-
-    expect(sent.find(request => request.method === 'PATCH')?.body).toEqual({
-      outsiderPullRequestsGated: false,
-      expectedRevision: 1,
-    });
-    await waitFor(() => expect(screen.queryByText(/older rule/)).not.toBeInTheDocument());
   });
 
   it('says how often a card-move rule was skipped lately, and links the latest item', async () => {

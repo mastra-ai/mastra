@@ -56,58 +56,61 @@ const NESTED_CHUNK_FIELD: Record<string, string> = {
  * Errors leave the server only in their public form, the one history saves (`toPersistedErrorIdentity`):
  * name, message, Mastra error codes and the provider's own facts. A provider error otherwise carries the
  * whole model request (system prompt, conversation, tool schemas) and its URL, and the `toJSON` the agent
- * loop attaches adds the stack and cause. A string error is sent as is. Chunks that wrap a sub-agent's or
- * nested workflow's chunk are walked, so its errors get the same form. The chunk itself is never mutated.
+ * loop attaches adds the stack and cause. A string error is sent as is. The chunk itself is never mutated.
+ *
+ * A tool writes its own values and forwards a sub-agent's or nested workflow's chunks through the same
+ * writer, so a nested chunk's shape says nothing about who wrote it. Inside a nested chunk, only a live
+ * `Error` is rewritten: a tool's own plain value is sent as written, whatever its shape. Core forwards a
+ * child's errors in their public form, durable ones included; this covers a live `Error` any other path
+ * hands over.
  */
-function withPublicErrors(chunk: unknown): unknown {
-  if (!chunk || typeof chunk !== 'object') return chunk;
+function withPublicErrors(chunk: unknown, nested = false, above?: WeakSet<object>): unknown {
+  // A chunk already walked above this one is a cycle in a tool's own value; `safeStringify` marks it.
+  if (!chunk || typeof chunk !== 'object' || above?.has(chunk)) return chunk;
   const { type, payload } = chunk as { type?: unknown; payload?: unknown };
   // A tool's own streamed value is not a chunk and is sent as written.
   if (typeof type !== 'string' || !payload || typeof payload !== 'object') return chunk;
   const fields = payload as Record<string, unknown>;
-  const publicFields = publicPayload(type, fields);
+  const publicFields = publicPayload(chunk, type, fields, nested, above);
   return publicFields === fields ? chunk : { ...chunk, payload: publicFields };
 }
 
-function publicPayload(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+function publicPayload(
+  chunk: object,
+  type: string,
+  payload: Record<string, unknown>,
+  nested: boolean,
+  above: WeakSet<object> | undefined,
+): Record<string, unknown> {
   // Execution events carry the wrapped chunk as their whole payload.
   if (type.startsWith('agent-execution-event-') || type.startsWith('workflow-execution-event-')) {
-    return withPublicErrors(payload) as Record<string, unknown>;
+    return withPublicErrors(payload, nested, (above ?? new WeakSet()).add(chunk)) as Record<string, unknown>;
   }
   const nestedField = NESTED_CHUNK_FIELD[type];
   if (nestedField) {
-    const nested = payload[nestedField];
-    // Only a framework chunk is walked. A tool's own written value (from USER) is sent as written.
-    return isFrameworkChunk(nested) ? withField(payload, nestedField, withPublicErrors(nested)) : payload;
+    return withField(
+      payload,
+      nestedField,
+      withPublicErrors(payload[nestedField], true, (above ?? new WeakSet()).add(chunk)),
+    );
   }
-  if (type === 'workflow-finish') return withField(payload, 'metadata', withPublicError(payload.metadata));
+  if (type === 'workflow-finish') return withField(payload, 'metadata', withPublicError(payload.metadata, nested));
   if (type === 'finish' || type === 'step-finish') {
-    return withField(payload, 'output', withPublicStepErrors(payload.output));
+    return withField(payload, 'output', withPublicStepErrors(payload.output, nested));
   }
-  return withPublicError(payload);
+  return withPublicError(payload, nested);
 }
 
-/** Sources whose nested chunks come from the framework: a sub-agent, nested workflow, network or system. */
-const FRAMEWORK_CHUNK_SOURCES = new Set(['AGENT', 'WORKFLOW', 'NETWORK', 'SYSTEM']);
-
-/** A nested chunk is the framework's when it names a framework source or is itself a wrapper chunk. */
-function isFrameworkChunk(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false;
-  const { from, type } = value as { from?: unknown; type?: unknown };
-  if (typeof from === 'string' && FRAMEWORK_CHUNK_SOURCES.has(from)) return true;
-  return typeof type === 'string' && type in NESTED_CHUNK_FIELD;
-}
-
-/** `holder.error` in its public form; any other holder is returned as is. */
-function withPublicError<T>(holder: T): T {
+/** `holder.error` in its public form; any other holder is returned as is. Nested, only a live `Error` counts. */
+function withPublicError<T>(holder: T, nested: boolean): T {
   if (!holder || typeof holder !== 'object') return holder;
   const { error } = holder as { error?: unknown };
-  if (!error || typeof error !== 'object') return holder;
+  if (!error || typeof error !== 'object' || (nested && !(error instanceof Error))) return holder;
   return { ...holder, error: toPersistedErrorIdentity(error) };
 }
 
 /** A finish chunk's `output.steps[].content[]` keeps each step's failed tool calls, error included. */
-function withPublicStepErrors(output: unknown): unknown {
+function withPublicStepErrors(output: unknown, nested: boolean): unknown {
   if (!output || typeof output !== 'object') return output;
   const { steps } = output as { steps?: unknown };
   if (!Array.isArray(steps)) return output;
@@ -116,7 +119,7 @@ function withPublicStepErrors(output: unknown): unknown {
     const content = (step as { content?: unknown } | null)?.content;
     if (!Array.isArray(content)) return step;
     const publicContent = content.map(part =>
-      (part as { type?: unknown } | null)?.type === 'tool-error' ? withPublicError(part) : part,
+      (part as { type?: unknown } | null)?.type === 'tool-error' ? withPublicError(part, nested) : part,
     );
     if (publicContent.every((part, index) => part === content[index])) return step;
     changed = true;
