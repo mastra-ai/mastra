@@ -93,7 +93,7 @@ export interface SessionModelCatalogTarget
   enabled?: boolean;
 }
 
-function settingsModels(web: FactoryWeb, target: AvailableModelsTarget | undefined, signal: AbortSignal) {
+function settingsModels(web: FactoryWeb, target: AvailableModelsTarget | undefined, signal?: AbortSignal) {
   if (target?.scope) return web.models({ scope: target.scope }, { signal });
   if (target?.factoryProjectId) return web.models({ factoryProjectId: target.factoryProjectId }, { signal });
   return web.models({}, { signal });
@@ -106,7 +106,10 @@ function sessionModels(web: FactoryWeb, target: SessionModelCatalogTarget, signa
   );
 }
 
-/** Settings catalogs use the Factory's scope or the caller's own personal credentials. */
+/**
+ * Settings catalogs use the Factory's scope or the caller's own personal credentials. The read takes no abort signal, so
+ * a route loader's prefetch is never cancelled under the page that reuses it.
+ */
 export function availableModelsQueryOptions(
   web: FactoryWeb,
   target?: AvailableModelsTarget,
@@ -120,7 +123,7 @@ export function availableModelsQueryOptions(
     queryKey: factoryWebKeys.availableModels(
       target && { factoryProjectId: target.factoryProjectId, scope: target.scope },
     ),
-    queryFn: ({ signal }) => settingsModels(web, target, signal),
+    queryFn: () => settingsModels(web, target),
   });
 }
 
