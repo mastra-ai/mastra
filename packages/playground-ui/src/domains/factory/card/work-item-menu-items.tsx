@@ -98,7 +98,7 @@ export function WorkItemMenuItems({
       {!awaitsTriage && moves.map(move => moveItem(move, onMove, runsBlocked))}
       {suggestionForThisBoard !== undefined && !awaitsTriage && (
         <DropdownMenu.Item
-          disabled={runsBlocked || !ownerCurrent}
+          disabled={runsBlocked || !ownerCurrent || approvingDecisionId === suggestionForThisBoard.id}
           onClick={() => onApproveProposal(suggestionForThisBoard.id)}
         >
           <ActionIcon label={proposedRunLabel ?? 'Start run'} />
