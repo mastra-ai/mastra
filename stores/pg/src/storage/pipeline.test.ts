@@ -8,8 +8,10 @@ import {
   PinnedClientAdapter,
   PoolAdapter,
   runFlight,
+  sendsFlightsTogether,
   TransactionDeadlineError,
   TransactionRolledBackError,
+  trustedTransactionClient,
 } from './client';
 import type { DbClient, TransactionClient, TxClient } from './client';
 import type { Queryable } from './db/run-fencing';
@@ -169,10 +171,13 @@ describe('a BEGIN sent without waiting that fails', () => {
 
     let statementOutcome: unknown;
     const outcome = await adapter
-      .tx(async t => {
-        statementOutcome = await t.flight!(() => [t.one('SELECT 1 AS n')]).catch((error: unknown) => error);
-        return 'committed';
-      })
+      .tx(
+        async t => {
+          statementOutcome = await t.flight!(() => [t.one('SELECT 1 AS n')]).catch((error: unknown) => error);
+          return 'committed';
+        },
+        { readOnlyUntilBegin: true },
+      )
       .catch((error: unknown) => error);
 
     expect(statementOutcome).toBe(beginError);
@@ -265,27 +270,146 @@ describe.each([
     expect(sqlOf(sent).at(-1)).toBe('COMMIT');
   });
 
-  it('sends BEGIN and the statements behind it without waiting only on a pipelined connection', async () => {
+  // Statements behind a failed BEGIN run outside any transaction, so by default nothing goes out before its reply.
+  it('waits for the reply to BEGIN before sending anything else by default, also on a pipelined connection', async () => {
     await db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])]));
+    expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 0, 1, 0] : [0, 0, 0, 0]);
+    expect(await storedIds()).toEqual([1, 2]);
+  });
+
+  const reads = (t: TxClient) => t.flight!(() => [t.one('SELECT 1 AS n'), t.one('SELECT 2 AS n')]);
+
+  it('sends BEGIN with the first flight of a transaction that only reads until BEGIN is confirmed', async () => {
+    await db.tx(reads, { readOnlyUntilBegin: true });
     expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
   });
 
-  // BEGIN ISOLATION LEVEL SERIALIZABLE fails on a hot standby, and statements behind a failed BEGIN would autocommit.
+  // BEGIN ISOLATION LEVEL SERIALIZABLE fails on a hot standby.
   it.each(['repeatable read', 'serializable'] as const)(
-    'waits for the reply to a BEGIN that sets the isolation level %s',
+    'waits for the reply to a BEGIN that sets the isolation level %s, even in a transaction that only reads until then',
     async isolationLevel => {
-      await db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])]), { isolationLevel });
+      await db.tx(reads, { isolationLevel, readOnlyUntilBegin: true });
       expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 0, 1, 0] : [0, 0, 0, 0]);
-      expect(await storedIds()).toEqual([1, 2]);
     },
   );
 
-  it('sends a BEGIN that sets read committed without waiting for its reply', async () => {
-    await db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])]), {
-      isolationLevel: 'read committed',
-    });
+  it('sends a BEGIN that sets read committed with the first flight of a transaction that only reads until then', async () => {
+    await db.tx(reads, { isolationLevel: 'read committed', readOnlyUntilBegin: true });
     expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
-    expect(await storedIds()).toEqual([1, 2]);
+  });
+
+  it('tells domain code whether a flight sends its statements together', async () => {
+    expect(await db.tx(async t => sendsFlightsTogether(t))).toBe(pipeline);
+    expect(await db.tx(async t => sendsFlightsTogether(trustedTransactionClient(t)))).toBe(pipeline);
+    // A deadline and a pinned client run flights one statement at a time.
+    expect(await db.tx(async t => sendsFlightsTogether(t), { deadlineAt: Date.now() + 10_000 })).toBe(false);
+    const client = await pool.connect();
+    try {
+      expect(await new PinnedClientAdapter(pool, client).tx(async t => sendsFlightsTogether(t))).toBe(false);
+    } finally {
+      client.release();
+    }
+    expect(sendsFlightsTogether(txClientWithoutFlight({} as TxClient))).toBe(false);
+  });
+
+  it('refuses a commit flight while BEGIN is unconfirmed', async () => {
+    const error = await failure(
+      db.tx(t => t.flight!(() => [t.none(insert, [1])], { commit: true }), { readOnlyUntilBegin: true }),
+    );
+    if (pipeline) {
+      expect((error as Error).message).toMatch(/before BEGIN is confirmed/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent)).toEqual(['BEGIN', 'ROLLBACK']);
+    } else {
+      // Without pipelining BEGIN is always awaited, so the commit flight runs.
+      expect(error).toBeUndefined();
+      expect(await storedIds()).toEqual([1]);
+    }
+  });
+
+  describe('a BEGIN that the server refuses', () => {
+    // A live session does not refuse a plain BEGIN, so this pool rewrites it into one the server rejects.
+    // Everything else, the early BEGIN included, runs through the real client and server.
+    const brokenBegin = 'BEGIN ISOLATION LEVEL no_such_level';
+    let beginErrorCode: string | undefined;
+    // Records what reaches the client: after a failed BEGIN, tx settles before the server has run
+    // whatever was sent behind it, so the table alone would be read too early to show a leaked write.
+    const failingPool = () => {
+      const failing = Object.assign(new Pool({ connectionString, pipeline, max: 1 }), { sent: [] as string[] });
+      failing.on('connect', client => client.on('error', () => undefined));
+      const connect = failing.connect.bind(failing) as () => Promise<PoolClient>;
+      const wrapped = new WeakSet<PoolClient>();
+      failing.connect = (async () => {
+        const client = await connect();
+        if (wrapped.has(client)) return client;
+        wrapped.add(client);
+        const query = client.query.bind(client) as (sql: string, values?: unknown[]) => Promise<unknown>;
+        client.query = ((sql: string, values?: unknown[]) => {
+          const text = sql === 'BEGIN' ? brokenBegin : sql;
+          failing.sent.push(text);
+          return query(text, values);
+        }) as PoolClient['query'];
+        return client;
+      }) as Pool['connect'];
+      return failing;
+    };
+    const pidOf = async (pool: Pool) => {
+      const client = await pool.connect();
+      try {
+        return ((await client.query('SELECT pg_backend_pid() AS pid')) as QueryResult<{ pid: number }>).rows[0]!.pid;
+      } finally {
+        client.release();
+      }
+    };
+
+    beforeAll(async () => {
+      beginErrorCode = code(await failure(admin.query(brokenBegin)));
+      expect(beginErrorCode).toBeTruthy();
+    });
+
+    it('sends nothing behind it by default, so a first write is not made', async () => {
+      const failing = failingPool();
+      try {
+        const error = await failure(
+          new PostgresStore({ id: `failed-begin-${mode}`, pool: failing }).db.tx(t =>
+            t.flight!(() => [t.none(insert, [1]), t.none(insert, [2])]),
+          ),
+        );
+        expect(code(error)).toBe(beginErrorCode);
+        expect(failing.sent).toEqual([brokenBegin]);
+        expect(await storedIds()).toEqual([]);
+      } finally {
+        await failing.end();
+      }
+    });
+
+    it('lets only reads and locks run behind it when the transaction promised so, and destroys the connection', async () => {
+      await admin.query(`INSERT INTO ${table} (id) VALUES (7)`);
+      const failing = failingPool();
+      try {
+        const before = await pidOf(failing);
+        const error = await failure(
+          new PostgresStore({ id: `failed-begin-reads-${mode}`, pool: failing }).db.tx(
+            async t => {
+              await t.flight!(() => [
+                t.oneOrNone(`SELECT id FROM ${table} WHERE id = $1 FOR UPDATE`, [7]),
+                t.one('SELECT 1 AS n'),
+              ]);
+              await t.none(insert, [8]);
+            },
+            { readOnlyUntilBegin: true },
+          ),
+        );
+        expect(code(error)).toBe(beginErrorCode);
+        // Pipelined, the reads went out behind BEGIN; the write after them never left the client.
+        expect(failing.sent.filter(sql => sql.includes('FOR UPDATE'))).toHaveLength(pipeline ? 1 : 0);
+        expect(failing.sent).not.toContain(insert);
+        expect(await storedIds()).toEqual([7]);
+        expect(await pidOf(failing)).not.toBe(before);
+      } finally {
+        await failing.end();
+      }
+    });
   });
 
   it('rolls back when the callback throws', async () => {
@@ -478,7 +602,7 @@ describe.each([
     it("uses the transaction's own flight", async () => {
       const results = await db.tx(t => runFlight(t, () => [t.one('SELECT 1 AS n'), t.none(insert, [1])]));
       expect(results).toEqual([{ n: 1 }, null]);
-      expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 1, 2, 0] : [0, 0, 0, 0]);
+      expect(sent.map(statement => statement.unanswered)).toEqual(pipeline ? [0, 0, 1, 0] : [0, 0, 0, 0]);
     });
 
     // A pool-level client would run each statement on its own connection, in autocommit and in no fixed order.
@@ -724,6 +848,34 @@ describe.each([
       expect(await storedIds()).toEqual([1]);
     });
 
+    it('takes an empty byte view, the way pg encodes it', async () => {
+      await db.tx(t =>
+        t.flight!(() => [t.none(insert, [1]), t.none('SELECT $1::bytea', [new Uint8Array(0)])], { commit: true }),
+      );
+      expect(await storedIds()).toEqual([1]);
+    });
+
+    // pg would fail to encode these after the statements before them and COMMIT were on their way.
+    it.each([
+      { value: 'a proxied Date', make: () => new Proxy(new Date(), {}) },
+      {
+        value: 'a DataView whose buffer was transferred',
+        make: () => {
+          const buffer = new ArrayBuffer(8);
+          const view = new DataView(buffer);
+          structuredClone(buffer, { transfer: [buffer] });
+          return view;
+        },
+      },
+    ])('refuses $value before COMMIT is sent', async ({ make }) => {
+      const error = await failure(
+        db.tx(t => t.flight!(() => [t.none(insert, [1]), t.none('SELECT $1', [make()])], { commit: true })),
+      );
+      expect((error as Error).message).toMatch(/^A commit flight/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent)).not.toContain('COMMIT');
+    });
+
     // The caller catches the refusal and returns: the statements the flight already issued must not commit.
     it.each([
       {
@@ -739,6 +891,12 @@ describe.each([
         message: /exactly the promises of the statements/,
         run: (t: TxClient) =>
           t.flight!(() => [t.none(insert, [1]), t.one('SELECT 1 AS n').then(() => null)], { commit: true }),
+      },
+      {
+        refusal: 'a savepoint inside the flight',
+        message: /savepoint cannot run while a flight is open/,
+        run: (t: TxClient) =>
+          t.flight!(() => [t.none(insert, [1]), savepointOf(t)('inside', () => t.none(insert, [2]))]),
       },
       {
         refusal: 'a nested flight',
@@ -779,15 +937,42 @@ describe.each([
       expect(sqlOf(sent).at(-1)).toBe('ROLLBACK');
     });
 
+    it('sends no COMMIT when fn catches a refusal of its own and returns only its valid statement', async () => {
+      const error = await failure(
+        db.tx(t =>
+          t.flight!(
+            () => {
+              const first = t.none(insert, [1]);
+              try {
+                void t.none(`SELECT $1::jsonb`, [{ not: 'serialized' }]);
+              } catch {
+                // fn swallows the refusal; the transaction must still not commit.
+              }
+              return [first];
+            },
+            { commit: true },
+          ),
+        ),
+      );
+      expect((error as Error).message).toMatch(/Serialize objects before the flight/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent)).not.toContain('COMMIT');
+      expect(sqlOf(sent).at(-1)).toBe('ROLLBACK');
+    });
+
     it('leaves no unhandled rejection when it refuses a member that rejects later', async () => {
       const unhandled: unknown[] = [];
       const listener = (reason: unknown) => unhandled.push(reason);
       process.on('unhandledRejection', listener);
       try {
-        await failure(
+        const error = await failure(
           db.tx(t =>
             t.flight!(() => [t.none(insert, [1]), t.one('SELECT 1 WHERE false').then(() => null)], { commit: true }),
           ),
+        );
+        // The flight got as far as the member check, so the wrapped member exists and rejects.
+        expect((error as Error).message).toBe(
+          'A commit flight must return exactly the promises of the statements it issues, one per statement, with nothing wrapped around them.',
         );
         // Node reports an unhandled rejection after the microtasks that follow it ran.
         await new Promise(resolve => setImmediate(resolve));

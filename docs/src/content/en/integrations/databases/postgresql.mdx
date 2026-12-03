@@ -24,6 +24,7 @@ import { PostgresStore } from '@mastra/pg'
 const storage = new PostgresStore({
   id: 'pg-storage',
   connectionString: process.env.DATABASE_URL,
+  pipeline: true,
 })
 ```
 
@@ -111,7 +112,7 @@ const storage = new PostgresStore({
     name: 'pipeline',
     type: 'boolean',
     description:
-      'Experimental. Creates the pool with query pipelining, so a transaction sends its statements without waiting for each reply and takes fewer round trips. Defaults to false. See [Query pipelining](#query-pipelining).',
+      "Recommended. Sends the statements of a transaction without waiting for each reply, which saves network round trips, and works through PgBouncer in transaction mode. Don't combine it with `query_timeout`. Defaults to false.",
     isOptional: true,
   },
   {
@@ -148,6 +149,7 @@ import { Pool } from 'pg'
 const store1 = new PostgresStore({
   id: 'pg-storage-1',
   connectionString: 'postgresql://user:password@localhost:5432/mydb',
+  pipeline: true,
 })
 
 // Using a connection string with pool options
@@ -168,6 +170,7 @@ const store3 = new PostgresStore({
   database: 'mydb',
   user: 'user',
   password: 'password',
+  pipeline: true,
 })
 
 // Using a pre-configured pg.Pool (recommended for pool reuse)
@@ -359,35 +362,6 @@ export const mastra = new Mastra({
 ```
 
 `disableInit: true` also makes explicit `init()` calls a no-op, so leave it off the store in the deployment script.
-
-### Query pipelining
-
-When the database is far from your application, each round trip adds latency to every transaction. Set `pipeline: true` to let a transaction send `BEGIN` and its statements without waiting for each reply:
-
-```typescript title="src/mastra/index.ts"
-import { PostgresStore } from '@mastra/pg'
-
-const storage = new PostgresStore({
-  id: 'pg-storage',
-  connectionString: process.env.DATABASE_URL,
-  pipeline: true,
-})
-```
-
-With the option on, a transaction sends `BEGIN` together with its first statement, which saves one round trip, and statements grouped in a flight reach the server at once. The server still runs every statement in the order it was sent. A transaction that sets an isolation level above read committed waits for the reply to `BEGIN`, and still sends its flights together. A transaction with a deadline sends every statement on its own. Pipelining works directly against PostgreSQL and through PgBouncer in transaction mode.
-
-A pool you pass yourself gets the same behavior when you create it with `new Pool({ pipeline: true })`.
-
-The transaction client that `store.db.tx()` passes to its callback has a `flight()` method. `t.flight(fn)` sends the statements `fn` issues together, and `t.flight(fn, { commit: true })` also sends `COMMIT` with them. An error that PostgreSQL reports for one of the statements still means nothing was written. In four cases a transaction can end committed while the caller gets an error:
-
-- A statement in a commit flight succeeds on the server, and a check in the client then fails, for example `t.one()` finding no row. Without pipelining the same check stops `COMMIT`. When a check in the client must decide whether the transaction commits, run that statement in a flight without `commit`.
-- The callback throws after a commit flight succeeded. The transaction stays committed.
-- A timeout or a lost connection hits the transaction after a commit flight was sent. The server may still commit it, so the outcome is unknown, the same as when a connection is lost after `COMMIT` was sent.
-- A cancel request lands exactly on `BEGIN`. The statements sent behind it then run and commit one by one, outside any transaction, and the caller gets the error of `BEGIN`. A plain `BEGIN` doesn't fail otherwise, and Mastra sends no cancel requests.
-
-:::warning
-Don't set `query_timeout` on a pipelined pool. When a query times out, `pg` closes the connection, which fails every other query in flight on it, and leaves the outcome of a commit flight on that connection unknown.
-:::
 
 ### Using an existing pool
 

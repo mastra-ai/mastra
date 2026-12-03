@@ -1,3 +1,5 @@
+import { types } from 'node:util';
+import pg from 'pg';
 import type { Pool, PoolClient, QueryResult } from 'pg';
 import type { SchemaSnapshot, SchemaSnapshotHost } from './db/schema-snapshot';
 
@@ -90,6 +92,24 @@ export interface TxOptions {
    * level.
    */
   isolationLevel?: 'read committed' | 'repeatable read' | 'serializable';
+  /**
+   * The caller's promise that every statement this transaction sends before `BEGIN`'s reply is
+   * checked only reads or takes locks, and writes nothing. In practice that is the transaction's
+   * first statements: the first flight, or the first statement outside a flight.
+   *
+   * Only then, on a pipelined connection, without `deadlineAt` and with the isolation level unset or
+   * `'read committed'`, does `BEGIN` go out together with those statements instead of first. If
+   * `BEGIN` fails, the statements behind it run outside any transaction, so they must have no lasting
+   * effect; reads and locks have none. No result reaches the callback before `BEGIN`'s reply was
+   * checked, `tx` throws `BEGIN`'s error and destroys the connection. A commit flight started while
+   * `BEGIN` is unconfirmed throws. Everything else the promise covers is the caller's to keep: the
+   * client cannot tell a read from a write. Without this option `tx` waits for `BEGIN`'s reply
+   * before it sends anything else, as it always did.
+   *
+   * @internal For this package's own transactions.
+   * @experimental
+   */
+  readOnlyUntilBegin?: boolean;
 }
 
 const ISOLATION_LEVELS = {
@@ -104,12 +124,14 @@ function beginStatement(options?: TxOptions): string {
 
 /**
  * Whether `tx` may send the statements behind `BEGIN` before its reply came back. Statements behind
- * a failed `BEGIN` run and commit one by one, so only a `BEGIN` that cannot fail on a live session
- * qualifies: `BEGIN ISOLATION LEVEL SERIALIZABLE` fails on a hot standby. A deadline keeps every
- * round trip of its transaction sequential.
+ * a failed `BEGIN` run and commit one by one, so the transaction must promise they write nothing
+ * ({@link TxOptions.readOnlyUntilBegin}), and `BEGIN` must be one that does not fail on a live session
+ * for its own reasons: `BEGIN ISOLATION LEVEL SERIALIZABLE` fails on a hot standby. A deadline keeps
+ * every round trip of its transaction sequential.
  */
 function beginsEarly(client: PoolClient, options?: TxOptions): boolean {
   return (
+    options?.readOnlyUntilBegin === true &&
     isPipelined(client) &&
     options?.deadlineAt === undefined &&
     (options?.isolationLevel === undefined || options.isolationLevel === 'read committed')
@@ -228,9 +250,9 @@ export interface TxClient {
    * the statements behind a failed one never replace it.
    *
    * A statement issued after `fn` returned, while the flight is still open, throws, and so do a
-   * nested flight and a savepoint inside a flight. Once the flight issued a statement, such a
-   * refusal, or a throw from `fn`, also makes the transaction roll back, even when the caller
-   * catches it. Without pipelining, and in a transaction with a `deadlineAt`, the statements run
+   * nested flight and a savepoint inside a flight. Such a refusal while the flight is open, or a
+   * throw from `fn` after it issued a statement, also makes the transaction roll back, even when the
+   * caller (or `fn` itself) catches it. Without pipelining, and in a transaction with a `deadlineAt`, the statements run
    * one after another; members behind a failing one still run and are rolled back with the
    * transaction. The transaction's `COMMIT` or `ROLLBACK` waits for the flight, so a member that
    * never settles holds the transaction open.
@@ -514,9 +536,24 @@ function isSerialized(value: unknown): boolean {
 
 /** A `Date` whose methods `pg` calls to encode it are `Date`'s own, so encoding it cannot throw. */
 function isPlainDate(value: object): boolean {
-  return (
-    value instanceof Date && Object.getPrototypeOf(value) === Date.prototype && Reflect.ownKeys(value).length === 0
-  );
+  return types.isDate(value) && Object.getPrototypeOf(value) === Date.prototype && Reflect.ownKeys(value).length === 0;
+}
+
+/**
+ * `pg`'s encoder for bind parameters: the `utils.prepareValue` its client passes to bind as
+ * `valueMapper`, reached through the package's default export.
+ */
+const prepareValue = (pg as unknown as { utils?: { prepareValue?: (value: unknown) => unknown } }).utils?.prepareValue;
+
+/**
+ * A commit flight's values, encoded now as `pg` would encode them at bind, so a value that cannot be
+ * encoded throws before anything is sent rather than after the other statements and `COMMIT` went
+ * out. `pg` sends the encoded values (strings, buffers, `null`) unchanged, so nothing changes on the
+ * wire. Without the encoder (another `pg` version) the values go as they are, behind the type check.
+ */
+function encodeCommitValues(values: QueryValues | undefined): QueryValues | undefined {
+  if (values === undefined || !prepareValue) return values;
+  return values.map(value => prepareValue(value));
 }
 
 /**
@@ -579,7 +616,7 @@ export class TransactionClient implements TxClient {
       <T>(read: (result: QueryResult, query: string) => T) =>
       (query: string, values?: QueryValues): Promise<T> =>
         this.#statement(query, values, read, true);
-    trustedViews.set(this, {
+    const trusted = {
       none: statement(() => null),
       one: statement(oneRow),
       oneOrNone: statement(oneOrNoneRow),
@@ -589,7 +626,12 @@ export class TransactionClient implements TxClient {
       query: statement(result => result),
       batch: promises => this.batch(promises),
       flight: (fn, flightOptions) => this.flight(fn, flightOptions),
-    } as TxClient);
+    } as TxClient;
+    trustedViews.set(this, trusted);
+    if (this.#direct) {
+      directFlights.add(this);
+      directFlights.add(trusted);
+    }
   }
 
   /** The reply to the `COMMIT` a commit flight sent, or `undefined` when no flight sent one. */
@@ -690,7 +732,9 @@ export class TransactionClient implements TxClient {
    */
   async savepoint<T>(name: string, callback: () => Promise<T>): Promise<T> {
     // drain() waits for the open flight, which would wait for this savepoint.
-    if (this.#flight) throw new Error('A savepoint cannot run while a flight is open on the same transaction.');
+    if (this.#flight) {
+      throw this.#refuse(new Error('A savepoint cannot run while a flight is open on the same transaction.'));
+    }
     this.#openSavepoints++;
     try {
       await this.drain();
@@ -737,12 +781,20 @@ export class TransactionClient implements TxClient {
       );
     }
     // pg refuses values that are not an array on the client side, without telling the server.
-    if (flight?.commit && ((values !== undefined && !Array.isArray(values)) || !isSerialized(values))) {
-      throw this.#refuse(
-        new Error(
-          'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
-        ),
-      );
+    if (flight?.commit) {
+      // Kept here, not only by the flight's catch: fn may catch this itself and return its other statements.
+      if ((values !== undefined && !Array.isArray(values)) || !isSerialized(values)) {
+        throw this.#refuse(
+          new Error(
+            'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
+          ),
+        );
+      }
+      try {
+        values = encodeCommitValues(values);
+      } catch (cause) {
+        throw this.#refuse(new Error('A commit flight could not encode a value before sending it.', { cause }));
+      }
     }
     const result = flight?.direct
       ? this.#send(query, values).then(queryResult => read(queryResult, query))
@@ -818,6 +870,13 @@ export class TransactionClient implements TxClient {
     // A failure kept from before the flight refuses the commit, and stays kept: a caller that catches
     // this too still gets the rollback from tx's drain(), as without flights.
     if (flight.commit && this.#error) throw this.#error.value;
+    // A transaction that sends statements behind an unconfirmed BEGIN promised they write nothing;
+    // a commit flight would carry COMMIT, and maybe writes, behind it.
+    if (flight.commit && this.#begin) {
+      throw this.#refuse(
+        new Error('A commit flight cannot run before BEGIN is confirmed: await an earlier statement or flight first.'),
+      );
+    }
     let members: T | undefined;
     let committing: Promise<CommitReply> | undefined;
     flight.accepting = true;
@@ -826,7 +885,11 @@ export class TransactionClient implements TxClient {
       if (flight.commit) {
         assertCommitMembers(members, flight.statements);
         // With pipelining, COMMIT goes with the statements; the server answers it with ROLLBACK when one failed.
-        if (flight.direct) committing = this.#sendCommit();
+        if (flight.direct) {
+          // A refusal fn caught itself is kept, and must stop COMMIT so tx rolls back.
+          if (this.#error) throw this.#error.value;
+          committing = this.#sendCommit();
+        }
       }
     } catch (error) {
       // The statements fn issued stay in the transaction. Keep the error, so a caller that catches it
@@ -854,6 +917,8 @@ export class TransactionClient implements TxClient {
     const failed = outcomes.find(outcome => outcome.status === 'rejected');
     // Without pipelining, COMMIT waits for the statements and is not sent when one failed.
     if (flight.commit && !flight.direct && !failed) {
+      // A refusal kept while the flight was open, or a statement failure a member swallowed, stops COMMIT.
+      if (this.#error) throw this.#error.value;
       this.assertWithinDeadline();
       committing = this.#sendCommit();
     }

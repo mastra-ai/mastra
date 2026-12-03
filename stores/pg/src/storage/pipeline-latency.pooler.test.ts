@@ -33,9 +33,10 @@ async function latencyProxy(name: string, listen: string) {
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 
 /**
- * How many round trips a transaction costs on a slow link: one flight of two reads, then a commit
- * flight of two writes. Sequentially that is six round trips (BEGIN, two reads, two writes,
- * COMMIT); pipelined it is two (BEGIN with the reads, the writes with COMMIT).
+ * How many round trips a transaction costs on a slow link: one flight of two locking reads, then a
+ * commit flight of two writes. Sequentially that is six round trips (BEGIN, two reads, two writes,
+ * COMMIT). Pipelined it is three (BEGIN, the reads, the writes with COMMIT), or two when the
+ * transaction promises its first flight only reads and locks, so BEGIN travels with it.
  */
 describe.each([
   { endpoint: 'direct', url: LATENT_DIRECT_URL },
@@ -56,29 +57,32 @@ describe.each([
     await direct.end();
   });
 
-  async function timeTransactions(pipeline: boolean): Promise<number> {
+  async function timeTransactions(pipeline: boolean, readOnlyUntilBegin = false): Promise<number> {
     // One connection, opened before timing, so only the transaction's round trips are measured.
     const pool = new Pool({ connectionString: url, max: 1, pipeline });
-    const store = new PostgresStore({ id: `pipeline-latency-${pipeline}`, pool });
+    const store = new PostgresStore({ id: `pipeline-latency-${pipeline}-${readOnlyUntilBegin}`, pool });
     try {
       await pool.query('SELECT 1');
       const before = (await direct.query<{ n: number }>(`SELECT n FROM ${table} WHERE id = 1`)).rows[0]!.n;
       const durations: number[] = [];
       for (let run = 0; run < 3; run++) {
         const started = performance.now();
-        await store.db.tx(async t => {
-          const [first, second] = await t.flight!(() => [
-            t.one<{ n: number }>(`SELECT n FROM ${table} WHERE id = $1 FOR UPDATE`, [1]),
-            t.one<{ n: number }>(`SELECT n FROM ${table} WHERE id = $1 FOR UPDATE`, [2]),
-          ]);
-          await t.flight!(
-            () => [
-              t.none(`UPDATE ${table} SET n = $2 WHERE id = $1`, [1, first.n + 1]),
-              t.none(`UPDATE ${table} SET n = $2 WHERE id = $1`, [2, second.n + 1]),
-            ],
-            { commit: true },
-          );
-        });
+        await store.db.tx(
+          async t => {
+            const [first, second] = await t.flight!(() => [
+              t.one<{ n: number }>(`SELECT n FROM ${table} WHERE id = $1 FOR UPDATE`, [1]),
+              t.one<{ n: number }>(`SELECT n FROM ${table} WHERE id = $1 FOR UPDATE`, [2]),
+            ]);
+            await t.flight!(
+              () => [
+                t.none(`UPDATE ${table} SET n = $2 WHERE id = $1`, [1, first.n + 1]),
+                t.none(`UPDATE ${table} SET n = $2 WHERE id = $1`, [2, second.n + 1]),
+              ],
+              { commit: true },
+            );
+          },
+          { readOnlyUntilBegin },
+        );
         durations.push(performance.now() - started);
       }
       const after = (await direct.query<{ n: number }>(`SELECT n FROM ${table} WHERE id = 1`)).rows[0]!.n;
@@ -89,10 +93,13 @@ describe.each([
     }
   }
 
-  it('takes about two round trips on a pipelined pool and six on a plain one', async () => {
-    const pipelined = await timeTransactions(true);
+  it('takes about two round trips with BEGIN sent early, three with it awaited, and six on a plain pool', async () => {
+    const early = await timeTransactions(true, true);
+    const awaited = await timeTransactions(true);
     const plain = await timeTransactions(false);
-    expect(pipelined, `pipelined: ${pipelined} ms`).toBeLessThan(3 * L);
+    expect(early, `BEGIN sent early: ${early} ms`).toBeLessThan(2.5 * L);
+    expect(awaited, `BEGIN awaited: ${awaited} ms`).toBeGreaterThan(2.5 * L);
+    expect(awaited, `BEGIN awaited: ${awaited} ms`).toBeLessThan(4 * L);
     expect(plain, `plain: ${plain} ms`).toBeGreaterThan(4 * L);
   });
 
