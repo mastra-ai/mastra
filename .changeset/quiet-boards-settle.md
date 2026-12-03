@@ -45,7 +45,7 @@ if (screen.status === 'error') {
 
 **`BoardSettingsHost` drops `useLeaveGuard`**
 
-`useLeaveGuard` and the `BoardSettingsLeaveGuard` type are removed. Track the canvas's unsaved edits with `useUnsavedEdits` from `@mastra/react/hooks/factory` (it also guards reloading the tab), block your router's navigations with its `isDirty`, and pass `leaveRequest` to `BoardCanvas` while a navigation is held.
+`useLeaveGuard` and the `BoardSettingsLeaveGuard` type are removed. Track the canvas's unsaved edits with `useUnsavedEdits` from `@mastra/react/hooks/factory` (it also guards reloading the tab), block your router's navigations with its `blocksLeave`, and pass `boardLeaveRequest(blocker)` to `BoardCanvas` as `leaveRequest`.
 
 ```tsx
 // Before
