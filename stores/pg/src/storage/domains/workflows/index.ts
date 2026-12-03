@@ -1209,23 +1209,41 @@ export class WorkflowsPG extends WorkflowsStorage {
     const fence = resolveRunFence(this, explicitFence, runId);
     try {
       return await this.#db.client.tx(async t => {
-        if (fence) await assertRunFence(t, this.#runOwnersTable(), fence, 'updateWorkflowRunHeader');
-        const run = await t.oneOrNone<{ header: WorkflowRunHeader }>(
-          `SELECT header FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
-          [workflowName, runId],
+        const [run] = await runFencedFlight(
+          t,
+          this.#runOwnersTable(),
+          fence,
+          'updateWorkflowRunHeader',
+          () =>
+            [
+              t.oneOrNone<{ header: WorkflowRunHeader }>(
+                `SELECT header FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
+                [workflowName, runId],
+              ),
+            ] as const,
         );
         if (!run) return undefined;
         const { expectedStatus, ...patch } = opts;
         if (!matchesExpectedWorkflowStatus(run.header.status, expectedStatus)) return undefined;
         const header = { ...run.header, ...patch };
         const now = new Date();
-        return await t.one<StoredWorkflowRunHeader>(
-          `UPDATE ${this.#runsTable()}
-           SET header = $3::jsonb, status = $4, "updatedAt" = $5, "updatedAtZ" = $6
-           WHERE workflow_name = $1 AND run_id = $2
-           RETURNING ${HEADER_COLUMNS}`,
-          [workflowName, runId, toPgJson(header), header.status, now, now],
+        const values = [workflowName, runId, toPgJson(header), header.status, now, now];
+        // `one` can't reject here: the locked row is still there, so the update returns it.
+        const [updated] = await runFlight(
+          t,
+          () =>
+            [
+              t.one<StoredWorkflowRunHeader>(
+                `UPDATE ${this.#runsTable()}
+                 SET header = $3::jsonb, status = $4, "updatedAt" = $5, "updatedAtZ" = $6
+                 WHERE workflow_name = $1 AND run_id = $2
+                 RETURNING ${HEADER_COLUMNS}`,
+                values,
+              ),
+            ] as const,
+          { commit: true },
         );
+        return updated;
       });
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;

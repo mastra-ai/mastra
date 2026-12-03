@@ -486,4 +486,57 @@ describe.each([
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId: stale.runId })).toBeNull();
     });
   });
+
+  describe('a header update', () => {
+    it('updates in two round trips: fence and lock, then the UPDATE with COMMIT', async () => {
+      const runId = await storedRun();
+      const { current } = await takenOver(runId);
+
+      let updated: Awaited<ReturnType<WorkflowsStorage['updateWorkflowRunHeader']>>;
+      const trips = await tripsOf(async () => {
+        updated = await workflows.updateWorkflowRunHeader({
+          workflowName,
+          runId,
+          opts: { status: 'success', expectedStatus: 'running' },
+          fence: current,
+        });
+      });
+
+      expect(trips).toEqual(expected([3, 2]));
+      expect(updated!).toMatchObject({ header: { status: 'success' } });
+      expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('success');
+    });
+
+    it('sends no UPDATE when expectedStatus does not match', async () => {
+      const runId = await storedRun({}, 'success');
+
+      let updated: unknown = 'not returned';
+      const trips = await tripsOf(async () => {
+        updated = await workflows.updateWorkflowRunHeader({
+          workflowName,
+          runId,
+          opts: { status: 'failed', expectedStatus: 'running' },
+        });
+      });
+
+      expect(updated).toBeUndefined();
+      expect(trips).toEqual(expected([2, 1]));
+      expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('success');
+    });
+
+    it("rejects a stale writer's update with one conflict", async () => {
+      const runId = await storedRun();
+      const { stale } = await takenOver(runId);
+
+      sent.length = 0;
+      const { error, conflicts } = await inFenceScope(stale, () =>
+        workflows.updateWorkflowRunHeader({ workflowName, runId, opts: { status: 'failed' } }),
+      );
+
+      expect(isRunFenceConflictError(error)).toBe(true);
+      expect(conflicts).toEqual([stale]);
+      expect(sizes(roundTrips(sent))).toEqual(expected([3, 1]));
+      expect((await workflows.loadWorkflowRunHeader({ workflowName, runId }))?.header.status).toBe('running');
+    });
+  });
 });
