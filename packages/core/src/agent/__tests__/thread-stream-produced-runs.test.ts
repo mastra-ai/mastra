@@ -42,8 +42,14 @@ class ProcessConnection extends LeasingBrokerConnection {
   failPublish: ((topic: string, event: Omit<Event, 'id' | 'createdAt'>) => boolean) | undefined;
   /** Holds the delivery of an event to this process until the returned promise settles. */
   holdDelivery: ((topic: string, event: Event) => Promise<void> | undefined) | undefined;
+  /** Never delivers an event to this process when it returns true, as for a subscription made after it went out. */
+  dropDelivery: ((topic: string, event: Event) => boolean) | undefined;
   /** Delivers an event to this process a second time, as an at-least-once broker may, when it returns true. */
   redeliver: ((topic: string, event: Event) => boolean) | undefined;
+  /** Each delivery to one of this process's subscriptions once its handler returned. */
+  readonly handled: Array<{ topic: string; type: string }> = [];
+  /** How many subscriptions this process made to each topic. */
+  readonly subscriptions = new Map<string, number>();
   readonly #delivering = new Map<unknown, (event: Event, ack?: () => Promise<void>) => unknown>();
 
   constructor(
@@ -73,11 +79,14 @@ class ProcessConnection extends LeasingBrokerConnection {
   /** Deliver through `holdDelivery` when the test set it. */
   override subscribe(topic: string, cb: any, options?: any) {
     const deliver = async (event: Event, ack?: () => Promise<void>) => {
+      if (this.dropDelivery?.(topic, event)) return;
       const held = this.holdDelivery?.(topic, event);
       if (held) await held;
       await cb(event, ack);
       if (this.redeliver?.(topic, event)) await cb(event, ack);
+      this.handled.push({ topic, type: (event.data as { type?: string } | undefined)?.type ?? event.type });
     };
+    this.subscriptions.set(topic, (this.subscriptions.get(topic) ?? 0) + 1);
     this.#delivering.set(cb, deliver);
     return super.subscribe(topic, deliver, options);
   }
@@ -85,7 +94,7 @@ class ProcessConnection extends LeasingBrokerConnection {
   /** Unsubscribe the delivery `subscribe` made for `cb`. */
   override unsubscribe(topic: string, cb: any) {
     const deliver = this.#delivering.get(cb) ?? cb;
-    this.#delivering.delete(cb);
+    if (this.#delivering.delete(cb)) this.subscriptions.set(topic, (this.subscriptions.get(topic) ?? 1) - 1);
     return super.unsubscribe(topic, deliver as any);
   }
 }
@@ -97,6 +106,8 @@ type ModelScript = {
   approval?: boolean | number;
   /** The answer call fails instead of answering. */
   failAnswer?: boolean;
+  /** After the other calls, the model calls the client tool `browse`, which the run leaves to its caller. */
+  clientCall?: boolean;
 };
 
 /**
@@ -105,7 +116,7 @@ type ModelScript = {
  * Every tool call waits until the tools are open (`openTools`), so a test can act while the run is mid-flight.
  */
 async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
-  const { toolCalls = 1, approval = false, failAnswer = false } = script;
+  const { toolCalls = 1, approval = false, failAnswer = false, clientCall = false } = script;
   const approvals = approval === true ? 1 : approval || 0;
   const emitter = new EventEmitter();
   emitter.setMaxListeners(0);
@@ -139,7 +150,14 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       const results = prompt.flatMap(message =>
         message.role === 'tool' ? message.content.filter(part => part.type === 'tool-result') : [],
       ).length;
-      const toolName = results < toolCalls ? 'inspect' : results < toolCalls + approvals ? 'step' : undefined;
+      const toolName =
+        results < toolCalls
+          ? 'inspect'
+          : results < toolCalls + approvals
+            ? 'step'
+            : clientCall && results === toolCalls + approvals
+              ? 'browse'
+              : undefined;
       if (!toolName && failAnswer) throw new Error('the model is unavailable');
       return {
         stream: convertArrayToReadableStream([
@@ -1206,23 +1224,31 @@ describe('work queued behind a produced run with the starting process alive', ()
     await c.boot('worker', { workers: true });
     const session = await c.boot('session', { workers: false });
     const follower = await follow(session.agent, c.threadId);
-    // The starting process reads the run's FINISH only once the run's end reached its thread subscription.
-    const ended = Promise.withResolvers<void>();
-    api.connection.holdDelivery = (topic, event) => {
-      if (topic.startsWith('agent.thread-stream.') && (event.data as { type?: string })?.type === 'run-completed') {
-        ended.resolve();
-        return undefined;
-      }
-      return topic.startsWith('agent.stream.') && event.type === 'finish' ? ended.promise : undefined;
-    };
+    // A follower in the starting process: its handler sees the worker's end of a stream this process still reads.
+    const local = await follow(api.agent, c.threadId);
+    // The starting process reads the run's FINISH only when the test lets it.
+    const finishGate = Promise.withResolvers<void>();
+    api.connection.holdDelivery = (topic, event) =>
+      topic.startsWith('agent.stream.') && event.type === 'finish' ? finishGate.promise : undefined;
 
     const { runId } = await startRun(api.agent, c.threadId);
     const queued = api.agent.queueMessage('follow up', { resourceId: RESOURCE, threadId: c.threadId });
     c.openTools();
-    await ended.promise;
-    // The end arrived; the local record still reads the run, so the thread's active run is unchanged here.
+    // Every subscription of the starting process to the thread handled the worker's end.
+    const threadTopic = agentThreadStreamTopic(RESOURCE, c.threadId);
+    await waitFor(() =>
+      expect(
+        api.connection.handled.filter(entry => entry.topic === threadTopic && entry.type === 'run-completed').length,
+      ).toBeGreaterThanOrEqual(api.connection.subscriptions.get(threadTopic) ?? 1),
+    );
+    // The local record still reads the run: the thread's active run is unchanged, nothing queued started, and the
+    // local follower has no end yet.
     expect(api.activeRunId()).toBe(runId);
+    expect(c.runsStarted.filter(text => text === 'follow up')).toEqual([]);
+    expect(local.statuses()).toEqual([]);
+    finishGate.resolve();
     await queued.accepted;
+    await waitFor(() => expect(local.statuses()).toEqual(['success', 'success']));
     await waitFor(() => expect(follower.statuses()).toEqual(['success', 'success']));
     expect(c.runsStarted.filter(text => text === 'follow up')).toHaveLength(1);
     expect(
@@ -1306,6 +1332,101 @@ describe("a follower that reads a produced stream's registration out of order", 
     await startRun(api.agent, c.threadId);
     await waitFor(() => expect(follower.statuses()).toEqual(['success']));
     expect(follower.types()).toEqual(wholeRun(1));
+  }, 60_000);
+});
+
+describe('stopping a produced run through the process that holds it', () => {
+  // The stop lands on a process with no subscription to the thread. It finds the holder through the thread lease and
+  // asks it on the thread's control topic; the holder's agent stops the parked run as a direct stop would.
+  it('a stop of a parked run, asked of its live holder, cancels it and gives followers one aborted end', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const q = await c.boot('q', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+    expect(await q.agent.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: c.threadId })).toBe(true);
+
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'aborted']));
+    const workflows = await api.mastra.getStorage()!.getStore('workflows');
+    expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('canceled');
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed' || event.type === 'run-aborted');
+    expect(ends.map(event => [event.type, event.data.status])).toEqual([['run-completed', 'canceled']]);
+  }, 60_000);
+
+  // Every process that listens acknowledges a stop, and each stops only its own work. The worker that runs the next
+  // step missed the first request, as one that had not yet subscribed would; the stop repeats until the run ends.
+  it('a stop the running worker misses at first still stops the run', async () => {
+    const c = await cluster({ toolCalls: 2 });
+    const api = await c.boot('api', { workers: false });
+    const worker = await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    // Only the stop's own requests reach the workers.
+    api.kill();
+    // Another process listens and acknowledges each request at once, as one that holds no step of the run does.
+    const bystander = await c.boot('bystander', { workers: false });
+    let acknowledged = 0;
+    await bystander.connection.subscribe(`agent.control.${runId}`, async (event: Event) => {
+      const requestId = (event.data as { requestId?: string } | undefined)?.requestId;
+      if (requestId) {
+        acknowledged++;
+        await bystander.connection.publish(`agent.control.${runId}.ack`, {
+          type: 'abort-ack',
+          runId,
+          data: { requestId },
+        });
+      }
+    });
+    // The worker listens only once the stop's first request went out and was acknowledged elsewhere.
+    let missed = false;
+    worker.connection.dropDelivery = topic => {
+      if (topic !== `agent.control.${runId}` || acknowledged >= 2) return false;
+      missed = true;
+      return true;
+    };
+    expect(await session.agent.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: c.threadId })).toBe(
+      true,
+    );
+    // The step goes on only after the stop asked again, past the first acknowledgement.
+    await waitFor(() => expect(acknowledged).toBeGreaterThanOrEqual(3));
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toEqual(['aborted']));
+    expect(missed).toBe(true);
+    expect(follower.texts()).toEqual([]);
+  }, 60_000);
+});
+
+describe('a client tool of a produced run', () => {
+  // The run stops at the client tool's call and leaves it to its caller. A follower, which may run it, gets its call
+  // once, though the process that started the run is gone.
+  it('a follower gets one tool-call for it and a finish for tool calls', async () => {
+    const c = await cluster({ toolCalls: 1, clientCall: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    const browse = { id: 'browse', description: 'Open a page in the user browser', inputSchema: z.object({}) };
+
+    await startRun(api.agent, c.threadId, { clientTools: { browse } });
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    api.kill();
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toHaveLength(1));
+    const calls = follower.parts.filter(part => part.type === 'tool-call' && part.payload.toolName === 'browse');
+    expect(calls).toHaveLength(1);
+    const finishes = follower.parts.filter(part => part.type === 'finish');
+    expect(finishes).toHaveLength(1);
+    expect(finishes[0].payload.stepResult.reason).toBe('tool-calls');
   }, 60_000);
 });
 
