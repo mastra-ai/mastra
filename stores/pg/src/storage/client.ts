@@ -611,7 +611,6 @@ export class TransactionClient implements TxClient {
     }
     // A deadline sets the timeouts before each statement, so its statements stay one at a time.
     this.#direct = !options.sequential && deadlineAt === undefined && isPipelined(client);
-    if (this.#direct) directFlights.add(this);
     const statement =
       <T>(read: (result: QueryResult, query: string) => T) =>
       (query: string, values?: QueryValues): Promise<T> =>
