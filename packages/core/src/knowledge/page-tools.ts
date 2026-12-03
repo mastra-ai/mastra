@@ -933,16 +933,18 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
             id: itemRef[2]!,
             read: run.read,
           });
-          if (!item) throw new KnowledgeNotFoundError(ref);
-          const addresses = await pageRefs(run, [sequencePage]);
-          return {
-            page: pageSummary(sequencePage, addresses),
-            item: itemSummary(
-              item,
-              addresses.refs.get(sequencePage.id) ?? sequencePage.id,
-              await childPageRefs(run, [item]),
-            ),
-          };
+          // No such item: the whole ref may still name a page, so it resolves as one below.
+          if (item) {
+            const addresses = await pageRefs(run, [sequencePage]);
+            return {
+              page: pageSummary(sequencePage, addresses),
+              item: itemSummary(
+                item,
+                addresses.refs.get(sequencePage.id) ?? sequencePage.id,
+                await childPageRefs(run, [item]),
+              ),
+            };
+          }
         }
       }
 

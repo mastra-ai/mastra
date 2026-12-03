@@ -220,6 +220,16 @@ describe('Knowledge sequence reads through the agent tools', () => {
     await expect(globex()('knowledge_read', { page: `${id}@${hit.ref.split('@')[1]}` })).rejects.toThrow();
   });
 
+  it('reads a page whose whole name looks like an item ref when the sequence has no such item', async () => {
+    await sequence('org:acme', 'general');
+    const name = 'general@01JAAAAAAAAAAAAAAAAAAAAAAA';
+    await acme()('knowledge_page', { op: 'write', scope: 'org:acme', name, body: 'Not an item.' });
+
+    const read = await acme()('knowledge_read', { page: name });
+    expect(read.item).toBeUndefined();
+    expect(read.page).toMatchObject({ name, body: 'Not an item.' });
+  });
+
   it('finds items by keyword beside pages, narrowed by in, since and until, and never from a hidden sequence', async () => {
     const general = await sequence('org:acme', 'general');
     const ops = await sequence('org:acme', 'ops');
