@@ -557,6 +557,27 @@ function encodeCommitValues(values: QueryValues | undefined): QueryValues | unde
 }
 
 /**
+ * A commit-flight statement's values, checked and encoded, or the error that refuses the statement.
+ * Every way the check can fail, a throw from the check itself included (a cyclic array overflows the
+ * stack), comes back as an error, so the caller keeps it like any other refusal.
+ */
+function checkCommitValues(values: QueryValues | undefined): { values: QueryValues | undefined } | { error: Error } {
+  try {
+    // pg refuses values that are not an array on the client side, without telling the server.
+    if ((values !== undefined && !Array.isArray(values)) || !isSerialized(values)) {
+      return {
+        error: new Error(
+          'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
+        ),
+      };
+    }
+    return { values: encodeCommitValues(values) };
+  } catch (cause) {
+    return { error: new Error('A commit flight could not check or encode a value before sending it.', { cause }) };
+  }
+}
+
+/**
  * Transaction client that wraps a PoolClient for executing queries within a transaction.
  *
  * Query methods are serialized through a tail promise (same pattern as
@@ -785,21 +806,11 @@ export class TransactionClient implements TxClient {
         ),
       );
     }
-    // pg refuses values that are not an array on the client side, without telling the server.
     if (flight?.commit) {
+      const checked = checkCommitValues(values);
       // Kept here, not only by the flight's catch: fn may catch this itself and return its other statements.
-      if ((values !== undefined && !Array.isArray(values)) || !isSerialized(values)) {
-        throw this.#refuse(
-          new Error(
-            'A commit flight takes only values pg sends as they are (strings, numbers, booleans, dates, buffers, null, and arrays of these). Serialize objects before the flight.',
-          ),
-        );
-      }
-      try {
-        values = encodeCommitValues(values);
-      } catch (cause) {
-        throw this.#refuse(new Error('A commit flight could not encode a value before sending it.', { cause }));
-      }
+      if ('error' in checked) throw this.#refuse(checked.error);
+      values = checked.values;
     }
     const result = flight?.direct
       ? this.#send(query, values).then(queryResult => read(queryResult, query))

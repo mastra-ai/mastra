@@ -995,6 +995,31 @@ describe.each([
       expect(sqlOf(sent).at(-1)).toBe('ROLLBACK');
     });
 
+    it('rolls back when the check of a value itself throws and both fn and the callback catch it', async () => {
+      // Checking a cyclic array recurses until the stack overflows.
+      const cyclic: unknown[] = [];
+      cyclic.push(cyclic);
+      const error = await failure(
+        db.tx(async t => {
+          await t.flight!(
+            () => {
+              const write = t.none(insert, [1]);
+              try {
+                void t.none('SELECT $1', [cyclic]);
+              } catch {
+                // fn swallows the failed check.
+              }
+              return [write];
+            },
+            { commit: true },
+          ).catch(() => undefined);
+        }),
+      );
+      expect((error as Error).message).toMatch(/^A commit flight/);
+      expect(await storedIds()).toEqual([]);
+      expect(sqlOf(sent)).not.toContain('COMMIT');
+    });
+
     it('leaves no unhandled rejection when it refuses a member that rejects later', async () => {
       const unhandled: unknown[] = [];
       const listener = (reason: unknown) => unhandled.push(reason);
