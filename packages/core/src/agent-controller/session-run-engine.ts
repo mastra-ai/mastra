@@ -1011,7 +1011,11 @@ export class SessionRunEngine {
         // The holder saves the run as suspended shortly after it parks, and only
         // then can it be resumed from here. Wait for that before offering the
         // call, so an answer cannot arrive before it can land.
-        if (heldElsewhere && !(await this.#waitForStoredCall([agent], binding, toolCallId, { approval: true }))) break;
+        if (heldElsewhere) {
+          const boundGeneration = this.#session.run.bindingGeneration();
+          const stillBound = () => this.#isStillBound(state, boundGeneration);
+          if (!(await this.#waitForStoredCall([agent], binding, toolCallId, { approval: true, stillBound }))) break;
+        }
         const policy = this.#session.resolveToolApproval(toolName, requestContext, { savedRulesOnly: heldElsewhere });
 
         if (policy === 'allow') {
@@ -1154,6 +1158,10 @@ export class SessionRunEngine {
         const suspRunId = this.#session.run.getRunId();
         const suspThreadId = state.threadId;
         const suspResourceId = state.resourceId;
+        const suspBoundGeneration = this.#session.run.bindingGeneration();
+        // Storage lookups below can outlast a thread switch: a result for the
+        // old binding must not register a suspension or end the new thread's run.
+        const suspStillBound = () => this.#isStillBound(state, suspBoundGeneration);
         let emitSuspension = true;
         if (suspRunId) {
           // As for a replayed approval: when another process holds this run,
@@ -1175,7 +1183,7 @@ export class SessionRunEngine {
                 abortSignal: this.#session.run.getAbortSignal(),
               },
               suspToolCallId,
-              { approval: false },
+              { approval: false, stillBound: suspStillBound },
             ))
           ) {
             break;
@@ -1200,6 +1208,7 @@ export class SessionRunEngine {
               // Leave the key unset; settlement uses its fallback path.
             }
           }
+          if (!suspStillBound()) break;
           if (suspThreadId) {
             // Record the thread/resource the stream is bound to right now: if
             // the session is later rebound while this run stays suspended,
@@ -1681,20 +1690,32 @@ export class SessionRunEngine {
     return false;
   }
 
+  /** Whether the session is still bound to the thread and resource `state` streams for. */
+  #isStillBound(state: StreamState, bindingGeneration: number): boolean {
+    return (
+      this.#session.run.bindingGeneration() === bindingGeneration &&
+      this.#session.thread.getId() === state.threadId &&
+      this.#session.identity.getResourceId() === state.resourceId
+    );
+  }
+
   /**
    * Wait until storage lists `toolCallId` as parked on its run (see
    * `#isStoredCall`). False if the run moves on, this run's stream is
-   * abandoned, or it never shows up: then there is nothing here to answer.
+   * abandoned, the session is bound elsewhere, or it never shows up: then
+   * there is nothing here to answer.
    */
   async #waitForStoredCall(
     agents: Iterable<Agent>,
     binding: { threadId?: string; runId?: string; resourceId?: string; abortSignal?: AbortSignal },
     toolCallId: string,
-    options: { approval: boolean },
+    { approval, stillBound }: { approval: boolean; stillBound: () => boolean },
   ): Promise<boolean> {
     const deadline = Date.now() + STORED_CALL_WAIT_MS;
-    while (!binding.abortSignal?.aborted) {
-      if (await this.#isStoredCall(agents, binding, toolCallId, options)) return true;
+    while (!binding.abortSignal?.aborted && stillBound()) {
+      const stored = await this.#isStoredCall(agents, binding, toolCallId, { approval });
+      if (!stillBound()) return false;
+      if (stored) return true;
       if (Date.now() >= deadline) return false;
       await new Promise(resolve => setTimeout(resolve, STORED_CALL_POLL_MS));
     }
@@ -1905,6 +1926,12 @@ export class SessionRunEngine {
 
         try {
           const streamResult = await this.processStreamChunk(currentRun, chunk, requestContext, agent);
+          // A chunk can await storage; if this subscription was replaced meanwhile,
+          // the session's run is the new thread's and must not be finished here.
+          if (!this.#session.stream.isCurrent({ subscription })) {
+            subscription.unsubscribe();
+            break;
+          }
           if (
             streamResult ||
             chunk.type === 'finish' ||
