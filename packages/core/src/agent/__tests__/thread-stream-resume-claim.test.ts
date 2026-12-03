@@ -20,7 +20,7 @@ vi.hoisted(() => {
 });
 
 import { EventEmitterPubSub } from '../../events/event-emitter';
-import type { Event } from '../../events/types';
+import type { Event, EventCallback, SubscribeOptions } from '../../events/types';
 import { killableProcess } from '../../mastra/test-utils/killable-process';
 import { LeasingBrokerConnection } from '../../mastra/test-utils/shared-broker';
 import { InMemoryStore } from '../../storage/mock';
@@ -58,7 +58,9 @@ class ProcessConnection extends LeasingBrokerConnection {
   /** Holds each thread event of this type that this process publishes until the promise settles. */
   holdThreadEvent: { type: string; entered: () => void; until: Promise<void> } | undefined;
   /** Makes the publish of each thread event of this type that this process sends reject with `error`. */
-  failThreadEvent: { type: string; error: Error } | undefined;
+  failThreadEvent: { type: string; error: unknown } | undefined;
+  /** Makes each subscription this process opens to a thread topic reject with this error. */
+  failThreadSubscription: Error | undefined;
   /** Runs in place of each lease transfer this process asks for; `transfer` performs the real one. */
   onTransfer: ((fromOwner: string, toOwner: string, transfer: () => Promise<boolean>) => Promise<boolean>) | undefined;
 
@@ -87,6 +89,12 @@ class ProcessConnection extends LeasingBrokerConnection {
     if (failure && isThreadEvent && type === failure.type) throw failure.error;
     if (!options?.localOnly) this.published.push({ process: this.name, topic, type, data: event.data });
     return super.publish(topic, event, options);
+  }
+
+  /** Fail a thread-topic subscription if the test asked to, as a broker that refuses it would. */
+  override async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions) {
+    if (this.failThreadSubscription && topic.startsWith('agent.thread-stream.')) throw this.failThreadSubscription;
+    return super.subscribe(topic, cb, options);
   }
 
   /** Record the renewal, hold it if the test asked to, then record the lease table's answer. */
@@ -556,74 +564,94 @@ describe('thread identity on durable execution claims', () => {
   // The resume dispatches only once its thread stream is registered. A registration that fails therefore fails the
   // resume with that error, nothing of the resumed segment runs, and the run stays parked for the next resume. The
   // failure stays with the resume's caller: a follower keeps showing the run parked, then sees the next resume finish
-  // it. (COR-1707)
-  it('a resume whose thread registration fails runs nothing and leaves the run resumable', async () => {
-    const c = await cluster({ approval: true });
-    const api = await c.boot('api', { workers: false });
-    await c.boot('worker', { workers: true });
-    const observer = await c.boot('observer', { workers: false });
-    const follower = await follow(observer.agent, c.threadId);
-    const { runId, parkedOwner } = await parkRun(c, api);
-    await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended']), { timeout: 5_000 });
+  // it. Any failure of the registration counts: its thread subscription's as much as its publish's, and whatever value
+  // the broker rejects with. (COR-1707)
+  it.each([
+    'its run-registered publish fails',
+    'its run-registered publish rejects with a value that is not an Error',
+    'its thread subscription fails',
+  ] as const)(
+    'a resume runs nothing and leaves the run resumable when %s',
+    async failure => {
+      const c = await cluster({ approval: true });
+      const api = await c.boot('api', { workers: false });
+      await c.boot('worker', { workers: true });
+      const observer = await c.boot('observer', { workers: false });
+      const follower = await follow(observer.agent, c.threadId);
+      const { runId, parkedOwner } = await parkRun(c, api);
+      await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended']), { timeout: 5_000 });
 
-    const resumer = await c.boot('resumer', { workers: false });
-    const refusedBefore = api.connection.renewAnswers.filter(answer => !answer.renewed).length;
-    const refused = new Error('the broker refused the registration');
-    resumer.connection.failThreadEvent = { type: 'run-registered', error: refused };
-    await expect(resumer.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toThrow(refused.message);
-    expect(await c.runStatus(runId)).toBe('suspended');
-    // The resumer ends its stream as one that never ran, and puts nothing of it on the thread or the run's stream.
-    await vi.waitFor(() =>
-      expect(c.published.filter(event => event.process === 'resumer').map(event => event.type)).toContain(
-        'run-discarded',
-      ),
-    );
-    expect(
-      c.published
-        .filter(event => event.process === 'resumer' && event.type !== 'run-discarded')
-        .map(event => `${event.topic} ${event.type}`),
-    ).toEqual([]);
-    expect(follower.statuses()).toEqual(['suspended']);
-    expect(follower.errors()).toEqual([]);
-    // The failed registration had already moved the thread lease away from the parked run, so the parked run's next
-    // renewal is refused. Wait for that refusal before resuming again, so the parked run has settled what it does
-    // about it.
-    await vi.waitFor(() =>
+      const resumer = await c.boot('resumer', { workers: false });
+      const refusedBefore = api.connection.renewAnswers.filter(answer => !answer.renewed).length;
+      const refused =
+        failure === 'its run-registered publish rejects with a value that is not an Error'
+          ? Number.NaN
+          : new Error('the broker refused the registration');
+      if (failure === 'its thread subscription fails') resumer.connection.failThreadSubscription = refused as Error;
+      else resumer.connection.failThreadEvent = { type: 'run-registered', error: refused };
+      const rejection = await resumer.agent.approveToolCall({ runId, toolCallId: 'call-step' }).then(
+        () => 'resolved',
+        (error: unknown) => error,
+      );
+      if (typeof refused === 'number') expect(rejection).toBeNaN();
+      else expect(rejection).toMatchObject({ message: refused.message });
+      expect(await c.runStatus(runId)).toBe('suspended');
+      // The resumer ends its stream as one that never ran, and puts nothing of it on the thread or the run's stream.
+      await vi.waitFor(() =>
+        expect(c.published.filter(event => event.process === 'resumer').map(event => event.type)).toContain(
+          'run-discarded',
+        ),
+      );
       expect(
-        api.connection.renewAnswers.filter(answer => answer.owner === parkedOwner && !answer.renewed).length,
-      ).toBeGreaterThan(refusedBefore),
-    );
-    // The refusal's handler runs once the answer is in; let it run.
-    await new Promise(resolve => setImmediate(resolve));
+        c.published
+          .filter(event => event.process === 'resumer' && event.type !== 'run-discarded')
+          .map(event => `${event.topic} ${event.type}`),
+      ).toEqual([]);
+      expect(follower.statuses()).toEqual(['suspended']);
+      expect(follower.errors()).toEqual([]);
+      if (failure !== 'its thread subscription fails') {
+        // A failed publish comes after the registration moved the thread lease away from the parked run, so the parked
+        // run's next renewal is refused. Wait for that refusal before resuming again, so the parked run has settled what
+        // it does about it. A failed subscription comes before the lease is touched.
+        await vi.waitFor(() =>
+          expect(
+            api.connection.renewAnswers.filter(answer => answer.owner === parkedOwner && !answer.renewed).length,
+          ).toBeGreaterThan(refusedBefore),
+        );
+        // The refusal's handler runs once the answer is in; let it run.
+        await new Promise(resolve => setImmediate(resolve));
+      }
 
-    const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
-    await resumed.done;
-    expect(resumed.text()).toEqual([ANSWER]);
-    await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']), { timeout: 5_000 });
-    expect(follower.errors()).toEqual([]);
-    // `step` ran once, under the resume that succeeded.
-    expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
-    // What the refusal did depends on when it was answered. Answered while the parked lease was still live by the
-    // parked run's clock, it drops the continuation, and this resume registers a new stream. Answered after that (seen
-    // under CPU load), the parked run takes the lapsed lease back and keeps its continuation, and this resume continues
-    // the parked stream. Either way the resumed claim names the stream the run went on in.
-    const registrations = c.registrations();
-    expect([['api'], ['api', 'api']]).toContainEqual(registrations.map(registered => registered.process));
-    expect(c.executions[1]!.claim!.threadStream).toEqual({ streamId: registrations.at(-1)!.streamId });
-    if (registrations.length === 1) {
-      expect(follower.texts()).toEqual([ANSWER]);
-    } else {
-      // Known limitation of COR-1707: the parked stream lost its continuation but its reader still relays the run, so
-      // the resumed segment reaches followers twice, on that stream and on the new one. The second copy can arrive
-      // after the run's status.
-      await vi.waitFor(() => expect(follower.texts()).toEqual([ANSWER, ANSWER]), { timeout: 2_000 });
-    }
-    await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
-    // Nothing else reached the follower once the run let go of the thread.
-    expect(follower.statuses()).toEqual(['suspended', 'success']);
-    expect(follower.errors()).toEqual([]);
-    expect(follower.texts()).toEqual(registrations.length === 1 ? [ANSWER] : [ANSWER, ANSWER]);
-  }, 30_000);
+      const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
+      await resumed.done;
+      expect(resumed.text()).toEqual([ANSWER]);
+      await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']), { timeout: 5_000 });
+      expect(follower.errors()).toEqual([]);
+      // `step` ran once, under the resume that succeeded.
+      expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
+      // What the refusal did depends on when it was answered. Answered while the parked lease was still live by the
+      // parked run's clock, it drops the continuation, and this resume registers a new stream. Answered after that (seen
+      // under CPU load), the parked run takes the lapsed lease back and keeps its continuation, and this resume continues
+      // the parked stream. Either way the resumed claim names the stream the run went on in.
+      const registrations = c.registrations();
+      expect([['api'], ['api', 'api']]).toContainEqual(registrations.map(registered => registered.process));
+      expect(c.executions[1]!.claim!.threadStream).toEqual({ streamId: registrations.at(-1)!.streamId });
+      if (registrations.length === 1) {
+        expect(follower.texts()).toEqual([ANSWER]);
+      } else {
+        // Known limitation of COR-1707: the parked stream lost its continuation but its reader still relays the run, so
+        // the resumed segment reaches followers twice, on that stream and on the new one. The second copy can arrive
+        // after the run's status.
+        await vi.waitFor(() => expect(follower.texts()).toEqual([ANSWER, ANSWER]), { timeout: 2_000 });
+      }
+      await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
+      // Nothing else reached the follower once the run let go of the thread.
+      expect(follower.statuses()).toEqual(['suspended', 'success']);
+      expect(follower.errors()).toEqual([]);
+      expect(follower.texts()).toEqual(registrations.length === 1 ? [ANSWER] : [ANSWER, ANSWER]);
+    },
+    30_000,
+  );
 
   // A resume that cannot move the lease to its claim is refused before it dispatches, and a later resume still finishes
   // the run. When the move call itself fails, the backend may or may not have changed the lease, so the resume reads

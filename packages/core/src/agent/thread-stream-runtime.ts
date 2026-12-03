@@ -6861,13 +6861,14 @@ export class AgentThreadStreamRuntime {
         agentId: agent.id,
         generation: registrationOptions?.generation,
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
-      }).catch(error => {
-        // Marked before the broadcast starts (it starts once this settles), so none of the stream's parts go out.
-        if (registrationOptions?.discardIfUnregistered) state.unregisteredStreamIds.add(streamId);
-        throw error;
       });
       return { streamId };
-    })();
+    })().catch(error => {
+      // Any failure of the registration counts, the thread subscription's as much as the publish's. Marked before the
+      // broadcast starts (it starts once this settles), so none of the stream's parts go out.
+      if (registrationOptions?.discardIfUnregistered) state.unregisteredStreamIds.add(streamId);
+      throw error;
+    });
     // Always drive the run's stream to completion, even when no caller consumes
     // the returned output (e.g. a fire-and-forget schedule wake). The broadcast
     // tee buffers every part, so a later/external subscriber still replays the
