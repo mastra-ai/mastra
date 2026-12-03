@@ -8,6 +8,7 @@ import jwt from 'jsonwebtoken';
 import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 
 import { MastraJwtAuth } from './jwt';
+import { decodeToken, getTokenIssuer, verifyHmac } from './utils';
 
 const SECRET = 'test-secret-key';
 
@@ -232,8 +233,8 @@ describe('MastraJwtAuth', () => {
       ).resolves.toEqual(expect.objectContaining({ sub: 'u' }));
       await expect(
         auth.authenticateToken(jwt.sign({ sub: 'u', iss: 'https://other.example' }, SECRET)),
-      ).rejects.toThrow(/issuer/);
-      await expect(auth.authenticateToken(signToken({ sub: 'u' }))).rejects.toThrow(/issuer/);
+      ).rejects.toMatchObject({ claim: 'iss' });
+      await expect(auth.authenticateToken(signToken({ sub: 'u' }))).rejects.toMatchObject({ claim: 'iss' });
     });
   });
 
@@ -335,7 +336,7 @@ describe('MastraJwtAuth', () => {
 
     it('rejects tokens from another issuer', async () => {
       const auth = new MastraJwtAuth({ jwksUri, issuer: 'https://someone-else.example' });
-      await expect(auth.authenticateToken(await sign({ sub: 'user-1' }))).rejects.toThrow(/issuer/);
+      await expect(auth.authenticateToken(await sign({ sub: 'user-1' }))).rejects.toMatchObject({ claim: 'iss' });
     });
 
     it('advertises the issuer as authorization server', () => {
@@ -359,5 +360,40 @@ describe('MastraJwtAuth', () => {
       expect(auth.verifyAudience(other, resource)).toBe(false);
       expect(auth.verifyAudience(none, resource)).toBe(false);
     });
+  });
+});
+
+describe('token helpers', () => {
+  it('verifies tokens signed with a short shared secret', async () => {
+    await expect(verifyHmac(jwt.sign({ sub: 'u' }, 'x'), 'x')).resolves.toMatchObject({ sub: 'u' });
+  });
+
+  it.each(['HS384', 'HS512'] as const)('verifies %s tokens with a shared secret', async algorithm => {
+    await expect(verifyHmac(jwt.sign({ sub: 'u' }, SECRET, { algorithm }), SECRET)).resolves.toMatchObject({
+      sub: 'u',
+    });
+  });
+
+  it('rejects unsigned tokens', async () => {
+    const unsigned = jwt.sign({ sub: 'u' }, '', { algorithm: 'none' });
+    await expect(verifyHmac(unsigned, SECRET)).rejects.toThrow();
+  });
+
+  it('rejects tokens that are not valid yet', async () => {
+    await expect(verifyHmac(jwt.sign({ sub: 'u' }, SECRET, { notBefore: 60 }), SECRET)).rejects.toThrow();
+  });
+
+  it('decodes a token into header, payload and signature without verifying it', async () => {
+    const token = jwt.sign({ sub: 'u', iss: 'https://issuer.example' }, 'another-secret', { keyid: 'key-1' });
+
+    const decoded = await decodeToken(token);
+
+    expect(decoded).toEqual(jwt.decode(token, { complete: true }));
+    expect(getTokenIssuer(decoded)).toBe('https://issuer.example');
+  });
+
+  it('returns null for something that is not a token', async () => {
+    await expect(decodeToken('not-a-token')).resolves.toBeNull();
+    await expect(verifyHmac('not-a-token', SECRET)).rejects.toThrow('Invalid token');
   });
 });

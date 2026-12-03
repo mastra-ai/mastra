@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   S3VectorsClient,
   CreateIndexCommand,
@@ -11,7 +12,6 @@ import {
   ListVectorsCommand,
 } from '@aws-sdk/client-s3vectors';
 import type { S3VectorsClientConfig } from '@aws-sdk/client-s3vectors';
-import { v4 as uuidv4 } from '@lukeed/uuid';
 import { MastraError, ErrorDomain, ErrorCategory } from '@mastra/core/error';
 import { createVectorErrorId } from '@mastra/core/storage';
 import { MastraVector } from '@mastra/core/vector';
@@ -187,7 +187,7 @@ export class S3Vectors extends MastraVector<S3VectorsFilter> {
       const { dimension } = await this.getIndexInfo(indexName);
       validateVectorDimensions(vectors, dimension);
 
-      const generatedIds = ids ?? vectors.map(() => uuidv4());
+      const generatedIds = ids ?? vectors.map(() => randomUUID());
 
       const putInput = {
         ...this.bucketParams(),

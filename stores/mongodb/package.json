@@ -36,7 +36,6 @@
     "lint:fix": "oxlint --type-aware --fix ."
   },
   "dependencies": {
-    "@lukeed/uuid": "^2.0.1",
     "mongodb": "^7.9.0"
   },
   "devDependencies": {

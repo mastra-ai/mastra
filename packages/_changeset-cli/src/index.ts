@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
+import { parseArgs } from 'node:util';
 import * as p from '@clack/prompts';
-import mri from 'mri';
 import color from 'picocolors';
 import { createCustomChangeset } from './changeset/createCustomChangeset.js';
 import { getChangesetMessage } from './changeset/getChangesetMessage.js';
@@ -21,38 +21,25 @@ function nonEmptyArray(arr: string[]): boolean {
 }
 
 function parseArguments(args: string[]): CliArgs {
-  const parsedArgs = mri<{
-    message: string;
-    skipPrompt: boolean;
-    major: string | string[];
-    minor: string | string[];
-    patch: string | string[];
-  }>(args, {
-    alias: {
-      message: 'm',
-      skipPrompt: 's',
+  const { values } = parseArgs({
+    args,
+    options: {
+      message: { type: 'string', short: 'm', default: '' },
+      skipPrompt: { type: 'boolean', short: 's', default: false },
+      major: { type: 'string', multiple: true, default: [] },
+      minor: { type: 'string', multiple: true, default: [] },
+      patch: { type: 'string', multiple: true, default: [] },
     },
-    default: {
-      skipPrompt: false,
-      message: '',
-      major: [],
-      minor: [],
-      patch: [],
-    },
-    boolean: ['skipPrompt'],
-    string: ['message', 'major', 'minor', 'patch'],
+    allowPositionals: true,
+    strict: false,
   });
 
-  const ensureArray = (value: string | string[]): string[] => {
-    return ([] as string[]).concat(value);
-  };
-
   return {
-    message: parsedArgs.message,
-    skipPrompt: parsedArgs.skipPrompt,
-    major: ensureArray(parsedArgs.major),
-    minor: ensureArray(parsedArgs.minor),
-    patch: ensureArray(parsedArgs.patch),
+    message: String(values.message),
+    skipPrompt: Boolean(values.skipPrompt),
+    major: (values.major as string[]).map(String),
+    minor: (values.minor as string[]).map(String),
+    patch: (values.patch as string[]).map(String),
   };
 }
 

@@ -1,7 +1,7 @@
 /* eslint-disable no-console */
+import { parseArgs } from 'node:util';
 import 'dotenv/config';
 import { Octokit } from '@octokit/rest';
-import { defineCommand, runMain } from 'citty';
 
 import { runGit } from './runGit';
 
@@ -127,39 +127,26 @@ cc @${prDetails.data.user.login}
  * @example node backport.mjs <branch> <pr>
  * @example node backport.mjs v4 1234
  */
-const main = defineCommand({
-  meta: {
-    name: 'backport',
-    version: '1.0.0',
-    description: 'Backport merged PR into a branch & create a cherry-pick PR',
-  },
-  args: {
-    pr: {
-      type: 'positional',
-      description: 'The PR number to backport',
-      required: true,
-    },
-    continue: {
-      type: 'boolean',
-      description: 'continue after cherry-pick',
-      required: false,
-      default: false,
-    },
-  },
-  setup() {
-    console.log('Starting backport script. If this script fails, finish the rest manually.');
-  },
-  async run({ args }) {
-    const { pr, continue: continueAfterCherryPick } = args;
-    try {
-      await github({ pull_number: Number(pr), continue: continueAfterCherryPick });
-    } catch (err) {
-      console.error(err);
-      process.exit(1);
-    } finally {
-      console.log('Backport script completed.');
-    }
-  },
-});
+async function main() {
+  const { values, positionals } = parseArgs({
+    options: { continue: { type: 'boolean', default: false } },
+    allowPositionals: true,
+  });
+  const pr = positionals[0];
+  if (!pr) {
+    console.error('Usage: backport <pr> [--continue]');
+    process.exit(1);
+  }
 
-void runMain(main);
+  console.log('Starting backport script. If this script fails, finish the rest manually.');
+  try {
+    await github({ pull_number: Number(pr), continue: values.continue });
+  } catch (err) {
+    console.error(err);
+    process.exit(1);
+  } finally {
+    console.log('Backport script completed.');
+  }
+}
+
+void main();
