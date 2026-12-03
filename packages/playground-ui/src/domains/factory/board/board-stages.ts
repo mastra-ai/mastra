@@ -1,6 +1,3 @@
-import { BoardStagesRoot } from './board-stages-root';
-import { BoardStagesSkeleton } from './board-stages-skeleton';
-
-/** The board's phases with their cards; `BoardStages.Skeleton` while the cards load. */
-export const BoardStages = Object.assign(BoardStagesRoot, { Skeleton: BoardStagesSkeleton });
+/** The board's phases with their cards. */
+export { BoardStagesRoot as BoardStages } from './board-stages-root';
 export type { BoardStageView, BoardStagesProps } from './board-stages-frame';

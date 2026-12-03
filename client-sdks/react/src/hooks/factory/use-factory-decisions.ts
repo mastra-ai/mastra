@@ -31,7 +31,8 @@ export function factoryDecisionStatusQueryOptions(
 ): UseQueryOptions<FactoryDecisionPage, Error, FactoryDecisionPage, ReturnType<typeof factoryKeys.decisions>> {
   return queryOptions({
     queryKey: factoryKeys.decisions(factory?.factoryProjectId, statuses.join(',')),
-    queryFn: factory ? ({ signal }) => factory.decisions({ statuses, limit: 50 }, { signal }) : skipToken,
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory ? () => factory.decisions({ statuses, limit: 50 }) : skipToken,
     staleTime: 1_000,
   });
 }
@@ -46,7 +47,8 @@ export function runQueueQueryOptions(
 ): UseQueryOptions<RunQueueResponse, Error, RunQueueResponse, ReturnType<typeof factoryKeys.runQueue>> {
   return queryOptions({
     queryKey: factoryKeys.runQueue(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.runQueue({ signal }) : skipToken,
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory ? () => factory.runQueue() : skipToken,
     staleTime: 1_000,
   });
 }
@@ -90,8 +92,8 @@ export function factoryDecisionHistoryQueryOptions(
     // The key names the filter the pages were read under, so two filters never share pages.
     queryKey: factoryKeys.decisions(factory?.factoryProjectId, `${statusKey}:${statuses?.join(',') ?? 'all'}`),
     queryFn: factory
-      ? ({ pageParam, signal }: { pageParam: DecisionCursor; signal: AbortSignal }) =>
-          factory.decisions({ statuses, before: pageParam, limit: 25 }, { signal })
+      ? // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+        ({ pageParam }: { pageParam: DecisionCursor }) => factory.decisions({ statuses, before: pageParam, limit: 25 })
       : skipToken,
     initialPageParam: FIRST_DECISION_PAGE,
     getNextPageParam: (lastPage: FactoryDecisionPage) => lastPage.nextCursor,
