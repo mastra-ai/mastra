@@ -722,6 +722,7 @@ describe('durable preparation', () => {
       });
       const requestContext = new RequestContext();
       requestContext.set('tenant', 'a');
+      requestContext.set('route', { tenant: 'a' });
       const close = agent.__openPreparationScope(requestContext);
       return { agent, requestContext, close, calls: () => calls };
     }
@@ -730,6 +731,16 @@ describe('durable preparation', () => {
       { change: 'a key is deleted', write: (requestContext: RequestContext) => requestContext.delete('tenant') },
       { change: 'the context is cleared', write: (requestContext: RequestContext) => requestContext.clear() },
       { change: 'a key is added', write: (requestContext: RequestContext) => requestContext.set('region', 'eu') },
+      // Nothing else changes: only the value of one key does.
+      {
+        change: 'a key gets another value',
+        write: (requestContext: RequestContext) => requestContext.set('tenant', 'b'),
+      },
+      // Values are compared by identity, so an equal value in a new object counts as a write.
+      {
+        change: 'a key gets an equal but new object',
+        write: (requestContext: RequestContext) => requestContext.set('route', { tenant: 'a' }),
+      },
     ])('resolves again after $change', async ({ write }) => {
       const { agent, requestContext, close, calls } = openScope();
       try {
@@ -769,6 +780,66 @@ describe('durable preparation', () => {
         close();
       }
       expect(calls()).toBe(1);
+    });
+
+    // The entries a resolution is checked against are copied when it starts, so a write made
+    // while it runs, by the resolver itself or by anyone else, counts as a change.
+    it('resolves again after a factory that writes the context', async () => {
+      let calls = 0;
+      const workspace = new Workspace({ id: 'writing-workspace', filesystem: new LocalFilesystem({ basePath }) });
+      const agent = new Agent({
+        id: 'writing-factory-agent',
+        name: 'Writing Factory Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        workspace: ({ requestContext }) => {
+          calls++;
+          requestContext.set('workspace-resolved', true);
+          return workspace;
+        },
+      });
+      const requestContext = new RequestContext();
+      const close = agent.__openPreparationScope(requestContext);
+      try {
+        await agent.getWorkspace({ requestContext });
+        await agent.getWorkspace({ requestContext });
+        await agent.getWorkspace({ requestContext });
+      } finally {
+        close();
+      }
+      // The second call sees the factory's own write; the third reuses the second's resolution,
+      // whose write set the value the key already held.
+      expect(calls).toBe(2);
+    });
+
+    it('resolves again after a write that lands while a resolution is pending', async () => {
+      const release = deferred();
+      let calls = 0;
+      const workspace = new Workspace({ id: 'slow-workspace', filesystem: new LocalFilesystem({ basePath }) });
+      const agent = new Agent({
+        id: 'slow-factory-agent',
+        name: 'Slow Factory Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        workspace: async () => {
+          calls++;
+          if (calls === 1) await release.promise;
+          return workspace;
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('tenant', 'a');
+      const close = agent.__openPreparationScope(requestContext);
+      try {
+        const first = agent.getWorkspace({ requestContext });
+        requestContext.set('tenant', 'b');
+        release.resolve();
+        await first;
+        await agent.getWorkspace({ requestContext });
+      } finally {
+        close();
+      }
+      expect(calls).toBe(2);
     });
   });
 
