@@ -36,19 +36,10 @@ export interface BoardItemDecisions {
   effectByItem: ReadonlyMap<string, FactoryDecisionSummary>;
 }
 
-/** The reads a board shows, as the host loaded them. */
-export interface BoardContentData {
-  /** The phases the server listed for the board's view. */
-  snapshot: BoardPhasesSnapshot;
-  /** Whether `snapshot` answers the view on screen; false while a changed view's answer is on its way. */
-  snapshotCurrent: boolean;
+/** What a board shows around its cards, each read once it answered: the skeleton shows it too. */
+export interface BoardChromeData {
   /** The project's boards, from the catalog: each card's own, and the ones it can move to. */
   boards: readonly InstalledBoardInfo[];
-  /** Each card's session marker, and the cards one of whose sessions holds them. */
-  sessions: { statuses: ReadonlyMap<string, SessionRowStatus>; held: ReadonlySet<string> };
-  decisions: BoardItemDecisions;
-  /** Why a card's failed phase run needs a person, as its board run records it. */
-  attentionReasons: ReadonlyMap<string, string>;
   /** The run queue, when it answered: the indicator in the toolbar and each waiting card's place. */
   runQueue?: RunQueueResponse;
   /** The people and labels the filters offer, when they answered. */
@@ -59,6 +50,19 @@ export interface BoardContentData {
   agents?: BoardCatalogResponse['agents'];
   /** The project's intake routes, when they answered: how many rules move cards into each phase. */
   intakeRoutes?: readonly IntakeRouteInfo[];
+}
+
+/** The reads a board shows, as the host loaded them (`useBoardContent` from `@mastra/react`). */
+export interface BoardContentData extends BoardChromeData {
+  /** The phases the server listed for the board's view. */
+  snapshot: BoardPhasesSnapshot;
+  /** Whether `snapshot` answers the view on screen; false while a changed view's answer is on its way. */
+  snapshotCurrent: boolean;
+  /** Each card's session marker, and the cards one of whose sessions holds them. */
+  sessions: { statuses: ReadonlyMap<string, SessionRowStatus>; held: ReadonlySet<string> };
+  decisions: BoardItemDecisions;
+  /** Why a card's failed phase run needs a person, as its board run records it. */
+  attentionReasons: ReadonlyMap<string, string>;
   /**
    * Whether every read that says who holds a card answered for the view on screen. When one has not,
    * the board refuses no move up front and the server, which holds the rule too, decides.
@@ -78,12 +82,19 @@ export interface BoardContentActions extends BoardComposerWrites {
   loadMore: (stage: string, listed: number) => Promise<unknown>;
 }
 
-export interface BoardContentProps {
-  factoryProjectId: string;
+/** What `BoardContent.Skeleton` shows while the board's first view loads: everything but the cards. */
+export interface BoardContentSkeletonProps {
   definition: InstalledBoardInfo;
-  /** The board's request (`useBoardRequest`), which the host read `data.snapshot` with. */
+  /** The board's request (`useBoardRequest`), which the host reads the board with. */
   request: BoardRequest;
   host: BoardHost;
+  data: BoardChromeData;
+  /** The card a phase's setup opens on hover: `BoardPhaseSetupCard` with the host's rules and start switch. */
+  phaseSetup: (phase: InstalledPhaseInfo) => ReactNode;
+}
+
+export interface BoardContentProps extends Omit<BoardContentSkeletonProps, 'data'> {
+  factoryProjectId: string;
   data: BoardContentData;
   actions: BoardContentActions;
   /**
@@ -91,6 +102,4 @@ export interface BoardContentProps {
    * what files cards onto the board: a skeleton while its intake setup loads, `BoardStageCardsError` when it failed.
    */
   intakePlaceholder?: ReactNode;
-  /** The card a phase's setup opens on hover: `BoardPhaseSetupCard` with the host's rules and start switch. */
-  phaseSetup: (phase: InstalledPhaseInfo) => ReactNode;
 }
