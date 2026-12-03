@@ -60,6 +60,35 @@ describe('Factory board definition hooks', () => {
     });
   });
 
+  describe('when a read sent before the save answers after it', () => {
+    it('keeps the saved revision', async () => {
+      let answerRead!: () => void;
+      const readHeld = new Promise<void>(resolve => {
+        answerRead = resolve;
+      });
+      server.use(
+        http.get(`${API}/boards/work`, async () => {
+          await readHeld;
+          return HttpResponse.json(stored(1));
+        }),
+        http.patch(`${API}/boards/work`, () => HttpResponse.json(stored(2))),
+      );
+      const { queryClient, wrapper } = setup();
+      const { result } = renderHook(() => useSaveBoardMutation(FP, 'work'), { wrapper });
+      const read = queryClient.fetchQuery({
+        queryKey: factoryKeys.board(FP, 'work'),
+        queryFn: async () => {
+          const response = await fetch(`${API}/boards/work`);
+          return response.json();
+        },
+      });
+      await act(() => result.current.mutateAsync({ name: 'Work', phases: [], expectedRevision: 1 }));
+      answerRead();
+      await read.catch(() => {});
+      expect(queryClient.getQueryData(factoryKeys.board(FP, 'work'))).toMatchObject({ revision: 2 });
+    });
+  });
+
   describe('when someone saved the board first', () => {
     it('refuses with revision_mismatch', async () => {
       server.use(
