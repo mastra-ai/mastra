@@ -10,7 +10,7 @@ import { IconStudioDisplay } from '@/ds/icons/central/IconStudioDisplay';
 import { IconSun } from '@/ds/icons/central/IconSun';
 
 const meta: Meta<typeof SegmentedControl> = {
-  title: 'Elements/SegmentedControl',
+  title: 'Design System/Elements/SegmentedControl',
   component: SegmentedControl,
   parameters: {
     layout: 'centered',

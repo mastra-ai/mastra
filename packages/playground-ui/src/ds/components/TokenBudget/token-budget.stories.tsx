@@ -5,7 +5,7 @@ import { IconBrain } from '@/ds/icons/central/IconBrain';
 import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
 
 const meta: Meta<typeof TokenBudget> = {
-  title: 'DataDisplay/TokenBudget',
+  title: 'Design System/DataDisplay/TokenBudget',
   component: TokenBudget,
   parameters: { layout: 'centered' },
   args: {
