@@ -22,6 +22,8 @@ import { loadSettings } from '../onboarding/settings.js';
 import { setCredentialStoreProvider } from './credential-resolver.js';
 import { MastraCodeGateway } from './mastracode-gateway.js';
 import {
+  activeHostRouteModelIds,
+  advanceHostModelRoute,
   createRequestScopedCredentialStore,
   getActiveRouteMemoryModelId,
   getDynamicModel,
@@ -542,6 +544,18 @@ describe('getDynamicModel model route', () => {
       'openai/gpt-5.6-sol',
       'anthropic/claude-fable-5',
     ]);
+  });
+
+  it('drops the models a turn already fell back from out of the active host route', async () => {
+    const request = requestWithSession('anthropic/claude-fable-5');
+    await setHostModelRoute(request.requestContext, [
+      { modelId: 'anthropic/claude-fable-5' },
+      { modelId: 'openai/gpt-5.6-sol' },
+    ]);
+
+    expect(activeHostRouteModelIds(request.requestContext)).toEqual(['anthropic/claude-fable-5', 'openai/gpt-5.6-sol']);
+    advanceHostModelRoute(request.requestContext);
+    expect(activeHostRouteModelIds(request.requestContext)).toEqual(['openai/gpt-5.6-sol']);
   });
 });
 

@@ -576,6 +576,13 @@ function hostModelRoutePosition(requestContext: RequestContextReader | undefined
   return typeof position === 'number' ? position : 0;
 }
 
+/** The host route's model IDs from the model serving this attempt onward, or `undefined` without a host route. */
+export function activeHostRouteModelIds(requestContext: RequestContextReader | undefined): string[] | undefined {
+  return hostModelRoute(requestContext)
+    ?.slice(hostModelRoutePosition(requestContext))
+    .map(entry => entry.modelId);
+}
+
 export function requestRouteHasNextModel(
   requestContext: RequestContextReader | undefined,
   controller: Parameters<typeof requestModelRoute>[1],

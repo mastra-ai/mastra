@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAuthenticatedCredentialTenant, setCredentialStoreProvider } from '../agents/credential-resolver.js';
 import { HOST_FALLBACK_STICKY_MS } from '../agents/model.js';
 import type { CredentialStore } from '../auth/types.js';
+import { MIN_OBSERVATION_THRESHOLD } from '../constants.js';
 import { createMastraCode } from '../index.js';
 import { MODEL_FALLBACK_PART_TYPE, MODEL_FALLBACK_STATE_KEY, parseModelFallbackPart } from '../model-fallback.js';
 import type { ModelFallback } from '../model-fallback.js';
@@ -23,6 +24,10 @@ const ANTHROPIC_RATE_LIMIT = {
   error: { message: 'Rate limited', type: 'rate_limit_error' },
   status: 429,
   retryAfter: 1,
+};
+const ANTHROPIC_OUT_OF_CREDIT = {
+  error: { message: 'Your credit balance is too low to access the Anthropic API.', type: 'invalid_request_error' },
+  status: 400,
 };
 
 const tenantStore = (keys: Record<string, string>): CredentialStore => ({
@@ -459,16 +464,7 @@ describe('a Factory session whose route primary the provider no longer serves', 
 
 describe('a Factory session whose Anthropic account is out of credit', () => {
   it('hands the turn to the fallback and records a quota failure', async () => {
-    mock.on(
-      { model: /claude/ },
-      {
-        error: {
-          message: 'Your credit balance is too low to access the Anthropic API.',
-          type: 'invalid_request_error',
-        },
-        status: 400,
-      },
-    );
+    mock.on({ model: /claude/ }, ANTHROPIC_OUT_OF_CREDIT);
     mock.on({ model: /gpt/ }, { content: 'Reviewed on the fallback' });
     const { send, savedHops, lastReply, errors } = await startSession([{ modelId: PRIMARY }, { modelId: FALLBACK }]);
 
@@ -535,6 +531,82 @@ describe('a Factory session whose every model is rate-limited', () => {
         { from: { entryId: PRIMARY }, to: { entryId: FALLBACK }, failure: { kind: 'rate_limited' } },
       ]),
     );
+  });
+});
+
+// What Factory hands every session when the user left both memory models on Auto.
+const FACTORY_MEMORY_ON_AUTO: [string, unknown] = [
+  'mastra__factoryMemorySettings',
+  {
+    observerModelId: null,
+    reflectorModelId: null,
+    observationThreshold: MIN_OBSERVATION_THRESHOLD,
+    reflectionThreshold: null,
+    observeAttachments: null,
+  },
+];
+// Past twice the observation threshold, so the observer runs before the model call instead of in the background.
+const longReview = (topic: string) =>
+  `Review the diff. ${`The reviewer flagged ${topic} in the fallback path. `.repeat(700)}`;
+const OBSERVATIONS = { content: '<observations>\n- user asked for a review of the fallback path\n</observations>' };
+// Memory calls carry their model in the journal; the turn's own calls show only their endpoint.
+const calls = () =>
+  mock.getRequests().map(request => {
+    const model = (request.body as { model?: unknown } | null)?.model;
+    return `${typeof model === 'string' ? model : request.path} ${request.response.status}`;
+  });
+
+describe('a Factory session with observational memory on Auto', () => {
+  beforeEach(() => {
+    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '');
+    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+    vi.stubEnv('MASTRA_OM_SCOPE', 'thread');
+  });
+
+  it("observes on the low-cost model of the route primary's provider while the primary serves", async () => {
+    mock.on({ model: /opus/ }, { content: 'Reviewed on Opus' });
+    mock.on({ model: /haiku/ }, OBSERVATIONS);
+    mock.on({ model: /luna/ }, OBSERVATIONS);
+    const { send, lastReply, errors } = await startSession([{ modelId: PRIMARY }, { modelId: FALLBACK }]);
+
+    await send(longReview('the retry loop'), [FACTORY_MEMORY_ON_AUTO]);
+
+    expect(errors).toEqual([]);
+    expect(await lastReply()).toBe('Reviewed on Opus');
+    expect(calls()).toEqual(['claude-haiku-4-5 200', '/v1/messages 200']);
+  });
+
+  it("observes on the fallback provider's low-cost model on the turns after a fallback", async () => {
+    mock.on({ model: /opus/ }, ANTHROPIC_RATE_LIMIT);
+    mock.on({ model: /sol/ }, { content: 'Reviewed on the fallback' });
+    mock.on({ model: /haiku/ }, OBSERVATIONS);
+    mock.on({ model: /luna/ }, OBSERVATIONS);
+    const { send, lastReply, errors } = await startSession([{ modelId: PRIMARY }, { modelId: FALLBACK }]);
+
+    await send(longReview('the retry loop'), [FACTORY_MEMORY_ON_AUTO]);
+
+    expect(errors).toEqual([]);
+    expect(await lastReply()).toBe('Reviewed on the fallback');
+    expect(calls()).toEqual(['claude-haiku-4-5 200', '/v1/messages 429', '/v1/responses 200']);
+
+    mock.clearRequests();
+    await send(longReview('the sticky record'), [FACTORY_MEMORY_ON_AUTO]);
+
+    expect(errors).toEqual([]);
+    expect(calls()).toEqual(['gpt-6-luna 200', '/v1/responses 200']);
+  });
+
+  it("observes on the fallback provider's low-cost model when the Anthropic account is out of credit", async () => {
+    mock.on({ model: /claude/ }, ANTHROPIC_OUT_OF_CREDIT);
+    mock.on({ model: /sol/ }, { content: 'Reviewed on the fallback' });
+    mock.on({ model: /luna/ }, OBSERVATIONS);
+    const { send, lastReply, errors } = await startSession([{ modelId: PRIMARY }, { modelId: FALLBACK }]);
+
+    await send(longReview('the retry loop'), [FACTORY_MEMORY_ON_AUTO]);
+
+    expect(errors).toEqual([]);
+    expect(await lastReply()).toBe('Reviewed on the fallback');
+    expect(calls()).toEqual(['claude-haiku-4-5 400', 'gpt-6-luna 200', '/v1/messages 400', '/v1/responses 200']);
   });
 });
 
