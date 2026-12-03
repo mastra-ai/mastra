@@ -9,10 +9,11 @@ import type {
   SessionActivityResponse,
 } from '@mastra/client-js';
 import { useBindCardSession, useCardControls, useCardSessionPanel, useDraftCard } from '@mastra/react/hooks/factory';
-import { screen, waitFor, within } from '@testing-library/react';
+import type { QueryClient } from '@tanstack/react-query';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { forwardRef } from 'react';
+import { forwardRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -31,7 +32,7 @@ import { CardDraftView } from '../card-draft-view';
 import type { CardDraftStart } from '../card-draft-view';
 import { CardSessionFrame } from '../session-frame';
 import { useCardDraftStart } from '../use-card-draft-start';
-import type { CardDraftStartOptions } from '../use-card-draft-start';
+import type { CardDraftSession, CardDraftStartOptions } from '../use-card-draft-start';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -240,6 +241,31 @@ function CardDraftStartPage({ createSession }: Pick<CardDraftStartOptions, 'crea
   );
 }
 
+const otherCard: WireCard = { ...card, id: 'w2', title: 'Tidy the settings page' };
+
+/** Starts whichever card it shows, and moves on to the next card while a start runs. */
+function CardDraftStartSwitcher({ createSession }: Pick<CardDraftStartOptions, 'createSession'>) {
+  const [workItemId, setWorkItemId] = useState('w1');
+  const { item } = useDraftCard(FP, workItemId);
+  const start = useCardDraftStart(item, { ready: true, createSession });
+  if (!item) return null;
+  return (
+    <>
+      <h1>{item.title}</h1>
+      <button
+        type="button"
+        disabled={!start.ready}
+        onClick={() => void Promise.resolve(start.start({ prompt: 'Go', files: [] })).catch(() => {})}
+      >
+        Start
+      </button>
+      <button type="button" onClick={() => setWorkItemId('w2')}>
+        Next card
+      </button>
+    </>
+  );
+}
+
 describe('card session', () => {
   it('opens a card with no session on its draft, under the card stage bar', async () => {
     serveCard(card);
@@ -319,5 +345,92 @@ describe('card session', () => {
     ]);
     // The card now names the session this draft started, so the draft doesn't open it a second time.
     expect(host.navigate).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the draft over a session its failed start recorded on the card, when a retry fails before creating one', async () => {
+    serveCard(card);
+    let queryClient: QueryClient | undefined;
+    const createSession = vi
+      .fn<CardDraftStartOptions['createSession']>()
+      .mockImplementationOnce(async (_item, created) => {
+        created({ sessionId: 'session-new', threadId: 'thread-new' });
+        // The host's server records the session on the card, then the session can't be read.
+        server.use(
+          http.get(`${API}/work-items`, () =>
+            HttpResponse.json({
+              workItems: [{ ...card, sessions: { chat: { sessionId: 'session-new', threadId: 'thread-new' } } }],
+            }),
+          ),
+        );
+        await queryClient?.invalidateQueries();
+        throw new Error('The session could not be read');
+      })
+      .mockRejectedValueOnce(new Error('Session configuration is not ready'));
+    const host = draftHost();
+    const user = userEvent.setup();
+    ({ queryClient } = renderHost(host, <CardDraftStartPage createSession={createSession} />));
+
+    const composer = await screen.findByRole('textbox', { name: 'Message' });
+    await user.type(composer, 'Fix it');
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText(/The session could not be read/)).toBeTruthy();
+
+    await user.type(composer, 'Fix it');
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText(/Session configuration is not ready/)).toBeTruthy();
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(host.navigate).not.toHaveBeenCalled();
+  });
+
+  it('takes the prompt back and lets the draft retry when the host throws before creating a session', async () => {
+    serveCard(card);
+    const createSession = vi.fn<CardDraftStartOptions['createSession']>(() => {
+      throw new Error('No model is picked');
+    });
+    const user = userEvent.setup();
+    renderHost(draftHost(), <CardDraftStartPage createSession={createSession} />);
+
+    const composer = await screen.findByRole('textbox', { name: 'Message' });
+    await user.type(composer, 'Fix it');
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText(/Could not create the session: No model is picked/)).toBeTruthy();
+    // The composer gets the prompt back to send again; the transcript no longer shows it.
+    await waitFor(() => expect(screen.queryByText('Fix it', { ignore: 'script, style, textarea' })).toBeNull());
+
+    await user.clear(composer);
+    await user.type(composer, 'Fix it');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
+  });
+
+  it("leaves the next card's start alone when the card the draft left finishes starting", async () => {
+    serveCard(card);
+    server.use(
+      http.get(`${API}/work-items`, ({ request }) => {
+        const ids = new URL(request.url).searchParams.getAll('workItemId');
+        return HttpResponse.json({ workItems: [card, otherCard].filter(served => ids.includes(served.id)) });
+      }),
+    );
+    const pending = new Map<string, PromiseWithResolvers<CardDraftSession>>();
+    const createSession = vi.fn<CardDraftStartOptions['createSession']>(item => {
+      const attempt = Promise.withResolvers<CardDraftSession>();
+      pending.set(item.id, attempt);
+      return attempt.promise;
+    });
+    const host = draftHost();
+    const user = userEvent.setup();
+    renderHost(host, <CardDraftStartSwitcher createSession={createSession} />);
+
+    await screen.findByRole('heading', { name: 'Fix the login redirect' });
+    await user.click(screen.getByRole('button', { name: 'Start' }));
+    await user.click(screen.getByRole('button', { name: 'Next card' }));
+    await screen.findByRole('heading', { name: 'Tidy the settings page' });
+    await user.click(screen.getByRole('button', { name: 'Start' }));
+    expect(screen.getByRole('button', { name: 'Start' }).hasAttribute('disabled')).toBe(true);
+
+    await act(async () => pending.get('w1')?.resolve({ sessionId: 'session-w1', threadId: 'session-w1' }));
+
+    expect(screen.getByRole('button', { name: 'Start' }).hasAttribute('disabled')).toBe(true);
+    expect(host.navigate).not.toHaveBeenCalled();
   });
 });

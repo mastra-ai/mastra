@@ -33,13 +33,12 @@ export interface CardDraftStartOptions {
 }
 
 type StartState = {
-  itemId: string | undefined;
   status: 'idle' | 'starting' | 'started' | 'failed';
-  /** The session this draft's Start created. */
-  sessionId?: string;
+  /** The sessions this card's starts created. A failed start may already have recorded its session on the card. */
+  sessionIds: readonly string[];
 };
 
-const IDLE: StartState = { itemId: undefined, status: 'idle' };
+const IDLE: StartState = { status: 'idle', sessionIds: [] };
 
 /**
  * Starts a card's session from its draft, for `CardDraftView`'s `start`. The first prompt shows in the
@@ -55,7 +54,9 @@ export function useCardDraftStart(
   const { selection } = useChatModels();
   const { localUser, failLocalUser } = useChatTranscript();
   const continueIntoThread = useContinueIntoThread();
-  const [state, setState] = useState(IDLE);
+  // Each card's starts keep their own state, so a start that ends after the draft moved to another card
+  // leaves that card's start alone.
+  const [starts, setStarts] = useState<Readonly<Record<string, StartState>>>({});
   const shownItemId = useRef<string | undefined>(undefined);
   const itemId = item?.id;
   useEffect(() => {
@@ -64,36 +65,39 @@ export function useCardDraftStart(
       shownItemId.current = undefined;
     };
   }, [itemId]);
-  // Another card's draft starts afresh.
-  const current = state.itemId === itemId ? state : IDLE;
+  const current = (itemId === undefined ? undefined : starts[itemId]) ?? IDLE;
 
   const start: CardDraftStart['start'] = async ({ prompt, files }) => {
     if (!item || !ready) {
       throw new Error('Could not create the session. Reload the page and try again.');
     }
     const startedItem = item;
-    const shownMessageId = localUser(prompt, false, files);
-    setState({ itemId: startedItem.id, status: 'starting' });
-    const created = (session: CardDraftSession) =>
-      setState({ itemId: startedItem.id, status: 'starting', sessionId: session.sessionId });
-    const session = await createSession(startedItem, created)
-      .then(async session => {
-        created(session);
-        await bindSession?.({
-          workItemId: startedItem.id,
-          sessionId: session.sessionId,
-          threadId: session.threadId,
-          branch: itemSessionSpec(startedItem).branch,
-        });
-        return session;
-      })
-      .catch((error: unknown) => {
-        failLocalUser(shownMessageId);
-        setState(previous => ({ ...previous, status: 'failed' }));
-        const message = error instanceof Error ? error.message : 'Session creation failed';
-        throw new Error(`Could not create the session: ${message}. Try again.`, { cause: error });
+    const settle = (status: StartState['status'], sessionId?: string) =>
+      setStarts(all => {
+        const { sessionIds } = all[startedItem.id] ?? IDLE;
+        const owned =
+          sessionId === undefined || sessionIds.includes(sessionId) ? sessionIds : [...sessionIds, sessionId];
+        return { ...all, [startedItem.id]: { status, sessionIds: owned } };
       });
-    setState({ itemId: startedItem.id, status: 'started', sessionId: session.sessionId });
+    const shownMessageId = localUser(prompt, false, files);
+    settle('starting');
+    let session: CardDraftSession;
+    try {
+      session = await createSession(startedItem, created => settle('starting', created.sessionId));
+      settle('starting', session.sessionId);
+      await bindSession?.({
+        workItemId: startedItem.id,
+        sessionId: session.sessionId,
+        threadId: session.threadId,
+        branch: itemSessionSpec(startedItem).branch,
+      });
+    } catch (error) {
+      failLocalUser(shownMessageId);
+      settle('failed');
+      const message = error instanceof Error ? error.message : 'Session creation failed';
+      throw new Error(`Could not create the session: ${message}. Try again.`, { cause: error });
+    }
+    settle('started', session.sessionId);
     if (shownItemId.current !== startedItem.id) return;
     stashHandoffFiles(session.sessionId, files);
     continueIntoThread(
@@ -104,8 +108,8 @@ export function useCardDraftStart(
 
   return {
     ready: ready && item !== undefined && (current.status === 'idle' || current.status === 'failed'),
-    // A failed start may already have bound the card to its session; the draft stays to show the failure.
-    ownsSession: sessionId => current.status === 'starting' || sessionId === current.sessionId,
+    // A failed start may already have recorded its session on the card; the draft stays to show the failure.
+    ownsSession: sessionId => current.status === 'starting' || current.sessionIds.includes(sessionId),
     start,
   };
 }
