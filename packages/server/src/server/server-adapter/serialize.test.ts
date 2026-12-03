@@ -349,6 +349,7 @@ describe('serializeStreamChunk', () => {
             payload: { output: { type: 'error', from: 'AGENT', payload: { error: quotaWarning } } },
           },
         ],
+        ["a v1 agent's error part", { type: 'error', error: quotaWarning }],
         [
           "a workflow's finish",
           { type: 'workflow-finish', from: 'WORKFLOW', payload: { metadata: { error: quotaWarning } } },
@@ -369,6 +370,16 @@ describe('serializeStreamChunk', () => {
         };
 
         expect(received(chunk).payload.output.payload.error).toEqual(PUBLIC_FORM);
+      });
+
+      it("sends a live error in a v1 agent's error part a tool forwards in the same form", () => {
+        const chunk = {
+          type: 'tool-output',
+          from: 'USER',
+          payload: { toolCallId: 'c1', output: { type: 'error', error: failedModelCall() } },
+        };
+
+        expect(received(chunk).payload.output.error).toEqual(PUBLIC_FORM);
       });
 
       it("sends a tool's own circular value with the cycle marked", () => {
