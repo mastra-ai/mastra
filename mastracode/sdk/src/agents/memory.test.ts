@@ -512,14 +512,14 @@ describe('getDynamicMemory', () => {
 
     activeHostRouteModelIdsMock.mockReturnValue(['anthropic/claude-opus-4-8', 'openai/gpt-5.6-sol']);
     expect(om.observation.model({ requestContext })).toEqual([
-      { id: 'anthropic/claude-haiku-4-5', model: { modelId: 'anthropic/claude-haiku-4-5' } },
+      { id: 'anthropic/claude-haiku-5-5', model: { modelId: 'anthropic/claude-haiku-5-5' } },
       { id: 'openai/gpt-6-luna', model: { modelId: 'openai/gpt-6-luna' } },
     ]);
-    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-4-5');
+    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
 
     activeHostRouteModelIdsMock.mockReturnValue(['anthropic/claude-opus-4-8', 'anthropic/claude-sonnet-5-5']);
     expect(om.reflection.model({ requestContext })).toBe('auto');
-    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-4-5');
+    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
   });
 
   it('keeps an explicit role pinned while the auto role follows the main model', async () => {
