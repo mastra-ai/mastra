@@ -353,6 +353,8 @@ export function ManagedAgentSessionProvider({
   const { catalog } = useChatModelCatalogRead({
     factoryId: undefined,
     kind: 'user',
+    // A draft has no session to read a session catalog for, so it reads the settings catalog.
+    draftSessionId: threadId ? undefined : 'draft',
     sessionId: threadId ?? '',
     resourceId,
     threadId: threadId ?? '',
