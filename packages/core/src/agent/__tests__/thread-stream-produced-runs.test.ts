@@ -894,3 +894,71 @@ describe('stopping a produced run whose starting process is gone', () => {
     expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('canceled');
   }, 60_000);
 });
+
+describe('graceful shutdown during a produced run', () => {
+  /** Followers get the rest of the run and no `interrupted` end from the process that shut down. */
+  async function expectFinishedWithoutInterrupted(c: Awaited<ReturnType<typeof cluster>>, follower: any) {
+    await waitFor(() => expect(follower.statuses()).toContain('success'));
+    expect(follower.statuses()).not.toContain('interrupted');
+    expect(c.threadEvents().filter(event => event.data?.status === 'interrupted')).toEqual([]);
+    expect(follower.texts()).toEqual([ANSWER]);
+  }
+
+  it('of the starting process', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    await api.mastra.shutdown();
+    c.openTools();
+    await expectFinishedWithoutInterrupted(c, follower);
+  }, 60_000);
+
+  it('of a process that resumed the run', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const api = await c.boot('api', { workers: false });
+    const resumer = await c.boot('resumer', { workers: false });
+    const worker = await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+    // The worker takes the resume only once the resuming process shut down, so the run is still going then.
+    const shutDown = Promise.withResolvers<void>();
+    const dispatched = Promise.withResolvers<void>();
+    worker.connection.holdDelivery = (topic, event) => {
+      if (topic !== 'workflows' || event.type !== 'workflow.resume') return undefined;
+      dispatched.resolve();
+      return shutDown.promise;
+    };
+    drain(await resumer.agent.approveToolCall({ runId, toolCallId: 'call-step-1' }));
+    await dispatched.promise;
+    await resumer.mastra.shutdown();
+    shutDown.resolve();
+    await expectFinishedWithoutInterrupted(c, follower);
+  }, 60_000);
+
+  it('of a process that recovered the run', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const crashed = await c.boot('crashed', { workers: true, hang: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    const { runId } = await startRun(crashed.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    crashed.kill();
+    const recoverer = await c.boot('recoverer', { workers: false });
+    await c.boot('worker', { workers: true });
+    const recovered = await vi.waitFor(() => recoverer.agent.recover(runId), { timeout: 20_000, interval: 50 });
+    drain(recovered as { fullStream: AsyncIterable<any> });
+    // Shut down once the recovery was dispatched and a worker runs it; before that, shutdown discards the recovery and
+    // the run waits for the next one.
+    await waitFor(() => expect(c.executions.map(call => call.process)).toContain('worker'));
+    await recoverer.mastra.shutdown();
+    c.openTools();
+    await expectFinishedWithoutInterrupted(c, follower);
+  }, 60_000);
+});
