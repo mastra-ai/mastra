@@ -77,6 +77,7 @@ import type { DefaultEngineType } from '../../../../workflows/types';
 import { createStep } from '../../../../workflows/workflow';
 import { isDownloadAssetsError } from '../../../message-list/prompt/download-assets';
 import { startRunStep } from '../../../run-lease-fence';
+import { restoreSavedRunAgentScopes } from '../../../scopes';
 import { createSignal } from '../../../signals';
 import type { AgentSignalInput } from '../../../signals';
 import { TripWire } from '../../../trip-wire';
@@ -320,12 +321,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       const typedInput = inputData as DurableAgenticWorkflowInput & z.infer<typeof durableLLMInputSchema>;
       const { agentId, messageId, options: execOptions } = typedInput;
       const runId = typedInput.runId;
-      const requestContext =
-        getLiveRunRequestContext(
-          getRunRegistryEntry(runId, mastra as Mastra | undefined),
-          runId,
-          params.requestContext,
-        ) ?? params.requestContext;
+      const liveRequestContext = getLiveRunRequestContext(
+        getRunRegistryEntry(runId, mastra as Mastra | undefined),
+        runId,
+        params.requestContext,
+      );
+      const requestContext = liveRequestContext ?? params.requestContext;
+      // Without this process's live run context, the step's context came from the event, as JSON:
+      // re-mark the run's scopes so Knowledge reads them on a worker as it does in-process.
+      if (!liveRequestContext) restoreSavedRunAgentScopes(requestContext, typedInput.requestContextEntries);
       const logger = mastra?.getLogger?.();
       if (pubsub) await emitIterationStartEvent(pubsub, runId, inputData.stepIndex ?? 0);
 
