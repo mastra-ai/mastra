@@ -5,14 +5,14 @@ import { DataDetailsPanelContent } from './data-details-panel-content';
 import { DataDetailsPanelHeader } from './data-details-panel-header';
 import { DataDetailsPanelHeading } from './data-details-panel-heading';
 import { DataDetailsPanelKeyValueList } from './data-details-panel-key-value-list';
+import { DataDetailsPanelLoadingData } from './data-details-panel-loading-data';
 import { DataDetailsPanelNoData } from './data-details-panel-no-data';
-import { DataPanelLoadingData } from '@/ds/components/DataPanel/data-panel-loading-data';
 
 const DataDetailsPanel = Object.assign(Root, {
   Header: DataDetailsPanelHeader,
   Heading: DataDetailsPanelHeading,
   CloseButton: DataDetailsPanelCloseButton,
-  LoadingData: DataPanelLoadingData,
+  LoadingData: DataDetailsPanelLoadingData,
   NoData: DataDetailsPanelNoData,
   Content: DataDetailsPanelContent,
   KeyValueList: DataDetailsPanelKeyValueList,
