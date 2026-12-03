@@ -8,7 +8,7 @@ import type {
   StoredBoardResponse,
 } from '@mastra/client-js';
 import { queryOptions, skipToken, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { QueryKey, UseMutationResult, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
+import type { UseMutationResult, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
@@ -17,7 +17,7 @@ import { FEED_STALE_TIME } from './stale-time';
 /** The read behind `useBoardCatalog`, also used to load the catalog ahead of a page. */
 export function boardCatalogQueryOptions(
   factory: Factory | undefined,
-): UseQueryOptions<BoardCatalogResponse, Error, BoardCatalogResponse, QueryKey> {
+): UseQueryOptions<BoardCatalogResponse, Error, BoardCatalogResponse, ReturnType<typeof factoryKeys.boardCatalog>> {
   return queryOptions({
     queryKey: factoryKeys.boardCatalog(factory?.factoryProjectId),
     // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
@@ -61,7 +61,7 @@ export function useBoardModelPacks(
 export function storedBoardQueryOptions(
   factory: Factory | undefined,
   boardKey: string,
-): UseQueryOptions<StoredBoardResponse, FactoryRequestError, StoredBoardResponse, QueryKey> {
+): UseQueryOptions<StoredBoardResponse, FactoryRequestError, StoredBoardResponse, ReturnType<typeof factoryKeys.board>> {
   return queryOptions({
     queryKey: factoryKeys.board(factory?.factoryProjectId, boardKey),
     // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
@@ -105,7 +105,12 @@ export function useSaveBoardMutation(
 /** The read behind `useIntakeRoutesQuery`, also used to load the routes ahead of a page. */
 export function intakeRoutesQueryOptions(
   factory: Factory | undefined,
-): UseQueryOptions<IntakeRouteListResponse, FactoryRequestError, IntakeRouteListResponse, QueryKey> {
+): UseQueryOptions<
+  IntakeRouteListResponse,
+  FactoryRequestError,
+  IntakeRouteListResponse,
+  ReturnType<typeof factoryKeys.intakeRoutes>
+> {
   return queryOptions({
     queryKey: factoryKeys.intakeRoutes(factory?.factoryProjectId),
     // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
