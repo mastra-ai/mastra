@@ -689,6 +689,7 @@ export class ProcessorRunner {
     retryCount,
     rotateResponseMessageId,
     observabilityContext,
+    stateSignalBatch,
   }: {
     workflow: ProcessorWorkflow;
     messageList: MessageList;
@@ -703,6 +704,7 @@ export class ProcessorRunner {
     abortSignal?: AbortSignal;
     retryCount: number;
     rotateResponseMessageId?: () => string;
+    stateSignalBatch?: StateSignalStepBatch;
   }): Promise<void> {
     for (const processor of workflow.__stateSignalProcessors ?? []) {
       const abort = <TMetadata = unknown>(reason?: string, options?: TripWireOptions<TMetadata>): never => {
@@ -725,6 +727,7 @@ export class ProcessorRunner {
         abortSignal,
         retryCount,
         rotateResponseMessageId,
+        stateSignalBatch,
       });
     }
   }
@@ -1996,6 +1999,7 @@ export class ProcessorRunner {
                 return nextMessageId;
               }
             : undefined,
+          stateSignalBatch,
         });
         continue;
       }
@@ -2250,9 +2254,16 @@ export class ProcessorRunner {
     args: RunProcessInputStepArgs,
     processors: ProcessorOrWorkflow[],
   ): StateSignalStepBatch | undefined {
-    const stateProcessorCount = processors.filter(
-      processor => !isProcessorWorkflow(processor) && processor.computeStateSignal,
-    ).length;
+    const stateProcessorCount = processors.reduce(
+      (count, processor) =>
+        count +
+        (isProcessorWorkflow(processor)
+          ? (processor.__stateSignalProcessors?.length ?? 0)
+          : processor.computeStateSignal
+            ? 1
+            : 0),
+      0,
+    );
     if (stateProcessorCount < MIN_STATE_PROCESSORS_TO_BATCH) return undefined;
 
     const memoryContext = parseMemoryRequestContext(args.requestContext);
