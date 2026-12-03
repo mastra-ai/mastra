@@ -235,12 +235,43 @@ export interface TxClient {
    * With `commit: true` the flight sends `COMMIT` behind its statements and ends the transaction;
    * see {@link FlightOptions.commit}.
    *
+   * Optional, so a `TxClient` written by hand without it still fits; the transactions of this
+   * package's `DbClient`s always have it. Call it through {@link runFlight}, which falls back to
+   * running the members one after another on a client without it.
+   *
    * @example
    * ```ts
    * const [run, guard] = await t.flight(() => [t.oneOrNone<A>(sqlA, a), t.one<B>(sqlB, b)] as const);
    * ```
    */
-  flight<const T extends readonly Promise<unknown>[]>(fn: () => T, options?: FlightOptions): Promise<FlightResults<T>>;
+  flight?<const T extends readonly Promise<unknown>[]>(fn: () => T, options?: FlightOptions): Promise<FlightResults<T>>;
+}
+
+/**
+ * Runs a flight on `t`: `t.flight(fn, options)` when the client has it, so a pipelined connection
+ * sends the statements together. On a `TxClient` without `flight` (one written by hand), it calls
+ * `fn`, waits for every member to settle, throws the rejection that is first in position order and
+ * returns the results in position order. Such a client never pipelines and never commits early:
+ * with `commit: true` it sends nothing extra, and the surrounding `tx` commits as it always does.
+ */
+export async function runFlight<const T extends readonly Promise<unknown>[]>(
+  t: TxClient,
+  fn: () => T,
+  options?: FlightOptions,
+): Promise<FlightResults<T>> {
+  if (t.flight) return t.flight(fn, options);
+  return settleInPositionOrder(fn());
+}
+
+/**
+ * Waits for every member to settle, then throws the rejection that is first in position order or
+ * returns the results in position order.
+ */
+async function settleInPositionOrder<T extends readonly Promise<unknown>[]>(members: T): Promise<FlightResults<T>> {
+  const outcomes = await Promise.allSettled(members);
+  const failed = outcomes.find(outcome => outcome.status === 'rejected');
+  if (failed) throw failed.reason;
+  return outcomes.map(outcome => (outcome as PromiseFulfilledResult<unknown>).value) as FlightResults<T>;
 }
 
 /** What {@link TxClient.flight} resolves to: each member's result, in position order. */

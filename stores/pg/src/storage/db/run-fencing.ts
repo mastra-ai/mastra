@@ -3,7 +3,7 @@ import { matchesRunFence, RunFenceConflictError } from '@mastra/core/storage';
 import type { DbClient, TxClient } from '../client';
 
 /** The query methods both the pool client and a transaction client offer. */
-export type Queryable = Omit<TxClient, 'batch' | 'flight'>;
+export type Queryable = Omit<TxClient, 'batch'>;
 
 /**
  * Epoch milliseconds on the database clock. `clock_timestamp()` rather than
