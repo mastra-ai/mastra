@@ -17,4 +17,4 @@
 'mastra': patch
 ---
 
-These packages now require `@mastra/core >=1.88.0-alpha.1 <2.0.0-0`, the floor `@mastra/server` now has. With an older core, the server streamed a durable sub-agent's error to clients with its stack. Upgrade `@mastra/core` together with them, to `1.88.0-alpha.1` or newer, or to `1.88.0` once it ships.
+These packages now require `@mastra/core >=1.88.0-0 <2.0.0-0`, the floor `@mastra/server` now has. With an older core, the server streamed a durable sub-agent's error to clients with its stack. Upgrade `@mastra/core` together with them, to `1.88.0` or newer. The `1.88.0-alpha.0` prerelease predates this fix.
