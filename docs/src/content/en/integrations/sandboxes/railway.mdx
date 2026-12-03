@@ -1,6 +1,6 @@
 ---
 title: "Railway | Sandbox"
-description: "Run Mastra workspace commands in Railway cloud sandboxes with private networking, custom images, streaming, checkpoints, forks, and reconnection."
+description: "Run Mastra workspace commands in Railway cloud sandboxes with private networking, custom images, streaming, checkpoints, and reconnection."
 packages:
   - "@mastra/railway"
 ---
@@ -10,7 +10,7 @@ import TabItem from "@theme/TabItem";
 
 # Railway
 
-Executes commands in ephemeral, isolated [Railway](https://docs.railway.com/sandboxes) sandboxes. Each sandbox is an isolated Debian Linux VM provisioned on demand through the Railway TypeScript SDK. Supports command execution with streaming output, command timeouts, configurable idle timeout, `ISOLATED`/`PRIVATE` network isolation, checkpoint-backed recovery, forking a running sandbox, and reattaching to an existing sandbox by ID. For interface details, see [WorkspaceSandbox interface](/reference/workspace/sandbox).
+Executes commands in ephemeral, isolated [Railway](https://docs.railway.com/sandboxes) sandboxes. Each sandbox is an isolated Debian Linux VM provisioned on demand through the Railway TypeScript SDK. Supports command execution with streaming output, command timeouts, configurable idle timeout, `ISOLATED`/`PRIVATE` network isolation, checkpoint-backed recovery, and reattaching to an existing sandbox by ID. For interface details, see [WorkspaceSandbox interface](/reference/workspace/sandbox).
 
 ## Installation
 
@@ -91,22 +91,9 @@ const workspace = new Workspace({
 
 The default `ISOLATED` mode allows outbound internet access only, with no private network connectivity.
 
-### Forking a running sandbox
-
-Clone a running sandbox's filesystem into a new, independent sandbox: a fresh boot, not live processes. The returned `RailwaySandbox` is already started:
-
-```typescript
-const child = await sandbox.fork({ idleTimeoutMinutes: 15 })
-
-const result = await child.executeCommand('cat', ['/app/state.json'])
-console.log(result.stdout)
-```
-
-The forked sandbox inherits the parent's credentials, idle timeout, network isolation, environment variables, and command timeout unless overridden via the `fork()` options. It doesn't inherit the parent's `checkpointName`, so it has no checkpoint-backed recovery.
-
 ### Checkpoint recovery
 
-Set `checkpointName` to preserve a sandbox filesystem across Railway sandbox replacement. On `start()`, `RailwaySandbox` first tries to create the sandbox from the checkpoint. If the checkpoint is missing, it creates a sandbox from the default image. The checkpoint is then captured by the refresh before the idle timeout, by `snapshot()`, or on `stop()`.
+Set `checkpointName` to preserve a sandbox filesystem across Railway sandbox replacement. On `start()`, `RailwaySandbox` first tries to create the sandbox from the checkpoint. If that checkpoint is missing, it restores `seedCheckpointName` when set and available, and creates a sandbox from the default image only when neither checkpoint exists. The checkpoint is then captured by the refresh before the idle timeout, by `snapshot()`, or on `stop()`.
 
 ```typescript
 const sandbox = new RailwaySandbox({
@@ -270,8 +257,7 @@ With `reattach: 'required'`, a missing or stopped sandbox rejects `start()` with
   {
     name: 'template',
     type: 'SandboxTemplate | (base: SandboxTemplate) => SandboxTemplate',
-    description:
-      'Accepted and passed on by `clone()`, but not currently applied when the sandbox is created: sandboxes always start from the default image.',
+    description: 'Accepted and passed on by `clone()`, but not currently applied when the sandbox is created.',
     isOptional: true,
   },
   {
@@ -338,7 +324,7 @@ With `reattach: 'required'`, a missing or stopped sandbox rejects `start()` with
     name: 'fork',
     type: '(options?) => Promise<RailwaySandbox>',
     description:
-      'Clone this running sandbox into a new, independent RailwaySandbox. The returned sandbox is already started and reattached to the forked Railway sandbox. Accepts optional id, idleTimeoutMinutes, networkIsolation, and env overrides. Throws SandboxNotReadyError if this sandbox has not been started.',
+      'Asks Railway to fork this running sandbox, then returns a new, already started RailwaySandbox with the same credentials and settings. The returned sandbox is not attached to the Railway fork and does not contain the copied filesystem. Accepts optional id, idleTimeoutMinutes, networkIsolation, and env overrides. Throws SandboxNotReadyError if this sandbox has not been started.',
   },
   {
     name: 'clone',

@@ -255,7 +255,8 @@ const voiceWithConfig = new OpenAIRealtimeVoice({
   speaker: 'alloy', // Default voice
 })
 
-voiceWithConfig.updateConfig({
+// Update session settings. Updates made before connect() are sent once the session opens.
+voice.updateConfig({
   turn_detection: {
     type: 'server_vad',
     threshold: 0.6,
@@ -282,12 +283,14 @@ await voice.speak('Hello, how can I help you today?', {
   speaker: 'echo', // Override default voice
 })
 
-// Process audio input
+// Process audio input. send() starts relaying and returns immediately.
 const microphoneStream = getMicrophoneStream()
 await voice.send(microphoneStream)
 
-// When done, disconnect
-voice.disconnect()
+// Disconnect once the microphone stream has ended and the last response is done
+microphoneStream.on('end', () => {
+  voice.on('response.done', () => voice.disconnect())
+})
 ```
 
 ### Configuration

@@ -15,17 +15,18 @@ The CloudflareVoice class in Mastra provides speech-to-text capabilities using C
 import { createReadStream } from 'node:fs'
 import { CloudflareVoice } from '@mastra/voice-cloudflare'
 
-// Initialize with configuration
+// Initialize with an API token
 const voice = new CloudflareVoice({
   listeningModel: {
-    model: '@cf/openai/whisper-large-v3-turbo',
     apiKey: 'your-cloudflare-api-token',
-    account_id: 'your-cloudflare-account-id',
   },
 })
 
-// Convert speech to text
-const text = await voice.listen(createReadStream('audio.mp3'))
+// Convert speech to text. Model and account ID are per-call options.
+const text = await voice.listen(createReadStream('audio.mp3'), {
+  model: '@cf/openai/whisper-large-v3-turbo',
+  account_id: 'your-cloudflare-account-id',
+})
 ```
 
 Inside a Cloudflare Worker, pass the Workers AI binding instead of an API token:
@@ -52,7 +53,8 @@ const voice = new CloudflareVoice({ binding: env.AI })
           {
             name: 'model',
             type: "'@cf/openai/whisper-tiny-en' | '@cf/openai/whisper' | '@cf/openai/whisper-large-v3-turbo'",
-            description: 'Whisper model to use for transcription.',
+            description:
+              'Stored as the voice model name, but not used by `listen()`. Pass `model` in the `listen()` options to choose a model.',
             isOptional: true,
             defaultValue: "'@cf/openai/whisper-large-v3-turbo'",
           },
@@ -66,7 +68,8 @@ const voice = new CloudflareVoice({ binding: env.AI })
           {
             name: 'account_id',
             type: 'string',
-            description: 'Cloudflare account ID. Falls back to the CLOUDFLARE_ACCOUNT_ID environment variable.',
+            description:
+              'Ignored by the constructor. Pass `account_id` in the `listen()` options, or set the CLOUDFLARE_ACCOUNT_ID environment variable.',
             isOptional: true,
           },
         ],
@@ -100,7 +103,8 @@ Converts speech to text using a Cloudflare Workers AI Whisper model.
   {
     name: 'options',
     type: 'CloudflareListenOptions',
-    description: 'Per-call overrides for model and account_id.',
+    description:
+      'Per-call `model` (defaults to `@cf/openai/whisper-large-v3-turbo`) and `account_id` (defaults to CLOUDFLARE_ACCOUNT_ID). These are the only place the model and account ID are read.',
     isOptional: true,
   },
 ]}

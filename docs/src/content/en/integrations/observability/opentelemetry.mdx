@@ -517,6 +517,8 @@ The exporter sends two OpenTelemetry signals:
 
 Both signals are enabled by default and share the same provider configuration. The log endpoint is derived from the trace endpoint by replacing the `/v1/traces` suffix with `/v1/logs`.
 
+With `protocol: 'zipkin'`, only traces are exported. Zipkin has no OTLP log support. The exporter disables log export and logs a warning. To export logs, use `http/json`, `http/protobuf`, or `grpc`.
+
 To disable a signal, set the `signals` option:
 
 ```typescript title="src/mastra/index.ts"

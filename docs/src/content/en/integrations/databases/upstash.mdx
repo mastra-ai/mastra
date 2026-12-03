@@ -1,6 +1,6 @@
 ---
 title: "Upstash | Database"
-description: "Use Upstash Redis as serverless Mastra storage with REST credentials, namespaced keys, durable persistence, and deployment-friendly connections."
+description: "Use Upstash Redis as serverless Mastra storage with REST credentials, table-scoped keys, durable persistence, and deployment-friendly connections."
 packages:
   - "@mastra/memory"
   - "@mastra/upstash"
@@ -89,7 +89,7 @@ Upstash provides:
 
 For optimal performance:
 
-- Use appropriate key prefixes to organize data
+- Use a separate Redis database for each application that must not share data. Keys have no configurable prefix, so two applications in the same database can read and write the same records
 - Monitor Redis memory usage
 - Consider data expiration policies if needed
 

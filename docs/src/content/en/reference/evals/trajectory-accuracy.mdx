@@ -20,7 +20,7 @@ The `runEvals` pipeline uses two extraction strategies, depending on whether obs
 
 ### Trace-based extraction (preferred)
 
-When the target's `Mastra` instance has storage configured, the pipeline fetches the full execution trace from the observability store and calls `extractTrajectoryFromTrace()`. This produces a hierarchical trajectory with nested `children` that mirrors the execution tree. Scorer and generic spans are left out, and their children are promoted to the parent. The tree includes nested agent runs and tool calls within workflow steps. It also includes model generations.
+When the target's `Mastra` instance has storage configured, the pipeline fetches the full execution trace from the observability store and calls `extractTrajectoryFromTrace()`. This produces a hierarchical trajectory with nested `children` that mirrors the execution tree. Internal spans are left out, and their children are promoted to the nearest kept parent. Skipped span types are scorer runs and steps, generic spans, legacy skill resolution spans, model steps, model inferences, model chunks, and workflow condition evaluations. For example, a model generation is attached directly to its agent run rather than under a model step. The tree includes nested agent runs and tool calls within workflow steps. It also includes model generations.
 
 For example, a workflow that calls an agent, which in turn calls tools, produces:
 
