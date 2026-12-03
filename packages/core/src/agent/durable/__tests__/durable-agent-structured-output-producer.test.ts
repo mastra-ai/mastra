@@ -156,7 +156,7 @@ async function runTurn(
     .catch(error => ({ object: undefined, error, finishReason: 'error' }));
   // The caller's cleanup drops the run's replay log, so it waits until the test read what it needs.
   cleanup.push(async () => result.cleanup());
-  return { tail, full, chunks, runId, pubsub };
+  return { tail, full, chunks, runId, pubsub, wrapper };
 }
 
 describe.each(['durable', 'evented'] as const)('structured output on the %s run stream', engine => {
@@ -300,6 +300,30 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
 
     expect(observedOutput.error).toBeUndefined();
     expect(observedOutput.object).toEqual(answer);
+  });
+
+  // The caller's reader holds the live schema, so it replaces the logged object-result with the one
+  // it validated. The replacement keeps the logged entry's index, so a client that reconnects right
+  // after it resumes past it instead of receiving the result again.
+  it('lets a reader with the schema resume right after the object-result it validated again', async () => {
+    const answer = { city: 'Paris', temperature: 20 };
+    const { runId, chunks, wrapper } = await runTurn(engine, {
+      model: answerModel(JSON.stringify(answer)),
+      structuredOutput: { schema: z.object({ city: z.string(), temperature: z.number() }) },
+      cache: new InMemoryServerCache(),
+    });
+
+    const result = chunks.find(chunk => chunk.type === 'object-result');
+    expect(result?.index).toEqual(expect.any(Number));
+
+    const resumed = await wrapper.observe(runId, { offset: result!.index! + 1 });
+    const resumedChunks: ChunkType<any>[] = [];
+    for await (const chunk of resumed.output.fullStream) resumedChunks.push(chunk);
+    resumed.detach();
+
+    expect(resumedChunks.map(chunk => chunk.type)).not.toContain('object-result');
+    expect(resumedChunks.map(chunk => chunk.type)).toContain('finish');
+    expect(resumedChunks.every(chunk => chunk.index === undefined || chunk.index > result!.index!)).toBe(true);
   });
 });
 
