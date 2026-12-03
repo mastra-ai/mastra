@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import {
+  createRunFencingTests,
+  createWorkflowStepGuardTests,
+  createWorkflowsTests,
+} from '@internal/storage-test-utils';
+import {
   isRunFenceConflictError,
   isWorkflowStepConflictError,
   setRunFenceContext,
@@ -13,7 +18,7 @@ import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PostgresStore } from '../..';
 import { runFencedFlight } from '../../db/run-fencing';
-import { connectionString } from '../../test-utils';
+import { connectionString, TEST_CONFIG } from '../../test-utils';
 
 /** A statement as a connection was asked to send it, and how many earlier ones on it were still unanswered. */
 type Sent = { client: PoolClient; sql: string; unanswered: number };
@@ -715,4 +720,34 @@ describe.each([
       expect(await drafts(runId)).toBe(1);
     });
   });
+});
+
+// CI runs no job with PG_TEST_PIPELINE, so the shared workflows, run fencing and step guard suites
+// run here once more on pipelined connections. The other files cover the plain ones.
+describe('Postgres workflows conformance on pipelined connections', () => {
+  const schemaName = `flights_conformance_${Date.now()}`;
+  const config = { ...TEST_CONFIG, pipeline: true, schemaName } as typeof TEST_CONFIG;
+  const storage = new PostgresStore({ ...config, id: 'flights-conformance' });
+  // The step guard suite races writes across a second store, standing in for another process.
+  const peerStorage = new PostgresStore({ ...config, id: 'flights-conformance-peer' });
+
+  beforeAll(async () => {
+    await storage.init();
+    await peerStorage.init();
+    const client = await storage.pool.connect();
+    client.release();
+    expect(client.pipeline).toBe(true);
+  });
+
+  afterAll(async () => {
+    try {
+      await storage.db.none(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    } finally {
+      await Promise.all([storage.close(), peerStorage.close()]);
+    }
+  });
+
+  createWorkflowsTests({ storage });
+  createRunFencingTests({ storage });
+  createWorkflowStepGuardTests({ storage, peerStorage });
 });
