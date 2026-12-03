@@ -90,6 +90,11 @@ export interface KnowledgeImporterFlushReceipt extends Omit<KnowledgeImportCount
    */
   pending?: boolean;
   /**
+   * How many pages that link to pages this run changed still wait for their links to be re-resolved,
+   * when some do. A flush re-resolves up to 1,000; the host chains another run while any are left.
+   */
+  linksPending?: number;
+  /**
    * Why the host saved this flush op by op instead of in one batch, when it did. Diagnostics only:
    * the end state is the same either way. The run's counts add `fallbacks: 1` for each such flush.
    */

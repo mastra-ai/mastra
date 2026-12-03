@@ -352,8 +352,75 @@ function decodeCursor(cursor: string | undefined, length: number): string[] | un
   throw new KnowledgeInvalidCursorError(cursor);
 }
 
-function escapeLike(value: string): string {
-  return value.replace(/[=%_]/g, match => `=${match}`);
+let capitalsByLower: Map<string, string> | undefined;
+
+/**
+ * For each lowercase letter, the non-ASCII characters JavaScript lowercases to it (á ← Á,
+ * в ← В, k ← the Kelvin sign…). SQLite's `lower()` changes ASCII letters only. Cased scripts all
+ * sit below U+20000. İ lowercases to two characters and is handled in {@link knowledgeSearchGlobs}.
+ */
+function nonAsciiCapitalsByLower(): Map<string, string> {
+  if (!capitalsByLower) {
+    capitalsByLower = new Map();
+    for (let cp = 0x80; cp < 0x20000; cp++) {
+      const char = String.fromCodePoint(cp);
+      const lower = char.toLowerCase();
+      if (lower !== char && [...lower].length === 1)
+        capitalsByLower.set(lower, (capitalsByLower.get(lower) ?? '') + char);
+    }
+    // JavaScript lowercases Σ to ς at the end of a word, so a query's ς can match a stored Σ too.
+    capitalsByLower.set('ς', 'Σ');
+  }
+  return capitalsByLower;
+}
+
+const DOTTED_CAPITAL_I = '\u0130';
+const COMBINING_DOT = '\u0307';
+const MAX_DOTTED_I_VARIANTS = 8;
+
+function needsDottedIFold(word: string): boolean {
+  return (word.match(/i\u0307/g)?.length ?? 0) > 3;
+}
+
+/** One GLOB pattern piece matching `char`, or any stored character that lowercases to it. */
+function globChar(char: string, extra = ''): string {
+  const set = (nonAsciiCapitalsByLower().get(char) ?? '') + extra;
+  if (set) return `[${char}${set}]`;
+  return '*?['.includes(char) ? `[${char}]` : char;
+}
+
+/**
+ * GLOB patterns, to test against `lower(column)`, that together match where JavaScript's
+ * `column.toLowerCase().includes(word)` does (#31774), for a word already lowercased in JavaScript.
+ * `lower()` folds ASCII; each word letter that a non-ASCII capital lowercases to becomes a class
+ * such as `[áÁ]`. Patterns are bound as parameters, so the SQL stays the same size whatever the
+ * query's script. İ lowercases to i plus a combining dot, so a word holding that pair, starting
+ * with the dot or ending in i gets patterns where the stored İ stands for it. Above three pairs,
+ * match one pattern against a column with stored İ expanded to i + dot instead of dropping variants.
+ */
+export function knowledgeSearchGlobs(word: string): string[] {
+  const chars = [...word];
+  if (needsDottedIFold(word)) return [`*${chars.map(char => globChar(char)).join('')}*`];
+  const patterns: string[] = [];
+  const pending = [{ at: 0, prefix: '' }];
+  while (pending.length && patterns.length < MAX_DOTTED_I_VARIANTS) {
+    let { at, prefix } = pending.pop()!;
+    while (at < chars.length) {
+      const char = chars[at]!;
+      const last = at === chars.length - 1;
+      if (char === 'i' && chars[at + 1] === COMBINING_DOT) {
+        pending.push({ at: at + 1, prefix: prefix + globChar('i') });
+        prefix += DOTTED_CAPITAL_I;
+        at += 2;
+        continue;
+      }
+      const takesDottedI = (char === COMBINING_DOT && at === 0) || (char === 'i' && last);
+      prefix += globChar(char, takesDottedI ? DOTTED_CAPITAL_I : '');
+      at++;
+    }
+    patterns.push(`*${prefix}*`);
+  }
+  return patterns;
 }
 
 interface Fragment {
@@ -1778,6 +1845,16 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    if (!input.refs.length || !input.toPageIds.length) return [];
+    const rows = await this.#query(
+      this.#read,
+      `SELECT DISTINCT fromPageId FROM "${T.links}" WHERE toPageId IN (SELECT value FROM json_each(?)) AND ref IN (SELECT value FROM json_each(?)) ORDER BY fromPageId`,
+      [jsonList(input.toPageIds), jsonList(input.refs)],
+    );
+    return rows.map(row => String(row.fromPageId));
+  }
+
   /**
    * Visible links touching `ids` (from them for `out`, to them for `in`): resolved, both ends live
    * and readable, not self-links; a note link also needs a visible live note. One row per
@@ -2054,28 +2131,32 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (!words.length) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
     const limit = Math.max(1, input.limit ?? 20);
-    const likes = words.map(word => `%${escapeLike(word)}%`);
+    const globs = words.map(knowledgeSearchGlobs);
     const readable = pageReadable('p', input.read);
     const noteVisible = noteReadable('n', input.read);
     const scopeFilter = input.scopeIds ? ` AND p.scopeId IN (SELECT value FROM json_each(?))` : '';
     const scopeArgs: InValue[] = input.scopeIds ? [jsonList(input.scopeIds)] : [];
-    const field = (column: string) => `lower(COALESCE(${column}, '')) LIKE ? ESCAPE '='`;
-    const pageHas = () => `(${field('p.name')} OR ${field('p.description')} OR ${field('p.body')})`;
-    const noteHas = () => `lower(n.text) LIKE ? ESCAPE '='`;
-    const triple = likes.flatMap(like => [like, like, like]);
+    const field = (column: string, word: number) => {
+      const lower = `lower(COALESCE(${column}, ''))`;
+      const folded = needsDottedIFold(words[word]!) ? `replace(${lower}, 'İ', 'i̇')` : lower;
+      return `(${globs[word]!.map(() => `${folded} GLOB ?`).join(' OR ')})`;
+    };
+    const pageHas = (i: number) => `(${field('p.name', i)} OR ${field('p.description', i)} OR ${field('p.body', i)})`;
+    const noteHas = (i: number) => field('n.text', i);
+    const triple = globs.flatMap(patterns => [...patterns, ...patterns, ...patterns]);
     const pagesFrom = `FROM "${T.pages}" p WHERE p.deletedAt IS NULL AND p.isScope = 0 AND ${readable.sql}${scopeFilter}`;
     const notesFrom = `FROM "${T.notes}" n JOIN "${T.pages}" p ON p.id = n.pageId WHERE n.deletedAt IS NULL AND p.deletedAt IS NULL${scopeFilter} AND ${noteVisible.sql}`;
 
     // How many searchable documents (pages and notes) there are, and how many contain each word.
-    const count = (has: () => string) =>
-      ['COUNT(*) AS total', ...words.map((_, i) => `SUM(CASE WHEN ${has()} THEN 1 ELSE 0 END) AS df${i}`)].join(', ');
+    const count = (has: (i: number) => string) =>
+      ['COUNT(*) AS total', ...words.map((_, i) => `SUM(CASE WHEN ${has(i)} THEN 1 ELSE 0 END) AS df${i}`)].join(', ');
     const [pageStats] = await this.#query(this.#read, `SELECT ${count(pageHas)} ${pagesFrom}`, [
       ...triple,
       ...readable.args,
       ...scopeArgs,
     ]);
     const [noteStats] = await this.#query(this.#read, `SELECT ${count(noteHas)} ${notesFrom}`, [
-      ...likes,
+      ...globs.flat(),
       ...scopeArgs,
       ...noteVisible.args,
     ]);
@@ -2086,25 +2167,25 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     );
 
     const sum = (term: (i: number) => string) => words.map((_, i) => term(i)).join(' + ');
-    const pageScore = sum(() => `(CASE WHEN ${pageHas()} THEN ? ELSE 0 END)`);
-    const pageScoreArgs = likes.flatMap((like, i) => [like, like, like, weights[i]!]);
-    const pageMatched = sum(() => `(CASE WHEN ${pageHas()} THEN 1 ELSE 0 END)`);
+    const pageScore = sum(i => `(CASE WHEN ${pageHas(i)} THEN ? ELSE 0 END)`);
+    const pageScoreArgs = globs.flatMap((patterns, i) => [...patterns, ...patterns, ...patterns, weights[i]!]);
+    const pageMatched = sum(i => `(CASE WHEN ${pageHas(i)} THEN 1 ELSE 0 END)`);
     const pagePoints = sum(
-      () =>
-        `(CASE WHEN ${field('p.name')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${field('p.body')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
+      i =>
+        `(CASE WHEN ${field('p.name', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${field('p.body', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
     );
     const pageRows = await this.#query(
       this.#read,
       `SELECT * FROM (SELECT p.*, CASE WHEN instr(p.canonicalName, ?) > 0 THEN 0 ELSE 1 END AS searchTier, (${pageScore}) AS searchScore, (${pageMatched}) AS searchMatched, (${pagePoints}) AS searchPoints ${pagesFrom}) WHERE searchMatched > 0 ORDER BY searchTier, searchScore DESC, searchMatched DESC, searchPoints DESC, updatedAt DESC, id ASC LIMIT ?`,
       [phrase, ...pageScoreArgs, ...triple, ...triple, ...readable.args, ...scopeArgs, limit],
     );
-    const noteScore = sum(() => `(CASE WHEN ${noteHas()} THEN ? ELSE 0 END)`);
-    const noteScoreArgs = likes.flatMap((like, i) => [like, weights[i]!]);
-    const noteMatched = sum(() => `(CASE WHEN ${noteHas()} THEN 1 ELSE 0 END)`);
+    const noteScore = sum(i => `(CASE WHEN ${noteHas(i)} THEN ? ELSE 0 END)`);
+    const noteScoreArgs = globs.flatMap((patterns, i) => [...patterns, weights[i]!]);
+    const noteMatched = sum(i => `(CASE WHEN ${noteHas(i)} THEN 1 ELSE 0 END)`);
     const noteRows = await this.#query(
       this.#read,
       `SELECT * FROM (SELECT n.*, (${noteScore}) AS searchScore, (${noteMatched}) AS searchMatched ${notesFrom}) WHERE searchMatched > 0 ORDER BY searchScore DESC, searchMatched DESC, updatedAt DESC, id ASC LIMIT ?`,
-      [...noteScoreArgs, ...likes, ...scopeArgs, ...noteVisible.args, limit],
+      [...noteScoreArgs, ...globs.flat(), ...scopeArgs, ...noteVisible.args, limit],
     );
 
     const ranked: (KnowledgeSearchRank & { hit: () => Promise<KnowledgePageSearchHit | null> })[] = pageRows.map(

@@ -7,7 +7,7 @@ description: React performance optimization guidelines from Mastra Engineering. 
 
 ## Overview
 
-Routing and priority guide for React performance and quality, containing 28 rules across 9 categories. Rule files hold the detailed explanations, examples, review smells, and impact metrics.
+Routing and priority guide for React performance and quality, containing 29 rules across 9 categories. Rule files hold the detailed explanations, examples, review smells, and impact metrics.
 
 ## When to Apply
 
@@ -67,14 +67,16 @@ Rules are prioritized by impact:
 
 **Component Structure:**
 
+- Domain components (`playground-ui/src/domains`) MUST be compound components built on a pure layout and MUST NEVER fetch: parts take resolved data as props and expose callbacks (`onCreate`, `onEdit`, …); hosts (Studio, Platform, MCP apps) call data hooks from `@mastra/react/hooks/<domain>` — never from `@mastra/playground-ui` — and compose the parts they need (`structure-domain-components-no-fetch`)
 - One domain component/hook per file, one responsibility each — split bloated components (`structure-single-responsibility`)
 - Keep component, hook, function, and utility APIs narrow: split oversized props, arguments, and return objects into focused units composed at the component level; wrapping the same values in one object is not a fix (`structure-narrow-apis`)
 - Use PascalCase components for JSX-returning helpers; keep lowercase helpers for non-JSX values (`structure-component-naming`)
 - Derive props/params instead of accepting a value computable from another arg (`structure-derive-dont-duplicate`)
 - Extract complex derived logic into named locals plus predicates or pure helpers with early returns: oversized conditions, nested ternaries, ternaries that compute instead of picking (multi-line branches, or an `as` cast re-asserting what the condition tested), fallback chains, and `let`-based render prep are code smells, in render prep and in hook options, request builders, config maps, and reducers alike (`structure-complex-derived-logic`)
 - Pick the view with early `if` guards but keep the layout wrapper in one place — branch a body component, don't ternary or duplicate the shell (`structure-early-return-render-branches`)
-- For a fixed set of items, write one component per item with explicit props that owns its data and loading — don't map a config-object array onto a component shape (`structure-composition-over-config`)
-- When a domain component fetches data, render through a pure layout component that positions slots, and branch the slot contents between skeletons and resolved sub-domain components (`structure-data-fetching-layout`)
+- A component that owns a query MUST branch on four states, in this order, each with its own UI: `isPending` (skeleton; also covers a query that hasn't run, unlike `isLoading`) → `error` with no usable data (error state; a failed refetch keeps its cached data on screen) → no data, i.e. the query completed without a result (empty state) → resolved data. The missing-data check depends on the result shape — decide it case by case. Never merge the empty case into the loading guard (`isLoading || !data`) (`structure-early-return-render-branches`)
+- For a fixed set of items, write one component per item with explicit props — don't map a config-object array onto a component shape; per-item data ownership lives in host components, domain parts take resolved props (`structure-composition-over-config`)
+- Render data through a pure domain layout component that positions slots; the host owns the query and branches the slot contents between skeletons and resolved domain parts (`structure-data-fetching-layout`)
 
 **Testing:**
 
@@ -123,5 +125,5 @@ grep -l "Tanstack" references/rules/
 - `rendering-*` - DOM rendering performance (2 rules)
 - `js-*` - JavaScript micro-optimizations (3 rules)
 - `types-*` - Type-safety / no-`as`-cast and no-`null` rules (2 rules)
-- `structure-*` - Component/hook/function/utility structure (8 rules)
+- `structure-*` - Component/hook/function/utility structure (9 rules)
 - `testing-*` - BDD tests + mock-only-the-network policy + no className implementation-mirror assertions (2 rules)

@@ -60,6 +60,10 @@ jobs:
     env:
       TURBO_CACHE: local:rw
       NODE_OPTIONS: --max-old-space-size=8192
+      # Docusaurus starts one page-rendering thread per CPU and each holds its
+      # own copy of the site: 12 threads peaked at 7 GB, 4 at 5 GB, in the same
+      # build time.
+      DOCUSAURUS_SSG_WORKER_THREAD_COUNT: '4'
     steps:
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
@@ -251,6 +255,10 @@ jobs:
       RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
       TURBO_CACHE: local:rw
       NODE_OPTIONS: --max-old-space-size=8192
+      # Docusaurus starts one page-rendering thread per CPU and each holds its
+      # own copy of the site: 12 threads peaked at 7 GB, 4 at 5 GB, in the same
+      # build time.
+      DOCUSAURUS_SSG_WORKER_THREAD_COUNT: '4'
     permissions:
       contents: read
     outputs:
@@ -844,6 +852,10 @@ jobs:
     env:
       TURBO_CACHE: local:rw
       NODE_OPTIONS: --max-old-space-size=8192
+      # Docusaurus starts one page-rendering thread per CPU and each holds its
+      # own copy of the site: 12 threads peaked at 7 GB, 4 at 5 GB, in the same
+      # build time.
+      DOCUSAURUS_SSG_WORKER_THREAD_COUNT: '4'
     steps:
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
