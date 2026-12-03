@@ -11,8 +11,8 @@ import { MetricsKpiCardValue } from './metrics-kpi-card-value';
 import { MetricsKpiCardValueRow } from './metrics-kpi-card-value-row';
 
 /** @deprecated Use `<MetricsKpiCard.ValueRow isLoading />`. */
-function MetricsKpiCardLoading() {
-  return <MetricsKpiCardValueRow isLoading />;
+function MetricsKpiCardLoading({ className }: { className?: string }) {
+  return <MetricsKpiCardValueRow isLoading className={className} />;
 }
 
 export const MetricsKpiCard = Object.assign(MetricsKpiCardRoot, {
