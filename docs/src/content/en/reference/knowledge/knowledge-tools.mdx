@@ -157,7 +157,7 @@ A result stops at `limit` entries or at the read cap (about 1,000 tokens of entr
 
 Reads a page: its body, notes, child pages, and the notes on other pages that mention it. A scope address reads that scope's page, which lists its pages and child scopes. Without `page`, it returns `{ scopes }`: every scope the run holds, including scopes before any pages exist. Each scope is `{ address, name, description?, role?, can, empty? }`. `role` is there when the run has one. `can` says what the run may do there: `write`, `read` or `none`. A scope with no page the run can read yet has `empty: true`, and its `name` is the scope address. A held scope the run can't read shows only its address, not its stored name or description.
 
-A sequence page also returns its first 20 items as `sequence: { orderBy, itemSchema, items, nextCursor? }`: newest first when its items are dated, by position otherwise. Pass `sequence` to read more of them instead of the page. `itemSchema` is `null` for free-form items, or `{ name, resolved, schemaMissing }`: the property schema the sequence names, as Knowledge config resolves it now. `schemaMissing: true` means config no longer has it; the items still read, but appends and edits are refused. Authorized removals still work. A later page of items (with `cursor`) returns `orderBy` only. An item ref, `<page ref>@<item id>`, reads that one item as `{ page, item }`. A deleted item reads with `deleted: true` and no content.
+A sequence page also returns its first 20 items as `sequence: { orderBy, itemSchema, items, nextCursor? }`: newest first when its items are dated, by position otherwise. Pass `sequence` to read more of them instead of the page. `itemSchema` is `null` for free-form items, or `{ name, resolved, schemaMissing }`: the property schema the sequence names, resolved now from the Knowledge `propertySchemas` config first, then from the schemas the store declares. `schemaMissing: true` means neither has it; the items still read, but appends and edits are refused. Authorized removals still work. A later page of items (with `cursor`) returns `items`, `nextCursor` and `orderBy`, without `itemSchema`. Each item carries its `ref` and `version`; pass that version to edit or remove it. An item ref, `<page ref>@<item id>`, reads that one item as `{ page, item }`. A deleted item reads with `deleted: true` and no content.
 
 <PropertiesTable
   content={[
@@ -367,7 +367,7 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     name: 'sequence',
     type: "{ orderBy: 'timeline' | 'position'; itemSchema?: string }",
     description:
-      "Create only: make the new page a sequence, for items written with `knowledge_sequence`. `timeline` orders items by when they happened, newest first; `position` keeps them in a set order. The order can't change later. `itemSchema` names a property schema from the Knowledge `propertySchemas` config that the items' properties must meet; left out, properties are free-form. An unknown name refuses the call and writes nothing. Refused on edit, and on storage without sequences.",
+      "Create only: make the new page a sequence, for items written with `knowledge_sequence`. `timeline` orders items by when they happened, newest first; `position` keeps them in a set order. The order can't change later. `itemSchema` names a property schema, from the Knowledge `propertySchemas` config or the store's schemas, that the items' properties must meet; left out, properties are free-form. An unknown name refuses the call without creating the page (the run's held scope pages may already exist, as on any write). Refused on any operation but creating a page, and on storage without sequences or transactions.",
     isOptional: true,
   },
 ]}
@@ -423,7 +423,7 @@ Knowledge record version conflict: 37c1e879-b328-47a9-9d3c-5788ad35ca2d
 
 ## `knowledge_sequence`
 
-Writes items on a sequence page: a dated log, such as deploys or a channel's messages, or an ordered list, such as the steps of a runbook. An agent edits and removes only the items it wrote. An owner of the scope can also remove any other item. Items an importer wrote can't be edited by agents.
+Writes items on a sequence page: a dated log, such as deploys or a channel's messages, or an ordered list, such as the steps of a runbook. An agent edits and removes only the items it wrote. An owner of the scope can also remove another writer's ordinary item. Items that stand for child pages are changed through the page operations of `knowledge_page`, not removed here. Items an importer wrote can't be edited by agents.
 
 The run must have an agent ID: it names the item's writer (`agent:<agentId>`) and is part of the item's `externalId`, which Knowledge makes itself. The tool takes no `externalId`, `writtenBy` or author, and refuses a call that passes one.
 
@@ -494,14 +494,14 @@ The run must have an agent ID: it names the item's writer (`agent:<agentId>`) an
 ]}
 />
 
-An item needs at least one of `title`, `body`, `links` or `properties`. Edit replaces the item's whole content, so pass every field you want to keep. Append and edit return `{ item }`, with the item's `ref` and new `version`. Remove returns `{ removed }`. A removed item stays in the sequence as deleted, with no content.
+An item needs at least one of `title`, `body`, `links` or `properties`. Edit replaces the item's whole content, so pass every field you want to keep. Append and edit return `{ item }`, with the item's `ref` and new `version`. Remove returns `{ removed }`. Each write that creates, changes or removes an item notifies `Knowledge.onChange` listeners with `{ kind: 'item', op, pageId, itemId }`; `pageId` is the sequence page. The write is refused, with nothing written, when the sequence page moves to another scope or is deleted while the call runs. Give at most one of `position`, `after` and `before`. A removed item stays in the sequence as deleted, with no content.
 
 | Operation | Role needed |
 | - | - |
 | Append | `contributor` on the sequence page's scope |
 | Edit your own item | `contributor` on the sequence page's scope |
 | Remove your own item | `contributor` on the sequence page's scope |
-| Remove another writer's item | `owner` on the sequence page's scope |
+| Remove another writer's item (not a child-page item) | `owner` on the sequence page's scope |
 
 An item the run may not edit or remove reads as not found. Each call that changes an item logs one `sequence-updated` event on the sequence page, which `knowledge_activity` returns.
 
@@ -617,7 +617,7 @@ Pin audience "project:x" does not match a declared scope type.
 | Delete a page | `owner` | The page's scope |
 | Add a note | `contributor` | The page's scope and each stamp |
 | Append, edit or remove your own sequence item | `contributor` | The sequence page's scope |
-| Remove another writer's sequence item | `owner` | The sequence page's scope |
+| Remove another writer's sequence item (not a child-page item) | `owner` | The sequence page's scope |
 | Restamp, remove a note | `editor` | The page's scope (and `contributor` on each new stamp) |
 | Pin, unpin a page or listing | `editor` | The page's scope, plus authority over each audience |
 
