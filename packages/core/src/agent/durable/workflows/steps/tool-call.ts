@@ -804,8 +804,10 @@ export function createDurableToolCallStep() {
       // threadId regardless. Without this guard every tool call on a memoryless durable run would
       // pay for a full rebuild to obtain something that can neither exist nor be used.
       const needsSaveQueueForFlush = !registryEntry?.saveQueueManager && !!state?.threadId;
-      // A persistence-only rebuild restores tools and the save queue, but not processors.
-      const needsProcessorPipeline = !registryEntry?.outputProcessors || !registryEntry.processorStates;
+      // A persistence-only rebuild restores tools and the save queue, but not processors. A run whose call
+      // replaced the output processors runs none here, so it needs none rebuilt and must not fail on them.
+      const needsProcessorPipeline =
+        !leavesOutputToCaller && (!registryEntry?.outputProcessors || !registryEntry.processorStates);
       if (((!tool && !hasAuthoritativeToolSnapshot) || needsSaveQueueForFlush || needsProcessorPipeline) && mastra) {
         const rebuilt = await rebuildRunToolsFromMastra({
           mastra: mastra as Mastra,
@@ -816,7 +818,7 @@ export function createDurableToolCallStep() {
           options: agentOptions,
           requestContextEntries: initData.requestContextEntries,
           requestContext,
-          rehydrateProcessors: true,
+          rehydrateProcessors: !leavesOutputToCaller,
           logger,
         });
         if (rebuilt) {
