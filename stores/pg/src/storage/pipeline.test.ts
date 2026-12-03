@@ -965,10 +965,14 @@ describe.each([
       const listener = (reason: unknown) => unhandled.push(reason);
       process.on('unhandledRejection', listener);
       try {
-        await failure(
+        const error = await failure(
           db.tx(t =>
             t.flight!(() => [t.none(insert, [1]), t.one('SELECT 1 WHERE false').then(() => null)], { commit: true }),
           ),
+        );
+        // The flight got as far as the member check, so the wrapped member exists and rejects.
+        expect((error as Error).message).toBe(
+          'A commit flight must return exactly the promises of the statements it issues, one per statement, with nothing wrapped around them.',
         );
         // Node reports an unhandled rejection after the microtasks that follow it ran.
         await new Promise(resolve => setImmediate(resolve));
