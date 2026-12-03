@@ -43,7 +43,7 @@ import type { ExtendedRunRegistry } from './run-registry';
 import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { closeStoredSignalRun } from './stored-signal-drain';
-import { createSupersededEventFilter, emitAbortEvent, newestLogIndex } from './stream-adapter';
+import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -100,11 +100,25 @@ export interface DurableWorkflowOptions {
   guardrailLogger?: IMastraLogger;
 }
 
+/** Agent default options an engine inherited from Mastra may not carry. */
+export interface InheritedExecutionOptions {
+  eagerToolExecution?: boolean;
+  stopWhen?: unknown;
+}
+
 export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   #workflow: DurableWorkflow | null = null;
   #warnedPersistencePolicy = false;
-  /** Canceled parked runs whose abort terminal this process already published. */
-  #canceledRunTerminals = new Set<string>();
+
+  /**
+   * Warnings for default options this engine cannot honor when the agent inherits it from
+   * Mastra. Static, so checking never builds an engine or freezes the execution policy.
+   */
+  static inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {
+    return options.eagerToolExecution === true
+      ? [{ kind: 'eager', message: 'Mastra-inherited execution engine policy does not support eagerToolExecution.' }]
+      : [];
+  }
 
   get durable(): true {
     return true;
@@ -120,8 +134,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return true;
   }
 
-  abortLocalExecution(runId: string, registry: ExtendedRunRegistry, mastra: Mastra | undefined): boolean {
-    const controller = (registry.get(runId) ?? getRunRegistryEntry(runId, mastra))?.abortController;
+  abortLocalExecution(runId: string, registry: ExtendedRunRegistry | undefined, mastra: Mastra | undefined): boolean {
+    const controller = (registry?.get(runId) ?? getRunRegistryEntry(runId, mastra))?.abortController;
     if (controller && !controller.signal.aborted) controller.abort(new Error('Aborted'));
     return !!controller;
   }
@@ -132,8 +146,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /** Runs are tracked by the run registry until auto-cleanup clears their replay history. */
-  getRunOwner(runId: string, registry: ExtendedRunRegistry): AgentRunOwner | undefined {
-    if (!registry.has(runId)) return undefined;
+  getRunOwner(runId: string, registry: ExtendedRunRegistry | undefined): AgentRunOwner | undefined {
+    if (!registry?.has(runId)) return undefined;
     return { ...registry.getMemoryInfo(runId) };
   }
 
@@ -512,40 +526,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    */
   closeParkedRunSignals(_runId: string): Promise<boolean> | undefined {
     return undefined;
-  }
-
-  /**
-   * Publish the abort terminal for a parked run this call just canceled. The bus is
-   * shared, so observers on every server close now, whichever server later refuses
-   * the approval. Only the call that won the cancel publishes. A failed publish does
-   * not undo the abort: the cancel is already stored, and a refused resume on this
-   * server retries the publish.
-   */
-  async announceCanceledRun(runId: string, pubsub: PubSub): Promise<void> {
-    try {
-      await this.publishCanceledRunTerminal(runId, pubsub);
-    } catch (error) {
-      this.mastra?.getLogger?.()?.warn?.(`Failed to publish the abort of canceled run ${runId}`, { runId, error });
-    }
-  }
-
-  /**
-   * Publish the abort terminal of a canceled run once per process. Reserved before the
-   * publish, so concurrent callers publish once; released if the publish fails, so the
-   * next caller retries it.
-   */
-  async publishCanceledRunTerminal(runId: string, pubsub: PubSub): Promise<void> {
-    if (this.#canceledRunTerminals.has(runId)) return;
-    this.#canceledRunTerminals.add(runId);
-    if (this.#canceledRunTerminals.size > 1000) {
-      this.#canceledRunTerminals.delete(this.#canceledRunTerminals.values().next().value!);
-    }
-    try {
-      await emitAbortEvent(pubsub, runId, { steps: [], text: '' });
-    } catch (error) {
-      this.#canceledRunTerminals.delete(runId);
-      throw error;
-    }
   }
 
   async isRunCanceledInStorage(runId: string): Promise<boolean> {
@@ -1125,6 +1105,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   /** Runs after the workflow is resolved, before its run is created. The default engine needs nothing. */
   async beforeStart(_start: ExecutionStart, _logger: IMastraLogger): Promise<void> {}
+
+  /** Runs after the workflow is resolved, before a suspended run is resumed. The default engine needs nothing. */
+  async beforeResume(_logger: IMastraLogger): Promise<void> {}
 }
 
 /**
@@ -1135,6 +1118,19 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   #warnedUnfencedSharedExecution = false;
   #resolvedWorkflowEngine: 'default' | 'evented' | null = null;
+
+  /** Evented workers may run in another process, which a `stopWhen` function cannot reach. */
+  static override inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {
+    const warnings = super.inheritedOptionWarnings(options);
+    if (options.stopWhen !== undefined) {
+      warnings.push({
+        kind: 'stopWhen',
+        message:
+          'Mastra-inherited evented execution does not carry stopWhen to another process. Set maxSteps to bound the run across processes.',
+      });
+    }
+    return warnings;
+  }
 
   // Evented execution can return before the suspended snapshot lands.
   override get suspendPersistedOnReturn(): boolean {
@@ -1328,6 +1324,14 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   }
 
   /**
+   * Starts this process's workers. A resume in a fresh process (or after
+   * shutdown()) would otherwise publish events nobody consumes and hang.
+   */
+  override async beforeResume(logger: IMastraLogger): Promise<void> {
+    await this.ensureEngineWorkersStarted(logger);
+  }
+
+  /**
    * Starts this process's workers and, for a shared execution, claims the
    * thread lease and records the execution claim.
    */
@@ -1413,4 +1417,9 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
           `the initial 'running' write creates the base row that suspend-merges and multi-worker coordination build on.`,
       );
   }
+}
+
+/** The engine class for an execution engine selection. */
+export function executionEngineClass(engine: 'default' | 'evented'): typeof DefaultAgentExecutionEngine {
+  return engine === 'evented' ? EventedAgentExecutionEngine : DefaultAgentExecutionEngine;
 }
