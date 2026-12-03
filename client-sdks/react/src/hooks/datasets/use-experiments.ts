@@ -33,8 +33,8 @@ const ALL_EXPERIMENTS_PER_PAGE = 100;
 
 /**
  * Every experiment across all datasets, flattened, e.g. to count each dataset's experiments. Pages load one
- * after another and `data` holds the experiments loaded so far, from the first page on. A page that fails
- * stops the paging until `refetch` loads the experiments again.
+ * after another and `data` holds the experiments loaded so far, from the first page on: the list is complete
+ * once `hasNextPage` is false. A page that fails stops the paging until `refetch` loads the experiments again.
  */
 export const useAllExperiments = (): UseInfiniteQueryResult<ExperimentRecord[], Error> => {
   const client = useMastraClient();

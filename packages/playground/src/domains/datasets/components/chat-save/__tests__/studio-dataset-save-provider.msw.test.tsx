@@ -12,6 +12,7 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock('@mastra/playground-ui/utils/toast', () => ({ toast }));
 
 const support = buildDataset({ id: 'dataset-support', name: 'Support' });
+const billing = buildDataset({ id: 'dataset-billing', name: 'Billing' });
 
 const message = (over: Partial<MastraDBMessage>): MastraDBMessage => ({
   id: 'msg-1',
@@ -140,6 +141,38 @@ describe('StudioDatasetSaveProvider', () => {
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByText('Loading datasets...')).toBeTruthy();
       expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save item' }).disabled).toBe(true);
+    });
+  });
+
+  describe('when a later page of datasets fails to load', () => {
+    it('keeps the loaded datasets pickable and loads the others on retry', async () => {
+      let failing = true;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, ({ request }) => {
+          if (new URL(request.url).searchParams.get('page') === '0') {
+            const first = buildListDatasetsResponse([support]);
+            return HttpResponse.json({ ...first, pagination: { ...first.pagination, total: 2, hasMore: true } });
+          }
+          return failing
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(buildListDatasetsResponse([billing]));
+        }),
+      );
+      renderTestChat();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save to dataset' }));
+      const dialog = await screen.findByRole('dialog');
+      // The client retries a failed read itself before the page reports it.
+      expect(await within(dialog).findByText('Some datasets could not be loaded.', {}, { timeout: 3000 })).toBeTruthy();
+      await pickDataset('Support');
+      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save item' }).disabled).toBe(false);
+
+      failing = false;
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(within(dialog).queryByText('Some datasets could not be loaded.')).toBeNull());
+      fireEvent.click(within(dialog).getByRole('combobox'));
+      expect(within(await screen.findByRole('listbox')).getByRole('option', { name: 'Billing' })).toBeTruthy();
     });
   });
 

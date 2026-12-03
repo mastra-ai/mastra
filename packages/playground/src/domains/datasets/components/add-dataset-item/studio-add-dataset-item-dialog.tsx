@@ -84,7 +84,13 @@ export function StudioAddDatasetItemDialog({
       );
     }
     if (!datasets.data) return null;
-    return pickerOf(datasets.data);
+    // A later page that failed leaves the loaded datasets pickable, with a retry for the others.
+    return (
+      <>
+        {pickerOf(datasets.data)}
+        {datasets.error && <AddDatasetItemDialog.DatasetPickerIncomplete onRetry={() => void datasets.refetch()} />}
+      </>
+    );
   })();
 
   return (

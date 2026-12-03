@@ -35,8 +35,8 @@ const ALL_DATASETS_PER_PAGE = 100;
 
 /**
  * Every dataset, flattened, e.g. for a dataset picker that must reach them all. Pages load one after another
- * and `data` holds the datasets loaded so far, from the first page on. A page that fails stops the paging
- * until `refetch` loads the datasets again.
+ * and `data` holds the datasets loaded so far, from the first page on: the list is complete once
+ * `hasNextPage` is false. A page that fails stops the paging until `refetch` loads the datasets again.
  */
 export const useAllDatasets = ({ enabled = true }: { enabled?: boolean } = {}): UseInfiniteQueryResult<
   DatasetRecord[],
@@ -53,9 +53,10 @@ export const useAllDatasets = ({ enabled = true }: { enabled?: boolean } = {}): 
   });
   const { hasNextPage, isFetchingNextPage, fetchNextPage, error } = query;
 
+  // A disabled observer only reads the cache: it never pages, even over a cached first page.
   useEffect(() => {
-    if (hasNextPage && !isFetchingNextPage && !error) void fetchNextPage();
-  }, [error, fetchNextPage, hasNextPage, isFetchingNextPage]);
+    if (enabled && hasNextPage && !isFetchingNextPage && !error) void fetchNextPage();
+  }, [enabled, error, fetchNextPage, hasNextPage, isFetchingNextPage]);
 
   return query;
 };

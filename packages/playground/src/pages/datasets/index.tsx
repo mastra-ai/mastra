@@ -57,9 +57,13 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
     />
   );
   // The experiments only gate the page when a filter counts them; otherwise each row waits for its own summary.
+  // The filter waits for every page of experiments: on a part of them, a dataset whose experiments are on a
+  // later page would show as "Without experiments".
   const filtersOnExperiments = filters.experimentFilter !== 'all';
+  const experimentsComplete = experiments.data !== undefined && !experiments.hasNextPage;
+  const pagingExperiments = filtersOnExperiments && !experimentsComplete && !experiments.error;
 
-  if (datasets.isPending || (filtersOnExperiments && experiments.isPending)) {
+  if (datasets.isPending || pagingExperiments) {
     return (
       <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
         <DatasetsList.Skeleton />
@@ -69,15 +73,23 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
   if (datasets.error && !datasets.data) {
     return (
       <DatasetsPageLayout breadcrumbs={breadcrumbs}>
-        <DatasetsPageError error={datasets.error} sessionExpired={<SessionExpired variant="fill" />} />
+        <DatasetsPageError
+          error={datasets.error}
+          sessionExpired={<SessionExpired variant="fill" />}
+          onRetry={() => void datasets.refetch()}
+        />
       </DatasetsPageLayout>
     );
   }
-  if (filtersOnExperiments && experiments.error && !experiments.data) {
+  if (filtersOnExperiments && experiments.error && !experimentsComplete) {
     // Keep the filters: without the experiment filter, the datasets show without experiment data.
     return (
       <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
-        <DatasetsPageError error={experiments.error} sessionExpired={<SessionExpired variant="fill" />} />
+        <DatasetsPageError
+          error={experiments.error}
+          sessionExpired={<SessionExpired variant="fill" />}
+          onRetry={() => void experiments.refetch()}
+        />
       </DatasetsPageLayout>
     );
   }

@@ -22,12 +22,16 @@ function StudioDatasetSavePicker({ datasetId, onDatasetIdChange }: DatasetSavePi
     return <SaveAsDatasetItemDialog.DatasetPickerError onRetry={() => void datasets.refetch()} />;
   }
   if (!datasets.data) return null;
+  // A later page that failed leaves the loaded datasets pickable, with a retry for the others.
   return (
-    <SaveAsDatasetItemDialog.DatasetPicker
-      datasets={datasets.data}
-      value={datasetId}
-      onValueChange={onDatasetIdChange}
-    />
+    <>
+      <SaveAsDatasetItemDialog.DatasetPicker
+        datasets={datasets.data}
+        value={datasetId}
+        onValueChange={onDatasetIdChange}
+      />
+      {datasets.error && <SaveAsDatasetItemDialog.DatasetPickerIncomplete onRetry={() => void datasets.refetch()} />}
+    </>
   );
 }
 

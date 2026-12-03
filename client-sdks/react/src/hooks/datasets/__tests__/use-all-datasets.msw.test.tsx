@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { MastraClient } from '@mastra/client-js';
+import type { InfiniteData } from '@tanstack/react-query';
 import { cleanup, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -39,6 +40,27 @@ describe('useAllDatasets', () => {
 
       await waitFor(() => expect(result.current.data?.map(dataset => dataset.id)).toEqual(['ds-1', 'ds-2', 'ds-3']));
       expect(result.current.hasNextPage).toBe(false);
+    });
+  });
+
+  describe('when it is disabled and the cache holds only the first page', () => {
+    it('asks for no other page', async () => {
+      let requests = 0;
+      server.use(
+        http.get('*/api/datasets', () => {
+          requests += 1;
+          return HttpResponse.json(page(['ds-3'], false));
+        }),
+      );
+      const { wrapper, queryClient } = makeWrapper();
+      const firstPage: InfiniteData<DatasetsPage, number> = { pages: [page(['ds-1', 'ds-2'], true)], pageParams: [0] };
+      queryClient.setQueryData(['datasets', 'all'], firstPage);
+
+      const { result } = renderHook(() => useAllDatasets({ enabled: false }), { wrapper });
+      await new Promise(resolve => setTimeout(resolve, 200));
+
+      expect(requests).toBe(0);
+      expect(result.current.data?.map(dataset => dataset.id)).toEqual(['ds-1', 'ds-2']);
     });
   });
 

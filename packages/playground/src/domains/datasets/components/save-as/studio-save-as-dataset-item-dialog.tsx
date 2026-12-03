@@ -47,13 +47,17 @@ export function StudioSaveAsDatasetItemDialog({
       );
     }
     if (!datasets.data) return null;
+    // A later page that failed leaves the loaded datasets pickable, with a retry for the others.
     return (
-      <SaveAsDatasetItemDialog.DatasetPicker
-        datasets={datasets.data}
-        value={pickedDatasetId}
-        onValueChange={setPickedDatasetId}
-        onCreateDataset={onCreateDataset}
-      />
+      <>
+        <SaveAsDatasetItemDialog.DatasetPicker
+          datasets={datasets.data}
+          value={pickedDatasetId}
+          onValueChange={setPickedDatasetId}
+          onCreateDataset={onCreateDataset}
+        />
+        {datasets.error && <SaveAsDatasetItemDialog.DatasetPickerIncomplete onRetry={() => void datasets.refetch()} />}
+      </>
     );
   })();
 
