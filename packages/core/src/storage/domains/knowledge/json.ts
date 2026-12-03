@@ -54,8 +54,10 @@ export function parseKnowledgeSequenceTime(value: string): Date | undefined {
   const parts = ISO_PARTS.exec(value);
   if (!parts) return undefined;
   const [y, mo, d, h, mi, s, oh, om] = parts.slice(1).map(part => Number(part ?? 0));
-  const day = new Date(Date.UTC(y!, mo! - 1, d!));
-  if (day.getUTCMonth() !== mo! - 1 || day.getUTCDate() !== d!) return undefined;
+  // setUTCFullYear keeps the literal year; Date.UTC would read 0000-0099 as 1900-1999.
+  const day = new Date(0);
+  day.setUTCFullYear(y!, mo! - 1, d!);
+  if (day.getUTCFullYear() !== y! || day.getUTCMonth() !== mo! - 1 || day.getUTCDate() !== d!) return undefined;
   if (h! > 23 || mi! > 59 || s! > 59 || oh! > 23 || om! > 59) return undefined;
   const time = Date.parse(value);
   return Number.isNaN(time) ? undefined : new Date(time);
