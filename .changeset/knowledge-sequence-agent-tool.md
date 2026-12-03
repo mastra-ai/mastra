@@ -18,3 +18,5 @@ await tools.knowledge_sequence.execute({ op: 'edit', item: item.ref, version: it
 ```
 
 An item write is refused, with nothing written, if the sequence page moves to another scope or is deleted while the call runs. A version-checked write is stored even when an earlier edit carries a later `editedAt`. `Knowledge.onChange` listeners receive `{ kind: 'item', op: 'create' | 'update' | 'remove', pageId, itemId }` for each item a write created, changed or removed.
+
+`knowledge_sequence` needs storage that supports transactions. The in-memory, LibSQL and PostgreSQL stores, which are the stores with sequences, support them.
