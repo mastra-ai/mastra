@@ -1032,6 +1032,22 @@ export type AgentThreadRunRegistration = AgentThreadRunRegistered & {
   rollback(options?: { releaseLease?: boolean }): Promise<void>;
 };
 
+/** The thread a produced stream is written to, as its claim names it. */
+export type ProducedThreadTarget = { threadId: string; resourceId?: string };
+
+/** One part a producing process writes to a produced stream. */
+export type ProducedThreadPart = {
+  runId: string;
+  streamId: string;
+  /** The part as the run stream carries it; it is sanitized for the thread on publish. */
+  part: unknown;
+  /** `exec:<executionId>` of the execution that produced it, never a runtime's own source id. */
+  sourceId: string;
+  generation?: number;
+  /** When the part was produced (ms epoch); defaults to the stamp the chunk carries. */
+  producedAt?: number;
+};
+
 type SerializableAgentSignal = AgentSignal & Pick<CreatedAgentSignal, 'id' | 'createdAt'>;
 
 type AgentThreadStreamRuntimeEvent =
@@ -7011,6 +7027,89 @@ export class AgentThreadStreamRuntime {
     this.#watchThreadRunCompletion(state, pubsub, key, record, undefined, () => completionWatcherDisabled);
     startBroadcast();
     return { rollback, streamId };
+  }
+
+  /**
+   * @internal Publish one part of a produced stream to its thread, from the process that produced the part. Sanitized
+   * and pinned as the relay does, so followers read a produced part as they read a relayed one. A user message is
+   * announced as delivered first, as the relay announces it. Rejects when a publish fails, so the caller does not
+   * publish the run-stream event the part belongs to.
+   */
+  async publishProducedPart(pubsub: PubSub, thread: ProducedThreadTarget, produced: ProducedThreadPart): Promise<void> {
+    const key = this.#threadKey(thread.resourceId, thread.threadId);
+    const part = sanitizeBroadcastPart(produced.part);
+    const partType = (part as { type?: string } | null | undefined)?.type;
+    const deliveredSignalId = userMessageSignalId(part);
+    if (deliveredSignalId) {
+      await this.#publishAndWait(pubsub, key, { type: 'user-message-delivered', signalId: deliveredSignalId });
+    }
+    await this.#publishAndWait(pubsub, key, {
+      type: 'stream-part',
+      runId: produced.runId,
+      streamId: produced.streamId,
+      part,
+      sourceId: produced.sourceId,
+      ...(produced.generation === undefined ? {} : { generation: produced.generation }),
+      producedAt: produced.producedAt ?? getChunkProducedAt(produced.part) ?? Date.now(),
+      // Kept until the whole run is trimmed, so a follower that joins mid-run still sees the run begin and its prompts.
+      ...(partType === 'start' || partType === 'tool-call-approval' || partType === 'tool-call-suspended'
+        ? { pinned: true }
+        : {}),
+    });
+  }
+
+  /** @internal Tell a produced stream's followers that the run parked, from the process that saved the suspension. */
+  async publishProducedRunSuspended(
+    pubsub: PubSub,
+    thread: ProducedThreadTarget,
+    run: { runId: string; streamId: string },
+  ): Promise<void> {
+    await this.#publishAndWait(pubsub, this.#threadKey(thread.resourceId, thread.threadId), {
+      type: 'run-suspended',
+      runId: run.runId,
+      streamId: run.streamId,
+    });
+  }
+
+  /**
+   * @internal End a produced stream for its followers, from the process that ended the run, and trim the run's output
+   * from the thread topic as the relay does when its run ends: at once when storage saved a successful run, otherwise
+   * after the delay that lets live followers finish reading.
+   * @param end.agent - The run's agent, whose memory decides whether a successful run's output is saved
+   */
+  async publishProducedEnd(
+    pubsub: PubSub,
+    thread: ProducedThreadTarget,
+    end: {
+      runId: string;
+      streamId: string;
+      status: string;
+      failure?: unknown;
+      agent?: Pick<Agent<any, any, any, any>, 'getMemory'>;
+      requestContext?: RequestContext;
+    },
+  ): Promise<void> {
+    const key = this.#threadKey(thread.resourceId, thread.threadId);
+    await this.#publishAndWait(pubsub, key, {
+      type: 'run-completed',
+      runId: end.runId,
+      streamId: end.streamId,
+      persisted: end.status === 'success',
+      status: end.status,
+      ...(end.status === 'failed' && end.failure !== undefined ? { failure: sanitizeBroadcastPart(end.failure) } : {}),
+    });
+    if (end.status !== 'success') {
+      this.#trimRunLater(pubsub, key, end.runId);
+      return;
+    }
+    let memory: unknown;
+    try {
+      memory = await end.agent?.getMemory?.({ requestContext: end.requestContext });
+    } catch {
+      // Without a readable memory the output may be all live followers have; it goes after the delay instead.
+    }
+    if (memory) await this.#trimRun(pubsub, key, end.runId).catch(() => {});
+    else this.#trimRunLater(pubsub, key, end.runId);
   }
 
   async #publishRunSuspended(
