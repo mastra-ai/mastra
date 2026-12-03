@@ -7,8 +7,10 @@ import { ComposerAttachments as ChatComposerAttachments } from './attachments/at
 import { ComposerAttachmentsProvider, useComposerAttachments } from './attachments/composer-attachments';
 import { ComposerFileDrop } from './attachments/composer-file-drop';
 import { BracketOverlay } from './bracket-overlay';
-import { ComposerModelNotices, ComposerModelPicker } from './composer-model';
+import { pickedModelNotice } from './composer-model';
 import type { AgentChatModel } from './composer-model';
+import { ComposerModelNotices } from './composer-model-notices';
+import { ComposerModelPicker } from './composer-model-picker';
 import { FallbackThreadInputProvider, useAgentChatFeatures, useResolvedThreadInput } from './features';
 import type { AgentChatFeatures, AgentChatSlots } from './features';
 import { SuggestedPromptList } from './suggested-prompt-list';
@@ -491,7 +493,9 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
                 }}
                 disabled={inputDisabled}
               />
-              {showModelSwitcher && features.model ? <ComposerModelNotices model={features.model} /> : null}
+              {showModelSwitcher && features.model && !features.model.loading ? (
+                <ComposerModelNotices warning={features.model.warning} notice={pickedModelNotice(features.model)} />
+              ) : null}
               <ComposerActions>
                 <ComposerActionRow
                   canExecute={canExecuteAgent}

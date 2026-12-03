@@ -22,13 +22,8 @@ export function useComposerModel(): AgentChatModel | undefined {
   const fullProviderId = resolveProviderId(provider);
   const picked = cleanProviderId(provider);
 
-  const stale =
-    Boolean(picked && model) &&
-    policy.active &&
-    policy.allowed !== undefined &&
-    !allowed.isLoading &&
-    !allowed.isError &&
-    !allowed.models.some(entry => cleanProviderId(entry.provider) === picked && entry.model === model);
+  const stale = isDisallowedModel({ provider: picked, model, policy, allowed });
+  const warning = modelWarning || (stale ? <StaleModelWarning provider={provider} model={model} /> : undefined);
 
   return {
     providers,
@@ -38,9 +33,27 @@ export function useComposerModel(): AgentChatModel | undefined {
     reset: resetModel && { label: "Reset to the agent's model", onClick: resetModel },
     loading: isLoading,
     lockedLabel: policy.active && policy.pickerVisible === false ? lockedLabel(provider, model) : undefined,
-    warning: modelWarning || (stale ? <StaleModelWarning provider={provider} model={model} /> : undefined),
+    warning,
   };
 }
 
 const lockedLabel = (provider: string, model: string) =>
   provider && model ? `${provider}/${model}` : 'Locked by admin';
+
+/** An admin's model policy no longer allows the picked model. Unknown until the allowed models load. */
+function isDisallowedModel({
+  provider,
+  model,
+  policy,
+  allowed,
+}: {
+  provider: string;
+  model: string;
+  policy: ReturnType<typeof useBuilderModelPolicy>;
+  allowed: ReturnType<typeof useAgentBuilderAllowedModels>;
+}) {
+  if (!provider || !model) return false;
+  if (!policy.active || policy.allowed === undefined) return false;
+  if (allowed.isLoading || allowed.isError) return false;
+  return !allowed.models.some(entry => cleanProviderId(entry.provider) === provider && entry.model === model);
+}
