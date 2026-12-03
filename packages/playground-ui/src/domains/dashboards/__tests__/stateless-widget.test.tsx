@@ -318,7 +318,7 @@ describe('StatelessWidget on its own', () => {
       />,
     );
     expect(within(container).getByText('Breakdown')).toBeDefined();
-    expect(container.querySelector('[data-variant="pulse"]')).not.toBeNull();
+    expect(within(container).getByRole('status', { name: 'Loading table' })).toBeDefined();
   });
 
   it('renders nothing when the server has no aggregates for it', () => {
