@@ -13,6 +13,7 @@
 <DashboardRenderer definition={definition} scope="project" onDrilldown={openDrilldown} />;
 
 // After
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { useDashboardResults } from '@mastra/react/hooks/dashboards';
 
@@ -25,6 +26,7 @@ function Widget({ env, ...props }) {
     <StatelessWidget
       {...props}
       env={env}
+      sessionExpired={<SessionExpired />}
       discovered={discovered.results}
       results={sent.results}
       onRetry={() => {

@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
+import { Button } from '@/ds/components/Button';
 import { Spinner } from '@/ds/components/Spinner';
+import { Txt } from '@/ds/components/Txt';
 
 const PREFETCH_MARGIN = '100% 0px';
 
@@ -12,17 +14,25 @@ function scrollParent(node: HTMLElement) {
 }
 
 export interface LogViewPageEdgeProps {
-  /** `LogViewPageLoading` while the next page loads; the edge keeps its place and height either way. */
+  /**
+   * `LogViewPageLoading` while the next page loads, `LogViewPageError` once it failed; the edge keeps its
+   * place and height either way.
+   */
   children?: ReactNode;
+  /** Called when the edge comes into view, and again on each render while it stays in view. */
   onVisible: () => void;
+  /** Called when the edge is out of view. */
+  onHidden: () => void;
 }
 
-export function LogViewPageEdge({ children, onVisible }: LogViewPageEdgeProps) {
+export function LogViewPageEdge({ children, onVisible, onHidden }: LogViewPageEdgeProps) {
   const observe = (node: HTMLDivElement | null) => {
     if (!node) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry?.isIntersecting) onVisible();
+        if (!entry) return;
+        if (entry.isIntersecting) onVisible();
+        else onHidden();
       },
       { root: scrollParent(node), rootMargin: PREFETCH_MARGIN },
     );
@@ -49,5 +59,26 @@ export function LogViewPageLoading({ label }: LogViewPageLoadingProps) {
       <Spinner size="sm" aria-hidden className="text-muted-foreground" />
       <span className="sr-only">{label}</span>
     </>
+  );
+}
+
+export interface LogViewPageErrorProps {
+  /** What failed, e.g. `Couldn't load older logs`. */
+  label: string;
+  /** Asks for the page again. */
+  onRetry: () => void;
+}
+
+/** The page edge once the next page failed. The list asks for it again from Retry, or once the edge comes back into view. */
+export function LogViewPageError({ label, onRetry }: LogViewPageErrorProps) {
+  return (
+    <span className="flex items-center gap-2">
+      <Txt as="span" variant="body-sm" tone="muted">
+        {label}
+      </Txt>
+      <Button size="sm" variant="ghost" onClick={onRetry}>
+        Retry
+      </Button>
+    </span>
   );
 }

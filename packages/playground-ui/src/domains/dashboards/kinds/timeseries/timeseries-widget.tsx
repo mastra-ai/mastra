@@ -81,7 +81,6 @@ function TimeseriesView({
   );
   const { options } = view;
   const sent = results.filter(r => r !== undefined);
-  const hasTraceQueries = view.queries.some(q => q.source === 'traceAggregate' || q.source === 'spanAggregate');
   const onClick = useDrilldown(widget, view, onDrilldown);
 
   const isLoading = sent.some(r => r.isLoading);
@@ -134,11 +133,7 @@ function TimeseriesView({
     return (
       <CardUpdating updating={false}>
         <ChartCard {...layout}>
-          {hasTraceQueries ? (
-            <ChartCardError error={failed[0]?.error} onRetry={onRetry} sessionExpired={sessionExpired} />
-          ) : (
-            <ChartCardError />
-          )}
+          <ChartCardError error={failed[0]?.error} onRetry={onRetry} sessionExpired={sessionExpired} />
         </ChartCard>
       </CardUpdating>
     );

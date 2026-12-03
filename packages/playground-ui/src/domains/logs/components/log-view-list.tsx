@@ -24,7 +24,9 @@ export interface LogViewListProps<T extends LogViewLine = LogRecord> {
   timeFractionDigits?: FractionDigits;
   /**
    * Loads the next page (e.g. the infinite query's `fetchNextPage`). The list calls it when the next end scrolls
-   * into view and shows a spinner there until the promise settles.
+   * into view and shows a spinner there until the promise settles. A page whose promise rejects, or resolves
+   * with `isError` as `fetchNextPage` does, failed: the list asks for it again only from its Retry button, or
+   * once that end scrolls out of view and back.
    */
   onFetchNextPage?: () => Promise<unknown>;
   ref?: Ref<LogViewListHandle>;

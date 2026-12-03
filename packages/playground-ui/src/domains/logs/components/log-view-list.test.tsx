@@ -66,10 +66,10 @@ class TestIntersectionObserver implements IntersectionObserver {
   takeRecords() {
     return [];
   }
-  intersect() {
+  intersect(isIntersecting = true) {
     const entries = this.targets.map(target => ({
       target,
-      isIntersecting: true,
+      isIntersecting,
       intersectionRatio: 1,
       time: 0,
       boundingClientRect: new DOMRect(),
@@ -81,9 +81,14 @@ class TestIntersectionObserver implements IntersectionObserver {
 }
 
 const scrollPageEdgeIntoView = () => act(() => observers.forEach(observer => observer.intersect()));
+const scrollPageEdgeOutOfView = () => act(() => observers.forEach(observer => observer.intersect(false)));
 
 /** A page that loads at once. */
 const loadedPage = () => Promise.resolve();
+/** A page the server failed to load. */
+const failedPage = () => Promise.reject(new Error('store down'));
+/** A page that failed as React Query's `fetchNextPage` reports it: resolved, with `isError`. */
+const failedQueryPage = () => Promise.resolve({ isError: true, error: new Error('store down') });
 /** A page that is still loading. */
 const pendingPage = () => new Promise<never>(() => {});
 /** A page that loads when the test says so. */
@@ -297,6 +302,56 @@ describe('LogViewList', () => {
       await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading older logs'));
       const lastLine = screen.getByRole('button', { name: /Process.Start stream ended/ });
       expect(lastLine.compareDocumentPosition(screen.getByRole('status'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+
+    describe('when an older page fails', () => {
+      it('says so and does not ask again on its own while the bottom stays in view', async () => {
+        const onFetchNextPage = vi.fn(failedPage);
+        render(<LogViewList {...props} onFetchNextPage={onFetchNextPage} />);
+
+        scrollPageEdgeIntoView();
+        expect(await screen.findByText("Couldn't load older logs")).toBeDefined();
+
+        // A new observer reports the bottom as still in view.
+        scrollPageEdgeIntoView();
+        expect(onFetchNextPage).toHaveBeenCalledOnce();
+      });
+
+      it('stops the same way when the page fails as React Query reports it', async () => {
+        const onFetchNextPage = vi.fn(failedQueryPage);
+        render(<LogViewList {...props} onFetchNextPage={onFetchNextPage} />);
+
+        scrollPageEdgeIntoView();
+        expect(await screen.findByText("Couldn't load older logs")).toBeDefined();
+
+        scrollPageEdgeIntoView();
+        expect(onFetchNextPage).toHaveBeenCalledOnce();
+      });
+
+      it('asks again from Retry', async () => {
+        const onFetchNextPage = vi.fn(failedPage);
+        render(<LogViewList {...props} onFetchNextPage={onFetchNextPage} />);
+        scrollPageEdgeIntoView();
+        await screen.findByText("Couldn't load older logs");
+
+        onFetchNextPage.mockImplementation(loadedPage);
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+        await waitFor(() => expect(screen.queryByText("Couldn't load older logs")).toBeNull());
+        expect(onFetchNextPage).toHaveBeenCalledTimes(2);
+      });
+
+      it('asks again once the bottom scrolls out of view and back', async () => {
+        const onFetchNextPage = vi.fn(failedPage);
+        render(<LogViewList {...props} onFetchNextPage={onFetchNextPage} />);
+        scrollPageEdgeIntoView();
+        await screen.findByText("Couldn't load older logs");
+
+        scrollPageEdgeOutOfView();
+        scrollPageEdgeIntoView();
+
+        expect(onFetchNextPage).toHaveBeenCalledTimes(2);
+      });
     });
   });
 

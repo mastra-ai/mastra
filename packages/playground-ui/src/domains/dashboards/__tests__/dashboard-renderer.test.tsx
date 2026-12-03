@@ -360,6 +360,38 @@ describe('DashboardRenderer', () => {
       expect(within(widget).queryByRole('button', { name: 'Retry' })).toBeNull();
     });
 
+    it("shows the host's way back in when a metrics-only chart's session expired", async () => {
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/metrics/:operation`, () =>
+          HttpResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+        ),
+      );
+      const { container } = renderDashboard(definition(agentRunsWidget));
+      const widget = cell(container, agentRunsWidget.id);
+      expect(await within(widget).findByText('Session Expired', undefined, { timeout: 5000 })).toBeDefined();
+      expect(within(widget).queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+
+    it('loads a metrics-only chart again when Retry succeeds', async () => {
+      let failing = true;
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/metrics/:operation`, () =>
+          failing ? HttpResponse.json({ error: 'Failed to query metrics' }, { status: 500 }) : undefined,
+        ),
+      );
+      const { container } = renderDashboard(definition(agentRunsWidget));
+      const widget = cell(container, agentRunsWidget.id);
+      const retry = await within(widget).findByRole('button', { name: 'Retry' }, { timeout: 5000 });
+
+      failing = false;
+      fireEvent.click(retry);
+
+      await waitFor(() =>
+        expect(within(widget).queryByText("Couldn't load this data. Try again in a moment.")).toBeNull(),
+      );
+      expect(within(widget).queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+
     it('renders a widget that threw again once the page filters change', () => {
       const page = (environment?: string) => (
         <MetricsProvider
