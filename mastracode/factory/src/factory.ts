@@ -1383,6 +1383,7 @@ export class MastraFactory {
         projects: factoryProjectsStorage,
         auth: routeAuth,
         intake: intakeStorage,
+        ...(workItemsStorage ? { workItems: workItemsStorage } : {}),
         ...(integrationSourceControl ? { sourceControl: integrationSourceControl } : {}),
         channels: () => this.#prepared?.base.controller.getChannels(),
       });

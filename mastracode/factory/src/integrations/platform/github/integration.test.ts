@@ -844,6 +844,124 @@ describe('PlatformGithubIntegration', () => {
     },
   );
 
+  it.each([
+    ['execute_command', 'distinct', false],
+    ['execute_command', 'same-user', false],
+    ['execute_command', 'same-login', false],
+    ['execute_command', 'unlinked', false],
+    ['source_control_create_change_request', 'distinct', false],
+    ['source_control_create_change_request', 'unlinked', false],
+    ['execute_command', 'distinct', true],
+    ['source_control_create_change_request', 'distinct', true],
+  ])('adds the card creator alongside the starter (%s, %s, delegated=%s)', async (toolName, identity, delegated) => {
+    const seed = await createPlatformStorageForTests();
+    const sourceControl = seed.sourceControl.forIntegration('github');
+    const userId = delegated ? 'slack-requester' : 'credential-owner';
+    const project = await seed.projects.create({ orgId: 'org-1', userId, input: { name: 'App' } });
+    const installation = await sourceControl.installations.upsert({
+      orgId: 'org-1',
+      connectedByUserId: userId,
+      externalId: '7',
+    });
+    const repository = await sourceControl.repositories.upsert({
+      orgId: 'org-1',
+      input: {
+        installationId: installation.id,
+        externalId: '101',
+        slug: 'acme/app',
+        defaultBranch: 'main',
+      },
+    });
+    const connection = await sourceControl.connections.create({
+      orgId: 'org-1',
+      factoryProjectId: project.id,
+      installationId: installation.id,
+      createdByUserId: userId,
+    });
+    const link = await sourceControl.projectRepositories.link({
+      orgId: 'org-1',
+      connectionId: connection.id,
+      repositoryId: repository.id,
+    });
+    await sourceControl.sessions.create({
+      sessionId: 'session-1',
+      projectRepositoryId: link.id,
+      factoryProjectId: project.id,
+      orgId: 'org-1',
+      userId,
+      branch: 'feat/intake',
+      baseBranch: 'main',
+    });
+    await seed.workItems.prepareRunStart({
+      orgId: 'org-1',
+      userId: identity === 'same-user' ? 'slack-requester' : 'card-creator',
+      factoryProjectId: project.id,
+      workItem: { input: { title: 'Requested change', stages: ['build'], sessions: {} } },
+      role: 'work',
+      session: { sessionId: 'session-1', branch: 'feat/intake', threadId: 'thread-1' },
+      resourceId: project.id,
+      kickoffKey: 'kickoff-1',
+      kickoffMessage: null,
+    });
+    const assigned = new Set(['existing', ...(toolName === 'source_control_create_change_request' ? ['GRACE'] : [])]);
+    const assignments: unknown[] = [];
+    const lookups: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/user-connection?')) {
+        lookups.push(url);
+        const creator = url.endsWith('userId=card-creator');
+        return json({
+          connected: !(creator && identity === 'unlinked'),
+          githubUsername: creator && identity !== 'same-login' ? 'ada' : 'GRACE',
+        });
+      }
+      if (url.endsWith('/token')) return json({ token: 'installation-token' });
+      if (url.endsWith('/issues/34/assignees')) {
+        const body = JSON.parse(String(init?.body));
+        assignments.push(body);
+        for (const login of body.assignees) assigned.add(login);
+        return json({ assignees: [...assigned].map(login => ({ login })) });
+      }
+      if (url.endsWith('/pulls/34')) return json(pullRequest);
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const integration = createIntegration(fetchImpl);
+    integration.initialize?.({ storage: seed.integrations.forIntegration('github'), workItems: seed.workItems });
+    integration.versionControl.initialize({ storage: sourceControl });
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: userId, organizationId: 'org-1' });
+    if (!delegated) requestContext.set('mastra__factorySlackSender', { userId: 'slack-requester', orgId: 'org-1' });
+    requestContext.set('controller', {
+      sessionId: 'session-1',
+      threadId: 'thread-1',
+      resourceId: project.id,
+      session: { id: 'session-1', ownerId: userId, modeId: 'build' },
+      getState: () => ({ factoryProjectId: project.id }),
+    });
+    await integration.postToolObserver({
+      toolContext: {
+        toolName,
+        input: { command: 'gh pr create --title "Slack request" --body "Done"' },
+        output:
+          toolName === 'execute_command' ? { exitCode: 0, stdout: pullRequest.htmlUrl } : { url: pullRequest.htmlUrl },
+      },
+      requestContext,
+    });
+    const ids = toolName === 'execute_command' ? ['slack-requester'] : [];
+    ids.push(identity === 'same-user' ? 'slack-requester' : 'card-creator');
+    expect(lookups).toEqual(
+      [...new Set(ids)].map(id => 'https://platform.example.com/v1/server/github-app/user-connection?userId=' + id),
+    );
+    const expected = toolName === 'execute_command' ? ['GRACE'] : [];
+    if (identity === 'distinct') expected.push('ada');
+    expect(assignments).toEqual(expected.length ? [{ assignees: expected }] : []);
+    expect([...assigned]).toEqual(['existing', 'GRACE', ...(identity === 'distinct' ? ['ada'] : [])]);
+    expect(await sourceControl.sessionRepositories.listBySession({ sessionId: 'session-1' })).toEqual([
+      expect.objectContaining({ changeRequestId: '34', projectRepositoryId: link.id }),
+    ]);
+  });
+
   it('does not claim an assignment when GitHub silently ignores the requested user', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async input => {
       const url = String(input);

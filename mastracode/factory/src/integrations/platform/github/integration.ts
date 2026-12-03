@@ -45,6 +45,7 @@ import type {
   VersionControl,
 } from '../../../capabilities/version-control.js';
 import { loose } from '../../../routes/route.js';
+import { findSessionRunBinding } from '../../../rules/binding-context.js';
 import { slackPullRequestRequester } from '../../../session/pull-request-assignees.js';
 import type { IntegrationStorageHandle } from '../../../storage/domains/integrations/base.js';
 import type {
@@ -287,6 +288,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   readonly #issueReconcileIntervalMs: number | undefined;
   readonly #pullRequestDiscoveryIntervalMs: number | undefined;
   #storage: SourceControlStorageHandle | undefined;
+  #workItems: Parameters<NonNullable<FactoryIntegration['initialize']>>[0]['workItems'];
   #integrationStorage: GithubSubscriptionStorage | undefined;
   #ingestFactoryEvent: ReturnType<typeof attachGithubRules>;
   /** installationId → cached repository listing (TTL-bounded). */
@@ -744,7 +746,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     };
   }
 
-  initialize({ storage }: { storage: IntegrationStorageHandle }): void {
+  initialize({
+    storage,
+    workItems,
+  }: {
+    storage: IntegrationStorageHandle;
+    workItems?: Parameters<NonNullable<FactoryIntegration['initialize']>>[0]['workItems'];
+  }): void {
+    this.#workItems = workItems;
     this.#integrationStorage = storage as unknown as GithubSubscriptionStorage;
     logPlatformBootInfo('Platform GitHub integration initialized', {
       endpointHost: this.#endpointHost,
@@ -1235,20 +1244,28 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       'auto-gh-pr-create',
       this as unknown as GithubIntegration,
       async target => {
+        if (parseConfirmedCreatedPullRequest(toolContext) !== pullRequestUrl) return;
         const requester = slackPullRequestRequester(requestContext);
-        if (
-          toolContext.toolName !== 'execute_command' ||
-          !requester ||
-          parseConfirmedCreatedPullRequest(toolContext) !== pullRequestUrl
-        )
-          return;
+        const userIds = toolContext.toolName === 'execute_command' && requester ? [requester.userId] : [];
+        try {
+          const binding = this.#workItems && (await findSessionRunBinding(requestContext, this.#workItems));
+          if (binding && this.#workItems) {
+            const item = await this.#workItems.get({ orgId: binding.orgId, id: binding.workItemId });
+            if (item?.factoryProjectId === binding.factoryProjectId) userIds.push(item.createdBy);
+          }
+        } catch (error) {
+          logPlatformWarn('Failed to resolve the work-item creator for PR assignment', {
+            url: pullRequestUrl,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         await this.#assignPullRequest(
           {
             connection: { type: 'app-installation', installationId: Number(target.installation.externalId) },
             sourceId: target.repository.slug,
           },
           target.number,
-          requester.userId,
+          userIds,
           pullRequestUrl,
         );
       },
@@ -1584,7 +1601,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const assignees = await this.#assignPullRequest(
       input,
       result.number,
-      input.assigneeUserId ?? input.actingUserId,
+      [input.assigneeUserId ?? input.actingUserId].filter((id): id is string => Boolean(id)),
       created.url,
     );
     if (assignees) created.assignees = assignees;
@@ -1594,39 +1611,42 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   async #assignPullRequest(
     input: Pick<CreatePullRequestInput, 'connection' | 'sourceId'>,
     number: number,
-    userId: string | undefined,
+    userIds: string[],
     url: string,
   ) {
-    if (userId && input.connection.type === 'app-installation') {
-      try {
+    if (userIds.length === 0 || input.connection.type !== 'app-installation') return;
+    try {
+      const logins = new Map<string, string>();
+      for (const userId of new Set(userIds)) {
         const user = await this.#fetchUserConnection(userId);
-        const login = user.githubUsername;
-        if (user.connected && login) {
-          const { owner, repo } = splitRepository(input.sourceId);
-          const { token } = await this.#client.request<{ token: string }>(
-            'POST',
-            `${API_PREFIX}/github-app/installations/${input.connection.installationId}/token`,
-            { body: { repositories: [repo], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-          );
-          const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
-          const { data } = await octokit.issues.addAssignees({
-            owner,
-            repo,
-            issue_number: number,
-            assignees: [login],
-          });
-          if (!data.assignees?.some(assignee => assignee.login?.toLowerCase() === login.toLowerCase())) {
-            logPlatformWarn('GitHub did not assign the PR opener', { url, login });
-          } else {
-            return data.assignees.flatMap(assignee => (assignee.login ? [assignee.login] : []));
-          }
-        }
-      } catch (error) {
-        logPlatformWarn('Failed to assign the PR opener', {
-          url,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        if (user.connected && user.githubUsername) logins.set(user.githubUsername.toLowerCase(), user.githubUsername);
       }
+      if (logins.size === 0) return;
+      const { owner, repo } = splitRepository(input.sourceId);
+      const { token } = await this.#client.request<{ token: string }>(
+        'POST',
+        `${API_PREFIX}/github-app/installations/${input.connection.installationId}/token`,
+        { body: { repositories: [repo], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
+      );
+      const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
+      const { data } = await octokit.issues.addAssignees({
+        owner,
+        repo,
+        issue_number: number,
+        assignees: [...logins.values()],
+      });
+      const assigned = data.assignees?.flatMap(assignee => (assignee.login ? [assignee.login] : [])) ?? [];
+      for (const login of logins.values()) {
+        if (!assigned.some(assignee => assignee.toLowerCase() === login.toLowerCase())) {
+          logPlatformWarn('GitHub did not assign a requested PR assignee', { url, login });
+        }
+      }
+      return assigned;
+    } catch (error) {
+      logPlatformWarn('Failed to assign PR participants', {
+        url,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
