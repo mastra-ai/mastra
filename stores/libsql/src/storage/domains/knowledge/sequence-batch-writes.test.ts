@@ -67,6 +67,20 @@ const items = (n: number, label: string) =>
   }));
 
 describe('LibSQL sequence encoding', () => {
+  it.each(['sourceId', 'name'] as const)('refuses NUL in author.%s without changing the stored author', async field => {
+    const sequenceId = await sequence(`nul-author-${field}`);
+    const item = { ...items(1, 'author')[0]!, author: { sourceId: 'slack', name: 'Alex' } };
+    await store.sequences!.upsertItems({ sequenceId, items: [item] });
+    const results = await store.sequences!.upsertItems({
+      sequenceId,
+      refusals: 'report',
+      items: [{ ...item, author: { ...item.author, [field]: 'a\u0000b' } }, ...items(1, 'valid-author')],
+    });
+    expect(results.map(result => result.status)).toEqual(['refused', 'created']);
+    const stored = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(stored.items.find(row => row.externalId === item.externalId)?.author).toEqual(item.author);
+  });
+
   it('refuses NUL text without truncating it and keeps valid report-mode siblings', async () => {
     const sequenceId = await sequence('nul-report');
     const input = items(3, 'nul');

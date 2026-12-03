@@ -518,9 +518,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       const accepted: typeof input.items = [];
       let firstError: Error | undefined;
       for (const [index, item] of input.items.entries()) {
-        const field = Object.entries(item).find(
-          ([, value]) => typeof value === 'string' && value.includes('\u0000'),
-        )?.[0];
+        const field = Object.entries({
+          ...item,
+          'author.sourceId': item.author?.sourceId,
+          'author.name': item.author?.name,
+        }).find(([, value]) => typeof value === 'string' && value.includes('\u0000'))?.[0];
         if (field) {
           const error = new KnowledgeSequenceItemInvalidError(field, 'must not contain a NUL byte.');
           if (input.refusals !== 'report') {
