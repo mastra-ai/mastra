@@ -865,6 +865,12 @@ describe.each([
           t.flight!(() => [t.none(insert, [1]), t.one('SELECT 1 AS n').then(() => null)], { commit: true }),
       },
       {
+        refusal: 'a savepoint inside the flight',
+        message: /savepoint cannot run while a flight is open/,
+        run: (t: TxClient) =>
+          t.flight!(() => [t.none(insert, [1]), savepointOf(t)('inside', () => t.none(insert, [2]))]),
+      },
+      {
         refusal: 'a nested flight',
         message: /another flight on the same transaction is open/,
         run: (t: TxClient) => t.flight!(() => [t.flight!(() => []), t.none(insert, [1])]),

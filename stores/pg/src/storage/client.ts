@@ -714,7 +714,9 @@ export class TransactionClient implements TxClient {
    */
   async savepoint<T>(name: string, callback: () => Promise<T>): Promise<T> {
     // drain() waits for the open flight, which would wait for this savepoint.
-    if (this.#flight) throw new Error('A savepoint cannot run while a flight is open on the same transaction.');
+    if (this.#flight) {
+      throw this.#refuse(new Error('A savepoint cannot run while a flight is open on the same transaction.'));
+    }
     this.#openSavepoints++;
     try {
       await this.drain();
