@@ -1429,6 +1429,39 @@ describe('terminal errors published outside a step', () => {
   }, 60_000);
 });
 
+describe('a recovery that fails', () => {
+  // The recovering process registered a new stream and then could not dispatch the run: no worker will end it.
+  it('ends the stream it opened with the error, once', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const crashed = await c.boot('crashed', { workers: true, hang: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    const { runId } = await startRun(crashed.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    crashed.kill();
+    const recoverer = await c.boot('recoverer', { workers: true });
+    recoverer.connection.failPublish = topic => topic === 'workflows';
+
+    // The crashed process's claim must lapse first; the recovery then fails at its dispatch.
+    await vi
+      .waitFor(() => recoverer.agent.recover(runId), { timeout: 20_000, interval: 50 })
+      .then(
+        recovered => drain(recovered as { fullStream: AsyncIterable<any> }).done,
+        () => undefined,
+      );
+    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+    const registration = c
+      .threadEvents()
+      .find(event => event.type === 'run-registered' && event.process === 'recoverer')!;
+    expect(registration.data.mode).toBe('produced');
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed');
+    expect(ends.map(event => [event.process, event.data.streamId, event.data.status])).toEqual([
+      ['recoverer', registration.data.streamId, 'failed'],
+    ]);
+    expect(follower.types().filter(type => type === 'error')).toHaveLength(1);
+  }, 60_000);
+});
+
 describe('recovery superseding an execution that stalled', () => {
   // The stalled execution wakes up after another process recovered the run under a later claim. Its writes carry the
   // claim it lost, so they are refused, and followers get the recovered run once.
