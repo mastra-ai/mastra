@@ -64,6 +64,12 @@ class ProcessConnection extends LeasingBrokerConnection {
     return super.publish(topic, copy, options);
   }
 
+  /** Release a lease, and record it as a `lease-release` of the key, in order with this process's publishes. */
+  override releaseLease(key: string, owner: string) {
+    this.published.push({ process: this.name, topic: 'lease', type: 'lease-release', data: { key, owner } });
+    return super.releaseLease(key, owner);
+  }
+
   /** Deliver through `holdDelivery` when the test set it. */
   override subscribe(topic: string, cb: any, options?: any) {
     const deliver = async (event: Event, ack?: () => Promise<void>) => {
@@ -395,6 +401,21 @@ async function expectEnds(c: Awaited<ReturnType<typeof cluster>>, ends: Array<[s
 }
 
 /**
+ * Expect the worker's end of the stream to reach the broker before the worker releases the thread lease: a follower
+ * must not find the thread free while the run it reads still looks live.
+ */
+async function expectEndBeforeThreadRelease(c: Awaited<ReturnType<typeof cluster>>) {
+  const release = () =>
+    c.published.findIndex(
+      event => event.type === 'lease-release' && event.process === 'worker' && event.data.key.includes(c.threadId),
+    );
+  await waitFor(() => expect(release()).toBeGreaterThan(-1));
+  const end = c.published.findIndex(event => event.type === 'run-completed' && event.process === 'worker');
+  expect(end).toBeGreaterThan(-1);
+  expect(end).toBeLessThan(release());
+}
+
+/**
  * Expect every part a producer wrote to the thread to reach the broker before the run-stream event it came from:
  * a reader of the run stream that then reads the thread finds the part there. Counted per part type, since the run
  * stream also carries events no thread part comes from.
@@ -481,6 +502,7 @@ describe('a produced run whose starting process is gone', () => {
     expect(follower.toolCalls()).toEqual(['call-inspect-0']);
     expect(follower.texts()).toEqual([ANSWER]);
     expectThreadPartsFirst(c, runId);
+    await expectEndBeforeThreadRelease(c);
   }, 60_000);
 
   // The 2026-12-02 beta case: the starting process exited near the start, and the run went on to make 30 more tool
@@ -1487,17 +1509,23 @@ describe('what followers of a produced run receive', () => {
     await c.boot('worker', { workers: true });
     const session = await c.boot('session', { workers: false });
     const follower = await follow(session.agent, c.threadId);
+    // The starting process's followers read its local copy of the run, which its sanitizer cleans instead.
+    const local = await follow(api.agent, c.threadId);
     c.openTools();
 
     // Stopped by maxSteps after the first tool call, so the finish carries why the loop stopped.
     const { reader } = await startRun(api.agent, c.threadId, { maxSteps: 1 });
     await reader.done;
     await waitFor(() => expect(follower.statuses().length).toBe(1));
+    await waitFor(() => expect(local.statuses().length).toBe(1));
     for (const part of follower.parts) expect(part).not.toHaveProperty('index');
-    const stepFinish = follower.parts.find(part => part.type === 'step-finish');
-    expect(stepFinish.payload).not.toHaveProperty('_durableResponseMessagesDiff');
-    expect(stepFinish.payload).not.toHaveProperty('_durableResponseMessages');
-    expect(stepFinish.payload.output.usage).toMatchObject({ totalTokens: 15 });
+    // Both copies keep `_durableStepContent`, as the reader's own step-finish does.
+    for (const [where, parts] of Object.entries({ remote: follower.parts, local: local.parts })) {
+      const stepFinish = parts.find(part => part.type === 'step-finish');
+      const messageKeys = Object.keys(stepFinish.payload).filter(key => key.startsWith('_durableResponseMessages'));
+      expect({ where, messageKeys }).toEqual({ where, messageKeys: [] });
+      expect(stepFinish.payload.output.usage).toMatchObject({ totalTokens: 15 });
+    }
     const finish = follower.parts.find(part => part.type === 'finish');
     expect(finish.payload.stopCause).toBeDefined();
   }, 60_000);
