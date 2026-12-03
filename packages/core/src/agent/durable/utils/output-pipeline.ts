@@ -170,16 +170,17 @@ export async function hasRunEndedInStorage(mastra: Mastra | undefined, runId: st
 }
 
 /**
- * The request context processors see for a run's chunk: the live one of the execution that owns the
- * entry, else the one a rebuild restored from the run's snapshot, else the step's.
+ * The request context processors see for a run's chunk: that of the step being executed, which carries
+ * the caller of its execution. The entry's own is the live one only while it belongs to that same
+ * execution; a context cached on the entry, rebuilt or left by an earlier caller (a resume in this
+ * process by someone else keeps the entry), is only a fallback for a step without one.
  */
 export function pipelineRequestContext(
   entry: RunRegistryEntry | undefined,
   runId: string,
   stepRequestContext: RequestContext | undefined,
 ): RequestContext | undefined {
-  if (entry?.requestContextRebuilt) return entry.requestContext;
-  return getLiveRunRequestContext(entry, runId, stepRequestContext) ?? stepRequestContext;
+  return getLiveRunRequestContext(entry, runId, stepRequestContext) ?? stepRequestContext ?? entry?.requestContext;
 }
 
 /**

@@ -20,6 +20,7 @@ import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { OutputProcessor } from '../../../processors';
 import { FLUSH_HELD_PARTS_KEY, REPROCESS_PART_KEY } from '../../../processors/stream-reprocess';
+import { RequestContext } from '../../../request-context';
 import { WorkflowsInMemory } from '../../../storage/domains/workflows/inmemory';
 import { InMemoryStore } from '../../../storage/mock';
 import type { ChunkType } from '../../../stream/types';
@@ -786,6 +787,50 @@ describe('the goal step on a worker that executed no other step of the run', () 
   }, 30_000);
 });
 
+describe('the goal step after a resume by another caller in the same process', () => {
+  // A context cached on the run's entry belongs to whoever filled it; a processor must see the caller
+  // of the execution it runs for. The resume refreshes this process's entry.
+  it("gives its processors the resuming caller's request context", async () => {
+    const callers: unknown[] = [];
+    const firstCaller = new RequestContext();
+    firstCaller.set('caller', 'first');
+    const secondCaller = new RequestContext();
+    secondCaller.set('caller', 'second');
+    const { events, agent, runId } = await runInProcess(
+      ({ storage }) => ({
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'It is Paris.' }),
+        tools: { lookup },
+        memory: new MockMemory({ storage }),
+        goal: passingGoal(),
+        outputProcessors: [
+          {
+            id: 'records-the-caller',
+            processDataParts: true,
+            processOutputStream: async ({ part, requestContext }) => {
+              if (part.type === 'data-signal' && JSON.stringify(part).includes('goal-judge')) {
+                callers.push(requestContext?.get('caller'));
+              }
+              return part;
+            },
+          } satisfies OutputProcessor,
+        ],
+      }),
+      { memory: THREAD, requireToolApproval: true, requestContext: firstCaller },
+      { read: false, before: setObjective },
+    );
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.SUSPENDED)).toBe(true));
+    const resumed: any = await vi.waitFor(() =>
+      (agent as any).approveToolCall({ runId, toolCallId: 'call-1', requestContext: secondCaller }),
+    );
+    for await (const _chunk of (resumed.output ?? resumed).fullStream) {
+      // drain
+    }
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.FINISH)).toBe(true));
+
+    expect(callers).toEqual(['second']);
+  }, 30_000);
+});
+
 /** An output processor that records every chunk it sees, per instance, data parts included. */
 function counting(seen: Array<{ host: string; type: string }>, host: string, hooks: Partial<OutputProcessor> = {}) {
   return {
@@ -1084,6 +1129,7 @@ function backgroundLookup(
  * @param streamOptions - Options of the call
  * @param read - False to return without reading the run, for a run that parks
  * @param onTaskComplete - Mastra's hook for a finished background task
+ * @param before - Runs on the agent before the run starts (an objective to judge)
  * @returns Every event of the run stream in order, `FINISH` included, and what the caller read
  */
 async function runInProcess(
@@ -1094,7 +1140,11 @@ async function runInProcess(
     getMastra: () => Mastra;
   }) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
   streamOptions: Record<string, unknown> = {},
-  { read = true, onTaskComplete }: { read?: boolean; onTaskComplete?: () => void } = {},
+  {
+    read = true,
+    onTaskComplete,
+    before,
+  }: { read?: boolean; onTaskComplete?: () => void; before?: (agent: any) => Promise<void> } = {},
 ) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
@@ -1122,6 +1172,7 @@ async function runInProcess(
     events.push(event as unknown as AgentStreamEvent<any>);
   });
   const agentA = mastra.getAgent('final-chunks-agent');
+  await before?.(agentA);
   const output = await agentA.stream('Answer.', { runId, maxSteps: 3, ...streamOptions });
   const chunks: ChunkType<any>[] = [];
   if (!read) return { events, chunks, full: undefined, runId, storage, agent: agentA };
