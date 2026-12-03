@@ -52,6 +52,7 @@ import type {
   DurableAgenticWorkflowInput,
   DurableToolCallInput,
 } from './types';
+import { readRunThread } from './utils/run-thread';
 import {
   createDurableAgenticWorkflow,
   defaultShouldPersistSnapshot,
@@ -105,6 +106,17 @@ export interface InheritedExecutionOptions {
   eagerToolExecution?: boolean;
   stopWhen?: unknown;
 }
+
+const WORKFLOW_INPUT_ERROR_IDS = {
+  resume: {
+    invalidSnapshot: 'DURABLE_AGENT_RESUME_INVALID_SNAPSHOT',
+    agentMismatch: 'DURABLE_AGENT_RESUME_AGENT_MISMATCH',
+  },
+  recover: {
+    invalidSnapshot: 'DURABLE_AGENT_RECOVER_INVALID_SNAPSHOT',
+    agentMismatch: 'DURABLE_AGENT_RECOVER_AGENT_MISMATCH',
+  },
+} as const;
 
 export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   #workflow: DurableWorkflow | null = null;
@@ -458,12 +470,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   untrackedRunLiveness(runId: string, workflowInput: DurableAgenticWorkflowInput) {
-    const memoryInfo = (
-      workflowInput.messageListState as { memoryInfo?: { threadId?: string; resourceId?: string } } | undefined
-    )?.memoryInfo;
-    const threadId = workflowInput.state?.threadId ?? memoryInfo?.threadId;
+    const { threadId, resourceId } = readRunThread(workflowInput);
     if (!threadId) return undefined;
-    const resourceId = workflowInput.state?.resourceId ?? memoryInfo?.resourceId;
     return {
       isLive: (threadPubSub: PubSub | undefined) =>
         agentThreadStreamRuntime.isRunHoldingThreadLease(threadPubSub, runId, threadId, resourceId),
@@ -876,6 +884,39 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     }
   }
 
+  /**
+   * Reads the durable-agent workflow input from a persisted snapshot and checks
+   * that `agent` owns the run. `method` picks the calling API's error ids.
+   */
+  readWorkflowInput(
+    snapshot: WorkflowRunState | undefined,
+    agent: { id: string; name: string },
+    runId: string,
+    method: 'resume' | 'recover',
+  ): DurableAgenticWorkflowInput {
+    const errorIds = WORKFLOW_INPUT_ERROR_IDS[method];
+    const input = snapshot?.context?.input as DurableAgenticWorkflowInput | undefined;
+    if (!input || input.__workflowKind !== 'durable-agent') {
+      throw new MastraError({
+        id: errorIds.invalidSnapshot,
+        domain: ErrorDomain.AGENT,
+        category: ErrorCategory.SYSTEM,
+        text: `DurableAgent "${agent.name}" ${method}(${runId}): persisted snapshot does not contain a durable-agent workflow input.`,
+        details: { agentName: agent.name, runId },
+      });
+    }
+    if (input.agentId !== agent.id) {
+      throw new MastraError({
+        id: errorIds.agentMismatch,
+        domain: ErrorDomain.AGENT,
+        category: ErrorCategory.USER,
+        text: `DurableAgent "${agent.name}" ${method}(${runId}): persisted run belongs to agent "${input.agentId}", not "${agent.id}".`,
+        details: { agentName: agent.name, runId, ownerAgentId: input.agentId },
+      });
+    }
+    return input;
+  }
+
   async loadRecoverableSnapshot(
     workflowsStore: WorkflowsStorage,
     runId: string,
@@ -920,26 +961,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         details: { agentName: agent.name, runId, snapshotStatus: snapshot.status },
       });
     }
-    const workflowInput = snapshot?.context?.input as DurableAgenticWorkflowInput | undefined;
-    if (!workflowInput || workflowInput.__workflowKind !== 'durable-agent') {
-      throw new MastraError({
-        id: 'DURABLE_AGENT_RECOVER_INVALID_SNAPSHOT',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.SYSTEM,
-        text: `DurableAgent "${agent.name}" recover(${runId}): persisted snapshot does not contain a durable-agent workflow input.`,
-        details: { agentName: agent.name, runId },
-      });
-    }
-
-    if (workflowInput.agentId !== agent.id) {
-      throw new MastraError({
-        id: 'DURABLE_AGENT_RECOVER_AGENT_MISMATCH',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.USER,
-        text: `DurableAgent "${agent.name}" recover(${runId}): persisted run belongs to agent "${workflowInput.agentId}", not "${agent.id}".`,
-        details: { agentName: agent.name, runId, ownerAgentId: workflowInput.agentId },
-      });
-    }
+    const workflowInput = this.readWorkflowInput(snapshot, agent, runId, 'recover');
 
     // Recovery re-drives the run with `restart()`, which the engine only accepts
     // for runs that were active when the process stopped (`running`/`waiting`, or
