@@ -9,6 +9,7 @@ import { toPersistedErrorIdentity } from '../../error';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
 import { InMemoryStore } from '../../storage';
+import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from './mock-model';
@@ -72,6 +73,23 @@ const delegation = () =>
     { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
   ]);
 
+/** A tool's own value with an error field: plain data shaped like a sub-agent's error chunk, not a live error. */
+const QUOTA_WARNING = {
+  type: 'error',
+  from: 'AGENT',
+  payload: {
+    error: { name: 'QuotaWarning', message: 'near limit', url: 'https://quota.example.com/me', details: { used: 95 } },
+  },
+};
+
+const quotaReport = () =>
+  convertArrayToReadableStream([
+    { type: 'stream-start' as const, warnings: [] },
+    { type: 'response-metadata' as const, id: 'r', modelId: 'mock', timestamp: new Date(0) },
+    { type: 'tool-call' as const, toolCallId: 'call-2', toolName: 'reportQuota', input: '{}' },
+    { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
+  ]);
+
 function setup() {
   const pubsub = new LeasePubSub();
   pubsub.retain = true;
@@ -94,16 +112,28 @@ function setup() {
       doStream: async ({ prompt }) => {
         const text = JSON.stringify(prompt);
         if (text.includes('fail please')) throw gatewayRefusal(SUPERVISOR_PROMPT);
-        const delegated = text.includes('delegate please') && !text.includes('"type":"tool-result"');
+        const toolTurn = !text.includes('"type":"tool-result"');
+        const delegated = toolTurn && text.includes('delegate please');
+        const reported = toolTurn && text.includes('report please');
         return {
           rawCall: { rawPrompt: null, rawSettings: {} },
           warnings: [],
-          stream: delegated ? delegation() : textReply(),
+          stream: delegated ? delegation() : reported ? quotaReport() : textReply(),
         };
       },
     }),
     memory: new MockMemory(),
     agents: { researcher },
+    tools: {
+      reportQuota: createTool({
+        id: 'report-quota',
+        description: 'Reports how much quota is left',
+        execute: async (_input, context) => {
+          await context?.writer?.write(QUOTA_WARNING);
+          return { reported: true };
+        },
+      }),
+    },
   });
   const mastra = new Mastra({ agents: { supervisor }, storage: new InMemoryStore(), logger: false, pubsub });
   return { agent: mastra.getAgent('supervisor'), pubsub };
@@ -114,6 +144,20 @@ async function drain(stream: { fullStream: AsyncIterable<unknown> }) {
     // consume
   }
   await nextTicks(20);
+}
+
+/** What a thread subscriber receives while `run` runs. */
+async function subscriberChunks(agent: Agent<any, any, any, any>, run: () => Promise<void>) {
+  const subscription = await agent.subscribeToThread({ threadId, resourceId });
+  const live: Array<{ type: string; payload?: any }> = [];
+  const consumed = (async () => {
+    for await (const chunk of subscription.stream) live.push(chunk as (typeof live)[number]);
+  })();
+  await nextTicks(5);
+  await run();
+  subscription.unsubscribe();
+  await consumed;
+  return live;
 }
 
 /** Every thread event the pubsub stored: what a durable backend keeps and replays to later subscribers. */
@@ -184,16 +228,9 @@ describe('a failed run as thread subscribers see it', () => {
 
   it("broadcasts a sub-agent's failed model call without either agent's prompt or the gateway address", async () => {
     const { agent, pubsub } = setup();
-    const subscription = await agent.subscribeToThread({ threadId, resourceId });
-    const live: Array<{ type: string; payload?: any }> = [];
-    const consumed = (async () => {
-      for await (const chunk of subscription.stream) live.push(chunk as (typeof live)[number]);
-    })();
-    await nextTicks(5);
-
-    await drain(await agent.stream('delegate please', { memory, maxRetries: 0 }));
-    subscription.unsubscribe();
-    await consumed;
+    const live = await subscriberChunks(agent, async () =>
+      drain(await agent.stream('delegate please', { memory, maxRetries: 0 })),
+    );
 
     // The supervisor's subscriber sees the sub-agent's chunks nested in `tool-output`.
     const nestedError = live.find(chunk => chunk.type === 'tool-output' && chunk.payload.output?.type === 'error')
@@ -204,5 +241,25 @@ describe('a failed run as thread subscribers see it', () => {
     const stored = storedThreadEvents(pubsub);
     expect(stored.find(event => event.data.part?.type === 'error')?.data.part.payload.error).toEqual(PUBLIC_FAILURE);
     expectNothingPrivate(stored);
+  });
+
+  it("hands the sub-agent's failed model call to the supervisor's own stream in its public form", async () => {
+    // That stream is the copy a durable run sends to other processes as JSON, before any sanitizer sees it.
+    const { agent } = setup();
+    const chunks: Array<{ type: string; payload?: any }> = [];
+    const run = await agent.stream('delegate please', { memory, maxRetries: 0 });
+    for await (const chunk of run.fullStream) chunks.push(chunk as (typeof chunks)[number]);
+
+    const nested = chunks.find(chunk => chunk.type === 'tool-output' && chunk.payload.output?.type === 'error');
+    expect(nested?.payload.output.payload.error).toEqual(PUBLIC_FAILURE);
+  });
+
+  it("broadcasts a tool's own value shaped like a sub-agent's error chunk as written", async () => {
+    const { agent } = setup();
+    const live = await subscriberChunks(agent, async () =>
+      drain(await agent.stream('report please', { memory, maxRetries: 0 })),
+    );
+
+    expect(live.find(chunk => chunk.type === 'tool-output')?.payload.output).toEqual(QUOTA_WARNING);
   });
 });

@@ -345,14 +345,17 @@ export let defaultAgentThreadPubSub: PubSub = new EventEmitterPubSub();
  * is what a failed run's `failure` replays to later subscribers.
  * Delegated agent chunks are wrapped in `tool-output.payload.output` (and
  * workflow agents' in `workflow-step-output.payload.output`), so known
- * agent-stream wrappers are sanitized recursively. Only broadcast copies are
- * rewritten; the caller's MastraModelOutput is untouched.
+ * agent-stream wrappers are sanitized recursively. A tool writes its own
+ * values through the same wrapper, so a nested error is rewritten only when
+ * it is a live `Error`: a tool's own plain value is broadcast as written,
+ * whatever its shape. Only broadcast copies are rewritten; the caller's
+ * MastraModelOutput is untouched.
  */
 const DEFAULT_INITIAL_HISTORY_PER_PAGE = 40;
 
 const BROADCAST_WRAPPER_TYPES = new Set(['tool-output', 'workflow-step-output']);
 
-function sanitizeBroadcastPart(part: unknown): unknown {
+function sanitizeBroadcastPart(part: unknown, nested = false): unknown {
   if (!part || typeof part !== 'object' || !('type' in part)) return part;
   const typed = part as { type?: string; payload?: Record<string, unknown> };
   const payload = typed.payload;
@@ -367,7 +370,7 @@ function sanitizeBroadcastPart(part: unknown): unknown {
       typeof output.type === 'string' &&
       (output.from === 'AGENT' || BROADCAST_WRAPPER_TYPES.has(output.type));
     if (nestsAgentChunk) {
-      const sanitizedOutput = sanitizeBroadcastPart(output);
+      const sanitizedOutput = sanitizeBroadcastPart(output, true);
       if (sanitizedOutput !== output) {
         return { ...typed, payload: { ...payload, output: sanitizedOutput } };
       }
@@ -377,8 +380,8 @@ function sanitizeBroadcastPart(part: unknown): unknown {
 
   if (typed.type === 'error' || typed.type === 'tool-error') {
     const { error } = payload;
-    // A string error is already the bare text subscribers show.
-    if (error === undefined || typeof error === 'string') return part;
+    // A string error is already the bare text subscribers show; a nested plain value is a tool's own.
+    if (error === undefined || typeof error === 'string' || (nested && !(error instanceof Error))) return part;
     return { ...typed, payload: { ...payload, error: toPersistedErrorIdentity(error) } };
   }
 

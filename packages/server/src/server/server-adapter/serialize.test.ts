@@ -331,6 +331,45 @@ describe('serializeStreamChunk', () => {
           expect(serializeStreamChunk(chunk)).toEqual({ ok: true, json: JSON.stringify(chunk) });
         },
       );
+
+      /** A tool's own value with an error field: plain data, not a live error. */
+      const quotaWarning = {
+        name: 'QuotaWarning',
+        message: 'near limit',
+        url: 'https://quota.example.com/me',
+        details: { used: 95 },
+      };
+
+      it.each([
+        ["a sub-agent's error chunk", { type: 'error', from: 'AGENT', payload: { error: quotaWarning } }],
+        [
+          'a wrapper chunk',
+          {
+            type: 'tool-output',
+            payload: { output: { type: 'error', from: 'AGENT', payload: { error: quotaWarning } } },
+          },
+        ],
+        [
+          "a workflow's finish",
+          { type: 'workflow-finish', from: 'WORKFLOW', payload: { metadata: { error: quotaWarning } } },
+        ],
+      ])("sends a tool's own value shaped like %s byte for byte", (_shape, output) => {
+        for (const type of ['tool-output', 'workflow-step-output']) {
+          const chunk = { type, from: 'USER', payload: { toolCallId: 'c1', output } };
+
+          expect(serializeStreamChunk(chunk)).toEqual({ ok: true, json: JSON.stringify(chunk) });
+        }
+      });
+
+      it('sends a live error a tool forwards from its own sub-agent call in the same form', () => {
+        const chunk = {
+          type: 'tool-output',
+          from: 'USER',
+          payload: { toolCallId: 'c1', output: errorChunk(failedModelCall()) },
+        };
+
+        expect(received(chunk).payload.output.payload.error).toEqual(PUBLIC_FORM);
+      });
     });
   });
 });
