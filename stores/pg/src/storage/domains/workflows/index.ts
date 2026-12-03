@@ -137,6 +137,36 @@ function workflowSnapshotStatusIndexSQL(indexName: string, schemaName?: string, 
   return `CREATE INDEX ${concurrently ? 'CONCURRENTLY ' : ''}IF NOT EXISTS "${indexName}" ON ${tableName} (workflow_name, (snapshot ->> 'status'), "createdAt" DESC)`;
 }
 
+/** Base name (before any schema prefix) of the status-only expression index. */
+const WORKFLOW_SNAPSHOT_STATUS_ONLY_INDEX = 'mastra_workflow_snapshot_status_createdat_idx';
+
+/**
+ * Schema-prefixed name of the status-only index (see workflowSnapshotStatusIndexName).
+ *
+ * Hashes on truncation like the threadId index: this name is new, and with a schema name of
+ * 14+ bytes plain truncation collapses it into the other `<schema>_mastra_workflow_snapshot_`
+ * identifiers, so `CREATE INDEX IF NOT EXISTS` would silently skip it. The status index keeps
+ * plain truncation because its truncated name already exists in deployed catalogs.
+ * Exported for tests.
+ */
+export function workflowSnapshotStatusOnlyIndexName(schemaName?: string): string {
+  return buildConstraintName({
+    baseName: WORKFLOW_SNAPSHOT_STATUS_ONLY_INDEX,
+    schemaName: schemaName && schemaName !== 'public' ? schemaName : undefined,
+    hashWhenTruncated: true,
+  });
+}
+
+/**
+ * Expression index on `(snapshot ->> 'status', "createdAt" DESC)` so a status filter with no
+ * workflow name can use an index. The status index above leads with `workflow_name`, so it
+ * cannot narrow a status-only scan. See {@link workflowSnapshotStatusIndexSQL} for `concurrently`.
+ */
+function workflowSnapshotStatusOnlyIndexSQL(indexName: string, schemaName?: string, concurrently = false): string {
+  const tableName = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(schemaName) });
+  return `CREATE INDEX ${concurrently ? 'CONCURRENTLY ' : ''}IF NOT EXISTS "${indexName}" ON ${tableName} ((snapshot ->> 'status'), "createdAt" DESC)`;
+}
+
 /**
  * Storage v2 index names share the long `<schema>_mastra_workflow_runs_` prefix, so a long
  * schema name would collapse them to one 63-byte identifier under plain truncation; hash instead.
@@ -492,11 +522,30 @@ export class WorkflowsPG extends WorkflowsStorage {
         table: TABLE_WORKFLOW_SNAPSHOT,
         columns: ['workflow_name', 'createdAt DESC'],
       },
-      // Storage v2 runs: the same listing, status and thread indexes as v1, on plain columns.
+      // The listing also filters on `resourceId` alone, which the workflow_name-leading index
+      // above cannot narrow.
+      {
+        name: `${schemaPrefix}mastra_workflow_snapshot_resourceid_createdat_idx`,
+        table: TABLE_WORKFLOW_SNAPSHOT,
+        columns: ['resourceId', 'createdAt DESC'],
+      },
+      // Storage v2 runs: the same listing, resource and status indexes as v1, on plain columns.
       {
         name: runIndexName(schemaPrefix, 'mastra_workflow_runs_name_createdat_idx'),
         table: TABLE_WORKFLOW_RUNS,
         columns: ['workflow_name', 'createdAt DESC'],
+      },
+      {
+        name: runIndexName(schemaPrefix, 'mastra_workflow_runs_resourceid_createdat_idx'),
+        table: TABLE_WORKFLOW_RUNS,
+        columns: ['resourceId', 'createdAt DESC'],
+      },
+      // `status` leads so a status filter with no workflow name can use the index; the
+      // workflow+status index below is keyed on workflow_name first.
+      {
+        name: runIndexName(schemaPrefix, 'mastra_workflow_runs_status_createdat_idx'),
+        table: TABLE_WORKFLOW_RUNS,
+        columns: ['status', 'createdAt DESC'],
       },
       {
         name: runIndexName(schemaPrefix, 'mastra_workflow_runs_name_status_createdat_idx'),
@@ -554,6 +603,9 @@ export class WorkflowsPG extends WorkflowsStorage {
 
     statements.push(`${workflowSnapshotStatusIndexSQL(workflowSnapshotStatusIndexName(parsedSchema), schemaName)};`);
     statements.push(
+      `${workflowSnapshotStatusOnlyIndexSQL(workflowSnapshotStatusOnlyIndexName(parsedSchema), schemaName)};`,
+    );
+    statements.push(
       `${workflowSnapshotThreadIdIndexSQL(workflowSnapshotThreadIdIndexName(parsedSchema), schemaName)};`,
     );
     statements.push(
@@ -606,7 +658,7 @@ export class WorkflowsPG extends WorkflowsStorage {
 
     // Expression index backing the status filter in listWorkflowRuns(). Only valid on jsonb
     // columns — legacy json/text snapshot columns still go through the sanitizing regexp,
-    // which cannot use an index anyway.
+    // which cannot use an index anyway. The status-only index below shares the jsonb guard.
     const snapshotType = await this.#db.getColumnType(TABLE_WORKFLOW_SNAPSHOT, 'snapshot');
     if (snapshotType !== 'jsonb') return;
 
@@ -619,6 +671,18 @@ export class WorkflowsPG extends WorkflowsStorage {
       );
     } catch (error) {
       this.logger?.warn?.(`Failed to create index ${indexName}:`, error);
+    }
+
+    // Expression index backing a status filter with no workflow name — the index above leads
+    // with `workflow_name`, so it cannot serve that filter. jsonb only, like the status index.
+    const statusOnlyIndexName = workflowSnapshotStatusOnlyIndexName(this.#schema);
+    try {
+      await this.#db.createIndexFromStatement(
+        statusOnlyIndexName,
+        workflowSnapshotStatusOnlyIndexSQL(statusOnlyIndexName, this.#schema, concurrently),
+      );
+    } catch (error) {
+      this.logger?.warn?.(`Failed to create index ${statusOnlyIndexName}:`, error);
     }
 
     // Expression index backing the threadId filter in listWorkflowRuns() — jsonb only, like
