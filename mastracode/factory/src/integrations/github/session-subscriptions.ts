@@ -386,23 +386,34 @@ type PullRequestToolResult = {
   input: unknown;
   output?: unknown;
   error?: unknown;
+  metadata?: Record<string, unknown>;
 };
 
 /** Only an isolated, successful creation command may cause GitHub writes. */
 export function parseConfirmedCreatedPullRequest(context: PullRequestToolResult): string | undefined {
-  if (context.error) return undefined;
+  if (context.error !== undefined) return undefined;
   if (context.toolName === 'source_control_create_change_request') return parseCreatedPullRequest(context);
   if (context.toolName !== 'execute_command') return undefined;
   const command = (context.input as { command?: unknown } | undefined)?.command;
   const output = context.output as { exitCode?: unknown; stdout?: unknown } | undefined;
-  if (typeof command !== 'string' || output?.exitCode !== 0 || typeof output.stdout !== 'string') return undefined;
+  const completion = context.metadata?.sandboxExit as
+    { exitCode?: unknown; success?: unknown; killed?: unknown; timedOut?: unknown } | undefined;
+  const stdout = typeof context.output === 'string' ? context.output : output?.stdout;
+  const succeeded =
+    typeof context.output === 'string'
+      ? completion?.exitCode === 0 &&
+        completion.success === true &&
+        completion.killed !== true &&
+        completion.timedOut !== true
+      : output?.exitCode === 0;
+  if (typeof command !== 'string' || !succeeded || typeof stdout !== 'string') return undefined;
   // Literal arguments only: no command lists, pipelines, redirects, substitutions or heredocs.
   // Heuristic detection below can still subscribe to compound commands, but cannot assign.
   const argumentsOnly = command.trim().match(/^gh[ \t]+pr[ \t]+create((?:[ \t]+[\s\S]*)?)$/)?.[1];
   if (argumentsOnly === undefined) return undefined;
   const literalArguments = /^(?:[ \t]+(?:'[^']*'|"(?:\\.|[^"\\$`])*"|\\[^\n]|[^\s'"\\$`;&|<>()#])+)*[ \t]*$/;
   if (!literalArguments.test(argumentsOnly)) return undefined;
-  const url = output.stdout.trim();
+  const url = stdout.trim();
   return GITHUB_PULL_REQUEST_URL.test(url) ? url.replace(/\/$/, '') : undefined;
 }
 

@@ -1,4 +1,11 @@
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createToolHooks } from '@mastra/code-sdk/agents/tools';
+import type { PostToolObserver } from '@mastra/code-sdk/agents/tools';
+import { Agent } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/request-context';
+import { executeCommandTool, LocalSandbox, Workspace } from '@mastra/core/workspace';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBoardRegistry } from '../../../boards/index.js';
@@ -75,6 +82,56 @@ afterEach(() => {
 function createIntegration(fetchImpl?: typeof fetch): PlatformGithubIntegration {
   if (fetchImpl) vi.stubGlobal('fetch', fetchImpl);
   return new PlatformGithubIntegration();
+}
+
+async function executeWorkspaceShell(
+  command: string,
+  exitCode: number,
+  requestContext: RequestContext,
+  observer: PostToolObserver,
+) {
+  const directory = await mkdtemp(join(tmpdir(), 'factory-pr-shell-'));
+  const sandbox = new LocalSandbox({
+    workingDirectory: directory,
+    isolation: 'none',
+    env: { PATH: `${directory}:${process.env.PATH}` },
+  });
+  try {
+    await writeFile(join(directory, 'gh'), `#!/bin/sh\nprintf '%s\\n' '${pullRequest.htmlUrl}'\nexit ${exitCode}\n`);
+    await chmod(join(directory, 'gh'), 0o755);
+    const events: unknown[] = [];
+    const workspace = new Workspace({ sandbox });
+    const agent = new Agent({
+      id: 'pr-shell-test',
+      name: 'PR shell test',
+      instructions: 'Create a pull request.',
+      model: 'openai/gpt-4o-mini',
+      tools: { execute_command: executeCommandTool },
+      workspace,
+    });
+    const tools = await agent.getToolsForExecution({ requestContext, hooks: createToolHooks(undefined, observer) });
+    const result = await tools.execute_command!.execute!(
+      { command, timeout: 10, tail: 0 },
+      {
+        toolCallId: 'shell-create',
+        messages: [],
+        workspace,
+        outputWriter: async event => {
+          events.push(event);
+        },
+      },
+    );
+    expect(typeof result).toBe('string');
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: 'data-sandbox-exit',
+        data: expect.objectContaining({ exitCode, toolCallId: 'shell-create' }),
+      }),
+    );
+  } finally {
+    await sandbox.destroy();
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 describe('PlatformGithubIntegration', () => {
@@ -734,9 +791,18 @@ describe('PlatformGithubIntegration', () => {
     senderOrg?: string;
     command?: string;
     output?: unknown;
+    shellExitCode?: number;
     assigns: boolean;
     subscribes?: boolean;
   }>([
+    { name: 'real workspace success', shellExitCode: 0, assigns: true },
+    { name: 'real workspace failure', shellExitCode: 1, assigns: false },
+    {
+      name: 'real workspace ambiguous command',
+      shellExitCode: 0,
+      command: 'gh pr create --title test; echo done',
+      assigns: false,
+    },
     { name: 'direct Slack creation', assigns: true },
     {
       name: 'literal quoted arguments',
@@ -758,7 +824,16 @@ describe('PlatformGithubIntegration', () => {
     { name: 'no stdout', output: { exitCode: 0, stderr: pullRequest.htmlUrl }, assigns: false, subscribes: false },
   ])(
     'observes CLI PRs safely: $name',
-    async ({ delegated, slack = true, senderOrg = 'org-1', command, output, assigns, subscribes = true }) => {
+    async ({
+      delegated,
+      slack = true,
+      senderOrg = 'org-1',
+      command,
+      output,
+      shellExitCode,
+      assigns,
+      subscribes = true,
+    }) => {
       const seed = await createPlatformStorageForTests();
       const sourceControl = seed.sourceControl.forIntegration('github');
       const userId = delegated ? 'slack-requester' : 'credential-owner';
@@ -826,14 +901,21 @@ describe('PlatformGithubIntegration', () => {
         session: { id: 'session-1', ownerId: userId, modeId: 'build' },
         getState: () => ({ factoryProjectId: project.id }),
       });
-      await integration.postToolObserver({
-        toolContext: {
-          toolName: 'execute_command',
-          input: { command: command ?? 'gh pr create --title "Slack request" --body "Done"' },
-          output: output ?? { exitCode: 0, stdout: pullRequest.htmlUrl },
-        },
-        requestContext,
-      });
+      const input = { command: command ?? 'gh pr create --title "Slack request" --body "Done"' };
+      if (shellExitCode !== undefined) {
+        await executeWorkspaceShell(input.command, shellExitCode, requestContext, toolContext =>
+          integration.postToolObserver({ toolContext, requestContext }),
+        );
+      } else {
+        await integration.postToolObserver({
+          toolContext: {
+            toolName: 'execute_command',
+            input,
+            output: output ?? { exitCode: 0, stdout: pullRequest.htmlUrl },
+          },
+          requestContext,
+        });
+      }
       expect(lookups).toEqual(
         assigns ? ['https://platform.example.com/v1/server/github-app/user-connection?userId=slack-requester'] : [],
       );
@@ -854,6 +936,7 @@ describe('PlatformGithubIntegration', () => {
     ['execute_command', 'distinct', true, 'success'],
     ['source_control_create_change_request', 'distinct', true, 'success'],
     ['execute_command', 'distinct', false, 'failed'],
+    ['execute_command', 'distinct', false, 'ambiguous'],
     ['execute_command', 'distinct', false, 'unconfirmed'],
     ['execute_command', 'distinct', false, 'web'],
   ])('adds the card creator safely (%s, %s, delegated=%s, %s)', async (toolName, identity, delegated, result) => {
@@ -943,21 +1026,26 @@ describe('PlatformGithubIntegration', () => {
       session: { id: 'session-1', ownerId: userId, modeId: 'build' },
       getState: () => ({ factoryProjectId: project.id }),
     });
-    await integration.postToolObserver({
-      toolContext: {
-        toolName,
-        input: { command: 'gh pr create --title "Slack request" --body "Done"' },
-        output:
-          toolName === 'execute_command'
-            ? {
-                ...(result === 'unconfirmed' ? {} : { exitCode: result === 'failed' ? 1 : 0 }),
-                stdout: pullRequest.htmlUrl,
-              }
-            : { url: pullRequest.htmlUrl },
-      },
-      requestContext,
-    });
-    const confirmed = result !== 'failed' && result !== 'unconfirmed';
+    if (toolName === 'execute_command' && result !== 'unconfirmed') {
+      await executeWorkspaceShell(
+        result === 'ambiguous'
+          ? 'gh pr create --title test; echo done'
+          : 'gh pr create --title "Slack request" --body "Done"',
+        result === 'failed' ? 1 : 0,
+        requestContext,
+        toolContext => integration.postToolObserver({ toolContext, requestContext }),
+      );
+    } else {
+      await integration.postToolObserver({
+        toolContext: {
+          toolName,
+          input: { command: 'gh pr create --title "Slack request" --body "Done"' },
+          output: toolName === 'execute_command' ? { stdout: pullRequest.htmlUrl } : { url: pullRequest.htmlUrl },
+        },
+        requestContext,
+      });
+    }
+    const confirmed = result !== 'failed' && result !== 'unconfirmed' && result !== 'ambiguous';
     const ids = toolName === 'execute_command' && result !== 'web' ? ['slack-requester'] : [];
     ids.push(identity === 'same-user' ? 'slack-requester' : 'card-creator');
     expect(lookups).toEqual(

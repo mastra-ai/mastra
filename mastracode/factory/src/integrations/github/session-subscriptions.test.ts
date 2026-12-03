@@ -100,6 +100,7 @@ const githubStub = {
 
 import {
   createGithubSubscriptionTools,
+  parseConfirmedCreatedPullRequest,
   parseCreatedPullRequest,
   refreshGithubToken,
   subscribeCurrentSessionToPullRequest,
@@ -146,6 +147,30 @@ beforeEach(() => {
   delete integrationStorage.settings;
   storageState.links = links;
   storageState.session = sessionRow;
+});
+
+describe('parseConfirmedCreatedPullRequest', () => {
+  it.each([
+    [{ exitCode: 0, success: true, killed: false, timedOut: false }, undefined, true],
+    [undefined, undefined, false],
+    [{ exitCode: 1, success: false }, undefined, false],
+    [{ exitCode: 0, success: false }, undefined, false],
+    [{ exitCode: 0, success: true, killed: true }, undefined, false],
+    [{ exitCode: 0, success: true, timedOut: true }, undefined, false],
+    [{ exitCode: 0, success: true }, false, false],
+    [{ exitCode: 0, success: true }, null, false],
+  ])('requires successful completion evidence %j with error %j', (sandboxExit, error, confirmed) => {
+    const url = 'https://github.com/acme/app/pull/34';
+    expect(
+      parseConfirmedCreatedPullRequest({
+        toolName: 'execute_command',
+        input: { command: 'gh pr create --title test' },
+        output: `${url}\n`,
+        error,
+        metadata: { sandboxExit },
+      }),
+    ).toBe(confirmed ? url : undefined);
+  });
 });
 
 describe('parseCreatedPullRequest', () => {

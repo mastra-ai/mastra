@@ -86,6 +86,7 @@ export interface IntegrationPostToolContext {
   input: unknown;
   output?: unknown;
   error?: unknown;
+  metadata?: Record<string, unknown>;
   context: unknown;
 }
 

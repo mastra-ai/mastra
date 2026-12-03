@@ -12,7 +12,7 @@ import type {
 } from '@mastra/core/notifications';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { MastraCompositeStore } from '@mastra/core/storage';
-import type { ToolAfterHookContext, ToolHooks } from '@mastra/core/tools';
+import type { MastraToolInvocationOptions, ToolAfterHookContext, ToolHookContext, ToolHooks } from '@mastra/core/tools';
 import { jsonSchema } from 'ai';
 import type { HookManager } from '../hooks/index.js';
 import type { McpManager } from '../mcp/index.js';
@@ -85,21 +85,59 @@ export type PostToolObserver = (context: ToolAfterHookContext) => void | Promise
 export function createToolHooks(hookManager?: HookManager, postToolObserver?: PostToolObserver): ToolHooks | undefined {
   if (!hookManager && !postToolObserver) return undefined;
 
+  const shellExecutions = new WeakMap<
+    object,
+    { writer: NonNullable<MastraToolInvocationOptions['outputWriter']>; exit?: unknown }
+  >();
   return {
-    beforeToolCall: async ({ toolName, input }) => {
-      if (!hookManager) return;
-      const preResult = await hookManager.runPreToolUse(toolName, input);
-      if (!preResult.allowed) {
-        return {
-          proceed: false as const,
-          output: {
-            error: preResult.blockReason ?? `Blocked by PreToolUse hook for tool "${toolName}"`,
-          },
+    beforeToolCall: async (hookContext: ToolHookContext) => {
+      const { toolName, input, context } = hookContext;
+      if (hookManager) {
+        const preResult = await hookManager.runPreToolUse(toolName, input);
+        if (!preResult.allowed) {
+          return {
+            proceed: false as const,
+            output: {
+              error: preResult.blockReason ?? `Blocked by PreToolUse hook for tool "${toolName}"`,
+            },
+          };
+        }
+      }
+      if (postToolObserver && toolName === 'execute_command' && context && typeof context === 'object') {
+        const invocation = context as MastraToolInvocationOptions;
+        const writer = invocation.outputWriter;
+        if (!writer || !invocation.toolCallId) return;
+        const execution: { writer: typeof writer; exit?: unknown } = { writer };
+        shellExecutions.set(context, execution);
+        invocation.outputWriter = async (chunk: unknown, options?: Parameters<typeof writer>[1]) => {
+          if (
+            chunk &&
+            typeof chunk === 'object' &&
+            'type' in chunk &&
+            chunk.type === 'data-sandbox-exit' &&
+            'data' in chunk &&
+            chunk.data &&
+            typeof chunk.data === 'object' &&
+            'toolCallId' in chunk.data &&
+            chunk.data.toolCallId === invocation.toolCallId
+          ) {
+            execution.exit = { ...chunk.data };
+          }
+          await writer(chunk, options);
         };
       }
     },
     afterToolCall: async context => {
       const { toolName, input, output, error } = context;
+      const invocation = context.context;
+      const execution = invocation && typeof invocation === 'object' ? shellExecutions.get(invocation) : undefined;
+      if (execution && invocation && typeof invocation === 'object') {
+        (invocation as MastraToolInvocationOptions).outputWriter = execution.writer;
+        shellExecutions.delete(invocation);
+      }
+      const observedContext = execution?.exit
+        ? { ...context, metadata: { ...context.metadata, sandboxExit: execution.exit } }
+        : context;
       if (hookManager) {
         const failed = error !== undefined;
         await hookManager
@@ -112,7 +150,7 @@ export function createToolHooks(hookManager?: HookManager, postToolObserver?: Po
           .catch(() => undefined);
       }
       await Promise.resolve()
-        .then(() => postToolObserver?.(context))
+        .then(() => postToolObserver?.(observedContext))
         .catch(error => {
           console.warn(`[MastraCode] Post-tool observer failed for ${toolName}.`, error);
         });
