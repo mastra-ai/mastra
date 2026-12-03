@@ -10,6 +10,7 @@ import { IconLab } from '@/ds/icons/central/IconLab';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
 import { usePendingAction } from '@/hooks/use-pending-action';
 import { useLinkComponent } from '@/lib/framework';
+import { toast } from '@/utils/toast';
 
 /** The panel's header: the review actions on the left, then `ExperimentResultPanel.Actions` on the right. */
 export function ExperimentResultPanelHeader({ children }: { children: ReactNode }) {
@@ -35,7 +36,10 @@ export interface ExperimentResultPanelRequestReviewProps {
 /** "Request review", for a result not yet in the review pipeline. */
 export function ExperimentResultPanelRequestReview({ onRequestReview }: ExperimentResultPanelRequestReviewProps) {
   const { result } = useExperimentResultPanel();
-  const request = usePendingAction(onRequestReview);
+  const request = usePendingAction(onRequestReview, {
+    onError: error =>
+      toast.error(`Failed to request review: ${error instanceof Error ? error.message : 'Unknown error'}`),
+  });
   if (result.status === 'needs-review' || result.status === 'complete') return null;
   return (
     <Button
@@ -58,7 +62,10 @@ export interface ExperimentResultPanelMarkReviewedProps {
 /** "Mark as reviewed", for a result waiting for review. */
 export function ExperimentResultPanelMarkReviewed({ onComplete }: ExperimentResultPanelMarkReviewedProps) {
   const { result } = useExperimentResultPanel();
-  const completion = usePendingAction(onComplete);
+  const completion = usePendingAction(onComplete, {
+    onError: error =>
+      toast.error(`Failed to mark as reviewed: ${error instanceof Error ? error.message : 'Unknown error'}`),
+  });
   if (result.status !== 'needs-review') return null;
   return (
     <Button

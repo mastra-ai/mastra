@@ -37,6 +37,8 @@ export function ResultOutputSection({ result, actions, expanded, onExpandedChang
             <CopyButton content={errorMessage} variant="ghost" />
           </>
         }
+        expanded={expanded}
+        onExpandedChange={onExpandedChange}
       >
         <Txt tone="muted" className="p-3 break-words">
           {errorMessage}

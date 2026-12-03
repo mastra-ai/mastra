@@ -17,6 +17,9 @@ import {
 } from './fixtures/experiment-results';
 import { expectComputedTag, expectInheritsTagForeground } from '@/test/computed-tag';
 import { TestLinkProvider } from '@/test/link-provider';
+import { toast } from '@/utils/toast';
+
+vi.mock('@/utils/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const makeResult = (overrides: Partial<DatasetExperimentResult> = {}): DatasetExperimentResult => ({
   id: 'res-1',
@@ -43,7 +46,10 @@ beforeAll(() => {
   }
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 function selectOption(option: HTMLElement) {
   fireEvent.pointerDown(option, { pointerType: 'mouse' });
@@ -300,6 +306,42 @@ describe('ExperimentResultPanel review controls', () => {
     expect(button.textContent).toBe('Request review');
     fireEvent.click(button);
     expect(onRequestReview).toHaveBeenCalledWith('res-1');
+  });
+
+  describe('when an action is rejected', () => {
+    it('says the review request failed and offers it again', async () => {
+      const onRequestReview = vi.fn(async (_resultId: string) => {
+        throw new Error('Storage offline');
+      });
+      renderPanel(makeResult({ status: null }), { onRequestReview });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Request review' }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to request review: Storage offline'));
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Request review' }).disabled).toBe(false);
+    });
+
+    it('says marking the result as reviewed failed', async () => {
+      const onComplete = vi.fn(async (_resultId: string) => {
+        throw new Error('Storage offline');
+      });
+      renderPanel(makeResult({ status: 'needs-review' }), { onComplete });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Mark as reviewed' }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to mark as reviewed: Storage offline'));
+    });
+
+    it('says the tags could not be saved', async () => {
+      const onTagsChange = vi.fn(async (_tags: string[]) => {
+        throw new Error('Storage offline');
+      });
+      renderPanel(makeResult({ tags: ['alpha'] }), { onTagsChange });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove tag alpha' }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to update tags: Storage offline'));
+    });
   });
 });
 

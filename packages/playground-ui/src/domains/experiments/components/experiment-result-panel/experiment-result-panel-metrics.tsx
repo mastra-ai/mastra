@@ -20,6 +20,7 @@ import { usePendingAction } from '@/hooks/use-pending-action';
 import { cn } from '@/utils/cn';
 import { formatDate } from '@/utils/date-format';
 import { getShortId } from '@/utils/id';
+import { toast } from '@/utils/toast';
 
 /** The result's figures, as rows: `Usage` (or `UsageSkeleton`), `Details`, `Tags`, `Scores`. */
 export function ExperimentResultPanelMetrics({ children }: { children: ReactNode }) {
@@ -118,7 +119,9 @@ function EditableTags({
   tagVocabulary: string[];
 }) {
   const { result } = useExperimentResultPanel();
-  const tagging = usePendingAction(onTagsChange);
+  const tagging = usePendingAction(onTagsChange, {
+    onError: error => toast.error(`Failed to update tags: ${error instanceof Error ? error.message : 'Unknown error'}`),
+  });
   return (
     <div className="flex flex-wrap items-center justify-end gap-1.5">
       {tags.map(tag => (
