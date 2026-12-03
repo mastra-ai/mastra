@@ -49,6 +49,10 @@ function createTextModel() {
 // (with a fresh context) are not counted.
 const PROBE_KEY = 'preparation-probe';
 
+// Workspace factory calls of two overlapping preparations, measured with `main`'s agent and
+// preparation, before resolutions were shared: 7 per preparation.
+const OVERLAPPING_FACTORY_CALLS_ON_MAIN = 14;
+
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>(done => (resolve = done));
@@ -268,15 +272,14 @@ describe('durable preparation', () => {
     expect(llmRequestLane[0]).toBe(instancesThatRanInput[0]);
   });
 
-  it('gives a processor that looks itself up during preparation the instance that is running', async () => {
-    let callbackCalls = 0;
-    const lookups: Array<{ found: unknown; ids: string[] }> = [];
+  it('resolves processor lookups afresh while input processors run, as before', async () => {
+    const lookups: Array<{ foundItself: boolean; ids: string[] }> = [];
     class LookupProcessor implements Processor {
       readonly id = 'lookup';
       async processInput({ messages, requestContext }: { messages: any; requestContext?: RequestContext }) {
         const found = await agent.resolveProcessorById('lookup', requestContext);
         const { inputProcessorIds } = await agent.getConfiguredProcessorIds(requestContext);
-        lookups.push({ found: found === this, ids: inputProcessorIds });
+        lookups.push({ foundItself: found === this, ids: inputProcessorIds });
         return messages;
       }
     }
@@ -285,16 +288,40 @@ describe('durable preparation', () => {
       name: 'Lookup Agent',
       instructions: 'You are a helpful assistant.',
       model: createTextModel() as LanguageModelV2,
+      inputProcessors: () => [new LookupProcessor()],
+    });
+
+    await prepareForDurableExecution({ agent, messages: 'Hello' });
+
+    // The callback builds new instances on every call, and a lookup during processInput calls it.
+    expect(lookups).toEqual([{ foundItself: false, ids: ['lookup'] }]);
+  });
+
+  it('shares the configured processors with processor lookups made outside input processors', async () => {
+    let callbackCalls = 0;
+    const lookups: string[] = [];
+    const agent: Agent = new Agent({
+      id: 'tool-lookup-agent',
+      name: 'Tool Lookup Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
       inputProcessors: () => {
         callbackCalls++;
-        return [new LookupProcessor()];
+        return [{ id: 'lookup', processInput: async ({ messages }) => messages }];
+      },
+      // Tool assembly runs after input processors; its lookups share that stretch's resolution.
+      tools: async ({ requestContext }) => {
+        const found = await agent.resolveProcessorById('lookup', requestContext);
+        const { inputProcessorIds } = await agent.getConfiguredProcessorIds(requestContext);
+        lookups.push(found?.id ?? 'none', ...inputProcessorIds);
+        return {};
       },
     });
 
     await prepareForDurableExecution({ agent, messages: 'Hello' });
 
-    expect(lookups).toEqual([{ found: true, ids: ['lookup'] }]);
-    // Once before input processors (the lookups share it) and once for tool assembly after them.
+    expect(lookups).toEqual(['lookup', 'lookup']);
+    // Once before input processors, once for tool assembly, which its lookups share.
     expect(callbackCalls).toBe(2);
   });
 
@@ -392,12 +419,30 @@ describe('durable preparation', () => {
     expect(tenantProcessorIds(second.registryEntry)).toEqual(['tenant-b']);
   });
 
-  it('shares one resolution between two preparations running at once on one request context', async () => {
+  /**
+   * Runs two preparations on one request context so that they overlap for certain: the first one's
+   * workspace factory waits until the second one has resolved its instructions, and the second one's
+   * input processor waits until the first one has finished.
+   */
+  async function prepareTwiceOverlapping() {
     const secondPreparationStarted = deferred();
     const firstPreparationDone = deferred();
     let factoryCalls = 0;
     let instructionCalls = 0;
-    const agent = new Agent({
+    const selfLookups: boolean[] = [];
+    class HoldSecond implements Processor {
+      readonly id = 'hold-second';
+      // Holds the second preparation until the first one has finished and closed its scope, then
+      // looks itself up, which is when one preparation's state could leak into the other's.
+      async processInput({ messages, requestContext }: { messages: any; requestContext?: RequestContext }) {
+        if (JSON.stringify(messages).includes('second turn')) {
+          await firstPreparationDone.promise;
+          selfLookups.push((await agent.resolveProcessorById('hold-second', requestContext)) === this);
+        }
+        return messages;
+      }
+    }
+    const agent: Agent = new Agent({
       id: 'concurrent-agent',
       name: 'Concurrent Agent',
       // Each preparation reads its instructions once, after its scope is open and when it starts resolving the workspace.
@@ -413,36 +458,47 @@ describe('durable preparation', () => {
         if (factoryCalls === 1) await secondPreparationStarted.promise;
         return new Workspace({ id: `workspace-${factoryCalls}`, filesystem: new LocalFilesystem({ basePath }) });
       },
-      // Holds the second preparation before tool assembly until the first one has finished and
-      // closed its scope. Tool assembly resolves the workspace once more for each preparation.
-      inputProcessors: [
-        {
-          id: 'hold-second',
-          processInput: async ({ messages }) => {
-            if (JSON.stringify(messages).includes('second turn')) await firstPreparationDone.promise;
-            return messages;
-          },
-        },
-      ],
+      inputProcessors: () => [new HoldSecond()],
     });
     const requestContext = new RequestContext();
 
-    const [first, second] = await Promise.all([
+    await Promise.all([
       prepareForDurableExecution({ agent, messages: 'first turn', requestContext }).finally(() =>
         firstPreparationDone.resolve(),
       ),
       prepareForDurableExecution({ agent, messages: 'second turn', requestContext }),
     ]);
 
-    // One shared resolution before input processors, then one tool assembly resolution each. If the
-    // first close dropped the second's scope, its tool assembly would resolve at every site.
-    expect(factoryCalls).toBe(3);
-    expect(second.registryEntry.workspace).toBe(first.registryEntry.workspace);
+    return {
+      agent,
+      requestContext,
+      selfLookups,
+      factoryCalls: () => factoryCalls,
+      resetFactoryCalls: () => (factoryCalls = 0),
+    };
+  }
 
-    // Both scopes are closed now, so the next preparation on the object resolves afresh.
-    const third = await prepareForDurableExecution({ agent, messages: 'third turn', requestContext });
-    expect(factoryCalls).toBe(5);
-    expect(third.registryEntry.workspace).not.toBe(first.registryEntry.workspace);
+  it('resolves at every site, as before, while two preparations overlap on one request context', async () => {
+    const overlap = await prepareTwiceOverlapping();
+
+    // Nothing is cached while they overlap: the factory runs as often as on main, and a processor
+    // looking itself up after the other preparation finished gets a new instance, as on main.
+    expect(overlap.factoryCalls()).toBe(OVERLAPPING_FACTORY_CALLS_ON_MAIN);
+    expect(overlap.selfLookups).toEqual([false]);
+  });
+
+  it('memoizes again once overlapping preparations on a request context have closed', async () => {
+    const overlap = await prepareTwiceOverlapping();
+    overlap.resetFactoryCalls();
+
+    await prepareForDurableExecution({
+      agent: overlap.agent,
+      messages: 'third turn',
+      requestContext: overlap.requestContext,
+    });
+
+    // Once before input processors, once after.
+    expect(overlap.factoryCalls()).toBe(2);
   });
 
   it('closes the scope of a preparation that fails after resolving', async () => {
@@ -501,6 +557,49 @@ describe('durable preparation', () => {
       return messages;
     },
   };
+
+  it('gives a later input processor the workspace and memory an earlier one routed to', async () => {
+    const workspaces: Record<string, Workspace> = {
+      a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath }) }),
+      b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
+    };
+    const memories: Record<string, MockMemory> = { a: new MockMemory(), b: new MockMemory() };
+    const seen: Array<{ workspace: unknown; memory: unknown }> = [];
+    // Looks the route up once before the routing processor runs and once after it.
+    const lookUp = (id: string): Processor => ({
+      id,
+      processInput: async ({ messages, requestContext }) => {
+        seen.push({
+          workspace: await agent.getWorkspace({ requestContext }),
+          memory: await agent.getMemory({ requestContext }),
+        });
+        return messages;
+      },
+    });
+    const agent: Agent = new Agent({
+      id: 'in-chain-route-agent',
+      name: 'In-chain Route Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      workspace: ({ requestContext }) => workspaces[requestContext.get('tenant') as string],
+      memory: ({ requestContext }) => memories[requestContext.get('tenant') as string]!,
+      inputProcessors: [lookUp('look-up-before'), routeToTenantB, lookUp('look-up-after')],
+    });
+    const requestContext = new RequestContext();
+    requestContext.set('tenant', 'a');
+
+    await prepareForDurableExecution({ agent, messages: 'Hello', requestContext, options: { memory: memoryOptions } });
+
+    // Compared by identity: the two memories are equal in value.
+    const tenantOf = ({ workspace, memory }: (typeof seen)[number]) => [
+      Object.keys(workspaces).find(key => workspaces[key] === workspace),
+      Object.keys(memories).find(key => memories[key] === memory),
+    ];
+    expect(seen.map(tenantOf)).toEqual([
+      ['a', 'a'],
+      ['b', 'b'],
+    ]);
+  });
 
   it('assembles workspace tools from the workspace an input processor routed to', async () => {
     const workspaces: Record<string, Workspace> = {
@@ -1003,7 +1102,7 @@ describe('durable preparation', () => {
   // Callers outside a preparation may depend on when these getters settle relative to other
   // promises (an abort that writes storage while the run reads it, for example). Each getter must
   // settle in as many microtask ticks as the plain async function it was before scopes existed.
-  describe('outside a preparation scope', () => {
+  describe('without an active memo', () => {
     /**
      * Counts the microtask ticks until `promise` settles. Gives up after a bound, because a loop
      * of microtasks never yields to the timers Vitest's own timeout needs, and rethrows a
@@ -1026,20 +1125,37 @@ describe('durable preparation', () => {
       return ticks;
     }
 
-    it('settles getMemory() as soon as before', async () => {
+    // The memo is off without a scope, while input processors run (paused) and while two
+    // preparations overlap on one context; a getter must then settle exactly as before.
+    const memoOffStates = ['no scope', 'a paused scope', 'overlapping scopes'] as const;
+
+    /** Returns a request context in the given state, and the function that ends that state. */
+    function contextWithMemoOff(agent: Agent, state: (typeof memoOffStates)[number]) {
+      const requestContext = new RequestContext();
+      if (state === 'no scope') return { requestContext, end: () => {} };
+      const closers = [agent.__openPreparationScope(requestContext)];
+      if (state === 'a paused scope') closers.push(agent.__pausePreparationScope(requestContext));
+      else closers.push(agent.__openPreparationScope(requestContext));
+      return { requestContext, end: () => closers.reverse().forEach(close => close()) };
+    }
+
+    it.each(memoOffStates)('settles getMemory() as soon as before with %s', async state => {
       const { agent, memory } = createDynamicAgent();
       // Before scopes, getMemory awaited the memory function's result once, then returned it.
       const before = async () => {
         const resolved = await Promise.resolve(memory);
         return resolved;
       };
+      const { requestContext, end } = contextWithMemoOff(agent, state);
 
-      expect(await ticksToSettle(agent.getMemory({ requestContext: new RequestContext() }))).toBe(
-        await ticksToSettle(before()),
-      );
+      try {
+        expect(await ticksToSettle(agent.getMemory({ requestContext }))).toBe(await ticksToSettle(before()));
+      } finally {
+        end();
+      }
     });
 
-    it('settles getWorkspace() as soon as before', async () => {
+    it.each(memoOffStates)('settles getWorkspace() as soon as before with %s', async state => {
       const { agent } = createDynamicAgent();
       const workspace = await agent.getWorkspace({ requestContext: new RequestContext() });
       // Before scopes, getWorkspace awaited the factory's result once, then returned it.
@@ -1047,13 +1163,16 @@ describe('durable preparation', () => {
         const resolved = await Promise.resolve(workspace);
         return resolved;
       };
+      const { requestContext, end } = contextWithMemoOff(agent, state);
 
-      expect(await ticksToSettle(agent.getWorkspace({ requestContext: new RequestContext() }))).toBe(
-        await ticksToSettle(before()),
-      );
+      try {
+        expect(await ticksToSettle(agent.getWorkspace({ requestContext }))).toBe(await ticksToSettle(before()));
+      } finally {
+        end();
+      }
     });
 
-    it('settles listConfiguredInputProcessors() as soon as before with an async callback', async () => {
+    it.each(memoOffStates)('settles listConfiguredInputProcessors() as soon as before with %s', async state => {
       const processors: Processor[] = [{ id: 'marker', processInput: async ({ messages }) => messages }];
       const callback = async () => processors;
       const agent = new Agent({
@@ -1063,15 +1182,20 @@ describe('durable preparation', () => {
         model: createTextModel() as LanguageModelV2,
         inputProcessors: callback,
       });
-      // Before scopes, it awaited the callback's promise once, then returned the result.
+      // Before scopes, it awaited the callback's promise once (an async callback), then returned the result.
       const before = async () => {
         const resolved = await callback();
         return resolved;
       };
+      const { requestContext, end } = contextWithMemoOff(agent, state);
 
-      expect(await ticksToSettle(agent.listConfiguredInputProcessors(new RequestContext()))).toBe(
-        await ticksToSettle(before()),
-      );
+      try {
+        expect(await ticksToSettle(agent.listConfiguredInputProcessors(requestContext))).toBe(
+          await ticksToSettle(before()),
+        );
+      } finally {
+        end();
+      }
     });
   });
 });

@@ -1166,7 +1166,10 @@ export class Agent<
   // Per-request memoization so one resolver call serves both context injection and tool creation.
   #resolvedSkillsByRequest = new WeakMap<RequestContext<TRequestContext>, Promise<SkillInput[]>>();
   // Open durable preparation scopes; see `__openPreparationScope`.
-  #preparationScopes = new WeakMap<RequestContext, { openCount: number; resolutions: Map<string, Promise<unknown>> }>();
+  #preparationScopes = new WeakMap<
+    RequestContext,
+    { openCount: number; overlapped: boolean; paused: boolean; resolutions: Map<string, Promise<unknown>> }
+  >();
   #workflows?: DynamicArgument<Record<string, AnyWorkflow>, TRequestContext>;
   #defaultGenerateOptionsLegacy: DynamicArgument<AgentGenerateOptions, TRequestContext>;
   #defaultStreamOptionsLegacy: DynamicArgument<AgentStreamOptions, TRequestContext>;
@@ -2487,44 +2490,61 @@ export class Agent<
    * caller that reuses and mutates one `RequestContext` across calls still gets a fresh
    * resolution per call.
    *
-   * The scope is keyed by the `RequestContext` object, not by async context: while it is open,
-   * any call on this agent with the same object shares its resolutions, including a second
-   * preparation on that object and an input processor that calls back into this agent. Scopes
-   * opened on one object are counted, so the memo lives until the last of them closes. A
-   * rejected resolution is dropped, so the next call runs the resolver again.
+   * The memo is used only where it returns what resolving again would: the scope is keyed by
+   * the `RequestContext` object, and once a second scope opens on an object that already has one,
+   * nothing is cached for that object until all of them have closed, so overlapping preparations
+   * never share or invalidate each other's resolutions. A rejected resolution is dropped, so the
+   * next call runs the resolver again.
    * @internal
    */
   __openPreparationScope(requestContext: RequestContext): () => void {
-    const scope = this.#preparationScopes.get(requestContext) ?? { openCount: 0, resolutions: new Map() };
-    this.#preparationScopes.set(requestContext, scope);
+    let scope = this.#preparationScopes.get(requestContext);
+    if (scope) {
+      scope.overlapped = true;
+      scope.resolutions.clear();
+    } else {
+      scope = { openCount: 0, overlapped: false, paused: false, resolutions: new Map() };
+      this.#preparationScopes.set(requestContext, scope);
+    }
     scope.openCount++;
+    const opened = scope;
     let closed = false;
     return () => {
       if (closed) return;
       closed = true;
-      scope.openCount--;
-      if (scope.openCount === 0 && this.#preparationScopes.get(requestContext) === scope) {
+      opened.openCount--;
+      if (opened.openCount === 0 && this.#preparationScopes.get(requestContext) === opened) {
         this.#preparationScopes.delete(requestContext);
       }
     };
   }
 
   /**
-   * Drops what the open preparation scope of `requestContext` has resolved, keeping the scope
-   * open, so the next resolution runs again against the context as it is now. Durable
-   * preparation calls it after input processors ran: they are user code that may change the
-   * keys a workspace or memory function reads, and the tools assembled after them must see that.
+   * Turns the memo of the open scope on `requestContext` off until the returned function is
+   * called, which turns it back on, empty. Durable preparation pauses it while input processors
+   * run: they are user code that may change the keys a workspace or memory function reads, so
+   * every resolution during them, and the first ones after them, run against the current context.
    * @internal
    */
-  __resetPreparationScope(requestContext: RequestContext): void {
-    this.#preparationScopes.get(requestContext)?.resolutions.clear();
+  __pausePreparationScope(requestContext: RequestContext): () => void {
+    const scope = this.#preparationScopes.get(requestContext);
+    if (!scope) return () => {};
+    scope.paused = true;
+    scope.resolutions.clear();
+    let resumed = false;
+    return () => {
+      if (resumed) return;
+      resumed = true;
+      scope.paused = false;
+      scope.resolutions.clear();
+    };
   }
 
   /**
    * Runs `resolve` once per open preparation scope of `requestContext` and shares its promise.
-   * Without an open scope it returns what `resolve` returns, untouched: callers await it exactly
-   * as they awaited the resolver before scopes existed, so code that depends on the order of
-   * those awaits sees no extra microtask.
+   * Without an active memo (no scope, a paused scope, or overlapping scopes) it returns what
+   * `resolve` returns, untouched: callers await it exactly as they awaited the resolver before
+   * scopes existed, so code that depends on the order of those awaits sees no extra microtask.
    */
   #resolveOncePerPreparation<R>(
     requestContext: RequestContext | undefined,
@@ -2532,7 +2552,7 @@ export class Agent<
     resolve: () => R,
   ): R | Promise<Awaited<R>> {
     const scope = requestContext ? this.#preparationScopes.get(requestContext) : undefined;
-    if (!scope) return resolve();
+    if (!scope || scope.paused || scope.overlapped) return resolve();
 
     const pending = scope.resolutions.get(key) as Promise<Awaited<R>> | undefined;
     if (pending) return pending;
