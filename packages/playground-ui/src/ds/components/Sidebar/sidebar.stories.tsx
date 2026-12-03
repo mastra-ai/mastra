@@ -38,7 +38,7 @@ import { useKeydown } from '@/lib/keyboard/use-keydown';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Sidebar> = {
-  title: 'Layout/Sidebar',
+  title: 'Design System/Layout/Sidebar',
   component: Sidebar,
   decorators: [
     (Story, context) => (

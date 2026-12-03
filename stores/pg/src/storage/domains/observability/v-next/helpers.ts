@@ -383,6 +383,9 @@ export function rowToLightSpanRecord(row: Record<string, any>): LightSpanRecord 
     entityId: row.entityId == null || row.entityId === '' ? null : String(row.entityId),
     entityName: row.entityName == null || row.entityName === '' ? null : String(row.entityName),
     error: (parsedJson(row.error) as Record<string, unknown> | null) ?? undefined,
+    outcome: nullableString(row.outcome),
+    stopReason: nullableString(row.stopReason),
+    stopReasonContext: (parsedJson(row.stopReasonContext) as Record<string, unknown> | null) ?? null,
     createdAt: startedAt,
     updatedAt: null,
   };

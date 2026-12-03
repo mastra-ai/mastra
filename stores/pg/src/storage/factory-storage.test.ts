@@ -1,4 +1,5 @@
 import { describeFactoryStorageContract } from '@internal/storage-test-utils';
+import type { CollectionSchema } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -209,6 +210,188 @@ describe('PgFactoryStorage capabilities', () => {
     } finally {
       await pool.query(`DROP TABLE IF EXISTS "${table}"`).catch(() => {});
       await pool.end();
+      await storage.close();
+    }
+  });
+
+  it('registers collections without touching the database when init is disabled', async () => {
+    const pool = new Pool({ connectionString });
+    const storage = new PgFactoryStorage({ connectionString, disableInit: true });
+    const table = 'disable_init_registration';
+    const schema = { name: table, columns: { id: { type: 'uuid-pk' as const }, label: { type: 'text' as const } } };
+
+    try {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+      const query = vi.spyOn(storage.authDatabase().pool as Pool, 'query');
+      await storage.ensureCollections([schema]);
+      expect(query).not.toHaveBeenCalled();
+      query.mockRestore();
+      expect(await storage.collectionExists(table)).toBe(false);
+
+      // Created elsewhere (e.g. at deploy); the registered schema then serves reads and writes.
+      const migrator = new PgFactoryStorage({ connectionString });
+      await migrator.ensureCollections([schema]);
+      await migrator.close();
+      const inserted = await storage.ops.insertOne<{ id: string; label: string }>(table, { label: 'kept' });
+      expect(await storage.ops.findOne(table, { id: inserted.id })).toMatchObject({ label: 'kept' });
+    } finally {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`).catch(() => {});
+      await pool.end();
+      await storage.close();
+    }
+  });
+
+  it('uses the schema as validated, even if the caller changes it during or after setup', async () => {
+    const pool = new Pool({ connectionString });
+    const storage = new PgFactoryStorage({ connectionString });
+    const table = 'validated_snapshot';
+    const schema: CollectionSchema = {
+      name: table,
+      columns: { id: { type: 'uuid-pk' }, label: { type: 'text' } },
+      indexes: [{ name: 'validated_snapshot_label', columns: ['label'] }],
+    };
+    const injected = 'x" ON "pg_class';
+    const storagePool = storage.authDatabase().pool as Pool;
+    const query = storagePool.query.bind(storagePool);
+    const sent: string[] = [];
+    const spy = vi.spyOn(storagePool, 'query').mockImplementation(((text: string, values?: unknown[]) => {
+      // Change the declared schema once setup is underway, after it was validated.
+      schema.indexes![0]!.name = injected;
+      schema.columns['bad-column'] = { type: 'text' };
+      sent.push(text);
+      return query(text, values);
+    }) as never);
+
+    try {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+      await storage.ensureCollections([schema]);
+      spy.mockRestore();
+      expect(sent.length).toBeGreaterThan(0);
+      expect(sent.join('\n')).not.toContain(injected);
+      expect(sent.join('\n')).not.toContain('bad-column');
+
+      const { rows } = await pool.query(`SELECT indexname FROM pg_indexes WHERE tablename = $1`, [table]);
+      expect(rows.map(row => row.indexname)).toContain('validated_snapshot_label');
+      const inserted = await storage.ops.insertOne<{ id: string; label: string }>(table, { label: 'kept' });
+      expect(await storage.ops.findOne(table, { id: inserted.id })).toEqual({ id: inserted.id, label: 'kept' });
+    } finally {
+      spy.mockRestore();
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`).catch(() => {});
+      await pool.end();
+      await storage.close();
+    }
+  });
+
+  it.each([
+    ['init is disabled', true],
+    ['init runs', false],
+  ])('registers a schema whose fields are class getters when %s', async (_, disableInit) => {
+    const table = 'getter_backed_schema';
+    class GetterSchema implements CollectionSchema {
+      get name() {
+        return table;
+      }
+      get columns(): CollectionSchema['columns'] {
+        return { id: { type: 'uuid-pk' }, label: { type: 'text' } };
+      }
+      get indexes() {
+        return [{ name: 'getter_backed_schema_label', columns: ['label'] }];
+      }
+    }
+    const pool = new Pool({ connectionString });
+    const storage = new PgFactoryStorage({ connectionString, disableInit });
+
+    try {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+      if (disableInit) {
+        const migrator = new PgFactoryStorage({ connectionString });
+        await migrator.ensureCollections([new GetterSchema()]);
+        await migrator.close();
+      }
+      await storage.ensureCollections([new GetterSchema()]);
+
+      const { rows } = await pool.query(`SELECT indexname FROM pg_indexes WHERE tablename = $1`, [table]);
+      expect(rows.map(row => row.indexname)).toContain('getter_backed_schema_label');
+      const inserted = await storage.ops.insertOne<{ id: string; label: string }>(table, { label: 'kept' });
+      expect(await storage.ops.findOne(table, { id: inserted.id })).toEqual({ id: inserted.id, label: 'kept' });
+    } finally {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`).catch(() => {});
+      await pool.end();
+      await storage.close();
+    }
+  });
+
+  it('creates a declared column whose name is __proto__', async () => {
+    const table = 'proto_column_schema';
+    // JSON.parse makes `__proto__` an own key, as a schema loaded from JSON would have it.
+    const columns = JSON.parse('{"id":{"type":"uuid-pk"},"__proto__":{"type":"text","nullable":true}}');
+    const pool = new Pool({ connectionString });
+    const storage = new PgFactoryStorage({ connectionString });
+
+    try {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+      await storage.ensureCollections([{ name: table, columns }]);
+
+      const { rows } = await pool.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_name = $1 ORDER BY column_name`,
+        [table],
+      );
+      expect(rows.map(row => row.column_name)).toEqual(['__proto__', 'id']);
+    } finally {
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`).catch(() => {});
+      await pool.end();
+      await storage.close();
+    }
+  });
+
+  it.each([
+    ['init is disabled', true],
+    ['init runs', false],
+  ])('rejects invalid identifiers before issuing any SQL when %s', async (_, disableInit) => {
+    const storage = new PgFactoryStorage({ connectionString, disableInit });
+    const id = { type: 'uuid-pk' as const };
+    const label = { type: 'text' as const };
+    const invalid: Array<[CollectionSchema, RegExp]> = [
+      [{ name: 'bad name', columns: { id } }, /invalid collection identifier/],
+      [{ name: 'no_pk', columns: { label } }, /exactly one primary key/],
+      [{ name: 'bad_column', columns: { id, 'a-b': label } }, /invalid column identifier/],
+      [
+        { name: 'bad_index', columns: { id, label }, indexes: [{ name: 'a-b', columns: ['label'] }] },
+        /invalid index identifier/,
+      ],
+      [
+        { name: 'bad_index_column', columns: { id, label }, indexes: [{ name: 'ok_idx', columns: ['a-b'] }] },
+        /invalid column identifier/,
+      ],
+      [
+        { name: 'bad_unique', columns: { id, label }, uniqueIndexes: [{ name: 'a-b', columns: ['label'] }] },
+        /invalid index identifier/,
+      ],
+      [
+        {
+          name: 'bad_where_not_null',
+          columns: { id, label },
+          uniqueIndexes: [{ name: 'ok_unique', columns: ['label'], whereNotNull: 'a-b' }],
+        },
+        /invalid column identifier/,
+      ],
+      [
+        {
+          name: 'bad_where_null',
+          columns: { id, label },
+          uniqueIndexes: [{ name: 'ok_unique', columns: ['label'], whereNull: 'a-b' }],
+        },
+        /invalid column identifier/,
+      ],
+    ];
+    const query = vi.spyOn(storage.authDatabase().pool as Pool, 'query');
+    try {
+      for (const [schema, error] of invalid) {
+        await expect(storage.ensureCollections([schema])).rejects.toThrow(error);
+      }
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      query.mockRestore();
       await storage.close();
     }
   });

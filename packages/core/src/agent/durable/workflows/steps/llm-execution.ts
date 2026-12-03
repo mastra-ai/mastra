@@ -494,6 +494,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         if (outputProcessors.length === 0) return { chunk, final: true };
         // Processors without their states (an entry evicted mid-step): the reader runs them on the chunk.
         if (!entry?.processorStates) return { chunk, final: false };
+        // The processors get a copy: one that edits the chunk in place (clearing its error) and returns
+        // it must not change the original, which stays the fallback.
+        const offered = { ...chunk, payload: { ...chunk.payload } };
         try {
           const { part } = await new ProcessorRunner({
             lateSignalSink,
@@ -504,7 +507,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             agent: entry.agent,
             processorStates: entry.processorStates,
           }).processPart(
-            chunk as unknown as ChunkType,
+            offered as unknown as ChunkType,
             entry.processorStates,
             // Plain hands processors the message list and the step's tracing context here too.
             createObservabilityContext(tracingContext),
@@ -1271,11 +1274,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   },
                 }
               : undefined;
+            // A processor blocked data a hook wrote in this attempt, so readers already got a tripwire.
+            let writtenChunkBlocked = false;
             /**
              * Publishes what a processor hook other than processOutputStream wrote (processInputStep,
              * processLLMRequest, processToolResult, processOutputStep, a processor-injected tool).
              * Plain routes that data through `outputWriter`, which runs the output processors on it,
-             * so it is processed here and published marked processed.
+             * so it is processed here and published marked processed. A processor that blocks the data
+             * publishes a tripwire, as plain's outputWriter does; the step goes on, as plain's does, but
+             * publishes no structured result after it (see writtenChunkBlocked).
              */
             const publishWrittenChunk = async (data: { type: string }) => {
               if (!pubsub) return;
@@ -1288,6 +1295,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   streamWriter: outputStreamWriter,
                   // No tracing context, like plain's outputWriter: the hook that wrote the data owns the span.
                   emitChunk: async chunk => {
+                    if (chunk.type === 'tripwire') writtenChunkBlocked = true;
                     await emitChunkEvent(pubsub, runId, chunk, true);
                   },
                 });
@@ -3449,6 +3457,51 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 if (!(error instanceof TripWire)) throw error;
                 processOutputStepTripwire = error;
               }
+              // A processor may hold data the hook wrote (a processDataParts batcher). The stream's last
+              // release ran before the hook, and the reader skips marked chunks, so release them here,
+              // processed and marked, before the step's held object-result, as the stream path does.
+              if (
+                !processOutputStepTripwire &&
+                pubsub &&
+                !outputStreamBlocked &&
+                !executionAbortSignal?.aborted &&
+                effectiveOutputProcessors.length > 0 &&
+                registryEntry?.processorStates
+              ) {
+                const released = await getToolResultRunner().flushHeldParts(
+                  registryEntry.processorStates,
+                  createObservabilityContext(modelSpanTracker?.getTracingContext() ?? tracingContext),
+                  requestContext,
+                  messageList,
+                  0,
+                  outputStreamWriter,
+                );
+                for (const r of released) {
+                  if (r.blocked) {
+                    outputStreamBlocked = true;
+                    await emitChunkEvent(
+                      pubsub,
+                      runId,
+                      {
+                        type: 'tripwire',
+                        runId,
+                        from: ChunkFrom.AGENT,
+                        payload: {
+                          reason: r.reason || 'Output processor blocked content',
+                          retry: r.tripwireOptions?.retry,
+                          metadata: r.tripwireOptions?.metadata,
+                          processorId: r.processorId,
+                        },
+                      },
+                      finalMark,
+                    );
+                    break;
+                  }
+                  // A cancellation that arrived during the release publishes nothing more.
+                  if (executionAbortSignal?.aborted) break;
+                  if (r.part != null) await emitChunkEvent(pubsub, runId, r.part, true);
+                }
+              }
             }
             // The step processors ran over the streamed text and it is in the list; a deadline no longer cuts it off.
             // Publish the accepted step first, in the same tick, so a deadline before the mapping step's snapshot
@@ -3472,7 +3525,16 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // The run may have been cancelled, or its claim lost, while the answer was judged; a final
             // result published now would reach readers after the cancellation.
             ownership?.throwIfLost();
-            if (heldObjectResult && !executionAbortSignal?.aborted && (!processOutputStepTripwire || shouldRetry)) {
+            // Readers stop at a tripwire, so no final structured result follows one in this step: a
+            // processor blocked data a hook wrote, or a part held until after the hook. The step's tool
+            // calls still run, as on plain, whose outputWriter only enqueues the tripwire.
+            if (
+              heldObjectResult &&
+              !executionAbortSignal?.aborted &&
+              !writtenChunkBlocked &&
+              !outputStreamBlocked &&
+              (!processOutputStepTripwire || shouldRetry)
+            ) {
               await heldObjectResult();
             }
 

@@ -4444,6 +4444,9 @@ export class AgentThreadStreamRuntime {
         if ((rawPart as { type?: string } | null | undefined)?.type === 'error') {
           failed = true;
           resolveBroadcastFinished();
+          // A session that attached while the registration was pending learns the stream failed now, not only once the
+          // source stream ends.
+          wake();
         }
         return;
       }
@@ -6560,6 +6563,28 @@ export class AgentThreadStreamRuntime {
    * refused and the run stays parked.
    */
   async reacquireParkedRunLease(runId: string, pubsub?: PubSub, generation?: number): Promise<void> {
+    let settle!: (refused: boolean) => void;
+    const refused = new Promise<boolean>(resolve => (settle = resolve));
+    try {
+      await this.#reacquireParkedRunLease(runId, pubsub, generation, refused);
+      settle(false);
+    } catch (error) {
+      settle(true);
+      throw error;
+    }
+  }
+
+  /**
+   * The work of `reacquireParkedRunLease`. `refused` settles once that call ended: `true` when it refused the resume,
+   * `false` when the resume went on. A lease request that answers after this gave up on it waits for that before it
+   * hands a late commit back, since the resume may still go on with the lease.
+   */
+  async #reacquireParkedRunLease(
+    runId: string,
+    pubsub: PubSub | undefined,
+    generation: number | undefined,
+    refused: Promise<boolean>,
+  ): Promise<void> {
     const state = this.#getState(pubsub);
     const record = state.threadRunsById.get(runId);
     if (!record) return;
@@ -6629,7 +6654,7 @@ export class AgentThreadStreamRuntime {
       // back, instead of the first renewal finding it gone and aborting the resumed run.
       askedAt = Date.now();
       // Same run, newer generation: the lease is transferred from the parked owner without the key going empty.
-      const answered = await this.#acquireParkedLeaseInTime(resolvedPubSub, key, runId, owner, heldOwner);
+      const answered = await this.#acquireParkedLeaseInTime(resolvedPubSub, key, runId, owner, heldOwner, refused);
       if (!answered) {
         throw new Error(
           `The thread lease backend did not answer within ${PARKED_LEASE_MOVE_WAIT_MS} ms while resuming run ${runId}`,
@@ -6670,6 +6695,7 @@ export class AgentThreadStreamRuntime {
         owner,
         heldOwner,
         restoreParkedRenewal,
+        refused,
       );
     }
     // The run may have been aborted (and its record dropped) while the lease was being taken. Give back
@@ -6712,6 +6738,7 @@ export class AgentThreadStreamRuntime {
     owner: string,
     heldOwner: string | undefined,
     restoreParkedRenewal: () => void,
+    refused: Promise<boolean>,
   ): Promise<number> {
     const provider = this.#getLeaseProvider(pubsub);
     const current = await this.#readLeaseOwnerInTime(provider, key).catch(() => undefined);
@@ -6719,7 +6746,9 @@ export class AgentThreadStreamRuntime {
       throw new AgentThreadLeaseConflictError(runId, current);
     }
     const askedAt = Date.now();
-    const lease = await this.#acquireParkedLeaseInTime(pubsub, key, runId, owner, heldOwner).catch(() => undefined);
+    const lease = await this.#acquireParkedLeaseInTime(pubsub, key, runId, owner, heldOwner, refused).catch(
+      () => undefined,
+    );
     if (lease?.acquired && Date.now() < askedAt + AGENT_THREAD_LEASE_TTL_MS) return askedAt;
     const after = await this.#readLeaseOwnerInTime(provider, key).catch(() => null);
     // The lease may still be live under this resume's owner, which nothing renews once the resume is refused. An
@@ -6735,8 +6764,9 @@ export class AgentThreadStreamRuntime {
    * expires. A reply later than one TTL is not trusted anyway (see `#confirmLateParkedLeaseMove`); the second TTL
    * leaves a late reply that does arrive to that rule. Resolves `undefined` when the call did not answer in time;
    * rejects when it failed in time.
-   * A call that answers after giving up may still have committed the lease: if no resume of the run went on with that
-   * owner, it is handed back to the parked owner, so nothing is left holding the thread without renewing it.
+   * A call that answers after giving up may still have committed the lease. Giving up does not end the resume: a later
+   * read can find the lease under `owner` and go on with it. So a late commit is handed back to the parked owner only
+   * once the resume's lease move ended in a refusal (`refused`), and never while a resume that went on holds it.
    */
   async #acquireParkedLeaseInTime(
     pubsub: PubSub,
@@ -6744,6 +6774,7 @@ export class AgentThreadStreamRuntime {
     runId: string,
     owner: string,
     heldOwner: string | undefined,
+    refused: Promise<boolean>,
   ): Promise<{ acquired: boolean; owner?: string } | undefined> {
     const attempt = this.#acquireThreadLease(pubsub, key, runId, owner);
     let giveUp: ReturnType<typeof setTimeout> | undefined;
@@ -6753,10 +6784,8 @@ export class AgentThreadStreamRuntime {
     const lease = await Promise.race([attempt, gaveUp]).finally(() => clearTimeout(giveUp));
     if (lease === undefined) {
       void attempt.then(
-        late => {
-          if (late.acquired && this.#getState(pubsub).leaseOwners.get(runId) !== owner) {
-            void this.#handParkedLeaseBack(pubsub, key, owner, heldOwner);
-          }
+        async late => {
+          if (late.acquired && (await refused)) void this.#handParkedLeaseBack(pubsub, key, owner, heldOwner);
         },
         () => {},
       );
@@ -6767,14 +6796,23 @@ export class AgentThreadStreamRuntime {
   /**
    * Give a lease held under a refused resume's `owner` back to the parked run: transferred straight to the parked
    * `heldOwner`, or released when that is not possible. The owner names the resume's own claim generation, and both
-   * calls act only on a lease under it, so another run's lease is never touched.
+   * calls act only on a lease under it, so another run's lease is never touched, however late they land. The caller
+   * waits at most one renewal interval: a backend that never answers must not keep the refusal, and the parked
+   * renewal restored after it, waiting. The calls go on in the background.
    */
   async #handParkedLeaseBack(pubsub: PubSub, key: string, owner: string, heldOwner: string | undefined): Promise<void> {
     const provider = this.#getLeaseProvider(pubsub);
-    const handedBack =
-      heldOwner !== undefined &&
-      (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
-    if (!handedBack) await provider.releaseLease(key, owner).catch(() => {});
+    const handBack = (async () => {
+      const handedBack =
+        heldOwner !== undefined &&
+        (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
+      if (!handedBack) await provider.releaseLease(key, owner).catch(() => {});
+    })();
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      handBack,
+      new Promise<void>(resolve => (giveUp = setTimeout(resolve, AGENT_THREAD_LEASE_RENEW_INTERVAL_MS))),
+    ]).finally(() => clearTimeout(giveUp));
   }
 
   /**

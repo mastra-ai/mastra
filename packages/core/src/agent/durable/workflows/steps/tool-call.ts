@@ -119,7 +119,12 @@ import type {
   RunRegistryEntry,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
-import { isRunExecuting, pipelineRequestContext, resolveOutputPipeline } from '../../utils/output-pipeline';
+import {
+  hasRunEndedInStorage,
+  isRunParkedInStorage,
+  pipelineRequestContext,
+  resolveOutputPipeline,
+} from '../../utils/output-pipeline';
 import type { DurableOutputPipeline } from '../../utils/output-pipeline';
 import {
   rebuildRunToolsFromMastra,
@@ -129,7 +134,7 @@ import {
 } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
-import { recordBackgroundResult, trackCompletionPublish } from '../shared/background-results';
+import { hasRunEnded, recordBackgroundResult, trackCompletionPublish } from '../shared/background-results';
 import { calculateAccumulatedUsage, carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState } from '../shared/message-list-state';
 import { responseRecordSchema } from '../shared/schemas';
@@ -356,6 +361,18 @@ function toolResultRequestContext(
 
 /** What the stream reports for a background task result its output processors failed on. */
 export const BACKGROUND_RESULT_PROCESSOR_FAILURE = 'An output processor failed on this background task result';
+
+/** What the stream reports for a background task result still being processed when the run finished. */
+export const BACKGROUND_RESULT_STILL_PROCESSING =
+  'This background task result was still being processed when the run finished; it is saved';
+
+/** Where one background completion's publish stands. */
+type BackgroundCompletionState = {
+  /** The run finished without it: nothing more goes out for the call. */
+  abandoned: boolean;
+  /** The call's outcome (its result, an error or a tripwire) reached the run stream. */
+  outcomePublished: boolean;
+};
 
 class DurableOutputProcessorError extends Error {
   constructor(error: unknown) {
@@ -2088,15 +2105,51 @@ export function createDurableToolCallStep() {
           tool,
         );
       /**
+       * Publishes a marked tool-error for the call with a fixed message and nothing from the tool, so
+       * readers learn the call ended without seeing a result its processors did not clear.
+       */
+      const publishFixedToolError = async (
+        bgRunId: string,
+        task: { taskId: string; status: 'completed' | 'failed' },
+        message: string,
+      ) => {
+        if (!pubsub) return;
+        try {
+          await emitChunkEvent(
+            pubsub,
+            bgRunId,
+            {
+              type: 'tool-error',
+              runId: bgRunId,
+              from: ChunkFrom.AGENT,
+              payload: {
+                toolCallId,
+                toolName,
+                error: { name: 'DurableOutputProcessorError', message },
+                providerMetadata: backgroundResultMetadata(task.taskId, task.status),
+              },
+            } as ChunkType,
+            true,
+          );
+        } catch (emitError) {
+          logger?.error?.('[DurableAgent] Failed to publish a background task result', {
+            runId,
+            toolCallId,
+            error: emitError,
+          });
+        }
+      };
+      /**
        * Publishes what a finished background task reports on its run's stream: the result or error, and
        * the call it belongs to when that call is replayed. Plain enqueues these on the run's stream, so
        * the output processors run over them, and drops them once the run's stream has closed. Here they
        * go through the run's output processors while the run executes, as the step's own results do: a
-       * processor may drop one, a block publishes a tripwire. A run that finished or parked, a run whose
-       * call replaced the processors, and a process that cannot learn them publish unmarked for readers,
-       * as before. The run's status is read from storage, and the engine persists the end of a run
-       * after it publishes FINISH, so a completion just after the end can still run the processors,
-       * whose output then goes out after FINISH, where no reader takes it.
+       * processor may drop one, a block publishes a tripwire. They are processed unless the run is known
+       * to have ended: this process finished it, or its stored status is terminal; an evicted entry is not.
+       * A parked run, and one whose status is not stored, count as live. A run known to have ended, a run
+       * whose call replaced the processors, and a process that cannot learn them publish unmarked for
+       * readers. A run another process finished may not show as ended yet, so a completion just after
+       * its end can still run the processors, whose output then goes out after FINISH, unread.
        *
        * When the processors fail, or cannot be listed, before anything for the call went out, the raw
        * chunk could leak what a redaction processor exists to hide, so a fixed tool-error for the call
@@ -2117,6 +2170,7 @@ export function createDurableToolCallStep() {
         bgRunId: string,
         chunks: ChunkType[],
         task: { taskId: string; status: 'completed' | 'failed' },
+        completion: BackgroundCompletionState,
       ) => {
         if (!pubsub || chunks.length === 0) return;
         const publishProcessorFailure = async (error: unknown) => {
@@ -2125,42 +2179,34 @@ export function createDurableToolCallStep() {
             toolCallId,
             error,
           });
-          try {
-            await emitChunkEvent(
-              pubsub,
-              bgRunId,
-              {
-                type: 'tool-error',
-                runId: bgRunId,
-                from: ChunkFrom.AGENT,
-                payload: {
-                  toolCallId,
-                  toolName,
-                  error: { name: 'DurableOutputProcessorError', message: BACKGROUND_RESULT_PROCESSOR_FAILURE },
-                  providerMetadata: backgroundResultMetadata(task.taskId, task.status),
-                },
-              } as ChunkType,
-              true,
-            );
-          } catch (emitError) {
-            logger?.error?.('[DurableAgent] Failed to publish a background task result', {
-              runId,
-              toolCallId,
-              error: emitError,
-            });
-          }
+          if (completion.abandoned) return;
+          completion.outcomePublished = true;
+          await publishFixedToolError(bgRunId, task, BACKGROUND_RESULT_PROCESSOR_FAILURE);
         };
         let pipeline: DurableOutputPipeline = { final: false };
         // A completion that arrives once the run parked or ended is one plain drops, since its stream is closed. It
-        // still reaches run-stream readers, but never a produced thread stream, which no reader closes for it.
+        // still reaches run-stream readers, but never a produced thread stream, which no reader closes for it. Whether
+        // it is processed is decided apart, below.
         let afterRun = true;
         if (bgRunId === runId && !leavesOutputToCaller) {
           const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-          afterRun = !(await isRunExecuting(mastra as Mastra | undefined, runId));
+          // Only a positive signal counts, as for the processing below: a missing status says nothing.
+          afterRun =
+            hasRunEnded(runId) ||
+            (await hasRunEndedInStorage(mastra as Mastra | undefined, runId)) ||
+            (await isRunParkedInStorage(mastra as Mastra | undefined, runId));
           if (entry?.outputProcessors?.length === 0) {
             // No output processors here: the chunks are final as they are, whatever the run's status.
             pipeline = { final: true };
-          } else if (!afterRun) {
+          } else if (
+            // Processed unless the run is known to have ended. Whether a live run's status is persisted
+            // depends on the snapshot policy and the engine, and a registry entry can be evicted while the
+            // run goes on, so only a positive signal counts as the end: this process finished the run, or
+            // its stored status is terminal. A run in any other state gets its processors, rebuilt when
+            // the entry is gone, rather than a raw result.
+            !hasRunEnded(runId) &&
+            !(await hasRunEndedInStorage(mastra as Mastra | undefined, runId))
+          ) {
             try {
               pipeline = await resolveOutputPipeline({
                 mastra: mastra as Mastra | undefined,
@@ -2174,11 +2220,12 @@ export function createDurableToolCallStep() {
             }
           }
         }
-        // Whether the call's outcome (its result, an error or a tripwire) reached the run stream: a failure
-        // after that cannot be reported as the outcome, since readers already have one. The re-sent tool
-        // call and data a processor writes are not an outcome, so a failure after them still reports one.
-        let published = false;
+        // Records when the call's outcome (its result, an error or a tripwire) reached the run stream: a
+        // failure after that cannot be reported as the outcome, since readers already have one. The re-sent
+        // tool call and data a processor writes are not an outcome, so a failure after them still reports one.
         const publish = async (chunk: ChunkType, final?: true) => {
+          // The run reported the call as still processing and moved on: nothing more goes out for it.
+          if (completion.abandoned) return;
           try {
             // An unfinished completion reaches run-stream readers as today, whose reader may still process it, but
             // never a produced thread stream, which no reader processes; nor does one that arrived after the run.
@@ -2193,7 +2240,7 @@ export function createDurableToolCallStep() {
             throw new DurableChunkPublishError(error);
           }
           if (chunk.type === 'tool-result' || chunk.type === 'tool-error' || chunk.type === 'tripwire') {
-            published = true;
+            completion.outcomePublished = true;
           }
         };
         for (const chunk of chunks) {
@@ -2226,7 +2273,7 @@ export function createDurableToolCallStep() {
               });
               return;
             }
-            if (published) {
+            if (completion.outcomePublished) {
               logger?.error?.('[DurableAgent] Output processors failed on a background task result already published', {
                 runId,
                 toolCallId,
@@ -2403,11 +2450,22 @@ export function createDurableToolCallStep() {
               // completion must not depend on output processors, which may themselves wait for that
               // completion. The run waits for them instead, before the step after a background check
               // and before FINISH, in this process.
+              const completion: BackgroundCompletionState = { abandoned: false, outcomePublished: false };
               backgroundCompletionPublished = backgroundCompletionPublished.then(() =>
-                publishBackgroundCompletion(bgRunId, completionChunks, task),
+                publishBackgroundCompletion(bgRunId, completionChunks, task, completion),
               );
               const runEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined) ?? registryEntry;
-              if (runEntry) trackCompletionPublish(runEntry, backgroundCompletionPublished);
+              if (runEntry) {
+                trackCompletionPublish(runEntry, backgroundCompletionPublished, async () => {
+                  // The run finishes without the processed result: the stream gets a terminal outcome for
+                  // the call instead, and the result, published whenever the processors finish, is dropped.
+                  if (completion.abandoned) return;
+                  completion.abandoned = true;
+                  if (!completion.outcomePublished) {
+                    await publishFixedToolError(bgRunId, task, BACKGROUND_RESULT_STILL_PROCESSING);
+                  }
+                });
+              }
             } catch {
               // PubSub may be closed — ignore
             }

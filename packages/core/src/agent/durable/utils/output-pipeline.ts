@@ -68,7 +68,7 @@ export function outputPipelineFromEntry(
  * @returns The entry, or undefined when this process cannot resolve the run's agent
  * @throws DurableProcessorRebuildError when listing the agent's output processors fails
  */
-async function installOutputProcessors(options: {
+export async function installOutputProcessors(options: {
   mastra: Mastra;
   runId: string;
   input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'>;
@@ -150,33 +150,50 @@ export async function resolveOutputPipeline(options: {
   return outputPipelineFromEntry(entry, agentName, logger);
 }
 
+/** Persisted statuses a durable agent run never leaves. */
+const ENDED_RUN_STATUSES = new Set(['success', 'failed', 'canceled', 'tripwire', 'bailed']);
+
 /**
- * Whether the run's persisted snapshot says it is still executing. A background task can finish after
- * the run that dispatched it ended or parked; plain then drops its chunks (the run's stream is closed),
- * so only a running run's completion chunks are processed at the source.
- * @returns False without storage, without a snapshot, or when the snapshot cannot be read
+ * Whether the run's persisted status shows it ended. Only a terminal status counts: whether `running`
+ * (or anything at all) is persisted between steps depends on the snapshot policy and the engine, so a
+ * missing row or any other status says nothing about a live run.
+ * @returns False without storage, without a row, or when the status cannot be read
  */
-export async function isRunExecuting(mastra: Mastra | undefined, runId: string): Promise<boolean> {
+/**
+ * Whether the run's stored status says it is parked. A produced thread stream takes nothing of a parked run until it
+ * resumes, so a background result that lands meanwhile stays off the thread. A missing status says nothing.
+ */
+export async function isRunParkedInStorage(mastra: Mastra | undefined, runId: string): Promise<boolean> {
+  try {
+    const store = await mastra?.getStorage()?.getStore('workflows');
+    return (await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })) === 'suspended';
+  } catch {
+    return false;
+  }
+}
+
+export async function hasRunEndedInStorage(mastra: Mastra | undefined, runId: string): Promise<boolean> {
   try {
     const store = await mastra?.getStorage()?.getStore('workflows');
     const status = await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
-    return status === 'running';
+    return !!status && ENDED_RUN_STATUSES.has(status);
   } catch {
     return false;
   }
 }
 
 /**
- * The request context processors see for a run's chunk: the live one of the execution that owns the
- * entry, else the one a rebuild restored from the run's snapshot, else the step's.
+ * The request context processors see for a run's chunk: that of the step being executed, which carries
+ * the caller of its execution. The entry's own is the live one only while it belongs to that same
+ * execution; a context cached on the entry, rebuilt or left by an earlier caller (a resume in this
+ * process by someone else keeps the entry), is only a fallback for a step without one.
  */
 export function pipelineRequestContext(
   entry: RunRegistryEntry | undefined,
   runId: string,
   stepRequestContext: RequestContext | undefined,
 ): RequestContext | undefined {
-  if (entry?.requestContextRebuilt) return entry.requestContext;
-  return getLiveRunRequestContext(entry, runId, stepRequestContext) ?? stepRequestContext;
+  return getLiveRunRequestContext(entry, runId, stepRequestContext) ?? stepRequestContext ?? entry?.requestContext;
 }
 
 /**

@@ -9,7 +9,7 @@ import { IconChanges } from '@/ds/icons/central/IconChanges';
 import { IconSquarePlus } from '@/ds/icons/central/IconSquarePlus';
 
 const meta: Meta<typeof CodeDiff> = {
-  title: 'Elements/CodeDiff',
+  title: 'Design System/Elements/CodeDiff',
   component: CodeDiff,
   parameters: {
     layout: 'padded',

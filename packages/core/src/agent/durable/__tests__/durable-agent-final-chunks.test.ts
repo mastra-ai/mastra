@@ -19,7 +19,9 @@ import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { OutputProcessor } from '../../../processors';
-import { REPROCESS_PART_KEY } from '../../../processors/stream-reprocess';
+import { FLUSH_HELD_PARTS_KEY, REPROCESS_PART_KEY } from '../../../processors/stream-reprocess';
+import { RequestContext } from '../../../request-context';
+import { WorkflowsInMemory } from '../../../storage/domains/workflows/inmemory';
 import { InMemoryStore } from '../../../storage/mock';
 import type { ChunkType } from '../../../stream/types';
 import { createTool } from '../../../tools';
@@ -27,8 +29,9 @@ import { Agent } from '../../agent';
 import type { AgentStreamEvent } from '../../streams/types';
 import type { AgentConfig } from '../../types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../constants';
-import { getRunRegistryEntry } from '../run-registry';
-import { BACKGROUND_RESULT_PROCESSOR_FAILURE } from '../workflows/steps/tool-call';
+import { deleteRunRegistryEntry, getRunRegistryEntry } from '../run-registry';
+import { __setCompletionPublishTimeoutForTests } from '../workflows/shared/background-results';
+import { BACKGROUND_RESULT_PROCESSOR_FAILURE, BACKGROUND_RESULT_STILL_PROCESSING } from '../workflows/steps/tool-call';
 
 /** Delivers every event as a JSON copy, as a pubsub that reaches other processes does. */
 class JsonEventEmitterPubSub extends EventEmitterPubSub {
@@ -154,7 +157,7 @@ async function runOnWorker(
   build: (
     host: string,
     gate: Handover,
-    ctx: { storage: InMemoryStore; pubsub: JsonEventEmitterPubSub; runId: string },
+    ctx: { storage: InMemoryStore; pubsub: JsonEventEmitterPubSub; runId: string; getMastra: () => Mastra },
   ) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
   streamOptions: Record<string, unknown> = {},
   {
@@ -176,21 +179,22 @@ async function runOnWorker(
   const gate = handover();
   const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
   const instance = (host: string) => {
+    let self!: Mastra;
     const agent = new Agent({
       id: 'final-chunks-agent',
       name: 'Final Chunks Agent',
       instructions: 'Answer.',
-      ...build(host, gate, { storage, pubsub, runId }),
+      ...build(host, gate, { storage, pubsub, runId, getMastra: () => self }),
       durable: { executionEngine: 'evented' },
     });
-    const mastra = new Mastra({
+    const mastra = (self = new Mastra({
       agents: { 'final-chunks-agent': agent },
       storage,
       pubsub,
       cache,
       logger: false,
       ...(backgroundTasks ? { backgroundTasks: { enabled: true } } : {}),
-    });
+    }));
     cleanup.push(() => mastra.shutdown());
     return mastra;
   };
@@ -456,6 +460,14 @@ describe('a processor on the error a failed step ends with', () => {
       processOutputStream: async ({ part }: { part: any }) =>
         part.type === 'error' ? { ...part, payload: { message: 'redacted' } } : part,
     },
+    {
+      // Edits the chunk it was given and returns it, so the fallback must not be that object.
+      behavior: 'clears its error in place',
+      processOutputStream: async ({ part }: { part: any }) => {
+        if (part.type === 'error') part.payload.error = undefined;
+        return part;
+      },
+    },
   ])(
     'cannot hide the failure from readers when it $behavior',
     async ({ processOutputStream }) => {
@@ -551,6 +563,132 @@ const goalSignals = (tail: AgentStreamEvent<any>[]) =>
 const goalSignalChunks = (chunks: ChunkType<any>[]) =>
   chunks.filter(chunk => chunk.type === 'data-signal' && JSON.stringify(chunk).includes('goal-judge'));
 
+describe('data a processor holds after processOutputStep wrote it', () => {
+  // The stream's last release ran before the hook, so a part the hook wrote and a processor held stayed
+  // in the worker's state and never reached the stream.
+  it('is released, processed and marked, before the step ends', async () => {
+    const { events, chunks, full } = await runInProcess(() => ({
+      model: new MockLanguageModelV2({ doStream: async () => modelStream(text('Done.')) }) as LanguageModelV2,
+      outputProcessors: [
+        {
+          id: 'holds-data',
+          processDataParts: true,
+          // Holds the part until the stream releases what processors hold, as a batcher does.
+          processOutputStream: async ({ part, state }) => {
+            if (part.type !== 'data-review') return part;
+            state[FLUSH_HELD_PARTS_KEY] = () => {
+              delete state[FLUSH_HELD_PARTS_KEY];
+              return [part];
+            };
+            return null;
+          },
+          processOutputStep: async ({ writer, messageList }) => {
+            await writer?.custom({ type: 'data-review', data: { verdict: 'ok' } });
+            return messageList;
+          },
+        } satisfies OutputProcessor,
+      ],
+    }));
+
+    expect(full?.error).toBeUndefined();
+    const published = chunkEvents(events, chunk => chunk.type === 'data-review');
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(events.indexOf(published[0]!)).toBeLessThan(events.findIndex(event => event.data?.type === 'step-finish'));
+    expect(chunks.filter(chunk => chunk.type === 'data-review')).toHaveLength(1);
+  }, 30_000);
+});
+
+describe('a processor that blocks data a hook wrote', () => {
+  /** Writes a data-review part from processOutputStep on every step. */
+  const writesReview = {
+    id: 'writes-review',
+    processOutputStep: async ({ writer, messageList }: any) => {
+      await writer?.custom({ type: 'data-review', data: { verdict: 'ok' } });
+      return messageList;
+    },
+  } satisfies OutputProcessor;
+  /** Blocks every data-review part it sees. */
+  const blocksReview = {
+    id: 'blocks-review',
+    processDataParts: true,
+    processOutputStream: async ({ part, abort }: any) => {
+      if (part.type === 'data-review') abort('Review withheld');
+      return part;
+    },
+  } satisfies OutputProcessor;
+  const structuredOutput = { schema: z.object({ city: z.string() }) };
+
+  // Plain's outputWriter only enqueues the tripwire (loop/workflows/stream.ts:229-231), and its step
+  // learns nothing of it, so the step's tools run and the loop goes on. No engine publishes a final
+  // structured result after the tripwire.
+  it('publishes a tripwire and no structured result, and the step still runs its tools', async () => {
+    let toolRuns = 0;
+    const { events } = await runInProcess(
+      () => ({
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: JSON.stringify({ city: 'Paris' }) }),
+        tools: {
+          lookup: createTool({
+            id: 'lookup',
+            description: 'Look up the city.',
+            inputSchema: z.object({}),
+            execute: async () => {
+              toolRuns++;
+              return { city: 'Paris' };
+            },
+          }),
+        },
+        outputProcessors: [writesReview, blocksReview],
+      }),
+      { structuredOutput },
+    );
+
+    // The caller's stream ends at the first tripwire; the run goes on, as plain's loop does.
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.FINISH)).toBe(true), {
+      timeout: 10_000,
+    });
+    // Both steps' reviews were blocked: the tool step's and the answer step's.
+    expect(chunkEvents(events, chunk => chunk.type === 'tripwire').length).toBeGreaterThanOrEqual(2);
+    expect(chunkEvents(events, chunk => chunk.type === 'data-review')).toEqual([]);
+    expect(toolRuns).toBe(1);
+    expect(chunkEvents(events, chunk => chunk.type === 'object-result')).toEqual([]);
+  }, 30_000);
+
+  it('publishes a tripwire and no structured result when a held part is blocked as it is released', async () => {
+    const { events } = await runInProcess(
+      () => ({
+        model: new MockLanguageModelV2({
+          doStream: async () => modelStream(text(JSON.stringify({ city: 'Paris' }))),
+        }) as LanguageModelV2,
+        outputProcessors: [
+          {
+            ...writesReview,
+            processDataParts: true,
+            // Holds the part until the release after the hook, which hands it to the next processor.
+            processOutputStream: async ({ part, state }: any) => {
+              if (part.type !== 'data-review') return part;
+              state[FLUSH_HELD_PARTS_KEY] = () => {
+                delete state[FLUSH_HELD_PARTS_KEY];
+                return [part];
+              };
+              return null;
+            },
+          } satisfies OutputProcessor,
+          blocksReview,
+        ],
+      }),
+      { structuredOutput },
+    );
+
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.FINISH)).toBe(true), {
+      timeout: 10_000,
+    });
+    expect(chunkEvents(events, chunk => chunk.type === 'tripwire')).toHaveLength(1);
+    expect(chunkEvents(events, chunk => chunk.type === 'data-review')).toEqual([]);
+    expect(chunkEvents(events, chunk => chunk.type === 'object-result')).toEqual([]);
+  }, 30_000);
+});
+
 describe('a worker that finishes a run it cannot rebuild the processors of', () => {
   // Review Q1, path 3: finalize swallowed a failed rebuild and finished without processOutputResult,
   // sending its chunks unprocessed. A answers in its only model step, so finalize on B is the first
@@ -572,6 +710,37 @@ describe('a worker that finishes a run it cannot rebuild the processors of', () 
     // DurableProcessorRebuildError's message; its name does not survive the workflow failure's transport.
     expect(JSON.stringify(errors[0])).toContain('Failed to rebuild processor pipeline');
     expect(chunks.at(-1)?.type).not.toBe('finish');
+  }, 30_000);
+
+  // Finalization uses only the output processors, so failing to list the input processors there must
+  // not discard an answer the run already computed.
+  it('finishes with its answer when only the input processors cannot be listed there', async () => {
+    const modelCalls: string[] = [];
+    const finishedOn: string[] = [];
+    const { chunks, full } = await runOnWorker((host, gate) => ({
+      model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+      inputProcessors: () => {
+        if (host === 'B') throw new Error('input processor config store unreachable');
+        return [];
+      },
+      outputProcessors: [
+        {
+          id: 'records-the-finish',
+          processOutputResult: async ({ messageList }) => {
+            finishedOn.push(host);
+            return messageList;
+          },
+        } satisfies OutputProcessor,
+      ],
+    }));
+
+    expect(modelCalls).toEqual(['A']);
+    expect(full?.error).toBeUndefined();
+    expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+    expect(textOf(chunks)).toBe('It is Paris.');
+    expect(chunks.at(-1)?.type).toBe('finish');
+    // B ran the agent's output processors to finish the run.
+    expect(finishedOn).toEqual(['B']);
   }, 30_000);
 });
 
@@ -629,9 +798,8 @@ describe('the goal step on a worker that executed no other step of the run', () 
     expect(goalSignalChunks(chunks)).toHaveLength(1);
   }, 30_000);
 
-  // The signal must not go out unprocessed for an agent whose processors that process cannot list.
-  // goal-core swallows a failed signal write, as plain does, so the goal step goes on; finalize then
-  // needs the same processors and fails the run.
+  // The signal must not go out unprocessed for an agent whose processors that process cannot list. The
+  // failed rebuild fails the goal step, and with it the run.
   it('publishes no unprocessed signal and fails the run when the processors cannot be listed there', async () => {
     const modelCalls: string[] = [];
     const seen: Array<{ host: string; type: string }> = [];
@@ -654,6 +822,202 @@ describe('the goal step on a worker that executed no other step of the run', () 
     const errors = chunks.filter(chunk => chunk.type === 'error');
     expect(errors).toHaveLength(1);
     expect(JSON.stringify(errors[0])).toContain('Failed to rebuild processor pipeline');
+  }, 30_000);
+
+  // goal-core skipped every failed signal write as a transport error, so a rebuild that failed only in
+  // the goal step was lost there and the run finished once finalize rebuilt the processors.
+  it('fails the step when only its own rebuild of the processors fails', async () => {
+    const modelCalls: string[] = [];
+    const { chunks, tail } = await runOnWorker(
+      (host, gate, { storage }) => ({
+        model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+        memory: new MockMemory({ storage }),
+        goal: passingGoal(),
+        outputProcessors: () => {
+          // Only the goal step's writer fails to list them; finalize's rebuild succeeds.
+          if (host === 'B' && new Error().stack?.includes('resolveOutputPipeline')) {
+            throw new Error('processor config store unreachable');
+          }
+          return [rewriting('redact', 'Paris', '[city]', [], host)];
+        },
+      }),
+      { memory: THREAD },
+      { before: setObjective },
+    );
+
+    expect(modelCalls).toEqual(['A']);
+    expect(goalSignals(tail)).toEqual([]);
+    const errors = chunks.filter(chunk => chunk.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(JSON.stringify(errors[0])).toContain('Failed to rebuild processor pipeline');
+    expect(chunks.at(-1)?.type).not.toBe('finish');
+  }, 30_000);
+
+  // As on plain, the signal is already in the transcript, so a failed publish of it is skipped.
+  it('goes on when publishing its feedback signal fails', async () => {
+    const modelCalls: string[] = [];
+    const { chunks, full, tail } = await runOnWorker(
+      (host, gate, { storage, pubsub }) => {
+        if (host === 'A') {
+          const publish = pubsub.publish.bind(pubsub);
+          vi.spyOn(pubsub, 'publish').mockImplementation(async (topic: string, event: any) => {
+            if (event?.data?.type === 'data-signal' && JSON.stringify(event.data).includes('goal-judge')) {
+              throw new Error('broker unavailable');
+            }
+            return publish(topic, event);
+          });
+        }
+        return {
+          model: gatedTextModel(modelCalls, host, 'It is Paris.', gate),
+          memory: new MockMemory({ storage }),
+          goal: passingGoal(),
+          outputProcessors: [rewriting('redact', 'Paris', '[city]', [], host)],
+        };
+      },
+      { memory: THREAD },
+      { before: setObjective },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A']);
+    expect(goalSignals(tail)).toEqual([]);
+    expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+    expect(chunks.at(-1)?.type).toBe('finish');
+  }, 30_000);
+});
+
+describe("a resumed segment's own outputProcessors on a worker holding an earlier call's", () => {
+  // A's entry holds the processors of the call that started the run. B resumes it with its own, and
+  // A runs the resumed segment's steps: A must leave them to B's reader, not run the first call's.
+  it("applies the resuming call's processors, not the first call's", async () => {
+    const storage = new InMemoryStore();
+    const pubsub = new JsonEventEmitterPubSub();
+    const cache = new InMemoryServerCache();
+    const modelCalls: string[] = [];
+    const firstCallSeen: Array<{ host: string; type: string }> = [];
+    const resumeSeen: Array<{ host: string; type: string }> = [];
+    const instance = (name: string) => {
+      const agent = new Agent({
+        id: 'final-chunks-agent',
+        name: 'Final Chunks Agent',
+        instructions: 'Answer.',
+        model: new MockLanguageModelV2({
+          doStream: async () => {
+            modelCalls.push(name);
+            return modelCalls.length === 1
+              ? modelStream(
+                  [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' }],
+                  'tool-calls',
+                )
+              : modelStream(text('It is Paris.'));
+          },
+        }) as LanguageModelV2,
+        tools: {
+          lookup: createTool({
+            id: 'lookup',
+            description: 'Look up the city.',
+            inputSchema: z.object({}),
+            requireApproval: true,
+            execute: async () => ({ city: 'Paris' }),
+          }),
+        },
+        durable: { executionEngine: 'evented' },
+      });
+      const mastra = new Mastra({
+        agents: { 'final-chunks-agent': agent },
+        storage,
+        pubsub,
+        cache,
+        logger: false,
+        // B only resumes the run; it takes no workflow steps.
+        ...(name === 'B' ? { workers: false as const } : {}),
+      });
+      cleanup.push(() => mastra.shutdown());
+      return mastra;
+    };
+    // Only A takes steps, so the resumed segment's steps run on A.
+    const a = instance('A');
+    await a.startWorkers();
+    const b = instance('B');
+
+    const runId = `final-chunks-run-${Math.random().toString(36).slice(2)}`;
+    const started = await a.getAgent('final-chunks-agent').stream('Answer.', {
+      runId,
+      maxSteps: 3,
+      outputProcessors: [rewriting('first-call', 'Paris', 'Rome', firstCallSeen, 'A')],
+      // The first caller stops reading at the approval, so only A's worker could run its processors.
+      closeOnSuspend: true,
+    });
+    for await (const chunk of started.fullStream) {
+      if (chunk.type === 'tool-call-approval') break;
+    }
+    const workflows = (await storage.getStore('workflows'))!;
+    await vi.waitFor(async () =>
+      expect(await workflows.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('suspended'),
+    );
+    firstCallSeen.length = 0;
+
+    const tail = await tailRunStream(pubsub, runId);
+    const resumed = await b.getAgent('final-chunks-agent').approveToolCall({
+      runId,
+      toolCallId: 'call-1',
+      outputProcessors: [rewriting('resume-call', 'Paris', 'Lyon', resumeSeen, 'B')],
+    });
+    const chunks: ChunkType<any>[] = [];
+    for await (const chunk of resumed.fullStream) chunks.push(chunk);
+
+    expect(modelCalls).toEqual(['A', 'A']);
+    expect(textOf(chunks)).toBe('It is Lyon.');
+    expect(toolResultOf(chunks)).toEqual({ city: 'Lyon' });
+    // A ran none of the first call's processors on the resumed segment and left its chunks unmarked.
+    expect(firstCallSeen).toEqual([]);
+    const fromA = tail.filter(event => ['tool-result', 'text-delta'].includes(event.data?.type));
+    expect(fromA.length).toBeGreaterThan(0);
+    expect(fromA.filter(event => event.outputProcessed)).toEqual([]);
+  }, 30_000);
+});
+
+describe('the goal step after a resume by another caller in the same process', () => {
+  // A context cached on the run's entry belongs to whoever filled it; a processor must see the caller
+  // of the execution it runs for. The resume refreshes this process's entry.
+  it("gives its processors the resuming caller's request context", async () => {
+    const callers: unknown[] = [];
+    const firstCaller = new RequestContext();
+    firstCaller.set('caller', 'first');
+    const secondCaller = new RequestContext();
+    secondCaller.set('caller', 'second');
+    const { events, agent, runId } = await runInProcess(
+      ({ storage }) => ({
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'It is Paris.' }),
+        tools: { lookup },
+        memory: new MockMemory({ storage }),
+        goal: passingGoal(),
+        outputProcessors: [
+          {
+            id: 'records-the-caller',
+            processDataParts: true,
+            processOutputStream: async ({ part, requestContext }) => {
+              if (part.type === 'data-signal' && JSON.stringify(part).includes('goal-judge')) {
+                callers.push(requestContext?.get('caller'));
+              }
+              return part;
+            },
+          } satisfies OutputProcessor,
+        ],
+      }),
+      { memory: THREAD, requireToolApproval: true, requestContext: firstCaller },
+      { read: false, before: setObjective },
+    );
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.SUSPENDED)).toBe(true));
+    const resumed: any = await vi.waitFor(() =>
+      (agent as any).approveToolCall({ runId, toolCallId: 'call-1', requestContext: secondCaller }),
+    );
+    for await (const _chunk of (resumed.output ?? resumed).fullStream) {
+      // drain
+    }
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.FINISH)).toBe(true));
+
+    expect(callers).toEqual(['second']);
   }, 30_000);
 });
 
@@ -840,6 +1204,8 @@ describe('each chunk a worker produces is processed once', () => {
     const toolStarted = new Promise<void>(resolve => (toolEntered = resolve));
     let releaseTool!: () => void;
     const toolReleased = new Promise<void>(resolve => (releaseTool = resolve));
+    let signalSent: Promise<void> | undefined;
+    let signalError: unknown;
     const run = runOnWorker(
       (host, gate, { storage }) => ({
         model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
@@ -862,17 +1228,28 @@ describe('each chunk a worker produces is processed once', () => {
       { memory: THREAD },
       {
         before: async agent => {
-          void toolStarted.then(async () => {
-            await agent.sendSignal(
-              { type: 'user-message', contents: 'Also check Lyon' },
-              { threadId: THREAD.thread, resourceId: THREAD.resource },
-            );
-            releaseTool();
-          });
+          // Tracked, so a failed send fails the test instead of leaving the tool held. The handler is
+          // attached at once, so a rejection is not reported as unhandled while the run goes on.
+          signalSent = toolStarted
+            .then(async () => {
+              try {
+                await agent.sendSignal(
+                  { type: 'user-message', contents: 'Also check Lyon' },
+                  { threadId: THREAD.thread, resourceId: THREAD.resource },
+                );
+              } finally {
+                releaseTool();
+              }
+            })
+            .catch(error => {
+              signalError = error;
+            });
         },
       },
     );
     const { full, tail } = await run;
+    await signalSent;
+    if (signalError) throw signalError;
 
     expect(full?.error).toBeUndefined();
     expect(modelCalls).toEqual(['A', 'B']);
@@ -949,6 +1326,7 @@ function backgroundLookup(
  * @param streamOptions - Options of the call
  * @param read - False to return without reading the run, for a run that parks
  * @param onTaskComplete - Mastra's hook for a finished background task
+ * @param before - Runs on the agent before the run starts (an objective to judge)
  * @returns Every event of the run stream in order, `FINISH` included, and what the caller read
  */
 async function runInProcess(
@@ -959,7 +1337,11 @@ async function runInProcess(
     getMastra: () => Mastra;
   }) => Omit<AgentConfig<any, any, any, any>, 'id' | 'name' | 'instructions'>,
   streamOptions: Record<string, unknown> = {},
-  { read = true, onTaskComplete }: { read?: boolean; onTaskComplete?: () => void } = {},
+  {
+    read = true,
+    onTaskComplete,
+    before,
+  }: { read?: boolean; onTaskComplete?: () => void; before?: (agent: any) => Promise<void> } = {},
 ) {
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
@@ -987,6 +1369,7 @@ async function runInProcess(
     events.push(event as unknown as AgentStreamEvent<any>);
   });
   const agentA = mastra.getAgent('final-chunks-agent');
+  await before?.(agentA);
   const output = await agentA.stream('Answer.', { runId, maxSteps: 3, ...streamOptions });
   const chunks: ChunkType<any>[] = [];
   if (!read) return { events, chunks, full: undefined, runId, storage, agent: agentA };
@@ -1173,6 +1556,98 @@ describe('the result of a background task that finishes during the run', () => {
     expect(atCaller).toBeLessThan(chunks.findIndex(chunk => chunk.type === 'finish'));
   }, 30_000);
 
+  // The wait before FINISH looked only at the publishes pending when it began, so a second result that
+  // started publishing during it could go out after FINISH.
+  it('waits before FINISH for a second result that starts publishing during the wait', async () => {
+    let openFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => (openFirst = resolve));
+    let openSecond!: () => void;
+    const secondGate = new Promise<void>(resolve => (openSecond = resolve));
+    let firstProcessing!: () => void;
+    const firstStarted = new Promise<void>(resolve => (firstProcessing = resolve));
+    let secondProcessing!: () => void;
+    const secondStarted = new Promise<void>(resolve => (secondProcessing = resolve));
+    let finishSeen!: () => void;
+    const finished = new Promise<void>(resolve => (finishSeen = resolve));
+    let modelCalls = 0;
+    const model = new MockLanguageModelV2({
+      doStream: async () =>
+        ++modelCalls === 1
+          ? modelStream(
+              [
+                { type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' },
+                { type: 'tool-call', toolCallId: 'call-2', toolName: 'locate', input: '{}' },
+              ],
+              'tool-calls',
+            )
+          : modelStream(text('Done.')),
+    }) as LanguageModelV2;
+    const gatedTool = (id: string, gate: Promise<void>) =>
+      createTool({
+        id,
+        description: 'Look up the city.',
+        inputSchema: z.object({}),
+        background: { enabled: true, timeoutMs: 15_000 },
+        execute: async () => {
+          await gate;
+          return { city: 'Paris' };
+        },
+      });
+    const { events, full } = await runInProcess(
+      ({ pubsub, runId }) => {
+        void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+          if (event.type === AgentStreamEventTypes.FINISH) finishSeen();
+        });
+        return {
+          model,
+          tools: { lookup: gatedTool('lookup', firstGate), locate: gatedTool('locate', secondGate) },
+          backgroundTasks: { tools: { lookup: true, locate: true } },
+          outputProcessors: [
+            {
+              id: 'redact',
+              processOutputStream: async ({ part }) => {
+                if (!isBackgroundCompletion(part)) return part;
+                if (part.payload.toolCallId === 'call-1') {
+                  // Settles only once the second result is publishing, behind the wait's first look.
+                  firstProcessing();
+                  openSecond();
+                  await secondStarted;
+                } else {
+                  secondProcessing();
+                  let done = false;
+                  void finished.then(() => (done = true));
+                  for (let turn = 0; turn < 100_000 && !done; turn++) {
+                    await new Promise(resolve => setImmediate(resolve));
+                  }
+                }
+                return JSON.parse(JSON.stringify(part).replaceAll('Paris', 'Rome'));
+              },
+            } satisfies OutputProcessor,
+            {
+              // Runs in finalize, after the last background check: the first task finishes only now.
+              id: 'finishes-the-first-task',
+              processOutputResult: async ({ messageList }) => {
+                openFirst();
+                await firstStarted;
+                return messageList;
+              },
+            } satisfies OutputProcessor,
+          ],
+        };
+      },
+      { _skipBgTaskWait: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(2));
+    const finishAt = events.findIndex(event => event.type === AgentStreamEventTypes.FINISH);
+    for (const published of chunkEvents(events, isBackgroundCompletion)) {
+      expect(published.data.type).toBe('tool-result');
+      expect(published.outputProcessed).toBe(true);
+      expect(events.indexOf(published)).toBeLessThan(finishAt);
+    }
+  }, 30_000);
+
   // A completion whose processing starts in finalize, after the last background check, is held only by
   // the wait before FINISH.
   it('reaches the run stream before FINISH when its processing starts as the run finishes', async () => {
@@ -1224,6 +1699,86 @@ describe('the result of a background task that finishes during the run', () => {
     expect(events.indexOf(published!)).toBeLessThan(
       events.findIndex(event => event.type === AgentStreamEventTypes.FINISH),
     );
+  }, 30_000);
+
+  // The stream closed with the call still open: readers never learned how it ended.
+  it('is reported as still processing before FINISH when its processors outlast the wait, and not after', async () => {
+    __setCompletionPublishTimeoutForTests(300);
+    cleanup.push(async () => __setCompletionPublishTimeoutForTests());
+    let finishSeen!: () => void;
+    const finished = new Promise<void>(resolve => (finishSeen = resolve));
+    let returned!: () => void;
+    const processorReturned = new Promise<void>(resolve => (returned = resolve));
+    // Returns its rewrite only once FINISH is out, past every wait of the run.
+    const hold = async () => {
+      await finished;
+      returned();
+    };
+    const { events, full } = await runInProcess(({ pubsub, runId }) => {
+      void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+        if (event.type === AgentStreamEventTypes.FINISH) finishSeen();
+      });
+      return {
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, runId) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', [], 'A', hold)],
+      };
+    });
+
+    expect(full?.error).toBeUndefined();
+    await processorReturned;
+    // Whatever the processor's return would publish has had its turn.
+    for (let turn = 0; turn < 100; turn++) await new Promise(resolve => setImmediate(resolve));
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data.type).toBe('tool-error');
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(published[0]!.data.payload.error.message).toBe(BACKGROUND_RESULT_STILL_PROCESSING);
+    expect(events.indexOf(published[0]!)).toBeLessThan(
+      events.findIndex(event => event.type === AgentStreamEventTypes.FINISH),
+    );
+  }, 30_000);
+
+  // The result already went out when the limit is reached, so no still-processing error follows it.
+  it('adds no still-processing tool error when only a part stashed after its result outlasts the wait', async () => {
+    __setCompletionPublishTimeoutForTests(300);
+    cleanup.push(async () => __setCompletionPublishTimeoutForTests());
+    let finishSeen!: () => void;
+    const finished = new Promise<void>(resolve => (finishSeen = resolve));
+    const { events, full } = await runInProcess(({ pubsub, runId }) => {
+      void pubsub.subscribe(AGENT_STREAM_TOPIC(runId), (event: Event) => {
+        if (event.type === AgentStreamEventTypes.FINISH) finishSeen();
+      });
+      return {
+        model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+        tools: { lookup: backgroundLookup(pubsub, runId) },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [
+          {
+            id: 'stashes',
+            processDataParts: true,
+            processOutputStream: async ({ part, state }) => {
+              // The stashed part's processing keeps the publish pending past the limit.
+              if (part.type === 'data-stashed') {
+                await finished;
+                return part;
+              }
+              if (!isBackgroundCompletion(part)) return part;
+              state[REPROCESS_PART_KEY] = { type: 'data-stashed', data: {} };
+              return JSON.parse(JSON.stringify(part).replaceAll('Paris', 'Rome'));
+            },
+          } satisfies OutputProcessor,
+        ],
+      };
+    });
+
+    expect(full?.error).toBeUndefined();
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.data.type).toBe('tool-result');
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).toContain('Rome');
   }, 30_000);
 
   it('is processed once in the process whose tool step dispatched it', async () => {
@@ -1455,6 +2010,83 @@ describe('the result of a background task that finishes during the run', () => {
     expect(seen).toEqual([]);
   }, 30_000);
 
+  // Whether a live run's status is persisted depends on the snapshot policy and the engine, so a run
+  // without a stored status is not taken for an ended one.
+  it('is processed and published marked for a live run whose status is not stored', async () => {
+    const spy = vi.spyOn(WorkflowsInMemory.prototype, 'loadWorkflowRunStatus').mockResolvedValue(null);
+    cleanup.push(async () => spy.mockRestore());
+    const seen: string[] = [];
+    const { events } = await runInProcess(({ pubsub, runId }) => ({
+      model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+      tools: { lookup: backgroundLookup(pubsub, runId) },
+      backgroundTasks: { tools: { lookup: true } },
+      outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, 'A')],
+    }));
+
+    expect(spy).toHaveBeenCalled();
+    const published = chunkEvents(events, isBackgroundCompletion);
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).toContain('Rome');
+    expect(seen).toEqual(['A']);
+  }, 30_000);
+
+  // A parked run has not ended: its reader stays subscribed, so the result is processed and marked.
+  it('is processed and published marked while its run is parked', async () => {
+    const seen: string[] = [];
+    let openGate!: () => void;
+    const gate = new Promise<void>(resolve => (openGate = resolve));
+    let modelCalls = 0;
+    const model = new MockLanguageModelV2({
+      doStream: async () =>
+        ++modelCalls === 1
+          ? modelStream(
+              [
+                { type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' },
+                { type: 'tool-call', toolCallId: 'call-2', toolName: 'approve', input: '{}' },
+              ],
+              'tool-calls',
+            )
+          : modelStream(text('Done.')),
+    }) as LanguageModelV2;
+    const { events, agent, runId, storage } = await runInProcess(
+      ({ pubsub, runId: id }) => ({
+        model,
+        tools: {
+          lookup: backgroundLookup(pubsub, id, { until: gate }),
+          approve: createTool({
+            id: 'approve',
+            description: 'Needs approval.',
+            inputSchema: z.object({}),
+            requireApproval: true,
+            execute: async () => ({ approved: true }),
+          }),
+        },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, 'A')],
+      }),
+      {},
+      { read: false },
+    );
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.SUSPENDED)).toBe(true));
+    const workflows = await storage.getStore('workflows');
+    await vi.waitFor(async () =>
+      expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('suspended'),
+    );
+    openGate();
+    await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(1), { timeout: 10_000 });
+
+    const [published] = chunkEvents(events, isBackgroundCompletion);
+    expect(published!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published!.data)).toContain('Rome');
+    expect(seen).toEqual(['A']);
+
+    const resumed: any = await vi.waitFor(() => (agent as any).approveToolCall({ runId, toolCallId: 'call-2' }));
+    for await (const _chunk of (resumed.output ?? resumed).fullStream) {
+      // drain
+    }
+  }, 30_000);
+
   // With no output processors the chunks are final as they are. A produced thread stream still takes none of them once
   // the run ended: plain drops a completion after its stream closed, and no reader closes a thread stream for it.
   it('is published marked after the run finished for an agent without output processors, off the thread', async () => {
@@ -1480,6 +2112,38 @@ describe('the result of a background task that finishes during the run', () => {
     await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(1), { timeout: 10_000 });
     expect(chunkEvents(events, isBackgroundCompletion)[0]!.outputProcessed).toBe(true);
     expect(chunkEvents(events, isBackgroundCompletion)[0]!.notForThread).toBe(true);
+  }, 30_000);
+
+  // An entry evicted (the registry's cap or TTL) while the task runs says nothing about the run: only
+  // positive evidence of its end leaves the result unprocessed.
+  it('is processed once and published marked when the worker evicted the run entry', async () => {
+    const seen: string[] = [];
+    const modelCalls: string[] = [];
+    const { tail, full } = await runOnWorker(
+      (host, gate, { pubsub, runId, getMastra }) => ({
+        model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'Done.', handover: gate }),
+        tools: {
+          lookup: backgroundLookup(pubsub, runId, {
+            // B dispatched the task; its entry for the run goes as eviction removes it.
+            beforeFinishing: () => {
+              if (host === 'B') deleteRunRegistryEntry(runId, getMastra());
+            },
+          }),
+        },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [rewritingBackgroundResults('redact', 'Rome', seen, host)],
+      }),
+      {},
+      { backgroundTasks: true },
+    );
+
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A', 'B']);
+    const published = tail.filter(event => isBackgroundCompletion(event.data));
+    expect(published).toHaveLength(1);
+    expect(published[0]!.outputProcessed).toBe(true);
+    expect(JSON.stringify(published[0]!.data)).toContain('Rome');
+    expect(seen).toEqual(['B']);
   }, 30_000);
 
   it('is processed once and published marked when the task fails, in the process whose tool step dispatched it', async () => {
