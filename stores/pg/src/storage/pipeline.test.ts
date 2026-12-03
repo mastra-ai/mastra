@@ -481,7 +481,7 @@ describe.each([
           return [queryable.none(insert, [1])];
         }),
       );
-      expect((error as Error).message).toMatch(/needs a transaction client/);
+      expect((error as Error).message).toMatch(/needs a transaction's own client/);
       expect(called).toBe(false);
       expect(await storedIds()).toEqual([]);
     });

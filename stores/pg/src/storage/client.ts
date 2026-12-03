@@ -266,7 +266,7 @@ export async function runFlight<const T extends readonly Promise<unknown>[]>(
   options?: FlightOptions,
 ): Promise<FlightResults<T>> {
   if (typeof (t as Partial<DbClient>).tx === 'function') {
-    throw new Error('runFlight needs a transaction client; this one is a pool-level client, outside any transaction.');
+    throw new Error("runFlight needs a transaction's own client, not a client that opens transactions (one with tx).");
   }
   if (t.flight) return t.flight(fn, options);
   return settleInPositionOrder(fn());
@@ -315,8 +315,8 @@ export interface FlightOptions {
    * - The row-count checks of `one`, `oneOrNone` and `many` run after the server ran the statement.
    *   When one rejects on a pipelined connection, the flight throws but the transaction is
    *   committed; without pipelining the rejection stops `COMMIT` and the transaction rolls back, so
-   *   tests on a plain pool do not catch this. Use them only where that
-   *   rejection cannot happen, or where it means the statement wrote nothing.
+   *   tests on a plain pool do not catch this. Use them only where that rejection cannot happen, or
+   *   where it means the statement wrote nothing.
    */
   commit?: boolean;
 }
