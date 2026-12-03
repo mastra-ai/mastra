@@ -65,7 +65,7 @@ function RadioStateGrid({ idPrefix }: { idPrefix: string }) {
 }
 
 const meta: Meta<typeof RadioGroup> = {
-  title: 'Elements/RadioGroup',
+  title: 'Design System/Elements/RadioGroup',
   component: RadioGroup,
   parameters: {
     layout: 'centered',

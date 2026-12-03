@@ -1,5 +1,21 @@
 # @mastra/code-sdk
 
+## 1.23.0-alpha.2
+
+### Patch Changes
+
+- Refresh the built-in defaults for modes, sign-in, and automatic observational memory: ([#32328](https://github.com/mastra-ai/mastra/pull/32328))
+
+  - OpenAI: `openai/gpt-6.1-sol` for Build, Plan, and Codex sign-in; `openai/gpt-6-luna` for Fast/Explore.
+  - Anthropic: `anthropic/claude-fable-5-2` for Build, Plan, and OAuth sign-in; `anthropic/claude-haiku-5-5` for Fast and automatic memory.
+  - Google: `google/gemini-3.8-flash` for observational memory.
+  - DeepSeek: `deepseek/deepseek-flash` for observational memory.
+  - xAI: `xai/grok-4.7` for OAuth sign-in.
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+  - @mastra/client-js@1.64.0-alpha.2
+
 ## 1.23.0-alpha.1
 
 ### Patch Changes

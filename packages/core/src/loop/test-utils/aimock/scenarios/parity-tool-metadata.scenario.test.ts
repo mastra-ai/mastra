@@ -15,7 +15,7 @@
  *                      result is asserted.
  *
  * `provider-metadata` and `to-model-output` retain their metadata on public
- * tool-result chunks across all three engines (regression coverage for COR-1390).
+ * tool-result chunks across all three engines.
  *
  * Harness exclusions, not asserted here:
  *   - the agent-level transform policy (PR-only in the harness; it only records
