@@ -390,7 +390,7 @@ Datasets, experiments, and live scoring need a scorer that grades recall on any 
 The judge sees the same memory the agent saw. Mastra adds working memory to the agent's input as a system message tagged `memory`, and the scorer reads it from `run.input` rather than from storage, which can change after the run. When a dataset item has a `groundTruth`, the judge also requires the reply to include it:
 
 ```typescript title="src/mastra/scorers/recall.ts"
-import { createScorer } from '@mastra/core/evals'
+import { createScorer, notScorable } from '@mastra/core/evals'
 import {
   getAssistantMessageFromRunOutput,
   getConversationHistoryFromRunInput,
@@ -410,6 +410,7 @@ export const recallScorer = createScorer({
   .analyze({
     description: 'Compare the reply with the earlier conversation',
     outputSchema: z.object({
+      relevant: z.boolean(),
       recalled: z.boolean(),
       reason: z.string(),
     }),
@@ -434,13 +435,18 @@ ${run.groundTruth ?? '(none)'}
 Agent reply:
 ${getAssistantMessageFromRunOutput(run.output)}
 
+Set relevant to false for questions that don't require customer memory, such as "What can you help with?", unless there is an expected fact. These replies aren't scored for recall.
+Otherwise, set relevant to true and assess recalled:
 Does the reply use what the agent knew and the earlier conversation, without asking for it again or contradicting it?
 If there is an expected fact, the reply must include it.
-If the agent knew nothing relevant, answer true only when the reply says it doesn't know and doesn't invent anything.
+If the customer asks for a fact about themselves that isn't available in memory or the earlier conversation, answer true only when the reply says it doesn't know and doesn't invent anything.
 `
     },
   })
-  .generateScore(({ results }) => (results.analyzeStepResult.recalled ? 1 : 0))
+  .generateScore(({ results }) => {
+    const { relevant, recalled, reason } = results.analyzeStepResult
+    return relevant ? (recalled ? 1 : 0) : notScorable(reason)
+  })
   .generateReason(({ results }) => results.analyzeStepResult.reason)
 ```
 
@@ -470,7 +476,9 @@ The dataset below has two items. The first asks about the plan for `user-paul`, 
 
 The second item asks for a refund without naming the order. It also runs as `user-paul`, so the agent has to find order `48213` in working memory and call `issueRefund` with it. A [tool mock](/docs/evals/experiments#tool-mocks) replaces the real tool with a fixed result when the arguments match exactly. The experiment doesn't issue a real refund, and the tool returns the same result on every run. Any difference between runs then comes from memory, not from the tool.
 
-Each item lists its scorers in `scorerIds`. Both use `recall`. The refund item also uses `check-called-tool` because an unused mock doesn't fail an item, and the check confirms that the agent called the tool:
+Each item lists its scorers in `scorerIds`. Both use `recall`. The refund item also uses `check-called-tool` because an unused mock doesn't fail an item, and the check confirms that the agent called the tool.
+
+The refund item also mocks `updateWorkingMemory` so the agent can attempt to record the refund and finish its reply under the experiment's deny policy. `matchArgs: 'ignore'` accepts the model's generated memory text. This mock doesn't persist memory. Use the read-back test above to verify actual writes. All other unmocked tools remain denied:
 
 ```typescript title="src/mastra/datasets/support-memory.ts"
 import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context'
@@ -496,6 +504,12 @@ await dataset.addItems({
           toolName: 'issueRefund',
           args: { orderId: '48213' },
           output: { status: 'refunded' },
+        },
+        {
+          toolName: 'updateWorkingMemory',
+          args: {},
+          matchArgs: 'ignore',
+          output: { success: true },
         },
       ],
     },
