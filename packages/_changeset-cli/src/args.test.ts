@@ -53,6 +53,14 @@ describe('parseArguments', () => {
     expect(parseArguments(['-m', '-1 fewer bug']).message).toBe('-1 fewer bug');
     expect(parseArguments(['--message=--']).message).toBe('--');
   });
+
+  it('reads short options written as -x=value like the long form', () => {
+    expect(parseArguments(['-s', '--patch', '@mastra/core', '-m=Fixed']).message).toBe('Fixed');
+    expect(parseArguments(['-m=a=b']).message).toBe('a=b');
+    expect(parseArguments(['-m=-leading dash']).message).toBe('-leading dash');
+    expect(parseArguments(['-m=']).message).toBe('');
+    expect(parseArguments(['-s', '-s=false']).skipPrompt).toBe(false);
+  });
 });
 
 describe('parseBackportArguments', () => {

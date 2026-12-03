@@ -11,7 +11,7 @@ import type { Unstable_DevWorker } from 'wrangler';
 
 import { CloudflareDeployer } from './index.js';
 
-const fixture = join(import.meta.dirname, '__tests__', 'fixtures', 'hand-written-entry-worker', 'index.ts');
+const fixture = join(import.meta.dirname, '__tests__', 'fixtures', 'cross-request-init-worker', 'index.ts');
 const SINCE_ENDED = 'promise was created by a request that has since ended';
 
 /**
