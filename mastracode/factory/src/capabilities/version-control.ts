@@ -84,6 +84,8 @@ export interface CreatePullRequestInput {
   draft?: boolean;
   /** End user the write should be attributed to, when the provider supports acting on a user's behalf. */
   actingUserId?: string;
+  /** Linked Factory user to assign, independently of the repository credential owner. */
+  assigneeUserId?: string;
 }
 
 export interface UpdatePullRequestInput extends PullRequestRef {
