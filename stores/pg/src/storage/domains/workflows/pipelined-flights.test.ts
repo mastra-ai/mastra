@@ -674,4 +674,45 @@ describe.each([
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).not.toBeNull();
     });
   });
+
+  describe('dropping unused state entries', () => {
+    const drafts = async (runId: string) =>
+      (
+        await store.db.one<{ n: number }>(
+          `SELECT count(*)::int AS n FROM "${schemaName}".mastra_workflow_run_entries
+           WHERE workflow_name = $1 AND run_id = $2 AND kind = 'state-draft'`,
+          [workflowName, runId],
+        )
+      ).n;
+    /** A run with a state draft no other run builds on, which is unused. */
+    const runWithUnusedDraft = async () => {
+      const runId = await storedRun();
+      await workflows.appendWorkflowRunStateDraft({ workflowName, runId, state: { n: 1 } });
+      const { lastSeq } = (await workflows.loadWorkflowRunHeader({ workflowName, runId }))!;
+      return { runId, lastSeq };
+    };
+
+    it('drops them in two round trips: lock and reads, then the DELETE with COMMIT', async () => {
+      const { runId, lastSeq } = await runWithUnusedDraft();
+      expect(await drafts(runId)).toBe(1);
+
+      const trips = await tripsOf(() =>
+        workflows.dropUnusedStateEntries({ workflowName, runId, expectedLastSeq: lastSeq }),
+      );
+
+      expect(trips).toEqual(expected([4, 2]));
+      expect(await drafts(runId)).toBe(0);
+    });
+
+    it('sends no DELETE when the run was written since', async () => {
+      const { runId, lastSeq } = await runWithUnusedDraft();
+
+      const trips = await tripsOf(() =>
+        workflows.dropUnusedStateEntries({ workflowName, runId, expectedLastSeq: lastSeq - 1 }),
+      );
+
+      expect(trips).toEqual(expected([4, 1]));
+      expect(await drafts(runId)).toBe(1);
+    });
+  });
 });

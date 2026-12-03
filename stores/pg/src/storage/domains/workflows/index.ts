@@ -2006,23 +2006,30 @@ export class WorkflowsPG extends WorkflowsStorage {
   }): Promise<void> {
     try {
       await this.#db.client.tx(async t => {
-        const run = await t.oneOrNone<{ lastSeq: number; runToken: string; startStateSeq: number | null }>(
-          `SELECT "lastSeq", "runToken", "startStateSeq" FROM ${this.#runsTable()}
-           WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
-          [workflowName, runId],
+        // In one flight the reads still run after the lock was granted.
+        const [run, entries, refs] = await runFlight(
+          t,
+          () =>
+            [
+              t.oneOrNone<{ lastSeq: number; runToken: string; startStateSeq: number | null }>(
+                `SELECT "lastSeq", "runToken", "startStateSeq" FROM ${this.#runsTable()}
+                 WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
+                [workflowName, runId],
+              ),
+              t.manyOrNone<{ seq: number; kind: WorkflowRunEntry['kind']; on: StateVersion | null }>(
+                `SELECT seq, kind, payload -> 'on' AS on FROM ${this.#entriesTable()}
+                 WHERE workflow_name = $1 AND run_id = $2 AND kind NOT IN ('step', 'step-patch')`,
+                [workflowName, runId],
+              ),
+              t.manyOrNone<{ payload: StateRef }>(
+                `SELECT payload FROM ${this.#entriesTable()}
+                 WHERE kind = 'state-base' AND (${STATE_BASE_RUN_EXPR}) = ($1, $2)`,
+                [workflowName, runId],
+              ),
+            ] as const,
         );
         if (!run || run.lastSeq !== expectedLastSeq) return;
         if (expectedRunToken !== undefined && run.runToken !== expectedRunToken) return;
-        const entries = await t.manyOrNone<{ seq: number; kind: WorkflowRunEntry['kind']; on: StateVersion | null }>(
-          `SELECT seq, kind, payload -> 'on' AS on FROM ${this.#entriesTable()}
-           WHERE workflow_name = $1 AND run_id = $2 AND kind NOT IN ('step', 'step-patch')`,
-          [workflowName, runId],
-        );
-        const refs = await t.manyOrNone<{ payload: StateRef }>(
-          `SELECT payload FROM ${this.#entriesTable()}
-           WHERE kind = 'state-base' AND (${STATE_BASE_RUN_EXPR}) = ($1, $2)`,
-          [workflowName, runId],
-        );
         const unused = unusedStateEntries(
           entries.map(entry => ({ seq: entry.seq, kind: entry.kind, on: entry.on ?? undefined })),
           run.startStateSeq ?? undefined,
@@ -2033,9 +2040,16 @@ export class WorkflowsPG extends WorkflowsStorage {
           ],
         );
         if (!unused.length) return;
-        await t.none(
-          `DELETE FROM ${this.#entriesTable()} WHERE workflow_name = $1 AND run_id = $2 AND seq = ANY($3::int[])`,
-          [workflowName, runId, unused],
+        await runFlight(
+          t,
+          () =>
+            [
+              t.none(
+                `DELETE FROM ${this.#entriesTable()} WHERE workflow_name = $1 AND run_id = $2 AND seq = ANY($3::int[])`,
+                [workflowName, runId, unused],
+              ),
+            ] as const,
+          { commit: true },
         );
       });
     } catch (error) {
