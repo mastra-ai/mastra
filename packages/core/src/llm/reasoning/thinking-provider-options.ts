@@ -2,9 +2,10 @@ import type { JSONValue } from '../../stream/types';
 import { ANTHROPIC_THINKING_BUDGET_TOKENS, getAnthropicThinkingCapability } from './anthropic-thinking';
 import { resolveGoogleThinkingConfig } from './gemini-thinking';
 import { MASTRA_GATEWAY_PREFIX, normalizeAnthropicModelId, stripMastraGatewayPrefix } from './model-ids';
+import { openRouterReasoning } from './openrouter-reasoning';
 import { runThinkingLevel } from './thinking';
 import type { ActiveThinkingLevel, ThinkingLevelSetting } from './thinking';
-import { isThinkingAdapterProvider, openRouterReasoning, thinkingRequestFormatFor } from './thinking-request';
+import { isThinkingAdapterProvider, thinkingRequestFormatFor } from './thinking-request';
 
 export type ThinkingProviderOptionsRecord = Record<string, Record<string, JSONValue>>;
 
