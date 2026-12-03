@@ -8033,15 +8033,21 @@ export class Mastra<
     await this.#pubsub.unsubscribe(topic, this.#ackingTopicListener(listener));
   }
 
-  /** Build native durable agents' engines and register their workflows, so event ownership checks can find them. */
   /**
-   * @internal Registers the durable loop workflow of every agent added so far. Workers that
-   * process this instance's events with their own processor call it before each event.
+   * @internal Registers what a workflow event may need on this instance: the durable loop
+   * workflow of every agent added so far, and the experiment workflow for experiment events.
+   * Workers that process this instance's events with their own processor call it before each event.
    */
-  __initializeDurableAgents(): void {
+  async __prepareWorkflowEvent(event: Event): Promise<void> {
     this.#initializeDurableAgents();
+    // A process that never started the experiment (e.g. one handling a pushed
+    // event per request) still has to resolve the experiment workflow.
+    if (event.data?.workflowId === EXPERIMENT_WORKFLOW_ID) {
+      await this.__ensureExperimentWorkflow();
+    }
   }
 
+  /** Build native durable agents' engines and register their workflows, so event ownership checks can find them. */
   #initializeDurableAgents(): void {
     for (const agent of Object.values(this.#agents ?? {})) {
       if (hasDurableExecution(agent) && !isDurableAgentLike(agent)) agent.__initializeDurableExecution();
@@ -8061,15 +8067,10 @@ export class Mastra<
    */
   public async handleWorkflowEvent(event: Event): Promise<{ ok: true } | { ok: false; retry: boolean }> {
     try {
-      this.#initializeDurableAgents();
+      await this.__prepareWorkflowEvent(event);
     } catch (error) {
-      this.#logger.error('Failed to initialize durable agents for workflow event', { error });
+      this.#logger.error('Failed to prepare workflow event', { error });
       return { ok: false, retry: true };
-    }
-    // A process that never started the experiment (e.g. one handling a pushed
-    // event per request) still has to resolve the experiment workflow.
-    if (event.data?.workflowId === EXPERIMENT_WORKFLOW_ID) {
-      await this.__ensureExperimentWorkflow();
     }
     if (!this.#workflowEventProcessor) {
       this.#workflowEventProcessor = new WorkflowEventProcessor({ mastra: this });

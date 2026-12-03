@@ -119,8 +119,6 @@ export class OrchestrationWorker extends MastraWorker {
       return { processor: this.#processor, mastra: this.deps?.mastra };
     }
     const resolved = await resolve(event);
-    // Agents added after construction only register their durable loop when it's initialized.
-    resolved?.mastra.__initializeDurableAgents();
     return (
       resolved && { processor: this.#processorFor(resolved.mastra), mastra: resolved.mastra, release: resolved.release }
     );
@@ -171,89 +169,102 @@ export class OrchestrationWorker extends MastraWorker {
   ): Promise<void> {
     const logger = this.deps?.logger;
     const fields = eventFields(event);
-    const receivedAt = Date.now();
     if ((event.deliveryAttempt ?? 1) > 1) {
       logger?.warn('OrchestrationWorker: redelivered event', fields);
     } else {
       logger?.debug('OrchestrationWorker: received event', fields);
     }
+    // Keep the delivery's lease alive from receipt until it is acked or nacked, so
+    // the broker does not hand a slow resolution or a long-running step to another
+    // consumer (#24589).
+    const heartbeat = extend
+      ? setInterval(() => {
+          extend().catch(e => {
+            logger?.error('OrchestrationWorker: error extending event lease', { error: e });
+          });
+        }, this.#config.leaseRenewIntervalMs ?? DEFAULT_LEASE_RENEW_INTERVAL_MS)
+      : undefined;
+    let resolved: ResolvedProcessor | undefined;
+    try {
+      const outcome = await this.#runEvent(event, fields, r => (resolved = r));
+      await this.#settle(outcome, ack, nack);
+    } finally {
+      if (heartbeat) clearInterval(heartbeat);
+      try {
+        await resolved?.release?.();
+      } catch (e) {
+        logger?.error('OrchestrationWorker: error releasing resolved Mastra', { ...fields, error: e });
+      }
+    }
+  }
+
+  /** Resolves the instance, prepares it and handles the event. Never throws. */
+  async #runEvent(
+    event: Event,
+    fields: ReturnType<typeof eventFields>,
+    retain: (resolved: ResolvedProcessor) => void,
+  ): Promise<{ ok: true } | { ok: false; retry: boolean }> {
+    const logger = this.deps?.logger;
+    const receivedAt = Date.now();
     let resolved: ResolvedProcessor | undefined;
     try {
       resolved = await this.#resolveProcessor(event);
     } catch (e) {
       logger?.error('OrchestrationWorker: error resolving Mastra for event', { ...fields, error: e });
-      await nack?.().catch(error => this.deps?.logger?.error('OrchestrationWorker: error nacking event', { error }));
-      return;
+      return { ok: false, retry: true };
     }
     if (!resolved) {
       logger?.warn('OrchestrationWorker: no Mastra resolved for event, dropping it', fields);
-      await ack?.().catch(error => this.deps?.logger?.error('OrchestrationWorker: error acking event', { error }));
-      return;
+      return { ok: true };
     }
-
-    // The local processor is used (rather than mastra.handleWorkflowEvent)
-    // because it carries the standalone-worker step-execution strategy
-    // (HttpRemoteStrategy when MASTRA_STEP_EXECUTION_URL is set), which the
-    // shared in-process handler doesn't have.
-    // Keep the delivery's lease alive while the handler runs so the broker
-    // does not redeliver a long-running step to another consumer (#24589).
-    const heartbeat = extend
-      ? setInterval(() => {
-          extend().catch(e => {
-            this.deps?.logger?.error('OrchestrationWorker: error extending event lease', { error: e });
-          });
-        }, this.#config.leaseRenewIntervalMs ?? DEFAULT_LEASE_RENEW_INTERVAL_MS)
-      : undefined;
+    // Retained before setup so the caller releases it whatever happens next.
+    retain(resolved);
     const resolveMs = Date.now() - receivedAt;
-    let result: Awaited<ReturnType<WorkflowEventProcessor['handle']>>;
+
+    let result: { ok: true } | { ok: false; retry: boolean };
     try {
-      // A sibling Mastra instance in this process may be executing the run;
-      // it then processes the event while this delivery's lease is renewed.
+      // A resolved instance may have gained agents (and their durable loops) or
+      // need the experiment workflow since it was built; the worker's own
+      // instance is prepared by startWorkers().
+      if (this.#config.resolveMastra) await resolved.mastra?.__prepareWorkflowEvent(event);
+      // The local processor is used (rather than mastra.handleWorkflowEvent)
+      // because it carries the standalone-worker step-execution strategy
+      // (HttpRemoteStrategy when MASTRA_STEP_EXECUTION_URL is set), which the
+      // shared in-process handler doesn't have. A sibling Mastra instance in
+      // this process may be executing the run; it then processes the event.
       result = await (resolved.mastra?.__delegateWorkflowEvent(event) ?? resolved.processor.handle(event));
     } catch (e) {
       // A throw is unexpected (handle reports failures as results), so redeliver rather than lose the step.
       logger?.error('OrchestrationWorker: event handler threw', { ...fields, error: e });
       result = { ok: false, retry: true };
-    } finally {
-      if (heartbeat) clearInterval(heartbeat);
-      try {
-        await resolved.release?.();
-      } catch (e) {
-        this.deps?.logger?.error('OrchestrationWorker: error releasing resolved Mastra', { error: e });
-      }
     }
     const handled = { ...fields, resolveMs, durationMs: Date.now() - receivedAt };
     if (result.ok) {
       logger?.debug('OrchestrationWorker: handled event', handled);
-      try {
-        await ack?.();
-      } catch (e) {
-        this.deps?.logger?.error('OrchestrationWorker: error acking event', { error: e });
-      }
-      return;
+    } else {
+      logger?.error('OrchestrationWorker: error processing event', { ...handled, retry: result.retry });
     }
+    return result;
+  }
 
-    logger?.error('OrchestrationWorker: error processing event', { ...handled, retry: result.retry });
-    // Only ask the transport to redeliver on retryable failures. On terminal
-    // failures (e.g. WorkflowEventProcessor exhausted its delivery budget and
-    // already published workflow.fail) we ack so the poisoned event drops out
-    // of the queue instead of looping forever.
-    if (result.retry) {
-      if (nack) {
-        try {
-          await nack();
-        } catch (e) {
-          this.deps?.logger?.error('OrchestrationWorker: error nacking event', { error: e });
-        }
-      }
-      return;
-    }
-    if (ack) {
-      try {
-        await ack();
-      } catch (e) {
-        this.deps?.logger?.error('OrchestrationWorker: error acking terminal event', { error: e });
-      }
+  /**
+   * Acks on success. Only asks the transport to redeliver on retryable failures;
+   * on terminal failures (e.g. WorkflowEventProcessor exhausted its delivery
+   * budget and already published workflow.fail) it acks so the poisoned event
+   * drops out of the queue instead of looping forever.
+   */
+  async #settle(
+    result: { ok: true } | { ok: false; retry: boolean },
+    ack?: () => Promise<void>,
+    nack?: () => Promise<void>,
+  ): Promise<void> {
+    const settle = !result.ok && result.retry ? nack : ack;
+    try {
+      await settle?.();
+    } catch (e) {
+      this.deps?.logger?.error(`OrchestrationWorker: error ${settle === nack ? 'nacking' : 'acking'} event`, {
+        error: e,
+      });
     }
   }
 }

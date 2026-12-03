@@ -164,11 +164,12 @@ describe('OrchestrationWorker', () => {
       ({
         getWorkflow: vi.fn(),
         getLogger: vi.fn(),
-        __initializeDurableAgents: vi.fn(),
+        __prepareWorkflowEvent: vi.fn().mockResolvedValue(undefined),
         __delegateWorkflowEvent: vi.fn(),
       }) as any;
 
-    async function startWith(resolveMastra: ConstructorParameters<typeof OrchestrationWorker>[0]['resolveMastra']) {
+    type Config = NonNullable<ConstructorParameters<typeof OrchestrationWorker>[0]>;
+    async function startWith(resolveMastra: Config['resolveMastra'], config: Omit<Config, 'resolveMastra'> = {}) {
       const { WorkflowEventProcessor } = await import('../workflows/evented/workflow-event-processor');
       const handled: unknown[] = [];
       const handleSpy = vi
@@ -177,7 +178,7 @@ describe('OrchestrationWorker', () => {
           handled.push(this);
           return { ok: true };
         });
-      worker = new OrchestrationWorker({ resolveMastra });
+      worker = new OrchestrationWorker({ ...config, resolveMastra });
       await worker.init(deps);
       await worker.start();
       const route = deps._pubsub.subscribe.mock.calls[0]![1];
@@ -210,13 +211,83 @@ describe('OrchestrationWorker', () => {
       restore();
     });
 
-    it('initializes the durable agents of the resolved instance before each event', async () => {
+    it('prepares the resolved instance before each event', async () => {
       const a = instance();
       const { route, restore } = await startWith(async () => ({ mastra: a }));
       const ack = vi.fn().mockResolvedValue(undefined);
-      await route(event('a1'), ack, vi.fn());
+      const e = event('a1');
+      await route(e, ack, vi.fn());
       await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(1));
-      expect(a.__initializeDurableAgents).toHaveBeenCalledTimes(1);
+      expect(a.__prepareWorkflowEvent).toHaveBeenCalledWith(e);
+      restore();
+    });
+
+    it('registers the experiment workflow on a fresh resolved instance', async () => {
+      const { Mastra } = await import('../mastra');
+      const fresh = new Mastra({ logger: false });
+      const { route, handled, restore } = await startWith(async () => ({ mastra: fresh }));
+      const ack = vi.fn().mockResolvedValue(undefined);
+      expect(fresh.__hasInternalWorkflow('__mastra-experiment')).toBe(false);
+      await route({ ...event('x'), data: { workflowId: '__mastra-experiment' } }, ack, vi.fn());
+      await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(1));
+      expect(fresh.__hasInternalWorkflow('__mastra-experiment')).toBe(true);
+      expect(handled).toHaveLength(1);
+      restore();
+    });
+
+    it('redelivers and releases once when preparing the instance throws', async () => {
+      const a = instance();
+      a.__prepareWorkflowEvent.mockRejectedValue(new Error('bad agent'));
+      const release = vi.fn();
+      const { route, handled, restore } = await startWith(async () => ({ mastra: a, release }));
+      const ack = vi.fn().mockResolvedValue(undefined);
+      const nack = vi.fn().mockResolvedValue(undefined);
+      await route(event('x'), ack, nack);
+      await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+      expect(nack).toHaveBeenCalledTimes(1);
+      expect(ack).not.toHaveBeenCalled();
+      expect(handled).toHaveLength(0);
+      restore();
+    });
+
+    it('renews the lease while the instance resolves, and stops after settling', async () => {
+      let finish!: (r: { mastra: any }) => void;
+      const { route, restore } = await startWith(() => new Promise(r => (finish = r)), { leaseRenewIntervalMs: 5 });
+      const ack = vi.fn().mockResolvedValue(undefined);
+      const extend = vi.fn().mockResolvedValue(undefined);
+      await route(event('x'), ack, vi.fn(), extend);
+      await vi.waitFor(() => expect(extend.mock.calls.length).toBeGreaterThanOrEqual(2));
+      expect(ack).not.toHaveBeenCalled();
+      finish({ mastra: instance() });
+      await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(1));
+      const calls = extend.mock.calls.length;
+      await new Promise(r => setTimeout(r, 20));
+      expect(extend).toHaveBeenCalledTimes(calls);
+      restore();
+    });
+
+    it('settles the delivery before a slow release, without renewing after', async () => {
+      const order: string[] = [];
+      let releaseDone!: () => void;
+      const release = vi.fn(
+        () =>
+          new Promise<void>(r => {
+            order.push('release');
+            releaseDone = r;
+          }),
+      );
+      const { route, restore } = await startWith(async () => ({ mastra: instance(), release }), {
+        leaseRenewIntervalMs: 5,
+      });
+      const ack = vi.fn(async () => void order.push('ack'));
+      const extend = vi.fn().mockResolvedValue(undefined);
+      await route(event('x'), ack, vi.fn(), extend);
+      await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+      const calls = extend.mock.calls.length;
+      await new Promise(r => setTimeout(r, 20));
+      expect(extend).toHaveBeenCalledTimes(calls);
+      releaseDone();
+      expect(order).toEqual(['ack', 'release']);
       restore();
     });
 
