@@ -470,13 +470,15 @@ async function runOnTwoInstances({
 describe('structured output built on a worker in another process', () => {
   it("returns the caller's transformed value, and the plain value to readers without the schema", async () => {
     const when = '2026-12-03T10:00:00.000Z';
-    const { full, tail, modelCalls } = await runOnTwoInstances({
+    const { full, chunks, tail, modelCalls } = await runOnTwoInstances({
       answer: JSON.stringify({ when }),
       structuredOutput: { schema: z.object({ when: z.string().transform(value => new Date(value)) }) },
     });
 
     // B served the answer.
     expect(modelCalls).toEqual(['A', 'B']);
+    // B flagged the text it built from, so the caller's reader built no second object from it.
+    expect(chunks.filter(chunk => chunk.type === 'object-result')).toHaveLength(1);
     // The caller's reader validated the raw value with its live schema: the transform ran there.
     expect((full.object as { when: unknown }).when).toBeInstanceOf(Date);
     expect(full.object).toEqual({ when: new Date(when) });
