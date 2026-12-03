@@ -6550,7 +6550,9 @@ export class AgentThreadStreamRuntime {
    * a lease that had already expired and been taken by another run. Checking the owner after such a reply only moves
    * the doubt to that read, so the lease is asked for again under the same rule instead. Returns the time the
    * resume's renewal counts from.
-   * - The owner is read once. Under another run: that lease is left alone and the resume is refused.
+   * - The owner is read once. Under another run: that lease is left alone and the resume is refused. The read decides
+   *   nothing the next step would not: an acquire under another run's lease is refused too, with the same outcome. It
+   *   only saves that acquire attempt.
    * - Otherwise the lease is asked for once more; a reply within one TTL of that request counts, and renewal counts
    *   from it.
    * - When that attempt fails or answers late too: the resume is refused, the run stays parked, and the parked
